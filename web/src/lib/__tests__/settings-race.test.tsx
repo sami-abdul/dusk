@@ -27,7 +27,7 @@ const snapshot: DashboardSnapshot = {
   voiceStatus: { available: false, model: '' },
 };
 const initial: AutomationSettingsState = {
-  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null, profile: 'local',
+  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null, profile: 'local', sorting: false,
   tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
     id, label: id, enabled: true, description: 'What it does', lastStatus: 'idle',
     lastRunAt: null, lastSummary: null, lastError: null, lastDurationMs: null,

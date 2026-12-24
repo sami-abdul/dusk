@@ -6,15 +6,19 @@ Dusk listens only on the computer it runs on. There are two ways to open it from
 
 Tailscale gives your computer an address that your own devices can open. Dusk goes on listening on `127.0.0.1`, and Tailscale on the same computer passes your devices on to it.
 
+Press **Set up the address** on the last screen of setup, or in **Settings**, **Phones and browsers**, **Add a phone**. The button runs this command, which you can also type yourself:
+
 ```bash
 tailscale serve --bg 8470
 ```
 
-If Dusk uses another port, name that one. The first time, Tailscale may print a link where you allow this for your account. The command goes on working after a restart of the computer.
+It goes on working after a restart of the computer. The first time, Tailscale may want you to allow this for your account, and Dusk then leads you to the page. On Linux, Tailscale may take such a command only from an administrator, and Dusk then shows it with `sudo`.
+
+If Dusk uses another port, or something else answers at the address already, the command on the screen says so. The button never changes an address that something else uses, and never opens one to the internet.
 
 On a Mac the command `tailscale` comes with the app and has to be switched on once. In Tailscale's settings, find **CLI integration**, choose **Show me how**, then **Install Now**. With Tailscale from the App Store, type `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in place of `tailscale`.
 
-Dusk finds the address that the command prints by itself. There is nothing to set.
+Dusk finds the address by itself, also when you typed the command. There is nothing to set.
 
 Dusk now opens on every device that is signed in to Tailscale as you. Nobody else gets in without a code, neither other people on your Tailscale network nor anyone who comes through Tailscale Funnel or another proxy. They see a page that says this Dusk is private.
 
@@ -29,7 +33,7 @@ Show them [a code](#sign-in-with-a-code), or name their Tailscale login in [the 
 Then start Dusk again:
 
 ```bash
-sh ~/dusk/scripts/keep-running.sh install
+sh ~/dusk/scripts/keep-running.sh start
 ```
 
 If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and run `sh ~/dusk/scripts/start.sh` instead.

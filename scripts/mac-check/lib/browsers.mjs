@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { insist } from './outside.mjs';
 
 const PLAYWRIGHT = '1.66.1';
 
@@ -12,9 +13,10 @@ export function installBrowsers(temp) {
   if (!fs.existsSync(path.join(home, 'node_modules', 'playwright'))) {
     fs.mkdirSync(home, { recursive: true });
     fs.writeFileSync(path.join(home, 'package.json'), '{"private":true}\n');
-    execFileSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', `playwright@${PLAYWRIGHT}`], { cwd: home, stdio: 'inherit' });
-    execFileSync('node', ['node_modules/playwright/cli.js', 'install', 'webkit'], { cwd: home, stdio: 'inherit' });
+    insist(() => execFileSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', `playwright@${PLAYWRIGHT}`], { cwd: home, stdio: 'inherit' }));
   }
+  // It ends at once when WebKit is there.
+  insist(() => execFileSync('node', ['node_modules/playwright/cli.js', 'install', 'webkit'], { cwd: home, stdio: 'inherit' }));
   const { chromium, webkit } = createRequire(path.join(home, 'package.json'))('playwright');
   return {
     chrome: { name: 'Chrome', launch: (options) => chromium.launch({ channel: 'chrome', ...options }) },
@@ -67,6 +69,9 @@ async function wayOn(page) {
   return (await without.count()) > 0 && /Try again/.test(await main.innerText()) ? without : main;
 }
 
+/** The step that setup is on. In between two there is none. */
+const stepNow = (page) => page.evaluate(() => document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') ?? 'none');
+
 /** Waits until a step has come to rest and shows what it reads, such as the list of tools. */
 async function stepIsThere(page) {
   await page.waitForTimeout(1200);
@@ -117,6 +122,11 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
           [step, text, MAIN_BUTTON],
           { timeout: 30_000 },
         ).then((found) => found.jsonValue());
+        if (now === step) {
+          // Its work is done. The step that connects T3 then goes on by itself, so give it the time to.
+          await stepIsThere(page);
+          now = await stepNow(page);
+        }
       } catch {
         await shot(`setup-${step}-stuck`);
         throw new Error(`Step ${step}, "${title}", did not move on after "${text.trim()}". On the screen:\n${await words()}`);

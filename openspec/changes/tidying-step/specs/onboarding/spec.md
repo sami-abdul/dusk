@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Tidying Has Its Own Step
-Setup SHALL ask for the plan that runs tidying on its own step, right after the connect step. The step SHALL show the sentence "Dusk clears asks that no longer need you. Pick the plan that runs this." with the product's name, and one card per plan with its logo, its name, the model and effort that would run, and the room left in words and as a bar. With two or more plans listed, the first plan in the order tidying tries them SHALL be marked Recommended while it can run and its room is known. The plan tidying runs on now SHALL be marked as in use. The model and effort SHALL be changed behind "Change model" on the picked card.
+Setup SHALL ask for the plan that runs tidying on its own step, right after the connect step. The step SHALL show the sentence "Dusk sorts your work and clears asks that no longer need you. Pick the plan that runs this." with the product's name, and one card per plan with its logo, its name, the model and effort that would run, and the room left in words and as a bar. With two or more plans listed, the first plan in the order tidying tries them SHALL be marked Recommended while it can run and its room is known. The plan tidying runs on now SHALL be marked as in use. The model and effort SHALL be changed behind "Change model" on the picked card.
 
 #### Scenario: Nothing picked in advance
 - **WHEN** the step opens in a run of setup in which no plan was agreed to, a replay of a finished setup included

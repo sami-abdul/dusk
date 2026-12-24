@@ -3321,10 +3321,6 @@ export async function lookupActiveT3Project(
   };
 }
 
-export function isValidMessageId(id: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/.test(id);
-}
-
 /** Whether a message can be looked up by this ID. T3's own ones carry `%3A` and run long, so no shape is asked for. */
 export const isMessageId = (id: string): boolean => id.length <= 1400 && sqlId(id) !== null;
 
@@ -5896,18 +5892,91 @@ export type LiveT3AskCheckResult =
   | { status: 'open'; ask: EvaluatedThreadAsk };
 
 /**
- * Single-thread live preflight check run right before `/decide`, `/take-default`, or `/reply`
- * dispatches to T3. Detects between-sync thread archival/deletion/settlement, human answers
- * already posted in T3, cancelled/deleted ask messages, and edited ask/default contents.
+ * IDs in parts that each fit one query, where every ID of a part stands `times` times. The reader takes a query as
+ * one argument, which Linux caps at 128 KiB, and answers with a thousand rows at most.
  */
-export async function checkLiveT3ThreadAskState(
+function idsPerQuery(ids: readonly string[], times: number): string[][] {
+  const parts: string[][] = [];
+  let bytes = Infinity;
+  for (const id of ids) {
+    const size = (Buffer.byteLength(id) + 4) * times;
+    if (bytes + size > 100_000 || parts.at(-1)!.length >= 150) {
+      parts.push([]);
+      bytes = 0;
+    }
+    parts.at(-1)!.push(id);
+    bytes += size;
+  }
+  return parts;
+}
+
+/** A message as the check of an ask reads it. */
+interface LiveMessage {
+  message_id: string;
+  is_ask: number;
+  role: string;
+  created_by: string | null;
+  created_at: string;
+  run_id: string | null;
+  is_streaming: number | null;
+  msg_started_at: string | null;
+  msg_queue_position: number | string | null;
+  msg_input_intent: string | null;
+  msg_status: string | null;
+  msg_deleted_at: string | null;
+  msg_cancelled_at: string | null;
+  msg_canceled_at: string | null;
+  text: string | null;
+}
+
+/**
+ * Messages of a thread as they are now. The ask keeps the ID that it was asked for by, also when the reader masks it.
+ * Null when they cannot be read.
+ */
+async function readLiveMessages(
   config: RuntimeConfig,
   threadId: string,
   askMessageId: string,
-  storedDispatches?: DispatchedReplyRecord[],
-  storedDrafts?: CollectFromT3Options['storedDrafts']
-): Promise<LiveT3AskCheckResult> {
-  if (!isValidThreadId(threadId)) return { status: 'missing_thread' };
+  which: string,
+  maxRows?: number
+): Promise<LiveMessage[] | null> {
+  const { rows, error } = await runT3Sql<LiveMessage>(
+    config,
+    `SELECT
+      m.message_id,
+      m.message_id = ${sqlId(askMessageId) ?? "''"} AS is_ask,
+      m.role,
+      json_extract(m.payload_json, '$.createdBy') AS created_by,
+      m.created_at,
+      json_extract(m.payload_json, '$.runId') AS run_id,
+      COALESCE(json_extract(m.payload_json, '$.streaming'), 0) AS is_streaming,
+      json_extract(m.payload_json, '$.startedAt') AS msg_started_at,
+      json_extract(m.payload_json, '$.queuePosition') AS msg_queue_position,
+      json_extract(m.payload_json, '$.inputIntent') AS msg_input_intent,
+      json_extract(m.payload_json, '$.status') AS msg_status,
+      json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
+      json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
+      json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
+      COALESCE(json_extract(m.payload_json, '$.text'), '') AS text
+    FROM orchestration_v2_projection_messages m
+    WHERE m.thread_id = '${threadId.replace(/'/g, "''")}' AND ${which}`,
+    maxRows
+  );
+  return error ? null : rows.map((row) => (row.is_ask ? { ...row, message_id: askMessageId } : row));
+}
+
+/** How many of a thread's newest messages an answer always looks at. */
+const LIVE_NEWEST = 120;
+
+/**
+ * A thread that can be answered, as it is now: its newest messages in their order, and the ask apart when it is older
+ * than those. Or why nothing may go out to it.
+ */
+async function readLiveThread(
+  config: RuntimeConfig,
+  threadId: string,
+  askMessageId: string
+): Promise<{ title: string | null; newest: LiveMessage[]; olderAsk: LiveMessage | null } | LiveT3AskCheckResult> {
   const esc = threadId.replace(/'/g, "''");
   const threadRes = await runT3Sql<{
     thread_id: string;
@@ -5934,139 +6003,89 @@ export async function checkLiveT3ThreadAskState(
     return { status: 'closed' };
   }
 
-  const msgRes = await runT3Sql<{
-    message_id: string;
-    role: string;
-    created_by: string | null;
-    created_at: string;
-    run_id: string | null;
-    is_streaming: number | null;
-    msg_started_at: string | null;
-    msg_queue_position: number | string | null;
-    msg_input_intent: string | null;
-    msg_status: string | null;
-    msg_deleted_at: string | null;
-    msg_cancelled_at: string | null;
-    msg_canceled_at: string | null;
-    text: string | null;
-  }>(
-    config,
-    `SELECT
-      m.message_id,
-      m.role,
-      json_extract(m.payload_json, '$.createdBy') AS created_by,
-      m.created_at,
-      json_extract(m.payload_json, '$.runId') AS run_id,
-      COALESCE(json_extract(m.payload_json, '$.streaming'), 0) AS is_streaming,
-      json_extract(m.payload_json, '$.startedAt') AS msg_started_at,
-      json_extract(m.payload_json, '$.queuePosition') AS msg_queue_position,
-      json_extract(m.payload_json, '$.inputIntent') AS msg_input_intent,
-      json_extract(m.payload_json, '$.status') AS msg_status,
-      json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
-      json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
-      json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
-      COALESCE(json_extract(m.payload_json, '$.text'), '') AS text
-    FROM orchestration_v2_projection_messages m
-    WHERE m.thread_id = '${esc}'
-    ORDER BY m.created_at DESC, m.message_id DESC
-    LIMIT 120`
+  const messages = await readLiveMessages(
+    config, threadId, askMessageId,
+    `m.message_id IN (SELECT ${sqlId(askMessageId) ?? "''"} UNION ALL SELECT message_id FROM (
+      SELECT message_id FROM orchestration_v2_projection_messages WHERE thread_id = '${esc}'
+      ORDER BY created_at DESC, message_id DESC LIMIT ${LIVE_NEWEST}))
+    ORDER BY m.created_at DESC, m.message_id DESC`
   );
-  if (msgRes.error) return { status: 'unavailable' };
-  const chronological = [...msgRes.rows].reverse();
+  if (!messages) return { status: 'unavailable' };
+  if (!messages.some((m) => m.message_id === askMessageId)) return { status: 'closed', emptyThread: messages.length === 0 };
+  messages.reverse();
+  // One more than the newest is the ask, and it stands before all of them.
+  const olderAsk = messages.length > LIVE_NEWEST ? messages.shift()! : null;
+  return { title: threadRow.title, newest: messages, olderAsk };
+}
 
-  // If the target askMessageId is older than the newest 120 messages (e.g. after 121+ neutral
-  // updates), fetch the target ask AND the complete intervening message range between the target
-  // and the newest 120 rows so we never miss an intervening answer, replacement, DONE, or
-  // cancellation. If the intervening gap is too large to cover completely, fail closed.
-  let fetchedOlderTargetAsk = false;
-  if (!chronological.some((m) => m.message_id === askMessageId) && isValidMessageId(askMessageId)) {
-    const escAsk = askMessageId.replace(/'/g, "''");
-    const selectCols = `SELECT
-        m.message_id,
-        m.role,
-        json_extract(m.payload_json, '$.createdBy') AS created_by,
-        m.created_at,
-        json_extract(m.payload_json, '$.runId') AS run_id,
-        COALESCE(json_extract(m.payload_json, '$.streaming'), 0) AS is_streaming,
-        json_extract(m.payload_json, '$.startedAt') AS msg_started_at,
-        json_extract(m.payload_json, '$.queuePosition') AS msg_queue_position,
-        json_extract(m.payload_json, '$.inputIntent') AS msg_input_intent,
-        json_extract(m.payload_json, '$.status') AS msg_status,
-        json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
-        json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
-        json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
-        COALESCE(json_extract(m.payload_json, '$.text'), '') AS text
-      FROM orchestration_v2_projection_messages m`;
-    const targetRes = await runT3Sql<(typeof msgRes.rows)[number]>(
-      config,
-      `${selectCols}
-      WHERE m.thread_id = '${esc}'
-        AND m.message_id = '${escAsk}'
-      LIMIT 1`
+/** Where a message stands in its thread. Its ID alone may be one that the reader masked like others. */
+const placeOf = (message: LiveMessage) => `${message.created_at} ${message.message_id}`;
+
+/**
+ * An ask that more messages followed than the `newest`, e.g. 121 neutral updates: what was said right before it, the
+ * ask, and the complete range between it and those, so an intervening answer, replacement, DONE or cancellation is
+ * never missed. A range too large to cover completely fails closed.
+ */
+async function readBackToAsk(
+  config: RuntimeConfig,
+  threadId: string,
+  askMessageId: string,
+  newest: readonly LiveMessage[]
+): Promise<LiveMessage[] | LiveT3AskCheckResult> {
+  const esc = threadId.replace(/'/g, "''");
+  const messages = await readLiveMessages(
+    config, threadId, askMessageId,
+    `(m.created_at, m.message_id) <= (SELECT created_at, message_id FROM orchestration_v2_projection_messages
+      WHERE thread_id = '${esc}' AND message_id = ${sqlId(askMessageId) ?? "''"})
+    ORDER BY m.created_at DESC, m.message_id DESC
+    LIMIT ${THREAD_MSG_WINDOW_SIZE}`
+  );
+  if (!messages) return { status: 'unavailable' };
+  if (!messages.length) return { status: 'closed' };
+  messages.reverse();
+  let last: LiveMessage = messages.at(-1)!;
+  const inNewest = new Set(newest.map(placeOf));
+  const seen = new Set(messages.map(placeOf));
+  const PAGE_SIZE = 500;
+  const MAX_PAGES = 6; // Up to 3,000 intervening messages before failing closed
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const fetchSize = page === MAX_PAGES - 1 ? PAGE_SIZE + 1 : PAGE_SIZE;
+    const escCursorAt = last.created_at.replace(/'/g, "''");
+    const escCursorId = last.message_id.replace(/'/g, "''");
+    const next = await readLiveMessages(
+      config, threadId, askMessageId,
+      `(
+          m.created_at > '${escCursorAt}'
+          OR (m.created_at = '${escCursorAt}' AND m.message_id > '${escCursorId}')
+        )
+      ORDER BY m.created_at ASC, m.message_id ASC
+      LIMIT ${fetchSize}`,
+      fetchSize
     );
-    if (targetRes.error) return { status: 'unavailable' };
-    if (targetRes.rows.length > 0) {
-      const targetRow = targetRes.rows[0];
-      const existingIds = new Set(chronological.map((m) => m.message_id));
-      const intervening: (typeof msgRes.rows)[number][] = [targetRow];
-      const seenInterveningIds = new Set<string>([targetRow.message_id]);
-      let cursorAt = targetRow.created_at;
-      let cursorId = targetRow.message_id;
-      let bridged = false;
-      const PAGE_SIZE = 500;
-      const MAX_PAGES = 6; // Up to 3,000 intervening messages before failing closed
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const fetchSize = page === MAX_PAGES - 1 ? PAGE_SIZE + 1 : PAGE_SIZE;
-        const escCursorAt = cursorAt.replace(/'/g, "''");
-        const escCursorId = cursorId.replace(/'/g, "''");
-        const pageRes = await runT3Sql<(typeof msgRes.rows)[number]>(
-          config,
-          `${selectCols}
-          WHERE m.thread_id = '${esc}'
-            AND (
-              m.created_at > '${escCursorAt}'
-              OR (m.created_at = '${escCursorAt}' AND m.message_id > '${escCursorId}')
-            )
-          ORDER BY m.created_at ASC, m.message_id ASC
-          LIMIT ${fetchSize}`,
-          fetchSize
-        );
-        if (pageRes.error) return { status: 'unavailable' };
-        let hitExistingWindow = false;
-        for (const row of pageRes.rows) {
-          if (existingIds.has(row.message_id)) {
-            hitExistingWindow = true;
-            break;
-          }
-          if (!seenInterveningIds.has(row.message_id)) {
-            seenInterveningIds.add(row.message_id);
-            intervening.push(row);
-          }
-        }
-        if (hitExistingWindow || pageRes.rows.length < fetchSize) {
-          bridged = true;
-          break;
-        }
-        const lastRow = pageRes.rows[pageRes.rows.length - 1];
-        cursorAt = lastRow.created_at;
-        cursorId = lastRow.message_id;
-      }
-      if (!bridged) {
-        // Intervening range between target ask and newest window exceeds the automatic verification bound; fail closed without suggesting a futile retry.
-        return { status: 'beyond_window' };
-      }
-      chronological.unshift(...intervening);
-      fetchedOlderTargetAsk = true;
+    if (!next) return { status: 'unavailable' };
+    for (const row of next) {
+      const place = placeOf(row);
+      if (inNewest.has(place)) return messages;
+      if (!seen.has(place)) messages.push(row);
+      seen.add(place);
     }
+    if (next.length < fetchSize) return messages;
+    last = next.at(-1)!;
   }
+  // Intervening range between the ask and the newest window exceeds the automatic verification bound; fail closed without suggesting a futile retry.
+  return { status: 'beyond_window' };
+}
 
+/** What says of messages whether they were cancelled, rolled back or still wait: their steps and runs. Null when it cannot be read. */
+async function readLiveDetails(config: RuntimeConfig, threadId: string, messages: readonly LiveMessage[]) {
+  const esc = threadId.replace(/'/g, "''");
   // Check optional turn_items / projection_runs cancellation/delivery metadata scoped strictly to
-  // the messages in `chronological` (chunked so large intervening ranges never hit SQL row caps)
+  // the messages (chunked so large intervening ranges never hit SQL row caps)
   // so hundreds of reasoning/tool turn_items never push a cancelled assistant message past the cap.
   const isMissingSchemaStderr = (stderr?: string) => Boolean(stderr && /no such (?:table|column)/i.test(stderr));
-  const msgIdsInScope = Array.from(new Set(chronological.map((m) => m.message_id).filter(Boolean)));
+  const msgIdsInScope = Array.from(new Set(messages.map((m) => m.message_id).filter(Boolean)));
   const runIdsInScope = Array.from(
-    new Set(chronological.map((m) => m.run_id).filter((id): id is string => Boolean(id)))
+    new Set(messages.map((m) => m.run_id).filter((id): id is string => Boolean(id)))
   );
   const tiRows: Array<{
     turn_item_id: string;
@@ -6080,10 +6099,8 @@ export async function checkLiveT3ThreadAskState(
     started_at: string | null;
     completed_at: string | null;
   }> = [];
-  const ID_CHUNK_SIZE = 150;
   let turnItemsHasTypeCol = true;
-  for (let start = 0; start < msgIdsInScope.length; start += ID_CHUNK_SIZE) {
-    const chunk = msgIdsInScope.slice(start, start + ID_CHUNK_SIZE);
+  for (const chunk of idsPerQuery(msgIdsInScope, 3)) {
     const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
     const buildTurnItemsSql = (withTypeFilter: boolean) => `SELECT
         turn_item_id,
@@ -6117,7 +6134,7 @@ export async function checkLiveT3ThreadAskState(
         1000
       );
     }
-    if (tiRes.error && !isMissingSchemaStderr(tiRes.stderr)) return { status: 'unavailable' };
+    if (tiRes.error && !isMissingSchemaStderr(tiRes.stderr)) return null;
     if (tiRes.error && isMissingSchemaStderr(tiRes.stderr)) break;
     tiRows.push(...tiRes.rows);
     for (const ti of tiRes.rows) {
@@ -6137,13 +6154,12 @@ export async function checkLiveT3ThreadAskState(
     queue_position: number | string | null;
     queue_held: number | boolean | null;
   }> = [];
-  const totalChunks = Math.max(
-    Math.ceil(msgIdsInScope.length / ID_CHUNK_SIZE),
-    Math.ceil(runIdsInScope.length / ID_CHUNK_SIZE)
-  );
-  for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
-    const msgChunk = msgIdsInScope.slice(chunkIdx * ID_CHUNK_SIZE, (chunkIdx + 1) * ID_CHUNK_SIZE);
-    const runChunk = runIdsInScope.slice(chunkIdx * ID_CHUNK_SIZE, (chunkIdx + 1) * ID_CHUNK_SIZE);
+  // One part of each goes into a query together, so each has room for half of it.
+  const msgChunks = idsPerQuery(msgIdsInScope, 2);
+  const runChunks = idsPerQuery(runIdsInScope, 2);
+  for (let chunkIdx = 0; chunkIdx < Math.max(msgChunks.length, runChunks.length); chunkIdx++) {
+    const msgChunk = msgChunks[chunkIdx] ?? [];
+    const runChunk = runChunks[chunkIdx] ?? [];
     const clauses: string[] = [];
     if (runChunk.length > 0) {
       clauses.push(`run_id IN (${runChunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
@@ -6171,10 +6187,58 @@ export async function checkLiveT3ThreadAskState(
         AND (${clauses.join(' OR ')})`,
       1000
     );
-    if (runsRes.error && !isMissingSchemaStderr(runsRes.stderr)) return { status: 'unavailable' };
+    if (runsRes.error && !isMissingSchemaStderr(runsRes.stderr)) return null;
     if (runsRes.error && isMissingSchemaStderr(runsRes.stderr)) break;
     runsRows.push(...runsRes.rows);
   }
+
+  return { steps: tiRows, runs: runsRows };
+}
+type LiveDetails = NonNullable<Awaited<ReturnType<typeof readLiveDetails>>>;
+
+/**
+ * Single-thread live preflight check run right before `/decide`, `/take-default`, or `/reply`
+ * dispatches to T3. Detects between-sync thread archival/deletion/settlement, human answers
+ * already posted in T3, cancelled/deleted ask messages, and edited ask/default contents.
+ */
+export async function checkLiveT3ThreadAskState(
+  config: RuntimeConfig,
+  threadId: string,
+  askMessageId: string,
+  storedDispatches?: DispatchedReplyRecord[],
+  storedDrafts?: CollectFromT3Options['storedDrafts']
+): Promise<LiveT3AskCheckResult> {
+  if (!isValidThreadId(threadId)) return { status: 'missing_thread' };
+  let thread = await readLiveThread(config, threadId, askMessageId);
+  if ('status' in thread) return thread;
+
+  // An older ask takes several more starts of the reader, one after another. So what lies further back is read first,
+  // and then the thread, its newest messages and the ask once more. What came meanwhile counts as it does for a new ask.
+  let back: LiveMessage[] = [];
+  let backDetails: LiveDetails = { steps: [], runs: [] };
+  let before: LiveMessage[] = [];
+  if (thread.olderAsk) {
+    const found = await readBackToAsk(config, threadId, askMessageId, thread.newest);
+    if ('status' in found) return found;
+    const details = await readLiveDetails(config, threadId, found);
+    if (!details) return { status: 'unavailable' };
+    [back, backDetails, before] = [found, details, [...found, ...thread.newest]];
+    thread = await readLiveThread(config, threadId, askMessageId);
+    if ('status' in thread) return thread;
+    // So much came meanwhile that some of it may be in neither look.
+    if (placeOf(before.at(-1)!) < placeOf(thread.newest[0])) return { status: 'unavailable' };
+  }
+  const { newest, olderAsk } = thread;
+  const chronological = [
+    ...before.filter((m) => placeOf(m) < placeOf(newest[0])).map((m) => (m.is_ask ? olderAsk ?? m : m)),
+    ...newest,
+  ];
+  // Of what an agent wrote back then, the steps and runs are known. An answer that waited may have gone out meanwhile.
+  const known = new Set(back.filter((m) => m.role !== 'user'));
+  const details = await readLiveDetails(config, threadId, chronological.filter((m) => !known.has(m)));
+  if (!details) return { status: 'unavailable' };
+  const tiRows = [...backDetails.steps, ...details.steps];
+  const runsRows = [...backDetails.runs, ...details.runs];
 
   const tiByMsgId = new Map<string, (typeof tiRows)[number]>();
   const recordTurnItemForKey = (key: string, ti: (typeof tiRows)[number]) => {
@@ -6190,10 +6254,10 @@ export async function checkLiveT3ThreadAskState(
     if (ti.user_message_id) recordTurnItemForKey(ti.user_message_id, ti);
     if (ti.turn_item_id) recordTurnItemForKey(ti.turn_item_id, ti);
   }
-  const runById = new Map<string, (typeof runsRows)[number]>();
+  // Of a run that was read twice, the last word counts.
+  const runById = new Map(runsRows.map((r) => [r.run_id, r]));
   const runsByUserMsgId = new Map<string, (typeof runsRows)[number][]>();
-  for (const r of runsRows) {
-    runById.set(r.run_id, r);
+  for (const r of runById.values()) {
     if (r.user_message_id) {
       const list = runsByUserMsgId.get(r.user_message_id) ?? [];
       list.push(r);
@@ -6263,14 +6327,11 @@ export async function checkLiveT3ThreadAskState(
     });
   }
 
-  const dispatches = matchDispatchedReplies(
-    activeMessages,
-    storedDispatches,
-    !fetchedOlderTargetAsk && activeMessages.length < 120
-  );
+  // What was sent before the first of these messages is none of them.
+  const dispatches = matchDispatchedReplies(activeMessages, storedDispatches, true);
   const evalRes = await evaluateT3ThreadAsksAsync({
     threadId,
-    threadTitle: threadRow.title ?? threadId,
+    threadTitle: thread.title ?? threadId,
     messages: activeMessages,
     dispatches,
     nameDraft: draftNames(threadId, storedDrafts),
@@ -6278,7 +6339,7 @@ export async function checkLiveT3ThreadAskState(
   const liveAsk = evalRes.unresolvedAsks.find(
     (a) => a.messageId === askMessageId || a.mergedMessageIds.has(askMessageId)
   );
-  if (!liveAsk) return { status: 'closed', emptyThread: chronological.length === 0 };
+  if (!liveAsk) return { status: 'closed' };
   return { status: 'open', ask: liveAsk };
 }
 

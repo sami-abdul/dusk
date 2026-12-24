@@ -7,7 +7,7 @@ import { PARTS, versionIn } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
-import { answers, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, otherCopyAt, servicesOf, start, stop, SYSTEMCTL, waitUntilItAnswers } from './running.mjs';
+import { answers, canServe, closedFolder, howItRuns, keepRunning, lastWords, MAC, otherCopy, otherCopyAt, servicesOf, start, stop, waitUntilItAnswers } from './running.mjs';
 import { address, saveSettings } from './settings.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -44,9 +44,6 @@ async function portProblem(where, given) {
   while (free < 65535 && !(await isFree({ ...where, port: free }))) free++;
   return `Another program already uses port ${where.port}. Stop it, or use another port: ${command(ROOT, `install.sh${chosen({ ...given, port: free })}`)}`;
 }
-
-/** Whether this computer starts a program at every login without an administrator. */
-const canServe = () => MAC || run(SYSTEMCTL, ['--user', 'show-environment']).then(() => true, () => false);
 
 /** On Linux the programs of a user end when they log out, unless this was said once. */
 const endsAtLogout = () => !MAC && !fs.existsSync(path.join('/var/lib/systemd/linger', os.userInfo().username));

@@ -13,7 +13,7 @@ Dusk looks for each file in `~/.config/command-inbox/` first and in `~/.config/d
 `workspaces.json` is one JSON object, and each setting below is one entry in it. After a change, start Dusk again:
 
 ```bash
-sh ~/dusk/scripts/keep-running.sh install
+sh ~/dusk/scripts/keep-running.sh start
 ```
 
 If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and run `sh ~/dusk/scripts/start.sh` instead.
@@ -64,25 +64,20 @@ A GitHub account that you connect there adds the open pull requests that wait on
 | `LINEAR_API_KEY` | `linear.env` | A Linear API key |
 | `PLANE_API_KEY` | `plane.env` | A Plane API key |
 | `planeBaseUrl`, `planeWorkspaceSlug` | `workspaces.json` | Where Plane runs, and the workspace to read there |
+| `operatorEmail`, `operatorNames` | `workspaces.json` | Who you are in Plane: your email there, or a list with your name there. Without them Dusk asks Plane whose key it is |
 | `trackerSources` | a workspace | The trackers it uses: `plane`, `linear` or both |
 | `planeProjects`, `planeModules` | a workspace | Plane projects or modules that belong to it |
 | `linearTeams`, `linearProjects`, `linearInitiatives` | a workspace | Linear teams, projects or initiatives that belong to it |
 | `githubRepos`, `githubOrgs` | a workspace | Repositories, as `owner/name`, or organizations whose open pull requests belong to it |
 
+`operatorEmail` and `operatorNames` also say which messages in your [vault](#optional-tools) are yours. With `operatorEmail` set, mail there counts as yours only when it came from that address. The list in `operatorNames` takes the place of `me` and `you`, as some files call you, so keep these two in it.
+
 The lists for Plane and Linear take names, keys or IDs. An item that no list names goes to the first workspace that uses its tracker and has no such list. Dusk reads each source at most every two minutes while the screen is open.
 
 ## Optional tools
 
-Dusk needs none of these. It uses the ones it finds in their places and says nothing about the others. `GET /api/health` lists what it found under `capabilities`.
+Dusk needs neither of these, and says nothing when they are not there.
 
-| Name there | Adds | Found at | Setting |
-|---|---|---|---|
-| `quota` | How much of each plan is used, sign-in alerts and checks of the computer | `~/.config/wattson-t3` | `wattsonDir` |
-| `watch` | The state of the `t3-watch` monitor | `~/Projects/t3-watch/bin/t3-watch.js` | `t3WatchEntry` |
-| `vault` | Conversations, sign-in state and media from a local vault | the folder you name | `vaultDir` |
-| `voice` | [Dictation](features.md#dictation) | `voice/.venv` in Dusk's folder, which `uv` makes | none |
-| `lanes` | A choice between "min lane" and "max lane" in the reply field, for agents that know the two words | `~/.config/wattson-t3` | `wattsonDir` |
+**Dictation** turns what you say into a reply. [Features](features.md#dictation) says how to get it.
 
-On a computer with the `t3-history` command from the `wattson-t3` kit, Dusk reads the threads of this computer with it. `t3HistoryBin` names the command when it is not in the kit's folder. Everywhere else the threads come through T3's own interface.
-
-Without `vaultDir`, Dusk uses `~/vault` only when it holds `_index/source-sync-state.json`, the file its updater writes. `"vaultDir": ""` turns the vault off.
+**A vault** is a folder of notes in which another program of yours files your conversations. Dusk shows what it finds there in Comms. Name the folder as `vaultDir` in `workspaces.json`. Without that, Dusk uses `~/vault` when it holds `_index/source-sync-state.json`, the file that such a program writes. `"vaultDir": ""` turns the vault off.

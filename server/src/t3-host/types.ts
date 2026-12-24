@@ -82,7 +82,8 @@ export type ShellThread = z.infer<typeof shellThread>;
 export type Message = z.infer<typeof message>;
 export const provider = z.object({
   instanceId: z.string(), driver: z.string(), displayName: z.string().optional(),
-  enabled: z.boolean(), status: z.string(), auth: z.object({ status: z.string() }).optional(),
+  enabled: z.boolean(), installed: z.boolean().optional().catch(undefined), status: z.string(),
+  auth: z.object({ status: z.string() }).optional(),
   models: z.array(z.object({ slug: z.string(), name: z.string() })).default([]),
 });
 export type Provider = z.infer<typeof provider>;
@@ -91,6 +92,8 @@ export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
   userMessageId: z.string().nullish(),
+  /** T3 holds it back, as it does with all that waits when a run fails, until a person writes again. */
+  queueHeld: z.boolean().nullish(),
 });
 export type Run = z.infer<typeof run>;
 export const projection = z.object({

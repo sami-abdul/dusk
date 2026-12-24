@@ -1,0 +1,116 @@
+import type { WorkPlacePart } from '../../types.js';
+import { mayHold, type Pull, type Task, type Thread, type Work } from './facts.js';
+import { keyWords, says } from './names.js';
+import { atOnce, each, type Slices } from './slices.js';
+
+/** Where a workstream lives, or the part of that place that is its own. */
+export interface PlaceShare {
+  id: string;
+  /** Null when all of it belongs to the workstream. */
+  part: WorkPlacePart | null;
+  /** The tasks that were picked one by one. */
+  tasks?: string[];
+  /** Of a repository that others work in too, all that nobody else claims is this one's. */
+  main?: true;
+  /** Of a repository: the starts of the branches that are this one's, as in `boiler-shop/fix-the-cart`. */
+  starts?: string[];
+}
+
+interface Holder {
+  group?: string | null;
+  threads: Iterable<string>;
+  places: Iterable<PlaceShare>;
+}
+
+export interface Share {
+  threads: Thread[];
+  tasks: Task[];
+  pulls: Pull[];
+}
+
+export interface Shares<H, G> {
+  of: Map<H, Share>;
+  /** What belongs to a group and to none of its workstreams. */
+  loose: Map<G, Share>;
+}
+
+const none = (): Share => ({ threads: [], tasks: [], pulls: [] });
+const push = <K, V>(all: Map<K, V[]>, key: K, one: V) => {
+  const held = all.get(key);
+  if (held) held.push(one);
+  else all.set(key, [one]);
+};
+
+/** Who lives where, with what is needed to ask about each task. */
+function residents<H extends Holder>(work: Work, holders: readonly H[]) {
+  const at = new Map<string, { holder: H; place: PlaceShare; words: readonly string[] | null; key: string; picked: ReadonlySet<string> }[]>();
+  for (const holder of holders) {
+    for (const place of holder.places) {
+      if (!mayHold(work, holder.group, place.id)) continue;
+      const words = place.part && place.part.by !== 'chosen' ? keyWords(place.part.text) : null;
+      push(at, place.id, { holder, place, words, key: words?.join(' ') ?? '', picked: new Set(place.tasks) });
+    }
+  }
+  return at;
+}
+
+/**
+ * Who works on each task, of those that live in its project. A title that names one of them decides first, then a
+ * thread or a person that picked the task, then whoever has the whole project. Nobody is guessed.
+ */
+export function* holdTasks<H extends Holder>(work: Work, holders: readonly H[], at = residents(work, holders)): Slices<Map<string, H[]>> {
+  const held = new Map<string, H[]>();
+  yield* each(work.tasks.values(), (task) => {
+    const here = at.get(task.place) ?? [];
+    let named: H[] = [];
+    let sure = 0;
+    for (const { holder, place, words, key } of here) {
+      if (!words) continue;
+      const how = task.area !== '' && task.area === key ? 1_000 : place.part!.by === 'name' && says(task.words, words) ? key.length : 0;
+      if (how > sure) [named, sure] = [[holder], how];
+      else if (how && how === sure) named.push(holder);
+    }
+    const picking = named.length ? [] : here.filter(({ picked }) => picked.has(task.id));
+    // One can live in two parts of a project, and has a task once.
+    held.set(task.id, [...new Set(named.length ? named : (picking.length ? picking : here.filter(({ place }) => !place.part)).map(({ holder }) => holder))]);
+  });
+  return held;
+}
+
+/** Says for each workstream which threads, tasks and pull requests are in it now. `homes` has the group of each place. */
+export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[], homes: ReadonlyMap<string, G>): Slices<Shares<H, G>> {
+  const of = new Map(holders.map((holder) => [holder, none()]));
+  const loose = new Map<G, Share>();
+  const at = residents(work, holders);
+  const byTask = yield* holdTasks(work, holders, at);
+  const byThread = new Map<string, H[]>();
+  for (const holder of holders) {
+    for (const ref of holder.threads) {
+      const thread = work.threads.get(ref);
+      // The person says themself where their own thread belongs.
+      if (!thread || !(thread.own || mayHold(work, holder.group, thread.place))) continue;
+      of.get(holder)!.threads.push(thread);
+      push(byThread, ref, holder);
+    }
+  }
+  yield;
+  const put = <K extends 'tasks' | 'pulls'>(kind: K, one: Share[K][number], to: readonly H[], place: string) => {
+    const home = homes.get(place);
+    if (!to.length && home !== undefined && !loose.has(home)) loose.set(home, none());
+    const shares = to.length ? to.map((holder) => of.get(holder)!) : home === undefined ? [] : [loose.get(home)!];
+    for (const share of shares) (share[kind] as typeof one[]).push(one);
+  };
+  for (const task of work.tasks.values()) put('tasks', task, byTask.get(task.id)!, task.place);
+  yield* each(work.pulls.values(), (pull) => {
+    const here = at.get(pull.place) ?? [];
+    // Several can share a repository. What it is about decides, then who opened it, and the repository only when it is one's own.
+    const main = here.filter(({ place }) => place.main);
+    const [first = main.length === 1 ? [main[0].holder] : []] = [
+      [...pull.tasks].flatMap((id) => byTask.get(id) ?? []), here.filter(({ place }) => pull.start && place.starts?.includes(pull.start)).map(({ holder }) => holder),
+      [...pull.threads].flatMap((ref) => byThread.get(ref) ?? []),
+    ].map((all) => all.filter(({ group }) => mayHold(work, group, pull.place))).filter(({ length }) => length);
+    put('pulls', pull, [...new Set(first)], pull.place);
+  });
+  return { of, loose };
+}
+export const shareOut = <H extends Holder, G>(work: Work, holders: readonly H[], homes: ReadonlyMap<string, G>): Shares<H, G> => atOnce(sharing(work, holders, homes));

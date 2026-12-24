@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND, type MachineConnection, type SetupMap, type SetupMapMachine } from '@dusk/shared';
+import { BRAND, type MachineConnection, type RouteKind, type SetupMap, type SetupMapMachine } from '@dusk/shared';
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
 import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
@@ -74,6 +74,11 @@ describe('what step 2\'s buttons do', () => {
     expect(plan([here, withState(studio, joined), withState(attic, asleep)])).toEqual({
       main: { kind: 'connect', ids: ['env-attic'], label: 'Try again' }, without: 'Go on without Attic',
     });
+    // Another one that is on its way by itself, as after Tailscale came on, holds up none that can be connected now.
+    expect(plan([here, withState(attic, working), studio])).toEqual({
+      main: { kind: 'connect', ids: ['env-studio'], label: 'Connect Studio' }, without: 'Go on without 2 machines',
+    });
+    expect(plan([here, withState(attic, working), withState(studio, asleep)])).toMatchObject({ main: { kind: 'wait' } });
     // One that has not been tried yet comes first, and the failed one keeps its own button.
     expect(plan([here, studio, withState(attic, asleep)])).toMatchObject({
       main: { ids: ['env-studio'], label: 'Connect Studio' }, without: 'Go on without 2 machines',
@@ -132,7 +137,7 @@ describe('how a machine stands, in words', () => {
       const m = { ...withState(studio, connection), paired };
       return [machineText(m), machineButton(m)];
     };
-    expect(say(ready)).toEqual(['Not connected yet', 'Connect']);
+    expect(say(ready)).toEqual(['Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Connect']);
     expect(say(working)).toEqual(['Connecting…', null]);
     expect(say(joined, true)).toEqual(['Connected over Tailscale', null]);
     expect(say({ ...joined, route: 't3_connect' }, true)).toEqual(['Connected over T3 Connect', null]);
@@ -146,6 +151,30 @@ describe('how a machine stands, in words', () => {
     expect(say({ state: 'off', route: null, fix: null }, true)).toEqual(['Turned off.', null]);
     // This device needs no route name, because there is only one.
     expect(machineText(here)).toBe('Connected');
+    expect(machineText(newHere)).toBe('Not connected yet');
+  });
+
+  it('says before a press which way it goes, and what T3 Connect does afterwards', () => {
+    const way = (...kinds: RouteKind[]) => machineText({ ...studio, routes: kinds.map((kind) => ({ kind, origin: null })) });
+    const after = 'After that, T3 Connect works too, if it is on there.';
+    expect(way('tailscale')).toBe(`Connects over Tailscale. ${after}`);
+    expect(way('lan', 'tailscale')).toBe(`Connects over Tailscale or LAN. ${after}`);
+    // T3 has its T3 Connect address already, so the first connection needs nothing else.
+    expect(way('t3_connect', 'tailscale')).toBe('Connects over Tailscale or T3 Connect.');
+    expect(way('t3_connect')).toBe('Connects over T3 Connect.');
+    // T3 only named it so far.
+    expect(way()).toBe('Not connected yet');
+  });
+
+  it('says what takes over when the route in use stops, and which better one it switches to', () => {
+    const uses = (connection: Partial<MachineConnection>) => machineText(withState(studio, { ...joined, ...connection }));
+    expect(uses({ reserve: ['t3_connect'] })).toBe('Connected over Tailscale. T3 Connect takes over if that stops.');
+    expect(uses({ reserve: ['lan', 't3_connect'] })).toBe('Connected over Tailscale. LAN or T3 Connect takes over if that stops.');
+    expect(uses({ route: 't3_connect', better: 'tailscale' })).toBe('Connected over T3 Connect. Switches to Tailscale when that answers.');
+    expect(uses({ route: 'lan', reserve: ['t3_connect'], better: 'tailscale' }))
+      .toBe('Connected over LAN. T3 Connect takes over if that stops. Switches to Tailscale when that answers.');
+    // LAN answers already, so for the moment until it is in use it is also the one that would take over.
+    expect(uses({ route: 't3_connect', reserve: ['lan'], better: 'lan' })).toBe('Connected over T3 Connect. Switches to LAN when that answers.');
   });
 
   it('counts the connected ones, and finds a machine by its name or by the one that links to it', () => {
@@ -418,6 +447,21 @@ describe('step 2 in setup', () => {
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(2);
     expect(main(flow).plan.main.label).toBe('Connect Studio');
+  });
+
+  it('moves on once all are connected, also when one came to the list meanwhile and was connected from its row', async () => {
+    const { flow, state, set } = await atConnect([newHere]);
+    await call(main(flow).onContinue);
+    state.map = { ...state.map, machines: [...state.map.machines, studio] };
+    await later(MACHINES_MOVING_MS);
+    expect(main(flow).plan.main.label).toBe('Connect Studio');
+    await call(() => main(flow).machines.connect(['env-studio']));
+    set('env-here', { ...joined, route: 'local' });
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(2);
+    set('env-studio', joined);
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(3);
   });
 
   it('keeps what failed on screen with its reason, and goes on without it only by the button that says so', async () => {
