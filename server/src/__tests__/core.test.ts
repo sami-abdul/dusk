@@ -1964,6 +1964,28 @@ rl.on('line', (line) => {
         expect(store.getCardById(c1.id)?.status).toBe('done');
         expect(store.getCardById(c1.id)?.resolutionNote).toBe('answered_in_t3');
         expect(store.getCardById(c2.id)?.status).toBe('open');
+
+        // Undo of a Reopen leaves a card in Open that has got a newer ask since
+        const post = (url: string, payload: object) =>
+          app.inject({ method: 'POST', url, headers: { origin: 'http://127.0.0.1:8470', host: '127.0.0.1:8470' }, payload });
+        store.updateCardStatus(c2.id, 'hidden', { resolutionNote: 'hidden_by_operator' });
+        const reopened = (await post('/api/cards/batch-status', { ids: [c1.id, c2.id], status: 'open' })).json();
+        store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_batch_2',
+          threadId: 'thread-batch-ws',
+          summary: 'Batch ask two, asked again',
+          askMessageId: 'message-newer-ask',
+        });
+        const closedAgain = (await post('/api/cards/batch-restore', { entries: reopened.previousStates })).json();
+        expect([closedAgain.restoredCount, closedAgain.skippedCount]).toEqual([1, 1]);
+        const lastDone = () => store.listRecentAudit(1).map(({ summary, detail }) => [summary, detail])[0];
+        expect(lastDone()).toEqual(['Put 1 card back where it was', '1 had changed since and stayed as it was']);
+        const [first] = (await post('/api/cards/batch-status', { ids: [c1.id], status: 'open' })).json().previousStates;
+        await post('/api/cards/batch-restore', { entries: [first] });
+        expect(lastDone()).toEqual([`Put "${c1.title}" back in Closed`, null]);
+        expect(store.getCardById(c1.id)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+        expect(store.getCardById(c2.id)).toMatchObject({ status: 'open', askMessageId: 'message-newer-ask' });
       } finally {
         await app.close();
       }
