@@ -101,6 +101,37 @@ Default: wait
     expect(drafts[0].body).not.toContain('NEEDS YOU');
   });
 
+  describe('where a draft ends', () => {
+    const WORDS = 'Hi Dana, the venue is booked for Friday.';
+    const HEAD = '**Draft for Dana Reyes, WhatsApp**\n\n';
+    const ASKS = 'Needs operator: none\nDefault: none';
+    const bodies = (text: string) => extractDraftBlocks(text).map((d) => d.body);
+
+    it.each(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'])('is before the lines of %s, however they are written', (word) => {
+      for (const closing of [
+        word, `${word}\n${ASKS}`, `**${word}**\n**Needs operator:** none\n**Default:** none`, ` ${word} \r\n${ASKS}`,
+        `${word}\n\nI look again at 15:00.\n${ASKS}`, `${word}\nI look again at 15:00.`, `DONE\n${ASKS}\n\n${word}\n${ASKS}`, ASKS,
+      ]) expect(bodies(`Here it is.\n\n${HEAD}${WORDS}\n\n${closing}`), closing).toEqual([WORDS]);
+    });
+
+    it('holds for each draft before and after them, and nothing else is no draft', () => {
+      const mail = '**Draft for Dana Reyes, Email**\n\nHello Dana.';
+      expect(bodies(`${HEAD}${WORDS}\n\n${mail}\n\nRUNNING\n${ASKS}`)).toEqual([WORDS, 'Hello Dana.']);
+      expect(bodies(`${HEAD}${WORDS}\n\nRUNNING\n${ASKS}\n\n${mail}`)).toEqual([WORDS, 'Hello Dana.']);
+      expect(bodies(`${HEAD}RUNNING\n${ASKS}`)).toEqual([]);
+    });
+
+    it.each([
+      ['a line that starts with the word', 'FAILED payments are back.\nRUNNING costs stay the same.'],
+      ['a list with the word as its heading', 'The tests of today:\n\nPASSED\n- sign in\n\nFAILED\n- export\n\nMore tomorrow.'],
+      ['the word in a code block', 'The log says:\n\n```\nFAILED\n```'],
+    ])('is not at %s', (_name, words) => {
+      for (const closing of [`RUNNING\n${ASKS}`, 'RUNNING\nI look again at 15:00.', `DONE\n${ASKS}`, `Used: notes.md\n\nFAILED\n${ASKS}`]) {
+        expect(bodies(`${HEAD}${words}\n\n${closing}`), closing).toEqual([words]);
+      }
+    });
+  });
+
   it('classifies auth grants and outbound drafts with proper priority', () => {
     expect(inferCardKindAndPriority('NEEDS YOU', 'File ProductionMaintenance AWS grant', false)).toEqual({
       kind: 'auth_grant',

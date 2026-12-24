@@ -8,6 +8,7 @@ import {
   type ReplyAttachment,
 } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { NoAnswerError, unreachable } from '@/lib/reach';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
 import {
   FILES_ONLY_MESSAGE,
@@ -89,7 +90,7 @@ export function formatQueueErrorMessage(
 ): { message: string; status: number | null; timedOut: boolean; nonRetryable?: boolean } {
   if (!dispatched && !online) {
     return {
-      message: 'You are offline — messages cannot send until reconnected',
+      message: `Not sent. ${unreachable()}`,
       status: 0,
       timedOut: false,
     };
@@ -142,7 +143,7 @@ export function formatQueueErrorMessage(
       ...(isApiErr && err.retryable === false ? { nonRetryable: true } : {}),
     };
   }
-  if (status === null && /failed to fetch|networkerror|network request failed|load failed/i.test(raw)) {
+  if (err instanceof NoAnswerError) {
     return {
       message: 'Connection lost after sending — verify in the thread before retrying.',
       status: 0,
@@ -966,7 +967,7 @@ export function useMessageQueue({
 
     try {
       if (!onlineRef.current) {
-        throw new Error('You are offline — messages cannot send until reconnected');
+        throw new Error(unreachable());
       }
       dispatched = true;
 
