@@ -1,14 +1,8 @@
 import { isHostAlert } from '@dusk/shared';
-import { MachineBadge } from '@/components/environments/EnvironmentCard';
-import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
-import {
-  getCardOutboxItems,
-  useCardOutboxBadges,
-  type CardOutboxBadge,
-} from '@/components/composer/useMessageQueue';
-import { useOutboxBadges } from '@/components/composer/useOutbox';
+import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel, type SectionTone } from '@/components/SectionLabel';
@@ -18,8 +12,11 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
 import { useFinger } from '@/hooks/useMediaQuery';
-import { tomorrowMorningIso } from '@/lib/api';
+import { formatLocalTime, tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
+import { closedAt, howClosed } from '@/lib/closed-reason';
+import { plannedWords } from '@/lib/comms-words';
+import type { Source } from '@/lib/environments-api';
 import { spring } from '@/lib/springs';
 import type { CardStatus, InboxCard } from '@/lib/types';
 import {
@@ -40,19 +37,6 @@ const TAB_LABELS: Record<QueueStatusTab, string> = { open: 'Open', later: 'Later
 /** The head of the list stays low, so more of the list shows: a finger may also hit 4px above and below these. */
 const REACH = 'pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1';
 type RegisterItem = UseFluidHoverReturn['registerItem'];
-
-function hasPersistedUnconfirmedSend(card: Pick<InboxCard, 'id' | 'askMessageId'>): boolean {
-  if (typeof window === 'undefined' || !window.sessionStorage) return false;
-  try {
-    const raw = window.sessionStorage.getItem(`ci.unconfirmed.${card.id}`);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as { expectedAskMessageId?: string | null; outgoing?: unknown } | null;
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.outgoing !== 'string') return false;
-    return (parsed.expectedAskMessageId ?? null) === (card.askMessageId ?? null);
-  } catch {
-    return false;
-  }
-}
 
 function QueueRow({
   ref,
@@ -75,7 +59,7 @@ function QueueRow({
   selected: boolean;
   selectMode: boolean;
   checked: boolean;
-  /** Shown when the queue mixes workspaces. */
+  /** The group it stands in, shown when the queue mixes groups. */
   workspaceLabel: string | null;
   outboxBadge: CardOutboxBadge | null;
   registerItem: RegisterItem;
@@ -98,23 +82,31 @@ function QueueRow({
   const open = card.status === 'open';
   // An alert has no deadline, and its sender is the machine or the tool itself.
   const alert = isHostAlert(card);
-  const due = !alert && (open || card.dueAt) ? formatDueChip(card, nowMs) : null;
+  const { environmentName, stale } = card as Partial<Source>;
+  // Only a card that came over a link has a source. What this computer read by itself names no machine, and neither does its own link.
+  const source = card.metadata?.environment as Source | undefined;
+  const machine = !alert && source && !source.thisDevice ? environmentName : undefined;
+  const closed = card.status === 'done' || card.status === 'hidden';
+  const at = closed ? closedAt(card) : card.askCreatedAt;
+  const back = card.status === 'snoozed' ? card.snoozedUntil : null;
+  const deadline = formatDueChip(card, nowMs);
+  // A card in Later shows its deadline only when that passes before the card is back.
+  const due = !alert && deadline.ms !== null &&
+    (open || (back !== null && deadline.ms > nowMs && deadline.ms < Date.parse(back))) ? deadline : null;
+  // Under "Urgent" the heading says it.
+  const urgentPill = open && urgency.showPill && deadline.ms !== null;
+  const how = closed ? howClosed(card) : null;
   const trackerCount =
     card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
       ? card.metadata.trackerItemIds.length
       : 0;
-  const remainingDecisions =
-    card.kind === 'tracker_triage' && trackerCount > 0
+  const remainingDecisions = closed
+    ? 0
+    : card.kind === 'tracker_triage' && trackerCount > 0
       ? trackerCount
       : card.items.length > 1
         ? getRemainingDecisionItems(card).length
         : card.items.length;
-  const outboxUnconfirmed =
-    outboxBadge?.status === 'unconfirmed' ||
-    (outboxBadge?.status === 'failed' &&
-      getCardOutboxItems(card.id).some((item) => item.delivery === 'failed' && item.timedOut)) ||
-    (!outboxBadge && hasPersistedUnconfirmedSend(card));
-  const outboxDefiniteFailed = outboxBadge?.status === 'failed' && !outboxUnconfirmed;
 
   return (
     <motion.button
@@ -183,10 +175,18 @@ function QueueRow({
 
       <span className="relative z-10 flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-baseline justify-between gap-2">
-          <span className="truncate text-[12px] leading-[19px] text-[var(--ink-secondary)]">{cardSource(card)} {!alert && <MachineBadge item={card} />}</span>
-          <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
-            {formatElapsedShort(card.askCreatedAt, nowMs)}
+          <span className="flex min-w-0 items-baseline gap-1 text-[12px] leading-[19px] text-[var(--ink-secondary)]">
+            <span className="truncate">{cardSource(card)}</span>
+            {machine && <span className="max-w-[45%] shrink-0 truncate">· {machine}</span>}
+            {!alert && !closed && stale && <strong className="shrink-0 text-[var(--u-high-ink)]">· Out of date</strong>}
           </span>
+          <time
+            dateTime={at}
+            title={`${closed ? 'Closed' : 'Asked'} ${formatLocalTime(at)}`}
+            className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]"
+          >
+            {formatElapsedShort(at, nowMs)}
+          </time>
         </span>
         {/* One weight for every row: a bolder open row would wrap and push the list down. */}
         <span
@@ -195,7 +195,7 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {((open && urgency.showPill) || due || workspaceLabel || remainingDecisions > 1 || outboxBadge || outboxUnconfirmed) && (
+        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || outboxBadge) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge?.status === 'sending' && (
               <ToneBadge
@@ -211,7 +211,7 @@ function QueueRow({
                 {outboxBadge.count} queued
               </ToneBadge>
             )}
-            {outboxUnconfirmed && (
+            {outboxBadge?.status === 'unconfirmed' && (
               <ToneBadge
                 tone="high"
                 data-queue-outbox="unconfirmed"
@@ -220,7 +220,7 @@ function QueueRow({
                 Unconfirmed
               </ToneBadge>
             )}
-            {outboxDefiniteFailed && (
+            {outboxBadge?.status === 'failed' && (
               <ToneBadge
                 tone="urgent"
                 data-queue-outbox="failed"
@@ -229,7 +229,13 @@ function QueueRow({
                 Send failed
               </ToneBadge>
             )}
-            {open && urgency.showPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
+            {urgentPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
+            {back && (
+              <ToneBadge data-queue-back tone="neutral" numeric icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}>
+                Back {plannedWords(back, nowMs)}
+              </ToneBadge>
+            )}
+            {how && <ToneBadge data-queue-closed tone="neutral">{how}</ToneBadge>}
             {due && (
               <ToneBadge
                 data-queue-deadline
@@ -256,7 +262,7 @@ function QueueRow({
 const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
 
 /**
- * The cards of one tab in one workspace, narrowed down by a filter. Another list is another
+ * The cards of one tab in one group, narrowed down by a filter. Another list is another
  * `QueueList`, so it is there at once instead of moving its rows out of the last one.
  */
 function QueueList({
@@ -267,6 +273,7 @@ function QueueList({
   activeCardId,
   hidden,
   selectMode,
+  empty,
   row,
 }: {
   /** Where the scroll position is kept. Null while a filter narrows the list: it starts at its top. */
@@ -278,6 +285,7 @@ function QueueList({
   /** On a tablet the open card stands in place of the list. */
   hidden: boolean;
   selectMode: boolean;
+  empty: ReactNode;
   row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -339,17 +347,30 @@ function QueueList({
     keepPlace();
   }, [selectMode]);
 
-  // Cards and headings that come in above, such as after Undo, push the open row down. When it was in
-  // view it stays in view. When the person had scrolled away from it, the list stays where it is.
-  const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
-  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
-  useLayoutEffect(() => {
+  /** When the open row was in view it stays in view. When the person had scrolled away from it, the list stays where it is. */
+  const holdOpenRow = () => {
     const scroller = scrollerRef.current;
     if (!scroller?.clientHeight) return;
     const off = openRowOff();
     if (openRowInViewRef.current && !selectMode && off) scroller.scrollTop += off + Math.sign(off) * 8;
     keepPlace();
-  }, [order]);
+  };
+  const holdOpenRowRef = useRef(holdOpenRow);
+  holdOpenRowRef.current = holdOpenRow;
+
+  // Cards and headings that come in above, such as after Undo, push the open row down.
+  const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
+  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
+  useLayoutEffect(holdOpenRow, [order]);
+
+  // So does a list that loses room, such as to the bar that says that T3 is not connected, or to a smaller window.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    const watching = new ResizeObserver(() => holdOpenRowRef.current());
+    watching.observe(scroller);
+    return () => watching.disconnect();
+  }, []);
 
   let rowIndex = 0;
   const panel = TAB_ORDER.indexOf(statusTab);
@@ -364,9 +385,11 @@ function QueueList({
       className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
     >
       {cards.length === 0 ? (
-        <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
-          {selectMode ? 'No cards to select here.' : `No ${statusTab} cards in this view.`}
-        </p>
+        empty || (
+          <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
+            {selectMode ? 'No cards to select here.' : `No ${statusTab} cards in this view.`}
+          </p>
+        )
       ) : (
         <div
           ref={listRef}
@@ -432,6 +455,8 @@ export interface InboxQueueProps {
   selectedIds: Set<string>;
   selectedCount: number;
   batchBusy: boolean;
+  /** What to say of an empty list where no card can stand next to it. */
+  empty?: ReactNode;
   onToggleSelectMode: () => void;
   onToggleSelected: (id: string) => void;
   onSelectAll: (all: boolean) => void;
@@ -460,13 +485,13 @@ export function InboxQueue({
   selectedIds,
   selectedCount,
   batchBusy,
+  empty,
   onToggleSelectMode,
   onToggleSelected,
   onSelectAll,
   onBatch,
   onOpenCard,
 }: InboxQueueProps) {
-  const olderBadges = useCardOutboxBadges();
   const outboxBadges = useOutboxBadges();
   const touch = useFinger();
   const noneSelected = batchBusy || selectedCount === 0;
@@ -484,7 +509,7 @@ export function InboxQueue({
       selectMode={selectMode}
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
-      outboxBadge={outboxBadges.get(card.id) ?? olderBadges.get(card.id) ?? null}
+      outboxBadge={outboxBadges.get(card.id) ?? null}
       registerItem={registerItem}
       onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}
     />
@@ -684,6 +709,7 @@ export function InboxQueue({
           activeCardId={activeCardId}
           hidden={hiddenOnMobile}
           selectMode={selectMode}
+          empty={empty}
           row={row}
         />
       </LayoutGroup>

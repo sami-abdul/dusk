@@ -45,13 +45,14 @@ describe('what a machine says of the work on it', () => {
     expect(list.all.threads.map(({ id }) => id)).toEqual(['t2']);
   });
 
-  it('follows changes, and drops what is put away or removed', () => {
+  it('follows changes, and drops what is put away, removed or moved to another machine', () => {
     const { projects, threads } = listOf(
-      whole([project('p1'), project('p2'), project('p3')], [thread('t1'), thread('t2'), thread('t3'), thread('t4')]),
+      whole([project('p1'), project('p2'), project('p3')], ['t1', 't2', 't3', 't4', 't5'].map((id) => thread(id))),
       { kind: 'thread.updated', thread: thread('t1', { title: 'Returns' }), location: 'active' },
       { kind: 'thread.updated', thread: thread('t2'), location: 'archive' },
       { kind: 'thread.updated', thread: thread('t3', { deletedAt: '2026-12-24T09:00:00Z' }) },
       { kind: 'thread.removed', threadId: 't4' },
+      { kind: 'thread.updated', thread: thread('t5', { handoff: { state: 'departed', environmentId: 'studio', label: 'Studio' } }), location: 'active' },
       { kind: 'project.updated', project: project('p1', { title: 'Shop' }) },
       { kind: 'project.updated', project: project('p2', { archivedAt: '2026-12-24T09:00:00Z' }) },
       { kind: 'project.removed', projectId: 'p3' },
@@ -64,25 +65,25 @@ describe('what a machine says of the work on it', () => {
     const [earlier, list] = [new WorkList(), new WorkList()];
     earlier.take(whole([project('p1')], [thread('t1')]));
     list.goOnFrom(earlier);
-    expect([list.all, list.revision, list.projectOf('t1')?.id]).toEqual([earlier.all, earlier.revision, 'p1']);
+    expect([list.all, list.revision, list.threadNow('t1')?.project?.id]).toEqual([earlier.all, earlier.revision, 'p1']);
     list.take(whole([project('p1')], [thread('t2')]), true);
     expect(list.all.threads.map(({ id }) => id)).toEqual(['t2']);
     expect(list.revision).toBeGreaterThan(earlier.revision);
     expect(earlier.all.threads.map(({ id }) => id)).toEqual(['t1']);
   });
 
-  it('counts only what says something new, and knows the project that a thread is in now', () => {
+  it('counts only what says something new, and knows what a thread is called and the project that it is in now', () => {
     const list = new WorkList();
     list.take(whole([project('p1'), project('p2')], [thread('t1')]));
     const { revision } = list;
     // T3 sends a thread again for each message in it.
     list.take({ kind: 'thread.updated', thread: thread('t1', { updatedAt: '2026-12-24T10:00:00Z' }), location: 'active' });
     list.take({ kind: 'thread.removed', threadId: 'gone' });
-    expect([list.revision, list.projectOf('t1')?.id, list.projectOf('gone')]).toEqual([revision, 'p1', null]);
-    list.take({ kind: 'thread.updated', thread: thread('t1', { projectId: 'p2' }), location: 'active' });
-    expect([list.revision, list.projectOf('t1')?.id]).toEqual([revision + 1, 'p2']);
+    expect([list.revision, list.threadNow('t1')?.project?.id, list.threadNow('gone')]).toEqual([revision, 'p1', null]);
+    list.take({ kind: 'thread.updated', thread: thread('t1', { projectId: 'p2', title: 'Returns' }), location: 'active' });
+    expect([list.revision, list.threadNow('t1')]).toEqual([revision + 1, { title: 'Returns', project: expect.objectContaining({ id: 'p2' }) }]);
     list.take({ kind: 'thread.removed', threadId: 't1' });
-    expect([list.revision, list.projectOf('t1')]).toEqual([revision + 2, null]);
+    expect([list.revision, list.threadNow('t1')]).toEqual([revision + 2, null]);
   });
 
   it('says who started a thread, for whom it works, and what it works on', () => {

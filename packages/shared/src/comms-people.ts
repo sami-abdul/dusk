@@ -10,6 +10,7 @@
 import type {
   CommsChannelGroup, CommsLastLine, CommsNextMove, CommsPerson, CommsPersonConversation, CommsSendWay,
 } from './contracts/comms.js';
+import { inGroup } from './groups.js';
 import { isPendingDraft, isWaitingOnOperator } from './sorting.js';
 import type { CommsItem, CommsMessage } from './types.js';
 import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
@@ -181,8 +182,13 @@ function ownName(name: string): string {
   return [...numbers(lead), own, ...numbers(label)].join(' ');
 }
 
-/** The name in one spelling, or null when it is not one person's full name: two words or more. */
-export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
+const isNameOfItsOwn = (part: readonly string[]) => !part.every((word) => isNumber(word) || NO_NAME_OF_ITS_OWN.has(word));
+
+/**
+ * One person's name as others say it: without its label, and with the given name first. Null for words that are no such name,
+ * as in "The Boss", "Support" or "Dana & Lee".
+ */
+export function spokenName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
   // WhatsApp's mark for a name people gave themselves. It can stand behind their number. Anyone can call themselves Dana Reyes.
   if (name.length > NAME_CHARS || name.includes('~') || name.endsWith('…')) return null;
   const own = ownName(name);
@@ -190,9 +196,15 @@ export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'O
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
   if (SEVERAL_NAMES_RE.test(plain) || SEVERAL_BY_ONE_LETTER_RE.test(plain) || ARTICLE_RE.test(plain)) return null;
   const parts = nameParts(plain);
-  const names = parts.filter((part) => !part.every((word) => isNumber(word) || NO_NAME_OF_ITS_OWN.has(word)));
-  const all = parts.flat();
-  return names.length > 1 && !all.some((word) => NOT_A_NAME.has(word)) ? all.join(' ') : null;
+  const names = parts.filter(isNameOfItsOwn).length;
+  const isOneWord = parts.filter((part) => !part.every(isNumber)).length === 1;
+  return (names > 1 || (names === 1 && isOneWord)) && !parts.flat().some((word) => NOT_A_NAME.has(word)) ? plain : null;
+}
+
+/** The name in one spelling, or null when it is not one person's full name: two words or more. */
+export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
+  const parts = nameParts(spokenName(name, channelGroup) ?? '');
+  return parts.filter(isNameOfItsOwn).length > 1 ? parts.flat().join(' ') : null;
 }
 
 /** What a title sets apart. "Call Dana / Reyes Studio" names no Dana Reyes. */
@@ -252,6 +264,10 @@ export function commsSendWay(
 
 // What a log says when it does not know who wrote.
 const NO_NAME_RE = /^(?:contact|email|missive|system|teammate|unknown|whatsapp)$/i;
+/** Somebody of whom only the end of their ID is known. The words say nothing about who it is. */
+const UNNAMED_MEMBER_RE = /^Group member(?: (\d{4}))?$/;
+/** Whether a sender is one of these words. Many people can stand behind them, so they are nobody's name. */
+export const namesNobody = (sender: string): boolean => NO_NAME_RE.test(sender) || UNNAMED_MEMBER_RE.test(sender);
 
 function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean): string | null {
   const key = item.conversationKey ?? '';
@@ -265,12 +281,13 @@ function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse
     .filter((message) => !message.isOperator && message.external !== false && !message.automatedEvidence)
     .map((message) => message.sender));
   const senders = [...wrote].filter((sender) => !NO_NAME_RE.test(sender) && !isSomeoneElse(sender)).map(commsDisplayName);
-  const unnamed = new Set(senders.map((sender) => phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
-  return unnamed.size > 1 || tellsTwoPeople(senders.map((sender) => nameWords(ownName(sender)))) ? key || item.id : null;
+  const unnamed = new Set(senders.map((sender) => UNNAMED_MEMBER_RE.exec(sender)?.[1] ?? phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
+  const named = senders.filter((sender) => !UNNAMED_MEMBER_RE.test(sender));
+  return unnamed.size > 1 || tellsTwoPeople(named.map((sender) => nameWords(ownName(sender)))) ? key || item.id : null;
 }
 
 /** The other side in a mail thread's key, `email:<account>:<subject>:<address or name>`. A subject can hold colons. */
-function mailSender(key: string): string | null {
+export function mailSender(key: string): string | null {
   const rest = /^email:[^:]*:([^]*)$/.exec(key)?.[1];
   return rest?.includes(':') ? rest.slice(rest.lastIndexOf(':') + 1) : null;
 }
@@ -383,6 +400,7 @@ export function readCommsRow(
       lastActivityAt: at,
       next,
       canSend: commsSendWay(item),
+      ...(item.groupId === undefined ? {} : { groupId: item.groupId }),
       ...(putAway ? { archived: true as const } : {}),
     },
     lastLine: lastLineOf(item, name, group !== null, channelGroup, isSomeoneElse),
@@ -591,9 +609,13 @@ export function findCommsPerson(
   return null;
 }
 
-/** How many people wait on the operator, and how many have a draft to check. One person can be both. */
-export function countCommsPeople(people: readonly CommsPerson[]): { waiting: number; drafts: number; all: number } {
-  const having = (next: CommsNextMove) =>
-    people.filter((person) => person.conversations.some((conversation) => conversation.next === next)).length;
-  return { waiting: having('you'), drafts: having('draft'), all: people.length };
+/** The conversations of a person that stand in this group, or with `all` every one. */
+export const conversationsIn = ({ workspace, conversations }: CommsPerson, filter: string): readonly CommsPersonConversation[] =>
+  conversations.filter(({ groupId }) => inGroup({ workspace, groupId }, filter));
+
+/** How many people wait on the operator in this group, and how many have a draft to check. One person can be both. */
+export function countCommsPeople(people: readonly CommsPerson[], filter = 'all'): { waiting: number; drafts: number; all: number } {
+  const here = people.map((person) => conversationsIn(person, filter)).filter((conversations) => conversations.length > 0);
+  const having = (next: CommsNextMove) => here.filter((conversations) => conversations.some((one) => one.next === next)).length;
+  return { waiting: having('you'), drafts: having('draft'), all: here.length };
 }

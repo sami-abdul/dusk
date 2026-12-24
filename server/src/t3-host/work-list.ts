@@ -106,7 +106,7 @@ const thread = z.object({
   branch: maybe(text), linkedPullRequest: maybe(pull), branchPullRequest: maybe(pull), pullRequests: each(pull), issues: each(issue),
   group: maybe(z.object({ name: text })), pinnedAt: maybe(text), status: maybe(text), activeRunId: maybe(text),
   latestUserAuthoredMessageAt: maybe(text), latestUserMessageAt: maybe(text), latestRunRequestedAt: maybe(text), latestRunCompletedAt: maybe(text),
-  settledAt: maybe(text), archivedAt: maybe(text), deletedAt: maybe(text), createdAt: maybe(text),
+  settledAt: maybe(text), archivedAt: maybe(text), deletedAt: maybe(text), handoff: maybe(z.object({ state: maybe(text) })), createdAt: maybe(text),
 });
 const item = z.object({
   kind: z.string(), location: maybe(text), threadId: maybe(text), projectId: maybe(text), thread: z.unknown(), project: z.unknown(),
@@ -121,10 +121,10 @@ export function readWorkProject(raw: unknown): WorkProject | null {
   return { id, title: title.trim(), named: hasCustomTitle === true, repository: at && repositoryAt(at.canonicalKey, at.webUrl) };
 }
 
-/** A thread as T3 sends or stores it. Null for one that is put away or cannot be read. */
+/** A thread as T3 sends or stores it. Null for one that is put away, that moved to another machine or that cannot be read. */
 export function readWorkThread(raw: unknown): WorkThread | null {
   const read = thread.safeParse(raw);
-  if (!read.success || read.data.archivedAt || read.data.deletedAt) return null;
+  if (!read.success || read.data.archivedAt || read.data.deletedAt || read.data.handoff?.state === 'departed') return null;
   const { id, title, projectId, createdBy, parentThreadId, creationSource, branch, group, status, activeRunId, createdAt, ...more } = read.data;
   const pulls = new Map<string, WorkPull>();
   // One that the person took off the thread stays in T3's list with this mark, and its branch can still name it.
@@ -184,9 +184,15 @@ export class WorkList {
     this.revision = earlier.revision;
   }
 
-  /** The project that a thread is in now. */
-  projectOf(thread: string): WorkProject | null {
-    return this.projects.get(this.threads.get(thread)?.projectId ?? '') ?? null;
+  /** The repository that a project is in now. */
+  repositoryNow(projectId: string): WorkRepository | null {
+    return this.projects.get(projectId)?.repository ?? null;
+  }
+
+  /** What a thread is called now, and the project that it is in. */
+  threadNow(id: string): { title: string; project: WorkProject | null } | null {
+    const known = this.threads.get(id);
+    return known ? { title: known.title, project: this.projects.get(known.projectId ?? '') ?? null } : null;
   }
 
   get all(): Pick<MachineWork, 'projects' | 'threads'> {

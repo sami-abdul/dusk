@@ -94,4 +94,4 @@ sh ~/dusk/scripts/address.sh https://dusk.example.com
 
 ## Alerts
 
-Only a browser that would be let in gets alerts. One that signed in with a code gets them until you sign it out, also when you took it off your Tailscale network. A change of the token ends the alerts of every device. A browser that is let in again gets its alerts back when it opens Dusk.
+Only a browser that would be let in gets alerts. One that signed in with a code gets them until you sign it out, also when you took it off your Tailscale network. A change of the token ends the alerts of every device. A browser that is let in again gets its alerts back when it opens Dusk. Dusk sends alerts to the services that browser makers run for them, and to no other address.

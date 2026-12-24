@@ -113,8 +113,10 @@ interface OddRows {
 function addOddRows({ chats = [], messages = [] }: OddRows): void {
   const db = new DatabaseSync(paths.dbPath);
   const chat = db.prepare("INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE, ZSESSIONTYPE) VALUES (?, ?, 'Riley Example', ?, 0)");
-  for (const row of chats) chat.run(...row);
   const message = db.prepare('INSERT INTO ZWAMESSAGE (Z_PK, ZCHATSESSION, ZTEXT, ZMESSAGEDATE, ZISFROMME) VALUES (?, ?, ?, ?, ?)');
+  // `run` gives back the number of the new row, and Node.js 26 throws when JavaScript cannot hold it as a number.
+  for (const insert of [chat, message]) insert.setReadBigInts(true);
+  for (const row of chats) chat.run(...row);
   for (const [pk, session, text, date, own = 0] of messages) message.run(pk, session, text, date, own);
   db.close();
 }
@@ -144,6 +146,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsapp-mac-'));
   paths = {
     dbPath: path.join(dir, 'Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared', 'ChatStorage.sqlite'),
+    settingsPath: path.join(dir, 'settings.plist'),
     appPaths: [path.join(dir, 'Applications', 'WhatsApp.app')],
   };
   for (const name of ['T3_DATA_DIR', 'T3CODE_HOME', 'T3_CLI_BIN', 'COMMAND_INBOX_CONFIG']) vi.stubEnv(name, undefined);
@@ -185,10 +188,10 @@ describe('WhatsApp desktop reader', () => {
       ['Alex Example', false, 'Great. Can you confirm the price by Friday?'],
     ]);
     expect(person.messages[1].id).toBe('wa:S2');
-    // Saved name, then push name, then number; group events are skipped.
+    // Saved name, then the name they gave themselves, then number; group events are skipped.
     expect(group.messages.map((m) => [m.sender, m.text])).toEqual([
       ['Sam Saved', 'Who has the keys?'],
-      ['Pushy', '[Photo]'],
+      ['~Pushy', '[Photo]'],
       ['+15550007777', 'Can someone answer?'],
     ]);
   });

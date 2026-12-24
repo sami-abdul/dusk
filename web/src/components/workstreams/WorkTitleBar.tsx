@@ -1,5 +1,5 @@
 import { useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react';
-import { PanelRight, RefreshCw, Search, X } from 'lucide-react';
+import { LoaderCircle, PanelRight, RefreshCw, Search, X } from 'lucide-react';
 import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
 import { Tabs } from '@/components/ui/tabs';
 import { fullMoment, readWords } from '@/lib/comms-words';
@@ -20,11 +20,13 @@ export interface WorkTitleBarProps {
   onSearched: () => void;
   /** Opens the field where it is behind a button, and puts the cursor in it. */
   searchRef: Ref<{ focus: () => void }>;
-  /** When GitHub, Linear and Plane were last read. */
-  checkedAt: string | null;
+  /** When GitHub, Linear and Plane were last read. Left out while none of them is connected: the threads come by themselves. */
+  checkedAt?: string | null;
   nowMs: number;
   checking: boolean;
   onCheck: (() => void) | null;
+  /** The work is being sorted again while the list stands there. */
+  looking: { short: string; long: string } | null;
   /** Title and tabs in two rows, where there is no room for one. */
   stacked: boolean;
   /** Nothing is listed yet, so there is nothing to narrow down. */
@@ -37,7 +39,7 @@ export interface WorkTitleBarProps {
 
 /** What this page is, which workstreams it shows, and how fresh it is. */
 export function WorkTitleBar({
-  tab, counts, onTab, query, onQuery, onSearched, searchRef, checkedAt, nowMs, checking, onCheck, stacked, bare, inert, panel,
+  tab, counts, onTab, query, onQuery, onSearched, searchRef, checkedAt, nowMs, checking, onCheck, looking, stacked, bare, inert, panel,
 }: WorkTitleBarProps) {
   const field = useRef<HTMLInputElement>(null);
   const [searching, setSearching] = useState(false);
@@ -72,11 +74,21 @@ export function WorkTitleBar({
   const title = (
     <h1 className="shrink-0 text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>Workstreams</h1>
   );
+  // It stands at the open end of its row, so that nothing else moves when it comes and goes
+  const busy = looking && (
+    <span role="status" data-work-looking title={looking.long} className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[16px] text-[var(--ink-secondary)]">
+      <LoaderCircle className="size-[13px] shrink-0 animate-spin motion-reduce:animate-none" strokeWidth={1.8} aria-hidden />
+      <span aria-hidden className="truncate">{looking.short}</span>
+      <span className="sr-only">{looking.long}</span>
+    </span>
+  );
   const freshness = (
     <div data-work-read className="flex min-w-0 items-center gap-0.5">
-      <span title={fullMoment(checkedAt) || undefined} className={`min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)] ${stacked ? '' : 'max-[1240px]:hidden'}`}>
-        {checking ? 'Reading your tools' : stacked ? readWords(checkedAt, nowMs).replace(/^Last checked /, '') : readWords(checkedAt, nowMs)}
-      </span>
+      {stacked && busy ? busy : checkedAt !== undefined && (
+        <span title={fullMoment(checkedAt) || undefined} className={`min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)] ${stacked ? 'max-[359px]:hidden' : 'max-[1240px]:hidden'}`}>
+          {checking ? 'Reading your tools' : stacked ? readWords(checkedAt, nowMs).replace(/^Last checked /, '') : readWords(checkedAt, nowMs)}
+        </span>
+      )}
       {onCheck && (
         <Button type="button" variant="ghost" leadingIcon={RefreshCw} loading={checking} disabled={checking} data-work-check title="Read GitHub, Linear and Plane now" onClick={onCheck}>
           Check now
@@ -101,6 +113,7 @@ export function WorkTitleBar({
         {title}
         <div className="flex shrink-0">{tabs}</div>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-2.5">
+          {busy}
           {!bare && search('w-[168px] min-w-[110px] shrink')}
           {freshness}
           {peek}
@@ -125,7 +138,8 @@ export function WorkTitleBar({
           </div>
         </div>
       )}
-      {!bare && <div className="flex overflow-x-auto [scrollbar-width:none]">{tabs}</div>}
+      {/* The room above and below is what a finger hits around a tab, and a strip that scrolls would cut it off */}
+      {!bare && <div className="-my-1 flex overflow-x-auto py-1 [scrollbar-width:none]">{tabs}</div>}
     </div>
   );
 }

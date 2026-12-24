@@ -1,6 +1,6 @@
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -17,7 +17,6 @@ import {
   Plug,
   RefreshCw,
   SlidersHorizontal,
-  Trash2,
   XCircle,
 } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -25,18 +24,22 @@ import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { RulesSection } from '@/components/settings/RulesSection';
 import { SignedInSection } from '@/components/settings/SignedInSection';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { VoiceSection } from '@/components/settings/VoiceSection';
 import { TidyingPlanSection, type PlanChange } from '@/components/settings/TidyingPlanSection';
+import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useBringIntoView } from '@/hooks/useBringIntoView';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
-import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
+import { ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import { lazyPart } from '@/lib/chunk-recovery';
+import { readGroups } from '@/lib/groups';
 import { pr11Api } from '@/lib/pr11-api';
 import { SETTINGS_AUTOMATION_TAB } from '@dusk/shared';
 import type {
@@ -47,8 +50,9 @@ import type {
   AutomationTaskConfig,
 } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
+import { followRuns, forgetRunForTest } from '@/lib/tidy-now';
 import type { DashboardSnapshot } from '@/lib/types';
-import { sectionFromLocation, SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
+import { sectionFromLocation, SETTINGS_PARTS, SETTINGS_SECTIONS, type SettingsPart, type SettingsSectionId } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
 
 const ConnectorsView = lazyPart(() =>
@@ -133,6 +137,8 @@ const activeWrites = new Map<number, ActiveWrite>();
 const activeReads = new Set<number>();
 const supersededWrites: SupersededWrite[] = [];
 let activeView: SettingsViewSubscriber | null = null;
+/** When tidying changed elsewhere, until a read that began after that is done. */
+let changedElsewhere = '';
 
 function snapshotBusyKeys(): Set<string> {
   const keys = new Set<string>();
@@ -164,6 +170,8 @@ export function resetAutomationSettingsCoordinatorForTest(): void {
   activeReads.clear();
   supersededWrites.length = 0;
   activeView = null;
+  changedElsewhere = '';
+  forgetRunForTest();
 }
 
 function beginWrite(key: string, mutation: SettingsMutation): number {
@@ -189,7 +197,6 @@ function hasCurrentActiveRead(): boolean {
 
 function reconcileSupersededIfSettled(): void {
   if (activeWrites.size > 0 || hasCurrentActiveRead()) return;
-  if (supersededWrites.length === 0) return;
   const view = activeView;
   const current = view?.getSettings() ?? null;
   if (!view || !current) return;
@@ -199,7 +206,10 @@ function reconcileSupersededIfSettled(): void {
       ? current.tasks.some((task) => task.lastStatus === 'running')
       : !matchesPatch(current, entry.mutation)
   );
-  if (!needsRefresh) return;
+  if (!needsRefresh) {
+    if (changedElsewhere > (current.updatedAt ?? '')) readQuietly();
+    return;
+  }
   const unmatchedUncertain = changes.find(
     (entry) =>
       entry.outcome === 'uncertain' &&
@@ -215,11 +225,13 @@ function reconcileSupersededIfSettled(): void {
 
 async function loadAutomationSettings(
   pending?: PendingSave,
-  opts?: { keepExistingNotice?: boolean }
+  /** `quiet` leaves the page as it is when the read fails. */
+  opts?: { keepExistingNotice?: boolean; quiet?: boolean }
 ): Promise<void> {
   const readSeq = ++nextSettingsSeq;
   latestReadSeq = readSeq;
   activeReads.add(readSeq);
+  const known = changedElsewhere;
   // Kept from the start, so a read that overtakes this check can take it over.
   if (pending) activePendingVerify = pending;
   if (!opts?.keepExistingNotice) {
@@ -240,6 +252,7 @@ async function loadAutomationSettings(
       reconcileSupersededIfSettled();
       return;
     }
+    if (changedElsewhere === known) changedElsewhere = '';
     const view = activeView;
     if (!view) return;
     view.applySettings(data);
@@ -271,8 +284,14 @@ async function loadAutomationSettings(
       reconcileSupersededIfSettled();
       return;
     }
+    // The next state names it again.
+    if (changedElsewhere === known) changedElsewhere = '';
     const view = activeView;
     if (!view) return;
+    if (opts?.quiet) {
+      reconcileSupersededIfSettled();
+      return;
+    }
     const detail = err instanceof Error ? err.message : 'Server unavailable';
     if (pending) activePendingVerify = pending;
     view.setNotice({
@@ -288,6 +307,18 @@ async function loadAutomationSettings(
 
 /** Reads the settings again for the page itself. A save that is not confirmed yet is still checked, and its Retry stays. */
 const reloadAutomationSettings = () => void loadAutomationSettings(activePendingVerify ?? undefined);
+
+const readQuietly = () => void loadAutomationSettings(activePendingVerify ?? undefined, { keepExistingNotice: true, quiet: true });
+
+/**
+ * Reads them again, without a word, because they changed elsewhere. What the page itself reads or saves comes first. A
+ * run saves no setting and can take minutes, so it holds nothing back.
+ */
+function followAutomationSettings(changedAt: string): void {
+  changedElsewhere = changedAt;
+  const saving = [...activeWrites.values()].some((write) => write.mutation !== 'run');
+  if (!saving && !hasCurrentActiveRead()) readQuietly();
+}
 
 async function saveAutomationPatch(
   key: string,
@@ -357,67 +388,65 @@ async function saveAutomationPatch(
   await loadAutomationSettings({ patch, retry });
 }
 
-async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
-  const key = task ? `run-task:${task.id}` : 'run-all';
-  if (hasActiveWriteForKey(key)) return;
-  activeView?.clearConfirmation(key);
-  const writeSeq = beginWrite(key, 'run');
-  let runResult: Awaited<ReturnType<typeof pr11Api.runAllAutomation>> | null = null;
-  let runError: unknown = null;
+type RunResult = Awaited<ReturnType<typeof pr11Api.runAllAutomation>>;
 
-  try {
-    runResult = await (task ? pr11Api.runAutomationTask(task.id) : pr11Api.runAllAutomation());
-  } catch (err) {
-    runError = err;
-  } finally {
-    activeWrites.delete(writeSeq);
-    syncBusyKeys();
-  }
-
-  const superseded = writeSeq !== latestWriteSeq;
-  if (superseded) {
-    supersededWrites.push({
-      seq: writeSeq,
-      mutation: 'run',
-      outcome: runResult ? 'succeeded' : 'uncertain',
-    });
+/** Takes in what a run changed here. False when something newer was saved meanwhile, which then counts. */
+function takeInRun(writeSeq: number, result: RunResult | null, error: unknown): boolean {
+  activeWrites.delete(writeSeq);
+  syncBusyKeys();
+  if (writeSeq !== latestWriteSeq) {
+    supersededWrites.push({ seq: writeSeq, mutation: 'run', outcome: result ? 'succeeded' : 'uncertain' });
     reconcileSupersededIfSettled();
-    return;
+    return false;
   }
-
-  if (runResult) {
+  if (result) {
     lastWriteAppliedSeq = ++nextSettingsSeq;
     activePendingVerify = null;
     activeView?.setNotice(null);
-    activeView?.applySettings(runResult.settings);
-    activeView?.onSnapshot(runResult.snapshot);
-    if (!runResult.runs.length || (task && runResult.settings.tasks.some(({ id, waitsFor }) => id === task.id && waitsFor))) {
-      // Nothing could run. An older window offers a press on a part that has to wait.
-      toast.info(task?.label ?? 'Tidying', { description: runResult.summary });
-    } else if (runResult.runs.every((run) => run.status === 'skipped')) {
-      activeView?.setConfirmation(key, 'Skipped', 'high');
-      toast.info('Tidying is running already', { description: runResult.summary });
-    } else if (runResult.runs.some((run) => run.status === 'skipped')) {
-      // The scheduled run is still at one part, and this one did the others.
-      activeView?.setConfirmation(key, 'Completed');
-      toast.info('Part of tidying was running already', { description: runResult.summary });
-    } else {
-      activeView?.setConfirmation(key, task ? 'Ran now' : 'Completed');
-      // The result says what came of it, which can be that tidying is off and nothing was done.
-      toast.success(task?.label ?? 'Tidying', { description: runResult.summary });
-    }
-    reconcileSupersededIfSettled();
+    activeView?.applySettings(result.settings);
+  }
+  // A rejected run can still have changed task history. Never apply its response.
+  if (!result && error instanceof ApiError && error.status === 200) void loadAutomationSettings();
+  else reconcileSupersededIfSettled();
+  return true;
+}
+
+// "Tidy now" changes what stands here too, whichever of its buttons was pressed.
+followRuns(() => {
+  const writeSeq = beginWrite('run-all', 'run');
+  return (result, error) => void takeInRun(writeSeq, result, error);
+});
+
+/** Runs one part by itself. */
+async function runPart(task: AutomationTaskConfig): Promise<void> {
+  const key = `run-task:${task.id}`;
+  if (hasActiveWriteForKey(key)) return;
+  activeView?.clearConfirmation(key);
+  const writeSeq = beginWrite(key, 'run');
+  let runResult: RunResult | null = null;
+  let runError: unknown = null;
+  try {
+    runResult = await pr11Api.runAutomationTask(task.id);
+  } catch (err) {
+    runError = err;
+  }
+  if (!takeInRun(writeSeq, runResult, runError)) return;
+
+  if (!runResult) {
+    toast.error(`${task.label}: this did not work`, { description: runError instanceof Error ? runError.message : undefined });
     return;
   }
-
-  toast.error(task ? `${task.label}: this did not work` : 'Tidying did not work', {
-    description: runError instanceof Error ? runError.message : undefined,
-  });
-  // A rejected run can still have changed task history. Never apply its response.
-  if (runError instanceof ApiError && runError.status === 200) {
-    await loadAutomationSettings();
+  activeView?.onSnapshot(runResult.snapshot);
+  if (runResult.settings.tasks.some(({ id, waitsFor }) => id === task.id && waitsFor)) {
+    // It could not run. An older window offers a press on a part that has to wait.
+    toast.info(task.label, { description: runResult.summary });
+  } else if (runResult.run.status === 'skipped') {
+    activeView?.setConfirmation(key, 'Skipped', 'high');
+    toast.info('Tidying is running already', { description: runResult.summary });
   } else {
-    reconcileSupersededIfSettled();
+    activeView?.setConfirmation(key, 'Ran now');
+    // The result says what came of it, which can be that tidying is off and nothing was done.
+    toast.success(task.label, { description: runResult.summary });
   }
 }
 
@@ -440,17 +469,20 @@ export interface AutomationSettingsViewProps {
   onSnapshot: (snap: DashboardSnapshot) => void;
   /** How this browser's alerts are kept coming while the page is open. */
   alerts?: RenewedAlerts;
-  onOpenHealth?: () => void;
   /** A section shown under the page header, such as the setup tour entry. */
   intro?: ReactNode;
   /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
   initialSection?: SettingsSectionId;
   /** Hears which section is on the screen. */
   onSection?: (section: SettingsSectionId) => void;
-  /** Bring the tidying plans into view once they are read, as the pick card asks. */
-  focusTidyingPlan?: boolean;
+  /** "Tidy now", as the sidebar has it. */
+  tidyNow?: TidyNow;
+  /** The part of the first tab to bring into view, as the pick card, a notice or Search asks. */
+  part?: SettingsPart | null;
   /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
   openTool?: string | null;
+  /** Goes up each time one of these three is asked for. Then an open page goes there, and keeps what was begun on it. */
+  visit?: number;
 }
 
 /**
@@ -459,7 +491,7 @@ export interface AutomationSettingsViewProps {
  *   and the recent runs
  * - Connectors: the tools, the same list as in setup
  * - Alerts: this browser, the kinds of alert and quiet hours
- * - Priority & Noise Rules management, and whether answers can be spoken
+ * - The rules for cards, and whether answers can be spoken
  */
 export function AutomationSettingsView({
   snapshot,
@@ -467,12 +499,13 @@ export function AutomationSettingsView({
   onRefreshCatalog,
   onSnapshot,
   alerts,
-  onOpenHealth,
   intro,
   initialSection,
   onSection,
-  focusTidyingPlan = false,
+  tidyNow,
+  part = null,
   openTool,
+  visit = 0,
 }: AutomationSettingsViewProps) {
   // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
@@ -486,6 +519,12 @@ export function AutomationSettingsView({
   useAgainWhenBack(Boolean(notice?.unread), () => notice?.retry?.());
   // What this page was opened for comes into view once: another tab and back mounts it again, and must not scroll.
   const [movedOn, setMovedOn] = useState(false);
+  const [visited, setVisited] = useState(visit);
+  if (visit !== visited) {
+    setVisited(visit);
+    setActiveSection(initialSection ?? 'general');
+    setMovedOn(false);
+  }
   const loading = !settings && !notice;
   const settingsRef = useRef<AutomationSettingsState | null>(settings);
   settingsRef.current = settings;
@@ -502,6 +541,8 @@ export function AutomationSettingsView({
         settingsRef.current = next;
         setSettings(next);
         setSlowLoad(false);
+        // They are here now, so a note that they could not be read is over.
+        setNotice((now) => (now?.unread ? null : now));
       },
       setNotice: (next) => {
         setNotice(next);
@@ -547,6 +588,12 @@ export function AutomationSettingsView({
     onRefreshCatalog?.(true);
   }, [providerCatalogProfile, settings?.profile, onRefreshCatalog]);
 
+  // Tidying also runs by itself and is changed in other windows. A read that fails is tried again with the next state.
+  useEffect(() => {
+    const changedAt = snapshot.tidyingUpdatedAt ?? '';
+    if (settings && changedAt > (settings.updatedAt ?? '')) followAutomationSettings(changedAt);
+  }, [snapshot, settings?.updatedAt]);
+
   const savePatch = useCallback(
     async (key: string, patch: AutomationSettingsPatch, confirmLabel = 'Saved') => {
       await saveAutomationPatch(key, patch, confirmLabel);
@@ -558,21 +605,23 @@ export function AutomationSettingsView({
   // another one.
   const savePlan = useCallback((change: PlanChange) => void savePatch('model-effort', { ...change }, 'Plan saved'), [savePatch]);
 
-  const handleRun = useCallback(async (task?: AutomationTaskConfig) => {
-    await runAutomationAction(task);
-  }, []);
+  const page = useRef<HTMLDivElement>(null);
+  // A tab that is asked for shows from its top, wherever the page was, and has the keyboard. A part or a tool then takes both.
+  useEffect(() => {
+    if (!visit || !page.current) return;
+    page.current.scrollTop = 0;
+    page.current.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+  }, [visit]);
+  // On a computer that is no Mac a note about WhatsApp stands where its row would be.
+  const place = openTool ? `[data-onb-service="${openTool}"], [data-no-${openTool}]` : part && `[${SETTINGS_PARTS[part]}]`;
+  useBringIntoView(page, movedOn ? null : place, visit);
 
-  const enabledTaskCount = useMemo(
-    () => (settings ? settings.tasks.filter((t) => t.enabled).length : 0),
-    [settings]
-  );
-
-  const runAllBusy = busyKeys.has('run-all');
   const intervalConfirm = actions.getConfirmation('interval');
   const narrow = useMediaQuery('(max-width: 480px)');
 
   return (
     <div
+      ref={page}
       data-settings-view
       // While the note below stays at the top, what the keyboard moves to stops under it, not behind it.
       className={cn('ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8', notice?.retry && 'scroll-pt-52 sm:scroll-pt-40')}
@@ -590,29 +639,13 @@ export function AutomationSettingsView({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {onOpenHealth && activeSection !== 'connections' && activeSection !== 'about' && (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="tertiary"
-                  onClick={onOpenHealth}
-                >
-                  Open Health
-                </Button>
-              )}
-              {activeSection === 'general' && (
-                <Button
-                  type="button"
-                  size="compact"
+              {activeSection === 'general' && tidyNow && (
+                <TidyNowButton
+                  {...tidyNow}
                   variant="primary"
-                  leadingIcon={Play}
-                  loading={runAllBusy}
-                  disabled={loading || !settings || enabledTaskCount === 0}
+                  disabled={loading || !settings}
                   data-run-all-automation
-                  onClick={() => void handleRun()}
-                >
-                  Tidy now
-                </Button>
+                />
               )}
             </div>
           </div>
@@ -642,9 +675,9 @@ export function AutomationSettingsView({
         <TabsPanel index={2} selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)} idPrefix="settings">
           <Suspense fallback={<SettingsSkeleton />}>
             <ConnectorsView
-              workspaces={snapshot.workspaces}
-              hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
+              groups={readGroups(snapshot)}
               openTool={movedOn ? null : openTool}
+              visit={visit}
             />
           </Suspense>
         </TabsPanel>
@@ -733,7 +766,7 @@ export function AutomationSettingsView({
         ) : settings ? (
           <>
             {/* Master Controls Card */}
-            <section className="divide-y divide-[var(--hairline)] rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]">
+            <section data-settings-tidying className="divide-y divide-[var(--hairline)] rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]">
               {/* Row 1: Master toggle */}
               <div className="flex items-center justify-between gap-4 px-5 py-4">
                 <div className="min-w-0">
@@ -768,7 +801,6 @@ export function AutomationSettingsView({
                 settings={settings}
                 saving={busyKeys.has('model-effort')}
                 saved={actions.getConfirmation('model-effort')?.label}
-                focus={focusTidyingPlan && !movedOn}
                 onSave={savePlan}
                 onReload={reloadAutomationSettings}
               />
@@ -828,7 +860,7 @@ export function AutomationSettingsView({
             </section>
 
             {/* What tidying does */}
-            <section className="space-y-3">
+            <section data-tidying-parts className="space-y-3">
               <SectionLabel count={settings.tasks.length} className="px-1">
                 What tidying does
               </SectionLabel>
@@ -910,9 +942,9 @@ export function AutomationSettingsView({
                               variant="secondary"
                               leadingIcon={Play}
                               loading={taskRunBusy}
-                              disabled={runAllBusy}
+                              disabled={busyKeys.has('run-all')}
                               data-run-task={task.id}
-                              onClick={() => void handleRun(task)}
+                              onClick={() => void runPart(task)}
                             >
                               Run now
                             </Button>
@@ -1042,88 +1074,7 @@ export function AutomationSettingsView({
           </>
         ) : null}
 
-        {/* Learned priority and noise rules */}
-        <section
-          aria-label="Priority and noise rules"
-          data-settings-rules
-          className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
-        >
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-            <SlidersHorizontal className="size-4 text-[var(--brand)]" aria-hidden />
-            Priority &amp; Noise Rules ({snapshot.rules.length})
-          </h2>
-          {snapshot.rules.length === 0 ? (
-            <p className="mt-2 text-xs leading-relaxed text-[var(--ink-tertiary)]">
-              No custom rules yet. Change a card&apos;s priority or hide noisy alerts to teach the
-              inbox.
-            </p>
-          ) : (
-            <div className="mt-3 divide-y divide-[var(--hairline)]">
-              {snapshot.rules.map((r) => (
-                <div
-                  key={r.id}
-                  data-rule-row={r.id}
-                  className="flex items-center justify-between gap-2 py-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
-                          r.ruleType === 'suppress'
-                            ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
-                            : r.ruleType === 'boost'
-                              ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
-                              : 'bg-[var(--surface-subtle)] text-[var(--ink-tertiary)]'
-                        }`}
-                      >
-                        {r.ruleType}
-                      </span>
-                      <span className="truncate font-medium text-[var(--ink)]">{r.reason}</span>
-                    </div>
-                    <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
-                      {r.matchField} = &ldquo;{r.matchValue}&rdquo;
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-pressed={r.active}
-                      aria-label={`${r.active ? 'Disable' : 'Enable'} rule ${r.reason}`}
-                      data-rule-toggle={r.id}
-                      onClick={async () => {
-                        try {
-                          const res = await api.toggleRule(r.id, !r.active);
-                          onSnapshot(res.snapshot);
-                        } catch (err) {
-                          toast.error('Rule update failed', { description: (err as Error).message });
-                        }
-                      }}
-                      className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none pointer-coarse:min-w-11 hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
-                    >
-                      {r.active ? 'On' : 'Off'}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Delete rule ${r.reason}`}
-                      data-rule-delete={r.id}
-                      onClick={async () => {
-                        try {
-                          const res = await api.deleteRule(r.id);
-                          onSnapshot(res.snapshot);
-                        } catch (err) {
-                          toast.error('Rule delete failed', { description: (err as Error).message });
-                        }
-                      }}
-                      className="grid cursor-pointer place-items-center rounded p-1 text-[var(--ink-tertiary)] outline-none pointer-coarse:min-w-11 hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
-                    >
-                      <Trash2 className="size-3.5" aria-hidden />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <RulesSection snapshot={snapshot} onSnapshot={onSnapshot} />
 
         <VoiceSection available={snapshot.voiceStatus.available} />
         </TabsPanel>

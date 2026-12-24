@@ -10,12 +10,13 @@ import {
   deriveStoredConversationKey,
   extractSnapshotClock,
   extractVaultFileDate,
+  isFromSomebodyElse,
 } from './collectors/comms.js';
 import { shownEntry } from './activity.js';
 import {
   classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
 } from './collectors/t3.js';
-import { trackerTriageContent } from './collectors/tracker-triage.js';
+import { withDueItems } from './collectors/tracker-triage.js';
 import { stampOnlyReads, type StoredTrackerRow } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
@@ -33,6 +34,7 @@ import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } f
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
+  CardStateSnapshot,
   CardStatus,
   CommsItem,
   CommsWaitReason,
@@ -87,6 +89,25 @@ function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
     Boolean(stored.messages?.some((message) => message.id === item.sourceMessageId));
 }
 
+/**
+ * How a copy compares with the stored row when it became known better since who wrote a message. Their keys and times
+ * say nothing then, and only a message that came since counts. Null when both agree on who wrote.
+ */
+function comparedByMessages(item: CommsItem, stored: CommsItem): { changed: boolean; older: boolean } | null {
+  const now = item.messages ?? [];
+  const here = new Set(now.map(({ id }) => id));
+  // A mail that was taken for the person's own stood with the one it went to. It is in a row of its writer's now.
+  const before = (stored.messages ?? []).filter(({ id, isOperator, sender }) => here.has(id) || isOperator || !isFromSomebodyElse(stored, sender));
+  const marks = new Map(before.map(({ id, isOperator }) => [id, isOperator]));
+  const agree = before.length === (stored.messages ?? []).length && now.every(({ id, isOperator }) => (marks.get(id) ?? isOperator) === isOperator);
+  if (agree || now.length === 0) return null;
+  const newer = now.slice(now.findLastIndex(({ id }) => marks.has(id)) + 1);
+  return {
+    changed: newer.some(({ isOperator }) => !isOperator),
+    older: newer.length === 0 && now.at(-1)!.id !== before.at(-1)!.id,
+  };
+}
+
 function legacyCommsEventKey(item: CommsItem): string {
   const message = item.messages?.findLast((m) => !m.isOperator);
   const id = item.sourceMessageId || message?.id;
@@ -110,15 +131,20 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
     const allInbound = msgs.filter((m) => !m.isOperator);
     if (allInbound.length > 0) {
       const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
-      inboundTexts = allInbound.map((m) => normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(m.text) : m.text));
+      inboundTexts = allInbound.map((m) => {
+        const text = m.keyText ?? m.text;
+        return normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(text) : text);
+      });
     }
   }
-  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
+  // Where only the user wrote, the words of the whole conversation count, without the names behind mentions.
+  const allTexts = msgs.some(({ keyText }) => keyText !== undefined) ? msgs.map((m) => `${m.sender}: ${m.keyText ?? m.text}`).join('\n') : item.fullText;
+  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(allTexts)];
   // Legacy rows have no source clock. Keep their source body and attention state independent
   // of the display preview and archive flag.
   const identity = id || at
     ? [id, latestId, at, contentFingerprint]
-    : [item.contact, normalizeCommsEventText(item.fullText), item.state === 'waiting'];
+    : [item.contact, normalizeCommsEventText(allTexts), item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
@@ -151,6 +177,17 @@ export function normalizeCommsChannel(raw: string): string {
 
 const idsOf = (rows: Record<string, unknown>[]): string[] => rows.map((row) => String(row.id));
 
+/** The group a stored row stands in, null when it stands in none. */
+const groupOf = (row: Record<string, unknown>) => (row.group_id ? String(row.group_id) : null);
+
+/** SQL for the rows that stand in none of these groups. What stands in no group at all is never hidden. */
+const outsideOf = (groups: readonly string[]) => `(group_id IS NULL OR group_id NOT IN (${groups.map(() => '?').join(',')}))`;
+
+/** When a card was closed, by the time that the page shows for it: `closedAt` in the web app. */
+const CLOSED_AT = `COALESCE(resolved_at, CASE status WHEN 'hidden' THEN ask_created_at ELSE updated_at END)`;
+/** Which of the cards that were closed in the same moment comes first. */
+const CLOSED_TOGETHER = 'status, score DESC, ask_created_at DESC, rowid';
+
 const archived = new WeakMap<InboxCard, InboxCard>();
 /** A closed card as the lists show it: a very long body is cut. The same card gives the same object. */
 function archivedCard(card: InboxCard): InboxCard {
@@ -158,18 +195,6 @@ function archivedCard(card: InboxCard): InboxCard {
   const cut = archived.get(card) ?? { ...card, body: card.body.slice(0, 4000) + LIST_CUT };
   archived.set(card, cut);
   return cut;
-}
-
-export interface CardStateSnapshot {
-  id: string;
-  status: CardStatus;
-  snoozedUntil: string | null;
-  resolvedAt: string | null;
-  resolutionNote: string | null;
-  expectedStatus?: CardStatus;
-  expectedSnoozedUntil?: string | null;
-  expectedResolutionNote?: string | null;
-  expectedAskMessageId?: string | null;
 }
 
 /**
@@ -214,6 +239,9 @@ export interface DraftNote {
 const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
 /** Longer than a sync takes to read T3. */
 const SYNC_READS_MS = 5 * 60_000;
+
+/** The tables whose rows stand in a group. */
+const GROUPED_TABLES = ['cards', 'comms_items', 'workstreams', 't3_projects', 'tracker_items', 'preference_rules'] as const;
 
 /** What a conversation is stored with after its ID and the time it was first seen, which never change. */
 const COMMS_COLUMNS = [
@@ -516,6 +544,14 @@ export class Store {
         PRIMARY KEY (thread_id, message_id)
       );
 
+      -- Threads of this device's T3 in which a person answered T3's own question from here, and when first and last.
+      -- T3 notes an answer that its tool or its command brings as an agent's, so only this says whose it was.
+      CREATE TABLE IF NOT EXISTS answered_t3_threads (
+        thread_id TEXT PRIMARY KEY,
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS client_request_reservations (
         request_key TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'reserved',
@@ -570,6 +606,11 @@ export class Store {
     if (!cols.some((c) => c.name === 'reopened_at')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN reopened_at TEXT');
     }
+    if (!cols.some((c) => c.name === 'task_groups_json')) {
+      // The group of each due task that a card counts. A task that is done leaves the store, and the card still names it.
+      // Only `contexts/grouping.ts` writes it.
+      this.db.exec('ALTER TABLE cards ADD COLUMN task_groups_json TEXT');
+    }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
     for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json']) {
       if (!commsCols.some((c) => c.name === column)) {
@@ -579,6 +620,18 @@ export class Store {
     const ruleCols = this.db.prepare('PRAGMA table_info(preference_rules)').all() as { name: string }[];
     if (!ruleCols.some((c) => c.name === 'workspace')) {
       this.db.exec('ALTER TABLE preference_rules ADD COLUMN workspace TEXT');
+    }
+    if (!ruleCols.some((c) => c.name === 'match_name')) {
+      this.db.exec('ALTER TABLE preference_rules ADD COLUMN match_name TEXT');
+      this.db.exec(`
+        UPDATE preference_rules SET match_name = (
+          SELECT thread_title FROM cards WHERE LOWER(thread_id) = LOWER(match_value) AND thread_title IS NOT NULL
+          ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id';
+        UPDATE preference_rules SET workspace = (
+          SELECT cards.workspace FROM cards WHERE LOWER(thread_id) = LOWER(match_value) ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id' AND workspace IS NULL;
+      `);
     }
     if (!commsCols.some((c) => c.name === 'messages_json')) {
       this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
@@ -641,6 +694,20 @@ export class Store {
       this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN resolve_on_echo INTEGER NOT NULL DEFAULT 0');
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_dispatched_replies_draft ON dispatched_replies(draft_id) WHERE draft_id IS NOT NULL');
+
+    // The group of the Workstreams page that a row stands in. Only `contexts/grouping.ts` writes it.
+    for (const table of GROUPED_TABLES) {
+      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all();
+      if (!columns.some((c) => c.name === 'group_id')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN group_id TEXT`);
+    }
+    // What each snapshot reads of every row. The group stands behind the long texts of a row, and reading past those takes long.
+    this.db.exec(`
+      DROP INDEX IF EXISTS idx_cards_listed;
+      CREATE INDEX IF NOT EXISTS idx_cards_in_lists
+        ON cards(status, updated_at, resolved_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
+      CREATE INDEX IF NOT EXISTS idx_workstreams_thread ON workstreams(thread_id);
+      CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
+    `);
 
     // Normalize legacy lowercase channel labels in comms_items
     this.db.exec(`
@@ -769,6 +836,12 @@ export class Store {
         }
       }
 
+      // A rule about a thread follows the name of the thread like its cards, so it stays out with a hidden context.
+      const rules = this.db.prepare(`SELECT id, match_name FROM preference_rules
+        WHERE match_field = 'thread_id' AND match_name IS NOT NULL AND ${retired}`).all(...ids);
+      const moveRule = this.db.prepare('UPDATE preference_rules SET workspace = ? WHERE id = ?');
+      for (const row of rules) moveRule.run(classifyWorkspace(config, String(row.match_name)), row.id);
+
       const comms = this.db.prepare(`SELECT * FROM comms_items WHERE ${retired}`).all(...ids);
       const linked = this.db.prepare(`SELECT workspace FROM workstreams WHERE thread_id = ?
         UNION ALL SELECT workspace FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed') LIMIT 1`);
@@ -822,11 +895,13 @@ export class Store {
   }
 
   /**
-   * Hidden workspaces are left out in SQL, ahead of the cap, so they never use up visible rows.
-   * Host alerts are kept whatever workspace they are filed under.
+   * Every card that waits, and those that were closed last.
+   * Hidden groups are left out in SQL, ahead of the cap, so they never use up visible rows.
+   * Host alerts are kept whatever group they are filed under. Which group a card is in never
+   * decides its place, so the order says what comes first of the same moment.
    */
-  listSnapshotCards(resolvedLimit = 60, hiddenWorkspaces: readonly string[] = []): InboxCard[] {
-    const shown = `(workspace NOT IN (${hiddenWorkspaces.map(() => '?').join(',')}) OR source_ref LIKE 'health:%')`;
+  listSnapshotCards(resolvedLimit = 60, hiddenGroups: readonly string[] = []): InboxCard[] {
+    const shown = `(${outsideOf(hiddenGroups)} OR source_ref LIKE 'health:%')`;
     const active = this.db
       .prepare(
         `SELECT id FROM cards
@@ -838,15 +913,15 @@ export class Store {
            ask_created_at ASC,
            id ASC`
       )
-      .all(...hiddenWorkspaces);
+      .all(...hiddenGroups);
     const resolved = this.db
       .prepare(
         `SELECT id FROM cards
          WHERE status IN ('done', 'hidden')
            AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit' AND ${shown}
-         ORDER BY updated_at DESC LIMIT ?`
+         ORDER BY ${CLOSED_AT} DESC, ${CLOSED_TOGETHER} LIMIT ?`
       )
-      .all(...hiddenWorkspaces, resolvedLimit);
+      .all(...hiddenGroups, resolvedLimit);
     return [
       ...this.keptCards.list(idsOf(active)),
       ...this.keptCards.list(idsOf(resolved)).map(archivedCard),
@@ -1105,6 +1180,19 @@ export class Store {
       .run(threadId, messageId, new Date().toISOString());
   }
 
+  /** A person sent T3 an answer to its own question in this thread from here. */
+  noteAnsweredThread(threadId: string, answeredAt: string): void {
+    this.db.prepare(`INSERT INTO answered_t3_threads (thread_id, first_at, last_at) VALUES (?, ?, ?)
+      ON CONFLICT (thread_id) DO UPDATE SET last_at = excluded.last_at`).run(threadId, answeredAt, answeredAt);
+  }
+
+  /** The threads of this device's T3 in which a person did that, the last one first, each with its first time. */
+  answeredThreads(): Map<string, string> {
+    const rows = this.db.prepare('SELECT thread_id, first_at FROM answered_t3_threads ORDER BY last_at DESC')
+      .all() as { thread_id: string; first_at: string }[];
+    return new Map(rows.map((row) => [row.thread_id, row.first_at]));
+  }
+
   /** The IDs of every message this server is known to have written into a thread, newest first. */
   ownT3MessageIds(threadId: string): string[] {
     const rows = this.db.prepare(
@@ -1243,7 +1331,7 @@ export class Store {
     if (status && status !== 'done') {
       const rows = this.db.prepare(
         status === 'hidden'
-          ? 'SELECT id FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC'
+          ? `SELECT id FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC, ${CLOSED_TOGETHER}`
           : `SELECT id FROM cards WHERE status = ?
              ORDER BY
                CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
@@ -1254,7 +1342,7 @@ export class Store {
       return this.keptCards.list(idsOf(rows));
     }
     const rows = status
-      ? this.db.prepare('SELECT * FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC').all(status)
+      ? this.db.prepare(`SELECT * FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC, ${CLOSED_TOGETHER}`).all(status)
       : this.db.prepare(
           `SELECT * FROM cards
            ORDER BY
@@ -1271,7 +1359,7 @@ export class Store {
   listParkedCards(): InboxCard[] {
     return this.keptCards.list(idsOf(this.db.prepare(
       `SELECT id FROM cards WHERE status = 'done' AND resolution_note = 'capped_by_per_thread_limit'
-       ORDER BY updated_at DESC, ask_created_at DESC`
+       ORDER BY updated_at DESC, ask_created_at DESC, ${CLOSED_TOGETHER}`
     ).all()));
   }
 
@@ -1401,23 +1489,29 @@ export class Store {
     return new Map(rows.map((row) => [row.thread_id, Date.parse(row.asked_at)]));
   }
 
-  /** `settledAt` is when T3 closed each thread. Without it that is now. A card opened again after that stays open. */
+  /**
+   * Closes the open cards of threads that ended in T3 or no longer count here. `settledAt` is when T3 closed each
+   * thread. Without it that is now. A card opened again after that stays open. With `keepRequests` what T3 itself waits
+   * for in them stays too, and the thread with it.
+   */
   pruneCardsForThreadIds(
     threadIds: ReadonlySet<string>,
     reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered',
-    settledAt?: ReadonlyMap<string, string>
+    settledAt?: ReadonlyMap<string, string>,
+    keepRequests = false
   ): number {
     if (!threadIds.size) return 0;
     const now = new Date().toISOString();
     return this.transaction(() => {
       const close = this.db.prepare(`UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?,
         snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')
-        AND COALESCE(reopened_at, '') <= ?`);
+        AND COALESCE(reopened_at, '') <= ?${keepRequests
+    ? " AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL AND json_extract(metadata_json, '$.environment.request') IS NOT 1" : ''}`);
       const remove = this.db.prepare('DELETE FROM workstreams WHERE thread_id = ?');
       let pruned = 0;
       for (const threadId of threadIds) {
         pruned += Number(close.run(now, reason, now, threadId, settledAt ? settledAt.get(threadId) ?? '' : now).changes);
-        remove.run(threadId);
+        if (!keepRequests) remove.run(threadId);
       }
       return pruned;
     });
@@ -1620,6 +1714,9 @@ export class Store {
         'manual_done',
         'archived_or_deleted',
       ]);
+      // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
+      const agreedWithOtherWords = Object.entries(extractDecisionProgress(existing).items).some(([idx, { choice }]) =>
+        choice === 'default' && nextItemHashes[Number(idx)] === existingItemHashes[Number(idx)] && !preservedForReopenCheck?.items[idx]);
       const hasAddedOrUpdatedUnansweredItems =
         !input.metadata.t3RuntimeRequest &&
         // A linked item reopens only when it came back at its service. A new title or reason, such
@@ -1632,7 +1729,7 @@ export class Store {
         sameAskMessageEarly &&
         !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
         input.items.length > 0 &&
-        (input.items.length > existing.items.length ||
+        (input.items.length > existing.items.length || agreedWithOtherWords ||
           nextItemHashes.some((h, idx) => existingItemHashes[idx] !== h)) &&
         (!preservedForReopenCheck ||
           input.items.some((_, idx) => !preservedForReopenCheck.items[String(idx)]));
@@ -1670,7 +1767,8 @@ export class Store {
         nextStatus === 'done' || nextStatus === 'hidden'
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
-      const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
+      const nextResolvedAt = keepStatus ? existing.resolvedAt
+        : nextStatus === 'done' || (nextStatus === 'hidden' && !restored) ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? (restored ?? existing).snoozedUntil ?? null : null;
 
@@ -1776,7 +1874,10 @@ export class Store {
     };
     // Compare the final card as it would be read, including normalized legacy
     // items and the summary of any decisions the operator has yet to answer.
-    const asCard = () => this.rowToCard({ ...columns, id, manual_priority_override: existing?.manualPriorityOverride });
+    const asCard = () => this.rowToCard({
+      ...columns, id, manual_priority_override: existing?.manualPriorityOverride,
+      group_id: existing?.groupId, task_groups_json: existing?.taskGroups && JSON.stringify(existing.taskGroups),
+    });
     if (input.metadata.answeredDecisions) Object.assign(columns, this.decisionSummaryColumns(asCard()));
     if (existing) {
       if (isDeepStrictEqual(existing, asCard())) return { card: existing, isNew: false, changed: false };
@@ -2158,19 +2259,37 @@ export class Store {
     return rows.filter((r) => r.id !== draft.id && to(r) === to(draft)).map((r) => r.full_text);
   }
 
+  /** What nobody answered on a card: all of it, what says it is about a draft, and how the drafts of its message stand. */
+  private unanswered(card: InboxCard): { left: number; aboutDrafts: number; drafts: number; waiting: number } {
+    const { items: answered } = extractDecisionProgress(card);
+    const left = card.items.filter((_, i) => !answered[i]);
+    const aboutDrafts = left.filter(({ ask }) =>
+      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+    const { drafts, waiting } = this.db.prepare(
+      `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
+       WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number; waiting: number };
+    return { left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
+  }
+
   /**
    * Whether a card asks for more than the drafts of its message: something that nobody answered and that does
    * not say it is about a draft, or more that do than there are drafts.
    */
   private asksBesideDrafts(card: InboxCard): boolean {
-    const { items: answered } = extractDecisionProgress(card);
-    const left = card.items.filter((_, i) => !answered[i]);
-    const aboutDrafts = left.filter(({ ask }) =>
-      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
-    const { drafts } = this.db.prepare(
-      `SELECT count(*) AS drafts FROM comms_items WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
-    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number };
-    return aboutDrafts.length < left.length || aboutDrafts.length > drafts;
+    const { left, aboutDrafts, drafts } = this.unanswered(card);
+    return aboutDrafts < left || aboutDrafts > drafts;
+  }
+
+  /**
+   * Whether more than one question of a card still waits. The one about a draft does not once that draft was
+   * confirmed, sent back or put away in Comms.
+   */
+  asksSeveral(card: InboxCard): boolean {
+    const { left, aboutDrafts, drafts, waiting } = this.unanswered(card);
+    // A card that shows a draft asks about it, also when no question says so.
+    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
+    return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
   }
 
   /**
@@ -3034,41 +3153,26 @@ export class Store {
     return items;
   }
 
-  /**
-   * Writes a triage card again with only the items `keep` names, from what the store holds of them,
-   * so nothing it showed of its other items stays on it, its priority included: that comes from the
-   * items it keeps and the operator's rules, as a new card's would, unless the operator set it. An
-   * item the store no longer holds cannot be described; a card none of whose items can be shows only
-   * their count.
-   */
-  private keepTrackerItems(id: string, keep: readonly string[]): void {
+  /** Writes a triage card again with only the items `keep` names, from what the store holds of them. */
+  keepTrackerItems(id: string, keep: readonly string[]): void {
     const card = this.getCardById(id);
     if (!card) return;
     const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
-    const count = `${keep.length} tracker item${keep.length === 1 ? '' : 's'} due`;
-    const content = rows.length > 0 ? trackerTriageContent(rows) : null;
-    const shown = {
-      title: content?.title ?? count,
-      summary: content?.summary ?? count,
-      ...(content ? { sender: content.sender, channel: content.channel } : {}),
-    };
-    const basePriority: Priority = content?.priority ?? 'normal';
-    const evaluated = evaluateCardWithRules({ ...card, ...shown, basePriority, priority: basePriority }, this.listRules());
-    // Positions in the old item list mean nothing in the new one.
-    const { changedItemIndices: _positions, ...metadata } = card.metadata;
+    const kept = withDueItems(card, keep, rows, this.listRules());
     this.updateCardColumns(id, {
-      ...shown,
-      body: content?.body ?? '',
-      items_json: JSON.stringify(content?.items ?? []),
-      default_deadline_pkt: content?.defaultDeadlinePkt ?? null,
-      due_at: content?.dueAt ?? null,
-      base_priority: basePriority,
-      ...(card.manualPriorityOverride ? {} : {
-        priority: evaluated.priority,
-        score: evaluated.score,
-        applied_rule_ids_json: JSON.stringify(evaluated.appliedRuleIds),
-      }),
-      metadata_json: JSON.stringify({ ...metadata, trackerItemIds: [...keep] }),
+      title: kept.title,
+      summary: kept.summary,
+      sender: kept.sender,
+      channel: kept.channel,
+      body: kept.body,
+      items_json: JSON.stringify(kept.items),
+      default_deadline_pkt: kept.defaultDeadlinePkt,
+      due_at: kept.dueAt ?? null,
+      base_priority: kept.basePriority,
+      priority: kept.priority,
+      score: kept.score,
+      applied_rule_ids_json: JSON.stringify(kept.appliedRuleIds),
+      metadata_json: JSON.stringify(kept.metadata),
       updated_at: nextCardVersion(card.updatedAt),
     });
   }
@@ -3219,6 +3323,8 @@ export class Store {
       fingerprint: String(r.fingerprint),
       kind: r.kind as InboxCard['kind'],
       workspace: String(r.workspace),
+      groupId: groupOf(r),
+      ...(r.task_groups_json ? { taskGroups: JSON.parse(String(r.task_groups_json)) } : {}),
       priority: r.priority as Priority,
       basePriority: r.base_priority as Priority,
       manualPriorityOverride: Boolean(r.manual_priority_override),
@@ -3292,11 +3398,12 @@ export class Store {
     const stored = this.db.prepare(`SELECT ${columns.join(', ')} FROM workstreams ORDER BY rowid`).all();
     if (stored.length === rows.length && JSON.stringify(stored.map((row) => Object.values(row))) === JSON.stringify(rows)) return;
     this.runInTransaction(() => {
+      const stood = this.groupsIn('workstreams');
       this.db.exec('DELETE FROM workstreams');
       const insert = this.db.prepare(
-        `INSERT INTO workstreams (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
+        `INSERT INTO workstreams (${columns.join(', ')}, group_id) VALUES (${columns.map(() => '?').join(', ')}, ?)`
       );
-      for (const row of rows) insert.run(...row);
+      for (const row of rows) insert.run(...row, stood(String(row[0]), String(row[1])));
     });
   }
 
@@ -3307,6 +3414,7 @@ export class Store {
     return rows.map((r) => ({
       id: String(r.id),
       workspace: String(r.workspace),
+      groupId: groupOf(r),
       title: String(r.title),
       threadId: String(r.thread_id),
       threadLink: String(r.thread_link),
@@ -3330,6 +3438,18 @@ export class Store {
     }));
   }
 
+  /**
+   * The group that a row stood in, for a table whose rows are written anew. Without it, those of a machine that is
+   * away would leave their group with each read. One that has another workspace now is filed from the start.
+   */
+  private groupsIn(table: (typeof GROUPED_TABLES)[number]): (id: string, workspace: string) => string | null {
+    const rows = new Map(this.db.prepare(`SELECT id, workspace, group_id FROM ${table}`).all().map((row) => [String(row.id), row]));
+    return (id, workspace) => {
+      const row = rows.get(id);
+      return row?.workspace === workspace ? groupOf(row) : null;
+    };
+  }
+
   updateWorkstreamProvider(
     threadId: string, provider: string, model: string, options?: Record<string, string>
   ): void {
@@ -3342,13 +3462,14 @@ export class Store {
 
   replaceProjects(items: T3Project[]): void {
     this.runInTransaction(() => {
+      const stood = this.groupsIn('t3_projects');
       this.db.exec('DELETE FROM t3_projects');
       const stmt = this.db.prepare(
-        `INSERT INTO t3_projects (id, title, workspace, default_provider, default_model)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO t3_projects (id, title, workspace, default_provider, default_model, group_id)
+         VALUES (?, ?, ?, ?, ?, ?)`
       );
       for (const p of items) {
-        stmt.run(p.id, p.title, p.workspace, p.defaultProvider, p.defaultModel);
+        stmt.run(p.id, p.title, p.workspace, p.defaultProvider, p.defaultModel, stood(p.id, p.workspace));
       }
     });
   }
@@ -3361,6 +3482,7 @@ export class Store {
       id: String(r.id),
       title: String(r.title),
       workspace: String(r.workspace),
+      groupId: groupOf(r),
       defaultProvider: r.default_provider ? String(r.default_provider) : null,
       defaultModel: r.default_model ? String(r.default_model) : null,
     }));
@@ -3374,7 +3496,7 @@ export class Store {
       this.changedComms.add(String(id));
       return null;
     });
-    const shown = ['workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json',
+    const shown = ['workspace', 'group_id', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json',
       'updated_at', 'conversation_key', 'wait_reason', 'last_inbound_at', 'last_activity_at', 'linked_reply_json', 'source_file'];
     const all = (row: string) => shown.map((column) => `${row}.${column}`).join(', ');
     this.db.exec(`
@@ -3492,11 +3614,19 @@ export class Store {
           ? prior.event_key
           : commsEventKey(existing))
       : null;
-    const changed = Boolean(existing && existingEventKey !== eventKey);
-    if (changed && existing && isOlderCopy(item, existing)) return;
+    const compared = existing ? comparedByMessages(item, existing) : null;
+    const changed = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
+      // A row whose messages were marked again does not know what time its newest one has in keys.
+      (existing.keyAt || existingEventKey !== commsEventKey({ ...item, keyAt: undefined })));
+    if (compared?.older ?? (changed && existing && isOlderCopy(item, existing))) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    const storedSuppression = this.getMeta(suppression);
+    let storedSuppression = this.getMeta(suppression);
+    if (!changed && storedSuppression !== null && storedSuppression === existingEventKey && storedSuppression !== eventKey) {
+      // The same messages under another key: what was settled stays settled.
+      this.setMeta(suppression, eventKey);
+      storedSuppression = eventKey;
+    }
     const suppressed = Boolean(
       inbound &&
       (storedSuppression === eventKey ||
@@ -3564,17 +3694,25 @@ export class Store {
    * when the user takes a chat out of what a local reader may read, or withdraws their permission.
    */
   deleteCommsByConversationPrefix(prefix: string, keep: ReadonlySet<string>): number {
-    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
-    const rows = this.db
-      .prepare(`SELECT id, conversation_key FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`)
-      .all(`${escaped}%`) as { id: string; conversation_key: string }[];
     let removed = 0;
-    for (const row of rows) {
-      if (keep.has(row.conversation_key)) continue;
-      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
+    for (const { id, conversationKey } of this.commsByConversationPrefix(prefix)) {
+      if (keep.has(conversationKey!)) continue;
+      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(id);
       removed++;
     }
     return removed;
+  }
+
+  commsByConversationPrefix(prefix: string): CommsItem[] {
+    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+    const rows = this.db.prepare(`SELECT * FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`).all(`${escaped}%`) as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
+  }
+
+  /** Gives a stored conversation the names that its people have now. Its state, its times and its key stay. */
+  renameCommsPeople(item: Pick<CommsItem, 'id' | 'contact' | 'subject' | 'preview' | 'fullText' | 'messages'>): void {
+    this.db.prepare('UPDATE comms_items SET contact = ?, subject = ?, preview = ?, full_text = ?, messages_json = ? WHERE id = ?')
+      .run(item.contact, item.subject, item.preview, item.fullText, JSON.stringify(item.messages ?? []), item.id);
   }
 
   markOutlookDraftSaved(id: string): void {
@@ -3740,19 +3878,48 @@ export class Store {
   }
 
   /**
+   * Goes through every stored conversation after it became known better who the person is. `repaired` returns the
+   * same object for one that stays as it is. What was put away or settled stays so.
+   */
+  repairOwnMessages(repaired: (item: CommsItem) => CommsItem): void {
+    const rows = this.db.prepare(`SELECT id FROM comms_items WHERE direction <> 'outbound_draft' AND messages_json LIKE '%"isOperator":%'`).all();
+    const write = this.db.prepare(`UPDATE comms_items SET messages_json = ?, direction = ?, state = ?, wait_reason = ?,
+      source_message_id = ?, last_inbound_at = ?, key_at = ?, event_key = ? WHERE id = ?`);
+    for (const id of idsOf(rows)) {
+      const before = this.getCommsById(id)!;
+      const item = repaired(before);
+      if (item === before) continue;
+      // A message from an account that it no longer lists waits for nothing, and gives no reason.
+      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler' ||
+        Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
+      const { direction, state, waitReason } = settled ? before : item;
+      // Without this the next read would take it for a new message, and bring back what was put away.
+      const key = commsEventKey(item);
+      const suppression = suppressionKey(before);
+      if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
+      write.run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
+        item.keyAt ?? null, key, id);
+      if (!item.linkedReply || state === before.state) continue;
+      const card = this.getCardByFingerprint(id);
+      if (state !== 'needs_reply') this.closeLinkedCommsCard(id);
+      else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
+    }
+  }
+
+  /**
    * Every conversation waiting on the operator, plus the 80 most recent others. The waiting rows
    * are never cut off, so the list always holds exactly what the Comms badge counts.
    */
-  listComms(hiddenWorkspaces: readonly string[] = []): CommsItem[] {
-    const shown = `workspace NOT IN (${hiddenWorkspaces.map(() => '?').join(',')})`;
+  listComms(hiddenGroups: readonly string[] = []): CommsItem[] {
+    const shown = outsideOf(hiddenGroups);
     const active = this.db
       .prepare(
         `SELECT id FROM comms_items
          WHERE ((direction = 'inbound' AND state = 'needs_reply')
             OR (direction = 'outbound_draft' AND state = 'pending_review')) AND ${shown}
-         ORDER BY updated_at DESC`
+         ORDER BY updated_at DESC, rowid`
       )
-      .all(...hiddenWorkspaces);
+      .all(...hiddenGroups);
     const others = this.db
       .prepare(
         `SELECT id FROM comms_items
@@ -3760,9 +3927,9 @@ export class Store {
            (direction = 'inbound' AND state = 'needs_reply')
            OR (direction = 'outbound_draft' AND state = 'pending_review')
          ) AND ${shown}
-         ORDER BY updated_at DESC LIMIT 80`
+         ORDER BY updated_at DESC, rowid LIMIT 80`
       )
-      .all(...hiddenWorkspaces);
+      .all(...hiddenGroups);
     return this.keptComms.list([...idsOf(active), ...idsOf(others)])
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -3822,13 +3989,13 @@ export class Store {
    * answered last, and archived rows are never counted. The web fallback and the default
    * `Waiting on you` tab apply the same rule.
    */
-  countActionableCommsByWorkspace(): Record<string, number> {
+  countActionableCommsByWorkspace(hiddenGroups: readonly string[] = []): Record<string, number> {
     const rows = this.db
       .prepare(
         `SELECT workspace, COUNT(*) AS n FROM comms_items
-         WHERE direction = 'inbound' AND state = 'needs_reply' GROUP BY workspace`
+         WHERE direction = 'inbound' AND state = 'needs_reply' AND ${outsideOf(hiddenGroups)} GROUP BY workspace`
       )
-      .all() as { workspace: string; n: number }[];
+      .all(...hiddenGroups) as { workspace: string; n: number }[];
     const counts: Record<string, number> = {};
     for (const r of rows) counts[r.workspace] = Number(r.n);
     return counts;
@@ -3845,6 +4012,7 @@ export class Store {
     return {
       id: String(r.id),
       workspace: String(r.workspace),
+      groupId: groupOf(r),
       channel: String(r.channel),
       direction: r.direction as CommsItem['direction'],
       state: r.state as CommsItem['state'],
@@ -4015,6 +4183,7 @@ export class Store {
     account: string | null = null
   ): void {
     this.runInTransaction(() => {
+      const stood = this.groupsIn('tracker_items');
       // A row in `keepIds` stays as it was: its item was listed, but its new answer was malformed.
       // Only its due state moves on with the day. A row with no account takes the one of the read that
       // listed it; a row read with another account keeps its own, so a change to it is still refused.
@@ -4035,8 +4204,8 @@ export class Store {
         `INSERT INTO tracker_items (
           id, source, workspace, issue_key, title, state_name, state_group, priority,
           assignee_name, owner_bucket, due_date, is_overdue, is_due_today, url, project_name, updated_at,
-          owner_scopes_json, read_account
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          owner_scopes_json, read_account, group_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const t of items) {
         stmt.run(
@@ -4057,7 +4226,8 @@ export class Store {
           t.projectName,
           t.updatedAt,
           t.ownerScopes ? storedGroups(t.ownerScopes) : null,
-          account
+          account,
+          stood(t.id, t.workspace)
         );
       }
     });
@@ -4098,6 +4268,7 @@ export class Store {
       id: String(r.id),
       source: r.source as 'linear' | 'plane',
       workspace: String(r.workspace),
+      groupId: groupOf(r),
       issueKey: String(r.issue_key),
       title: String(r.title),
       stateName: String(r.state_name),
@@ -4117,13 +4288,14 @@ export class Store {
 
   // ---- Preference rules ----
 
-  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'>): PreferenceRule {
+  /** A rule that comes back brings the time it was made: of two rules for one card, the later one wins. Returns it as stored. */
+  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'> & { createdAt?: string }): PreferenceRule {
     const id = `rule_${crypto.randomUUID().slice(0, 10)}`;
-    const now = new Date().toISOString();
+    const createdAt = input.createdAt ?? new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, group_id, match_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -4133,10 +4305,12 @@ export class Store {
         input.priorityOverride,
         input.reason,
         input.active ? 1 : 0,
-        now,
-        input.workspace ?? null
+        createdAt,
+        input.workspace ?? null,
+        input.groupId ?? null,
+        input.matchName ?? null
       );
-    return { ...input, id, createdAt: now };
+    return this.listRules().find((rule) => rule.id === id)!;
   }
 
   listRules(): PreferenceRule[] {
@@ -4146,9 +4320,11 @@ export class Store {
     return rows.map((r) => ({
       id: String(r.id),
       workspace: r.workspace == null ? null : String(r.workspace),
+      groupId: groupOf(r),
       ruleType: r.rule_type as PreferenceRule['ruleType'],
       matchField: r.match_field as PreferenceRule['matchField'],
       matchValue: String(r.match_value),
+      matchName: r.match_name == null ? null : String(r.match_name),
       priorityOverride: r.priority_override ? (r.priority_override as Priority) : null,
       reason: String(r.reason),
       active: Boolean(r.active),
@@ -4427,11 +4603,12 @@ export class Store {
 
   /**
    * Newest first, also of what happened in the same millisecond.
-   * Leaves out entries about a hidden workspace's rows. Once such a row is gone, its entries show.
+   * Leaves out entries about a hidden group's rows. Once such a row is gone, its entries show, but not those of a rule,
+   * which name what it went by. One about a thread stands where the thread does, or else where it stood last.
    * The hidden targets are one list of plain keys, which SQLite builds once and can look up fast.
    */
-  listRecentAudit(limit = 30, hiddenWorkspaces: readonly string[] = []): AuditEntry[] {
-    const hidden = hiddenWorkspaces.map(() => '(?)').join(',');
+  listRecentAudit(limit = 30, hiddenGroups: readonly string[] = []): AuditEntry[] {
+    const hidden = hiddenGroups.map(() => '(?)').join(',');
     const rows = this.db
       .prepare(
         hidden
@@ -4439,18 +4616,25 @@ export class Store {
              SELECT * FROM audit_log
              WHERE target_type || ':' || target_id NOT IN (
                SELECT 'card:' || id FROM cards
-                 WHERE workspace IN hidden AND COALESCE(source_ref, '') NOT LIKE 'health:%'
-               UNION ALL SELECT 'comms:' || id FROM comms_items WHERE workspace IN hidden
-               UNION ALL SELECT 'tracker:' || id FROM tracker_items WHERE workspace IN hidden
-               UNION ALL SELECT 'thread:' || thread_id FROM workstreams WHERE workspace IN hidden
+                 WHERE group_id IN hidden AND COALESCE(source_ref, '') NOT LIKE 'health:%'
+               UNION ALL SELECT 'comms:' || id FROM comms_items WHERE group_id IN hidden
+               UNION ALL SELECT 'tracker:' || id FROM tracker_items WHERE group_id IN hidden
+               UNION ALL SELECT 'thread:' || thread_id FROM workstreams WHERE group_id IN hidden
                UNION ALL SELECT 'thread:' || thread_id FROM cards
-                 WHERE workspace IN hidden AND thread_id IS NOT NULL
+                 WHERE group_id IN hidden AND thread_id IS NOT NULL
                    AND thread_id NOT IN (SELECT thread_id FROM workstreams)
-             )
+             ) AND (target_type <> 'rule' OR target_id IN (
+               SELECT id FROM preference_rules AS rule WHERE COALESCE(
+                 (SELECT group_id FROM workstreams WHERE match_field = 'thread_id' AND thread_id = match_value),
+                 (SELECT group_id FROM cards WHERE match_field = 'thread_id' AND thread_id = match_value
+                   ORDER BY updated_at DESC LIMIT 1),
+                 rule.group_id, ''
+               ) NOT IN hidden
+             ))
              ORDER BY created_at DESC, rowid DESC LIMIT ?`
           : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )
-      .all(...hiddenWorkspaces, limit) as Record<string, unknown>[];
+      .all(...hiddenGroups, limit) as Record<string, unknown>[];
     return rows.map((r) => shownEntry({
       id: String(r.id),
       action: String(r.action),

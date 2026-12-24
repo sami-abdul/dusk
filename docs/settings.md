@@ -23,11 +23,11 @@ If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and ru
 | `port`, `host` | Where Dusk listens. `COMMAND_INBOX_PORT` and `COMMAND_INBOX_HOST` do the same in a terminal. | `8470` and `127.0.0.1` |
 | `tailscaleUrl`, `tailscaleUsers`, `apiToken` | [Who opens Dusk from another machine](access.md) | Only this computer |
 | `t3DataDir`, `t3CliBin` | [Where T3 is](t3.md#where-dusk-looks-for-t3) | The usual places |
-| `workspaces` | Your areas of work, see below | Work and Personal |
+| `workspaces` | Your own [groups](#groups) | Work and Personal |
 
-## Workspaces
+## Groups
 
-A workspace is an area of work, such as one client or one product. **Settings** lists them all, each with a switch that shows or hides it. Workspaces with the same `context` are one line there, and are shown and hidden together:
+A group is an area of work, such as one client or one product. Dusk finds the groups of your work by itself, and you can set your own in the file. There each entry of `workspaces` is a group, and entries with the same `context` are one group together:
 
 ```json
 {
@@ -39,11 +39,9 @@ A workspace is an area of work, such as one client or one product. **Settings** 
 }
 ```
 
-What no pattern names goes to the workspace with `"fallback": true`, or to the second one when none has it. `venture` is the older name of `context` and still works. When a workspace has both, `context` wins.
+A card or a draft stands in the group of its thread's workstream, and follows when you move that. What is in no workstream goes by the patterns, and what no pattern names to the entry with `"fallback": true`, or to the second one when none has it. `venture` is the older name of `context` and still works. When an entry has both, `context` wins.
 
-Hiding a workspace takes its cards, conversations, projects and counts out of the app, and its cards send no alerts. Nothing else changes, so it is up to date when you show it again. Alerts about the computer, such as a broken connection, always show. `GET /api/snapshot?includeHidden=1` answers with the hidden rows too.
-
-In **Workstreams** you can give a project another workspace from the menu on its row. That counts for this screen only. Cards and conversations stay where they are. To undo it, pick the one marked default.
+**Settings** lists every group, each with a switch that shows or hides it. The menu of a group in **Workstreams** hides it too, and the foot of that page lists the hidden ones. Hiding one takes its cards, conversations, workstreams and counts out of the app, and its cards send no alerts. Nothing else changes, so it is up to date when you show it again. Alerts about the computer, such as a broken connection, always show. `GET /api/snapshot?includeHidden=1` answers with the hidden rows too.
 
 ## Linear, Jira, Plane and GitLab
 
@@ -55,9 +53,9 @@ A key still works, behind **Use a key instead**. You need one for Plane or GitLa
 
 ## Workstreams
 
-Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. Until you connect one there, Dusk uses the key in its key file.
+Connect Linear and Plane in **Settings** under **Connectors**, and their issues stand under the work they belong to. Until you connect one there, Dusk uses the key in its key file.
 
-A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the project their repository belongs to, or get a row for the repository. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
+A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the workstream their repository belongs to. When several workstreams use that repository, they stand in one line at the end of the group. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
 
 | Setting | Goes in | Holds |
 |---|---|---|
@@ -65,14 +63,14 @@ A GitHub account that you connect there adds the open pull requests that wait on
 | `PLANE_API_KEY` | `plane.env` | A Plane API key |
 | `planeBaseUrl`, `planeWorkspaceSlug` | `workspaces.json` | Where Plane runs, and the workspace to read there |
 | `operatorEmail`, `operatorNames` | `workspaces.json` | Who you are in Plane: your email there, or a list with your name there. Without them Dusk asks Plane whose key it is |
-| `trackerSources` | a workspace | The trackers it uses: `plane`, `linear` or both |
-| `planeProjects`, `planeModules` | a workspace | Plane projects or modules that belong to it |
-| `linearTeams`, `linearProjects`, `linearInitiatives` | a workspace | Linear teams, projects or initiatives that belong to it |
-| `githubRepos`, `githubOrgs` | a workspace | Repositories, as `owner/name`, or organizations whose open pull requests belong to it |
+| `trackerSources` | an entry of `workspaces` | The trackers it uses: `plane`, `linear` or both |
+| `planeProjects`, `planeModules` | an entry of `workspaces` | Plane projects or modules that belong to it |
+| `linearTeams`, `linearProjects`, `linearInitiatives` | an entry of `workspaces` | Linear teams, projects or initiatives that belong to it |
+| `githubRepos`, `githubOrgs` | an entry of `workspaces` | Repositories, as `owner/name`, or organizations whose open pull requests belong to it |
 
-`operatorEmail` and `operatorNames` also say which messages in your [vault](#optional-tools) are yours. With `operatorEmail` set, mail there counts as yours only when it came from that address. The list in `operatorNames` takes the place of `me` and `you`, as some files call you, so keep these two in it.
+`operatorEmail` and `operatorNames` also say which messages in [Comms](features.md#comms) are yours, next to the names Dusk learns by itself. A full name fits a longer one that begins with it, except on a mail in the vault. With `operatorEmail` set, mail counts as yours only when it came from that address or from an account you connected. The list in `operatorNames` takes the place of `me` and `you`, as some files in a [vault](#optional-tools) call you, so keep these two in it.
 
-The lists for Plane and Linear take names, keys or IDs. An item that no list names goes to the first workspace that uses its tracker and has no such list. Dusk reads each source at most every two minutes while the screen is open.
+The lists for Plane and Linear take names, keys or IDs. An item that no list names goes to the first entry that uses its tracker and has no such list. Dusk reads each source at most every two minutes while the screen is open.
 
 ## Optional tools
 

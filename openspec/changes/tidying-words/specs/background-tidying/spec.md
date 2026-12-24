@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Tidying Speaks Of Plans Only
-What a person reads about tidying in Settings, in Needs You and in the list of runs SHALL NOT mention the rules that run without a plan. While no plan is picked, it SHALL say that tidying waits for the pick and that nothing is sent to a model until then. While no plan can serve, it SHALL say so with the reason for each plan. What an earlier version stored in other words, a note, a run, the reason why one failed or a card, SHALL be shown in today's words, and a card that a person closed SHALL stay closed. A run that failed or ended early SHALL say why in plain words, with the plan and the program it runs on, and nothing about providers, subscriptions or structured responses. A run that failed because of this computer SHALL NOT send the person to T3 or to another plan.
+What a person reads about tidying in Settings, in Needs You and in the list of runs SHALL NOT mention the rules that run without a plan. While no plan is picked, it SHALL say that tidying waits for the pick and sends nothing until then. While no plan can serve, it SHALL say so with the reason for each plan. What an earlier version stored in other words, a note, a run, the reason why one failed or a card, SHALL be shown in today's words, and a card that a person closed SHALL stay closed. A run that failed or ended early SHALL say why in plain words, with the plan and the program it runs on, and nothing about providers, subscriptions or structured responses. A run that failed because of this computer SHALL NOT send the person to T3 or to another plan.
 
 #### Scenario: No plan picked
 - **WHEN** no plan is picked and one could tidy
-- **THEN** Settings and the Needs You card both say "Tidying waits for you to pick a plan. Nothing is sent to a model until you do."
+- **THEN** Settings and the Needs You card both say "Tidying waits for you to pick a plan. It sends nothing until you do."
 
 #### Scenario: No plan can serve
 - **WHEN** one plan is out of room and the other is signed out in T3

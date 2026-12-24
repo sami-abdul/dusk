@@ -171,10 +171,10 @@ describe('the Comms screen', () => {
       expect(marked([...after, mail])).toEqual([[copied.channel, true], ['Outlook', false]]);
     });
 
-    it('says nothing of it while its context is hidden', () => {
+    it('says nothing of it while its group is hidden', () => {
       copy();
-      const hiding = (...hiddenWorkspaceIds: string[]) =>
-        drawn([], { initialTab: 'all', more: { contextVisibility: { hiddenWorkspaceIds } } as never }).count('all');
+      const hiding = (...hiddenContextIds: string[]) =>
+        drawn([], { initialTab: 'all', more: { contextVisibility: { contexts: [], hiddenContextIds } } as never }).count('all');
       expect([hiding('studio'), hiding('northwind')]).toEqual([0, 1]);
     });
 
@@ -281,7 +281,7 @@ it('lists in the panel what a summary lists, so it agrees with its own status li
   const point = (text: string): CommsOpenPoint => ({ id: text, text, at: ago(HOUR), itemId: 'dana', messageId: 'dana-m1' });
   const summary = { text: 'Dana wants a day.', waitingOnYou: [point('Say whether Thursday works')], waitingOnThem: [], madeAt: ago(5), madeBy: 'Claude', upToMessageId: 'dana-m1' };
   const markup = renderToStaticMarkup(
-    <AboutPanel person={directoryOf([dana]).people[0]!} state="ready" nowMs={NOW} onRetry={() => {}} onOpen={() => {}} about={{
+    <AboutPanel person={directoryOf([dana]).people[0]!} state="ready" nowMs={NOW} onRetry={() => {}} onOpen={() => {}} onThisIsMe={null} about={{
       personId: 'dana', status: { line: 'One thing waits for you.', since: null, tone: 'attention' }, facts: [], draft: null, calls: { next: null, last: null }, work: [],
       waitingOnYou: [point('Does Thursday work?'), point('See you there')], waitingOnThem: [point('Which hall?')], summary,
     }} />
@@ -304,7 +304,7 @@ it('finds whoever was answered in the search over everything, and nobody who was
   for (const shown of [snapshot, cut]) {
     const markup = renderToStaticMarkup(
       <FluidProvider>
-        <CommandPalette open snapshot={shown} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} />
+        <CommandPalette open snapshot={shown} onClose={nothing} onNavigate={nothing} onSelectCard={nothing} onSelectComms={nothing} onSyncNow={nothing} onOpenSettings={nothing} />
       </FluidProvider>
     );
     expect(['answered', 'answered-before', 'put-away'].filter((id) => markup.includes(`data-palette-result="${id}"`))).toEqual(['answered']);
@@ -315,7 +315,7 @@ describe('what an empty place says', () => {
   const nobody = (props: Partial<ComponentProps<typeof Nobody>>) => {
     installBrowser();
     return renderToStaticMarkup(
-      <Nobody tab="waiting_on_you" counts={{ waiting_on_you: 0, drafts: 0, all: 3 }} anyone workspaceLabel={null} inNeedsYou={0}
+      <Nobody tab="waiting_on_you" counts={{ waiting_on_you: 0, drafts: 0, all: 3 }} anyone groupLabel={null} inNeedsYou={0}
         syncing={false} onTab={() => {}} onOpenNeedsYou={() => {}} {...props} />
     );
   };
@@ -323,7 +323,7 @@ describe('what an empty place says', () => {
   it('leads to the drafts when nobody waits and an agent wrote some', () => {
     expect(nobody({ counts: { waiting_on_you: 0, drafts: 2, all: 3 } })).toContain('Check 2 drafts');
     expect(nobody({})).not.toContain('data-show-drafts');
-    expect(nobody({ workspaceLabel: 'Studio' })).toContain('Nobody waits on you in Studio');
+    expect(nobody({ groupLabel: 'Studio' })).toContain('Nobody waits on you in Studio');
   });
 
   it('says where the drafts are when they are cards', () => {

@@ -3,7 +3,7 @@
  * conversations into people.
  */
 
-import type { CommsItem } from '../types.js';
+import type { CommsItem, DashboardSnapshot } from '../types.js';
 
 export const COMMS_CHANNEL_GROUPS = ['WhatsApp', 'Missive', 'Email', 'Slack', 'Calls', 'Other'] as const;
 export type CommsChannelGroup = (typeof COMMS_CHANNEL_GROUPS)[number];
@@ -37,6 +37,8 @@ export interface CommsPersonConversation {
   lastActivityAt: string | null;
   next: CommsNextMove;
   canSend: CommsSendWay;
+  /** The group it stands in, as on the Workstreams page. Null when it stands in none. */
+  groupId?: string | null;
   /** The operator put it away; an answer from here does not. Said here because the snapshot's `comms` leaves older ones out. */
   archived?: true;
 }
@@ -76,6 +78,13 @@ export interface CommsItemResponse {
   item: CommsItem;
   /** Null when there is nothing of them to list, as for a draft that was replaced and stands alone. */
   person: CommsPerson | null;
+}
+
+/** `PUT /api/comms/my-names`: the person said whether a name is theirs. */
+export interface MyNameResponse {
+  /** What they had said of that name before, for Undo. Null when nothing. */
+  before: boolean | null;
+  snapshot: DashboardSnapshot;
 }
 
 /** Something one side waits for, and the message that says so. */

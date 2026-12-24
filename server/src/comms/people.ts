@@ -4,6 +4,7 @@ import { openMessages, teamBesides, teamOrMachine } from '../collectors/comms.js
 import type { Store } from '../db.js';
 import { momentOf } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
+import { namesOf } from './own-messages.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
 const LISTED_PEOPLE = 500;
@@ -14,6 +15,8 @@ const LISTED_ON_CHANNEL = 10;
 export interface StoredRow {
   order: number;
   row: CommsRow;
+  /** The group it stands in, null when it stands in none. */
+  groupId: string | null;
   /** The oldest message stored, and the newest of each side. */
   firstAt: string | null;
   theirsAt: string | null;
@@ -35,6 +38,18 @@ interface WorkspaceRows {
 
 /** A person with all their rows, also drafts that were replaced, and what their workspace holds. */
 export type PersonDetails = { person: CommsPerson; own: StoredRow[] } & WorkspaceRows;
+
+/** The people as they are while some groups are hidden: nothing that stands in one of those is known of them. */
+interface Seen {
+  rows: StoredRow[];
+  people: CommsPerson[];
+  personOf: Map<string, string>;
+  /** The rows by person and by workspace. Made when a panel first asks. */
+  index?: { own: Map<string | undefined, StoredRow[]>; workspaces: Map<string, WorkspaceRows> };
+}
+/** One with the hidden groups left out and one with everything is all that is asked for between two changes. */
+const SEEN_KEPT = 3;
+const NOTHING_HIDDEN: ReadonlySet<string> = new Set();
 
 const isOpen = ({ next }: CommsPersonConversation) => next === 'you' || next === 'draft';
 
@@ -71,32 +86,42 @@ function listed(person: CommsPerson): CommsPerson {
  */
 export class CommsPeople {
   private readonly rows = new Map<string, StoredRow>();
-  private groups: ReturnType<typeof groupCommsRows> = { people: [], personOf: new Map() };
-  /** The rows by person and by workspace. Made when a panel first asks after a change. */
-  private index: { own: Map<string | undefined, StoredRow[]>; workspaces: Map<string, WorkspaceRows> } | null = null;
+  /** By the groups that are hidden, until a row changes. */
+  private readonly seen = new Map<string, Seen>();
   /** False until a read went through to the end, so a failed one is made again in full. */
   private complete = false;
+  /** The person's names that the rows were read with. What waits on them rests on these. */
+  private readWith = '';
 
   constructor(
     private readonly store: Store,
-    private readonly config: Pick<RuntimeConfig, 'operatorNames' | 'workspaces'>
+    private readonly config: Pick<RuntimeConfig, 'operatorNames' | 'me' | 'workspaces'>
   ) {}
 
-  private current(): typeof this.groups {
+  private current(hiddenGroups: ReadonlySet<string>): Seen {
     const noted = this.store.takeChangedComms();
-    const changed = this.complete ? noted : 'all';
-    if (changed !== 'all' && changed.size === 0) return this.groups;
-    this.complete = false;
-    this.index = null;
-    if (changed === 'all') this.rows.clear();
-    else for (const id of changed) this.rows.delete(id);
-    for (const { order, item } of this.store.readCommsInOrder(changed)) {
-      this.rows.set(item.id, this.read(order, item));
+    const names = JSON.stringify(namesOf(this.config));
+    const changed = this.complete && names === this.readWith ? noted : 'all';
+    this.readWith = names;
+    if (changed === 'all' || changed.size > 0) {
+      this.complete = false;
+      this.seen.clear();
+      if (changed === 'all') this.rows.clear();
+      else for (const id of changed) this.rows.delete(id);
+      for (const { order, item } of this.store.readCommsInOrder(changed)) {
+        this.rows.set(item.id, this.read(order, item));
+      }
+      this.complete = true;
     }
-    const inOrder = [...this.rows.values()].sort((a, b) => a.order - b.order);
-    this.groups = groupCommsRows(inOrder.map(({ row }) => row));
-    this.complete = true;
-    return this.groups;
+    const key = [...hiddenGroups].sort().join('\n');
+    const known = this.seen.get(key);
+    if (known) return known;
+    const rows = [...this.rows.values()].filter(({ groupId }) => !groupId || !hiddenGroups.has(groupId))
+      .sort((a, b) => a.order - b.order);
+    const seen: Seen = { rows, ...groupCommsRows(rows.map(({ row }) => row)) };
+    if (this.seen.size >= SEEN_KEPT) this.seen.clear();
+    this.seen.set(key, seen);
+    return seen;
   }
 
   teamOf(workspaceId: string): string[] {
@@ -107,7 +132,7 @@ export class CommsPeople {
     const item = withoutSlackMarks(stored);
     const team = this.teamOf(item.workspace);
     const isSomeoneElse = teamOrMachine(teamBesides(team, [item.contact]));
-    const open = isWaitingOnOperator(item) ? openMessages(item, this.config.operatorNames, team) : [];
+    const open = isWaitingOnOperator(item) ? openMessages(item, namesOf(this.config), team) : [];
     const dated = open.map(({ message }) => message).filter((message) => message.sentAt);
     // A question a teammate left for the operator is no word of the person. Alone it still waits.
     const theirs = dated.find((message) => message.external !== false && !isSomeoneElse(message.sender)) ?? dated[0];
@@ -122,6 +147,7 @@ export class CommsPeople {
     return {
       order,
       row,
+      groupId: item.groupId ?? null,
       firstAt,
       theirsAt,
       yoursAt,
@@ -132,12 +158,11 @@ export class CommsPeople {
     };
   }
 
-  /** The people of the workspaces that are shown, newest first. */
-  list(hiddenWorkspaces: readonly string[] = [], limit = LISTED_PEOPLE): CommsPerson[] {
-    const hidden = new Set(hiddenWorkspaces);
+  /** The people with something in a group that is shown, newest first. */
+  list(hiddenGroups = NOTHING_HIDDEN, limit = LISTED_PEOPLE): CommsPerson[] {
     let others = limit;
-    return this.current().people
-      .filter((person) => !hidden.has(person.workspace) && (person.conversations.some(isOpen) || others-- > 0))
+    return this.current(hiddenGroups).people
+      .filter((person) => person.conversations.some(isOpen) || others-- > 0)
       .map(listed);
   }
 
@@ -145,28 +170,29 @@ export class CommsPeople {
    * The person of a stored conversation, also when the list leaves them out. Takes a person's ID too,
    * also one from before two rows became one.
    */
-  personOf(id: string): CommsPerson | null {
-    const { people, personOf } = this.current();
+  personOf(id: string, hiddenGroups = NOTHING_HIDDEN): CommsPerson | null {
+    const { people, personOf } = this.current(hiddenGroups);
     const personId = personOf.get(commsItemIdOf(id));
     return people.find((person) => person.id === personId) ?? null;
   }
 
-  detailsOf(id: string): PersonDetails | null {
-    const person = this.personOf(id);
+  detailsOf(id: string, hiddenGroups = NOTHING_HIDDEN): PersonDetails | null {
+    const person = this.personOf(id, hiddenGroups);
     if (!person) return null;
-    const { own, workspaces } = this.index ??= this.indexRows();
+    const seen = this.current(hiddenGroups);
+    const { own, workspaces } = seen.index ??= indexRows(seen);
     return { person, own: own.get(person.id) ?? [], ...workspaces.get(person.workspace)! };
   }
+}
 
-  private indexRows(): NonNullable<typeof this.index> {
-    const workspaces = new Map<string, WorkspaceRows>();
-    for (const entry of this.rows.values()) {
-      const { workspace, kind, group, fullName } = entry.row;
-      const { calls, fullNames } = workspaces.get(workspace) ?? { calls: [], fullNames: new Set<string>() };
-      workspaces.set(workspace, { calls, fullNames });
-      if (kind === 'call') calls.push(entry);
-      if (kind === 'chat' && !group && fullName) fullNames.add(fullName);
-    }
-    return { own: Map.groupBy(this.rows.values(), ({ row }) => this.groups.personOf.get(row.itemId)), workspaces };
+function indexRows({ rows, personOf }: Seen): NonNullable<Seen['index']> {
+  const workspaces = new Map<string, WorkspaceRows>();
+  for (const entry of rows) {
+    const { workspace, kind, group, fullName } = entry.row;
+    const { calls, fullNames } = workspaces.get(workspace) ?? { calls: [], fullNames: new Set<string>() };
+    workspaces.set(workspace, { calls, fullNames });
+    if (kind === 'call') calls.push(entry);
+    if (kind === 'chat' && !group && fullName) fullNames.add(fullName);
   }
+  return { own: Map.groupBy(rows, ({ row }) => personOf.get(row.itemId)), workspaces };
 }

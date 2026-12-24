@@ -4,6 +4,7 @@ import { SteadyBox } from '@/components/SteadyBox';
 import {
   answeredFromHereAt,
   hasClosedDraft,
+  needsNames,
   ownMessageIds,
   threadMessages,
   withSentReplies,
@@ -20,6 +21,7 @@ import { Composer } from './Composer';
 import { Button, useFingers } from './controls';
 import { ChannelTabs, ConversationHeader, StatusLine, type ArchiveAction } from './ConversationHeader';
 import { ConversationHistory, type MessageTarget } from './ConversationHistory';
+import type { SayWhose } from './SenderName';
 import type { CommsLayout } from './useCommsLayout';
 import type { OpenView } from './useOpenConversation';
 import type { ReadState } from './useStoredItems';
@@ -27,7 +29,8 @@ import type { ReadState } from './useStoredItems';
 export interface ConversationColumnProps {
   view: OpenView;
   layout: CommsLayout;
-  workspaceLabel: string | null;
+  /** The group it stands in, while the list mixes groups. */
+  groupLabel: string | null;
   facts: string | null;
   place: number;
   total: number;
@@ -45,6 +48,7 @@ export interface ConversationColumnProps {
   read: ReadState;
   onReadAgain: () => void;
   onReadEarlier: (() => void) | null;
+  onSayWhose: SayWhose;
   /** Replies that went out from this page into this conversation. */
   replies: readonly KeptReply[];
   target: MessageTarget | null;
@@ -65,8 +69,8 @@ const EMPTY: ReadonlySet<string> = new Set();
 
 /** The middle column: who, where things stand, what was said, and the way to answer. */
 export function ConversationColumn({
-  view, layout, workspaceLabel, facts, place, total, canStep, onStep, onBack, onAbout, aboutOpen, onOpenThread, archive,
-  nowMs, offline, stamp, read, onReadAgain, onReadEarlier, replies, target, onTargetDone, wanted,
+  view, layout, groupLabel, facts, place, total, canStep, onStep, onBack, onAbout, aboutOpen, onOpenThread, archive,
+  nowMs, offline, stamp, read, onReadAgain, onReadEarlier, onSayWhose, replies, target, onTargetDone, wanted,
   next, thenNext, onThenNext, onOpenPerson, onSnapshot, onConfirmed, onSentReply, onUnsaved,
 }: ConversationColumnProps) {
   const { person, thread, threads, status } = view;
@@ -74,6 +78,7 @@ export function ConversationColumn({
   const name = shortName(person);
   const stored = useMemo(() => threadMessages(thread), [thread]);
   const messages = useMemo(() => withSentReplies(stored, replies), [stored, replies]);
+  const named = useMemo(() => needsNames(person, thread, stored), [person, thread, stored]);
   const { shortened, olderElsewhere } = useMemo(() => {
     const own = thread.entries.flatMap(({ item }) => item?.messages ?? []);
     const cut = own.filter((message) => message.truncated).map((message) => message.id);
@@ -104,7 +109,7 @@ export function ConversationColumn({
     <>
       <ConversationHeader
         person={person}
-        workspaceLabel={workspaceLabel}
+        groupLabel={groupLabel}
         facts={facts}
         layout={layout}
         place={place}
@@ -125,6 +130,8 @@ export function ConversationColumn({
       <ConversationHistory
         key={thread.key}
         messages={messages}
+        named={named}
+        onSayWhose={onSayWhose}
         shortened={shortened}
         olderElsewhere={olderElsewhere}
         onReadEarlier={onReadEarlier}

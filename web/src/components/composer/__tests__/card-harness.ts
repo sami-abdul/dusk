@@ -11,26 +11,33 @@ export const t3Id = (name: string, length = 388) => {
   return id;
 };
 
-export function installSessionStorage() {
+function storage() {
   const entries = new Map<string, string>();
+  return {
+    entries,
+    get length() {
+      return entries.size;
+    },
+    key: (i: number) => [...entries.keys()][i] ?? null,
+    getItem: (k: string) => entries.get(k) ?? null,
+    setItem: (k: string, v: string) => void entries.set(k, v),
+    removeItem: (k: string) => void entries.delete(k),
+  };
+}
+
+export function installSessionStorage() {
+  const sessionStorage = storage();
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {},
-    sessionStorage: {
-      get length() {
-        return entries.size;
-      },
-      key: (i: number) => [...entries.keys()][i] ?? null,
-      getItem: (k: string) => entries.get(k) ?? null,
-      setItem: (k: string, v: string) => void entries.set(k, v),
-      removeItem: (k: string) => void entries.delete(k),
-    },
+    sessionStorage,
+    localStorage: storage(),
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     addEventListener() {},
     removeEventListener() {},
     setTimeout,
     clearTimeout,
   });
-  return entries;
+  return sessionStorage.entries;
 }
 
 export function card(id: string, askMessageId: string, items: InboxCard['items'] = []): InboxCard {
@@ -69,20 +76,21 @@ export function card(id: string, askMessageId: string, items: InboxCard['items']
 }
 
 /** Loads React and the hooks fresh, as a page load does, and mounts the Inbox's detail pane. */
-export async function loadPage(queue?: unknown) {
+export async function loadPage({ lanes = false } = {}) {
   const React = await import('react');
   const { createRoot } = await import('react-dom/client');
   const { useCardReply } = await import('@/components/composer/useCardReply');
+  const { useAnswersOnTheirWay, useOutbox } = await import('@/components/composer/useOutbox');
   const { useDecisionDraft } = await import('@/components/decision/useDecisionDraft');
-  const { api, ApiError } = await import('@/lib/api');
+  const { change, outgoing } = await import('@/lib/outgoing');
   type Reply = ReturnType<typeof useCardReply>;
   type Decision = ReturnType<typeof useDecisionDraft>;
-  const seen: { reply?: Reply; decision?: Decision } = {};
+  const seen: { reply?: Reply; decision?: Decision; edit?: (id: string) => void } = {};
   function Detail({ c }: { c: InboxCard }) {
-    const decision = useDecisionDraft(c);
-    const reply = useCardReply({ card: c, decision, onSnapshot: () => {}, ...(queue ? { queue: queue as never } : {}) });
-    seen.reply = reply;
-    seen.decision = decision;
+    const decision = useDecisionDraft(useAnswersOnTheirWay(c));
+    const { send, edit } = useOutbox(c, decision);
+    const reply = useCardReply({ card: c, decision, send, lanes });
+    Object.assign(seen, { reply, decision, edit: (id: string) => edit(id, reply) });
     return null;
   }
   const root = createRoot({
@@ -95,6 +103,5 @@ export async function loadPage(queue?: unknown) {
   const show = (c: InboxCard) =>
     React.act(async () => root.render(React.createElement(Detail, { key: c.id, c })));
   const close = () => React.act(async () => root.unmount());
-  return { React, api, ApiError, seen, show, close };
+  return { React, seen, show, close, outgoing, change };
 }
-

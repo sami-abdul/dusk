@@ -10,6 +10,8 @@
 # It starts by hand with `node scripts/t3-check/run.mjs`, for any commit, and at night when main has a
 # new one.
 name: T3 check
+# GitHub shows a run under the branch the check comes from, which can be another one than the commit's.
+run-name: T3 check of ${{ inputs.commit || github.sha }}
 
 on:
   workflow_dispatch:

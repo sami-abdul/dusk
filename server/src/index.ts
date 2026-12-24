@@ -63,7 +63,6 @@ import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
-  forgetKeptThreads,
   t3DraftCheck,
   type DispatchedReplyRecord,
   type DraftCheck,
@@ -83,6 +82,7 @@ import {
   markOperatorMessages,
   parseClosingBlock,
   runT3Sql,
+  tellUnread,
 } from './collectors/t3.js';
 import {
   computeQuestionsHash,
@@ -104,7 +104,8 @@ import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { tidyingProblem } from './services/automation-llm.js';
+import { askVersions, tidyingProblem } from './services/automation-llm.js';
+import { isImplicitReferenceApproval, ownDefault } from './services/decision-policy.js';
 import { listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -129,10 +130,10 @@ import { registerAccessRoutes } from './access/routes.js';
 import { SignIns } from './access/sign-ins.js';
 import { isHere } from './access/where-from.js';
 import { WrongTries } from './access/wrong-tries.js';
-import { cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
+import { alwaysHides, cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
-import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
+import { ruleTargets } from './services/preferences.js';
 import {
   machineCatalog,
   ProviderCatalogService,
@@ -166,18 +167,20 @@ import {
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
-import { isGitName, type AboutResponse } from '@dusk/shared';
+import { askedWords, isGitName, type AboutResponse } from '@dusk/shared';
 import type {
-  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
+  CommsItem, HealthResponse, InboxCard, NeedsOperatorItem, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
-import { registerCommsPeopleRoutes } from './comms/routes.js';
+import { WhoIsMe } from './comms/me.js';
+import { registerCommsPeopleRoutes, registerMyNamesRoute } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
-import { ContextService } from './contexts/service.js';
+import type { GroupSources } from './contexts/grouping.js';
+import { cardsForView, ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -207,6 +210,13 @@ const olderPage = {
 function cardItemsMatch(card: InboxCard, hashes: readonly string[]): boolean {
   return card.items.length === hashes.length && card.items.every((item, i) => hashDecisionItem(item) === hashes[i]);
 }
+
+/**
+ * Whether an answer to the default of these items is for the one the person saw. The words of a default that names no
+ * step are not in `hashDecisionItem`, by which older answers are kept.
+ */
+const sameOwnDefaults = (now: readonly NeedsOperatorItem[], seen: readonly NeedsOperatorItem[], taken: readonly number[]): boolean =>
+  taken.every((index) => now[index] && ownDefault(now[index])?.text === ownDefault(seen[index])?.text);
 
 export { isAuthFollowUp } from './collectors/t3.js';
 
@@ -700,7 +710,8 @@ export async function createApp(opts?: {
   }, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
-  const contexts = new ContextService(store, config);
+  let groupSources: GroupSources | null = null;
+  const contexts = new ContextService(store, config, () => groupSources);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
@@ -756,6 +767,18 @@ export async function createApp(opts?: {
       store.recordOwnT3Message(threadId, extractDispatchedMessageId(stdout));
     } catch (err) {
       console.warn('[t3] could not note an own message:', err);
+    }
+  }
+
+  /**
+   * Notes that a person answers T3's own question in this thread. From then on the thread is theirs. Call it before
+   * the answer leaves, because T3 may have it without saying so.
+   */
+  function noteAnswered(threadId: string, answeredAt: string): void {
+    try {
+      store.noteAnsweredThread(threadId, answeredAt);
+    } catch (err) {
+      console.warn('[t3] could not note an answered thread:', err);
     }
   }
 
@@ -1005,6 +1028,8 @@ export async function createApp(opts?: {
     card: InboxCard,
     opts: {
       selectedIndices?: number[];
+      /** Those of them whose default the answer takes or approves. */
+      defaultsTaken?: number[];
       checkAllItems?: boolean;
       rejectAppendedItems?: boolean;
       confirmSent?: boolean;
@@ -1017,10 +1042,22 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
-    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
+    const rules = {
       doneRuleFrom: store.doneRuleFrom(),
       cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
-    });
+    };
+    let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
+    try {
+      live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, rules);
+    } catch (error) {
+      tellUnread(`thread ${card.threadId}`, error);
+      reply.code(409).send({
+        error: `${BRAND.name} cannot read this thread any more, so it cannot tell whether the question still waits. Nothing was sent. Answer it in T3.`,
+        dispatchFailedBeforeDelivery: true,
+        retryable: false,
+      });
+      return true;
+    }
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -1090,7 +1127,8 @@ export async function createApp(opts?: {
       for (const idx of opts.selectedIndices) {
         const expected = card.items[idx];
         const current = liveItems[idx];
-        if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected)) {
+        if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected) ||
+            (opts.defaultsTaken?.includes(idx) && !sameOwnDefaults(liveItems, card.items, [idx]))) {
           const itemNum = expected?.itemNumber ?? idx + 1;
           reply.code(409).send({
             error: `Item ${itemNum} changed in T3 before dispatch; refresh and review before sending.`,
@@ -1122,9 +1160,9 @@ export async function createApp(opts?: {
     const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
     const first = selectedIndices.length ? Math.min(...selectedIndices) : -1;
     return {
-      ask: first >= 0 ? { ...card, summary: card.items[first].ask } : card,
+      ask: first >= 0 ? { ...card, summary: askedWords(card.items[first]) } : card,
       otherOpen: pending.size > 1 || others.length > 0,
-      siblings: [...others, ...card.items.filter((_, idx) => idx !== first).map((it) => it.ask)],
+      siblings: [...others, ...card.items.filter((_, idx) => idx !== first).map(askedWords)],
     };
   }
 
@@ -1695,11 +1733,13 @@ export async function createApp(opts?: {
 
   type CardReply = z.infer<typeof cardReplyRequestSchema>;
 
-  /** Whether a reply leaves its card open: its sender says so, or its words ask something back. */
+  /** Whether a reply leaves its card open: its sender says so, more than one question waits, or its words ask something back. */
   function leavesOpen(card: InboxCard, { message, markDone, confirmSent }: CardReply): boolean {
     // Native T3 runtime requests (secret_request / user_input_request / approval_request) stay
     // open across plain chat replies and resolve only when T3 records a terminal item state.
     if (card.metadata?.t3RuntimeRequest || !markDone) return true;
+    // One reply in words does not settle several questions.
+    if (!confirmSent && store.asksSeveral(card)) return true;
     const pending = card.items.length - Object.keys(extractValidAnsweredDecisions(card)).length;
     const unresolved =
       card.kind === 'auth_grant' ||
@@ -2180,13 +2220,14 @@ export async function createApp(opts?: {
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
     announce: (event) => pages.send('workstreams_found', event),
+    refiled: () => sync.announce(),
     visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
 
-  // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
+  // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
@@ -2199,7 +2240,7 @@ export async function createApp(opts?: {
   registerWhatsAppRoutes(app, { whatsapp, sync });
   const comms = {
     store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,
-    hiddenWorkspaces: () => contexts.getState().hiddenWorkspaceIds,
+    hiddenGroups: () => contexts.hiddenGroups(),
   };
   registerCommsPeopleRoutes(app, comms);
 
@@ -2219,10 +2260,13 @@ export async function createApp(opts?: {
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
     problem: (id) => tidyingProblem(config, id),
+    look: (ids, fresh) => askVersions(config, ids, fresh),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
+  sync.tidyingUpdatedAt = () => automation.updatedAt;
+  sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
@@ -2305,7 +2349,14 @@ export async function createApp(opts?: {
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
     const result = await automation.run(taskId);
-    return { ...result, snapshot: sync.buildSnapshot() };
+    // Cards of hidden groups are tidied too, but the page has none of them, so it could neither show nor undo that.
+    // Asked before a card is read, because that brings the group of each up to date.
+    const hidden = contexts.hiddenGroups();
+    const closed = result.closed.filter(({ id }) => {
+      const card = store.getCardById(id);
+      return card !== null && cardsForView([card], hidden).length > 0;
+    });
+    return { ...result, closed, snapshot: sync.buildSnapshot() };
   });
 
   registerOnboardingRoutes(app, {
@@ -2352,9 +2403,8 @@ export async function createApp(opts?: {
   // Manual sync trigger
   app.post('/api/sync', async (req) => {
     const { everything } = z.object({ everything: z.boolean().optional() }).parse(req.body ?? {});
-    if (everything) forgetKeptThreads(config);
     catalogService.invalidate();
-    const snap = await sync.syncNow(false);
+    const snap = await sync.syncNow(false, { everything });
     return snap;
   });
 
@@ -2778,6 +2828,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
+        if (isNativeRuntimeReq) noteAnswered(card.threadId, sentAt);
         const res = aboutSent
           ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior))
           : outcomeOf(await environments.localReply(card.threadId, finalMessage, named ? { ids } : {}));
@@ -2963,6 +3014,9 @@ export async function createApp(opts?: {
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+      const defaultsTaken = body.decisions
+        .filter(({ choice, awaitOperator, expectedDefaultAction }) => choice === 'default' || (awaitOperator && expectedDefaultAction))
+        .map(({ index }) => index);
       const composed = validateAndComposeDecisions(card, body, uploadsDir);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
@@ -3016,6 +3070,7 @@ export async function createApp(opts?: {
           !retry?.messageId &&
           (await blockStaleLiveT3Ask(reply, card, {
             selectedIndices: body.decisions.map(({ index }) => index),
+            defaultsTaken,
             checkAllItems: body.decisions.length === 0,
             rejectAppendedItems: composed.allResolved,
           }))
@@ -3028,7 +3083,8 @@ export async function createApp(opts?: {
         if (
           beforeDispatch?.threadId !== card.threadId ||
           beforeDispatch.status !== 'open' ||
-          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes)
+          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
+          !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken)
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
@@ -3041,7 +3097,7 @@ export async function createApp(opts?: {
         composed.message = words;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
-          bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default'),
+          bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default' || choice === 'offered'),
         });
         if (!sent) return reply;
         ({ sentAt, messageId } = sent);
@@ -3109,8 +3165,8 @@ export async function createApp(opts?: {
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
       // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
-      const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card)
-        ? progressFor(freshCard) : null;
+      const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card) &&
+        sameOwnDefaults(freshCard.items, card.items, defaultsTaken) ? progressFor(freshCard) : null;
       const stillSameAsk = progress?.ok === true;
       let resolvedNow = false;
       if (freshCard && stillSameAsk) {
@@ -3246,6 +3302,10 @@ export async function createApp(opts?: {
         for (const idx of pendingIndices) {
           const item = card.items[idx];
           const itemNum = item.itemNumber ?? idx + 1;
+          // This route takes every default at once and need not say which words the person saw. The card does.
+          if (ownDefault(item) || isImplicitReferenceApproval(item.ask)) {
+            return reply.code(400).send({ error: `Item ${itemNum} needs a press of its own. Open the card to answer it.` });
+          }
           const exp = expectedByIdx.get(idx);
           const hasCompleteExpectedSnapshot = Boolean(
             exp &&
@@ -3465,30 +3525,10 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
-    let createdRuleId: string | undefined;
-    let resolutionNote = body.note ?? null;
-
-    if (body.status === 'hidden' && body.rememberRule) {
-      const rule = store.addRule({
-        ruleType: 'suppress',
-        workspace: card.workspace,
-        matchField: body.rememberRule.matchField,
-        matchValue: body.rememberRule.matchValue,
-        priorityOverride: null,
-        reason: body.rememberRule.reason,
-        active: true,
-      });
-      createdRuleId = rule.id;
-      // Only mark suppressed_by_rule when the new rule actually matches this card;
-      // otherwise keep an explicit hidden note so reapplyRules never snaps it back to open.
-      resolutionNote = ruleMatchesCard(rule, card)
-        ? 'suppressed_by_rule'
-        : (body.note ?? 'hidden_by_operator');
-    }
-
+    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
-      resolutionNote,
+      resolutionNote: body.note ?? null,
     });
     if (isClosed(card.status) !== isClosed(body.status)) {
       store.movedByHand([card.id]);
@@ -3496,21 +3536,15 @@ export async function createApp(opts?: {
     }
     store.reconcileWorkstreamsFromOpenCards();
 
-    if (createdRuleId) {
-      sync.reapplyRules();
-    }
-
     store.recordAudit({
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: pressed(body.status, card.title),
-      detail: createdRuleId
-        ? 'Cards like it are hidden from now on. The rule is in Settings.'
-        : body.snoozedUntil ?? body.note ?? null,
+      summary: pressed(body.status, title),
+      detail: body.snoozedUntil ?? body.note ?? null,
     });
 
-    return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   /** Looks again at what an alert is about, for a person who has just put it right. */
@@ -3567,6 +3601,9 @@ export async function createApp(opts?: {
               expectedUpdatedAt: state?.updatedAt,
               expectedAskMessageId: state?.askMessageId,
             })) return null;
+      }
+      if (body.status === 'done') {
+        for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
       }
       const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
@@ -3669,8 +3706,11 @@ export async function createApp(opts?: {
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,
         matchValue,
+        matchName: card.threadId ? card.threadTitle : card.sender,
+        workspace: card.threadId && card.workspace,
+        groupId: contexts.groupSeen(card),
         priorityOverride: body.priority,
-        reason: `Prioritized ${card.sender ?? card.threadTitle ?? 'source'} as ${body.priority}`,
+        reason: '',
         active: true,
       });
       sync.reapplyRules();
@@ -4450,6 +4490,7 @@ export async function createApp(opts?: {
         releaseClaim();
         return held;
       }
+      noteAnswered(threadId, new Date().toISOString());
       const respondRes = await mcpClient.callTool<Record<string, unknown>>(
         't3_pending_request',
         { action: 'respond', threadId, requestId, answers },
@@ -5156,19 +5197,37 @@ export async function createApp(opts?: {
     const body = z
       .object({
         ruleType: z.enum(['boost', 'demote', 'suppress']),
+        workspace: z.string().max(200).nullable().default(null),
+        /** The group that the person saw the card in, or the one a deleted rule stood in. */
+        groupId: z.string().max(200).nullable().default(null),
         matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
-        matchValue: z.string().min(1).max(200),
-        priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().optional(),
-        reason: z.string().min(1).max(300),
+        matchValue: z.string().trim().min(1).max(1000),
+        matchName: z.string().max(1000).nullable().default(null),
+        priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().default(null),
+        /** Earlier versions wrote the name of the thread or the sender into it, and such a rule has to come back too. */
+        reason: z.string().max(1100).default(''),
+        active: z.boolean().default(true),
+        /** Sent for a deleted rule that comes back, which keeps its place among the others. */
+        createdAt: z.string().datetime().optional(),
       })
       .parse(req.body);
-    store.addRule({
-      ...body,
-      priorityOverride: body.priorityOverride ?? null,
-      active: true,
-    });
+    // The same request sent again, because the first answer got lost, makes no second rule. One by a part of a
+    // sender's name, from an earlier version, hides more than one by the whole name, so it is another rule.
+    const same = store.listRules().find((rule) =>
+      rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
+      rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
+      (body.matchField !== 'sender' || Boolean(rule.matchName) === Boolean(body.matchName)) &&
+      (body.matchField === 'thread_id' || (rule.workspace ?? null) === body.workspace) && rule.priorityOverride === body.priorityOverride);
+    // It may turn that rule on, and never off.
+    const rule = !same ? store.addRule(body) : body.active ? store.toggleRule(same.id, true) : same;
     sync.reapplyRules();
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    if (rule?.active && rule.ruleType === 'suppress' && !same?.active) {
+      store.recordAudit({
+        action: 'rule_hidden', targetType: 'rule', targetId: rule.id, summary: alwaysHides(rule),
+        detail: 'Cards like it are hidden from now on. The rule is in Settings.',
+      });
+    }
+    return { ok: true, rule, snapshot: sync.emitSnapshot() };
   });
 
   app.patch('/api/rules/:id', async (req) => {
@@ -5376,7 +5435,7 @@ export async function createApp(opts?: {
       try {
         sync.accountRouted(connectorId);
       } catch (err) {
-        app.log.warn({ err }, 'The messages of an account could not move to the workspace chosen for it. Its next read moves them');
+        app.log.warn({ err }, 'The messages of an account could not move to the group chosen for it. Its next read moves them');
       }
       if (readsAtOnce) void sync.accountChanged(connectorId);
     },
@@ -5402,6 +5461,13 @@ export async function createApp(opts?: {
       ...opts?.connectors?.setup,
     },
   });
+  // From here on everything stands in the groups of Workstreams, and what comes in from an account in the one chosen for it.
+  groupSources = {
+    list: () => foundWorkstreams.filing(),
+    routeOf: (id) => connectorRuntime.connectorStore.getWorkspaceRoute(id),
+  };
+  sync.whoIsMe = new WhoIsMe(store, config, () => connectorRuntime.connectorStore.listConnectors());
+  registerMyNamesRoute(app, sync.whoIsMe, sync);
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
   // An account that waits for a new sign-in keeps its items, as after any other failed read.

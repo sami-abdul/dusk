@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { faceLetters, looseLine, movedWords, namesInShort, partWords, pillWords, statusLine, taskState, waitWords } from '@/lib/workstreams-words';
+import {
+  dismissedWords, faceLetters, lookingWords, looseLine, movedWords, namesInShort, partWords, pillWords, statusLine, taskState, waitWords,
+} from '@/lib/workstreams-words';
 import { NOW, ago, pill, place, row, task, waitsOn } from './work-builders';
 
 const bare = { places: [], status: null, counts: { threads: 700, tasks: 0, pullRequests: 0 } };
@@ -39,6 +41,22 @@ describe('the words of a workstream', () => {
   });
 });
 
+describe('the words of the list', () => {
+  it('says why one is gone, and which one a duplicate went to as long as that has a name', () => {
+    const nameOf = (id: string) => (id === 'shop' ? 'Online shop' : undefined);
+    expect(dismissedWords({ why: 'out_of_date', of: null }, nameOf)).toBe('Out of date');
+    expect(dismissedWords({ why: 'duplicate', of: 'shop' }, nameOf)).toBe('Part of “Online shop”');
+    expect(dismissedWords({ why: 'duplicate', of: 'gone' }, nameOf)).toBe('Duplicate');
+  });
+
+  it('says what a look does, and nothing once it is done', () => {
+    expect(lookingWords({ state: 'asking', plan: 'Studio Max' })).toEqual({ short: 'Sorting', long: 'Studio Max is sorting your work. Go on, the list changes when it is done.' });
+    expect(lookingWords({ state: 'asking', plan: null })?.long).toMatch(/^Your plan is sorting/);
+    expect(lookingWords({ state: 'reading', plan: null })?.short).toBe('Looking again');
+    expect(lookingWords({ state: 'done', plan: 'Studio Max' })).toBeNull();
+  });
+});
+
 describe('the words of a task and a pull request', () => {
   it('names the late day, a day that comes soon, and else the state', () => {
     expect(taskState(task('A-1', 'x', { dueDate: '2026-12-22' }), NOW)).toEqual({ text: 'Late since Tuesday', tone: 'late' });
@@ -61,7 +79,7 @@ describe('the words of a task and a pull request', () => {
   });
 
   it('says what waits, on whom, and since when it stands still', () => {
-    const wait = { text: 'Gift cards', ref: '#209', url: null };
+    const wait = { text: 'Gift cards', ref: '#209', url: null, about: null };
     expect(waitWords({ ...wait, on: 'you', kind: 'review', since: ago(2) }, NOW)).toEqual({ title: 'Review: Gift cards', meta: '#209 · last moved 2 hours ago', late: false });
     expect(waitWords({ ...wait, on: 'Theo', kind: 'review', since: null }, NOW)).toEqual({ title: 'Theo reviews: Gift cards', meta: '#209', late: false });
     expect(waitWords({ ...wait, on: 'you', kind: 'late', ref: null, since: '2026-12-22' }, NOW)).toEqual({ title: 'Gift cards', meta: 'Was due on Tuesday', late: true });

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCheck } from 'lucide-react';
-import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { AlertCircle } from 'lucide-react';
+import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import { EmptyInbox } from '@/components/inbox/EmptyInbox';
+import { emptyWords } from '@/components/inbox/empty-words';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import {
   lastShown,
@@ -27,8 +29,9 @@ import {
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
-import { isOver } from '@/lib/closed-reason';
+import { byClosing, byReturn, isOver } from '@/lib/closed-reason';
 import type { Source } from '@/lib/environments-api';
+import { groupNamer, resolveFilter } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -47,6 +50,8 @@ interface InboxViewProps {
   onJumpHandled?: () => void;
   paletteOpen: boolean;
   onSelectCard: (id: string | null) => void;
+  /** Opens a card in its tab, whatever is listed now. */
+  onJumpToCard?: (id: string) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth: () => void;
   /** Opens Settings on the tidying plan picker. */
@@ -59,6 +64,8 @@ interface InboxViewProps {
   onOpenComms?: (id: string) => void;
   /** Opens Settings on Connectors, at the row of this tool or at the top. */
   onOpenConnectors?: (toolId: string | null) => void;
+  /** Opens the part of Settings where it is fixed that nothing comes in from T3. */
+  onOpenSettings?: (place: 'connections') => void;
   /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
   onCover?: (covered: boolean) => void;
   /** Whether a card is on the screen, beside the list or in its place. */
@@ -69,12 +76,6 @@ interface InboxViewProps {
 function tabOf(card: InboxCard): QueueStatusTab {
   return card.status === 'open' ? 'open' : card.status === 'snoozed' ? 'later' : 'closed';
 }
-
-const EMPTY_COPY: Record<QueueStatusTab, { title: string; line: string }> = {
-  open: { title: "You're caught up", line: 'Nothing waits on your decision right now.' },
-  later: { title: 'Nothing snoozed', line: 'Snoozed items return here until their reminder arrives.' },
-  closed: { title: 'Nothing closed', line: 'Completed and hidden cards appear here.' },
-};
 
 /**
  * Handles `j`/`k`/`ArrowDown`/`ArrowUp` queue stepping while preserving normal text entry
@@ -290,6 +291,7 @@ export function InboxView({
   onJumpHandled,
   paletteOpen,
   onSelectCard,
+  onJumpToCard,
   onSnapshot,
   onOpenHealth,
   onOpenTidyingPlan,
@@ -299,15 +301,16 @@ export function InboxView({
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
+  onOpenSettings,
   onCover,
   onCardShown,
 }: InboxViewProps) {
-  // After a reload the card that was on the screen opens again, in its tab. Not when the workspace was
+  // After a reload the card that was on the screen opens again, in its tab. Not when the group was
   // changed in another view since: a phone would then show a card nobody opened.
   const [reloadedCardId, setReloadedCardId] = useState(() => {
     const id = selectedCardId || jumpRequest ? null : peekChunkReloadCardId();
     const card = id ? linkedCard(snapshot.cards, id) : undefined;
-    return card && (workspaceFilter === 'all' || card.workspace === workspaceFilter) ? card.id : null;
+    return card && inGroup(card, workspaceFilter) ? card.id : null;
   });
   const [statusTab, setStatusTab] = useState<QueueStatusTab>(() => {
     // Back from another view, or after a reload, the tab stays as it was, also when the open card was
@@ -386,20 +389,22 @@ export function InboxView({
     return () => window.clearInterval(timer);
   }, []);
 
-  const wsLabelMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const w of snapshot.workspaces) m.set(w.id, w.label);
-    return m;
-  }, [snapshot.workspaces]);
+  const { contextVisibility, workspaces } = snapshot;
+  const groupNames = useMemo(() => groupNamer({ contextVisibility, workspaces }), [contextVisibility, workspaces]);
+  // An alert is about what every group runs on, so it names none.
+  const groupLabel = (card: InboxCard) =>
+    ((workspaceFilter === 'all' || !inGroup(card, workspaceFilter)) && !isHostAlert(card) ? groupNames(card) : null);
 
   const statusScopedCards = useMemo(() => {
     const matches = snapshot.cards.filter((c) => {
-      if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
+      if (!inGroup(c, workspaceFilter)) return false;
       if (statusTab === 'open') return c.status === 'open';
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
-    return statusTab === 'open' ? sortOpenCards(matches, nowMs) : matches;
+    if (statusTab === 'open') return sortOpenCards(matches, nowMs);
+    // By the time that a row shows: the one that comes back first, and the one that was closed last.
+    return matches.sort(statusTab === 'later' ? byReturn : byClosing);
   }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
 
   const threadCardCounts = useMemo(() => {
@@ -423,18 +428,17 @@ export function InboxView({
       // while a person ticks others, so the card itself stays open.
       if (selectMode && onlyClosesByItself(c)) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
-      // A row names its workspace while all of them are listed.
-      const named = workspaceFilter === 'all' ? wsLabelMap.get(c.workspace) ?? c.workspace : undefined;
-      return !q || cardText(c, trackerById, named).includes(q);
+      // A row names its group while all of them are listed.
+      return !q || cardText(c, trackerById, workspaceFilter === 'all' ? groupNames(c) : null).includes(q);
     });
-  }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, wsLabelMap]);
+  }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, groupNames]);
 
   const openSections = useMemo(
     () => (statusTab === 'open' ? groupOpenCards(filteredCards, nowMs) : null),
     [statusTab, filteredCards, nowMs]
   );
 
-  // A batch selection and a thread filter belong to one workspace and one status tab.
+  // A batch selection and a thread filter belong to one group and one status tab.
   useEffect(() => {
     setSelectMode(false);
     setSelectedIds(new Set());
@@ -494,18 +498,23 @@ export function InboxView({
   }
 
   const placeKey = `${statusTab}|${workspaceFilter}`;
-  // Back in a workspace, its own open card counts, also when the list holds the one opened elsewhere,
-  // and also when the workspace was changed in another view.
-  const backInWorkspace = !jumpRequest && lastShown.workspace !== workspaceFilter && listPlaces.has(placeKey);
+  // Back in a group, its own open card counts, also when the list holds the one opened elsewhere,
+  // and also when the group was changed in another view. Not when the filter only went where its group went.
+  const backInGroup = !jumpRequest && listPlaces.has(placeKey) &&
+    resolveFilter(lastShown.workspace ?? workspaceFilter, snapshot) !== workspaceFilter;
   useEffect(() => {
     lastShown.workspace = workspaceFilter;
   }, [workspaceFilter]);
+  // A card on the screen whose thread went to another group has left the list. It stays open until the person goes on.
+  const openRef = useRef<{ id: string; list: string } | null>(null);
+  const movedCard = cardShown && chosenCard && openRef.current?.id === chosenCard.id && openRef.current.list === placeKey &&
+    tabOf(chosenCard) === statusTab && !inGroup(chosenCard, workspaceFilter) ? chosenCard : null;
   const activeCard = missingJumpCardId
     ? null
-    : openCardFor({
+    : movedCard ?? openCardFor({
         listed: filteredCards,
         tab: statusScopedCards,
-        chosenId: backInWorkspace ? null : (chosenCard?.id ?? reloadedCardId),
+        chosenId: backInGroup ? null : (chosenCard?.id ?? reloadedCardId),
         place: listPlaces.get(placeKey),
         // The agent's report on a failed run takes the place of the card the run had before it.
         replacementFor: (gone, place) =>
@@ -513,8 +522,10 @@ export function InboxView({
       });
 
   useEffect(() => {
-    if (activeCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
-  }, [placeKey, statusScopedCards, activeCard]);
+    openRef.current = activeCard && { id: activeCard.id, list: placeKey };
+    // Where the one that moved stood says which card comes after it.
+    if (activeCard && !movedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
+  }, [placeKey, statusScopedCards, activeCard, movedCard]);
 
   const handledJumpNonceRef = useRef<number | null>(null);
   useEffect(() => {
@@ -617,7 +628,6 @@ export function InboxView({
 
   // The open card has its keys unless Select mode or the palette has them.
   const keysEnabled = !paletteOpen && !selectMode && cardShown;
-  const showWorkspace = workspaceFilter === 'all';
   const coverageIncomplete = Boolean(
     snapshot.t3Coverage &&
       (snapshot.t3Coverage.incomplete ||
@@ -625,15 +635,11 @@ export function InboxView({
         snapshot.t3Coverage.threadsOmitted > 0 ||
         snapshot.t3Coverage.messageWindowsTruncated > 0)
   );
-  const partialOpenEmpty = statusTab === 'open' && !queueQuery.trim() && coverageIncomplete;
-  const empty = queueQuery.trim()
-    ? { title: 'No matching cards', line: 'Try clearing or widening your queue filter.' }
-    : partialOpenEmpty
-      ? {
-          title: 'No more loaded requests right now.',
-          line: 'Older activity was omitted above — check T3 directly to make sure nothing older is still waiting.',
-        }
-      : EMPTY_COPY[statusTab];
+  // A group or a thread that is picked hides cards that wait all the same, and so does ticking cards.
+  const inTab = snapshot.cards.filter((card) => tabOf(card) === statusTab).length;
+  const empty = emptyWords({
+    tab: statusTab, searched: Boolean(queueQuery.trim()), outside: inTab - filteredCards.length, leftOut: coverageIncomplete, t3: snapshot.t3,
+  });
 
   return (
     <div ref={rootRef} data-inbox-view className="flex h-full min-h-0 flex-col">
@@ -662,12 +668,13 @@ export function InboxView({
         activeCardId={activeCard?.id ?? null}
         marksOpenCard={isLargeViewport || !touch}
         nowMs={nowMs}
-        // An alert is about what every workspace runs on, so it names none.
-        workspaceLabelFor={showWorkspace ? (card) => (isHostAlert(card) ? null : wsLabelMap.get(card.workspace) ?? card.workspace) : null}
+        workspaceLabelFor={groupLabel}
         selectMode={selectMode}
         selectedIds={selectedIds}
         selectedCount={selectedVisibleIds.length}
         batchBusy={batchBusy}
+        // Below this width the list is all there is to see.
+        empty={isLargeViewport || selectMode ? null : <EmptyInbox words={empty} onFix={onOpenSettings} />}
         onToggleSelectMode={() => {
           setSelectMode((on) => !on);
           setSelectedIds(new Set());
@@ -739,7 +746,7 @@ export function InboxView({
             card={activeCard}
             snapshot={snapshot}
             nowMs={nowMs}
-            workspaceLabel={showWorkspace ? (wsLabelMap.get(activeCard.workspace) ?? activeCard.workspace) : null}
+            workspaceLabel={groupLabel(activeCard)}
             threadCount={activeCard.threadId ? (threadCardCounts.get(activeCard.threadId) ?? 0) : 0}
             threadFilterActive={Boolean(threadFilter && threadFilter.threadId === activeCard.threadId)}
             onToggleThreadFilter={() => {
@@ -759,13 +766,10 @@ export function InboxView({
             connectorNudges={connectorNudges}
             onOpenComms={onOpenComms}
             onOpenConnectors={onOpenConnectors}
+            onOpenCard={onJumpToCard}
           />
         ) : (
-          <div
-            data-inbox-empty
-            data-inbox-empty-partial={partialOpenEmpty ? 'true' : undefined}
-            className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center"
-          >
+          <EmptyInbox words={empty} onFix={onOpenSettings}>
             {mobileDetailOpen && (
               <button
                 type="button"
@@ -775,24 +779,7 @@ export function InboxView({
                 Back to Needs you
               </button>
             )}
-            <div
-              className={`mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl ${
-                partialOpenEmpty
-                  ? 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
-                  : 'bg-[var(--ok-soft)] text-[var(--ok-ink)]'
-              }`}
-            >
-              {partialOpenEmpty ? (
-                <AlertCircle className="size-5" aria-hidden />
-              ) : (
-                <CheckCheck className="size-5" aria-hidden />
-              )}
-            </div>
-            <h2 className="text-[19px] leading-[26px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
-              {empty.title}
-            </h2>
-            <p className="mt-1 max-w-xs text-[13px] leading-[19px] text-[var(--ink-secondary)]">{empty.line}</p>
-          </div>
+          </EmptyInbox>
         )}
       </section>
       </div>

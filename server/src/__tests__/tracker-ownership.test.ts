@@ -351,6 +351,21 @@ describe('stored tracker rows of a retired workspace', () => {
     }
   });
 
+  it('moves a rule about a thread by the name of the thread, and leaves other rules where they are', () => {
+    const store = new Store(path.join(dir, 'inbox.sqlite'));
+    try {
+      const rule = { ruleType: 'suppress', matchField: 'thread_id', priorityOverride: null, reason: '', active: true } as const;
+      store.addRule({ ...rule, workspace: 'retired', matchValue: 'gone', matchName: 'Studio launch' });
+      store.addRule({ ...rule, workspace: 'visible', matchValue: 'here', matchName: 'Studio plans' });
+      store.addRule({ ...rule, workspace: null, matchValue: 'anywhere', matchName: 'Studio notes' });
+      store.remapRetiredWorkspaces(runtime([visible, ws('studio', { threadTitlePatterns: ['studio'] })]), today);
+      expect(Object.fromEntries(store.listRules().map((r) => [r.matchValue, r.workspace])))
+        .toEqual({ gone: 'studio', here: 'visible', anywhere: null });
+    } finally {
+      store.close();
+    }
+  });
+
   it('still moves rows from an older build when no workspace names what it takes', () => {
     const store = new Store(path.join(dir, 'inbox.sqlite'));
     try {

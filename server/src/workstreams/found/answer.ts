@@ -2,8 +2,9 @@ import { WORK_NAME_MAX } from '@dusk/shared/types';
 import { z } from 'zod';
 import { mayHold, ownerOf, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
 import { foundKey, Groups, type SortedGroup } from './groups.js';
+import { joinPlaces } from './kept.js';
 import { namedInSettings } from './named.js';
-import { after, inside, isFolder, isPeriod, nameKey, partsOf, shown, tidy } from './names.js';
+import { after, areAlike, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
 import { isChanged, isOpen, LATELY, owning, type AskedRow, type AskedThing, type Numbered } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -102,25 +103,18 @@ function respell(said: string, names: readonly string[]): string {
   return old ? said.split(' ').map((word, i) => (/\p{Lu}.*\p{Lu}/u.test(word) ? word : old[i])).join(' ') : said;
 }
 
-/** What a row is made of while it is put together. Unlike a row of the rules it can hold several parts of one project. */
+/** What a row is made of while it is put together. Unlike a row of the rules it can hold several parts of one project, and all of it beside them. */
 class Making {
   readonly threads = new Set<string>();
-  private readonly held = new Map<string, PlaceShare[]>();
+  private readonly held: PlaceShare[] = [];
 
   get places(): PlaceShare[] {
-    return [...this.held.values()].flat();
+    return joinPlaces(this.held);
   }
 
-  /** Adds a place or a part of it. All of it wins over its parts. */
-  live({ id, part, tasks = [], main, starts = [] }: PlaceShare) {
-    const known = this.held.get(id) ?? [];
-    const its = known.find((one) => !one.part || (one.part.by === part?.by && one.part.text === part.text));
-    const held: PlaceShare = its && (!its.part || part) ? its : { id, part };
-    if (held !== its) this.held.set(id, part ? [...known, held] : [held]);
-    if (held.part && tasks.length) held.tasks = [...new Set([...(held.tasks ?? []), ...tasks])];
-    if (main || known.some((one) => one.main)) held.main = true;
-    const all = new Set([...known.flatMap((one) => one.starts ?? []), ...starts]);
-    if (all.size) held.starts = [...all];
+  /** Adds a place or a part of it. A part says more than all of it does: that a title names the row, or that somebody picked these tasks. */
+  live(place: PlaceShare) {
+    this.held.push(place);
   }
 }
 
@@ -173,6 +167,8 @@ export interface Before {
   stood?: ReadonlyMap<string, string>;
   /** The groups that the person hid. Of the last list each stays the one that it was, also when another has its name now. */
   hidden?: ReadonlySet<string>;
+  /** The groups that the person named. A name with another number means none of these: they can have an "Acme 2" beside "Acme". */
+  given?: ReadonlySet<string>;
 }
 
 /** A row that has everything but its name. */
@@ -197,6 +193,7 @@ export class Answering {
   private readonly named = new Map<string, { key: string; name: string }[]>();
   private readonly stood: ReadonlyMap<string, string> | undefined;
   private readonly hidden: ReadonlySet<string>;
+  private readonly given: ReadonlySet<string>;
   private readonly rowOf: ReadonlyMap<SortedWorkstream, AskedRow>;
   private readonly isOwn: ReturnType<typeof owning>;
   /** What can be taken out of each row, and with null out of none. */
@@ -216,10 +213,11 @@ export class Answering {
   private readonly clients: ReadonlySet<string>;
 
   constructor(
-    private readonly facts: WorkFacts, private readonly work: Work, private readonly sorted: Sorted, private readonly asked: Numbered, private readonly answer: PlanAnswer, { groups = [], stood, hidden = new Set<string>() }: Before = {},
+    private readonly facts: WorkFacts, private readonly work: Work, private readonly sorted: Sorted, private readonly asked: Numbered, private readonly answer: PlanAnswer, { groups = [], stood, hidden = new Set(), given = new Set() }: Before = {},
   ) {
     this.stood = stood;
     this.hidden = hidden;
+    this.given = given;
     this.rowOf = new Map([...asked.rows.values()].map((row) => [row.stream, row]));
     this.isOwn = owning(sorted.workstreams);
     this.thingsOf = Map.groupBy(asked.things.values(), ({ row }) => row);
@@ -267,7 +265,8 @@ export class Answering {
   }
 
   private groupCalled(name: string): string | undefined {
-    return [...this.groupNames].find(([, one]) => nameKey(one) === nameKey(name))?.[0];
+    const all = [...this.groupNames];
+    return (all.find(([, one]) => plainKey(one) === plainKey(name)) ?? all.find(([key, one]) => (this.given.has(key) ? areAlike(one, name) : nameKey(one) === nameKey(name))))?.[0];
   }
 
   /** The group that an entry names, by its ID or by its name. */
@@ -303,16 +302,29 @@ export class Answering {
     return namedInSettings(this.facts.workspaces, scope ? { scope, entity: { id: id.split(':').slice(2).join(':'), name } } : { repository: name }) !== undefined;
   }
 
-  private readTie(one: Asked, lost: ReadonlySet<string>): Tie | null {
+  /**
+   * Whether only the person's word can have a row where it is, since a title or a border keeps it in the group where it was
+   * found. A plan makes nothing one with that: without their word the two are of two clients.
+   */
+  private isBound(row: AskedRow): boolean {
+    const { settled, stream: { group, foundIn = [] } } = row;
+    return settled.group === true && foundIn.some((found) => {
+      const tie = this.readTie(row, new Set(), found);
+      return this.work.apart.has(group) || (tie !== null && tie.by !== 'owner' && tie.group !== group);
+    });
+  }
+
+  /** `found` is said of a group that something is in without the person's word. */
+  private readTie(one: Asked, lost: ReadonlySet<string>, found?: string): Tie | null {
     const { threads, places, apart } = this.work;
-    const group = groupOf(one);
+    const group = found ?? groupOf(one);
     const row = isRow(one) ? one : one.row;
     const own = (isRow(one) ? one.stream.threads : one.kind === 'thread' ? [one.ref] : []).flatMap((ref) => (lost.has(ref) ? [] : threads.get(ref) ?? [])).filter((thread) => thread.own);
     // A part of a project can be about something else than the project.
     const at = (isRow(one) ? one.stream.places.flatMap(({ id, part }) => (part || lost.has(id) ? [] : id)) : [one.kind === 'place' ? one.ref : own[0]?.place ?? '']).flatMap((id) => places.get(id) ?? []);
     const named = at.filter((place) => this.isNamedThere(place));
     if (!isRow(one) && one.kind === 'place' && named.length) return { group: named[0].setting!, by: 'firm' };
-    if (apart.has(group) || row?.settled.group || (isRow(one) && named.some(({ setting }) => setting === group))) return { group, by: 'firm' };
+    if (apart.has(group) || (found === undefined && row?.settled.group) || (isRow(one) && named.some(({ setting }) => setting === group))) return { group, by: 'firm' };
     const said = own.flatMap((thread) => [partsOf(thread.title).area, thread.group]).flatMap((text) => this.groupSaid(text));
     if (said.includes(group)) return { group, by: this.fixed.has(group) ? 'firm' : 'word' };
     const client = mostOf(said.filter((key) => !this.fixed.has(key)));
@@ -342,7 +354,7 @@ export class Answering {
 
   /** Whether anything is open in a row without what was taken out of it. */
   private isLeft(row: AskedRow, taken: { has: (ref: string) => boolean }): boolean {
-    return row.stream.places.some(({ part }) => part !== null) || [...this.openWith.get(row)!].some((ref) => !taken.has(ref ?? ''));
+    return row.stream.places.some(({ id, part }) => part !== null && !taken.has(id)) || [...this.openWith.get(row)!].some((ref) => !taken.has(ref ?? ''));
   }
 
   /** Whether something is a piece of work by itself. A place in which nothing is open is none. */
@@ -385,11 +397,15 @@ export class Answering {
     return !this.work.apart.has(group) && by !== 'firm' && !(by === 'word' && !this.stood && this.clients.has(group));
   }
 
-  /** Decides the group of an entry and drops what cannot be in it. */
-  private settle({ group: named, rows, things }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[] }) | null {
+  /** Decides the group of an entry and drops what cannot be in it. `isOne` is not said when it put two together that the person changed. */
+  private settle({ group: named, rows, things: all }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
     // Two rows that the person changed are two things to them.
     const [first] = rows.filter(({ settled }) => isChanged(settled)).sort((a, b) => weigh(b) - weigh(a));
-    const its = rows.filter((row) => row === first || !isChanged(row.settled));
+    const isBound = first !== undefined && this.isBound(first);
+    const its = rows.filter((row) => row === first || !(isChanged(row.settled) || isBound));
+    // Nor does it get a thread or a place from there, which would go along with it when they take their word back.
+    const things = isBound ? all.filter(({ row, group }) => row === first || first.stream.foundIn?.includes(group)) : all;
+    const isOne = its.length === rows.length && things.length === all.length;
     const tiesOf = (some: readonly Asked[]) => some.flatMap((one) => { const tie = this.ties.get(one); return tie ? [{ ...tie, weight: weigh(one) }] : []; });
     const mostly = (some: readonly Asked[]) => heaviest(some.map((one) => [groupOf(one), weigh(one)]));
     // Whose it is, whole rows say before what is taken out of another.
@@ -409,7 +425,7 @@ export class Answering {
     const lead = members.filter((one) => leading.includes(one));
     const home = mostly(lead.some((one) => this.ties.get(one)) ? lead.filter((one) => this.ties.get(one)) : lead);
     // A title can speak of a client whose group it is not in any more. Then it stays where it is, unless the answer brings it back.
-    return home === undefined ? null : { group: isFree || by === 'firm' ? to : home, home, members };
+    return home === undefined ? null : { group: isFree || by === 'firm' ? to : home, home, members, isOne };
   }
 
   /** Which entry has each row and each thing. */
@@ -419,10 +435,10 @@ export class Answering {
     for (const entry of this.answered) {
       const settled = this.settle(entry);
       if (!settled) continue;
-      const { group, home, members } = settled;
+      const { group, home, members, isOne } = settled;
       const its = members.filter(isRow);
       if (!this.stood && its.length > Math.max(TOGETHER, rows.size * NEARLY_ALL)) continue;
-      const target: Target = { making: new Making(), group, home, said: this.readName(entry.name, group), rows: its, at: Infinity };
+      const target: Target = { making: new Making(), group, home, said: isOne ? this.readName(entry.name, group) : null, rows: its, at: Infinity };
       for (const one of members) if (isRow(one)) rowTo.set(one, target); else thingTo.set(one, target);
     }
     for (const [row, its] of this.thingsOf) {
@@ -498,8 +514,9 @@ export class Answering {
       // What the plan called so the last time keeps that name, unless it is part of something larger now.
       const still = stillOf(its, thingsIn.get(target) ?? []);
       const isPlans = !isSettled && !still && said !== null;
+      const foundIn = [...new Set(its.flatMap(({ stream }) => stream.foundIn ?? []))];
       return {
-        stream: { name: '', namedBy: 'rule', others: names, group, threads: [...making.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: making.places },
+        stream: { name: '', namedBy: 'rule', others: names, group, ...(foundIn.length ? { foundIn } : {}), threads: [...making.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: making.places },
         at, home, rows: its.map(({ stream }) => stream), isPlans, turn: isSettled ? 0 : still || (this.stood ? isPlans : !isPlans && its.length === 1) ? 1 : isPlans ? 2 : 3,
         names: isPlans ? [respell(said, names), ...names] : still && !isSettled ? [still.stream.name, ...names] : names, isSaid: entries.has(target),
       };

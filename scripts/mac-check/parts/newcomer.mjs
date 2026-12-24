@@ -15,6 +15,7 @@ import { answerCard, installBrowsers, openPage, realFaults, walkSetup } from '..
 import { agree, build, said, takeAway, watchSilence } from '../lib/commands.mjs';
 import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
+import { insist, typeLines } from '../lib/outside.mjs';
 import { readme } from '../lib/readme.mjs';
 import { check } from '../lib/report.mjs';
 import { openT3 } from '../lib/t3-mac.mjs';
@@ -73,7 +74,7 @@ export default async function run(report, { repo, out, home, temp }) {
     // The job fetched one commit, and the copies from before the update command need an older one.
     const at = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
     head = at('rev-parse', 'HEAD');
-    if (at('rev-parse', '--is-shallow-repository') === 'true') at('fetch', '--quiet', '--unshallow', '--no-tags', 'origin', head);
+    if (at('rev-parse', '--is-shallow-repository') === 'true') insist(() => at('fetch', '--quiet', '--unshallow', '--no-tags', 'origin', head));
     execFileSync('git', ['clone', '--quiet', repo, source], { stdio: 'pipe' });
     before = git('rev-parse', LAST_WITHOUT_UPDATE);
     const pack = (name, commit = 'HEAD') => git('archive', '--format=tar.gz', '-o', (files[name] = path.join(temp, `${name}.tar.gz`)), commit);
@@ -151,7 +152,7 @@ export default async function run(report, { repo, out, home, temp }) {
       `this Mac is ${(await machine(thisMac)).id}`,
       `cards for ${(await holds(threads)).carded.join(', ')}`,
       `rules: ${rules.map((rule) => rule.matchValue).sort().join(', ')}`,
-      `hidden workspaces: ${contextVisibility.hiddenContextIds.join(', ')}`,
+      `hidden groups: ${contextVisibility.hiddenContextIds.join(', ')}`,
       `quiet from ${start} to ${end}`,
       `setup ${state.status}`,
     ].join('\n');
@@ -445,7 +446,7 @@ export default async function run(report, { repo, out, home, temp }) {
       // The page fetches the newest version of main. This is about the pushed commit.
       const lines = more.commandsOf(OTHER)[0].map((line) => line.replace('refs/heads/main', head));
       const command = lines.pop();
-      for (const line of lines) await type(line);
+      await typeLines(type, lines);
       const answer = await agree(terminal, command);
       // "After that you can delete it", says the page.
       fs.rmSync(path.join(home, 'dusk-new'), { recursive: true });

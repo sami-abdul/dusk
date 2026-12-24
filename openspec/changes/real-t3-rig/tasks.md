@@ -14,6 +14,7 @@
 - [x] 2.2 The parts: connecting, restarts, ten minutes of use, an update from an older version
 - [x] 2.3 On GitHub's machines, on demand with one command and every night for a new `main`, with a status of its own
 - [x] 2.4 `pnpm test:real-t3` on a person's computer, skipped with one clear line without a T3 program
+- [x] 2.6 Check the newest commit of a branch as that branch does it, and take the list of what Dusk relies on from the same commit as the rig
 
 ## 3. The strict stand-in
 
@@ -25,3 +26,4 @@
 
 - [x] 4.1 Leave out the cards of a thread snoozed in T3, and of a T3 turned off in Connections, whichever reader filed them
 - [x] 4.2 Keep the card of an ask that T3 leaves out of a read, and close the card of one whose turn a person undid
+- [x] 4.3 Show what T3's own command opened, what a person took over by writing in it, and T3's own questions in every thread without a parent, and keep the other threads of agents out

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
 import { InputMessage } from '@/components/ui/input-message';
 import { notifyNothingSent } from '@/lib/shortcut-guard';
+import { withData } from '@/components/comms/__tests__/harness';
 import { card, installSessionStorage } from './card-harness';
 
 vi.mock('@/lib/shortcut-guard', async (load) => ({ ...(await load<object>()), notifyNothingSent: vi.fn() }));
@@ -11,13 +12,13 @@ vi.mock('@/lib/shortcut-guard', async (load) => ({ ...(await load<object>()), no
 type Field = ComponentProps<typeof InputMessage>;
 
 /** Hands the reply field of a card to `use`. `submit` says whether the text went out. */
-async function withField(use: (field: Field) => void, { submit = async () => true, sending = false, finger = false } = {}) {
+async function withField(use: (field: Field) => void, { submit = (): boolean => true, finger = false, dictation = false } = {}) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   installSessionStorage();
   Object.assign(window, { matchMedia: () => ({ matches: finger, addEventListener() {}, removeEventListener() {} }) });
   const props = {
-    card: card('card-1', 'ask-1'), snapshot: { workstreams: [], subscriptions: [], voiceStatus: { available: false } }, onSnapshot: () => undefined, keysEnabled: false,
-    reply: { note: 'Use the blue one.', files: [], uploads: {}, open: true, sending, submit },
+    card: card('card-1', 'ask-1'), snapshot: { workstreams: [], subscriptions: [], voiceStatus: { available: dictation } }, onSnapshot: () => undefined, keysEnabled: false,
+    reply: { note: 'Use the blue one.', files: [], uploads: {}, open: true, submit },
   } as unknown as PromptComposerProps;
   let view: ReactNode;
   function Composer() {
@@ -37,8 +38,7 @@ async function withField(use: (field: Field) => void, { submit = async () => tru
   await act(async () => root.unmount());
 }
 
-const pressEnter = (submit: () => Promise<boolean>, sending = false) =>
-  withField((field) => field.onSend!('Use the blue one.', []), { submit, sending });
+const pressEnter = (submit: () => boolean) => withField((field) => field.onSend!('Use the blue one.', []), { submit });
 
 /** Whether Return reaches the field's own rule, which sends. */
 async function returnSends(finger: boolean, keys: { metaKey?: boolean } = {}) {
@@ -50,20 +50,37 @@ async function returnSends(finger: boolean, keys: { metaKey?: boolean } = {}) {
   return stopPropagation.mock.calls.length === 0;
 }
 
+/** Whether the row of buttons holds a microphone, on a computer that can write speech down. */
+async function microphone({ records, finger }: { records: boolean; finger: boolean }) {
+  vi.stubGlobal('navigator', records ? { mediaDevices: { getUserMedia: () => undefined } } : {});
+  vi.stubGlobal('MediaRecorder', class {});
+  const saw = vi.fn();
+  await withField((field) => saw(withData((field.leftSlot as (slot: object) => ReactNode)({ openFilePicker() {} }), 'data-voice-button')), { finger, dictation: true });
+  const button = saw.mock.calls[0]![0] as { disabled?: boolean } | null;
+  return button && !button.disabled;
+}
+
 afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
+describe('the microphone at the reply field', () => {
+  it('is there for a finger only where the browser records', async () => {
+    expect(await microphone({ records: true, finger: true })).toBe(true);
+    expect(await microphone({ records: false, finger: true })).toBeNull();
+    expect(await microphone({ records: false, finger: false })).toBe(false);
+  });
+});
+
 describe('Enter in the reply field', () => {
   it('says so when nothing went out, because the rest of that text must not work as shortcuts', async () => {
-    await pressEnter(async () => false);
+    await pressEnter(() => false);
     expect(notifyNothingSent).toHaveBeenCalledOnce();
   });
 
-  it('says nothing after an answer, or while one is on its way', async () => {
-    await pressEnter(async () => true);
-    await pressEnter(async () => false, true);
+  it('says nothing after an answer', async () => {
+    await pressEnter(() => true);
     expect(notifyNothingSent).not.toHaveBeenCalled();
   });
 

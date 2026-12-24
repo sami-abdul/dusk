@@ -11,12 +11,16 @@ export interface ChatMessage {
   /** `in` is the agent or the contact, on the left. `out` is the operator, on the right. */
   side: ChatSide;
   sender: string;
+  /** The name on a message of the operator, where only that name says that they wrote it. */
+  signed?: string;
   sentAt: string | null;
   text: string;
   /** The server cut the text short; the whole message can be fetched. */
   truncated?: boolean;
   delivery?: ChatDelivery;
   variant?: ChatVariant;
+  /** Its bubble, when that is on the page before the message is known. Without it the id names the bubble. */
+  bubble?: string;
 }
 
 export type ChatRow =
@@ -102,6 +106,7 @@ export function groupChatMessages(messages: ChatMessage[], nowMs: number = Date.
       !standsAlone(previous.message) &&
       previous.message.side === message.side &&
       previous.message.sender === message.sender &&
+      previous.message.signed === message.signed &&
       (previous.message.delivery === 'queued') === (message.delivery === 'queued') &&
       at !== null &&
       previous.at !== null &&
@@ -110,7 +115,7 @@ export function groupChatMessages(messages: ChatMessage[], nowMs: number = Date.
     if (joins && previous) previous.row.last = false;
     const row: Extract<ChatRow, { type: 'message' }> = {
       type: 'message',
-      key: message.id,
+      key: message.bubble ?? message.id,
       message,
       first: !joins,
       last: true,
