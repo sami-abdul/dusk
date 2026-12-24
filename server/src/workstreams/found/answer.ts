@@ -1,11 +1,10 @@
 import { WORK_NAME_MAX } from '@dusk/shared/types';
 import { z } from 'zod';
 import { mayHold, ownerOf, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
-import { Groups } from './groups.js';
+import { foundKey, Groups, type SortedGroup } from './groups.js';
 import { namedInSettings } from './named.js';
 import { after, inside, isFolder, isPeriod, nameKey, partsOf, shown, tidy } from './names.js';
 import { isChanged, isOpen, LATELY, owning, type AskedRow, type AskedThing, type Numbered } from './question.js';
-import type { LastList } from './last.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
 import type { Slices } from './slices.js';
@@ -159,12 +158,14 @@ export interface Answered {
   sorted: Sorted;
   /** The rows that each row of the new list was made of. */
   from: Map<SortedWorkstream, SortedWorkstream[]>;
+  /** The rows of the new list that the answer speaks of. All others stand as they were. */
+  said: ReadonlySet<SortedWorkstream>;
 }
 
 /** What an answer does not say of the list that it is about. */
 export interface Before {
   /** The groups by the names that they had before. A title can name one by its old name and by its new one. */
-  groups?: LastList['groups'];
+  groups?: readonly Pick<SortedGroup, 'key' | 'name'>[];
   /**
    * The groups of the last list by their IDs in the answer, when the answer is that list again. Each step of it was
    * checked when it was made, so none of the limits for one answer holds for all of them together.
@@ -186,6 +187,8 @@ interface Unnamed {
   /** What it can be called, the best first. */
   names: readonly string[];
   isPlans: boolean;
+  /** The answer speaks of it. */
+  isSaid: boolean;
 }
 
 export class Answering {
@@ -244,6 +247,9 @@ export class Answering {
     for (const { id, name: said } of this.answer.groups) {
       const name = this.readName(said, null);
       if (!name || !id) continue;
+      // One that the person hid is not asked about, and nothing goes into it, also when nothing is in it now. So the plan
+      // cannot know of it, and may use its name.
+      if (!this.stood && this.hidden.has(foundKey(name))) continue;
       const key = this.groupIds.get(id);
       const same = this.groupCalled(name);
       if (key) {
@@ -252,8 +258,7 @@ export class Answering {
         continue;
       }
       const stands = this.stood?.get(id);
-      const made = (stands && this.hidden.has(stands) ? stands : same ?? stands) ?? `found:${nameKey(name).replaceAll(' ', '-')}`;
-      // One that the person hid is not asked about, and nothing goes into it.
+      const made = (stands && this.hidden.has(stands) ? stands : same ?? stands) ?? foundKey(name);
       if (this.groupNames.has(made) && !known.has(made)) continue;
       known.add(made);
       this.groupIds.set(id, made);
@@ -457,7 +462,8 @@ export class Answering {
   *result(): Slices<Answered> {
     const { rowTo, thingTo } = this.read();
     yield;
-    const targets = new Set<Target>([...rowTo.values(), ...thingTo.values()]);
+    const entries = new Set<Target>([...rowTo.values(), ...thingTo.values()]);
+    const targets = new Set(entries);
     const kept: { stream: SortedWorkstream; at: number }[] = [];
     for (const [at, stream] of this.sorted.workstreams.entries()) {
       yield;
@@ -495,12 +501,13 @@ export class Answering {
       return {
         stream: { name: '', namedBy: 'rule', others: names, group, threads: [...making.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: making.places },
         at, home, rows: its.map(({ stream }) => stream), isPlans, turn: isSettled ? 0 : still || (this.stood ? isPlans : !isPlans && its.length === 1) ? 1 : isPlans ? 2 : 3,
-        names: isPlans ? [respell(said, names), ...names] : still && !isSettled ? [still.stream.name, ...names] : names,
+        names: isPlans ? [respell(said, names), ...names] : still && !isSettled ? [still.stream.name, ...names] : names, isSaid: entries.has(target),
       };
     });
-    const standing = kept.map(({ stream, at }): Unnamed => ({ stream: { ...stream }, at, home: null, rows: [stream], names: [stream.name, ...stream.others], isPlans: false, turn: this.rowOf.get(stream)?.settled.name ? 0 : 1 }));
+    const standing = kept.map(({ stream, at }): Unnamed => ({ stream: { ...stream }, at, home: null, rows: [stream], names: [stream.name, ...stream.others], isPlans: false, isSaid: false, turn: this.rowOf.get(stream)?.settled.name ? 0 : 1 }));
     this.sendBack(made, standing);
-    return { sorted: this.list([...made, ...standing]), from: new Map([...made, ...standing].map(({ stream, rows: its }) => [stream, [...its]])) };
+    const all = [...made, ...standing];
+    return { sorted: this.list(all), from: new Map(all.map(({ stream, rows: its }) => [stream, [...its]])), said: new Set(all.filter(({ isSaid }) => isSaid).map(({ stream }) => stream)) };
   }
 
   /**
