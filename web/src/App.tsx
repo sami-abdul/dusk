@@ -1244,6 +1244,7 @@ export function App() {
                   connectorNudges={connectorNudges}
                   onOpenComms={handleJumpToComms}
                   onOpenConnectors={openConnectors}
+                  onOpenSettings={openSettingsAt}
                   onCover={setBarsCovered}
                   onCardShown={setCardShown}
                 />

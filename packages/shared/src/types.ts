@@ -250,6 +250,10 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The address a mail in a shared inbox came from. Elsewhere it stands in `sender`. */
+  address?: string;
+  /** With `isOperator`: the tool did not say that the person wrote it. They were known by this, and it is looked at again when more is known. */
+  knownBy?: 'name' | 'address';
   /** The text it has in keys. Set when names stand in `text` for the numbers that WhatsApp writes in a mention. */
   keyText?: string;
   /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */

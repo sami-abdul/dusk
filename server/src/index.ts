@@ -177,7 +177,8 @@ import type {
 import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
-import { registerCommsPeopleRoutes } from './comms/routes.js';
+import { WhoIsMe } from './comms/me.js';
+import { registerCommsPeopleRoutes, registerMyNamesRoute } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
@@ -5584,6 +5585,8 @@ export async function createApp(opts?: {
     list: () => foundWorkstreams.filing(),
     routeOf: (id) => connectorRuntime.connectorStore.getWorkspaceRoute(id),
   };
+  sync.whoIsMe = new WhoIsMe(store, config, () => connectorRuntime.connectorStore.listConnectors());
+  registerMyNamesRoute(app, sync.whoIsMe, sync);
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
   // An account that waits for a new sign-in keeps its items, as after any other failed read.

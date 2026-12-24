@@ -8,6 +8,8 @@ import { ALONG, at, cardAtWork, dueCard, FIRST, messageCard, ORDER, ownAsk } fro
 const chat = (id: string, minute: number, text: string, more: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, side: 'in', sender: 'Agent', sentAt: at(minute), text, ...more });
 const mine = (id: string, minute: number, text: string, more: Partial<ChatMessage> = {}) => chat(id, minute, text, { side: 'out', sender: 'You', ...more });
+/** What a card shows as a list, which is nothing to answer. */
+const LISTED = ownAsk().items.map((item) => ({ ...item, defaultAction: '', hasDefault: false }));
 const lines = (messages: ChatMessage[]) => messages.map(({ id, side, text }) => `${side} ${id}: ${text}`);
 
 describe('What words on a card are for', () => {
@@ -16,14 +18,15 @@ describe('What words on a card are for', () => {
     const cases: [InboxCard, boolean][] = [
       [dueCard(), true], [cardAtWork(), true], [cardAtWork({ state: 'asks', ask: ownAsk() }), false], [ownAsk(), false], [messageCard(), false],
       [alert, false], [dueCard({ kind: 'auth_grant' }), false], [dueCard({ kind: 'outbound_draft' }), false],
+      // A card can list what it shows. One that proposes an answer is answered by itself, with that or another one.
+      [dueCard({ items: LISTED }), true], [dueCard({ items: ownAsk().items }), false],
     ];
     for (const [card, expected] of cases) expect(asksNothing(card)).toBe(expected);
   });
 
   it('is asked under the ID of the card on the page, with nothing to pick while nothing is asked', () => {
     expect(askedOn(cardAtWork({ state: 'asks', ask: ownAsk() }))).toEqual({ ...ownAsk(), id: 'card-due' });
-    // Such a card can list what is due as items, and those are nothing to answer.
-    const listed = dueCard({ items: ownAsk().items });
+    const listed = dueCard({ items: LISTED });
     expect(askedOn(listed)).toEqual({ ...listed, items: [] });
     expect(askedOn(ownAsk())).toEqual(ownAsk());
   });
