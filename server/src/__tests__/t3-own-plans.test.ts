@@ -76,12 +76,14 @@ const notLooked = { installed: false, version: null, status: 'warning', auth: { 
 
 const t3Says = (...providers: object[]) => parseProviderLimits({ environment: { environmentId: 'A' }, providers: [...providers, cursor] });
 const noSubscriptions = { listSubscriptions: () => [] };
+/** When T3 read the usage above. */
+const AT = Date.parse(codex.usageLimits.checkedAt);
 const catalog = () => new ProviderCatalogService(config(), null);
 const canRun = (id: string) => Boolean(resolveProviderHomePath(config(), id)?.binaryPath);
 /** The plans as setup lists them, with the server's own lookup deciding which can run. */
 function plansWhile(inUse: MaintenanceModelConfig | null, ...providers: object[]) {
   const t3 = t3Says(...providers);
-  return buildMaintenanceCandidates({ providers: catalog().fromT3(noSubscriptions, t3), t3, subscriptions: [], canRun, inUse });
+  return buildMaintenanceCandidates({ providers: catalog().fromT3(noSubscriptions, t3), t3, subscriptions: [], canRun, inUse, now: AT });
 }
 const plans = (...providers: object[]) => plansWhile(null, ...providers);
 /** The catalog as the server reads it: from T3's answer, or from its files without one. */
@@ -100,10 +102,10 @@ describe('the plans T3 has by itself', () => {
     expect(more).toEqual([]);
     expect(first).toMatchObject({
       providerInstanceId: 'codex', displayName: 'Codex', driver: 'codex', status: 'ok',
-      recommendedModel: 'gpt-5.6-mini', recommendedEffort: 'low', quota: { headroomPct: 65, source: 't3', note: null },
+      recommendedModel: 'gpt-5.6', recommendedEffort: 'medium', quota: { headroomPct: 65, source: 't3', note: null },
     });
     expect(first.models.map((m) => m.label)).toEqual(['gpt-5.6', 'GPT-5.6 Mini']);
-    expect(second).toMatchObject({ providerInstanceId: 'claudeAgent', displayName: 'Claude', recommendedModel: 'claude-haiku-5-5' });
+    expect(second).toMatchObject({ providerInstanceId: 'claudeAgent', displayName: 'Claude', recommendedModel: 'claude-opus-5-6', recommendedEffort: 'medium' });
     expect(second.models.map((m) => m.id)).toEqual(['claude-opus-5-6', 'claude-haiku-5-5']);
     // T3 writes this one into the prompt. Claude Code does not take it as a level, so no run could start.
     expect(second.models[0].efforts.map((e) => e.value)).toEqual(['low', 'medium', 'high']);
@@ -115,10 +117,24 @@ describe('the plans T3 has by itself', () => {
       { slug: 'gpt-5.6-mini', name: 7, capabilities: 'none' }, { model: 'no-slug' }, codex.models[0],
     ] };
     expect(plans(strange)).toMatchObject([{
-      providerInstanceId: 'codex', displayName: 'codex', quota: { headroomPct: 65 },
-      models: [{ id: 'gpt-5.6-mini', label: 'gpt-5.6-mini', efforts: [] }, { id: 'gpt-5.6', recommendedEffort: 'low' }],
+      providerInstanceId: 'codex', displayName: 'codex', quota: { headroomPct: 65 }, recommendedModel: 'gpt-5.6',
+      models: [{ id: 'gpt-5.6-mini', label: 'gpt-5.6-mini', efforts: [] }, { id: 'gpt-5.6', recommendedEffort: 'medium' }],
     }]);
     expect(plans({ ...strange, models: 'many' })).toMatchObject([{ providerInstanceId: 'codex', quota: { headroomPct: 65 } }]);
+  });
+
+  it('start with the model T3 marks as their default, in its answer and in its files, whatever the person put first', () => {
+    settings({ providerModelPreferences: { codex: { modelOrder: ['gpt-5.6-mini'] } } });
+    fs.writeFileSync(file('t3', 'model-manifest.json'), JSON.stringify({ manifest: { providers: { codex: { defaults: { chat: 'gpt-6.2-sol' }, models: [
+      { slug: 'gpt-5.6-mini' }, { slug: 'gpt-6-luna' }, { slug: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' },
+    ] } } } }));
+    const [answered] = plans(codex);
+    expect(answered.models.map((m) => m.id)).toEqual(['gpt-5.6-mini', 'gpt-5.6']);
+    expect(answered.recommendedModel).toBe('gpt-5.6');
+    // Signed out, T3 names no models, and its files do.
+    const [guessed] = plans({ ...codex, ...signedOut });
+    expect(guessed.models[0].id).toBe('gpt-5.6-mini');
+    expect(guessed.recommendedModel).toBe('gpt-6.2-sol');
   });
 
   it('are left out when T3 looked for the program and it is not there', () => {
@@ -281,7 +297,7 @@ describe('a first setup with a T3 that nobody changed', () => {
       const done = await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: saved.json().state.version } });
       expect(done.statusCode).toBe(200);
       const { settings: saves } = (await app.inject({ method: 'GET', url: '/api/automation/settings' })).json();
-      expect(saves).toMatchObject({ provider: 'codex', model: 'gpt-5.6-mini', effort: 'low', providerNote: null });
+      expect(saves).toMatchObject({ provider: 'codex', model: 'gpt-5.6', effort: 'medium', providerNote: null });
       expect((await plansOnScreen()).inUse).toEqual(pick);
     } finally {
       await app.close();
@@ -421,7 +437,7 @@ describe('reading the plans', () => {
     let t3: T3ProviderLimits[] | null = t3Says(codex);
     let asked = 0;
     const start = () => new MaintenancePlanner({
-      getCatalog: readCatalog, t3Limits: async () => { asked += 1; return t3; }, t3Connected: () => true, canRun, listSubscriptions: () => [],
+      getCatalog: readCatalog, t3Limits: async () => { asked += 1; return t3; }, t3Connected: () => true, canRun, listSubscriptions: () => [], now: () => AT,
     });
     let planner = start();
     const rooms = async () => Object.fromEntries((await planner.candidates()).candidates.map((c) => [c.providerInstanceId, c.quota.note ?? c.quota.headroomPct]));

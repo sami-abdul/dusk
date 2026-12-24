@@ -13,11 +13,14 @@ import {
   preferencesPatch,
   rebasePatch,
   PLAN_SEEN_MS,
+  savedPlace,
   startStep,
   takeNewer,
   tidyingAnswer,
   tidyingOffer,
   TIDYING_STEP,
+  TOOLS_STEP,
+  WORK_STEP,
   withTimeZone,
   type FlowState,
 } from '../flow-state';
@@ -70,7 +73,7 @@ describe('the machines of a scan', () => {
   });
 
   it('keeps the threads on the screen when a read of its own fails, and says so when the person asked for it', () => {
-    const shown = { ...initialFlowState(defaultOnboardingPreferences(), 3), scan: { status: 'ready', result: scanResult({ machines: [machine('Laptop', 'read', 3), machine('Studio', 'sending')] }), error: null } as ScanState };
+    const shown = { ...initialFlowState(defaultOnboardingPreferences(), WORK_STEP), scan: { status: 'ready', result: scanResult({ machines: [machine('Laptop', 'read', 3), machine('Studio', 'sending')] }), error: null } as ScanState };
     const quiet = flowReducer(shown, { type: 'scan-failed', error: 'down', quiet: true });
     expect(quiet.scan).toEqual(shown.scan);
     // A new object, which is what the next read follows.
@@ -144,10 +147,14 @@ describe('flow state', () => {
     expect(flowReducer(failed, { type: 'go', step: 5 }).finishError).toBeNull();
   });
 
-  it('resumes a first run where it stopped, and replays from the start', () => {
-    const inProgress = stateDto({ status: 'in_progress', currentStep: 4 });
-    expect(startStep(inProgress, true)).toBe(4);
-    expect(startStep(inProgress, false)).toBe(1);
+  it('resumes a first run where it stopped, also when an earlier order saved it, and replays from the start', () => {
+    const left = (currentStep: number) => stateDto({ status: 'in_progress', currentStep });
+    // 3 was the list of threads, in front of the plan. Every other number is still the screen it was.
+    const places = [1, 2, 3, 4, 5, 6, 7].map((saved) => startStep(left(saved), true));
+    expect(places).toEqual([1, 2, TIDYING_STEP, TIDYING_STEP, TOOLS_STEP, 6, WORK_STEP]);
+    // What this window saves for a screen brings it back to that screen.
+    for (const place of [1, 2, 3, 4, 5, 6]) expect(startStep(left(savedPlace(place)), true)).toBe(place);
+    expect(startStep(left(4), false)).toBe(1);
     expect(startStep(stateDto({ status: 'completed', currentStep: 6 }), true)).toBe(1);
     expect(startStep(null, true)).toBe(1);
   });
@@ -206,8 +213,8 @@ const noPlans = (notes: string[] = []) => ready({ maintenance: { candidates: [],
 const failed: ScanState = { status: 'error', result: null, error: 'down' };
 
 describe('the tidying step', () => {
-  it('sits right after the import', () => {
-    expect(TIDYING_STEP).toBe(4);
+  it('sits right after T3, in front of the tools and the work', () => {
+    expect([TIDYING_STEP, TOOLS_STEP, WORK_STEP]).toEqual([3, 4, 5]);
   });
 
   it('offers the plans, says there are none, or says they could not be read', () => {
@@ -265,8 +272,8 @@ describe('the tidying step', () => {
     expect(tidyingAnswer({ scan: older, pick: codexPick, prefs })).toEqual(keep);
     // A replay picks no card, and the plan in use still stands.
     expect(tidyingAnswer({ scan: older, pick: null, prefs })).toEqual(keep);
-    const past = { ...initialFlowState(prefs, 4, true), furthest: 6, scan: older };
-    expect(canOpen(past, 5)).toBe(true);
+    const past = { ...initialFlowState(prefs, TIDYING_STEP, true), furthest: 6, scan: older };
+    expect(canOpen(past, TOOLS_STEP)).toBe(true);
     // The card that is there answers for itself, once picked.
     expect(tidyingAnswer({ scan: older, pick: claudePick, prefs })).toMatchObject({ kind: 'agree', consent: { plan: claudePick } });
     expect(tidyingAnswer({ scan: older, pick: null, prefs: agreeing(claudePick) })).toBeNull();
@@ -277,37 +284,37 @@ describe('the tidying step', () => {
 
   it('shows a plan as picked on opening only in a setup picked up in the middle that agreed to it', () => {
     const agreed = agreeing(codexPick);
-    expect(initialFlowState(agreed, 4, true)).toMatchObject({ pick: codexPick, later: false });
+    expect(initialFlowState(agreed, TIDYING_STEP, true)).toMatchObject({ pick: codexPick, later: false });
     // A new run and a replay start with nothing picked, whatever was agreed before.
     expect(initialFlowState(agreed)).toMatchObject({ pick: null, later: false });
     // A plan saved without the person's agreement is not theirs.
-    expect(initialFlowState({ ...agreed, maintenanceConsent: null }, 4, true).pick).toBeNull();
+    expect(initialFlowState({ ...agreed, maintenanceConsent: null }, TIDYING_STEP, true).pick).toBeNull();
     // Past the step without a plan: it went on because there was none.
-    expect(initialFlowState(defaultOnboardingPreferences(), 5, true).later).toBe(true);
-    expect(initialFlowState(defaultOnboardingPreferences(), 4, true).later).toBe(false);
+    expect(initialFlowState(defaultOnboardingPreferences(), TOOLS_STEP, true).later).toBe(true);
+    expect(initialFlowState(defaultOnboardingPreferences(), TIDYING_STEP, true).later).toBe(false);
   });
 
   it('keeps the dashes from leading past it until its button was pressed for what it shows', () => {
     const at = (patch: Partial<FlowState>): FlowState =>
-      ({ ...initialFlowState(defaultOnboardingPreferences(), 4), furthest: 6, scan: ready(), ...patch });
-    expect(canOpen(at({}), 3)).toBe(true);
-    expect(canOpen(at({}), 5)).toBe(false);
-    expect(canOpen(at({ pick: codexPick }), 5)).toBe(false);
+      ({ ...initialFlowState(defaultOnboardingPreferences(), TIDYING_STEP), furthest: 6, scan: ready(), ...patch });
+    expect(canOpen(at({}), 2)).toBe(true);
+    expect(canOpen(at({}), TOOLS_STEP)).toBe(false);
+    expect(canOpen(at({ pick: codexPick }), TOOLS_STEP)).toBe(false);
     const agreed = { prefs: agreeing(codexPick), pick: codexPick };
-    expect(canOpen(at(agreed), 5)).toBe(true);
-    expect(canOpen(at({ ...agreed, furthest: 4 }), 5)).toBe(false);
+    expect(canOpen(at(agreed), TOOLS_STEP)).toBe(true);
+    expect(canOpen(at({ ...agreed, furthest: TIDYING_STEP }), TOOLS_STEP)).toBe(false);
     // Another card picked since, or the plan listed under another T3 profile now.
-    expect(canOpen(at({ ...agreed, pick: claudePick }), 5)).toBe(false);
-    expect(canOpen(at({ ...agreed, prefs: agreeing(codexPick, 'env-B') }), 5)).toBe(false);
+    expect(canOpen(at({ ...agreed, pick: claudePick }), TOOLS_STEP)).toBe(false);
+    expect(canOpen(at({ ...agreed, prefs: agreeing(codexPick, 'env-B') }), TOOLS_STEP)).toBe(false);
     // Another window's plan stands until this window's button is pressed.
-    expect(canOpen(at({ ...agreed, elsewhere: { plan: 'codex-main' } }), 5)).toBe(false);
+    expect(canOpen(at({ ...agreed, elsewhere: { plan: 'codex-main' } }), TOOLS_STEP)).toBe(false);
     // From before the step too, while the list is read again.
     expect(canOpen(at({ ...agreed, step: 2, scan: { ...idleScan, status: 'loading' } }), 6)).toBe(true);
     // With no plan to pick, only after going on without one.
-    expect(canOpen(at({ scan: noPlans() }), 5)).toBe(false);
-    expect(canOpen(at({ scan: noPlans(), later: true }), 5)).toBe(true);
+    expect(canOpen(at({ scan: noPlans() }), TOOLS_STEP)).toBe(false);
+    expect(canOpen(at({ scan: noPlans(), later: true }), TOOLS_STEP)).toBe(true);
     // Past the step, every screen reached is open.
-    expect(canOpen(at({ step: 5 }), 6)).toBe(true);
+    expect(canOpen(at({ step: TOOLS_STEP }), 6)).toBe(true);
   });
 });
 
@@ -316,18 +323,18 @@ describe('a plan another window agreed to', () => {
   const theirs = { maintenanceModel: claudePick, maintenanceConsent: { plan: claudePick, profile: 'env-A' } };
 
   it('shows as picked where this window has agreed to none, and leaves the person on their screen', () => {
-    expect(takeNewer(at(3), theirs)).toMatchObject({ step: 3, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
+    expect(takeNewer(at(2), theirs)).toMatchObject({ step: 2, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
     // This window went on without a plan. Theirs counts now, so it need not go back.
-    expect(takeNewer(at(5, { later: true }), theirs)).toMatchObject({ step: 5, pick: claudePick, prefs: theirs });
+    expect(takeNewer(at(TOOLS_STEP, { later: true }), theirs)).toMatchObject({ step: TOOLS_STEP, pick: claudePick, prefs: theirs });
   });
 
   it('leaves a card this window has picked and not agreed to yet', () => {
-    expect(takeNewer(at(4, { pick: codexPick }), theirs)).toMatchObject({ step: 4, pick: codexPick, elsewhere: { plan: 'claude-side' } });
+    expect(takeNewer(at(TIDYING_STEP, { pick: codexPick }), theirs)).toMatchObject({ step: TIDYING_STEP, pick: codexPick, elsewhere: { plan: 'claude-side' } });
   });
 
   it('takes a window that agreed to a different plan back to the step, so the person sees which one counts', () => {
     const ours = { prefs: agreeing(codexPick), pick: codexPick };
-    expect(takeNewer(at(6, ours), theirs)).toMatchObject({ step: 4, direction: -1, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
+    expect(takeNewer(at(6, ours), theirs)).toMatchObject({ step: TIDYING_STEP, direction: -1, pick: claudePick, elsewhere: { plan: 'claude-side' }, prefs: theirs });
     // The same plan on both sides changes nothing.
     const same = takeNewer(at(6, ours), { maintenanceModel: codexPick, maintenanceConsent: { plan: codexPick, profile: 'env-A' } });
     expect(same).toMatchObject({ step: 6, pick: codexPick, elsewhere: null });
@@ -336,10 +343,10 @@ describe('a plan another window agreed to', () => {
   it('or its going on without one, takes a window that agreed to a plan back too, with its own card still picked', () => {
     const none = { maintenanceModel: null, maintenanceConsent: null };
     const back = takeNewer(at(6, { prefs: agreeing(codexPick), pick: codexPick }), none);
-    expect(back).toMatchObject({ step: 4, direction: -1, pick: codexPick, elsewhere: { plan: null }, prefs: none });
+    expect(back).toMatchObject({ step: TIDYING_STEP, direction: -1, pick: codexPick, elsewhere: { plan: null }, prefs: none });
     // One press of the button records it again, and until then no later screen opens.
     expect(tidyingAnswer(back)).toMatchObject({ kind: 'agree', consent: { plan: codexPick } });
-    expect(canOpen({ ...back, furthest: 6 }, 5)).toBe(false);
+    expect(canOpen({ ...back, furthest: 6 }, TOOLS_STEP)).toBe(false);
     // Neither window has a plan: there is nothing to go back for.
     expect(takeNewer(at(6, { later: true }), none)).toMatchObject({ step: 6, elsewhere: null });
   });
@@ -350,8 +357,8 @@ describe('a plan another window agreed to', () => {
   });
 
   it('brings in the other choices without touching the pick', () => {
-    expect(takeNewer(at(4, { pick: codexPick }), { alerts: { urgentFailures: false } }))
-      .toMatchObject({ step: 4, pick: codexPick, elsewhere: null, prefs: { alerts: { urgentFailures: false } } });
+    expect(takeNewer(at(TIDYING_STEP, { pick: codexPick }), { alerts: { urgentFailures: false } }))
+      .toMatchObject({ step: TIDYING_STEP, pick: codexPick, elsewhere: null, prefs: { alerts: { urgentFailures: false } } });
   });
 });
 
