@@ -31,13 +31,17 @@ A setup in progress SHALL open on the screen it was left on, also when a build w
 - **THEN** setup opens on the plan, not past it
 
 ### Requirement: Setup Shows What The Person Works On
-The step after the tools SHALL show the workstreams that Dusk found, each under its group, with how many threads, pull requests and tasks it has. A number that is zero and a group with nothing in it SHALL be left out. No row SHALL stand for a machine or a single thread. Hidden groups and hidden workstreams SHALL stand folded at the end, and the person SHALL be able to show each again there.
+The step after the tools SHALL show the workstreams that Dusk found, each under its group, with how many threads, pull requests and tasks it has. A number that is zero and a group with nothing in it SHALL be left out. As long as a number of threads shows, one sentence SHALL say which threads count and which stay out. No row SHALL stand for a machine or a single thread. Hidden groups and hidden workstreams SHALL stand folded at the end, and the person SHALL be able to show each again there.
 
 When the step opens and Dusk has not looked for workstreams yet, or new threads or projects wait for a look, Dusk SHALL look. The step SHALL say how far it is: that Dusk is reading, or that the plan is sorting, by the plan's name. While the plan sorts, the list that Dusk sorted without it SHALL be on screen, with the note that names can still change. The step SHALL follow the list by itself. A machine whose threads have not arrived and a tool that could not be read SHALL be named, since their work is missing from the list. The main button SHALL lead on at any time.
 
 #### Scenario: The plan has sorted the work
 - **WHEN** the person agreed to "Studio Max", connected their tools and goes on, and the plan has answered
 - **THEN** the step shows the group "Northwind" with "Online shop" and "Subscriptions" under it, each with its numbers, and says that Studio Max sorted them
+
+#### Scenario: Fewer threads than T3 has
+- **WHEN** the two T3 of the person hold 313 and 312 threads, and the row of "Online shop" says "12 threads"
+- **THEN** the step says that only the person's own open threads count, not settled ones or those that agents started
 
 #### Scenario: The plan is still sorting
 - **WHEN** the step opens while "Studio Max" sorts the work
@@ -50,6 +54,10 @@ When the step opens and Dusk has not looked for workstreams yet, or new threads 
 #### Scenario: A machine is still sending
 - **WHEN** "Studio" is linked and has not sent its threads yet
 - **THEN** the step names Studio and says that its work comes in as soon as it has sent them
+
+#### Scenario: Look again with the keyboard
+- **WHEN** the person reaches "Look again" with the keyboard and presses it
+- **THEN** the button stays in its place while Dusk looks, and does nothing until that is over
 
 #### Scenario: Nothing to show
 - **WHEN** Dusk has looked and there is no work in T3 or in the connected tools

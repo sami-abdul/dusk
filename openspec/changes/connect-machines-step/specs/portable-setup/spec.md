@@ -1,6 +1,6 @@
-## MODIFIED Requirements
+## ADDED Requirements
 
-### Requirement: Setup Connects This Device
+### Requirement: Setup Connects This Device And Reads Its Plans
 In a first run, the connect screen's main button SHALL connect this device when T3 is found on it and it is not paired yet, together with the machines its T3 links to. If connecting fails, the screen SHALL stay, SHALL say why and SHALL offer to try again; only its separate button goes on without this device, and a later visit SHALL offer to connect it again. A connection that ends after the operator left the screen SHALL NOT move the flow. In a first run with nothing paired, the connect screen SHALL NOT read T3, connecting this device on it SHALL read its plans, and the marker of any later step SHALL connect as the main button does.
 
 While this device still connects or is offline, the tidying step SHALL say so and SHALL read again by itself as long as it is open, for one minute of waiting; then what was read stands, and the operator can press Check again. Leaving the step SHALL stop those reads. The later screens SHALL go on asking how the machines stand. When this device connects by then, or again after it was away, its plans SHALL be read again, on whatever screen the operator is. Such a read SHALL keep what is on the screen while it runs and when it fails.
@@ -63,9 +63,17 @@ A scan SHALL wait briefly for a paired machine that is still connecting. It SHAL
 - **WHEN** T3 is found on this device but is not paired or not online
 - **THEN** the setup map does not count it as live
 
+## MODIFIED Requirements
+
 ### Requirement: Address Examples The Server Accepts
 Address examples in setup and the add-machine dialog SHALL be ones the server accepts, such as https addresses.
 
 #### Scenario: Example address
 - **WHEN** the operator opens the add-machine dialog to pair with an address
 - **THEN** the example address is an https address the server would accept
+
+## REMOVED Requirements
+
+### Requirement: Setup Connects This Device
+**Reason**: It spoke of a preview of the threads, and setup has none any more: it reads this device's T3 for its plans.
+**Migration**: "Setup Connects This Device And Reads Its Plans" holds the rest.

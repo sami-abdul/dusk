@@ -134,13 +134,6 @@ A part of setup that scrolls SHALL end with the last thing a person can see in i
 - **WHEN** setup shows two columns, only the middle of a step's card scrolls, text for screen readers stands at its end, and the person turns the wheel over the card's title
 - **THEN** nothing moves, and over the middle of the card the wheel scrolls up to its last line
 
-## RENAMED Requirements
-
-- FROM: `### Requirement: Plain Words on Screens One and Three`
-- TO: `### Requirement: Plain Words on the First Screen`
-
-## MODIFIED Requirements
-
 ### Requirement: Plain Words on the First Screen
 Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads and pulls out every ask that needs them, which waits until they answer. A sample SHALL be marked as one.
 
@@ -148,9 +141,17 @@ Screen 1 SHALL explain under its title that Dusk reads the operator's T3 threads
 - **WHEN** the sample inbox opens
 - **THEN** the copy says what Dusk does with T3 threads and how many sample threads need the operator, without the old "nothing here gets sent" line
 
+## MODIFIED Requirements
+
 ### Requirement: Every Subscription With Its Logo
 The tidying step SHALL list every subscription that can run tidying, with no fold, each with its provider's own logo when Dusk has one, and SHALL NOT pick one for the person.
 
 #### Scenario: Five subscriptions
 - **WHEN** T3 has five subscriptions that can run tidying
 - **THEN** all five are listed, the one with the most room is marked Recommended, and none is picked
+
+## REMOVED Requirements
+
+### Requirement: Plain Words on Screens One and Three
+**Reason**: The import screen is gone. A step with the person's workstreams stands in its place.
+**Migration**: "Plain Words on the First Screen" holds what this said of the first screen. The change `workstreams-in-setup` says what the new step shows.
