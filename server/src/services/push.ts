@@ -458,8 +458,9 @@ export class PushService {
     try {
       if (claims[0]?.one === card) told = await this.tell(claims.map(({ one }) => one), !isQuietAt(this.quietHours(), nowDate));
     } finally {
-      // What nobody heard of goes with a later pass.
-      for (const { one, claim } of claims) this.store.settlePush(claim, told.includes(one));
+      // What nobody heard of goes with a later pass. It is given back first, so that a note that cannot be written holds up none of it.
+      for (const { one, claim } of claims) if (!told.includes(one)) this.store.settlePush(claim, false);
+      for (const { one, claim } of claims) if (told.includes(one)) this.store.settlePush(claim, true);
     }
     return told.length > 0;
   }

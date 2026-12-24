@@ -79,7 +79,7 @@ With "Notifications with sound" a card that alerts SHALL come with one short sou
 - **THEN** nothing about a missing sound stands there, and a card rings with Dusk closed
 
 ### Requirement: An Alert Goes Where The Person Is Not
-The server SHALL decide about a card once. It SHALL ask the open pages first and wait two seconds for them at most, read the card again, and send the system's notification to every signed-up browser except one in which the person works in Dusk at that moment. A page that does not answer SHALL count as closed. The server SHALL note a card as told only once a push service took the notification or a page in use has it, so that nothing which stops the server loses an alert.
+The server SHALL decide about a card once. It SHALL ask the open pages first and wait two seconds for them at most, read the card again, and send the system's notification to every signed-up browser except one in which the person works in Dusk at that moment. A page that does not answer SHALL count as closed. The server SHALL note a card as told only once a push service took the notification, a page in use has it or, where no browser is signed up for it, any open page has answered, so that nothing which stops the server loses an alert.
 
 #### Scenario: On the computer, with a phone in the pocket
 - **WHEN** a card needs the person while they work in Dusk on a computer
