@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, ExternalLink, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { alertInfo, BRAND, canCheckAgain, closesByItself, onlyClosesByItself, type AlertFix } from '@dusk/shared';
 import { SNOOZE_CHOICES } from '@/components/inbox/card-actions';
+import { ConnectMachine } from '@/components/inbox/ConnectMachine';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { Menu, MenuContent } from '@/components/Menu';
@@ -16,9 +17,10 @@ import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { api, ApiError, formatLocalTime } from '@/lib/api';
 import { cardSource } from '@/lib/card-kinds';
 import { moveCards } from '@/lib/card-moves';
-import { closedReason } from '@/lib/closed-reason';
+import { closedReason, isOver } from '@/lib/closed-reason';
 import { capital, momentWords, plannedWords, sinceWords, whenWords } from '@/lib/comms-words';
-import { plansPage, saidByServer, type Source } from '@/lib/environments-api';
+import { saidByServer, type Source } from '@/lib/environments-api';
+import { plansPage } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -52,11 +54,11 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
 
   const { fix, since } = alertInfo(card);
   const open = card.status === 'open';
-  // Whoever wants no tidying, or no longer uses what brings nothing new, may be done with the card. Any other says that something is broken.
+  // Whoever wants no tidying or not that machine, or no longer uses what brings nothing new, may be done with the card. Any other says that something is broken.
   const canClose = !onlyClosesByItself(card);
   // A machine that has to be connected again is no stored card, so there is nothing to put off.
   const canSnooze = !(card.metadata.environment as Partial<Source> | undefined)?.signIn;
-  const over = card.resolutionNote === 'recovered_automatically';
+  const over = isOver(card);
   const moving = actions.busyAction('status');
   const checking = actions.isBusy('check');
 
@@ -102,7 +104,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
           priority={card.priority}
           busy={moving !== null}
           finishing={moving === 'done'}
-          threadUrl={null}
+          threadLink={null}
           thread={null}
           more={more}
           onMore={setMore}
@@ -211,10 +213,11 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
   );
 }
 
-/** The one button that leads to where the cause is put right. */
+/** The one button that puts the cause right, or leads to where that is done. */
 function FixButton({ fix, className, onOpenConnectors, onOpenTidyingPlan }: {
   fix: AlertFix; className?: string;
 } & Pick<AlertCardProps, 'onOpenConnectors' | 'onOpenTidyingPlan'>) {
+  if (fix.to === 'connect') return <ConnectMachine machine={fix.machine ?? ''} className={className} />;
   if (fix.to === 'connections') {
     return <Button asChild className={className}><a data-alert-fix href="?view=settings&tab=connections">{fix.text}</a></Button>;
   }

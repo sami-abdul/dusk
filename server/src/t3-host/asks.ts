@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { Message } from './types.js';
 
@@ -587,6 +588,8 @@ export interface MessageMark {
   closing: ReturnType<typeof parseClosingBlock>;
   /** The text of a message with a closing block, which a card shows. */
   text: string | null;
+  /** A card may come from it, or close by it. Most of what an agent writes only tells how it gets on. */
+  forCards: boolean;
   /** The run that wrote it, when T3 says. */
   runId: string | null;
 }
@@ -612,6 +615,9 @@ export interface Aside {
   /** When T3 wrote it, or null while T3 has not shown it. */
   at: number | null;
 }
+
+/** What the history reader looks for in an agent's message: a closing block, a draft, and an answer to one ask of several. */
+const FOR_CARDS = /NEEDS YOU|RUNNING|FAILED|DONE|Draft for|\[Re: /;
 
 export const MAX_MARKS = 200;
 export const time = (value: string | null | undefined) => {
@@ -650,13 +656,13 @@ export function markOf(message: Message): MessageMark {
   const human = message.role === 'user' && message.createdBy !== 'agent' && message.createdBy !== 'system' && !isScheduledPrompt(message.id);
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
-  const closing = finished ? parseClosingBlock(message.text, writtenAt) : null;
+  const closing = finished ? parseClosingBlock(readableText(message.text), writtenAt) : null;
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
     human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, text: closing ? message.text : null,
-    runId: message.runId ?? null,
+    forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
   };
 }
 

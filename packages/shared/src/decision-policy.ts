@@ -23,7 +23,7 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
     /^(?:(?:i|we)\s+)?(?:stop(?:ping)?|paus(?:e|ing))(?=[.!,\s]*$|\s+(?:here|now|for\s+now|work|working|and\s+wait|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|on\s+(?:this|that|it)\b|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|run|work|agent)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
     /^(?:(?:i|we)\s+)?hold(?:ing)?(?=[.!,\s]*$|\s+(?:off\b|on(?=[.!,\s]*$|\s+(?:this|that|it|for\s+now|until\b|till\b))|here|now|for\s+now|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending|off\b))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|action|change|changes)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+[^.!?;]{1,45}\b(?:until\s+(?:you|i\s+hear|approved|confirmed|further\s+notice)|for\s+your\s+(?:approval|confirmation|decision|reply|input|answer|choice))\b/.test(action) ||
-    /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+(?:(?:the|this|that|my|our)\s+)?(?:deploy(?:ment|ing)?|release|releasing|merge|merging|ship(?:ping)?|publish(?:ing)?|push(?:ing)?|rollout|rolling\s+out|cutover|migration|migrating|send(?:ing)?|launch(?:ing)?|posting|applying|execution|update|updating|pr|pull\s+request|build)(?:\s+(?:for\s+now|here|now|open|pending|until\b[^.!?;]*|till\b[^.!?;]*|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)\b[^.!?;]*))?[.!,\s]*$/.test(action) ||
+    /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+(?:(?:the|this|that|my|our)\s+)?(?:deploy(?:ment|ing)?|release|releasing|merge|merging|ship(?:ping)?|publish(?:ing)?|push(?:ing)?|rollout|rolling\s+out|cutover|migration|migrating|send(?:ing)?|launch(?:ing)?|posting|applying|execution|update|updating|pr|pull\s+request|build)(?:(?:\s+(?:for\s+now|here|now|open|pending))?[.!,\s]*|\s+(?:until|till|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer))\b[^.!?;]*(?:[.!][.!,\s]*)?)$/.test(action) ||
     /^(?:keep|stay|remain)\s+(?:waiting|awaiting|paused|on\s+hold|pending|idle)\b/.test(action) ||
     /^(?:leave|keep)\s+(?:(?:this|that|it|the\s+(?:ask|card|item|decision|issue|question|request|thread|task))\s+)?(?:open|pending|waiting|on\s+hold|paused|unanswered|unresolved)\b/.test(action) ||
     /^(?:not|do not|don't|will not|(?:i |we )?won't)\s+(?:proceed|act|continue|do anything|change anything|make (?:any )?(?:further )?changes?|take (?:any )?(?:further )?action|touch anything)\b/.test(action) ||
@@ -63,7 +63,7 @@ export function readDefaultNote(raw: string | null | undefined): DefaultNote | n
   if (after === undefined || NAMES_A_TIME.test(after)) return own;
   if (after.split(' ').length > 2 && !ONLY_WAITS.test(after)) return own;
   if (!cut) return null;
-  const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /[\s.)]+$/ : /[\s.]+$/, '');
+  const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /(?<![\s.)])[\s.)]+$/ : /(?<![\s.])[\s.]+$/, '');
   if (!reason) return null;
   const explained = /\b(?:because|since|as)\s+$/i.test(cut[0]);
   return !explained && (GOES_ON.test(reason) || AGENT_ACTS.test(reason)) ? own : { waits: true, text: reason };
@@ -208,8 +208,8 @@ function isExplicitValueSeeking(clause: string): boolean {
 export function requiresExplicitAnswer(ask: string): boolean {
   const normalized = ask.trim().replace(/^[\s>*#_`-]+/, '').replace(/\s+/g, ' ');
   if (!normalized) return false;
-  const hasExplicitYesNo = /[,? ]+yes or no[?.!]*$/i.test(normalized);
-  const withoutYesNo = normalized.replace(/[,? ]+yes or no[?.!]*$/i, '').trim();
+  const withoutYesNo = normalized.replace(/(?<![,? ])[,? ]+yes or no[?.!]*$/i, '').trim();
+  const hasExplicitYesNo = withoutYesNo !== normalized;
 
   const sentences = withoutYesNo.split(/(?<=[.!?;])\s+/).filter(Boolean);
   const mainClauses = sentences.map((s) => {

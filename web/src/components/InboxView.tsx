@@ -21,12 +21,13 @@ import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { moveCards } from '@/lib/card-moves';
+import { cardText } from '@/lib/card-search';
 import {
   peekChunkReloadCardId,
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
-import { closedAt } from '@/lib/closed-reason';
+import { closedAt, isOver } from '@/lib/closed-reason';
 import type { Source } from '@/lib/environments-api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
@@ -429,23 +430,11 @@ export function InboxView({
       // while a person ticks others, so the card itself stays open.
       if (selectMode && onlyClosesByItself(c)) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
-      if (q) {
-        const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
-          ? (c.metadata.trackerItemIds as unknown[]).map(String)
-          : [];
-        const linkedTrackers = trackerIds
-          .map((tid) => {
-            const item = trackerById.get(tid);
-            return item ? `${item.issueKey} ${item.title}` : '';
-          })
-          .join(' ');
-        const itemAsks = c.items.map((it) => it.ask).join(' ');
-        const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemAsks} ${linkedTrackers} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${(c.metadata?.environment as Source | undefined)?.environmentName ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      // A row names its workspace while all of them are listed.
+      const named = workspaceFilter === 'all' ? wsLabelMap.get(c.workspace) ?? c.workspace : undefined;
+      return !q || cardText(c, trackerById, named).includes(q);
     });
-  }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode]);
+  }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, wsLabelMap]);
 
   const openSections = useMemo(
     () => (statusTab === 'open' ? groupOpenCards(filteredCards, nowMs) : null),
@@ -583,7 +572,9 @@ export function InboxView({
     const now = snapshot.cards.find((c) => c.id === before.id);
     // The card of a machine that is connected again is not kept.
     const connectedAgain = !now && (before.metadata.environment as Source | undefined)?.signIn;
-    if (connectedAgain || now?.resolutionNote === 'recovered_automatically') {
+    if (now?.resolutionNote === 'machine_connected') {
+      toast.success(`${before.sender} is connected`, { description: 'Its threads come into this inbox now.' });
+    } else if (connectedAgain || (now && isOver(now))) {
       toast.success('Card closed, its cause is gone', { description: `“${before.title}”` });
     }
   }, [snapshot.cards, activeCard, cardShown]);

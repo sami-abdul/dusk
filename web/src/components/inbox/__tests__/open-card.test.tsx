@@ -35,6 +35,7 @@ const snapshotOf = (list: InboxCard[]) => ({
 const PAIR = { metadata: { environment: { signIn: true } } } as Partial<InboxCard>;
 const ALERT = { source: 'health', kind: 'auth_grant', metadata: { checkId: 'sub-auth:Gemini' } } as Partial<InboxCard>;
 const PICK = { source: 'health', kind: 'connector_alert', metadata: { checkId: 'pick-tidying-plan' } } as Partial<InboxCard>;
+const OFFER = { source: 'health', kind: 'connector_alert', metadata: { checkId: 'connect-machine' } } as Partial<InboxCard>;
 
 let root: Root | undefined;
 let view: ReactNode;
@@ -350,6 +351,21 @@ describe('an alert that closes by itself', () => {
     expect(closed()).toEqual([
       ['Card closed, its cause is gone', '“Sign in to Gemini again”'],
       ['Card closed, its cause is gone', '“Connect Studio again”'],
+    ]);
+  });
+
+  it('says of a machine that it is connected, and what comes now', async () => {
+    const machines = cards(['studio', { ...OFFER, sender: 'Studio' }], ['attic', { ...OFFER, title: 'Attic can be connected' }]);
+    const now = (notes: Record<string, string>) => machines.map((card) =>
+      (notes[card.id] ? { ...card, status: 'done' as const, resolutionNote: notes[card.id] } : card));
+    await mount(machines);
+    await press('studio');
+    await receive(now({ studio: 'machine_connected' }));
+    expect(openAlert()).toBe('attic');
+    await receive(now({ studio: 'machine_connected', attic: 'no_longer_linked' }));
+    expect(closed()).toEqual([
+      ['Studio is connected', 'Its threads come into this inbox now.'],
+      ['Card closed, its cause is gone', '“Attic can be connected”'],
     ]);
   });
 

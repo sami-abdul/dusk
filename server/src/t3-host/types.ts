@@ -8,6 +8,7 @@ import {
   environmentIdSchema, environmentNameSchema, environmentPatchSchema, environmentRouteSchema, machineKindSchema,
   pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
 } from '@dusk/shared/schemas';
+import { shortTitle } from '../long-texts.js';
 
 // The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
 // T3's own protocol, which only the server speaks.
@@ -112,8 +113,13 @@ export const lineage = z.object({
   parentThreadId: z.string().nullish(), rootThreadId: z.string().nullish(),
   relationshipToParent: z.string().nullish(),
 }).nullish();
+/** A pull request of a thread, by what the card that asks to merge it rests on: which one it is, and its state. */
+const pull = z.object({
+  repository: z.string(), number: z.number(), state: z.string().nullish(), snapshot: z.object({ state: z.string().nullish() }).nullish(),
+}).transform(({ repository, number, state, snapshot }) => `${repository}#${number} ${snapshot?.state ?? state}`);
+const pulls = z.array(z.unknown()).transform((all) => all.flatMap((one) => pull.safeParse(one).data ?? []).sort());
 export const shellThread = z.object({
-  id: threadId, title: spoken, updatedAt: z.string(), status: z.string(),
+  id: threadId, title: spoken.transform(shortTitle), updatedAt: z.string(), status: z.string(),
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
   createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
   delegatedFrom: z.unknown().optional(),
@@ -123,7 +129,7 @@ export const shellThread = z.object({
   latestUserAuthoredMessageAt: z.string().nullish(),
   itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
   archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
-  snoozedUntil: z.string().nullish(),
+  snoozedUntil: z.string().nullish(), pullRequests: pulls.optional().catch(undefined),
 });
 export type ShellThread = z.infer<typeof shellThread>;
 export type Message = z.infer<typeof message>;
@@ -198,9 +204,14 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('projection'), threadId, projection, sequence }),
   // Something else of the thread that its conversation may show, such as that a message reached the agent.
   // Without a thread, T3 said something that cannot be read, which may be about any of them.
-  z.object({ type: z.literal('conversation.updated'), threadId: threadId.optional() }),
+  z.object({ type: z.literal('conversation.updated'), threadId: threadId.optional(), forCards: z.enum(['certain', 'perhaps']).optional() }),
 ]);
 export type StreamEvent = z.infer<typeof streamEvent>;
+/**
+ * Whether a card may come from what T3 said, or close by it. `perhaps` stands for all that nobody here can read:
+ * then what the history reader finds changed in T3's database says it.
+ */
+export type ForCards = 'certain' | 'perhaps' | null;
 export class HostError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
 }
