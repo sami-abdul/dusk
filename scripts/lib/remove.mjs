@@ -181,7 +181,7 @@ async function remove(p, given) {
     if (others.length) say('', `Other files are still in ${folder}:`, ...list(others));
   }
   say('', 'Some things only you can remove, if you set them up:',
-    '  In T3 Code, on each computer you connected: the entry Inbox under Settings, Sharing & access',
+    `  In T3 Code, on each computer you connected: the entry ${APP}, or Inbox from an earlier version, under Settings, Sharing & access`,
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),

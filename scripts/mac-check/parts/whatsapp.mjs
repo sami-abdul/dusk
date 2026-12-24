@@ -142,6 +142,8 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: [runs, written] });
 
   await report.point('The steps for the permission', async () => {
+    // A Chrome without a window asks nobody whether it may open System Settings, and takes no click after that.
+    await page.evaluate(() => addEventListener('click', (event) => event.target.closest?.('a[href^="x-apple"]') && event.preventDefault(), true));
     const story = [];
     for (let i = 1; i <= 8; i++) {
       const card = page.locator('[data-whatsapp-step][aria-current="step"]').first();

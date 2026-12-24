@@ -1,10 +1,10 @@
 /** `scripts/address.sh`: the address at which other devices open the app. */
 import { rightsProblem } from './make.mjs';
 import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
-import { howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
+import { howItRuns, lastWords, letGo, opensAt, readNote, start, stop, waitUntilItAnswers } from './running.mjs';
 import { address as listens, saveSettings } from './settings.mjs';
 import { tail } from './shell.mjs';
-import { helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
+import { helpOf, main, options, say, step, Stop, stopped, toTheEnd } from './talk.mjs';
 import { alone, inPlace, places } from './versions.mjs';
 
 /**
@@ -21,17 +21,28 @@ function readAddress(text) {
 
 async function tell(p, address) {
   const runner = await howItRuns(p);
-  saveSettings({ tailscaleUrl: address });
+  // Ctrl+C until here says that nothing was changed.
+  stopped.throwIfAborted();
+  const file = saveSettings({ tailscaleUrl: address });
   if (!runner) return say(`${APP} opens at ${address} as soon as it runs. Start it with: ${command(p.root, 'start.sh')}`);
+  let at;
   try {
-    const at = await toTheEnd(() => step(`Starting ${APP} again`, async () => {
-      await stop(p, runner);
+    at = await toTheEnd(() => step(`Starting ${APP} again`, async () => {
+      const before = readNote(p)?.pid;
+      // Another program can keep the inbox open after the server ended. That is no reason to leave it stopped.
+      const trouble = await stop(p, runner).then(() => null, (err) => err);
       await start(p, runner);
-      return waitUntilItAnswers(p, runner, inPlace(p)?.id, 60);
+      const now = await waitUntilItAnswers(p, runner, inPlace(p)?.id, 60);
+      if (trouble && (!now || now.pid === before)) throw trouble;
+      return now;
     }));
     if (!at) throw new Error(await lastWords(runner));
   } catch (err) {
-    throw new Stop(`\nThe address is saved, and ${APP} does not answer. The last lines were:\n${tail(err.output ?? err.message)}`);
+    throw new Stop(`\nThe address is saved, but ${APP} did not start again with it. The last lines were:\n${tail(err.output ?? err.message)}`);
+  }
+  if (at.url && !(await opensAt(at.url, address))) {
+    throw new Stop(`\nThe address is saved in ${file}, but ${APP} does not use it. COMMAND_INBOX_CONFIG or COMMAND_INBOX_TAILSCALE_URL ` +
+      `is set in this terminal, or where ${APP} is started. Take it away there, start ${APP} again, then run this again.`);
   }
   say('', `${APP} opens at ${address} now. On this computer the address stays as it was.`);
 }

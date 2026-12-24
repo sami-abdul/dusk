@@ -87,7 +87,7 @@ async function install() {
 /** What is in the home folder, without what pnpm and npm keep for every project and without the system's own folders. */
 const atHome = (but) => ['', '.config', '.config/systemd/user', '.local/share', 'Library/LaunchAgents', 'Library/Logs']
   .flatMap((name) => (fs.existsSync(path.join(home, name)) ? fs.readdirSync(path.join(home, name)).map((one) => path.join(name, one)) : []))
-  .filter((name) => name !== but && !/^(\.cache|\.npm|\.config\/(pnpm|systemd)|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
+  .filter((name) => name !== but && !/^(\.cache|\.npm|\.config(\/(pnpm|systemd))?|\.local(\/share(\/pnpm)?)?)$/.test(name)).join('\n');
 
 function expect(seen, wanted, what) {
   if (wanted instanceof RegExp ? !wanted.test(seen) : seen !== wanted) throw new Error(`${what} should be ${wanted}, and is: ${seen}`);

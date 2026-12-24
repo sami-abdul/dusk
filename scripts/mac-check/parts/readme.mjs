@@ -102,8 +102,8 @@ export default async function run(report, { repo, out, home, temp }) {
     const read = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
     const stat = read('/usr/bin/vm_stat');
     const pages = (name) => Number(new RegExp(`^${name}: +(\\d+)\\.$`, 'm').exec(stat)[1]) * Number(/page size of (\d+)/.exec(stat)[1]) / 1024 ** 3;
-    // Counted from the other end: all of it, without what is free and the files macOS only keeps at hand.
-    const taken = all - ['Pages free', 'Pages speculative', 'File-backed pages', 'Pages purgeable'].reduce((sum, name) => sum + pages(name), 0);
+    // Counted from the other end: all of it, without what is free and what macOS only keeps at hand.
+    const taken = all - ['Pages free', 'File-backed pages', 'Pages purgeable'].reduce((sum, name) => sum + pages(name), 0);
     const level = Number(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'));
     const lines = `${APP}: ${summary}, ${state}. macOS: about ${taken.toFixed(1)} GiB are taken, and its level of pressure is ${level}.`;
     fs.writeFileSync(path.join(out, 'memory.txt'), [lines, stat, read('/usr/bin/memory_pressure', '-Q')].join('\n\n'));
@@ -113,7 +113,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   const again = 'A new Terminal window opens for the other commands';
   await report.point(again, openWindow, { needs: goesOn });
-  const others = 'Start over, move or remove Dusk';
+  const others = `Start over, move or remove ${APP}`;
   const fresh = 'Start over, and setup begins again';
   await report.point(fresh, async () => {
     const said = await typeBlock(others, 0);

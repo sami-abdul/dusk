@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { commsApi } from '@/lib/comms-api';
 import type { CommsPersonConversation } from '@/lib/comms-people';
 import type { CommsItem } from '@/lib/types';
@@ -78,6 +79,7 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
     [known, fetched, failed]
   );
   const retry = useCallback(() => setFailed(new Set()), []);
+  useAgainWhenBack([...failed], retry);
 
   return { items, read, stateOf, retry };
 }
