@@ -75,6 +75,70 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+describe('An answer of Claude Code', () => {
+  /** Says these lines one after the other. After \`pause\` it waits, and says the rest only when nobody asks it to end. */
+  const speaks = (lines: unknown[], { ends = "setTimeout(() => { fs.writeFileSync(__dirname + '/ended', ''); process.exit(143); }, 100);" } = {}) => {
+    profile('claudeAgent');
+    fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.readFileSync(0);
+fs.writeFileSync(__dirname + '/started.json', JSON.stringify({ pid: process.pid, cwd: process.cwd() }));
+process.on('SIGTERM', () => { ${ends} });
+const lines = ${JSON.stringify(lines)};
+const say = () => {
+  while (lines.length) {
+    const line = lines.shift();
+    if (line === 'pause') return void setTimeout(say, 20_000);
+    process.stdout.write(JSON.stringify(line) + '\\n');
+  }
+};
+say();
+`, { mode: 0o700 });
+  };
+  const handsOver = (input: unknown) => ({ type: 'assistant', message: { content: [{ type: 'text', text: 'Here it is.' }, { type: 'tool_use', name: 'StructuredOutput', input }] } });
+  const isThere = (file: string) => vi.waitFor(() => expect(fs.existsSync(file)).toBe(true), 5_000);
+  const isGone = (file: string) => vi.waitFor(() => expect(fs.existsSync(file)).toBe(false), 5_000);
+
+  it('counts as soon as it is written, and the program is asked to end before it writes it once more', async () => {
+    speaks([{ type: 'system', subtype: 'init' }, handsOver({ ids: ['first'] }), 'pause', handsOver({ ids: ['again'] })]);
+    expect(await run()).toEqual({ ok: true, data: { ids: ['first'] } });
+    // It can still finish what it does in its folder, which goes only after it.
+    const { cwd } = started();
+    expect(fs.existsSync(cwd)).toBe(true);
+    await isThere(at('ended'));
+    await isGone(cwd);
+  });
+
+  it('is waited for while what the program hands over breaks the rules', async () => {
+    speaks([handsOver({ ids: 'none' }), { type: 'user', message: { content: [{ type: 'tool_result', content: 'ids must be a list' }] } }, handsOver({ ids: ['right'] }), 'pause']);
+    expect(await run()).toEqual({ ok: true, data: { ids: ['right'] } });
+    await isThere(at('ended'));
+  });
+
+  it('is found in the last line as well', async () => {
+    speaks([{ type: 'system', subtype: 'init' }, { type: 'assistant', message: { content: 'Nothing by hand.' } }, { type: 'result', structured_output: { ids: ['last'] } }]);
+    expect(await run()).toEqual({ ok: true, data: { ids: ['last'] } });
+    speaks([{ type: 'system', subtype: 'init' }, { type: 'result', is_error: true, result: 'You have hit your limit.' }]);
+    expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.', sent: true });
+  });
+
+  it('does not leave a program behind that will not end', async () => {
+    speaks([handsOver({ ids: [] }), 'pause'], { ends: '' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect((await run()).ok).toBe(true);
+      const { pid, cwd } = started() as unknown as { pid: number; cwd: string };
+      expect(process.kill(pid, 0)).toBe(true);
+      vi.advanceTimersByTime(5_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), 5_000);
+      await isGone(cwd);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('A tidying run can only answer', () => {
   it('starts Claude Code with no tools, tool servers, hooks, connectors or saved session', async () => {
     profile('claudeAgent');

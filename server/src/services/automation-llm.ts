@@ -293,11 +293,12 @@ const ANSWER_MS = 180_000;
 /** A program that says which version it is reads nothing and asks nobody. T3 waits half as long. */
 const VERSION_MS = 10_000;
 
-/** How to ask a program that says something first and reads its question after that. */
+/** How to talk with a program that says something before its end. */
 interface Talk {
-  wrap: (question: string) => string;
-  /** What to do after a line it wrote: hand it the question, stop it, or read on. */
-  hear: (line: string, asked: boolean) => 'ask' | 'stop' | null;
+  /** For one that says something first and reads its question after that, in this form. Any other gets it at once. */
+  wrap?: (question: string) => string;
+  /** What to do after a line it wrote: hand it the question, stop it, let it end since its answer is there, or read on. */
+  hear: (line: string, asked: boolean) => 'ask' | 'stop' | 'enough' | null;
 }
 
 interface RunWith {
@@ -307,26 +308,56 @@ interface RunWith {
 }
 
 /**
- * The only place that starts the program of a plan. A test looks for others. `asked` says that the program got the
- * question, `stopped` that `talk` ended it, and `timedOut` that its time was over.
+ * `asked` says that the program got the question, `stopped` that `talk` ended it, and `timedOut` that its time was over.
+ * `ending` is there after `talk` heard enough: the program still ends, and is gone when it resolves.
  */
-function execute(binary: string, args: string[], question: string, { ms = ANSWER_MS, talk, ...run }: RunWith & { ms?: number; talk?: Talk }) {
-  interface Ended { ok: boolean; asked: boolean; stopped: boolean; timedOut: boolean; code?: unknown; stdout: string; stderr: string }
+interface Ended {
+  ok: boolean;
+  asked: boolean;
+  stopped: boolean;
+  timedOut: boolean;
+  code?: unknown;
+  stdout: string;
+  stderr: string;
+  ending?: Promise<void>;
+}
+
+/** How long a program whose answer is there may take to end by itself. */
+const ENDS_MS = 5_000;
+
+/** The only place that starts the program of a plan. A test looks for others. */
+function execute(
+  binary: string, args: string[], question: string, { ms = ANSWER_MS, talk, ...run }: RunWith & { ms?: number; talk?: Talk }
+): Promise<Ended> {
+  let gone = () => {};
+  const ending = new Promise<void>((done) => { gone = done; });
   return new Promise<Ended>((resolve) => {
     let asked = false;
     let stopped = false;
+    let late: NodeJS.Timeout | undefined;
     const child = execFile(binary, args, {
       ...run, shell: false, timeout: ms, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
-    }, (error, stdout, stderr) => resolve({
-      ok: !error, asked, stopped, timedOut: !stopped && !error?.code && error?.killed === true, code: error?.code, stdout, stderr,
-    }));
+    }, (error, stdout, stderr) => {
+      clearTimeout(late);
+      gone();
+      resolve({
+        ok: !error, asked, stopped, timedOut: !stopped && !error?.code && error?.killed === true, code: error?.code, stdout, stderr,
+      });
+    });
     const ask = () => {
       asked = child.pid !== undefined;
-      child.stdin?.end(talk ? talk.wrap(asPlainText(question)) : asPlainText(question));
+      child.stdin?.end(talk?.wrap ? talk.wrap(asPlainText(question)) : asPlainText(question));
+    };
+    const stop = () => {
+      // As when its time is over: a program that this one started may keep them open after it.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.kill('SIGKILL');
     };
     // A program that stops early closes its input. How it ended is what counts, and the line above has it.
     child.stdin?.on('error', () => {});
-    if (!talk) return ask();
+    if (!talk?.wrap) ask();
+    if (!talk) return;
     let unfinished = '';
     child.stdout?.on('data', (text: string) => {
       const lines = (unfinished + text).split('\n');
@@ -335,12 +366,13 @@ function execute(binary: string, args: string[], question: string, { ms = ANSWER
         if (stopped) return;
         const next = talk.hear(line, asked);
         if (next === 'ask') ask();
-        stopped = next === 'stop';
-        if (!stopped) continue;
-        // As when its time is over: a program that this one started may keep them open after it.
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        child.kill('SIGKILL');
+        stopped = next === 'stop' || next === 'enough';
+        if (next === 'stop') stop();
+        if (next !== 'enough') continue;
+        // Asked to end and not killed, so that it can finish what it writes to its own folder, such as a renewed sign-in.
+        child.kill('SIGTERM');
+        late = setTimeout(stop, ENDS_MS);
+        resolve({ ok: true, asked, stopped, timedOut: false, stdout: '', stderr: '', ending });
       }
     });
   // Some errors of a start are thrown, such as that of a path that leads through a file.
@@ -408,6 +440,16 @@ function readJson(text: string) {
   }
 }
 
+/**
+ * What Claude Code hands over in a line of its stream: its model answers by the one tool it has. After that the program
+ * lets the model write the whole answer a second time, and only then it ends.
+ */
+function handedOver(line: string): unknown[] {
+  const said = readJson(line);
+  const parts = said?.type === 'assistant' ? said.message?.content : null;
+  return Array.isArray(parts) ? parts.flatMap((part) => (part?.type === 'tool_use' ? [part.input] : [])) : [];
+}
+
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.
 // Never return raw stdout, stderr, arguments, profile paths or exception text to the client.
 export async function runStructuredLlm<T>(
@@ -436,6 +478,16 @@ export async function runStructuredLlm<T>(
   if (start.agent === 'antigravity' && questionSize(prompt) > LONGEST_QUESTION) return { ok: false, error: TOO_LONG, tooLong: true };
 
   let directory: string | undefined;
+  let ending: Promise<void> | undefined;
+  const accepted = (value: unknown) => {
+    try {
+      const parsed = validator.safeParse(value);
+      return parsed.success ? { ok: true as const, data: parsed.data } : null;
+    } catch {
+      // A validator that throws fails closed as well.
+      return null;
+    }
+  };
   try {
     await removeLeftovers();
     // Holds the schema and the empty folder the program works in, so no project's settings reach it.
@@ -450,6 +502,7 @@ export async function runStructuredLlm<T>(
     let talk: Talk | undefined;
     // The result when the question may no longer go out, found when the program was ready for it.
     let late: LlmResult<never> | null = null;
+    let answer: LlmResult<T> | null = null;
     if (start.agent === 'antigravity') {
       const fit = await firstFit(start.programs, env, signal);
       if (signal?.aborted) return { ok: false, error: INTERRUPTED };
@@ -483,39 +536,45 @@ export async function runStructuredLlm<T>(
         ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), '--output-schema', schemaFile, '-'];
     } else {
       program = start.program;
-      args = ['--print', '--output-format', 'json', '--json-schema', schemaJson,
+      args = ['--print', '--output-format', 'stream-json', '--verbose', '--json-schema', schemaJson,
         ...CLAUDE_ANSWER_ONLY, '--model', model, ...(effort ? ['--effort', effort] : [])];
+      talk = {
+        hear: (line) => {
+          for (const value of handedOver(line)) answer ??= accepted(value);
+          return answer ? 'enough' : null;
+        },
+      };
     }
     // The last check, after every await of the preparation: the T3 folder is read again, since it may
     // have been replaced while the schema was written, then the caller's own check runs.
     late = notNow();
     if (late) return late;
     const run = await execute(program, args, prompt, { cwd, env, signal, talk });
+    ending = run.ending;
     if (late) return late;
+    if (answer) return answer;
     if (run.stopped) {
       return run.asked ? { ok: false, error: STILL_UNREADABLE, sent: true, unusable: true } : { ok: false, error: NOT_CONFIRMED };
     }
     if (!run.ok || !run.asked) {
-      const why = signal?.aborted || talk ? null : whyItRefused(run.stderr, AGENT_NAMES[start.agent]);
+      const why = signal?.aborted || start.agent === 'antigravity' ? null : whyItRefused(run.stderr, AGENT_NAMES[start.agent]);
       const error = signal?.aborted ? INTERRUPTED : why ?? (run.asked ? NO_ANSWER : notStarted(run.code));
       return { ok: false, error, ...(run.asked && !why ? { sent: true } : {}) };
     }
-    let answered = false;
-    try {
-      const envelope = talk ? antigravityAnswer(run.stdout) : readJson(run.stdout);
-      if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
-      answered = envelope !== run.stdout;
-      const value = envelope?.structured_output ?? envelope?.result ?? envelope;
-      const parsed = validator.safeParse(typeof value === 'string' ? readJson(value) : value);
-      if (parsed.success) return { ok: true, data: parsed.data };
-    } catch {
-      // A validator that throws fails closed as well.
-    }
-    return { ok: false, error: UNREADABLE, sent: true, ...(answered ? { unusable: true } : {}) };
+    // Claude Code writes a line for each step, and what came of it in the last one.
+    const said = start.agent === 'claude' ? run.stdout.trimEnd().split('\n').at(-1)! : run.stdout;
+    const envelope = start.agent === 'antigravity' ? antigravityAnswer(said) : readJson(said);
+    if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
+    const value = envelope?.structured_output ?? envelope?.result ?? envelope;
+    return accepted(typeof value === 'string' ? readJson(value) : value) ??
+      { ok: false, error: UNREADABLE, sent: true, ...(envelope !== said ? { unusable: true } : {}) };
   } catch {
     // Only what comes before the start can throw to here.
     return { ok: false, error: signal?.aborted ? INTERRUPTED : NO_ROOM };
   } finally {
-    if (directory) await removeFolder(directory);
+    if (directory) {
+      const removed = Promise.resolve(ending).then(() => removeFolder(directory!));
+      if (!ending) await removed;
+    }
   }
 }
