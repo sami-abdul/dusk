@@ -19,6 +19,7 @@ import Lightbox from '@/components/rich/Lightbox';
 import { AboutSection } from '@/components/settings/AboutSection';
 import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
 import { useWhatsApp, type WhatsAppControl } from '@/components/whatsapp/useWhatsApp';
+import { TrackerBoardView } from '@/components/workstreams/TrackerBoard';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { ASK_EVERY_MS, awayNow, doubtDusk, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
 import { awayWords, OPENING, START_WITH, type Away } from '@/lib/away-words';
@@ -537,7 +538,8 @@ describe('a screen that opens while Dusk is stopped', () => {
   });
 
   it.each([
-    ['Workstreams', '/api/workstreams/tracker', () => WorkstreamsView({} as never)],
+    ['Workstreams', '/api/workstreams', () => WorkstreamsView({} as never)],
+    ['the board of the trackers', '/api/workstreams/tracker', () => TrackerBoardView({} as never)],
     ['the plans in Settings', '/api/automation/plans', () => TidyingPlanSection({ settings: { profile: 'a' }, saving: false, onSave() {}, onReload() {} } as never)],
     ['the connectors in Settings', '/api/connectors', () => ConnectorsView({ workspaces: [] })],
     ['the version that runs', '/api/about', () => AboutSection({})],
@@ -558,9 +560,9 @@ describe('a screen that opens while Dusk is stopped', () => {
     await unmountAll();
   });
 
-  it('reads the rows of Workstreams again, though none had failed to load', async () => {
+  it('reads the rows of the trackers again, though none had failed to load', async () => {
     http.mockImplementation(async () => Response.json({ workstreams: [], configured: [], unavailable: [], syncedAt: null }));
-    await mount(() => WorkstreamsView({} as never));
+    await mount(() => TrackerBoardView({} as never));
     await settle();
     const reads = () => http.mock.calls.filter(([url]) => url === '/api/workstreams/tracker').length;
     expect(reads()).toBe(1);
