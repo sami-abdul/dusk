@@ -138,7 +138,7 @@ const words = (list: string) => `(?:${list.trim().split(/\s*\|\s*/).map((word) =
 
 const NOW = 'right now|for now|now|yet|at the moment|at present|at this point|at this stage|at this time|for the moment|for the time being|currently';
 /** The next words of "needs your approval". "Nothing needs your approval but the price" goes on with something else. */
-const OF_YOURS = `(?: (?!${words('except|but|besides|only|save|beyond|than|or|and|until|till|unless|if|while|when|once|before|after|as|because|since|for|from|on|in|at|to|with|about')}\\b)[\\w-]+){1,3}`;
+const OF_YOURS = `(?: (?!${words('except|excluding|barring|but|besides|outside|only|save|beyond|than|until|till|unless|if|while|when|once|before|after|as|because|since|for|from|on|in|at|to|with|about')}\\b)[\\w-]+){1,3}`;
 /** "none", and what agents write for it: "nothing right now", "no action needed", "none until the import has ended". */
 const NOTHING = new RegExp(
   `^(?:none|nil|nobody|no\\s+one|n\\s*/\\s*a|not\\s+${words(`applicable|needed|required|necessary|${NOW}`)}|all\\s+${words('good|set|clear|done|fine')}` +
@@ -230,8 +230,12 @@ export function asksNothingNew(text: string): boolean {
   return /^nothing\s+(?:new|beyond|for\s+this)\b/i.test(plain) && !/[?\uff1f]/.test(plain);
 }
 
-/** A link, "#12", or behind a colon a path to a file or from the root, and any behind "Branch:". "Landing page: yes/no" is a choice. */
-const POINTER = /https?:\/\/\S+|#\d+\b|(?<=\bbranch:\s*`?)[\w.-]+\/[\w./-]+|(?<=:\s*`?)(?=[~/]|[\w./-]*\.\w)[\w.~-]*\/[\w./-]+/gi;
+/**
+ * A link, "#12", or behind a colon a path to a file or from the root, and any behind "Branch:". "Landing page: yes/no" and
+ * "New version: 1.2/1.3" are a choice.
+ */
+const POINTER = new RegExp('https?:\\/\\/\\S+|#\\d+\\b|(?<=\\bbranch:\\s*`?)[\\w.-]+\\/[\\w./-]+' +
+  '|(?<=:\\s*`?)(?!v?\\d+(?:\\.\\d+)+(?:\\/v?\\d+(?:\\.\\d+)+)+(?![\\w/-]|\\.\\w))(?=[~/]|[\\w./-]*\\.\\w)[\\w.~-]*\\/[\\w./-]+', 'gi');
 /** With any other word a line says more than where the work is: "Approve https://…", "PR #7: merge on green". */
 const PLACE_WORDS = new RegExp(`\\b${words('pr|prs|pull requests?|merge requests?|issues?|ticket|commits?|branch|links?|url|page|landing page|start page|site|website|' +
   'preview|repo|repository|files|folder|report|notes|docs?|document|screenshots?|pictures?|video|build|version|the|new|live|on|main|checks|tests|ci|green|passed|' +

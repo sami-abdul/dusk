@@ -303,11 +303,16 @@ describe('closing lines with the words below them', () => {
   });
 
   it('ask about what they name after "nothing needs your approval"', () => {
-    for (const words of ['Nothing needs your approval except pricing.', 'Nothing needs your approval but pricing.', 'Nothing requires your input besides Dana.']) {
+    for (const words of ['Nothing needs your approval except pricing.', 'Nothing needs your approval but pricing.', 'Nothing requires your input besides Dana.',
+      'Nothing needs your approval excluding pricing.', 'Nothing needs your approval barring pricing.', 'Nothing needs your approval outside pricing.']) {
       for (const state of ['NEEDS YOU', 'RUNNING', 'DONE']) expect(asks(`Needs operator: ${words}`, state).items, `${state} ${words}`).toEqual([`${words} | -`]);
     }
     expect(asks('Needs operator: Nothing needs your approval until Monday').items).toHaveLength(1);
-    expect(asks('Needs operator: Nothing needs your sign-off right now.').items).toEqual([]);
+    for (const words of ['Nothing needs your sign-off right now.', 'Nothing needs your approval or input.', 'Nothing needs your approval and input.']) {
+      for (const state of ['NEEDS YOU', 'RUNNING', 'DONE']) expect(asks(`Needs operator: ${words}`, state).items, `${state} ${words}`).toEqual([]);
+    }
+    // An order behind it counts all the same.
+    expect(asks('Needs operator: Nothing needs your approval and please pick the day.').items).toHaveLength(1);
   });
 
   it('are read in no time when somebody builds a list that never ends', () => {
