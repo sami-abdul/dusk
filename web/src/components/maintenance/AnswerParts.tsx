@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Bot, Check, ChevronRight, CircleAlert, Loader2, RotateCcw, Undo2, X, type LucideIcon } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { RichContent } from '@/components/rich/RichContent';
@@ -38,12 +38,16 @@ const CHANGE_LOOK: Record<MaintenanceChange['state'], { icon: LucideIcon; plate:
   refused: { icon: X, plate: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]', end: 'Not done' },
 };
 
+/** Undo goes away with its press. Then the line has the focus, and says what became of it. */
+const FOCUS = 'rounded-[6px] outline-none focus-visible:outline-2 focus-visible:outline-[var(--brand)]';
+
 function ChangeLine({ change, busy, onUndo, onOpen }: { change: MaintenanceChange; busy: boolean; onUndo: () => void; onOpen: (to: MaintenanceDoor) => void }) {
+  const line = useRef<HTMLLIElement>(null);
   const { state, why, to } = change;
   const { icon: Icon, plate, end } = CHANGE_LOOK[state];
   const text = changeWords(change);
   return (
-    <li data-maintenance-change={state} className="flex items-start gap-2 py-1 pointer-coarse:py-3">
+    <li ref={line} tabIndex={-1} data-maintenance-change={state} className={cn('flex items-start gap-2 py-1 pointer-coarse:py-3', FOCUS)}>
       <span className={cn('mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full', plate)}>
         <Icon className="size-2.5" strokeWidth={3} aria-hidden />
       </span>
@@ -54,7 +58,20 @@ function ChangeLine({ change, busy, onUndo, onOpen }: { change: MaintenanceChang
         {why && <span className="block text-[12px] leading-[17px] text-[var(--ink-secondary)]">{why}</span>}
       </span>
       {state === 'done' && (
-        <Button type="button" size="compact" variant="ghost" loading={busy} data-maintenance-undo className="-my-1 -mr-1.5 shrink-0 px-2 text-[var(--brand-ink)] pointer-coarse:-my-3" onClick={onUndo}>Undo</Button>
+        <Button
+          type="button"
+          size="compact"
+          variant="ghost"
+          loading={busy}
+          data-maintenance-undo
+          className="-my-1 -mr-1.5 shrink-0 px-2 text-[var(--brand-ink)] pointer-coarse:-my-3"
+          onClick={() => {
+            line.current?.focus({ preventScroll: true });
+            onUndo();
+          }}
+        >
+          Undo
+        </Button>
       )}
       {end && <span className={cn('shrink-0 text-[12px] leading-[20px]', state === 'refused' ? 'text-[var(--u-high-ink)]' : 'text-[var(--ink-tertiary)]')}>{end}</span>}
     </li>
@@ -63,6 +80,7 @@ function ChangeLine({ change, busy, onUndo, onOpen }: { change: MaintenanceChang
 
 /** What was done, line by line, each with a way to take it back, and all of them together. */
 function Changes({ answer, onOpen }: { answer: MaintenanceAnswer; onOpen: (to: MaintenanceDoor) => void }) {
+  const lines = useRef<HTMLUListElement>(null);
   const [busy, setBusy] = useState<readonly string[]>([]);
   const left = answer.done.filter(({ state }) => state === 'done').map(({ id }) => id);
   const undo = async (ids: string[]) => {
@@ -77,11 +95,23 @@ function Changes({ answer, onOpen }: { answer: MaintenanceAnswer; onOpen: (to: M
   };
   return (
     <div data-maintenance-done={answer.done.length}>
-      <ul>
+      <ul ref={lines} tabIndex={-1} className={FOCUS}>
         {answer.done.map((change) => <ChangeLine key={change.id} change={change} busy={busy.includes(change.id)} onUndo={() => void undo([change.id])} onOpen={onOpen} />)}
       </ul>
       {left.length > 1 && (
-        <Button type="button" size="compact" variant="tertiary" leadingIcon={RotateCcw} disabled={busy.length > 0} data-maintenance-undo-all={left.length} className="mt-1.5 mb-1" onClick={() => void undo(left)}>
+        <Button
+          type="button"
+          size="compact"
+          variant="tertiary"
+          leadingIcon={RotateCcw}
+          disabled={busy.length > 0}
+          data-maintenance-undo-all={left.length}
+          className="mt-1.5 mb-1"
+          onClick={() => {
+            lines.current?.focus({ preventScroll: true });
+            void undo(left);
+          }}
+        >
           {left.length === 2 ? 'Undo both' : `Undo all ${left.length}`}
         </Button>
       )}

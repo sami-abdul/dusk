@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { byAttr, byType, call, click, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { loadAhead } from '@/lib/chunk-recovery';
 import { closeChat, forgetChatForTest, openChat, say, showsNow, startSaying, stateForTest, write } from '@/lib/maintenance-chat';
 import type { MaintenanceAnswer, MaintenanceChat as Chat, MaintenanceMessage, MaintenancePlan } from '@/lib/types';
 import { ChatBox } from '../ChatBox';
+import { Conversation, type ConversationProps } from '../Conversation';
 import { MaintenanceChat, type MaintenanceChatProps } from '../MaintenanceChat';
 
 const ready: MaintenancePlan = { state: 'ready', name: 'Studio Max', provider: 'claudeAgent', model: 'Opus 5.6', line: null };
@@ -39,7 +41,14 @@ const partOf = (view: ReactNode, name: string) => {
   const [part] = findAll(view, ({ type }) => type instanceof Function && type.name === name);
   return mount(() => (part.type as (props: object) => ReactNode)(part.props));
 };
+/** A part of what was said, which the panel loads on demand. */
+const saidOf = async (page: { view: () => ReactNode }, name: string) =>
+  partOf((await mount(() => Conversation(findAll(page.view(), ({ props }) => props.examples !== undefined)[0].props as unknown as ConversationProps))).view(), name);
+/** Something on the page that can have the focus. */
+const place = (rest: object = {}) => Object.assign(Object.create(HTMLElement.prototype) as HTMLElement, { focus: vi.fn(), contains: () => false, isConnected: true, ...rest });
+const focusOn = (what: HTMLElement | null) => Object.assign(document, { activeElement: what });
 
+beforeAll(loadAhead);
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('Element', class {});
@@ -70,7 +79,7 @@ describe('the chat with the maintenance agent', () => {
     expect(words(page.markup())).toContain('Tell me what is wrong or what you want changed.');
     // There is no conversation to empty yet
     expect(page.markup()).not.toContain('aria-label="New conversation"');
-    const welcome = await partOf(page.view(), 'Welcome');
+    const welcome = await saidOf(page, 'Welcome');
     await call(byAttr(welcome.view(), 'data-maintenance-example', '1').onPress);
     expect(stateForTest()).toMatchObject({ text: 'What waits for me today?', unsent: [] });
     expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/maintenance']);
@@ -146,7 +155,7 @@ describe('the chat with the maintenance agent', () => {
     expect(page.markup()).not.toContain('data-maintenance-again');
 
     const said = vi.spyOn(toast, 'info').mockReturnValue('id');
-    const talk = await partOf(page.view(), 'Talk');
+    const talk = await saidOf(page, 'Talk');
     const button = (label: string, index = 0) => findAll(talk.view(), ({ props }) => props.children === label)[index].props;
     await click(button('Remove', 1));
     expect(said.mock.calls[0]).toMatchObject(['Message removed', { action: { label: 'Undo' } }]);
@@ -165,7 +174,7 @@ describe('the chat with the maintenance agent', () => {
     await call(() => say('Pin the price list.'));
     await settle();
     expect(words(page.markup())).toMatch(/Pin the price list\.\n(?:.*\n)*Not sent\nNot now\nSend again\nEdit\nRemove/);
-    const talk = await partOf(page.view(), 'Talk');
+    const talk = await saidOf(page, 'Talk');
     await click(findAll(talk.view(), ({ props }) => props.children === 'Send again')[0].props);
     await settle();
     expect(http.mock.calls.filter(([url]) => String(url).endsWith('/say'))).toHaveLength(2);
@@ -188,6 +197,45 @@ describe('the chat with the maintenance agent', () => {
     await click(findAll(page.view(), ({ props }) => props.children === 'Try again')[0].props);
     await settle();
     expect(words(page.markup())).toContain('Tell me what is wrong or what you want changed.');
+  });
+
+  it('has its box with the press that opens it, before the conversation is read', async () => {
+    answers = [() => new Promise(() => {})];
+    openChat();
+    const page = await show();
+    expect(page.markup()).toContain('Reading the conversation');
+    expect(byType(page.view(), ChatBox)).toBeTruthy();
+  });
+
+  it('takes the focus into its box, and on closing gives it back where the person came from', async () => {
+    gives(chat([mine('w1', 'Hide both.'), answer('w1', { text: 'Done.' })]));
+    const [row, search, box] = [place(), place(), { focus: vi.fn() }];
+    focusOn(search);
+    const page = await show();
+    await call(() => {
+      // Search closes with the same press, and hands the focus back right after it
+      queueMicrotask(() => focusOn(row));
+      openChat();
+    });
+    await settle();
+    const panel = place({ contains: (one: unknown) => one === panel });
+    (byAttr(page.view(), 'role', 'dialog').ref as { current: HTMLElement }).current = panel;
+    focusOn(panel);
+    await call(byType(page.view(), ChatBox).ref, box);
+    expect(box.focus).toHaveBeenCalledTimes(1);
+    // A button that goes away with its press leaves the focus in the box
+    await click(byAttr((await partOf(page.view(), 'Head')).view(), 'data-maintenance-new'));
+    expect(box.focus).toHaveBeenCalledTimes(2);
+    await call(closeChat);
+    expect([row, search].map(({ focus }) => vi.mocked(focus).mock.calls.length)).toEqual([1, 0]);
+  });
+
+  it('leaves the focus with whoever went on elsewhere meanwhile', async () => {
+    openChat();
+    const [page, box] = [await show(), { focus: vi.fn() }];
+    focusOn(place());
+    await call(byType(page.view(), ChatBox).ref, box);
+    expect(box.focus).not.toHaveBeenCalled();
   });
 
   it('closes with Escape, also from the page beside it, but leaves a field there and a window over it their own', async () => {
@@ -235,8 +283,12 @@ describe('the box of the chat', () => {
     expect(words(page.markup())).toBe('Merge it\nAbout the card\nApprove\nprices.csv');
     const chip = await partOf(page.view(), 'AboutChip');
     expect(byAttr(chip.view(), 'data-maintenance-about-off')['aria-label']).toBe('Not about Approve prices.csv');
+    // The cross goes away with its press, and the person types on
+    const field = { value: 'Merge it', focus: vi.fn(), setSelectionRange: vi.fn() };
+    (byAttr(page.view(), 'data-maintenance-box').ref as { current: object }).current = { querySelector: () => field };
     await click(byAttr(chip.view(), 'data-maintenance-about-off'));
     expect(hasAttr(page.view(), 'about')).toBe(false);
+    expect([field.focus.mock.calls.length, field.setSelectionRange.mock.calls]).toEqual([1, [[8, 8]]]);
   });
 
   it('keeps words that are too long, and says how long they may be', async () => {

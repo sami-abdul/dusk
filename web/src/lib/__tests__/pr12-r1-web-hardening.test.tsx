@@ -3592,12 +3592,12 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       root2.unmount();
     });
 
-    // 1c. Verify App.tsx wires onCancel on all 5 lazy overlays, sets inert on layout container,
+    // 1c. Verify App.tsx wires onCancel on all 4 lazy overlays, sets inert on layout container,
     // and CommandPalette focuses synchronously in useLayoutEffect (no setTimeout gap)
     const appSrc = readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
     expect(appSrc).toContain('data-app-layout');
     expect(appSrc).toContain('inert={anyOverlayOpen || undefined}');
-    expect(appSrc.match(/<ViewSkeleton\s+view="(?:overlay|drawer|modal)"\s+label="[^"]+"\s+onCancel=/g)).toHaveLength(5);
+    expect(appSrc.match(/<ViewSkeleton\s+view="(?:overlay|drawer|modal)"\s+label="[^"]+"\s+onCancel=/g)).toHaveLength(4);
     const paletteSrc = readFileSync(new URL('../../components/CommandPalette.tsx', import.meta.url), 'utf8');
     expect(paletteSrc).toContain('useLayoutEffect');
     expect(paletteSrc).toContain('inputRef.current?.focus()');

@@ -30,6 +30,7 @@ What the agent can do, how it asks the plan and what it may never do belongs to 
 - `web/src/lib/maintenance-api.ts`, `web/src/lib/maintenance-chat.ts`: the requests, and one state for the button, the menus and the chat.
 - `web/src/lib/live-events.ts`: the event that says the conversation changed.
 - `web/src/lib/sending.ts`: the time between two tries, which words of the chat that wait for Dusk keep as well.
+- `web/src/lib/chunk-recovery.ts`: a part of the page that was loaded ahead opens without a placeholder.
 - `web/src/App.tsx`, `web/src/components/CommandPalette.tsx`, `web/src/components/ShortcutsModal.tsx`, `docs/shortcuts.md`: the button, the key, the entry in Search, and where a line of an answer leads.
 - `docs/features.md`: what the maintenance agent does and where it stands.
 - `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/workstreams/useWorkJump.ts`: the entry in the menus, what is open, and the way to a group.

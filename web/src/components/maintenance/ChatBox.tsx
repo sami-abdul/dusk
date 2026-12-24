@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils';
 import { ABOUT_ICON, ABOUT_KIND, AGENT, plainName } from './maintenance-words';
 
 /** What the words in the box are about. The cross takes it away. */
-function AboutChip({ about }: { about: MaintenanceAbout }) {
+function AboutChip({ about, onOff }: { about: MaintenanceAbout; onOff: () => void }) {
   const Icon = ABOUT_ICON[about.kind];
   return (
     <span data-maintenance-about={about.kind} title={plainName(about.name)} className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--surface)] pr-0.5 pl-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] pointer-coarse:h-9">
@@ -25,7 +25,7 @@ function AboutChip({ about }: { about: MaintenanceAbout }) {
         aria-label={`Not about ${plainName(about.name)}`}
         data-maintenance-about-off
         className="relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ink-tertiary)] outline-none after:absolute after:-inset-1 hover:bg-[var(--hover)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-coarse:after:-inset-2.5"
-        onClick={aboutNothing}
+        onClick={onOff}
       >
         <X className="size-3" strokeWidth={2.2} aria-hidden />
       </button>
@@ -40,13 +40,17 @@ export const ChatBox = forwardRef<{ focus: () => void }, { reading: string | nul
   const text = useMaintenanceChat((chat) => chat.text);
   const about = useMaintenanceChat(aboutOf);
   const other = useMaintenanceChat(openedSince);
-  useImperativeHandle(ref, () => ({
-    focus: () => {
-      const field = box.current?.querySelector('textarea');
-      field?.focus({ preventScroll: true });
-      field?.setSelectionRange(field.value.length, field.value.length);
-    },
-  }), []);
+  const focus = () => {
+    const field = box.current?.querySelector('textarea');
+    field?.focus({ preventScroll: true });
+    field?.setSelectionRange(field.value.length, field.value.length);
+  };
+  useImperativeHandle(ref, () => ({ focus }), []);
+  /** For a button that goes away with its press: the field has the focus then. A finger would bring up the keyboard with it. */
+  const thenField = (press: () => void) => () => {
+    press();
+    if (!touch) focus();
+  };
   const send = (words: string) => {
     if (words.length > MAINTENANCE_WORDS_MAX) {
       notifyNothingSent();
@@ -67,7 +71,7 @@ export const ChatBox = forwardRef<{ focus: () => void }, { reading: string | nul
       onSend={send}
       // The button stops what is being read only while nothing is typed. Words go out at once, and are read next.
       status={reading && !text.trim() ? 'submitted' : 'ready'}
-      onStop={stop}
+      onStop={thenField(stop)}
       // A phone's keyboard has no Shift and Return: there Return starts a new line, and the button sends.
       onKeyDownCapture={(event) => {
         if (touch && event.key === 'Enter' && !event.metaKey && !event.ctrlKey && event.target instanceof HTMLTextAreaElement) event.stopPropagation();
@@ -80,14 +84,14 @@ export const ChatBox = forwardRef<{ focus: () => void }, { reading: string | nul
       textareaProps={{ 'aria-label': `Message to the ${AGENT.toLowerCase()}` }}
       leftSlot={
         <span className="flex min-w-0 items-center gap-1">
-          {about && <AboutChip about={about} />}
+          {about && <AboutChip about={about} onOff={thenField(aboutNothing)} />}
           {other && (
             <button
               type="button"
               title={`Make it about ${plainName(other.name)}`}
               data-maintenance-about-shown
               className={cn('relative min-w-0 cursor-pointer truncate rounded-full px-2 py-1 text-[12px] leading-[16px] text-[var(--brand-ink)] outline-none hover:bg-[var(--hover)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]', about && 'max-w-[45%]')}
-              onClick={aboutShown}
+              onClick={thenField(aboutShown)}
             >
               Use <InlineMarkdown plainLinks text={other.name} />
             </button>

@@ -12,7 +12,7 @@ A button with a speech bubble SHALL stand in the row of "Tidy now" on every page
 - **THEN** a notice names the first thing that was done and how many more there are, and the button shows a dot until the chat is opened
 
 ### Requirement: The Chat Lies Beside the Work
-On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. After a reload it SHALL be open as it was, without taking the focus. A notice of a new card SHALL stand next to it where the window has room for both. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it. A card under it SHALL count as not on the screen.
+On a computer the chat SHALL lie over the right part of the page, about 400 pixels wide, and the rest of the page SHALL stay in use. It SHALL stay open while the person goes to another page or opens another card. Escape SHALL close it and give the focus back. A button in it that goes away with its press SHALL leave the focus in the chat. After a reload it SHALL be open as it was, without taking the focus. The line that says that Dusk is away SHALL cover no part of it. A notice of a new card SHALL stand next to it where the window has room for both. On a phone it SHALL fill the screen above the keyboard, and the back gesture SHALL close it. A card under it SHALL count as not on the screen.
 
 #### Scenario: Another page
 - **WHEN** the chat is open and the person goes from Needs you to Workstreams
@@ -67,7 +67,7 @@ From the moment the words are sent the conversation SHALL show that they are rea
 - **THEN** the conversation says so, says that nothing was changed, and has a button that asks again
 
 ### Requirement: Nothing Typed Is Lost
-What stands in the box SHALL survive closing the chat, going to another page and a reload. A message that gets no answer from Dusk SHALL wait in the conversation, say why, and go out by itself when Dusk answers again, as a reply to a card does. Messages that wait SHALL go out in the order in which they were written, also after a reload. One that Dusk refuses SHALL stay as not sent with the reason, and with a way to send it again. Both SHALL have a way to change and to remove them, and a removal SHALL have "Undo". A second try SHALL never do anything twice.
+What is typed right after the press that opens the chat SHALL be in its box, and what stands in the box SHALL survive closing the chat, going to another page and a reload. A message that gets no answer from Dusk SHALL wait in the conversation, say why, and go out by itself when Dusk answers again, as a reply to a card does. Messages that wait SHALL go out in the order in which they were written, also after a reload. One that Dusk refuses SHALL stay as not sent with the reason, and with a way to send it again. Both SHALL have a way to change and to remove them, and a removal SHALL have "Undo". A second try SHALL never do anything twice.
 
 #### Scenario: Dusk does not answer
 - **WHEN** the person sends two messages while Dusk cannot be reached

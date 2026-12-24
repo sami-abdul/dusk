@@ -76,6 +76,19 @@ describe('what was done', () => {
     expect(vi.mocked(undoChanges).mock.calls).toEqual([['a1', ['c2']], ['a1', ['c1']], ['a1', ['c1', 'c2']]]);
   });
 
+  it('has the focus on its line once Undo is pressed, because the button goes away', async () => {
+    const changes = await partOf({ done }, 'Changes');
+    const [lineAt, focus] = [(props: { ref?: unknown }) => props.ref as { current: object }, vi.fn()];
+    const [{ props, type }] = findAll(changes.view(), (one) => one.props.change !== undefined);
+    const first = await mount(() => (type as (props: object) => ReactNode)(props));
+    lineAt(byAttr(first.view(), 'data-maintenance-change')).current = { focus };
+    await click(byAttr(first.view(), 'data-maintenance-undo'));
+    expect(focus).toHaveBeenCalledTimes(1);
+    lineAt(findAll(changes.view(), (one) => one.type === 'ul')[0].props).current = { focus };
+    await click(byAttr(changes.view(), 'data-maintenance-undo-all'));
+    expect(focus).toHaveBeenCalledTimes(2);
+  });
+
   it('says so when it could not be taken back', async () => {
     const said = vi.spyOn(toast, 'error').mockReturnValue('id');
     vi.mocked(undoChanges).mockRejectedValueOnce(new Error('It was moved again since then.'));

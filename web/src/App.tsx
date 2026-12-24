@@ -39,6 +39,7 @@ import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/Loadin
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
 import { MaintenanceButton } from '@/components/maintenance/MaintenanceButton';
+import { MaintenanceChat } from '@/components/maintenance/MaintenanceChat';
 import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton';
 import type { WorkJump } from '@/components/workstreams/useWorkJump';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
@@ -131,9 +132,6 @@ const NewWorkstreamModal = lazyPart(() =>
 );
 const ShortcutsModal = lazyPart(() =>
   import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
-);
-const MaintenanceChat = lazyPart(() =>
-  import('@/components/maintenance/MaintenanceChat').then((m) => ({ default: m.MaintenanceChat }))
 );
 const NO_HEALTH: DashboardSnapshot['health'] = [];
 
@@ -401,7 +399,6 @@ export function App() {
   const [activityEverOpened, setActivityEverOpened] = useState(false);
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
-  const [chatEverOpened, setChatEverOpened] = useState(false);
 
   const letIn = Boolean(snapshot) && !authRequired;
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
@@ -465,10 +462,6 @@ export function App() {
   useEffect(() => {
     if (paletteOpen && !paletteEverOpened) setPaletteEverOpened(true);
   }, [paletteOpen, paletteEverOpened]);
-
-  useEffect(() => {
-    if (chatOpen && !chatEverOpened) setChatEverOpened(true);
-  }, [chatOpen, chatEverOpened]);
 
   useEffect(() => {
     if (activityOpen && !activityEverOpened) setActivityEverOpened(true);
@@ -1392,21 +1385,7 @@ export function App() {
 
         {snapshot && !authRequired && (
           <>
-            {(chatEverOpened || chatOpen) && (
-              <ChunkErrorBoundary
-                label="the maintenance agent"
-                inline
-                resetKey={String(chatOpen)}
-                onDismiss={() => {
-                  closeChat();
-                  setChatEverOpened(false);
-                }}
-              >
-                <Suspense fallback={chatOpen ? <ViewSkeleton view="drawer" label="the maintenance agent" onCancel={closeChat} /> : null}>
-                  <MaintenanceChat phone={phone} covered={windowOpen} onOpen={openDoor} onOpenPlan={openTidyingPlan} />
-                </Suspense>
-              </ChunkErrorBoundary>
-            )}
+            <MaintenanceChat phone={phone} covered={windowOpen} onOpen={openDoor} onOpenPlan={openTidyingPlan} />
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
                 label="search"
