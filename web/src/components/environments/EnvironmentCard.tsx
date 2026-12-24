@@ -7,6 +7,7 @@ import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
+import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { Menu, MenuContent } from '@/components/Menu';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -150,6 +151,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
   const text = typedText(draft, card.items);
   const answer = text.trim();
   const over = answer.length - REPLY_MAX_CHARS;
+  const threadUrl = card.threadLink && safeT3Link(openThread(card.threadLink, source));
   // Another ask can take over this card, and the agent can change the words of the one it shows. What was reviewed
   // or sent was for what stood here before, so both name it.
   const ask = askKey(source);
@@ -205,8 +207,8 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
     <header className="flex flex-wrap items-center gap-3">
       <button className="-my-3 -ml-3 grid size-11 shrink-0 place-items-center lg:hidden" aria-label="Back to inbox" onClick={onBack}><ArrowLeft size={18} /></button>
       <MachineBadge item={source} />
-      {card.threadLink && <a className={`ml-auto inline-flex items-center gap-1 text-brand-ink ${LINK_REACH}`}
-        href={openThread(card.threadLink, source)}>Open in T3 <ExternalLink size={14} /></a>}
+      {threadUrl && <a className={`ml-auto inline-flex items-center gap-1 text-brand-ink ${LINK_REACH}`}
+        href={threadUrl} target="_blank" rel="noopener noreferrer">Open in T3 <ExternalLink size={14} /></a>}
     </header>
     {!source.signIn && <LinkedCardActions card={card} onSnapshot={onSnapshot} />}
     <h2 className="text-xl font-semibold">{card.threadTitle ?? card.title}</h2>
