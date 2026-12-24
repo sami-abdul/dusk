@@ -822,7 +822,8 @@ export class Store {
   }
 
   /**
-   * Hidden workspaces are left out in SQL, ahead of the cap, so they never use up visible rows.
+   * Every card that waits, and those that were closed last, by the time the page shows for them: `closedAt` in the
+   * web app. Hidden workspaces are left out in SQL, ahead of the cap, so they never use up visible rows.
    * Host alerts are kept whatever workspace they are filed under.
    */
   listSnapshotCards(resolvedLimit = 60, hiddenWorkspaces: readonly string[] = []): InboxCard[] {
@@ -844,7 +845,7 @@ export class Store {
         `SELECT id FROM cards
          WHERE status IN ('done', 'hidden')
            AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit' AND ${shown}
-         ORDER BY updated_at DESC LIMIT ?`
+         ORDER BY COALESCE(resolved_at, CASE status WHEN 'hidden' THEN ask_created_at ELSE updated_at END) DESC LIMIT ?`
       )
       .all(...hiddenWorkspaces, resolvedLimit);
     return [
@@ -1670,7 +1671,8 @@ export class Store {
         nextStatus === 'done' || nextStatus === 'hidden'
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
-      const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
+      const nextResolvedAt = keepStatus ? existing.resolvedAt
+        : nextStatus === 'done' || (nextStatus === 'hidden' && !restored) ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? (restored ?? existing).snoozedUntil ?? null : null;
 
