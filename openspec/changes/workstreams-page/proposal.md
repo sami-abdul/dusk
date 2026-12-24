@@ -9,7 +9,9 @@ The Workstreams page shows one row for each repository and each tracker project,
 - A press opens a row for its tasks and pull requests, with the review labels "Review by you" and "Waits on <name>".
 - What belongs to a group and to none of its workstreams is one quiet line at the end of the group.
 - A panel at the right, as in Comms: what it is, where it stands, what waits on the person and on others, the next step, and where it lives. In a narrow window it opens over the page, on a phone a press on a row opens one page with all of it.
-- Rename, pin, hide, merge, move to a group, new group, and move a repository or a project. They are in one menu behind three dots, on a right-click, on keys, and by dragging. Every change can be taken back.
+- The person says in their own words what a workstream or a group is about and what belongs to it. It stands first in the panel, saves by itself, and Dusk reads it when it sorts.
+- Rename, pin, merge, move to a group, new group, hide a group, and move a repository or a project. They are in one menu behind three dots, on a right-click, on keys, and by dragging. Every change can be taken back.
+- Dismiss takes a workstream off the list for one of three reasons: out of date, a duplicate of another one, or wrong. The foot of the page lists the dismissed ones and brings any of them back.
 - The page says who sorted the list, that it is being sorted, and what is missing: a plan, a machine, a tool that waits for a new sign-in.
 - No T3 threads on the page. Open asks are a number that leads to Needs you.
 - The older board stays until Dusk has looked for workstreams once, and leaves with its filters and its workspace menu when the finding is on every install.

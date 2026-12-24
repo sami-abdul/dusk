@@ -3,23 +3,19 @@ import type { ReviewPill, TrackerPullRequest, TrackerSnapshot, TrackerWorkstream
 
 export type Focus = 'active' | 'mine' | 'blocked' | 'all';
 export interface WorkstreamFilters {
-  /** A workspace ID, or `all`. */
+  /** A group, or `all`. */
   workspaceFilter?: string;
-  /** Every configured context, hidden ones too. */
+  /** Every group, hidden ones too. */
   contexts?: readonly ContextVisibilityEntry[];
   query: string;
   tracker: WorkstreamSource | 'all';
   focus: Focus;
 }
 
-/** Whether the sidebar's choice and the hidden contexts leave a workstream in view. Its own context decides. */
-function inScope({ workspaceId, contextId }: TrackerWorkstream, { workspaceFilter, contexts = [] }: WorkstreamFilters) {
+/** Whether the sidebar's choice and the hidden groups leave a workstream in view. Its own group decides. */
+function inScope({ contextId }: TrackerWorkstream, { workspaceFilter = 'all', contexts = [] }: WorkstreamFilters) {
   if (contexts.some(context => context.hidden && context.contextId === contextId)) return false;
-  if (!workspaceFilter || workspaceFilter === 'all') return true;
-  const chosen = contexts.find(context => context.workspaceIds.includes(workspaceFilter));
-  if (!chosen) return workspaceId === workspaceFilter;
-  // One moved in from elsewhere belongs to no single workspace here, so each of them lists it.
-  return contextId === chosen.contextId && (workspaceId === workspaceFilter || !chosen.workspaceIds.includes(workspaceId));
+  return workspaceFilter === 'all' || contextId === workspaceFilter;
 }
 
 export function filterWorkstreams(rows: TrackerWorkstream[], filters: WorkstreamFilters) {
@@ -37,7 +33,7 @@ export function filterWorkstreams(rows: TrackerWorkstream[], filters: Workstream
     if (!inScope(row, filters)) return [];
     // GitHub's pull requests also stand under the issues of the other tools.
     if (tracker !== 'all' && tracker !== 'github' && row.tracker !== tracker) return [];
-    const whole = !q || matches(row.title, row.parent, row.workspaceLabel, row.contextLabel);
+    const whole = !q || matches(row.title, row.parent, row.contextLabel);
     const unmatchedPrs = row.unmatchedPrs.filter(p => inFocus(p) && (whole || matchesPr(p)));
     const issues = row.issues.filter(i => {
       if ((focus === 'mine' || focus === 'blocked' || tracker === 'github') && !i.pullRequests.some(inFocus)) return false;
