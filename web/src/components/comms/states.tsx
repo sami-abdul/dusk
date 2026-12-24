@@ -2,6 +2,7 @@ import { BRAND, toolState } from '@dusk/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { rowWords } from '@/components/whatsapp/whatsapp-words';
 import { useAgainWhenBack } from '@/lib/away';
 import type { LostConversation, LostReason, PeopleTab } from '@/lib/comms-people';
 import { connectorsApi } from '@/lib/connectors-api';
@@ -53,15 +54,18 @@ function useAccounts(ask: boolean): Accounts {
   useEffect(() => {
     if (!ask) return;
     let alive = true;
-    void Promise.allSettled([connectorsApi.getSetup(), whatsappApi.status()]).then(([setup, whatsapp]) => {
+    const answered = <T,>(result: PromiseSettledResult<T>) => (result.status === 'fulfilled' ? result.value : null);
+    void Promise.allSettled([connectorsApi.getSetup(), whatsappApi.status()]).then(([list, mac]) => {
       if (!alive) return;
-      const known = setup.status === 'fulfilled';
-      const tools = known ? setup.value.services.filter(({ id }) => BRINGS_MESSAGES.has(id)) : [];
-      const chats = whatsapp.status === 'fulfilled' && whatsapp.value.state !== 'not_mac' ? whatsapp.value : null;
-      const linked = chats?.connected || tools.some((tool) => toolState(tool) === 'connected');
+      const [setup, whatsapp] = [answered(list), answered(mac)];
+      const tools = setup?.services.filter(({ id }) => BRINGS_MESSAGES.has(id)) ?? [];
+      const onMac = whatsapp ? whatsapp.state !== 'not_mac' : Boolean(setup?.computer.mac);
+      const linked = tools.some((tool) => toolState(tool) === 'connected') || rowWords(whatsapp, false, null).state === 'connected';
       setAccounts({
-        connected: linked ? 'yes' : known ? 'no' : 'unknown',
-        offered: [...tools.map(({ name }) => name), ...(chats ? ['WhatsApp'] : [])],
+        // WhatsApp on a Mac that gave no answer may be connected.
+        connected: linked ? 'yes' : setup && (whatsapp || !onMac) ? 'no' : 'unknown',
+        // The list also holds an account whose sign-in ran out and that has no way back in here.
+        offered: [...tools.filter(({ methods }) => methods.length > 0).map(({ name }) => name), ...(onMac ? ['WhatsApp'] : [])],
       });
     });
     return () => {

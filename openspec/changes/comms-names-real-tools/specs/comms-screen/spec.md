@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Comms Names Only Tools That Can Be Connected
-While no account that brings messages is connected, Comms SHALL name the tools that can be connected on the computer Dusk runs on, and no others. It SHALL take them, and whether one is connected, from the list that setup and Settings show.
+While no account that brings messages is connected, Comms SHALL name the tools that can be connected on the computer Dusk runs on, and no others. It SHALL take them, and whether one is connected, from the list that setup and Settings show. When a Mac does not say how WhatsApp stands, Comms SHALL claim neither.
 
 #### Scenario: A Linux computer without a Microsoft app
 - **WHEN** nobody wrote yet, no account is connected, and Dusk runs on Linux without a Microsoft app
@@ -10,6 +10,10 @@ While no account that brings messages is connected, Comms SHALL name the tools t
 #### Scenario: A Mac
 - **WHEN** the same Dusk runs on a Mac
 - **THEN** the sentence names WhatsApp too
+
+#### Scenario: WhatsApp is not finished
+- **WHEN** a person pressed Connect for WhatsApp and left before macOS gave the permission
+- **THEN** Comms still offers to connect an account, and does not say that one is connected
 
 #### Scenario: The last check of Slack failed
 - **WHEN** Slack is connected and its last check ran into a timeout
