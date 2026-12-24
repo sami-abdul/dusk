@@ -258,7 +258,7 @@ A tool SHALL show as connected only with an account, a key or a sign-in that Dus
 - **THEN** Dusk starts, and the made-up account is gone
 
 ### Requirement: Real Logo for Every Tool and Plan
-Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve.
+Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be drawn with the company's own mark wherever it is drawn, readable in light and dark. The source and terms of each mark SHALL be recorded in one file next to them. A test SHALL fail when a tool in the catalog or a plan Dusk knows falls back to letters. The list where a person picks a plan and a model SHALL name each plan in full next to its mark, and SHALL say in words when a plan cannot serve. It SHALL say how much is left in a plan, and when a full plan has room again, as T3 says when the list opens. It SHALL say nothing about the room of a plan where that is not known.
 
 #### Scenario: A tool is added without a logo
 - **WHEN** a new tool enters the catalog and has no mark
@@ -267,6 +267,19 @@ Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be
 #### Scenario: Picking a plan
 - **WHEN** the person opens the plan and model list and one plan is signed out
 - **THEN** every plan shows its logo and its full name, and the one that is signed out says so
+
+#### Scenario: One plan is full
+- **WHEN** the person opens the list, one plan used 37% of its week, and another used all of it until tonight
+- **THEN** the first says "63% left", and the second says at what time it has room again
+- **AND** "Out of room" stands above the models of the second while the person looks at them
+
+#### Scenario: The room cannot be read
+- **WHEN** the list opens again and T3's numbers cannot be read
+- **THEN** the plans can be picked as before, and none shows an old number
+
+#### Scenario: T3 answers late
+- **WHEN** the list is open and the numbers come a few seconds later
+- **THEN** they appear under the names, and no plan moves
 
 #### Scenario: Two plans of one company in a narrow reply box
 - **WHEN** a thread runs on the plan "Claude Work", there is also a plan "Claude Home", and the reply box is narrow

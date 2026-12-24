@@ -13,7 +13,7 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 - Connecting a tool starts a read at once. The row then shows what came in, such as "4 pull requests wait on you", or that nothing waits.
 - Disconnect is in the row, quiet, and asks once.
 - Outlook and Zoho Mail are no longer one tool. A tool nobody can connect on this install is not listed. Connections, rules and cards stored under the old id keep working.
-- Every tool and plan has its real logo everywhere it is drawn, with the source and terms of each in one file. A test fails when a listed tool falls back to letters.
+- Every tool and plan has its real logo everywhere it is drawn, with the source and terms of each in one file. A test fails when a listed tool falls back to letters. The list where a person picks a plan and a model also says how much is left in each plan.
 - Settings, Connectors shows the same scan, rows, states and logos. A connected tool also says which workspace shows its items. What nothing reads is gone from the page: T3's servers, Add Remote and Import. Messages that are already here move with that workspace.
 - **BREAKING** A tool no longer connects with a made-up account when this install has no client ID for it. The sign-in is refused, and such an account from an older version is removed when Dusk starts.
 - A suggestion in the inbox opens that page at the tool it names, and names only tools that can be connected on this computer.
@@ -30,7 +30,7 @@ The tools step tells two stories at once. The check says "T3 did not let Dusk re
 
 - Server: `server/src/connectors/`, with the check, the routes, the catalog, the keys and the stored accounts. `t3-mcp-reuse.ts` goes. `server/src/linked-accounts/`, for what came in and for messages that move with their account, and `server/src/db.ts` for that move. Wiring in `server/src/index.ts`, the end of a full pass in `server/src/sync.ts`, and the unused T3 call in `server/src/t3-host/`.
 - Shared: `packages/shared/src/contracts/connectors.ts`.
-- Web: the shared rows and their hook in `web/src/components/connectors/`, with `web/src/lib/connectors-api.ts`. The tools step in `web/src/components/onboarding/ConnectorsStep.tsx`, the logos in `web/src/components/logos/`, and WhatsApp's row in `web/src/components/whatsapp/`.
+- Web: the shared rows and their hook in `web/src/components/connectors/`, with `web/src/lib/connectors-api.ts`. The tools step in `web/src/components/onboarding/ConnectorsStep.tsx`, the logos in `web/src/components/logos/`, WhatsApp's row in `web/src/components/whatsapp/`, and the plan list in `web/src/components/composer/`.
 - Web, around the page in Settings: a suggestion opens it at a tool in `web/src/App.tsx`, `web/src/components/AutomationSettingsView.tsx`, `web/src/components/InboxView.tsx` and `web/src/components/inbox/CardDetail.tsx`. The empty Comms screen in `web/src/components/comms/states.tsx` counts the same accounts. `web/src/lib/comms-typed.ts` and `web/src/lib/draft-store.ts` keep a typed reply with its message when its account moves.
 - Tests: `server/src/__tests__/`, `web/src/lib/__tests__/`, `web/src/components/comms/__tests__/`, `web/src/components/onboarding/__tests__/`, and the walks through the app in `scripts/e2e-smoke.mjs` and `scripts/capture-screens.mjs`.
 - The older change `openspec/changes/dusk-platform-phases-1-4/` no longer promises what this one takes out.

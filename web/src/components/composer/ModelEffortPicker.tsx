@@ -22,6 +22,7 @@ import type { SubscriptionStatus } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { PlanLogo } from '../logos/Logo';
 import { planLogo } from '../logos/marks';
+import { usePlanRooms, type PlanRooms, type PlanRoomWords } from './usePlanRooms';
 
 const EFFORT_LABEL_MAP: Record<string, string> = {
   low: 'Low',
@@ -383,8 +384,16 @@ export function buildFallbackProviderCatalog(
   return entries;
 }
 
-/** What the list says under a plan that cannot serve now. A plan that can, or that nobody checked, says nothing. */
 const CANNOT_SERVE: Partial<Record<ProviderCatalogStatus, string>> = { limited: 'Out of room', signed_out: 'Signed out' };
+
+/**
+ * What the list says under a plan: how much is left, or what keeps it from serving. A plan nobody
+ * checked says nothing. That it is signed out goes first, because the line above the reply box says so.
+ */
+function planWords({ providerId, status }: ProviderCatalogEntry, rooms: PlanRooms): PlanRoomWords | null {
+  const text = CANNOT_SERVE[status];
+  return (status !== 'signed_out' && rooms[providerId]) || (text ? { text, tone: 'none', line: text, full: text } : null);
+}
 
 /**
  * What tells a plan from the others of its company where there is little room: "Work" of "Claude Work"
@@ -454,7 +463,7 @@ export interface ModelEffortPickerProps {
 
 /**
  * Picks a plan, one of its models and a thinking level, in three columns:
- * - Left: every plan with its logo and its name, and what keeps it from serving when something does.
+ * - Left: every plan with its logo and its name, and how much is left of it or what keeps it from serving.
  * - Middle: "Search models..." filter + selectable models with active checkmark.
  * - Right: Thinking Level / Effort list driven dynamically from `selectedModel.options[0]`.
  *
@@ -492,6 +501,8 @@ export function ModelEffortPicker({
     },
     [isControlled, onOpenChange]
   );
+
+  const rooms = usePlanRooms(open);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -717,6 +728,7 @@ export function ModelEffortPicker({
   const sharesLogo = sameLogo.length > 0;
   const shortName = committedEntry && shortPlanName(committedEntry.label, sameLogo.map((entry) => entry.label));
   const effortBadgeLabel = effort ? normalizeEffortLabel(effort) : null;
+  const openWords = activeEntry && planWords(activeEntry, rooms);
 
   const panelBody = (
     <div
@@ -744,7 +756,7 @@ export function ModelEffortPicker({
           entries.map((entry) => {
             const active = activeEntry?.providerId === entry.providerId && !projectDefaultSelected;
             const committed = providerId === entry.providerId && !projectDefaultSelected;
-            const cannotServe = CANNOT_SERVE[entry.status];
+            const words = planWords(entry, rooms);
             return (
               <button
                 key={entry.providerId}
@@ -752,11 +764,11 @@ export function ModelEffortPicker({
                 role="tab"
                 aria-selected={active}
                 data-picker-provider={entry.providerId}
-                title={cannotServe ? `${entry.label}: ${cannotServe}` : entry.label}
+                title={words ? `${entry.label}: ${words.full}` : entry.label}
                 disabled={disabled}
                 onClick={() => handleSelectProvider(entry)}
                 className={cn(
-                  'flex min-h-11 w-[156px] shrink-0 items-center gap-2 rounded-xl border px-2 py-1 text-left outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)] sm:w-full',
+                  'flex min-h-11 w-[164px] shrink-0 items-center gap-2 rounded-xl border px-2 py-1 text-left outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)] sm:w-full',
                   active
                     ? 'border-[var(--brand)]/55 bg-[var(--selected)] text-[var(--ink)]'
                     : 'border-transparent bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
@@ -765,8 +777,11 @@ export function ModelEffortPicker({
                 <PlanLogo driver={entry.provider} name={entry.label} size={18} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12px] leading-[16px]">{entry.label}</span>
-                  {cannotServe && (
-                    <span className="block truncate text-[11px] leading-[15px] text-[var(--u-high-ink)]">{cannotServe}</span>
+                  {/* One line, so the list keeps its height when these words come. */}
+                  {words && (
+                    <span className={cn('block truncate text-[11px] leading-[15px]', words.tone === 'ok' ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]')}>
+                      {words.line}
+                    </span>
                   )}
                 </span>
                 {committed && (
@@ -791,9 +806,9 @@ export function ModelEffortPicker({
             >
               {activeEntry?.label ?? 'Models'}
             </span>
-            {activeEntry && CANNOT_SERVE[activeEntry.status] && (
+            {openWords?.tone === 'none' && (
               <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--u-high-ink)]">
-                {CANNOT_SERVE[activeEntry.status]}
+                {openWords.text}
               </span>
             )}
           </div>
