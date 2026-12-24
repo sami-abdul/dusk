@@ -429,9 +429,9 @@ export type PanelPart = (typeof PANEL_PARTS)[number];
 type Waiting = Pick<FoundWorkstreamDetail, 'waits'>;
 const waitsForThem = (detail: Waiting | undefined) => (detail?.waits ?? []).filter(({ on }) => on === 'you');
 
-/** What needs the person next and stands in no question, review or task there, such as a day that an agent named. */
+/** What needs the person next and stands in no review or task there, such as a day that an agent named. A need that a question says is not asked for here. */
 export const needAlone = ({ nextNeeded: need }: Pick<FoundWorkstream, 'nextNeeded'>, detail: Waiting | undefined): WorkstreamNeed | null =>
-  (need && !need.card && !(need.about && (!detail || waitsForThem(detail).some(({ about }) => about === need.about))) ? need : null);
+  (need && !(need.about && (!detail || waitsForThem(detail).some(({ about }) => about === need.about))) ? need : null);
 
 type Needing = Pick<FoundWorkstream, 'asks' | 'nextNeeded'>;
 /** How many things there need the person: questions, reviews, late or due tasks, and what an agent needs them for on a day to come. */

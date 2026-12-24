@@ -32,7 +32,7 @@ import {
 import { nextLineOf, onTheirClock } from '@/lib/workstreams-need';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
-import { waitingIn, waitingOf } from './asks';
+import { needBeside, waitingIn, waitingOf } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { LeftWordsNote } from './LeftWordsNote';
@@ -165,8 +165,8 @@ export function WorkstreamsPage({
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState(left.chosen);
   const [asked, setAsked] = useState(left.part);
-  /** What the person pressed "Needs you" for, until the panel has opened it. */
-  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> | null>(null);
+  /** What the person pressed "Needs you" for, until the panel has opened it. A question that they had put off shows with the others from then on. */
+  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> & { putOff: string | null } | null>(null);
   /** The one whose tasks show under its row. */
   const [open, setOpen] = useState(left.open);
   /** Every way to another one goes through here, so that none of them hides what was typed and is not saved. */
@@ -243,12 +243,17 @@ export function WorkstreamsPage({
   const part = asked && asked.of === (group ?? panelRow)?.id ? asked.part : null;
   /** The questions that wait where the panel is, from the cards that the app holds. One that was answered is gone at once. */
   const held = asks?.snapshot.cards;
+  const putOff = needed?.putOff;
   const waiting = useMemo(() => {
     if (!held) return [];
-    return group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
-  }, [held, group, panelRow, answer.workstreams]);
+    const open = group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+    const later = putOff && !open.some(({ id }) => id === putOff) ? held.filter(({ id, status }) => id === putOff && (status === 'snoozed' || status === 'open')) : [];
+    return later.length > 0 ? [...open, ...later] : open;
+  }, [held, group, panelRow, answer.workstreams, putOff]);
   const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, round, again: work.again, spare: looked?.card });
-  const parts = panelRow ? partsOf({ ...panelRow, asks: waiting.length }, details.work(panelRow.id)) : [];
+  const parts = panelRow
+    ? partsOf({ ...panelRow, asks: waiting.length, nextNeeded: needBeside(panelRow.nextNeeded, waiting, held ?? []) }, details.work(panelRow.id))
+    : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
   const latest = useRef({ wide, current, parts, pullsShown });
@@ -734,7 +739,7 @@ export function WorkstreamsPage({
   const openNeed = (one: Chosen) => {
     const need = (one.kind === 'work' ? workOf(one.id) : groupOf(one.id))?.nextNeeded ?? null;
     choose(one, { of: one.id, part: need ? 'needs' : 'done' });
-    setNeeded(need);
+    setNeeded(need && { ...need, putOff: held?.find(({ id, status }) => id === need.card && status === 'snoozed')?.id ?? null });
     if (!wide) showSide();
   };
   /** The line over the list also names what this tab or this search leaves out. */
@@ -846,6 +851,7 @@ export function WorkstreamsPage({
   const questions = {
     cards: waiting,
     needed: needed?.about,
+    onPutOff: current ? () => openNeed(current) : undefined,
     asks: asks && { ...asks, ...(needed?.card && { wanted: needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
     onLeave: backToLine,
   };

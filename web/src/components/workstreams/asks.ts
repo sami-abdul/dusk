@@ -1,6 +1,6 @@
 import { inGroup, isHostAlert } from '@dusk/shared';
 import { doneLabel } from '@/lib/closed-reason';
-import type { FoundWorkstream, InboxCard, WorkGroup } from '@/lib/types';
+import type { FoundWorkstream, InboxCard, WorkGroup, WorkstreamNeed } from '@/lib/types';
 import { sortOpenCards } from '@/lib/urgency';
 
 /**
@@ -23,9 +23,22 @@ export function waitingIn({ id }: Pick<WorkGroup, 'id'>, workstreams: readonly F
     (placed.get(card.id) ?? (inGroup(card, id) && card.kind !== 'tracker_triage' && !isHostAlert(card) ? id : null)) === id);
 }
 
-/** In the order of Needs you. Where a thread has asked more than once, the newest question comes first and the older ones right after it. */
+/**
+ * What the person is needed for there next and none of the questions `shown` says: a review, a task, a day that an agent
+ * named, or a question that they put off. One that they dealt with just now is gone at once.
+ */
+export function needBeside(need: WorkstreamNeed | null, shown: readonly InboxCard[], cards: readonly InboxCard[]): WorkstreamNeed | null {
+  if (!need?.card || shown.some(({ id }) => id === need.card)) return need?.card ? null : need;
+  const card = cards.find(({ id }) => id === need.card);
+  return !card || card.status === 'snoozed' ? need : null;
+}
+
+/**
+ * In the order of Needs you, and after them one that the person put off. Where a thread has asked more than once, the newest
+ * question comes first and the older ones right after it.
+ */
 export function asksInOrder(cards: readonly InboxCard[], nowMs: number): InboxCard[] {
-  const order = sortOpenCards([...cards], nowMs);
+  const order = sortOpenCards([...cards], nowMs).sort((a, b) => Number(a.status === 'snoozed') - Number(b.status === 'snoozed'));
   const placed = new Set<string>();
   return order.flatMap((card) => {
     if (!card.threadId) return card;

@@ -69,8 +69,8 @@ describe('what an agent finished', () => {
   const onPart = vi.fn();
   const onLeave = vi.fn();
   const done = (finished: FinishedWork[], cards: ReturnType<typeof question>[] = [], part: PanelPart | null = null, left?: string) => (): ReactNode => {
-    const asks = cards[0] && { standing: 'needs_you' as const, apart: 'done' as const, nextNeeded: need('Which day?', { now: true, card: cards[0].id }) };
-    const of = row('shop', 'north', { standing: 'done', finished, ...asks });
+    const asked = cards.length > 0 ? { standing: 'needs_you' as const, apart: 'done' as const, nextNeeded: need('Which day?', { now: true, card: cards[0].id }) } : { standing: 'done' as const };
+    const of = row('shop', 'north', { finished, ...asked });
     return WorkPanel({ row: of, detail: undefined, failed: false, onRetry: nothing, nowMs: NOW, part, onPart, cards, asks: fromApp(cards), onGood: good, onLeave, left });
   };
   const parts = () => find(view.now(), (props) => props.parts !== undefined)!;

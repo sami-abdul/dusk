@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { MessageCircleQuestion } from 'lucide-react';
 import { plainWords } from '@dusk/shared/markdown';
+import { whenWordsInSentence } from '@dusk/shared/when-needed';
 import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { CardDetail, type CardDetailProps } from '@/components/inbox/CardDetail';
@@ -58,6 +59,8 @@ function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(register, index, ref);
   const words = cardHeadline(card);
+  /** Until when the person put it off. */
+  const until = card.status === 'snoozed' ? card.snoozedUntil : null;
   return (
     <button
       ref={ref}
@@ -80,7 +83,9 @@ function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
         {name && <span className="block truncate text-[12px] leading-[17px] text-[var(--ink-tertiary)]">{name}</span>}
       </span>
       {outbox ? <span className="-my-px ml-1.5 flex"><OutboxMark badge={outbox} /></span> : (
-        <span title={fullMoment(card.askCreatedAt)} className="ml-1.5 text-[12px] leading-[18px] whitespace-nowrap text-[var(--ink-tertiary)]">{sinceWords(card.askCreatedAt, nowMs)}</span>
+        <span title={fullMoment(until ?? card.askCreatedAt)} className="ml-1.5 text-[12px] leading-[18px] whitespace-nowrap text-[var(--ink-tertiary)]">
+          {until ? whenWordsInSentence({ day: null, at: until, is: 'from' }, nowMs) : sinceWords(card.askCreatedAt, nowMs)}
+        </span>
       )}
     </button>
   );

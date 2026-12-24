@@ -248,6 +248,22 @@ describe('the panel', () => {
     expect(panelOf({ row: task, detail: detailOf(task, { waits: [...waits] }) })).not.toContain('data-work-asked');
   });
 
+  it('names a question that the person put off with its day, and shows its card among the others once it was asked for', () => {
+    const until = new Date(2026, 11, 28, 9).toISOString();
+    const putOff = question('card-3', 'Which shade of green?', { status: 'snoozed', snoozedUntil: until });
+    const later = { ...stands(busy, 'moving'), asks: 0, nextNeeded: need('Which shade of green?', { day: '2026-12-28', at: until, is: 'from', card: 'card-3' }) };
+    const line = panelOf({ row: later, asks: fromApp([putOff]), onPutOff: nothing });
+    expect([tabsIn(line), shownIn(line)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
+    expect(text(line)).toContain('|Which shade of green?|Needs you Mon 28 Dec, 09:00|');
+    expect(line).toMatch(/<button[^>]*class="work-line-name"[^>]*>Which shade of green\?/);
+    expect(line).not.toContain('data-card-detail');
+    const open = panelOf({ row: later, cards: [cards[0], putOff], asks: fromApp([cards[0], putOff]), onPutOff: nothing });
+    expect(text(open)).toContain('|Which day should it go live?|since 11:00|Which shade of green?|Mon 28 Dec, 09:00|');
+    expect(text(open)).toContain('|Needs you 2|');
+    // One that was dealt with here a moment ago needs nobody
+    expect(tabsIn(panelOf({ row: later, asks: fromApp([{ ...putOff, status: 'done' }]) }))).toEqual(['pulls', 'about']);
+  });
+
   it('has the question itself in it, which is the card of Needs you, and no list where it is the only one', () => {
     const [one] = cards;
     const html = panelOf({ row: busy, cards: [one], asks: fromApp([one]) });

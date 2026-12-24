@@ -11,6 +11,7 @@ import { fullMoment, shortAge } from '@/lib/comms-words';
 import type { FoundPullRequest, FoundTask, InboxCard, WorkGroup, WorkGroupDetail } from '@/lib/types';
 import { contentsOf, needsIn, partShown, pullsWith, tasksWith, type PanelPart } from '@/lib/workstreams-list';
 import { pullWords, taskState, todayKey } from '@/lib/workstreams-words';
+import { needBeside } from './asks';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { NoneLeft, PanelParts, useNeeded } from './PanelParts';
 import { SearchField } from './SearchField';
@@ -195,7 +196,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
   );
 }
 
-export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave' | 'needed'> {
+export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave' | 'needed' | 'onPutOff'> {
   /** Its name, where the page has no title of its own for it. */
   title?: ReactNode;
   /** The part that was asked for. Without one it begins with what needs the person. */
@@ -211,9 +212,10 @@ export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, '
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one group: what needs the person in any of its workstreams, and what it is about. */
-export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, needed: askedFor, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
+export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, needed: askedFor, onPutOff, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
   const { group, detail, failed, onRetry, nowMs } = about;
-  const needs = needsIn({ asks: cards.length, nextNeeded: group.nextNeeded }, detail);
+  const next = needBeside(group.nextNeeded, cards, asks?.snapshot.cards ?? NO_CARDS);
+  const needs = needsIn({ asks: cards.length, nextNeeded: next }, detail);
   const needed = useNeeded(needs);
   const parts: PanelPart[] = needs > 0 ? ['needs', 'about'] : ['about'];
   const shown = partShown(parts, part);
@@ -221,7 +223,7 @@ export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, neede
     <PanelParts of={group} title={title} parts={parts} counts={{ needs }} shown={shown} onPart={onPart} fills={shown === 'needs' && cards.length > 0}>
       {needed && needs === 0 && part !== 'about' && <NoneLeft rows={more} />}
       {shown === 'needs'
-        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} next={group.nextNeeded} needed={askedFor} failed={failed} onRetry={onRetry} nowMs={nowMs} />
+        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} next={next} needed={askedFor} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />
         : <AboutGroup {...about} />}
     </PanelParts>
   );

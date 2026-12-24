@@ -110,14 +110,14 @@ describe('when the person is needed', () => {
     expect(names(list({ query: 'grant tuesday' }, shown))).toEqual(['north tuesday']);
   });
 
-  it('begins with a line of its own what stands in no question, review or task, and counts that', () => {
+  it('begins with a line of its own what stands in no review or task, and counts that', () => {
     const wait = { on: 'you', kind: 'late' as const, text: 'Return policy page', ref: 'NW-131', since: null, url: null, about: 'task:nw-131' };
     const alone = (one: WorkstreamNeed | null, waits: (typeof wait)[] | null = [wait]) => {
       const [its, detail] = [{ asks: 1, nextNeeded: one }, waits ? { waits } : undefined];
       return [needAlone(its, detail)?.what ?? null, needsIn(its, detail)];
     };
     expect(alone(on(29))).toEqual(['File the grant', 3]);
-    expect([alone(on(29, { card: 'card-1' })), alone(on(29, { about: 'task:nw-131' })), alone(null)]).toEqual([[null, 2], [null, 2], [null, 2]]);
+    expect([alone(on(29, { about: 'task:nw-131' })), alone(null)]).toEqual([[null, 2], [null, 2]]);
     // Its task went meanwhile, so nothing else there says it. Until all of it is read, nobody knows
     expect([alone(on(29, { about: 'task:nw-131' }), []), alone(on(29, { about: 'task:nw-131' }), null)]).toEqual([['File the grant', 2], [null, 1]]);
   });

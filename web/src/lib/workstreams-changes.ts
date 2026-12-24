@@ -94,7 +94,7 @@ export const placedIn = (place: WorkPlace, into: string): WorkEdit => (answer) =
 };
 
 /** Without these finished pieces. A workstream that was done with nothing else stands as `then` says, until the server knows. */
-const withoutPieces = (gone: (id: string) => boolean, then: Pick<FoundWorkstream, 'standing'> & Partial<FoundWorkstream>): WorkEdit => (answer) => {
+const withoutPieces = (gone: (id: string) => boolean, then: Partial<FoundWorkstream> & { standing: FoundWorkstream['apart'] }): WorkEdit => (answer) => {
   if (!answer.workstreams.some(({ finished }) => finished.some(({ id }) => gone(id)))) return answer;
   return {
     ...answer,
