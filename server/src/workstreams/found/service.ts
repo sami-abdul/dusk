@@ -111,6 +111,8 @@ export class FoundWorkstreams {
   private last: Last | null = null;
   /** The builds as they were last asked for, and what they were made of. */
   private made: { of: readonly unknown[]; builds: Builds } | null = null;
+  /** How often T3 or GitHub said something new of a pull request. */
+  private pullNews = 0;
 
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
@@ -294,6 +296,12 @@ export class FoundWorkstreams {
     this.finder.noticed();
   }
 
+  /** To call when T3 or GitHub said something new of a pull request. */
+  pullsMoved(): void {
+    this.pullNews++;
+    this.finder.noticed();
+  }
+
   /** To call before the store closes. A read of the tools may still end after it. */
   stop(): void {
     this.finder.stop();
@@ -443,8 +451,8 @@ export class FoundWorkstreams {
     if (!list) return null;
     const { source } = this.deps;
     const [asks, now, lists] = [source.asks(), this.now(), source.machines()];
-    const of = [list, lists, `${source.pullStamp()}\n${now.today}\n${Math.floor(now.now / HOUR)}\n${JSON.stringify(asks)}`];
-    if (!this.made || this.made.of.some((one, i) => one !== of[i])) this.made = { of, builds: new Builds({ list, machines: this.everywhere(lists), known: source.pull, asks, now } satisfies Scene) };
+    const of = [list, lists, this.pullNews, now.today, Math.floor(now.now / HOUR), JSON.stringify(asks)];
+    if (!this.made || this.made.of.some((one, i) => one !== of[i])) this.made = { of, builds: new Builds({ list, machines: this.everywhere(lists), pulls: source.pulls, asks, now } satisfies Scene) };
     return this.made.builds;
   }
 

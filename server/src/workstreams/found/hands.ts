@@ -1,6 +1,6 @@
+import type { KnownPull } from '../../pulls/types.js';
 import type { MachineWork, WorkPull, WorkThread } from '../../t3-host/work-list.js';
-import { overOf, projectPlace, pullId, repositoryId, type Pull } from './facts.js';
-import { fromLinks, type PullNow } from './pull-now.js';
+import { overOf, projectPlace, pullId, repositoryId } from './facts.js';
 
 /*
  * Who works on which pull request, by the threads as their machines have them now. That a thread names one says little:
@@ -32,7 +32,7 @@ const push = <K, V>(all: Map<K, V[]>, key: K, one: V) => {
   else all.set(key, [one]);
 };
 const ids = new WeakMap<WorkPull, string>();
-export const linkId = (link: WorkPull): string => {
+const idOf = (link: WorkPull): string => {
   const id = ids.get(link) ?? pullId(link.url);
   ids.set(link, id);
   return id;
@@ -49,39 +49,46 @@ export function handsOf(machines: readonly MachineWork[]): Hand[] {
 }
 
 export class Hands {
+  /** Every pull request that a thread lists, by its ID, with what T3 has of it there. */
+  readonly links = new Map<string, WorkPull[]>();
   private readonly all: ReadonlyMap<string, Hand>;
   private readonly under = new Map<string, Hand[]>();
-  /** What T3 says of each pull request, at every thread that lists it. */
-  private readonly links = new Map<string, WorkPull[]>();
+  /** The threads that name a pull request for another reason than its stack or a review. */
   private readonly naming = new Map<string, { hand: Hand; link: WorkPull }[]>();
-  /** The repository of each pull request, who is on each branch, and what comes from there. */
-  private readonly places: Map<string, string>;
-  private readonly byBranch = new Map<string, Hand[]>();
-  private readonly pullsAt = new Map<string, Set<string>>();
-  private readonly nows = new Map<string, PullNow | null>();
+  /** The threads on the branch of each pull request, and the pull requests of the branch that each thread is on. */
+  private readonly onBranch = new Map<string, Hand[]>();
+  private readonly here = new Map<Hand, string[]>();
   private readonly makers = new Map<string, Hand | null>();
   private readonly owners = new Map<string, Hand | null>();
   private readonly leaders = new Map<Hand, boolean>();
+  private readonly known: ReadonlyMap<string, KnownPull>;
 
-  /** `pulls` are those that the look knows, also without a thread, and `known` says what the tools have of one now. */
-  constructor(hands: readonly Hand[], pulls: Iterable<Pick<Pull, 'id' | 'place'>> = [], private readonly known: (id: string) => PullNow | null = () => null) {
+  /** `pulls` are those that the look knows, also without a thread. `know` says what T3 and GitHub have of some now. */
+  constructor(hands: readonly Hand[], pulls: Iterable<{ id: string; place: string }> = [], know: (ids: Iterable<string>) => ReadonlyMap<string, KnownPull> = () => new Map()) {
     this.all = new Map(hands.map((hand) => [hand.ref, hand]));
-    this.places = new Map([...pulls].map(({ id, place }) => [id, place]));
+    const places = new Map([...pulls].map(({ id, place }) => [id, place]));
+    const byBranch = new Map<string, Hand[]>();
     for (const hand of hands) {
       if (hand.over) push(this.under, hand.over, hand);
       const at = branchKey(hand.place, hand.thread.branch);
-      if (at) push(this.byBranch, at, hand);
+      if (at) push(byBranch, at, hand);
       for (const link of hand.thread.pulls) {
-        const id = linkId(link);
+        const id = idOf(link);
         push(this.links, id, link);
-        this.places.set(id, repositoryId(link.repository.key));
+        places.set(id, repositoryId(link.repository.key));
         // That two are of one stack says nothing of who made either.
-        if (link.source !== 'stack') push(this.naming, id, { hand, link });
+        if (link.source !== 'stack' && !link.underReview) push(this.naming, id, { hand, link });
       }
     }
-    for (const id of this.places.keys()) {
-      const at = this.branchOf(id);
-      if (at) this.pullsAt.set(at, (this.pullsAt.get(at) ?? new Set()).add(id));
+    this.known = know(places.keys());
+    for (const [id, place] of places) {
+      const branch = this.branchOf(id);
+      if (branch && SHARED_BRANCH.test(branch)) continue;
+      const found = (this.naming.get(id) ?? []).filter(({ link }) => link.ofBranch).map(({ hand }) => hand);
+      for (const hand of new Set([...byBranch.get(branchKey(place, branch) ?? '') ?? [], ...found])) {
+        push(this.onBranch, id, hand);
+        push(this.here, hand, id);
+      }
     }
   }
 
@@ -89,18 +96,17 @@ export class Hands {
     return this.all.get(ref ?? '');
   }
 
-  /** All that a thread names. */
-  get pulls(): ReadonlyMap<string, readonly WorkPull[]> {
-    return this.links;
+  knownOf(id: string): KnownPull | undefined {
+    return this.known.get(id);
   }
 
-  /** What is known of a pull request now. Null when nobody knows more than that it is there. */
-  pullOf(id: string): PullNow | null {
-    const before = this.nows.get(id);
-    if (before !== undefined) return before;
-    const now = this.known(id) ?? fromLinks(this.links.get(id) ?? []);
-    this.nows.set(id, now);
-    return now;
+  branchOf(id: string): string | null {
+    return this.known.get(id)?.branch ?? this.links.get(id)?.find(({ branch }) => branch)?.branch ?? null;
+  }
+
+  /** Where one stands. One that nobody spoke of counts as open, as in the list that it came from. */
+  stateOf(id: string): NonNullable<KnownPull['state']> {
+    return this.known.get(id)?.state ?? (this.links.get(id)?.some(({ open }) => open) === false ? 'closed' : 'open');
   }
 
   /** The thread that a pull request is the work of: the one that made it, or else the only one that names it. */
@@ -117,7 +123,7 @@ export class Hands {
   leads(hand: Hand): boolean {
     const before = this.leaders.get(hand);
     if (before !== undefined) return before;
-    const makers = hand.thread.pulls.map((link) => this.makerOf(linkId(link))).filter((maker) => maker !== null);
+    const makers = hand.thread.pulls.map((link) => this.makerOf(idOf(link))).filter((maker) => maker !== null);
     const own = makers.filter((maker) => maker === hand).length;
     // One that the person opened out of it, as a fork, got no task from it.
     const leads = (this.under.get(hand.ref) ?? []).filter((one) => one.thread.createdBy !== 'user' && this.isApart(one, hand)).length >= LEADS || makers.length - own >= own + LEADS;
@@ -142,35 +148,37 @@ export class Hands {
    */
   nowOf(hand: Hand): string | null {
     const head = this.headOf(hand);
-    const here = [...this.pullsAt.get(branchKey(head.place, head.thread.branch) ?? '') ?? []].filter((id) => this.isOpen(id));
-    const own = [...new Set([...head.thread.pulls.map(linkId), ...here])].filter((id) => this.isOpen(id) && this.ownerOf(id) === head);
+    const here = (this.here.get(head) ?? []).filter((id) => this.stateOf(id) === 'open');
+    const own = this.worksOf(head).filter((id) => this.stateOf(id) === 'open');
     return this.lastOf(own.filter((id) => here.includes(id))) ?? this.lastOf(own) ?? (this.leads(head) ? null : this.lastOf(here));
   }
 
   /** The others on the branch of a pull request that have none of their own. */
   matesOf(id: string): Hand[] {
-    return this.onBranch(id).filter((one) => this.ownerOf(id) !== one && !one.thread.pulls.some((link) => this.ownerOf(linkId(link)) === one));
+    return (this.onBranch.get(id) ?? []).filter((one) => this.ownerOf(id) !== one && !this.worksOf(one).length);
   }
 
   /** Whether all that a thread made is over. */
   isDone(hand: Hand): boolean {
-    const own = hand.thread.pulls.map(linkId).filter((id) => this.ownerOf(id) === hand);
-    return own.length > 0 && !own.some((id) => this.isOpen(id));
+    const works = this.worksOf(hand);
+    return works.length > 0 && works.every((id) => this.stateOf(id) !== 'open');
   }
 
-  private isOpen(id: string): boolean {
-    return (this.pullOf(id)?.state ?? 'open') === 'open';
+  /** The pull requests that are the work of a thread. */
+  private worksOf(hand: Hand): string[] {
+    return [...new Set([...hand.thread.pulls.map(idOf), ...this.here.get(hand) ?? []])].filter((id) => this.ownerOf(id) === hand);
   }
 
   private lastOf(all: readonly string[]): string | null {
-    return all.length < 2 ? all[0] ?? null : all.reduce((a, b) => ((this.pullOf(b)?.movedAt ?? '') > (this.pullOf(a)?.movedAt ?? '') ? b : a));
+    const movedAt = (id: string) => this.known.get(id)?.movedAt ?? this.links.get(id)?.reduce((last, link) => ((link.movedAt ?? '') > last ? link.movedAt! : last), '') ?? '';
+    return all.length < 2 ? all[0] ?? null : all.reduce((a, b) => (movedAt(b) > movedAt(a) ? b : a));
   }
 
   /** The thread that created a pull request, or else the one whose branch it is. */
   private makerOf(id: string): Hand | null {
     const before = this.makers.get(id);
     if (before !== undefined) return before;
-    const [created, here] = [(this.naming.get(id) ?? []).filter(({ link }) => link.source === 'created').map(({ hand }) => hand), this.onBranch(id)];
+    const [created, here] = [(this.naming.get(id) ?? []).filter(({ link }) => link.source === 'created').map(({ hand }) => hand), this.onBranch.get(id) ?? []];
     const maker = this.firstOf(created.filter((hand) => here.includes(hand))) ?? this.firstOf(created) ?? this.firstOf(here);
     this.makers.set(id, maker);
     return maker;
@@ -184,17 +192,9 @@ export class Hands {
     return [...(top.length ? top : hands)].sort((a, b) => (a.thread.createdAt ?? '9').localeCompare(b.thread.createdAt ?? '9'))[0];
   }
 
-  private branchOf(id: string): string | null {
-    return branchKey(this.places.get(id) ?? null, this.pullOf(id)?.branch ?? null);
-  }
-
-  private onBranch(id: string): readonly Hand[] {
-    return this.byBranch.get(this.branchOf(id) ?? '') ?? [];
-  }
-
   /** It works on its own: it is no subagent, or has a branch or a pull request of its own. */
   private isApart(hand: Hand, over: Hand): boolean {
     const [own, its] = [hand, over].map(({ place, thread }) => branchKey(place, thread.branch));
-    return !isSubagent(hand) || (own !== null && own !== its) || hand.thread.pulls.some((link) => this.makerOf(linkId(link)) === hand);
+    return !isSubagent(hand) || (own !== null && own !== its) || hand.thread.pulls.some((link) => this.makerOf(idOf(link)) === hand);
   }
 }

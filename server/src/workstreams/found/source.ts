@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, ORIGINAL_WORKSPACES, STARTING_WORKSPACES } from '../../config.js';
 import type { ContextService } from '../../contexts/service.js';
 import type { Store } from '../../db.js';
+import type { PullSource } from '../../pulls/types.js';
 import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
 import type { MachineWork } from '../../t3-host/work-list.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
 import { projectPlace, type WorkFacts } from './facts.js';
-import type { PullNow } from './pull-now.js';
 import { unasked } from './seen.js';
 import type { OpenAsk } from './standing.js';
 
@@ -36,10 +36,8 @@ export interface WorkSource {
   asks: () => readonly OpenAsk[];
   /** The machines that sent their threads since the start, as they are now. The same list as long as none of them says something else. */
   machines: () => readonly MachineWork[];
-  /** What the tools say of a pull request now, by the ID of its build. Null when they know nothing of it. */
-  pull: (id: string) => PullNow | null;
-  /** Another text as soon as they say something else of any. */
-  pullStamp: () => string;
+  /** What T3 and GitHub say of the pull requests. */
+  pulls: PullSource;
   /** What a thread is called now and the repository or project that it is in, for one that came after the last look. */
   threadNow: (environmentId: string, threadId: string) => { title: string; place: string | null } | null;
 }
@@ -48,6 +46,7 @@ interface Dependencies {
   config: RuntimeConfig;
   store: Pick<Store, 'listTrackerItems'>;
   contexts: Pick<ContextService, 'placeWorkstreams'>;
+  pulls: PullSource;
   tools: { held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[] };
   machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'threadNow' | 'openAsks'>;
 }
@@ -58,7 +57,7 @@ export const hasOwnWorkspaces = ({ workspaces }: Pick<RuntimeConfig, 'workspaces
 /** What the settings file calls the person when it does not know their name. */
 const ANYBODY = /^(?:me|you|operator)$/i;
 
-export function workSource({ config, store, contexts, tools, machines }: Dependencies): WorkSource {
+export function workSource({ config, store, contexts, pulls, tools, machines }: Dependencies): WorkSource {
   const own = () => store.listTrackerItems().filter(({ ownerBucket }) => ownerBucket === 'me');
   const placed = ({ workstreams }: SourceSnapshot) => contexts.placeWorkstreams(workstreams);
   let last: { rows: SourceSnapshot['workstreams']; says: string } | undefined;
@@ -122,8 +121,7 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       }
       return now.machines;
     },
-    pull: () => null,
-    pullStamp: () => '',
+    pulls,
     threadNow(environmentId, threadId) {
       const now = machines.threadNow(environmentId, threadId);
       return now && { title: now.title, place: now.project && projectPlace(environmentId, now.project) };

@@ -163,7 +163,7 @@ export function listOf(sight: Sight, { kept, groups: stored, rows: were, away, a
   const shareOf = (laid: Laid): Share => {
     const all = (byLaid.get(laid) ?? []).map((holder) => shares.of.get(holder)!);
     const once = <T>(its: (share: Share) => readonly T[]) => [...new Set(all.flatMap(its))];
-    return { threads: once(({ threads }) => threads), tasks: once(({ tasks }) => tasks), pulls: once(({ pulls }) => pulls), landed: once(({ landed }) => landed) };
+    return { threads: once(({ threads }) => threads), tasks: once(({ tasks }) => tasks), pulls: once(({ pulls }) => pulls), over: once(({ over }) => over) };
   };
 
   const isOwn = (ref: string) => work.threads.get(ref)!.own;

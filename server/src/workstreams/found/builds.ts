@@ -1,20 +1,21 @@
 import { NO_BUILDS, threadBuild, WORK_BUILD_STAGES } from '@dusk/shared/types';
-import type { WorkAgent, WorkBuild, WorkBuildCounts, WorkBuildsAnswer, WorkHold } from '../../types.js';
+import type { KnownPull, PullPerson, PullSource } from '../../pulls/types.js';
+import { lineOf, webUrl } from '../../pulls/words.js';
 import type { MachineWork } from '../../t3-host/work-list.js';
-import { DAY, isMe, mayHold, newPull, shownFrom, type Pull, type Task } from './facts.js';
+import type { WorkAgent, WorkBuild, WorkBuildCounts, WorkBuildsAnswer, WorkHold, WorkReview } from '../../types.js';
+import { DAY, isMe, mayHold, newPull, repositoryId, shownFrom, type Pull, type Task } from './facts.js';
 import { Hands, handsOf, isSubagent, type Hand } from './hands.js';
 import type { FoundList, Listed } from './look.js';
-import type { PullNow } from './pull-now.js';
 import type { Share } from './shares.js';
 import { cut, isHeldUp, type Now, type OpenAsk } from './standing.js';
 
 /*
  * The builds of each workstream as they stand at this moment: what the last look found, with what the machines, GitHub
- * and the Inbox say since. A look sorts all of the work and costs a while. This asks only what is at work, so a run that
- * begins or ends and a merge are on the page at once.
+ * and the Inbox say since. A look sorts all of the work and takes a while. This only asks who is at work on what, so a
+ * run that begins or ends and a merge are on the page at once.
  */
 
-/** What stands under a workstream as landed without asking for more. */
+/** What landed in this time stands under a workstream at once, but not more than so many. */
 const LANDED_MS = 30 * DAY;
 const LANDED_MAX = 40;
 /** A thread without a pull request is a build for so long after it last worked. */
@@ -26,27 +27,27 @@ export interface Scene {
   list: FoundList;
   /** The machines as they are now. */
   machines: readonly MachineWork[];
-  /** What the tools say of a pull request now, by its ID. Null when they know nothing of it. */
-  known: (id: string) => PullNow | null;
+  pulls: PullSource;
   asks: readonly OpenAsk[];
   now: Now;
 }
 
 /** What is in a workstream now. */
 export interface RowNow {
-  /** As the look found it, but with what is open and what landed by now. */
+  /** As the look found it, with the pull requests that are open by now. */
   share: Share;
   /** How many of its threads are at work. */
   running: number;
   /** The open ones, in the order to show them. */
   open: readonly WorkBuild[];
+  /** What landed, the newest first. */
+  landed: readonly Pull[];
   stages: WorkBuildCounts;
 }
 
-const timeOf = (at: string | null) => (at ? Date.parse(at) || 0 : 0);
-/** Somebody else's address opens only when it is one of the web. */
-const web = (url: string | null | undefined) => (url && /^https?:\/\/[^\s/]/iu.test(url) ? url : null);
-const latest = (all: readonly (string | null)[]) => all.reduce((a, b) => (timeOf(b) > timeOf(a) ? b : a), null);
+const timeOf = (at: string | null | undefined) => (at ? Date.parse(at) || 0 : 0);
+const latest = (all: readonly (string | null | undefined)[]) => all.reduce<string | null>((a, b) => (timeOf(b) > timeOf(a) ? b! : a), null);
+const titleOf = (text: string) => lineOf(cut(text)) ?? '';
 const push = <K, V>(all: Map<K, V[]>, key: K, one: V) => {
   const held = all.get(key);
   if (held) held.push(one);
@@ -72,25 +73,22 @@ export class Builds {
   private readonly rows = new Map<Listed, RowNow>();
 
   constructor(private readonly scene: Scene) {
-    const { list, machines, asks, known } = scene;
-    const { work, facts } = list;
-    const read = wasRead(list);
+    const { list: { work, facts }, machines, pulls, asks } = scene;
+    const read = wasRead(scene.list);
     // What the settings file keeps out of Dusk stands nowhere, and what a clock starts is nobody's work.
     const hands = handsOf(machines).filter(({ ref, thread }) => work.threads.has(ref) || (!read.has(ref) && !facts.leftOut(thread.title)));
-    this.hands = new Hands(hands, [...work.pulls.values(), ...work.landed.values()], known);
+    this.hands = new Hands(hands, [...work.pulls.values(), ...work.over.values()], (ids) => pulls.known(ids));
     for (const ask of asks) push(this.asks, ask.ref, ask);
     for (const hand of hands) {
-      if (!work.threads.has(hand.ref)) {
-        const at = this.foundWith(hand);
-        if (at) push(this.cameHands, at, hand);
-      }
+      const at = work.threads.has(hand.ref) ? null : this.foundWith(hand);
+      if (at) push(this.cameHands, at, hand);
       if (this.isAtWork(hand)) push(this.busy, this.hands.nowOf(hand) ?? threadBuild(this.hands.headOf(hand).ref), hand);
     }
-    for (const [id, [link]] of this.hands.pulls) {
-      if (work.pulls.has(id) || work.landed.has(id)) continue;
+    for (const [id, [link]] of this.hands.links) {
+      if (work.pulls.has(id) || work.over.has(id)) continue;
       const owner = this.hands.ownerOf(id);
-      const [at, place] = [owner && this.foundWith(owner), work.places.get(`repository:${link.repository.key}`)];
-      if (at && place && web(link.url)) push(this.camePulls, at, newPull(shownFrom(link, place.name), place.id));
+      const [at, place] = [owner && this.foundWith(owner), work.places.get(repositoryId(link.repository.key))];
+      if (at && place) push(this.camePulls, at, newPull(shownFrom(link, place.name), place.id));
     }
   }
 
@@ -102,27 +100,27 @@ export class Builds {
     return known;
   }
 
-  /** The open builds of one and those that landed lately, or the ones that landed before a day, the newest first. */
+  /** The open builds of one and those that landed lately, or the ones that landed before a day. */
   page(row: Listed, before: string | null = null): WorkBuildsAnswer {
-    const now = this.of(row);
-    if (!now) return { builds: [], older: null };
-    const all = now.share.landed.map((pull) => ({ pull, at: this.landedAt(pull) })).sort((a, b) => timeOf(b.at) - timeOf(a.at) || a.pull.id.localeCompare(b.pull.id));
-    const since = before === null ? this.scene.now.now - LANDED_MS : -Infinity;
-    const rest = all.filter(({ at }) => before === null || timeOf(at) < timeOf(before));
-    const near = rest.filter(({ at }) => timeOf(at) >= since);
+    const { open = [], landed = [] } = this.of(row) ?? {};
+    const landedAt = ({ id }: Pull) => timeOf(this.hands.knownOf(id)?.mergedAt);
+    const since = before === null ? this.scene.now.now - LANDED_MS : 0;
+    const rest = before === null ? landed : landed.filter((pull) => landedAt(pull) < timeOf(before));
+    const near = rest.filter((pull) => landedAt(pull) >= since);
     // Those of one moment come together, since the next page begins with a time.
-    const page = near.filter(({ at }) => near.length <= LANDED_MAX || timeOf(at) >= timeOf(near[LANDED_MAX - 1].at));
+    const page = near.length > LANDED_MAX ? near.filter((pull) => landedAt(pull) >= landedAt(near[LANDED_MAX - 1])) : near;
+    const known = this.scene.pulls.known(page.map(({ id }) => id), { inFull: true });
     const left = rest.length - page.length;
     return {
-      builds: [...(before === null ? now.open : []), ...page.map(({ pull }) => this.ofPull(pull))],
-      older: left ? { landed: left, before: page.at(-1)?.at ?? new Date(since).toISOString() } : null,
+      builds: [...(before === null ? open : []), ...page.map((pull) => this.ofPull(pull, known.get(pull.id)))],
+      older: left ? { landed: left, before: new Date(page.length ? landedAt(page.at(-1)!) : since).toISOString() } : null,
     };
   }
 
   private make(row: Listed, share: Share): RowNow {
-    const { work } = this.scene.list;
+    const { list: { work }, now: { now } } = this.scene;
     const { hands } = this;
-    const pulls = new Map([...share.pulls, ...share.landed].filter(({ shown }) => web(shown.url)).map((pull) => [pull.id, pull]));
+    const pulls = new Map([...share.pulls, ...share.over].map((pull) => [pull.id, pull]));
     const open: WorkBuild[] = [];
     let running = 0;
     for (const { ref } of share.threads) {
@@ -133,13 +131,16 @@ export class Builds {
         if (this.busy.has(threadBuild(hand.ref)) && !hands.leads(hand)) open.push(this.ofThread(hand));
       }
     }
-    const states = Map.groupBy(pulls.values(), ({ id }) => hands.pullOf(id)?.state ?? 'open');
-    for (const pull of states.get('open') ?? []) open.push(this.ofPull(pull));
+    // Its address is what opens it.
+    const states = Map.groupBy([...pulls.values()].filter(({ shown }) => webUrl(shown.url)), ({ id }) => hands.stateOf(id));
+    const { open: there = [], merged = [] } = Object.fromEntries(states);
+    for (const pull of there) open.push(this.ofPull(pull));
     open.sort((a, b) => WORK_BUILD_STAGES.indexOf(a.stage) - WORK_BUILD_STAGES.indexOf(b.stage) || timeOf(b.movedAt) - timeOf(a.movedAt) || a.id.localeCompare(b.id));
-    const landed = states.get('landed') ?? [];
-    const stages = { ...NO_BUILDS, landed: landed.filter((pull) => timeOf(this.landedAt(pull)) >= this.scene.now.now - LANDED_MS).length };
+    const times = new Map(merged.map((pull) => [pull, timeOf(hands.knownOf(pull.id)?.mergedAt)]));
+    const landed = [...merged].sort((a, b) => times.get(b)! - times.get(a)! || a.id.localeCompare(b.id));
+    const stages = { ...NO_BUILDS, landed: landed.filter((pull) => times.get(pull)! >= now - LANDED_MS).length };
     for (const { stage } of open) stages[stage]++;
-    return { share: { ...share, pulls: states.get('open') ?? [], landed }, running, open, stages };
+    return { share: { ...share, pulls: there }, running, open, landed, stages };
   }
 
   /** The thread of the look that one belongs to: itself, or the first one above it that the look knows. */
@@ -162,17 +163,14 @@ export class Builds {
       || (!thread.settled && !isSubagent(hand) && timeOf(thread.ranAt) > this.scene.now.now - FRESH_MS && !this.hands.isDone(hand));
   }
 
-  private landedAt({ id }: Pull): string | null {
-    return this.hands.pullOf(id)?.landedAt ?? null;
-  }
-
   /** The threads of a build, its own first, whether one of them is at work on it now, and what they ask. T3 forgets a subagent once it is done. */
   private agentsOf(id: string, own: Hand | null, mates: readonly Hand[] = []): { agents: WorkAgent[]; isRunning: boolean; asks: OpenAsk[] } {
     const on = this.busy.get(id) ?? [];
     const runs = (hand: Hand) => hand.thread.running && on.includes(hand);
     return {
       agents: [...new Set([...(own ? [own] : []), ...on, ...mates.filter((one) => !isSubagent(one))])].slice(0, AGENTS_MAX).map((hand) => ({
-        ref: hand.ref, title: cut(hand.thread.title), link: `t3-thread://v2/${hand.ref.replace(':', '/')}`, machine: hand.machine, model: hand.thread.model, running: runs(hand), ranAt: hand.thread.ranAt,
+        ref: hand.ref, title: titleOf(hand.thread.title), link: `t3-thread://v2/${hand.ref.replace(':', '/')}`, machine: hand.machine, model: hand.thread.model ?? null,
+        running: runs(hand), ranAt: hand.thread.ranAt,
       })),
       isRunning: on.some(runs), asks: on.flatMap(({ ref }) => this.asks.get(ref) ?? []),
     };
@@ -182,44 +180,56 @@ export class Builds {
     const id = threadBuild(hand.ref);
     const { agents, isRunning, asks } = this.agentsOf(id, hand);
     const task = this.taskOf([hand.thread.title, hand.thread.branch], hand, hand.place);
-    const holds = [...this.asksIn(asks), ...this.taskIn(task?.task)];
     return {
-      id, title: cut(hand.thread.title), stage: isRunning ? 'running' : asks.length ? 'held' : 'idle', holds, pull: null, checks: null, reviews: [], reviewers: [], agents,
-      ...this.taskSaid(task), module: null, startedAt: hand.thread.createdAt, movedAt: latest([hand.thread.createdAt, ...agents.map(({ ranAt }) => ranAt)]), landedAt: null,
+      id, title: titleOf(hand.thread.title), stage: isRunning ? 'running' : asks.length ? 'held' : 'idle', holds: [...this.asksIn(asks), ...this.taskIn(task?.task)], pull: null, checks: null,
+      reviews: [], reviewers: [], agents, ...taskSaid(task), module: null,
+      startedAt: hand.thread.createdAt, movedAt: latest([hand.thread.createdAt, ...agents.map(({ ranAt }) => ranAt)]), landedAt: null,
     };
   }
 
-  private ofPull({ id, place, shown, tasks }: Pull): WorkBuild {
-    const { hands, scene: { list, now: { me, people } } } = this;
-    const now = hands.pullOf(id);
+  private ofPull({ id, place, shown, tasks }: Pull, known = this.hands.knownOf(id)): WorkBuild {
+    const { hands, scene: { list: { work } } } = this;
     const own = hands.ownerOf(id);
-    const isOver = now?.state === 'landed';
     const { agents, isRunning, asks } = this.agentsOf(id, own, hands.matesOf(id));
-    const call = (name: string) => (isMe(name, me) ? 'you' : people.call(name));
-    const task = this.taskOf([now?.title ?? shown.title, now?.branch ?? null], own, place, [...tasks].flatMap((one) => list.work.tasks.get(one) ?? []));
-    const reviews = (now?.reviews ?? []).map(({ name, url, ...review }) => ({ by: call(name), ...review, url: web(url) }));
-    const author = now?.author ? call(now.author) : null;
-    // What an agent of the person's has to repair waits on nobody in particular.
-    const theirs = !own && author !== 'you' ? author : null;
-    const asked = isOver ? [] : (now?.asked ?? []).map(({ name, at }) => ({ on: call(name), at })).sort((a, b) => Number(b.on === 'you') - Number(a.on === 'you'));
-    const changes = reviews.find(({ said }) => said === 'changes');
-    const repair = (kind: WorkHold['kind'], more: Partial<WorkHold> = {}): WorkHold => ({ kind, on: theirs, since: null, url: shown.url, card: null, ...more });
-    const stops = isOver ? [] : [
-      ...this.asksIn(asks), ...(now?.decision === 'changes' ? [repair('changes', { since: changes?.at ?? null, url: changes?.url ?? shown.url })] : []),
-      ...(now?.conflict ? [repair('conflict')] : []), ...(now?.checks === 'failing' ? [repair('checks')] : []),
-    ];
-    // A draft is not up for a review yet, unless somebody was asked all the same.
-    const wantsReview = now?.decision === 'wanted' && !now.draft;
-    const waits: WorkHold[] = asked.length || isOver ? asked.map(({ on, at }) => ({ kind: 'review', on, since: at, url: shown.url, card: null })) : wantsReview ? [{ ...repair('review'), on: null }] : [];
-    const isReady = now && !now.draft && ['approved', 'none'].includes(now.decision ?? '') && ['passing', 'none'].includes(now.checks ?? '');
-    return {
-      id, title: cut(now?.title ?? shown.title),
-      stage: isOver ? 'landed' : isRunning ? 'running' : stops.length ? 'held' : waits.length ? 'review' : isReady ? 'ready' : 'idle',
-      holds: isOver ? [] : [...stops, ...waits, ...this.taskIn(task?.task)],
-      pull: { repository: shown.repository, number: shown.number, url: shown.url, draft: now?.draft ?? false, author },
-      checks: now?.checks === 'none' ? null : now?.checks ?? null, reviews, reviewers: [...new Set(asked.map(({ on }) => on))], agents, ...this.taskSaid(task), module: null,
-      startedAt: now?.openedAt ?? null, movedAt: latest([now?.movedAt ?? null, now?.landedAt ?? null, ...agents.map(({ ranAt }) => ranAt)]), landedAt: now?.landedAt ?? null,
+    const task = this.taskOf([known?.title ?? shown.title, hands.branchOf(id)], own, place, [...tasks].flatMap((one) => work.tasks.get(one) ?? []));
+    const author = known?.author ? this.call(known.author) : null;
+    const more = {
+      id, title: titleOf(known?.title ?? shown.title), pull: { repository: shown.repository, number: shown.number, url: shown.url, draft: known?.draft ?? false, author },
+      checks: !known || known.checks === 'none' ? null : known.checks, reviews: this.reviewsOf(known, shown.url), agents, ...taskSaid(task), module: null, startedAt: known?.openedAt ?? null,
+      movedAt: latest([known?.movedAt, known?.mergedAt, ...agents.map(({ ranAt }) => ranAt)]), landedAt: known?.mergedAt ?? null,
     };
+    if (known?.state === 'merged') return { ...more, stage: 'landed', holds: [], reviewers: [] };
+    // What an agent of the person's has to repair waits on nobody in particular.
+    const on = !own && author !== 'you' ? author : null;
+    const change = known?.reviews?.find(({ said }) => said === 'changes');
+    const stops: WorkHold[] = [
+      ...this.asksIn(asks),
+      ...(known?.decision === 'changes' ? [{ kind: 'changes' as const, on, since: change?.at ?? null, url: webUrl(change?.url) ?? shown.url, card: null }] : []),
+      ...(known?.conflict ? [{ kind: 'conflict' as const, on, since: null, url: shown.url, card: null }] : []),
+      ...(known?.checks === 'failing' ? [{ kind: 'checks' as const, on, since: null, url: shown.url, card: null }] : []),
+    ];
+    const asked = (known?.asked ?? []).map(({ since, ...who }) => ({ on: this.call(who), since })).sort((a, b) => Number(b.on === 'you') - Number(a.on === 'you'));
+    // A draft is not up for a review yet, unless somebody was asked all the same.
+    const waits = asked.length || known?.decision !== 'required' || known.draft ? asked : [{ on: null, since: known.readyAt }];
+    const isReady = known && !known.draft && (known.decision === 'approved' || known.decision === 'none') && (known.checks === 'passing' || known.checks === 'none');
+    return {
+      ...more, stage: isRunning ? 'running' : stops.length ? 'held' : waits.length ? 'review' : isReady ? 'ready' : 'idle',
+      holds: [...stops, ...waits.map((one): WorkHold => ({ kind: 'review', ...one, url: shown.url, card: null })), ...this.taskIn(task?.task)], reviewers: [...new Set(asked.map((one) => one.on))],
+    };
+  }
+
+  /** `you`, or somebody as the person speaks of them. */
+  private call({ login, name }: PullPerson): string {
+    const { me, people } = this.scene.now;
+    return [login, name].some((one) => one && isMe(one, me)) ? 'you' : people.call(name ?? login ?? '');
+  }
+
+  private reviewsOf(known: KnownPull | undefined, url: string): WorkReview[] {
+    const { reviews, rounds } = known ?? {};
+    return [
+      ...(reviews ?? []).map(({ said, at, url: its, ...who }) => ({ by: this.call(who), agent: who.kind === 'agent', said, at, url: webUrl(its), rounds: null })),
+      ...(rounds ? [{ by: 'An agent', agent: true, said: 'rounds' as const, at: null, url, rounds }] : []),
+    ];
   }
 
   private asksIn(asks: readonly OpenAsk[]): WorkHold[] {
@@ -229,30 +239,27 @@ export class Builds {
   /** A task that waits for somebody holds up the build that it is about. */
   private taskIn(task: Task | undefined): WorkHold[] {
     if (!task || !isHeldUp(task)) return [];
-    const { me, people } = this.scene.now;
     const [who] = task.issue.assigneeName?.split(', ') ?? [];
-    return [{ kind: 'task', on: task.mine || (who && isMe(who, me)) ? 'you' : who ? people.call(who) : null, since: task.issue.updatedAt, url: web(task.issue.url), card: null }];
+    return [{ kind: 'task', on: task.mine ? 'you' : who ? this.call({ login: null, name: who, kind: 'person' }) : null, since: task.issue.updatedAt, url: webUrl(task.issue.url), card: null }];
   }
 
   /**
    * The task that a build is about. What it says itself goes first, then what the tools say, since T3 links a task to a
    * thread and the thread can have five pull requests. Then what its thread says, and the thread above that one.
    */
-  private taskOf(says: readonly (string | null)[], own: Hand | null, place: string | null, attached: readonly Task[] = []): { task: Task; by: 'tool' | 'name' } | null {
+  private taskOf(says: readonly [title: string, branch: string | null], own: Hand | null, place: string | null, attached: readonly Task[] = []): FoundOf | null {
     const { work } = this.scene.list;
     const first = (texts: readonly (string | null)[]) => texts.flatMap((text) => (text ? work.namedIn(text, place).slice(0, 1) : []))[0];
     const linked = [...new Set((own?.thread.issues ?? []).flatMap(({ key }) => work.namedIn(key, place)))];
     const said = first(says);
-    if (said) return { task: said, by: linked.includes(said) || attached.includes(said) ? 'tool' : 'name' };
-    for (const by of [attached, linked]) if (by.length === 1) return { task: by[0], by: 'tool' };
+    if (said) return { task: said, by: linked.includes(said) ? 'tool' : 'name' };
+    for (const all of [attached, linked]) if (all.length === 1) return { task: all[0], by: 'tool' };
     // The branch of a thread with several pull requests is that of one of them.
-    const isNamed = says[1] !== null;
-    const above = this.hands.get(own?.over ?? null);
-    const named = first([own, above].flatMap((hand) => (hand ? [hand.thread.title, isNamed ? null : hand.thread.branch] : [])));
+    const [, isNamed] = says;
+    const named = first([own, this.hands.get(own?.over ?? null)].flatMap((hand) => (hand ? [hand.thread.title, isNamed ? null : hand.thread.branch] : [])));
     return named ? { task: named, by: 'name' } : null;
   }
-
-  private taskSaid(known: ReturnType<Builds['taskOf']>): Pick<WorkBuild, 'task' | 'taskId' | 'taskBy'> {
-    return { task: known?.task.issue.issueKey ?? null, taskId: known?.task.issue.id ?? null, taskBy: known?.by ?? null };
-  }
 }
+
+interface FoundOf { task: Task; by: 'tool' | 'name' }
+const taskSaid = (found: FoundOf | null): Pick<WorkBuild, 'task' | 'taskId' | 'taskBy'> => ({ task: found?.task.issue.issueKey ?? null, taskId: found?.task.issue.id ?? null, taskBy: found?.by ?? null });

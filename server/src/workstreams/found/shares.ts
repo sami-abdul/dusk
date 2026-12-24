@@ -31,8 +31,8 @@ export interface Share {
   threads: Thread[];
   tasks: Task[];
   pulls: Pull[];
-  /** What landed there. */
-  landed: Pull[];
+  /** Those that were merged or closed. */
+  over: Pull[];
 }
 
 export interface Shares<H, G> {
@@ -44,7 +44,7 @@ export interface Shares<H, G> {
 /** Whether something in this place can be in one, by its group or by one that the person took something of it from. */
 const isWithin = (work: Work, { group, foundIn = [] }: Holder, place: string | null) => [group, ...foundIn].some((one) => mayHold(work, one, place));
 
-export const nothing = (): Share => ({ threads: [], tasks: [], pulls: [], landed: [] });
+export const nothing = (): Share => ({ threads: [], tasks: [], pulls: [], over: [] });
 const push = <K, V>(all: Map<K, V[]>, key: K, one: V) => {
   const held = all.get(key);
   if (held) held.push(one);
@@ -133,7 +133,7 @@ export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[],
     return [...new Set(first)];
   };
   yield* each(work.pulls.values(), (pull) => put('pulls', pull, holdersOf(pull), pull.place));
-  yield* each(work.landed.values(), (pull) => { for (const holder of holdersOf(pull)) of.get(holder)!.landed.push(pull); });
+  yield* each(work.over.values(), (pull) => { for (const holder of holdersOf(pull)) of.get(holder)!.over.push(pull); });
   return { of, loose };
 }
 export const shareOut = <H extends Holder, G>(work: Work, holders: readonly H[], homes: ReadonlyMap<string, G>): Shares<H, G> => atOnce(sharing(work, holders, homes));

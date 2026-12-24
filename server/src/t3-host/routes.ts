@@ -1124,6 +1124,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** What each machine's T3 says of its projects and threads, for the finding of workstreams, and a text that changes with it. */
     workLists: () => aggregate.workLists(),
     workStamp: () => aggregate.workStamp(),
+    /** Calls this whenever those lists say something else. */
+    onWork: (listener: () => void) => { aggregate.onWork = listener; },
     threadNow: (environmentId: string, thread: string) => aggregate.threadNow(environmentId, thread),
     openAsks: () => aggregate.openAsks(),
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */

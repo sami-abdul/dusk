@@ -1,4 +1,6 @@
+import { pullBuild } from '@dusk/shared/types';
 import { isOperatorRootThread, STARTING_WORKSPACES } from '../config.js';
+import type { KnownPull, PullAsked, PullReview, PullSource } from '../pulls/types.js';
 import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../t3-host/work-list.js';
 import type { RuntimeConfig, StateGroup, TrackerPullRequest, WorkspaceDefinition } from '../types.js';
 import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
@@ -9,7 +11,7 @@ import type { Away, WorkSource } from '../workstreams/found/source.js';
 export const NOW = Date.parse('2026-12-24T09:00:00.000Z');
 const ago = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
 
-type PullLine = [repository: string, number: number, title: string, branch?: string, more?: { source?: string | null; moved?: number }];
+type PullLine = [repository: string, number: number, title: string, branch?: string, more?: { source?: string; moved?: number; toReview?: boolean }];
 interface ThreadLine {
   id?: string;
   /** `agent` or `system` for one that the person did not start. */
@@ -48,7 +50,7 @@ export function thread(project: string, title: string, line: ThreadLine = {}): W
     lineage: { parentThreadId: under ?? null, relationshipToParent: under ? 'subagent' : null, rootThreadId: root },
     delegatedFrom: from ? { environmentId: from.split(':')[0], threadId: from.split(':')[1], title: '' } : undefined,
     pullRequests: [...line.pulls ?? [], ...line.merged ?? []].map(([repository, number, name, branch, more], i) => ({
-      host: 'github.com', repository, number, url: `https://github.com/${repository}/pull/${number}`, source: more?.source,
+      host: 'github.com', repository, number, url: `https://github.com/${repository}/pull/${number}`, source: more?.source, reviewTarget: more?.toReview,
       snapshot: {
         title: name, headBranch: branch ?? null, ...(more?.moved === undefined ? {} : { updatedAt: ago(more.moved) }),
         ...(i < (line.pulls?.length ?? 0) ? { state: 'open' } : { state: 'merged', mergedAt: ago(more?.moved ?? moved) }),
@@ -75,6 +77,22 @@ export const pull = (repository: string, number: number, title: string, forMe = 
   repository, number, title, url: `https://github.com/${repository}/pull/${number}`, reviewers: [],
   pills: [forMe ? { kind: 'review_by_you', label: 'PR open · Review by you' } : { kind: 'open', label: 'PR open' }],
 });
+
+/** What T3 and GitHub know of a pull request. What is not given, nobody said. */
+export const known = (repository: string, number: number, title: string, more: Partial<KnownPull> = {}): KnownPull => {
+  const url = `https://github.com/${repository}/pull/${number}`;
+  return {
+    id: pullBuild(url), url, repository, number, title, branch: null, state: 'open', draft: null, author: null, checks: null, conflict: null, decision: null,
+    movedAt: null, mergedAt: null, closedAt: null, asked: null, reviews: null, rounds: null, openedAt: null, readyAt: null, ...more,
+  };
+};
+export const asked = (name: string, since: string | null = null, login: string | null = null): PullAsked => ({ login, name, kind: 'person', since });
+export const review = (name: string, said: PullReview['said'], at: string | null = null, more: Partial<PullReview> = {}): PullReview => ({ login: null, name, kind: 'person', said, at, url: null, ...more });
+/** Answers for these, and for no other one. */
+export const pullSource = (all: readonly KnownPull[]): PullSource => {
+  const byId = new Map(all.map((one) => [one.id, one]));
+  return { known: (ids) => new Map([...ids].flatMap((id) => (byId.has(id) ? [[id, byId.get(id)!] as const] : []))) };
+};
 
 /** A project of a tracker with its tasks. `over` is the team, initiative or project it stands under. */
 export const row = (at: `${'linear' | 'plane'}:${string}`, title: string, over: string | null, issues: IssueLine[], workspace = 'work'): BoardRow => ({
@@ -251,9 +269,10 @@ export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(),
 export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource> = {}) {
   let known = given;
   let revision = 0;
+  const isAway = more.away ?? away;
   return {
-    facts: () => facts(known), stamp: () => `${revision}`, away: () => away(), isRead: () => true, isThere: () => true,
-    asks: () => [], threadNow: () => null, machines: () => known.machines ?? [], pull: () => null, pullStamp: () => '', ...more,
+    facts: () => facts(known), stamp: () => `${revision}`, away: isAway, isRead: () => true, isThere: () => true, asks: () => [], threadNow: () => null,
+    machines: () => (known.machines ?? []).filter(({ environmentId }) => !isAway().machines.has(environmentId)), pulls: { known: () => new Map() }, ...more,
     now(news: Partial<WorkFacts>) {
       known = { ...known, ...news };
       revision++;

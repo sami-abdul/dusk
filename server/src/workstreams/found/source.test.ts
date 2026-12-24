@@ -14,6 +14,7 @@ describe('what the server knows of the work', () => {
     return workSource({
       config: { workspaces: STARTING_WORKSPACES, operatorNames: ['Dana Reyes', '@danareyes', 'me'], excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig,
       store: { listTrackerItems: () => items as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
+      pulls: { known: () => new Map() },
       tools: {
         held: () => ({ configured: tools, unavailable: [], workstreams: rows, syncedAt: null }), logins: () => logins,
         asked: () => new Map(Object.entries(asked).map(([tool, hasAnswered]) => [tool, { account: `${tool}:1`, hasAnswered }])) as AskedSources,

@@ -123,8 +123,8 @@ export interface Work {
   places: Map<string, Place>;
   tasks: Map<string, Task>;
   pulls: Map<string, Pull>;
-  /** What landed. No rule goes by it: it only follows its repository, branch, thread or task into a workstream that is there. */
-  landed: Map<string, Pull>;
+  /** Those that were merged or closed. No rule goes by them: they only follow their repository, branch, thread or task into a workstream that is there. */
+  over: Map<string, Pull>;
   /** The tasks that a text names by their keys, in the order of the text, for something in this place. */
   namedIn: (text: string, place: string | null) => readonly Task[];
   /** The groups that the settings file keeps apart from all others. */
@@ -223,7 +223,7 @@ class Gathering {
   constructor(private readonly facts: WorkFacts) {
     this.groups = new Groups(facts);
     this.work = {
-      threads: new Map(), places: new Map(), tasks: new Map(), pulls: new Map(), landed: new Map(), apart: this.groups.apart,
+      threads: new Map(), places: new Map(), tasks: new Map(), pulls: new Map(), over: new Map(), apart: this.groups.apart,
       namedIn: (text, place) => this.tasksOf(keysIn(text), this.work.places.get(place ?? '')),
     };
   }
@@ -373,15 +373,14 @@ class Gathering {
       this.serve(place, named);
       const { id, moved: pullMoved } = pulls[i];
       const isOver = !one.open && !this.work.pulls.has(id);
-      if (isOver && !one.landedAt) continue;
       const shown = shownFrom(one, place.name);
-      const held = isOver ? this.work.landed.get(id) ?? newPull(shown, place.id) : this.pull(shown, place);
+      const held = isOver ? this.work.over.get(id) ?? newPull(shown, place.id) : this.pull(shown, place);
       held.threads.add(ref);
       held.start ??= begins;
       held.movedAt = Math.max(held.movedAt, pullMoved);
       for (const task of named) held.tasks.add(task.id);
       if (isOver) {
-        this.work.landed.set(id, held);
+        this.work.over.set(id, held);
         continue;
       }
       kept.pulls.add(held.id);

@@ -146,8 +146,7 @@ describe('the list', () => {
     expect(earlier.length).toBeLessThan(list.length);
     store.db.prepare('UPDATE work_list SET list = ?').run(earlier);
     const again = start(source({}, { isRead: () => false }));
-    expect(workstreamsAnswerSchema.parse(again.answer()).workstreams).toEqual(workstreams);
-    expect(again.answer().workstreams[0]).toMatchObject({ progress: null, stages: NO_BUILDS });
+    expect(workstreamsAnswerSchema.parse(again.answer()).workstreams).toEqual(workstreams.map((one) => ({ ...one, progress: null, stages: NO_BUILDS })));
     for (const { id } of workstreams) foundWorkstreamDetailSchema.strict().parse(again.detail(id));
   });
 

@@ -2174,7 +2174,7 @@ export async function createApp(opts?: {
     store, config,
     machines: () => environments.threadLists(),
     tools: trackerWorkstreams,
-    source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
+    source: workSource({ config, store, contexts, pulls: { known: () => new Map() }, tools: trackerWorkstreams, machines: environments }),
     settled: (ms) => environments.settled(ms),
     // The plans and the settings of tidying are up further down. Nothing asks before that.
     sorter: pickedSorter({
@@ -2189,7 +2189,8 @@ export async function createApp(opts?: {
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
-  environments.onWork = () => foundWorkstreams.noticed();
+  // An agent's own thread begins and ends its runs without any news for the inbox.
+  environments.onWork(() => { if (pages.size > 0) foundWorkstreams.noticed(); });
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
   app.get('/api/snapshot', async (req, reply) => {
