@@ -474,7 +474,7 @@ describe('Authenticated RPC and environment routes', () => {
     const host = await mockServer('home-lab');
     host.state.answerHeartbeat = false;
     const client = new RpcClient({ session: host.auth, environmentId: host.id,
-      target: transport.target(host.origin, 'local'), heartbeatMs: 35, accepts: () => true, onEvent: vi.fn(), onChange: vi.fn() });
+      target: transport.target(host.origin, 'local'), heartbeatMs: 35, owner: () => 'person', onEvent: vi.fn(), onChange: vi.fn() });
     cleanup.push(() => client.stop());
     client.start();
     await vi.waitFor(() => expect(host.state.sockets).toBeGreaterThan(1), { timeout: 2500 });
@@ -930,12 +930,13 @@ describe('Paired-machine asks are stored and reconciled', () => {
     expect(events.flat()).not.toContain('@workstation-alpha/never-held');
   });
 
-  it('checks, just before a reply goes out, that the thread is still the operator\'s and a failed run has not recovered', async () => {
+  it('checks, just before a reply goes out, that the thread is still here at the top and a failed run has not recovered', async () => {
     const { host, call, reply } = await selfPaired();
     // The thread became an agent's own fork since the card was read.
     host.state.thread = { id: row.id, title: row.title, createdBy: 'user', lineage: { parentThreadId: 'other', relationshipToParent: 'fork', rootThreadId: 'other' } };
     expect((await reply(askCardId('ask-id'))).status).toBe(409);
-    host.state.thread = { id: row.id, title: row.title, createdBy: 'agent' };
+    // It goes on on another machine.
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user', handoff: { state: 'departed', environmentId: 'attic', label: 'Attic' } };
     expect((await reply(askCardId('ask-id'))).status).toBe(409);
     expect(host.state.sent).toEqual([]);
 
@@ -2101,7 +2102,7 @@ describe('A message to a thread of this device', () => {
 
   it('tells a no about the thread from a T3 that could not be asked', async () => {
     const { host, environments, ids } = await online();
-    host.state.thread = { id: row.id, title: row.title, createdBy: 'agent' };
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user', lineage: { parentThreadId: 'other', relationshipToParent: 'fork', rootThreadId: 'other' } };
     expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ failedBeforeDelivery: true, refused: true, repeat: false });
     host.state.beforeRead = () => host.drop();
     expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ failedBeforeDelivery: true, refused: false, repeat: true });

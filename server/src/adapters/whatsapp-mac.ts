@@ -4,7 +4,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp';
 import { isoTime, latestTime } from '../person-time.js';
+import { isNumber, mentionsIn, speaksTo, whatsappName, withNames } from '../whatsapp/names.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
+import { fileOf, idOf, isBusy, NAMES_DB_NAMES, readUserIds, resultCode, WhatsAppPeople, type Ids } from './whatsapp-mac-names.js';
 
 /**
  * Reads the WhatsApp desktop app's own database on the Mac, read-only.
@@ -23,9 +25,7 @@ const CORE_DATA_EPOCH_S = 978_307_200;
 
 /** Reads run on the main thread, so a file that WhatsApp has locked is left for the next try soon. */
 const BUSY_WAIT_MS = 250;
-/** SQLite's own result codes, in the low byte of `errcode`. */
-const SQLITE_BUSY = 5;
-const SQLITE_LOCKED = 6;
+/** SQLite's own result code when it may not read. */
 const SQLITE_AUTH = 23;
 
 export const WHATSAPP_CONTAINER = path.join('Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared');
@@ -45,6 +45,8 @@ const SKIPPED_TYPES = new Set([6, 10, 14]);
 
 export interface WhatsAppMacPaths {
   dbPath: string;
+  /** WhatsApp's settings, which name the user's own IDs. */
+  settingsPath: string;
   /** Places the app itself may be installed. */
   appPaths: string[];
 }
@@ -52,6 +54,7 @@ export interface WhatsAppMacPaths {
 export function defaultWhatsAppMacPaths(homeDir: string = os.homedir()): WhatsAppMacPaths {
   return {
     dbPath: path.join(homeDir, WHATSAPP_CONTAINER, WHATSAPP_DB_NAME),
+    settingsPath: path.join(homeDir, WHATSAPP_CONTAINER, 'Library', 'Preferences', 'group.net.whatsapp.WhatsApp.shared.plist'),
     appPaths: ['/Applications/WhatsApp.app', path.join(homeDir, 'Applications', 'WhatsApp.app')],
   };
 }
@@ -61,6 +64,10 @@ export interface WhatsAppMessage {
   fromMe: boolean;
   sender: string;
   text: string;
+  /** The text as WhatsApp keeps it, when names stand for its mentions in `text`. */
+  keyText?: string;
+  /** Whom somebody else's message in a group speaks to by a mention. */
+  speaksTo?: 'you' | 'others';
   sentAt: string | null;
 }
 
@@ -75,7 +82,8 @@ export type WhatsAppReadFailure =
   | { ok: false; reason: 'schema_mismatch'; missing: string[] }
   | { ok: false; reason: 'unreadable'; error: string };
 
-export type WhatsAppRead<T> = { ok: true; value: T } | WhatsAppReadFailure;
+/** `namesLocked`: WhatsApp has a file with names locked, so some may be missing. */
+export type WhatsAppRead<T> = { ok: true; value: T; namesLocked?: true } | WhatsAppReadFailure;
 
 export interface WhatsAppMacAdapter {
   readonly platform: NodeJS.Platform;
@@ -120,10 +128,6 @@ function coreDataToIso(value: unknown): string | null {
 }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
-/** A name without the invisible marks that WhatsApp puts around a phone number. */
-const nameOf = (value: unknown): string => str(value).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
-/** WhatsApp keeps the number in the name's place when nobody saved a name, also with hyphens that do not break. */
-const isNumber = (name: string): boolean => /^\+?[\d\s().\u2010-\u2015-]+$/.test(name);
 const num = (value: unknown): number =>
   typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : 0;
 
@@ -134,7 +138,7 @@ function phoneLabel(jid: string): string {
 }
 
 /** A chat with no name and no phone number. The end of its ID tells it from the next one. */
-function namelessLabel(jid: string, kind: WhatsAppChat['kind']): string {
+export function namelessLabel(jid: string, kind: WhatsAppChat['kind']): string {
   const end = jid.split('@')[0].slice(-4);
   return kind === 'group' ? `Unnamed group ${end}` : `Unknown contact ${end}`;
 }
@@ -180,14 +184,22 @@ const has = (columns: Columns, table: string, column: string) => columns.get(tab
 interface ChatRow {
   pk: number | bigint;
   chat: WhatsAppChat;
+  /** False while a person's chat shows a number, the name they gave themselves or the end of their ID. */
+  isNamed: boolean;
 }
 
 /** The names people gave themselves, by chat ID. */
 function readOwnNames(db: DatabaseSync, columns: Columns): Map<string, string> {
   if (!has(columns, 'ZWAPROFILEPUSHNAME', 'ZJID') || !has(columns, 'ZWAPROFILEPUSHNAME', 'ZPUSHNAME')) return new Map();
   const rows = rowsOf(db, 'SELECT ZJID AS jid, ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (SELECT ZCONTACTJID FROM ZWACHATSESSION)');
-  return new Map(rows.map((row) => [str(row.jid).trim(), nameOf(row.name)]));
+  return new Map(rows.map((row) => [str(row.jid).trim(), whatsappName(row.name)]));
 }
+
+/** What a person's chat shows when nobody saved a name: the number and the name they gave themselves, or one of the two. */
+const unsavedName = (jid: string, number: string, own: string | undefined): Pick<WhatsAppChat, 'name' | 'alias'> => {
+  const alias = own ? `~${own}` : null;
+  return { name: number || alias || namelessLabel(jid, 'person'), alias: number ? alias : null };
+};
 
 function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   const optional = (column: string) => (has(columns, 'ZWACHATSESSION', column) ? column : '0');
@@ -204,15 +216,14 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
     const jid = str(row.jid).trim();
     if (!jid || jid.endsWith('@broadcast') || num(row.hidden) || num(row.removed)) continue;
     const kind = num(row.type) === SESSION_GROUP || jid.endsWith('@g.us') ? 'group' : 'person';
-    const name = nameOf(row.name) || phoneLabel(jid);
-    const own = kind === 'person' && (!name || isNumber(name)) ? ownNames.get(jid) : '';
-    const alias = own ? `~${own}` : null;
+    const name = whatsappName(row.name) || phoneLabel(jid);
+    const isNamed = kind === 'group' || (name !== '' && !isNumber(name));
     chats.push({
       pk: row.pk as number | bigint,
+      isNamed,
       chat: {
         id: jid,
-        name: name || alias || namelessLabel(jid, kind),
-        alias: name ? alias : null,
+        ...(isNamed ? { name: name || namelessLabel(jid, kind), alias: null } : unsavedName(jid, name, ownNames.get(jid))),
         kind,
         lastMessageAt: coreDataToIso(row.last),
         archived: Boolean(num(row.archived)),
@@ -222,12 +233,17 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   return chats;
 }
 
+/** A message as it is stored, with the ID of who wrote it in a group. */
+interface RawMessage extends Omit<WhatsAppMessage, 'sender'> {
+  memberJid: string;
+}
+
 /**
  * The newest `limit` messages of a chat, with no date bound: a window that slid past an old message
  * with nothing new in the chat would change the stored conversation and bring back one the user
  * archived. Which chats are read at all is decided by their recent activity.
  */
-function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): WhatsAppMessage[] {
+function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): RawMessage[] {
   const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at', 'm.ZMESSAGEDATE > ? AS late'];
   const joins: string[] = [];
   if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) select.push('m.ZMESSAGETYPE AS type');
@@ -240,12 +256,6 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
   if (members) {
     joins.push('LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER');
     select.push('gm.ZMEMBERJID AS memberJid');
-    if (has(columns, 'ZWAGROUPMEMBER', 'ZCONTACTNAME')) select.push('gm.ZCONTACTNAME AS memberName');
-    if (has(columns, 'ZWAGROUPMEMBER', 'ZFIRSTNAME')) select.push('gm.ZFIRSTNAME AS memberFirst');
-    if (has(columns, 'ZWAPROFILEPUSHNAME', 'ZJID') && has(columns, 'ZWAPROFILEPUSHNAME', 'ZPUSHNAME')) {
-      joins.push('LEFT JOIN ZWAPROFILEPUSHNAME pn ON pn.ZJID = gm.ZMEMBERJID');
-      select.push('pn.ZPUSHNAME AS pushName');
-    }
   }
   const newest = rowsOf(db,
     `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
@@ -261,7 +271,7 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
     if (at >= 0 || !olderExist) rows.splice(at + 1, 0, odd);
   }
 
-  const messages: WhatsAppMessage[] = [];
+  const messages: RawMessage[] = [];
   for (const row of rows) {
     const type = num(row.type);
     if (SKIPPED_TYPES.has(type)) continue;
@@ -270,17 +280,10 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
     const label = WHATSAPP_MEDIA_LABELS[type];
     const text = label ? (caption ? `${label} ${caption}` : label) : caption;
     if (!text) continue;
-    const fromMe = Boolean(num(row.fromMe));
-    const sender = fromMe
-      ? 'You'
-      : chat.chat.kind === 'group'
-        ? str(row.memberName).trim() || str(row.memberFirst).trim() || str(row.pushName).trim() ||
-          phoneLabel(str(row.memberJid)) || 'Group member'
-        : chat.chat.name;
     messages.push({
       id: `wa:${str(row.stanza) || String(row.pk)}`,
-      fromMe,
-      sender,
+      fromMe: Boolean(num(row.fromMe)),
+      memberJid: str(row.memberJid),
       text,
       sentAt: coreDataToIso(row.at),
     });
@@ -288,26 +291,96 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
   return messages;
 }
 
+interface RawConversation extends ChatRow {
+  messages: RawMessage[];
+}
+
+/** Everybody whose name these conversations need: who wrote in a group, who is mentioned there, and whose chat has no name. */
+function peopleOf(conversations: readonly RawConversation[], user: Ids): WhatsAppPeople {
+  const people = new WhatsAppPeople(user);
+  for (const { chat, isNamed, messages } of conversations) {
+    if (!isNamed) people.ask(idOf(chat.id));
+    if (chat.kind !== 'group') continue;
+    for (const { fromMe, memberJid, text } of messages) {
+      if (!fromMe) people.ask(idOf(memberJid));
+      for (const { digits } of mentionsIn(text)) people.ask(digits);
+    }
+  }
+  return people;
+}
+
+/** The conversation with the names of its people, also behind the sign of a mention. */
+function withPeople({ chat, isNamed, messages }: RawConversation, people: WhatsAppPeople): WhatsAppConversation {
+  if (chat.kind === 'group') {
+    const wrote = messages.filter(({ fromMe }) => !fromMe).map(({ memberJid }) => memberJid);
+    return {
+      chat,
+      messages: messages.map(({ memberJid, ...message }) => {
+        const text = withNames(message.text, (digits) => people.mentionName(digits));
+        const to = message.fromMe ? undefined : speaksTo(message.text, (digits) => people.isUser(digits, wrote));
+        return {
+          ...message,
+          sender: message.fromMe ? 'You' : people.memberName(memberJid),
+          text,
+          ...(text === message.text ? {} : { keyText: message.text }),
+          ...(to ? { speaksTo: to } : {}),
+        };
+      }),
+    };
+  }
+  let named = chat;
+  if (!isNamed) {
+    const { saved, number, own } = people.chatName(chat.id);
+    named = { ...chat, ...(saved ? { name: saved, alias: null } : unsavedName(chat.id, isNumber(chat.name) ? chat.name : number, own)) };
+  }
+  return { chat: named, messages: messages.map(({ memberJid: _none, ...message }) => ({ ...message, sender: message.fromMe ? 'You' : named.name })) };
+}
+
 export interface WhatsAppMacOptions {
   platform?: NodeJS.Platform;
   paths?: WhatsAppMacPaths;
   /** Opens the file for reading and closes it again. Replaced in tests. */
   open?: (file: string) => Promise<void>;
+  /** Reads the user's own IDs from WhatsApp's settings. Replaced in tests. */
+  userIds?: (settingsPath: string) => Promise<Ids>;
 }
+
+/** The user's own IDs change only with their account. */
+const USER_IDS_KEPT_MS = 3_600_000;
+/** How long an answer counts that lacks names or the user's own IDs. */
+const INCOMPLETE_KEPT_MS = 60_000;
+/** So many reads in a row wait for a name file that WhatsApp has locked. Then the chats are read without it. */
+const NAMES_WAIT_READS = 3;
 
 export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): WhatsAppMacAdapter {
   const platform = options.platform ?? process.platform;
   const paths = options.paths ?? defaultWhatsAppMacPaths();
   const open = options.open ?? (async (file: string) => (await fs.promises.open(file, 'r')).close());
   const guardedOpen = createGuardedOpen(() => open(paths.dbPath));
-  let cache: { key: string; value: WhatsAppConversation[] } | null = null;
+  const nextTo = NAMES_DB_NAMES.map((name) => path.join(path.dirname(paths.dbPath), name));
+  let cache: { key: string; user: string; until: number; result: WhatsAppRead<WhatsAppConversation[]> } | null = null;
+  let user: { ids: Ids; until: number } | null = null;
+  let locked = 0;
+
+  async function userIds(): Promise<Ids> {
+    if (!user || Date.now() > user.until) {
+      const ids = await (options.userIds ?? readUserIds)(paths.settingsPath);
+      user = { ids, until: Date.now() + (ids.linked || ids.phone ? USER_IDS_KEPT_MS : INCOMPLETE_KEPT_MS) };
+    }
+    return user.ids;
+  }
 
   /** There is no database: nobody signed in to WhatsApp here yet, or it is not on this Mac at all. */
   const nothingYet = (): WhatsAppReadFailure =>
     ({ ok: false, reason: paths.appPaths.some(exists) ? 'not_opened' : 'not_installed' });
 
-  /** Opens the file for one read. The open before it tells a macOS refusal from a missing file. */
-  async function withDatabase<T>(read: (db: DatabaseSync, columns: Columns) => T, now = false): Promise<WhatsAppRead<T>> {
+  /**
+   * Opens the file for one read. The open before it tells a macOS refusal from a missing file. `before` runs between
+   * the two, when macOS lets this process into WhatsApp's folder.
+   */
+  async function withDatabase<T>(
+    read: (db: DatabaseSync, columns: Columns) => T, now = false, before?: () => Promise<unknown>
+  ): Promise<WhatsAppRead<T>> {
     const opened = await guardedOpen(now);
     if (opened === 'asking') return { ok: false, reason: 'asking' };
     if (opened !== 'open') {
@@ -316,6 +389,7 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return nothingYet();
       return { ok: false, reason: 'unreadable', error: (error as Error).message };
     }
+    await before?.();
     let db: DatabaseSync | null = null;
     try {
       db = new DatabaseSync(paths.dbPath, { readOnly: true, timeout: BUSY_WAIT_MS });
@@ -328,9 +402,8 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       }
       return { ok: true, value: read(db, columns) };
     } catch (err) {
-      const code = ((err as { errcode?: number }).errcode ?? 0) & 0xff;
-      if (code === SQLITE_BUSY || code === SQLITE_LOCKED) return { ok: false, reason: 'busy' };
-      if (isRefusal(err) || code === SQLITE_AUTH || /not permitted/i.test((err as Error).message)) {
+      if (isBusy(err)) return { ok: false, reason: 'busy' };
+      if (isRefusal(err) || resultCode(err) === SQLITE_AUTH || /not permitted/i.test((err as Error).message)) {
         return { ok: false, reason: 'needs_full_disk_access' };
       }
       return { ok: false, reason: 'unreadable', error: (err as Error).message };
@@ -353,16 +426,19 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
     async readConversations(chatIds, sinceMs, perChat) {
       // A day boundary moves `sinceMs` slowly, so it is rounded to the hour for the cache key.
       const keyNow = () => [
-        fileSignature(paths.dbPath), fileSignature(`${paths.dbPath}-wal`),
+        ...[paths.dbPath, ...nextTo].flatMap((file) => [fileSignature(file), fileSignature(`${file}-wal`)]),
         chatIds === null ? '*' : [...chatIds].sort().join(','), Math.floor(sinceMs / 3_600_000), perChat,
       ].join('|');
       // Before the first read nothing here looks at the file: macOS may still have to ask about it.
-      if (cache && cache.key === keyNow()) return { ok: true, value: cache.value };
+      const last = cache;
+      if (last && Date.now() < last.until && last.key === keyNow() && last.user === JSON.stringify(await userIds())) return last.result;
       let key = '';
+      let own: Ids = { linked: '', phone: '' };
+      let isComplete = true;
       const result = await withDatabase((db, columns) => {
         key = keyNow();
         const wanted = chatIds === null ? null : new Set(chatIds);
-        const conversations: WhatsAppConversation[] = [];
+        const conversations: RawConversation[] = [];
         const chats = readChats(db, columns);
         let undated = false;
         for (const chat of chats) {
@@ -374,16 +450,22 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
           if (!last) continue;
           // A broken date does not make the newest message old, as long as its chat or another message has one that can be read.
           const recent = last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt);
-          if (recent) conversations.push({ chat: chat.chat, messages });
+          if (recent) conversations.push({ ...chat, messages });
           else undated ||= !last.sentAt;
         }
         // When nothing in the file has a date, WhatsApp writes them in another way now. That is no quiet week.
         if (undated && conversations.length === 0 && !chats.some(({ chat }) => chat.lastMessageAt)) {
           throw new Error('No message has a date that can be read');
         }
-        return conversations;
-      });
-      cache = result.ok ? { key, value: result.value } : null;
+        const people = peopleOf(conversations, own);
+        isComplete = people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS);
+        locked = isComplete ? 0 : locked + 1;
+        return conversations.map((conversation) => withPeople(conversation, people));
+      }, false, async () => { own = await userIds(); });
+      // The names that are stored are better than none, so this read waits like one of the chats themselves.
+      if (result.ok && !isComplete && locked < NAMES_WAIT_READS) return { ok: false, reason: 'busy' };
+      if (result.ok && !isComplete) result.namesLocked = true;
+      cache = result.ok ? { key, user: JSON.stringify(own), until: isComplete ? Infinity : Date.now() + INCOMPLETE_KEPT_MS, result } : null;
       return result;
     },
   };

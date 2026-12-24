@@ -66,15 +66,16 @@ import {
   followDusk,
   notifyLiveSnapshot,
   notifyTimelineUpdated,
-  notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsSectionId, type ViewId,
+  addressOf, commsFromLocation, isSettingsPart, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsPart,
+  type SettingsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
+import { keysHere } from '@/lib/keys';
 import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import { useNewestPage } from '@/lib/newest-page';
 import {
@@ -98,8 +99,8 @@ import { NoAnswerError } from '@/lib/reach';
 import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
-import { THEME_KEY } from '@/lib/theme';
-import { tidyNow, useTidying, type TidyingPlace } from '@/lib/tidy-now';
+import { THEME_KEY, themeWords } from '@/lib/theme';
+import { tidyNow, useTidying } from '@/lib/tidy-now';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -259,10 +260,13 @@ function NavItem({
 
 export const BOOT_STALL_TIMEOUT_MS = 12_000;
 
-/** Whether a page has nothing to show because every group is hidden. What stands in no group is shown all the same. */
+/**
+ * Whether a page has nothing to show because every group is hidden. What stands in no group is shown all the same, and
+ * Workstreams lists the hidden groups itself.
+ */
 function hidesEverything(snapshot: DashboardSnapshot, view: ViewId): boolean {
   if (!areAllContextsHidden(snapshot)) return false;
-  return view === 'workstreams' || (view === 'inbox' && snapshot.cards.length === 0) || (view === 'comms' && snapshot.comms.length === 0);
+  return (view === 'inbox' && snapshot.cards.length === 0) || (view === 'comms' && snapshot.comms.length === 0);
 }
 
 export function App() {
@@ -276,7 +280,6 @@ export function App() {
   const setSnapshot = useCallback((next: DashboardSnapshot) => takeSnapshot(next, false), [takeSnapshot]);
   const [error, setError] = useState<string | null>(null);
   const [bootStalled, setBootStalled] = useState(false);
-  const lastBadSseNoticeMsRef = useRef(0);
   // Any 401, also one of a background request, asks for a sign-in instead of leaving dead controls.
   const { refused: authRequired, leaving, waits, carryOn } = useRefusal(() => hasSnapshotRef.current);
   const lock = useLock(authRequired && !leaving);
@@ -293,9 +296,9 @@ export function App() {
     const href = withoutParams(window.location.href, ['view', 'tab', 'comms']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
-  // Set when a card or a notice asks Settings to open at a part of tidying; cleared on leaving Settings.
-  const [settingsFocus, setSettingsFocus] = useState<TidyingPlace | null>(null);
-  // Counts up each time something opens Settings at a place, also while Settings is open.
+  // The part of Settings that a card, Health or Search asked for; cleared on leaving Settings.
+  const [settingsFocus, setSettingsFocus] = useState<SettingsPart | null>(null);
+  // Goes up each time one of them opens a place in Settings, so the page also goes there when it is open already.
   const [settingsVisit, setSettingsVisit] = useState(0);
   // The tool that a suggestion in the inbox or Health named, for Settings to open at its row.
   const [toolToConnect, setToolToConnect] = useState<string | null>(null);
@@ -303,15 +306,16 @@ export function App() {
     if (view !== 'settings') {
       setSettingsSection('general');
       setSettingsFocus(null);
+      setSettingsVisit(0);
       setToolToConnect(null);
     }
   }, [view]);
-  const openSettingsAt = useCallback((place: SettingsSectionId | TidyingPlace, toolId: string | null = null) => {
-    const tidying = place === 'tidying' || place === 'tidying-plan' || place === 'tidying-parts';
-    setSettingsSection(tidying ? 'general' : place);
-    setSettingsFocus(tidying ? place : null);
+  const openSettingsAt = useCallback((place: SettingsPlace, toolId: string | null = null) => {
+    const part = isSettingsPart(place);
+    setSettingsSection(part ? 'general' : place);
+    setSettingsFocus(part ? place : null);
     setToolToConnect(toolId);
-    setSettingsVisit((count) => count + 1);
+    setSettingsVisit((visits) => visits + 1);
     setView('settings');
   }, []);
   const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
@@ -353,6 +357,7 @@ export function App() {
   const [commsJumpRequest, setCommsJumpRequest] = useState<CommsJump | null>(() =>
     linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
+  const [workJump, setWorkJump] = useState<{ id: string } | null>(null);
   /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
   const commsPlace = useRef(linkedComms);
   const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
@@ -624,16 +629,8 @@ export function App() {
       onState: (next) => {
         if (!active) return false;
         if (!isValidDashboardSnapshot(next)) {
+          // What is on the page stays, and it says that it connects again.
           setSseDisconnected(true);
-          if (hasSnapshotRef.current) {
-            const now = Date.now();
-            if (now - lastBadSseNoticeMsRef.current > 8_000) {
-              lastBadSseNoticeMsRef.current = now;
-              toast.warning('Received an incomplete live update', {
-                description: 'Kept the last valid view while reconnecting.',
-              });
-            }
-          }
           return false;
         }
         const firstSse = !receivedSse;
@@ -666,13 +663,6 @@ export function App() {
               updatedAt: typeof next.updatedAt === 'string' ? next.updatedAt : new Date().toISOString(),
             });
           }
-        } catch {
-          // ignore parse glitch
-        }
-      },
-      onWorkstreamsUpdatedData: (rawData) => {
-        try {
-          if (active) notifyWorkstreamsUpdated(JSON.parse(rawData) as unknown);
         } catch {
           // ignore parse glitch
         }
@@ -871,6 +861,16 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
+  const handleJumpToWork = useCallback((id: string) => {
+    setWorkJump({ id });
+    setView('workstreams');
+  }, []);
+  const handleWorkJumped = useCallback(() => setWorkJump(null), []);
+  // Whoever left before the page was there does not land on it the next time
+  useEffect(() => {
+    if (view !== 'workstreams') setWorkJump(null);
+  }, [view]);
+
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
 
@@ -994,8 +994,8 @@ export function App() {
           </Tooltip>
         </>
       )}
-      <Tooltip content={dark ? 'Switch to Soft Light' : 'Switch to Velvet Charcoal'}>
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Toggle theme" data-theme-toggle onClick={toggleTheme}>
+      <Tooltip content={themeWords(dark)}>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label={themeWords(dark)} data-theme-toggle onClick={toggleTheme}>
           {dark ? <Sun /> : <Moon />}
         </Button>
       </Tooltip>
@@ -1053,7 +1053,7 @@ export function App() {
                 >
                   <Search className="size-3.5 shrink-0" aria-hidden />
                   <span className="flex-1 text-left">Search</span>
-                  {!touch && <KeyCaps keys="⌘K" />}
+                  {!touch && <KeyCaps keys={keysHere('⌘K')} />}
                 </button>
 
                 {/* With enough room only the groups scroll. In a low window all of these rows do, so a
@@ -1222,7 +1222,7 @@ export function App() {
                 }}
               />
             ) : hidesEverything(snapshot, view) ? (
-              <AllContextsHidden onOpenSettings={() => setView('settings')} />
+              <AllContextsHidden onOpenSettings={() => openSettingsAt('groups')} />
             ) : view === 'inbox' ? (
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
                 <InboxView
@@ -1260,6 +1260,8 @@ export function App() {
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
+                    jump={workJump}
+                    onJumped={handleWorkJumped}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1305,19 +1307,17 @@ export function App() {
               <ChunkErrorBoundary key="settings" label="Settings">
                 <Suspense fallback={<ViewSkeleton view="settings" />}>
                   <AutomationSettingsView
-                    key={`${settingsSection} ${settingsVisit}`}
                     initialSection={settingsSection}
                     onSection={setShownSection}
                     tidyNow={tidyNowButton}
-                    focusTidyingPlan={settingsFocus === 'tidying-plan'}
-                    focusTidying={settingsFocus === 'tidying' ? 'switch' : settingsFocus === 'tidying-parts' ? 'parts' : null}
+                    part={settingsFocus}
                     openTool={toolToConnect}
+                    visit={settingsVisit}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
                     alerts={alerts}
-                    onOpenHealth={() => setView('health')}
                     intro={
                       <OnboardingSettingsEntry
                         onReplay={onboarding.openPreview}
@@ -1381,10 +1381,15 @@ export function App() {
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToThread}
+                    onSelectWork={handleJumpToWork}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}
                     onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                    onOpenSettings={openSettingsAt}
+                    onShowShortcuts={() => setShortcutsOpen(true)}
+                    dark={dark}
+                    onToggleTheme={toggleTheme}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

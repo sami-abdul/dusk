@@ -121,6 +121,10 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **WHEN** a person defers the first of two questions and then sends "Use staging" in their own words, both while Dusk is away
 - **THEN** both messages reach T3 once Dusk is back, and the card stays open with its two questions
 
+#### Scenario: The question left beside a confirmed draft
+- **WHEN** a card asks to send a draft and to pick a menu, the person confirms the draft in Comms, and then sends "The second menu." on the card
+- **THEN** T3 has the words, and the card closes
+
 #### Scenario: Edit of a message whose files do not fit
 - **WHEN** a message with five files waits, the box holds five others, and the person presses Edit
 - **THEN** the message stays where it is, and a notice says that up to eight files go out at once

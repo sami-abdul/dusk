@@ -361,7 +361,6 @@ describe('Slice 4: Move alerts, spoken answers and the rules for cards from Heal
         createElement(AutomationSettingsView, {
           snapshot,
           onSnapshot: () => undefined,
-          onOpenHealth: () => undefined,
         })
       )
     );

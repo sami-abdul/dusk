@@ -2,6 +2,7 @@
   "name": "command-inbox",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "repository": "https://github.com/sami-abdul/dusk",
   "engines": {

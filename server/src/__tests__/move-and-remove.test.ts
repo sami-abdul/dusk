@@ -251,9 +251,16 @@ describe('Removing', () => {
     fs.writeFileSync(path.join(folder, '.versions/current/node_modules/.modules.yaml'), JSON.stringify({ storeDir: store }, null, 2));
 
     expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining(`Nothing was changed. To go on without this question, run:\n  ${line(folder, 'remove.sh --yes')}\n`) });
-    const said = await product.works(folder, 'remove', '--yes');
+    // Two folders of other programs in which it looks, and that another user owns.
+    const closed = ['.npm/_npx', '.cache/huggingface/hub'].map((name) => path.join(product.home, name));
+    for (const at of closed) fs.mkdirSync(at, { recursive: true });
+    for (const at of closed) fs.chmodSync(at, 0);
+    const { code, out: said } = await product.run(folder, 'remove', '--yes');
+    for (const at of closed) fs.chmodSync(at, 0o700);
+    expect(code, said).toBe(0);
     expect(said).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
-    expect(said).toContain(`\n  The packages it fetched, which your own projects share if you use pnpm: ${store}\n`);
+    // This person has a pnpm of their own, so most of what is in there can be theirs.
+    expect(said).toContain(`\n  The folders with the packages it fetched: ${store}\n    Small cannot tell whether other projects here use them too.\n`);
     // T3 lists the server under the name it gives itself, which is this one.
     expect(said).toContain(`every entry that says ${clientName().replace(BRAND.name, 'Small')} under Settings, Sharing & access\n` +
       '    An older one can say another name this computer had, or only Small, Inbox or t3 pair.\n');
@@ -277,6 +284,50 @@ describe('Removing', () => {
     expect(read(product.home, SETTINGS)).toBe(settings);
     await product.open(again, 'start').says('version 1 is up');
     expect(product.used(again)).toEqual([1, 1, 1]);
+  });
+
+  it('takes along what its builds fetched, also the pnpm of a person who has none', async (t) => {
+    const product = await begin(t, 'Linux');
+    product.hasOldPnpm();
+    const first = product.get('archive');
+    expect(await product.works(first, 'install', '--yes')).toContain('\nOutside this folder it adds one file, which starts it at login.\n');
+    const folder = path.join(product.home, 'my inbox');
+    await product.works(first, 'move', folder, '--yes');
+    // The versions still name the packages of the old folder, where another copy can be by now.
+    fs.mkdirSync(path.join(first, '.versions/packages/pnpm/v10'), { recursive: true });
+    product.release(2);
+    await product.works(folder, 'update', '--yes');
+    expect(read(folder, '.versions/packages/pnpm/v10/files')).toBe('installed\ninstalled\n');
+    expect(files(first)).toEqual([]);
+    expect(await product.works(folder, 'remove', '--yes', '--keep-nothing')).not.toContain('packages it fetched');
+    expect(files(product.home)).toEqual([]);
+  });
+
+  it('goes on where a version from before put its packages, and names those folders when it is removed', async (t) => {
+    const product = await begin(t, 'Linux');
+    product.hasOldPnpm();
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes', '--no-service');
+    // Not where pnpm would put them by itself now.
+    const store = path.join(product.home, 'my packages/v10');
+    fs.mkdirSync(store, { recursive: true });
+    fs.writeFileSync(path.join(store, 'big'), Buffer.alloc(1_500_000));
+    fs.writeFileSync(path.join(folder, '.versions/current/node_modules/.modules.yaml'), JSON.stringify({ storeDir: store }, null, 2));
+    fs.cpSync(path.join(folder, '.versions/packages/npm'), path.join(product.home, '.npm'), { recursive: true });
+    fs.mkdirSync(path.join(product.home, '.npm/_npx/of-something-else'));
+    const model = path.join(product.home, '.cache/huggingface/hub/models--one--faster-whisper-base');
+    fs.mkdirSync(path.join(model, 'nobody may read this'), { recursive: true });
+    fs.chmodSync(path.join(model, 'nobody may read this'), 0);
+    t.onTestFinished(() => fs.chmodSync(path.join(model, 'nobody may read this'), 0o700));
+
+    expect((await product.run(folder, 'install')).out).toContain('\nOutside this folder it adds one file, which starts it at login, and keeps the packages it fetches.\n');
+    product.release(2);
+    await product.works(folder, 'update', '--yes');
+    expect(read(store, 'files')).toBe('installed\n');
+    const said = await product.works(folder, 'remove', '--yes', '--keep-nothing');
+    expect(said).toContain(`\n  The folders with the packages it fetched, 2 MB: "${store}" and ~/.npm/_npx/a1a38f5f0f780954\n` +
+      '    Small cannot tell whether other projects here use them too.\n');
+    expect(said).toContain(`\n  The speech model of dictation: ${model}\n`);
   });
 
   it('takes a checkout away whole, unless something in it is nowhere else', async (t) => {
