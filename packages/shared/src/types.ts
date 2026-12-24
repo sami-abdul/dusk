@@ -214,6 +214,11 @@ export interface CommsItem {
   sourceMessageId?: string | null;
   lastInboundAt?: string | null;
   lastActivityAt?: string | null;
+  /**
+   * The time the newest message has in keys. Set when the source names no zone and earlier versions
+   * read another time, so the conversation stays the same one when the person's zone moves its times.
+   */
+  keyAt?: string;
   waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;

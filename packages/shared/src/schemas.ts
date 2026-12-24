@@ -232,6 +232,7 @@ export const commsItemSchema = z.object({
   sourceMessageId: nullableText.optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
+  keyAt: z.string().optional(),
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler',
