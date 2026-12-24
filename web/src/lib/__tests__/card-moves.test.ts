@@ -19,28 +19,33 @@ type Asked = { path: string; ids?: string[]; entries?: CardStateSnapshot[] } & R
 /** Keeps cards as the server does: one that is not as a request expects it stays as it is. */
 function serve(...cards: InboxCard[]) {
   const kept = new Map(cards.map((one) => [one.id, one]));
-  const rules = new Set<string>();
+  /** The newest rule stands first. */
+  const rules: { id: string; ruleType: string; workspace: string; matchField: string; matchValue: string }[] = [];
   const asked: Asked[] = [];
   /** What goes wrong with the next requests, in turn: no way out, no way back, or the server's own no. */
   const trouble: ('down' | 'lost' | [status: number, error: string] | null)[] = [];
   const change = (id: string, to: Partial<InboxCard>) => kept.set(id, { ...kept.get(id)!, ...to, updatedAt: new Date().toISOString() });
+  const isClosed = ({ status }: InboxCard) => status === 'done' || status === 'hidden';
+  /** With only the newest 60 of the closed cards. */
   const snapshot = () => ({
-    syncedAt: '2026-12-24T05:00:00.000Z', counts: {}, pushStatus: {}, voiceStatus: {}, workspaces: [], cards: [...kept.values()], workstreams: [],
-    projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [], recentAudit: [],
+    syncedAt: '2026-12-24T05:00:00.000Z', counts: {}, pushStatus: {}, voiceStatus: {}, workspaces: [], workstreams: [],
+    projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [...rules], recentAudit: [],
+    cards: [...[...kept.values()].filter((one) => !isClosed(one)), ...[...kept.values()].filter(isClosed).slice(-60)],
   });
   const conflict = { status: 409, body: { error: 'This card changed. Refresh before updating it.' } };
   const answer = ({ path, ...body }: Asked): { status?: number; body: object } => {
     const [, , what, id] = path.split('/');
     if (what === 'snapshot') return { body: snapshot() };
     if (what === 'rules') {
-      rules.delete(id);
+      rules.splice(rules.findIndex((rule) => rule.id === id), 1);
       return { body: { ok: true, snapshot: snapshot() } };
     }
     if (id === 'batch-restore') {
       for (const entry of body.entries ?? []) {
         const now = kept.get(entry.id);
         const { status, snoozedUntil, resolvedAt, resolutionNote } = entry;
-        const same = now?.status === entry.expectedStatus && now?.resolutionNote === entry.expectedResolutionNote && now?.snoozedUntil === entry.expectedSnoozedUntil;
+        const same = now?.status === entry.expectedStatus && now?.resolutionNote === entry.expectedResolutionNote && now?.snoozedUntil === entry.expectedSnoozedUntil &&
+          (entry.expectedAskMessageId === undefined || now?.askMessageId === entry.expectedAskMessageId);
         if (same) change(entry.id, { status, snoozedUntil, resolvedAt, resolutionNote });
       }
       return { body: { ok: true, snapshot: snapshot() } };
@@ -60,8 +65,11 @@ function serve(...cards: InboxCard[]) {
     if (kept.get(id)!.updatedAt !== body.expectedUpdatedAt) return conflict;
     if (path.endsWith('/priority')) change(id, { priority: body.priority as InboxCard['priority'] });
     else change(id, moved);
-    if (body.rememberRule) rules.add('rule-1');
-    return { body: { ok: true, createdRuleId: body.rememberRule ? 'rule-1' : undefined, snapshot: snapshot() } };
+    if (body.rememberRule) {
+      const { matchField, matchValue } = body.rememberRule as { matchField: string; matchValue: string };
+      rules.unshift({ id: `rule-${rules.length + 1}`, ruleType: 'suppress', workspace: 'northwind', matchField, matchValue });
+    }
+    return { body: { ok: true, createdRuleId: body.rememberRule ? rules[0].id : undefined, snapshot: snapshot() } };
   };
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
     const request: Asked = { path, ...(init?.body ? JSON.parse(String(init.body)) : {}) };
@@ -156,7 +164,7 @@ describe('moving a card and taking it back', () => {
     await press();
     expect(notices()).toEqual(['The rule is still there | Pick a colour for a | Dusk does not answer. | Try again']);
     await press();
-    expect([dusk.card('a').status, dusk.rules.size]).toEqual(['open', 0]);
+    expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
     expect(dusk.asked.slice(1).map((one) => one.path)).toEqual(['/api/cards/batch-restore', '/api/rules/rule-1', '/api/rules/rule-1']);
     expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
   });
@@ -169,6 +177,16 @@ describe('moving a card and taking it back', () => {
     expect(dusk.card('a').status).toBe('done');
     expect(notices()).toEqual(['Not taken back | Pick a colour for a | This card has changed since, so it stays as it is.']);
     expect(opened).not.toHaveBeenCalled();
+  });
+
+  it('leaves a reopened card in Open once its agent asks something new there', async () => {
+    const closed = card('a', { status: 'hidden', resolutionNote: 'hidden_by_operator' });
+    const dusk = serve(closed);
+    await moveCards([closed], 'open', { show });
+    dusk.change('a', { askMessageId: 'newer-ask' });
+    await press();
+    expect(dusk.card('a').status).toBe('open');
+    expect(notices()).toEqual(['Not taken back | Pick a colour for a | This card has changed since, so it stays as it is.']);
   });
 
   it('says that it is under way when the answer takes a while', async () => {
@@ -216,6 +234,24 @@ describe('a move that does not go through', () => {
     expect(dusk.card('a').status).toBe('open');
   });
 
+  it('knows the rule that such a first try made, and Undo takes it away', async () => {
+    const dusk = serve(card('a'));
+    const move = { show, rememberRule: { matchField: 'keyword' as const, matchValue: 'colour', reason: 'noise', workspace: 'northwind' } };
+    dusk.trouble.push('lost');
+    await moveCards([card('a')], 'hidden', move);
+    await press();
+    expect(notices()).toEqual(['Hidden | Pick a colour for a | Others like it will be hidden too. | Undo']);
+    await press();
+    expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
+
+    // Hidden by somebody else meanwhile, without the rule this person wants.
+    const stale = dusk.card('a');
+    vi.setSystemTime(Date.now() + 1_000);
+    dusk.change('a', { status: 'hidden', resolutionNote: 'hidden_by_operator' });
+    await moveCards([stale], 'hidden', move);
+    expect(notices()[0]).toBe('This card has just changed | Pick a colour for a | You see it as it is now.');
+  });
+
   it('shows a card as it is now when somebody else was faster', async () => {
     const dusk = serve(card('a'));
     dusk.change('a', { askMessageId: 'newer-ask' });
@@ -226,6 +262,16 @@ describe('a move that does not go through', () => {
     dusk.change('a', { status: 'done', resolutionNote: 'answered_in_t3' });
     await moveCards([card('a')], 'done', { show });
     expect(notices()[0]).toBe('This card has just changed | Pick a colour for a | You see it as it is now.');
+  });
+
+  it('says that it cannot look when nothing answers after that', async () => {
+    const dusk = serve(card('a'));
+    dusk.change('a', { askMessageId: 'newer-ask' });
+    dusk.trouble.push(null, 'down');
+    await moveCards([card('a')], 'done', { show });
+    expect(notices()).toEqual(['Not marked done | Pick a colour for a | Dusk does not answer. | Try again']);
+    await press();
+    expect(notices()).toEqual(['This card has just changed | Pick a colour for a | You see it as it is now.']);
   });
 
   it('offers no second try once the server said no', async () => {
@@ -271,6 +317,18 @@ describe('several cards', () => {
     await press();
     expect(dusk.asked.at(-1)?.entries).toHaveLength(20);
     expect(notices()).toEqual(['219 of 220 cards back in Open | The others have changed since, so they stay as they are.']);
+  });
+
+  it('count as moved by a first try without an answer, also those that the page no longer has', async () => {
+    const dusk = serve(...many(80));
+    dusk.trouble.push('lost');
+    await moveCards(many(80), 'done', { show });
+    expect(notices()).toEqual(['80 cards not marked done | Dusk does not answer. | Try again']);
+    await press();
+    expect(notices()).toEqual(['80 cards marked done | Undo']);
+    dusk.change('c3', { resolutionNote: 'answered_in_t3' });
+    await press();
+    expect(notices()).toEqual(['79 of 80 cards back in Open | The others have changed since, so they stay as they are.']);
   });
 
   it('stay when one of them has just changed', async () => {
@@ -338,6 +396,16 @@ describe('the key Z', () => {
     expect(dusk.card('a').status).toBe('open');
   });
 
+  it('keeps a move for later when a sign-in is missing', async () => {
+    const dusk = serve(card('a'));
+    await moveCards([card('a')], 'done', { show });
+    dusk.trouble.push([401, 'Sign in again.']);
+    await pressZ();
+    expect(notices()).toEqual(['Not taken back | Pick a colour for a | Sign in again. | Try again']);
+    await pressZ();
+    expect(dusk.card('a').status).toBe('open');
+  });
+
   it('sends two quick presses one after the other', async () => {
     const dusk = serve(card('a'), card('b'));
     await moveCards([card('a')], 'done', { show });
@@ -362,6 +430,16 @@ describe('the notices', () => {
     await pressZ();
     await pressZ();
     expect(notices()).toEqual(['Back in Open | Pick a colour for c2']);
+  });
+
+  it('come to the front when they would tell the outcome behind others', async () => {
+    const dusk = serve(card('a'));
+    noticesWithRoom(1);
+    await moveCards([card('a')], 'done', { show });
+    toast('Reply sent');
+    dusk.trouble.push('down');
+    await pressZ();
+    expect(notices()).toEqual(['Not taken back | Pick a colour for a | Dusk does not answer. | Try again', 'Reply sent']);
   });
 
   it('say the new priority and where it is remembered', async () => {

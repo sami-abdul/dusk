@@ -69,7 +69,7 @@ import {
   sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
-import { decisionDigitsClaimed } from '@/lib/key-scope';
+import { decisionDigitsClaimed, isOverlayTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
@@ -716,7 +716,7 @@ export function App() {
         return;
       }
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
-      if (target?.closest('[role="dialog"], [role="slider"]')) return;
+      if (isOverlayTarget(target) || target?.closest('[role="slider"]')) return;
       if (undo) {
         if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
         return;

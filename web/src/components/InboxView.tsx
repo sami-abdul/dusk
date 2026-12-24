@@ -441,6 +441,10 @@ export function InboxView({
     [filteredCards, selectedIds]
   );
 
+  /** What is ticked by now, for an answer that comes later. */
+  const tickedRef = useRef(selectedVisibleIds);
+  tickedRef.current = selectedVisibleIds;
+
   const toggleSelectId = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -460,7 +464,7 @@ export function InboxView({
       // What could not be moved stays ticked for another try.
       onMoved: (ids) => {
         setSelectedIds((now) => new Set([...now].filter((id) => !ids.includes(id))));
-        if (ids.length === ticked.length) setSelectMode(false);
+        if (tickedRef.current.every((id) => ids.includes(id))) setSelectMode(false);
       },
     }).finally(() => setBatchBusy(false));
   };

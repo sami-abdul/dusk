@@ -3666,6 +3666,7 @@ export async function createApp(opts?: {
         expectedStatus: e.expectedStatus,
         expectedSnoozedUntil: e.expectedSnoozedUntil,
         expectedResolutionNote: e.expectedResolutionNote,
+        expectedAskMessageId: e.expectedAskMessageId,
       }))
     );
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.

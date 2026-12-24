@@ -419,7 +419,7 @@ export interface CardStateSnapshot {
   expectedStatus?: CardStatus;
   expectedSnoozedUntil?: string | null;
   expectedResolutionNote?: string | null;
-  expectedUpdatedAt?: string | null;
+  expectedAskMessageId?: string | null;
 }
 
 export interface ExpectedCardState {

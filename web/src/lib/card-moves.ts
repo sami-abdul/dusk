@@ -88,28 +88,30 @@ export const buildCardStatusGuard = (card: Pick<InboxCard, 'status' | 'updatedAt
   expectedAskMessageId: card.askMessageId ?? null,
 });
 
-const cardIn = (snapshot: DashboardSnapshot | null, id: string) => snapshot?.cards.find((card) => card.id === id);
-const stands = (snapshot: DashboardSnapshot | null, id: string, status: CardStatus, snoozedUntil: string | null = null) => {
+const cardIn = (snapshot: DashboardSnapshot, id: string) => snapshot.cards.find((card) => card.id === id);
+const stands = (snapshot: DashboardSnapshot, id: string, status: CardStatus, snoozedUntil: string | null = null) => {
   const card = cardIn(snapshot, id);
   return card?.status === status && (card.snoozedUntil ?? null) === snoozedUntil;
 };
 
+type Standing = Pick<InboxCard, 'status' | 'snoozedUntil' | 'resolutionNote'>;
+
 /**
- * What puts a card back as it was, as long as it still stands as it does in `snapshot`. It names no ask: the
- * agent may ask again while the card is away, and the card then comes back with the ask that waits now.
+ * What puts a card back as it was, as long as it stands as in `now`. In Open it has to have the same ask as
+ * well, so a newer one stays there. For a card that went away it names no ask: the agent may ask again
+ * meanwhile, and the card then comes back with the ask that waits now.
  */
-function wayBack(card: InboxCard, snapshot: DashboardSnapshot, to: CardStatus): CardStateSnapshot {
-  const now = cardIn(snapshot, card.id);
-  return {
-    id: card.id,
-    status: card.status,
-    snoozedUntil: card.snoozedUntil ?? null,
-    resolvedAt: card.resolvedAt ?? null,
-    resolutionNote: card.resolutionNote ?? null,
-    expectedStatus: now?.status ?? to,
-    ...(now && { expectedSnoozedUntil: now.snoozedUntil ?? null, expectedResolutionNote: now.resolutionNote ?? null }),
-  };
-}
+const wayBack = (card: InboxCard, now: Standing): CardStateSnapshot => ({
+  id: card.id,
+  status: card.status,
+  snoozedUntil: card.snoozedUntil ?? null,
+  resolvedAt: card.resolvedAt ?? null,
+  resolutionNote: card.resolutionNote ?? null,
+  expectedStatus: now.status,
+  expectedSnoozedUntil: now.snoozedUntil ?? null,
+  expectedResolutionNote: now.resolutionNote ?? null,
+  ...(now.status === 'open' && { expectedAskMessageId: card.askMessageId ?? null }),
+});
 
 /** "Marked done", "2 cards marked done", "200 of 300 cards marked done". */
 const said = (words: string, total: number, some = total) =>
@@ -123,6 +125,8 @@ interface Notice {
 }
 
 function say(id: string, title: string, { card, line, type, action }: Notice = {}): void {
+  // A notice keeps its place when its words change. Where nobody sees that place, it comes to the front.
+  if (toast.toasts().findIndex((shown) => shown.id === id) >= room) toast.dismiss(id);
   toast(title, {
     id,
     type: type ?? 'default',
@@ -137,15 +141,19 @@ function say(id: string, title: string, { card, line, type, action }: Notice = {
 
 /** Somebody, or an agent, changed a card before the press reached the server. */
 const isConflict = (err: unknown) => err instanceof ApiError && err.status === 409;
-/** The server said no, so trying again changes nothing. */
-const isRefused = (err: unknown) => err instanceof ApiError && err.status < 500;
+/** The server said no, so trying again changes nothing. It may when a sign-in or some time was missing. */
+const isRefused = (err: unknown) => err instanceof ApiError && err.status < 500 && ![401, 408, 429].includes(err.status);
 
-/** After a conflict the page shows how things stand now. */
-async function lookAgain(err: unknown, show: Show): Promise<DashboardSnapshot | null> {
-  if (!isConflict(err)) return null;
-  const snapshot = await api.getSnapshot().catch(() => null);
-  if (snapshot) show(snapshot);
-  return snapshot;
+/** After a conflict the page shows how things stand now. If it cannot find out, that is the trouble to speak of. */
+async function lookAgain(err: unknown, show: Show): Promise<{ snapshot?: DashboardSnapshot; trouble: unknown }> {
+  if (!isConflict(err)) return { trouble: err };
+  try {
+    const snapshot = await api.getSnapshot();
+    show(snapshot);
+    return { snapshot, trouble: err };
+  } catch (noAnswer) {
+    return { trouble: noAnswer };
+  }
 }
 
 /** Nothing moved. Without a card it is about several. */
@@ -164,6 +172,26 @@ function sayFailed(id: string, title: string, err: unknown, again: () => Promise
 const noteFor = (cards: InboxCard[], to: CardStatus, note?: string) =>
   cards.length === 1 ? (note ?? NOTES[to]) : `batch_${to}_in_inbox`;
 
+/** How a card stands after a move. The page has only the newest closed cards, so one of many can be missing. */
+const standing = (snapshot: DashboardSnapshot, id: string, to: CardStatus, note?: string): Standing =>
+  cardIn(snapshot, id) ?? { status: to, snoozedUntil: null, resolutionNote: note ?? null };
+
+/** The rule that hides cards like this one. The newest stands first. */
+const ruleFor = (snapshot: DashboardSnapshot, { workspace }: InboxCard, { matchField, matchValue }: NonNullable<Move['rememberRule']>) =>
+  snapshot.rules.find((rule) => rule.ruleType === 'suppress' && rule.workspace === workspace && rule.matchField === matchField && rule.matchValue === matchValue);
+
+/**
+ * Whether these cards already stand where the move puts them: a first try can go through although its answer
+ * never comes. A card that was answered meanwhile is closed as well, but not by this. The server moves all of
+ * them or none, so the ones the page still has speak for the closed ones it no longer has.
+ */
+function wentThrough(snapshot: DashboardSnapshot, cards: InboxCard[], to: CardStatus, { snoozedUntil, note, rememberRule }: Move): boolean {
+  const seen = cards.flatMap(({ id }) => cardIn(snapshot, id) ?? []);
+  return seen.length > 0 && (seen.length === cards.length || to === 'done' || to === 'hidden') &&
+    seen.every((card) => stands(snapshot, card.id, to, snoozedUntil) && (to !== 'done' || card.resolutionNote === noteFor(cards, to, note))) &&
+    (!rememberRule || ruleFor(snapshot, cards[0], rememberRule) !== undefined);
+}
+
 async function send(cards: InboxCard[], to: CardStatus, { snoozedUntil, note, rememberRule }: Move) {
   if (cards.length === 1) {
     const [card] = cards;
@@ -173,7 +201,7 @@ async function send(cards: InboxCard[], to: CardStatus, { snoozedUntil, note, re
       rememberRule,
       ...buildCardStatusGuard(card),
     });
-    return { snapshot, left: [wayBack(card, snapshot, to)], ruleId: createdRuleId };
+    return { snapshot, left: [wayBack(card, standing(snapshot, card.id, to, noteFor(cards, to, note)))], ruleId: createdRuleId };
   }
   const { snapshot, previousStates } = await api.batchSetCardStatus(cards.map(({ id }) => id), to, {
     snoozedUntil,
@@ -209,13 +237,11 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
       step.left.push(...left);
       step.ruleId = ruleId;
     } catch (err) {
-      const snapshot = await lookAgain(err, show);
-      // A first try can have gone through although its answer never came. A card that was answered meanwhile
-      // is closed as well, but not by this.
-      const wentThrough = snapshot && some.every((one) => stands(snapshot, one.id, to, snoozedUntil) &&
-        (to !== 'done' || cardIn(snapshot, one.id)?.resolutionNote === noteFor(some, to)));
-      if (wentThrough) step.left.push(...some.map((one) => wayBack(one, snapshot, to)));
-      else failed = err;
+      const { snapshot, trouble } = await lookAgain(err, show);
+      if (snapshot && wentThrough(snapshot, some, to, move)) {
+        step.left.push(...some.map((one) => wayBack(one, standing(snapshot, one.id, to, noteFor(some, to)))));
+        step.ruleId = move.rememberRule && ruleFor(snapshot, some[0], move.rememberRule)?.id;
+      } else failed = trouble;
     }
   }
 
@@ -240,9 +266,9 @@ export async function prioritizeCard(card: InboxCard, priority: Priority, show: 
   try {
     show((await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card))).snapshot);
   } catch (err) {
-    const snapshot = await lookAgain(err, show);
-    if (cardIn(snapshot, card.id)?.priority !== priority) {
-      sayFailed(id, 'Priority not changed', err, () => prioritizeCard(card, priority, show, id), card);
+    const { snapshot, trouble } = await lookAgain(err, show);
+    if (!snapshot || cardIn(snapshot, card.id)?.priority !== priority) {
+      sayFailed(id, 'Priority not changed', trouble, () => prioritizeCard(card, priority, show, id), card);
       return;
     }
   }

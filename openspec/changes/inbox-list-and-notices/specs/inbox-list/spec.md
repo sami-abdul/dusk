@@ -56,6 +56,10 @@ After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what ha
 - **WHEN** a person marks a card in Later done and presses Undo
 - **THEN** the card is back in Later with the same return time
 
+#### Scenario: Newer question after Reopen
+- **WHEN** a person reopens a card, its agent asks something new there, and the person presses Undo
+- **THEN** the card stays in Open with the new question, and the notice says that it has changed since
+
 #### Scenario: Batch
 - **WHEN** a person marks two selected cards done
 - **THEN** the notice says "2 cards marked done" and offers Undo
