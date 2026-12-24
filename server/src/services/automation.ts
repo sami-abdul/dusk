@@ -338,7 +338,10 @@ export class AutomationService {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
     for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, (text) => inTodaysWords(text));
-    this.save();
+    // The time of the last change moves only when this start changed something, such as a run that the last stop cut off.
+    const saved = store.getMeta(SETTINGS_KEY);
+    if (saved === null) store.setMeta(SETTINGS_KEY, this.stored());
+    else if (saved !== this.stored()) this.save();
     // A mark that ended while an earlier build ran goes from the disk too, or it would count again as
     // soon as that build picks the first plan once more.
     this.saveSorting();
@@ -349,12 +352,16 @@ export class AutomationService {
     return this.state.updatedAt;
   }
 
+  private stored(): string {
+    // Read anew each time the settings are read, so neither is stored here.
+    const { profile: _profile, sorting: _sorting, ...stored } = this.state;
+    return JSON.stringify(stored);
+  }
+
   private save() {
     // Later than before in any case, so a page also sees two changes at once, and one after the clock was set back.
     this.state.updatedAt = new Date(Math.max(Date.now(), Date.parse(this.state.updatedAt ?? '') + 1 || 0)).toISOString();
-    // Read anew each time the settings are read, so neither is stored here.
-    const { profile: _profile, sorting: _sorting, ...stored } = this.state;
-    this.store.setMeta(SETTINGS_KEY, JSON.stringify(stored));
+    this.store.setMeta(SETTINGS_KEY, this.stored());
   }
 
   private saveSorting() {
