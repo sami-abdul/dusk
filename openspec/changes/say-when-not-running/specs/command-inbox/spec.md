@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The page says when Dusk does not answer
-When the live connection is lost and Dusk does not answer, the page SHALL say so in one line on every screen, in setup and over open windows. The line SHALL name what is known: that Dusk is not running, that the computer it runs on does not answer, or that this device is offline. It SHALL say from when the things on the page are, and that the page carries on by itself. On the computer that runs Dusk it SHALL show the command that starts Dusk. A restart asked for on this page SHALL keep its own message, in a notice or in the WhatsApp panel, and the line SHALL show only once that message is gone. An interruption of a few seconds SHALL not show the line.
+When the live connection is lost and Dusk does not answer, the page SHALL say so in one line on every screen, in setup and over open windows. The line SHALL name what is known: that Dusk is not running, that the computer it runs on does not answer, or that this device is offline. It SHALL say from when the things on the page are, and that the page carries on by itself. On the computer that runs Dusk it SHALL show the command that starts Dusk. A restart asked for on this page SHALL keep its own message, in a notice or in the WhatsApp panel. The line SHALL show only when that message is gone and Dusk still does not answer. An interruption of a few seconds SHALL not show the line.
 
 #### Scenario: Dusk is stopped while a page is open on its computer
 - **WHEN** Dusk is stopped and a page is open on the same computer
@@ -20,11 +20,15 @@ When the live connection is lost and Dusk does not answer, the page SHALL say so
 - **THEN** the page says nothing, and a reply can be sent
 
 ### Requirement: The page carries on by itself
-While Dusk does not answer, the page SHALL look for it every two seconds while it is visible, and at once when it becomes visible again or the network returns. When Dusk answers, the page SHALL load the current state and take the line away without a press. A page that comes back into view after its live connection has been silent for longer than one sign of life SHALL connect again at once. A page that is still loading the current state over a slow network SHALL NOT start that over. A connection from before Dusk was gone SHALL be replaced, also when the state was still on its way over it. Text typed meanwhile SHALL be kept.
+While Dusk does not answer, the page SHALL look for it every two seconds while it is visible, and at once when it becomes visible again or the network returns. When Dusk answers, the page SHALL load the current state and take the line away without a press. An open Workstreams screen SHALL read its rows again, because that state does not hold them. A page that comes back into view after its live connection has been silent for longer than one sign of life SHALL connect again at once. A page that is still loading the current state over a slow network SHALL NOT start that over. A connection from before Dusk was gone SHALL be replaced, also when the state was still on its way over it. Text typed meanwhile SHALL be kept.
 
 #### Scenario: Dusk starts again
 - **WHEN** Dusk is started again after a stop
 - **THEN** the page shows the current state within five seconds, without a reload, and the text in an open reply is still there
+
+#### Scenario: Workstreams is open while Dusk is stopped
+- **WHEN** Workstreams shows its rows and Dusk is stopped for an hour
+- **THEN** the rows are read again as soon as Dusk answers, without a press
 
 #### Scenario: A phone on a slow network
 - **WHEN** the current state needs twenty seconds to arrive, and Dusk answers all the while
@@ -46,7 +50,7 @@ A request that got no answer SHALL be reported with the reason the line gives: "
 - **THEN** the notice says that nothing was sent and gives the reason of the line, and the text stays in the box
 
 ### Requirement: Every screen opens while Dusk is stopped
-A page that was open for a few seconds before Dusk stopped SHALL open every screen, window and menu of Dusk, also one that was not opened before. A screen, or a picture, table or page in a message, that could not load its content SHALL load it as soon as Dusk answers, without a press. A request that hung while Dusk came back and fails after that SHALL be made once more. A part that got lost while the page loaded it ahead SHALL be loaded when Dusk is back. The page SHALL NOT reload to fetch a missing part while Dusk does not answer.
+A page that was open for a few seconds before Dusk stopped SHALL open every screen, window and menu of Dusk, also one that was not opened before. A screen, or a picture, table or page in a message, that could not load its content SHALL load it as soon as Dusk answers, without a press. Each request that hung while Dusk came back and fails after that SHALL be made once more. A part that got lost while the page loaded it ahead SHALL be loaded when Dusk is back. The page SHALL NOT reload to fetch a missing part while Dusk does not answer.
 
 #### Scenario: A screen opened for the first time while Dusk is stopped
 - **WHEN** Dusk is stopped and a person opens Workstreams, which this page has not shown yet
@@ -61,7 +65,7 @@ A page that was open for a few seconds before Dusk stopped SHALL open every scre
 - **THEN** the messages stay, and the new ones come by themselves when Dusk is back
 
 ### Requirement: Opening Dusk while it is stopped
-A browser that has opened Dusk before, on the same computer or over https, SHALL show a page of Dusk's own when Dusk does not answer. The page SHALL say what is known in the words of the line, show the command that starts Dusk on its own computer, and open Dusk as soon as it answers. While Dusk opens, the page SHALL say so and give it half a minute before it tries once more. It SHALL hold no card, message or name of a person. Every other request SHALL go to the network as before.
+A browser that has opened Dusk before, on the same computer or over https, SHALL show a page of Dusk's own when Dusk does not answer, at the latest after ten seconds. The page SHALL say what is known in the words of the line, show the command that starts Dusk on its own computer, and open Dusk as soon as it answers. While Dusk opens, the page SHALL say so and give it half a minute before it tries once more. It SHALL hold no card, message or name of a person. Every other request SHALL go to the network as before.
 
 #### Scenario: A bookmark opened while Dusk is stopped
 - **WHEN** a person opens the address of Dusk on its computer while it is stopped

@@ -197,7 +197,7 @@ export async function settle(): Promise<void> {
 
 /** Dusk was away and answers again, as an open page notices it. */
 export async function comeBack(): Promise<void> {
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: () => null }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: () => null, body: { nodeType: 1 } }));
   const live = watchDusk(() => {});
   live.broken();
   await call(() => live.alive());

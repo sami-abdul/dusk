@@ -70,6 +70,27 @@ it('forgets that a conversation failed also when somebody else is open by then',
   await people.unmount();
 });
 
+it('reads each conversation again that hung while Dusk came back', async () => {
+  const drops: (() => void)[] = [];
+  http.mockImplementation((url) => new Promise((_, lose) => {
+    if (String(url).startsWith('/api/comms/')) drops.push(() => lose(new TypeError('Failed to fetch')));
+  }));
+  const conversations = ['older', 'oldest'].map((itemId) => ({ ...older, itemId }));
+  const persons = ['dana', 'kim'].map((id) => ({ ...dana!, id, olderConversations: 1 }));
+  const items = await mount(() => useStoredItems(new Map()));
+  const people = await mount(() => useWholePeople([]));
+  await act(async () => {
+    items.now().read(conversations);
+    for (const person of persons) people.now().readAll(person);
+  });
+  await comeBack();
+  for (const drop of drops) await act(async () => drop());
+  expect(drops).toHaveLength(4);
+  expect([items.now().stateOf(['older', 'oldest']), ...persons.map((person) => people.now().stateOf(person))]).toEqual(['loading', 'loading', 'loading']);
+  await items.unmount();
+  await people.unmount();
+});
+
 it('says why a request got no answer', async () => {
   vi.stubGlobal('window', { location: { hostname: '127.0.0.1' } });
   const lost = await reach('/api/comms/items/dana').catch((error: unknown) => error);

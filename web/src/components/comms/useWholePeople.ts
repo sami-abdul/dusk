@@ -89,7 +89,7 @@ export function useWholePeople(listed: readonly CommsPerson[]): {
     [failed, whole]
   );
   const retry = useCallback(() => setFailed(new Set()), []);
-  useAgainWhenBack(failed.size > 0, retry);
+  useAgainWhenBack([...failed], retry);
 
   return { everyone, readAll, stateOf, retry, ask };
 }

@@ -207,7 +207,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     show();
   }, [api, latest, look, take]);
 
-  useAgainWhenBack(Boolean(loadError ?? scanError), () => void (scanError ? look(false) : setup ? refresh() : start()));
+  useAgainWhenBack(scanError ? ['scan'] : loadError ? ['list'] : [], () => void (scanError ? look(false) : setup ? refresh() : start()));
 
   useEffect(() => {
     alive.current = true;

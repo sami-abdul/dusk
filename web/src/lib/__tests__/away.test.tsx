@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { Suspense, useState } from 'react';
+import { Suspense, useState, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
@@ -9,12 +9,13 @@ import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { ConnectorsView, useConnectorNudges } from '@/components/connectors';
 import { createThreadTimelineController, LIVE_TIMELINE_POLL_MS, useThreadTimeline } from '@/components/inbox/useThreadTimeline';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { byAttr, call, comeBack, findAll, mount, settle, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, call, comeBack, findAll, hasAttr, mount, settle, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { restartWithToast } from '@/components/restart/restart-toast';
 import CsvTable from '@/components/rich/CsvTable';
 import HtmlPreview from '@/components/rich/HtmlPreview';
 import { ImageGallery } from '@/components/rich/ImageCard';
+import Lightbox from '@/components/rich/Lightbox';
 import { AboutSection } from '@/components/settings/AboutSection';
 import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
 import { useWhatsApp, type WhatsAppControl } from '@/components/whatsapp/useWhatsApp';
@@ -242,15 +243,15 @@ describe('the live connection', () => {
   it('starts anew at once, but not while its first event is on the way', async () => {
     const { again, stop } = startManagedSseStream(stream);
     breaks();
-    again(0);
+    again(0, Infinity);
     // The next try that was planned is this one.
     await pass(20_000);
     expect(sources).toHaveLength(2);
     last().onopen!();
-    again(0);
+    again(0, Infinity);
     expect([sources.length, last().close.mock.calls.length]).toEqual([2, 0]);
     brings();
-    again(0);
+    again(0, Infinity);
     expect([sources.length, load.mock.calls.length]).toEqual([3, 2]);
     stop();
   });
@@ -269,6 +270,14 @@ describe('the live connection', () => {
     http.mockImplementation(status(200));
     await pass(7_000);
     expect([awayNow(), sources.length]).toEqual([null, 1 + more]);
+    stop();
+  });
+
+  it('is started once when it went silent, though Dusk answers before the new one opens', async () => {
+    const stop = followDusk(stream);
+    brings();
+    await pass(OLD_MS + 10_000);
+    expect([sources.length, load.mock.calls.length]).toEqual([2, 1]);
     stop();
   });
 
@@ -524,16 +533,64 @@ describe('a screen that opens while Dusk is stopped', () => {
     await unmountAll();
   });
 
-  it('loads the pictures of a message again', async () => {
+  it('reads the rows of Workstreams again, though none had failed to load', async () => {
+    http.mockImplementation(async () => Response.json({ workstreams: [], configured: [], unavailable: [], syncedAt: null }));
+    await mount(() => WorkstreamsView({} as never));
+    await settle();
+    const reads = () => http.mock.calls.filter(([url]) => url === '/api/workstreams/tracker').length;
+    expect(reads()).toBe(1);
+    await comeBack();
+    expect(reads()).toBe(2);
+    // This one hangs while Dusk comes back once more, and then fails.
+    let drop!: () => void;
+    http.mockImplementation((url) => (url === '/api/health' ? status(200)() : new Promise((_, lose) => { drop = () => lose(new TypeError('Failed to fetch')); })));
+    await comeBack();
+    await comeBack();
+    expect(reads()).toBe(3);
+    await call(drop);
+    await settle();
+    expect(reads()).toBe(4);
+    await unmountAll();
+  });
+
+  const twoPictures = async () => {
     const pictures = await mount(() => ImageGallery({ images: [{ source: '/srv/a.png' }, { source: '/srv/b.png' }] }));
-    const tiles = () => ['/srv/a.png-0', '/srv/b.png-1'].map((name) => {
-      const { failed, retryCount } = findAll(pictures.view(), (el) => el.key === name)[0].props;
-      return [failed, retryCount];
-    });
-    await call(byAttr(pictures.view(), 'onError').onError);
+    const tiles = () => ['/srv/a.png-0', '/srv/b.png-1'].map((name) => findAll(pictures.view(), (el) => el.key === name)[0].props);
+    return { fail: (tile: number) => call(tiles()[tile].onError), tiles: () => tiles().map(({ failed, retryCount }) => [failed, retryCount]) };
+  };
+
+  it('loads the pictures of a message again', async () => {
+    const { fail, tiles } = await twoPictures();
+    await fail(0);
     expect(tiles()).toEqual([[true, 0], [false, 0]]);
     await comeBack();
     expect(tiles()).toEqual([[false, 1], [false, 0]]);
+    await unmountAll();
+  });
+
+  it('loads each picture again that hung while Dusk came back, once', async () => {
+    const { fail, tiles } = await twoPictures();
+    await comeBack();
+    await fail(0);
+    await fail(1);
+    expect(tiles()).toEqual([[false, 1], [false, 1]]);
+    // A picture that is gone is not asked for over and over.
+    await fail(0);
+    expect(tiles()).toEqual([[true, 1], [false, 1]]);
+    await unmountAll();
+  });
+
+  it('loads a picture again in the viewer', async () => {
+    vi.stubGlobal('document', { body: { nodeType: 1 }, activeElement: null });
+    const viewer = await mount(() => Lightbox({
+      images: [{ src: '/api/media?path=a.png', name: 'a.png', alt: '' }], index: 0, onIndexChange() {}, onClose() {},
+    }));
+    // What the page draws goes to the body, beside the message.
+    const drawn = () => (viewer.view() as unknown as { children: ReactNode }).children;
+    await call(byAttr(drawn(), 'onError').onError);
+    expect(hasAttr(drawn(), 'data-lightbox-error')).toBe(true);
+    await comeBack();
+    expect(byAttr(drawn(), 'onError').src).toBe('/api/media?path=a.png&retry=1');
     await unmountAll();
   });
 
@@ -606,6 +663,17 @@ describe('the line on top', () => {
     expect(line()).toContain('is not running');
   });
 
+  it('stays empty when that restart is over', async () => {
+    http.mockImplementation(async () => Response.json(running));
+    restartWithToast();
+    await pass(500);
+    await goAway(HERE, nothing);
+    http.mockImplementation(async () => Response.json({ ...running, bootId: 'second' }));
+    // The restart asks every second, and here before the page asks for itself.
+    await pass(1_000);
+    expect([awayNow(), line(), connect.mock.calls.length]).toEqual([null, '', 1]);
+  });
+
   it('names the computer on another device, and never a command of that computer', async () => {
     store.set(ABOUT_KEY, JSON.stringify({ name: 'Studio', command: COMMAND }));
     await goAway(THERE, status(502));
@@ -647,6 +715,18 @@ describe('opening Dusk while it is stopped', () => {
     expect(await page?.text()).toBe(awayPage());
     http.mockImplementation(status(502));
     expect(await (await answer({}))?.text()).toContain('data-away="stopped"');
+  });
+
+  it('waits ten seconds for an answer, not as long as a browser does', async () => {
+    const late = (ms: number) => () => new Promise<Response>((done) => { setTimeout(() => done(new Response('Dusk')), ms); });
+    const opened = async (ms: number) => {
+      http.mockImplementation(late(ms));
+      const shown = answer({}).then((page) => page!.text());
+      await pass(10_000);
+      return shown;
+    };
+    expect(await opened(9_000)).toBe('Dusk');
+    expect(await opened(60_000)).toContain('data-away="silent"');
   });
 
   it('hands on every answer of Dusk itself, also a refusal', async () => {

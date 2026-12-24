@@ -79,7 +79,7 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
     [known, fetched, failed]
   );
   const retry = useCallback(() => setFailed(new Set()), []);
-  useAgainWhenBack(failed.size > 0, retry);
+  useAgainWhenBack([...failed], retry);
 
   return { items, read, stateOf, retry };
 }

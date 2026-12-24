@@ -107,9 +107,10 @@ export interface ManagedSseStream {
   /**
    * Connects now rather than at the next try. A connection that opened after `goneAt`, when Dusk was
    * last found gone, and waits for its first event is left alone: that event holds everything, and
-   * takes its time on a slow phone.
+   * takes its time on a slow phone. So is one that was started after `askedAt`, when the page asked
+   * for the sign of life that came now.
    */
-  again: (goneAt: number) => void;
+  again: (goneAt: number, askedAt: number) => void;
   stop: () => void;
 }
 
@@ -130,6 +131,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     opts.createEventSource ?? ((targetUrl: string) => new EventSource(targetUrl));
 
   let active = true;
+  let startedAt = 0;
   /** When the connection opened, while its first event is still on its way. */
   let fillingSince: number | null = null;
   let es: EventSourceLike | null = null;
@@ -170,6 +172,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     disarmWatchdog();
     es?.close();
     fillingSince = null;
+    startedAt = Date.now();
     const source = createEventSource(url);
     es = source;
     armWatchdog();
@@ -252,8 +255,8 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
   connect();
 
   return {
-    again: (goneAt) => {
-      if (fillingSince === null || fillingSince <= goneAt) reconnect();
+    again: (goneAt, askedAt) => {
+      if (startedAt < askedAt && (fillingSince === null || fillingSince <= goneAt)) reconnect();
     },
     stop: () => {
       active = false;
@@ -267,7 +270,7 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
 
 /** The live connection of an open page, with the watch that brings it back when Dusk was away. */
 export function followDusk(opts: ManagedSseStreamOptions): () => void {
-  const watch = watchDusk((goneAt) => stream.again(goneAt));
+  const watch = watchDusk((goneAt, askedAt) => stream.again(goneAt, askedAt));
   const stream = startManagedSseStream({
     ...opts,
     onDisconnectedChange: (disconnected) => {

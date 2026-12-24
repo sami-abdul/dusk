@@ -50,7 +50,8 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     }
   }, []);
 
-  useAgainWhenBack(failed, () => void load());
+  // Also when nothing failed: what the server said of the trackers meanwhile never reached this page.
+  useAgainWhenBack(true, () => void load(false, true));
 
   // The server reads the trackers on its own schedule and says so on the live stream, so this view
   // fetches only what the server already holds.

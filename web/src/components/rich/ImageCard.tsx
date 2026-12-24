@@ -211,7 +211,7 @@ export function ImageGallery({ images, className }: { images: RichImage[]; class
     setRetryCounts((current) => ({ ...current, ...Object.fromEntries(which.map((index) => [index, (current[index] ?? 0) + 1])) }));
   };
   const lost = Object.keys(failed).map(Number);
-  useAgainWhenBack(lost.length > 0, () => retry(lost));
+  useAgainWhenBack(lost, () => retry(lost));
 
   return (
     <div

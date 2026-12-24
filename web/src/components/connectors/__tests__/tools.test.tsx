@@ -257,6 +257,20 @@ describe('the list and its scan', () => {
     expect(runMachineCheck).toHaveBeenLastCalledWith(false);
   });
 
+  it('looks once more when the scan hung while Dusk came back, and the list did not', async () => {
+    const scan = held<ConnectorSetupResponse>();
+    const getSetup = vi.fn(async () => setupOf([github()])).mockRejectedValueOnce(new NoAnswerError(null));
+    const runMachineCheck = vi.fn(async () => setupOf([foundGitHub()])).mockReturnValueOnce(scan.promise);
+    const list = await open({ getSetup, runMachineCheck });
+    await act(async () => void list.tools().scan());
+    await comeBack();
+    expect(list.ids()).toEqual(['github']);
+    await act(async () => scan.refuse(new NoAnswerError(null)));
+    await settle();
+    expect(runMachineCheck.mock.calls).toEqual([[true], [true]]);
+    expect(list.tools().scanError).toBeNull();
+  });
+
   it('says that the list could not be loaded, and loads it on Try again', async () => {
     let up = false;
     const list = await open({ getSetup: vi.fn(async () => (up ? setupOf([github()]) : Promise.reject(new NoAnswerError(null)))) });
