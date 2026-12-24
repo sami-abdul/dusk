@@ -12,6 +12,7 @@ import {
   recommendedPlan,
   roomAgain,
   waitingText,
+  withRoomOf,
 } from '../plans';
 
 const [codex, claude] = candidates;
@@ -20,7 +21,7 @@ const plans = (list: MaintenanceModelCandidate[], patch: Partial<TidyingPlans> =
 const named = (id: string, plan = codex): MaintenanceModelCandidate => ({ ...plan, providerInstanceId: id, displayName: id });
 
 describe('what a card stands for', () => {
-  it('starts on the lightest model, or on the model the plan runs now', () => {
+  it('starts on the model the server names, or on the model the plan runs now', () => {
     expect(cardPick(codex, null)).toEqual(codexPick);
     expect(cardPick(claude, null)).toEqual(claudePick);
     const now = { providerInstanceId: 'codex-main', model: 'model-large', effort: 'high' };
@@ -31,7 +32,7 @@ describe('what a card stands for', () => {
     expect(cardPick(codex, { ...now, model: 'retired-model' })).toEqual(codexPick);
   });
 
-  it('keeps the thinking level a new model takes, and otherwise takes that model\'s lightest', () => {
+  it('keeps the thinking level a new model takes, and otherwise takes the one that model starts on', () => {
     expect(fitPick(codex, { ...codexPick, model: 'model-large', effort: 'medium' })).toMatchObject({ model: 'model-large', effort: 'medium' });
     expect(fitPick(codex, { ...codexPick, model: 'model-large' })).toMatchObject({ model: 'model-large', effort: 'medium' });
     expect(fitPick(claude, { ...claudePick, effort: 'high' })).toEqual(claudePick);
@@ -98,6 +99,17 @@ describe('how much is left', () => {
     expect(planRoom(planWith({ headroomPct: 0, exhausted: true, healthy: false }))).toEqual({ text: 'Out of room', pct: 0, tone: 'none' });
     expect(planRoom(planWith({ headroomPct: 40, healthy: false, note: 'Signed out in T3' }))).toEqual({ text: 'Signed out in T3', pct: null, tone: 'none' });
     expect(planRoom(planWith({ headroomPct: null, healthy: false }))).toEqual({ text: 'Cannot run now', pct: null, tone: 'none' });
+  });
+
+  it('is that of the model on the card, which may be full while the plan is not', () => {
+    const week = { ...codex.quota, headroomPct: 0, exhausted: true, healthy: false, oneModel: true };
+    const plan = { ...codex, models: codex.models.map((m) => (m.id === 'model-large' ? { ...m, quota: week } : m)) };
+    expect(planRoom(withRoomOf(plan, 'model-large'))).toEqual({ text: 'This model is out of room', pct: 0, tone: 'none' });
+    expect(withRoomOf(plan, codexPick.model)).toBe(plan);
+    expect(withRoomOf(plan, 'retired-model')).toBe(plan);
+    // The plan itself is no other plan to use meanwhile.
+    expect(waitingText(withRoomOf(plan, 'model-large'), [plan])).toBe('Tidying waits until it has room.');
+    expect(waitingText(withRoomOf(plan, 'model-large'), [plan, claude])).toBe('Until it has room, tidying uses another of your plans.');
   });
 
   it('never calls a plan without numbers out of room', () => {

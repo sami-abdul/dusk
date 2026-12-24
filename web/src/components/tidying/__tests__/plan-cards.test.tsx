@@ -80,7 +80,7 @@ describe('one card per plan', () => {
     expect(onPick).not.toHaveBeenCalled();
   });
 
-  it('picks the plan with its lightest model, or the model it runs now', async () => {
+  it('picks the plan with the model it starts with, or the model it runs now', async () => {
     const { screen, box } = await cards();
     await click(card(screen, 'codex-main'));
     expect(box.pick).toEqual(codexPick);
@@ -188,7 +188,7 @@ describe('Change model', () => {
     expect(hasAttr(screen.view(), 'data-plan-model-select')).toBe(false);
     await click(byAttr(screen.view(), 'data-plan-change'));
     await type(byAttr(screen.view(), 'data-plan-model-select'), 'model-large');
-    // Model Large takes no low effort, so it gets its own lightest.
+    // Model Large takes no low effort, so it gets the level it starts on.
     expect(box.pick).toEqual({ providerInstanceId: 'codex-main', model: 'model-large', effort: 'medium' });
     await type(byAttr(screen.view(), 'data-plan-effort-select'), 'high');
     expect(box.pick).toMatchObject({ model: 'model-large', effort: 'high' });
@@ -208,6 +208,34 @@ describe('Change model', () => {
     await click(byAttr(one.screen.view(), 'data-plan-change'));
     expect(hasAttr(one.screen.view(), 'data-plan-model-select')).toBe(false);
     expect(hasAttr(one.screen.view(), 'data-plan-effort-select')).toBe(true);
+  });
+});
+
+describe('a plan with one model whose own week is full', () => {
+  const week = { ...codex.quota, headroomPct: 0, exhausted: true, healthy: false, oneModel: true };
+  const plan = { ...codex, models: codex.models.map((m) => (m.id === 'model-large' ? { ...m, quota: week } : m)) };
+
+  it('has room until that model is picked under Change model, and has it again with another one', async () => {
+    const { screen, box } = await cards([plan, claude]);
+    expect(screen.markup()).toContain('82% left');
+    await click(card(screen, 'codex-main'));
+    await click(byAttr(screen.view(), 'data-plan-change'));
+    await type(byAttr(screen.view(), 'data-plan-model-select'), 'model-large');
+    expect(box.pick).toMatchObject({ model: 'model-large' });
+    expect(screen.markup()).toContain('This model is out of room');
+    expect(screen.markup()).toContain('Until it has room, tidying uses another of your plans.');
+    expect(screen.markup()).not.toContain('82% left');
+    await type(byAttr(screen.view(), 'data-plan-model-select'), codexPick.model);
+    expect(screen.markup()).toContain('82% left');
+    expect(screen.markup()).not.toContain('out of room');
+  });
+
+  it('says so on the card of the plan in use, also when the list was read before that pick', async () => {
+    const inUse = { ...codexPick, model: 'model-large', effort: 'high' };
+    const { screen } = await cards([plan, claude], inUse, { inUse });
+    expect(screen.markup()).toContain('Model Large · High effort');
+    expect(screen.markup()).toContain('This model is out of room');
+    expect(checked(screen)).toEqual(['codex-main']);
   });
 });
 
@@ -231,7 +259,7 @@ describe('a plan saved without a thinking level', () => {
     await type(byAttr(back.screen.view(), 'data-plan-effort-select'), '');
     expect(back.box.pick).toEqual(inUse);
 
-    // Another model starts at its own lightest level, not at a level nobody picked.
+    // Another model starts at its own level, not at one nobody picked.
     const other = await cards([codex, claude], { ...codexPick, effort: null });
     await click(byAttr(other.screen.view(), 'data-plan-change'));
     await type(byAttr(other.screen.view(), 'data-plan-model-select'), 'model-large');

@@ -7,10 +7,10 @@ import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { OnboardingStore } from '../onboarding/store.js';
 import { AutomationService, NONE_NOTE, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
-import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
+import { buildMaintenanceCandidates, listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
-import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
+import type { MaintenanceModelConfig, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 let directory: string;
 const file = (name: string) => path.join(directory, name);
@@ -329,6 +329,110 @@ describe('the list of plans setup and Settings show', () => {
     // An answer over a minute old says nothing about now.
     now = 90_000;
     expect(await room()).toBeNull();
+  });
+});
+
+/** One plan at 10:00 as T3 sends it: its models in T3's order, `*` behind its default, and how much of each limit is used. */
+function planOf(driver: string, models: string[], used: Record<string, number> = {}, inUse: MaintenanceModelConfig | null = null) {
+  const t3 = parseProviderLimits({ providers: [{
+    instanceId: 'plan', driver, enabled: true, installed: true, status: 'ready', auth: { status: 'authenticated' },
+    usageLimits: { windows: Object.entries(used).map(([id, usedPercent]) => ({ id, kind: 'weekly', label: id, usedPercent, resetsAt: '2026-12-24T09:00:00.000Z' })) },
+  }] });
+  const options = [{ id: 'effort', label: 'Effort', defaultValue: 'high', values: ['low', 'medium', 'high'].map((value) => ({ value, label: value })) }];
+  const providers = [{ ...entry('plan', driver, ''), models: models.map((name) => {
+    const id = name.replace('*', '');
+    return { id, label: id, options, ...(id === name ? {} : { isDefault: true as const }) };
+  }) }];
+  return buildMaintenanceCandidates({ providers, t3, subscriptions: [], canRun: () => true, inUse, now: Date.parse('2026-12-20T10:00:00.000Z') })[0];
+}
+const CLAUDE = ['claude-fable-5-2', 'claude-opus-5-6*', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
+
+describe('the model a plan starts with', () => {
+  it.each<[string, string, string[], string]>([
+    ['Opus 5.6 on Claude', 'claudeAgent', CLAUDE, 'claude-opus-5-6'],
+    ['GPT-6.3-Astra on Codex, though T3 marks another', 'codex', ['gpt-6.2-sol*', 'gpt-6.3-astra'], 'gpt-6.3-astra'],
+    ['that very model, though a newer one of the family is there', 'claudeAgent', ['claude-opus-6-0*', 'claude-opus-5-6'], 'claude-opus-5-6'],
+    ['the newest of the family without it', 'codex', ['gpt-6.2-sol*', 'gpt-6.2-astra', 'gpt-6.10-astra', 'gpt-6.9-astra'], 'gpt-6.10-astra'],
+    ['the default of the plan without the family', 'codex', ['gpt-6-luna', 'gpt-6.2-sol*'], 'gpt-6.2-sol'],
+    ['the first one listed where T3 marks none', 'claudeAgent', ['claude-sonnet-5-6', 'claude-haiku-5-5'], 'claude-sonnet-5-6'],
+  ])('is %s', (_, driver, models, first) => {
+    expect(planOf(driver, models)).toMatchObject({ recommendedModel: first, recommendedEffort: 'medium' });
+  });
+
+  it('is the next one T3 lists while it has no room of its own, and the first again when none has any', () => {
+    expect(planOf('claudeAgent', CLAUDE, { seven_day: 45, seven_day_opus: 100 })).toMatchObject({
+      recommendedModel: 'claude-sonnet-5-6', quota: { headroomPct: 55, healthy: true },
+    });
+    expect(planOf('claudeAgent', CLAUDE, { seven_day: 45, seven_day_opus: 100, seven_day_sonnet: 100, seven_day_haiku: 100 }).recommendedModel).toBe('claude-fable-5-2');
+    const full = planOf('claudeAgent', CLAUDE, { seven_day: 100, seven_day_opus: 100 });
+    expect(full).toMatchObject({ recommendedModel: 'claude-opus-5-6', quota: { headroomPct: 0, exhausted: true, healthy: false } });
+    expect(full.quota.oneModel).toBeUndefined();
+  });
+});
+
+describe('the room of the model tidying would run', () => {
+  const picked = (model: string): MaintenanceModelConfig => ({ providerInstanceId: 'plan', model, effort: 'high' });
+  const own = (plan: ReturnType<typeof planOf>) => Object.fromEntries(plan.models.map((m) => [m.id, m.quota?.headroomPct ?? null]));
+
+  it('leaves out the full week of another model, which only that model says of itself', () => {
+    const plan = planOf('claudeAgent', CLAUDE, { five_hour: 12, seven_day: 45, seven_day_fable: 100 });
+    expect(plan).toMatchObject({ status: 'ok', quota: { headroomPct: 55, exhausted: false, healthy: true, resetsAt: null } });
+    expect(own(plan)).toEqual({ 'claude-fable-5-2': 0, 'claude-opus-5-6': null, 'claude-sonnet-5-6': null, 'claude-haiku-5-5': null });
+    expect(plan.models[0].quota).toMatchObject({ exhausted: true, healthy: false, oneModel: true, resetsAt: '2026-12-24T09:00:00.000Z' });
+  });
+
+  it('counts the week of the model that was picked, and gives the others theirs', () => {
+    const plan = planOf('claudeAgent', CLAUDE, { seven_day: 45, seven_day_fable: 100 }, picked('claude-fable-5-2'));
+    expect(plan).toMatchObject({ status: 'limited', recommendedModel: 'claude-opus-5-6', quota: { headroomPct: 0, healthy: false, oneModel: true } });
+    expect(own(plan)).toEqual({ 'claude-fable-5-2': null, 'claude-opus-5-6': 55, 'claude-sonnet-5-6': 55, 'claude-haiku-5-5': 55 });
+    // A model the plan has no more is not what would run.
+    expect(planOf('claudeAgent', CLAUDE, { seven_day: 45 }, picked('claude-opus-4-1')).quota).toMatchObject({ headroomPct: 55 });
+    // Less room, but some, is no reason to call it full.
+    expect(planOf('claudeAgent', CLAUDE, { seven_day: 45, seven_day_opus: 80 }, picked('claude-opus-5-6')).quota).toEqual(
+      planOf('claudeAgent', CLAUDE, { seven_day: 45, seven_day_opus: 80 }).quota);
+    expect(planOf('claudeAgent', CLAUDE, { seven_day: 45, seven_day_opus: 80 }).quota).toMatchObject({ headroomPct: 20, exhausted: false, healthy: true });
+  });
+
+  it('is that of the whole plan once that is full, for every model', () => {
+    const plan = planOf('claudeAgent', CLAUDE, { five_hour: 100, seven_day: 45, seven_day_fable: 100 }, picked('claude-fable-5-2'));
+    expect(plan.quota).toMatchObject({ headroomPct: 0, exhausted: true });
+    expect(plan.quota.oneModel).toBeUndefined();
+    expect(own(plan)).toEqual({ 'claude-fable-5-2': null, 'claude-opus-5-6': null, 'claude-sonnet-5-6': null, 'claude-haiku-5-5': null });
+  });
+
+  it('leaves out a used-up limit on spending beside the plan', () => {
+    expect(planOf('claudeAgent', CLAUDE, { five_hour: 12, seven_day: 45, monthly_spend: 100 }).quota).toMatchObject({ headroomPct: 55, healthy: true });
+    expect(planOf('codex', ['gpt-6.3-astra'], { primary: 30, secondary: 38, individual: 100 }).quota).toMatchObject({ headroomPct: 62, healthy: true });
+  });
+
+  it('decides where a run goes, and says that only the picked model is full', async () => {
+    let fable = 100;
+    const said = (): T3ProviderLimits[] => parseProviderLimits({ providers: [
+      { instanceId: 'claude-main', driver: 'claudeAgent', enabled: true, status: 'ready', auth: { status: 'authenticated' }, usageLimits: { windows: [
+        { id: 'seven_day', kind: 'weekly', label: 'Weekly', usedPercent: 20 }, { id: 'seven_day_fable', kind: 'weekly', label: 'Fable', usedPercent: fable }] } },
+      { instanceId: 'codex-main', driver: 'codex', enabled: true, status: 'ready', auth: { status: codexAuth }, usageLimits: { windows: [] } },
+    ] });
+    let codexAuth = 'authenticated';
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [
+        { ...entry('claude-main', 'claudeAgent', ''), models: ['claude-fable-5-2', 'claude-opus-5-6'].map((id) => ({ id, label: id, options: [] })) },
+        entry('codex-main', 'codex', 'gpt-6.3-astra')] }),
+      t3Limits: async () => said(), listSubscriptions: () => [], canRun: () => true, t3TtlMs: 0,
+    });
+    const store = new Store(':memory:');
+    const automation = new AutomationService(store, config(), () => ({}) as never, planner);
+    automation.update({ provider: 'claude-main', model: 'claude-fable-5-2' }, { profile: t3ProfileOnDisk(config()) });
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'codex-main' });
+    expect(automation.settings.providerNote).toMatch(/^Claude is out of room for the model you picked, so tidying used Codex this time\./);
+    codexAuth = 'unauthenticated';
+    expect(await automation.choosePlan()).toMatchObject({ provider: '' });
+    expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain('Claude is out of room for the model you picked');
+    // The full week of a model that is not picked stops nothing.
+    automation.update({ provider: 'claude-main', model: 'claude-opus-5-6' }, { profile: t3ProfileOnDisk(config()) });
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'claude-main', model: 'claude-opus-5-6' });
+    fable = 0;
+    automation.update({ provider: 'claude-main', model: 'claude-fable-5-2' }, { profile: t3ProfileOnDisk(config()) });
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'claude-main', model: 'claude-fable-5-2' });
   });
 });
 
