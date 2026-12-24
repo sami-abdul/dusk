@@ -1,4 +1,4 @@
-import { getActionableHealthSummary, isPutAway, THREAD_STATES } from '@dusk/shared';
+import { getActionableHealthSummary, isPutAway, sortOpenCards, THREAD_STATES } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -271,18 +271,18 @@ export function CommandPalette({
     });
 
     const wsLabels = new Map(snapshot.workspaces.map((ws) => [ws.id, ws.label]));
+    const wsName = (ws: string) => wsLabels.get(ws) ?? ws;
     const trackerById = new Map(snapshot.trackers.map((t) => [t.id, t]));
     const inScope = (ws: string) => workspaceFilter === 'all' || ws === workspaceFilter;
     const withWsLabel = (ws: string, sublabel: string) => {
-      const wsLabel = wsLabels.get(ws) ?? ws;
       if (workspaceFilter !== 'all' && ws !== workspaceFilter) {
-        return `${wsLabel} · ${sublabel}`;
+        return `${wsName(ws)} · ${sublabel}`;
       }
       return sublabel;
     };
 
     const cardsThatAre = (...states: CardStatus[]) => snapshot.cards.filter((c) =>
-      states.includes(c.status) && (!q || cardText(c, trackerById, wsLabels.get(c.workspace)).includes(q)));
+      states.includes(c.status) && (!q || cardText(c, trackerById, wsName(c.workspace)).includes(q)));
     const hasItInItsName = (c: InboxCard) => `${cardHeadline(c)} ${c.threadTitle ?? ''}`.toLowerCase().includes(q);
     const hitsOf = (cards: InboxCard[]): PaletteResult[] => {
       // First those of the workspace on the screen, and of these the ones that have the words in their name.
@@ -314,7 +314,7 @@ export function CommandPalette({
     ];
     for (const w of orderedWorkstreams) {
       const { environmentName: machine, stale } = w as Partial<Source>;
-      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${wsLabels.get(w.workspace) ?? ''}`.toLowerCase().includes(q)) {
+      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${wsName(w.workspace)}`.toLowerCase().includes(q)) {
         threads.push({
           id: w.id,
           group: 'Thread',
@@ -347,7 +347,7 @@ export function CommandPalette({
       ...activeComms.filter((cm) => !inScope(cm.workspace)),
     ];
     for (const cm of orderedComms) {
-      const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${wsLabels.get(cm.workspace) ?? ''}`.toLowerCase();
+      const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${wsName(cm.workspace)}`.toLowerCase();
       if (!q || hay.includes(q)) {
         messages.push({
           id: cm.id,
@@ -382,7 +382,7 @@ export function CommandPalette({
     // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
     const later = q ? cardsThatAre('snoozed') : [];
     const groups = [
-      out, hitsOf(cardsThatAre('open')), hitsOf(later.filter(hasItInItsName)), threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
+      out, hitsOf(sortOpenCards(cardsThatAre('open'))), hitsOf(later.filter(hasItInItsName)), threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
       messages, health, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
     ];
     return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];

@@ -1,7 +1,7 @@
 import { act, Children, isValidElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getActionableHealthSummary, LIST_CUT } from '@dusk/shared';
+import { getActionableHealthSummary, LIST_CUT, TEXT_GAP } from '@dusk/shared';
 import { CommandPalette } from '@/components/CommandPalette';
 import { healthEntries } from '@/components/health/health-words';
 import { cardOfThread, cardText } from '@/lib/card-search';
@@ -171,6 +171,16 @@ describe('the command palette', () => {
     expect(Object.keys(shown())).toEqual(['Pay for the checkout redesign', 'Checkout redesign', 'Send the letter']);
   });
 
+  it('lists the open cards as the Inbox does, and finds them by the ID of a workspace without a name', async () => {
+    const cards = [
+      card('Older', 'open', { workspace: 'side-lab', askCreatedAt: '2026-12-10T09:00:00.000Z' }),
+      card('High', 'open', { workspace: 'side-lab', priority: 'high', askCreatedAt: '2026-12-11T09:00:00.000Z' }),
+    ];
+    await open([], [], { cards });
+    await typeWords('side-lab');
+    expect(Object.keys(shown())).toEqual(['High', 'Older']);
+  });
+
   it('says how a thread stands in words, and claims nothing of one whose machine is away', async () => {
     const thread = {
       id: 'w', title: 'Tax rounding', workspace: 'work', status: 'waiting_others', activeProvider: 'claude-studio', environmentName: 'Studio',
@@ -228,17 +238,22 @@ describe('what a card is found by', () => {
       .toEqual(['waits', 'later', 'newest', undefined]);
   });
 
-  it('leads from a thread to the first card that waits in the order of the server, not to the one that changed last', () => {
+  it('leads from a thread to the card that waits at the top of the list, not to the first of the server or the one that changed last', () => {
     const cards = [
-      card('urgent', 'open', { threadId: 't', updatedAt: '2026-12-10T09:00:00.000Z' }),
-      card('touched', 'open', { threadId: 't', updatedAt: '2026-12-20T09:00:00.000Z' }),
+      card('older', 'open', { threadId: 't', askCreatedAt: '2026-12-10T09:00:00.000Z' }),
+      card('high', 'open', { threadId: 't', priority: 'high', askCreatedAt: '2026-12-11T09:00:00.000Z' }),
+      card('touched', 'open', { threadId: 't', askCreatedAt: '2026-12-12T09:00:00.000Z', updatedAt: '2026-12-25T09:00:00.000Z' }),
     ];
-    expect(cardOfThread(cards, 't')?.id).toBe('urgent');
+    expect(cardOfThread(cards, 't')?.id).toBe('high');
   });
 
-  it('is not the note that the server puts after a long closed card', () => {
-    const text = cardText(card('Tax rounding', 'done', { body: `Up or down?${LIST_CUT}` }), new Map());
-    expect(text).toContain('up or down?');
-    expect(text).not.toContain('archive');
+  it('is not the workspace that an alert is filed under, because an alert names none', () => {
+    expect(cardText(card('Linear does not work', 'open', { source: 'health' }), new Map(), 'Studio')).not.toContain('studio');
+  });
+
+  it('is not what the server writes where it cut a long text', () => {
+    const text = cardText(card('Tax rounding', 'done', { body: `Look at this.${TEXT_GAP}Up or down?${LIST_CUT}` }), new Map());
+    expect(text).toContain('look at this.\nup or down?');
+    expect(text).not.toContain('truncated');
   });
 });
