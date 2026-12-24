@@ -293,6 +293,34 @@ describe('Slice 2 — Web timeline SSE refresh, polling across progress updates,
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fetchPage).toHaveBeenCalledTimes(5);
   });
+
+  it('waits for the next poll from the last read, and draws only what a read changed', async () => {
+    vi.useFakeTimers();
+    const activeRun: ActiveRunInfo = { runId: 'run-1', status: 'running', startedAt: '2026-12-19T12:00:00.000Z' };
+    let text = 'I start.';
+    const fetchPage = vi.fn(async () => ({ messages: [makeMsg({ id: 'm-1', text })], activeRun }));
+    const states: TimelineSnapshotState[] = [];
+    const ctrl = createThreadTimelineController({ threadId: 'th-pace', pollIntervalMs: 2500, fetchPage, onChange: (next) => states.push(next) });
+    ctrl.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([fetchPage.mock.calls.length, states.length]).toEqual([1, 1]);
+
+    // The agent writes, and the server says so at once each time.
+    for (const [read, next] of [[2, 'I read.'], [3, 'I read on.']] as const) {
+      await vi.advanceTimersByTimeAsync(2400);
+      text = next;
+      notifyTimelineUpdated({ threadIds: ['th-pace'], dbChanged: false, updatedAt: '2026-12-19T12:00:10.000Z' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchPage).toHaveBeenCalledTimes(read);
+      expect(states.at(-1)!.messages[0].text).toBe(next);
+    }
+    // It uses its tools for a while, so nothing new is there to read.
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect([fetchPage.mock.calls.length, states.length]).toEqual([6, 3]);
+    ctrl.dispose();
+  });
 });
 
 describe('Slice 2 — Dashed queued bubbles vs solid sent bubbles & live working indicator', () => {

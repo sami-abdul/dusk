@@ -126,6 +126,12 @@ export class SyncEngine {
   environmentAlerts?: () => InboxCard[];
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
+  /**
+   * What this computer's T3 last said of each of its threads over the link: a number that changes with everything
+   * their conversations show, or null for a thread the link does not hold. Null as a whole while there is no link
+   * or it is silent, so T3 may have changed without a word.
+   */
+  environmentNews?: () => ((threadId: string) => number | null) | null;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
@@ -266,6 +272,16 @@ export class SyncEngine {
         // ignore listener errors
       }
     }
+  }
+
+  /**
+   * Tells open pages which conversations changed with T3's database. The link to this computer's T3 has said it of
+   * the threads it holds, so only other threads with a card are in question. Without the link any thread is.
+   */
+  private tellConversations(threadIds: string[], dbChanged: boolean, updatedAt = new Date().toISOString()): void {
+    const newsOf = dbChanged ? this.environmentNews?.() : null;
+    if (newsOf) threadIds = [...new Set([...threadIds, ...this.store.listOpenT3ThreadIds().filter((id) => newsOf(id) === null)])];
+    if (threadIds.length > 0 || (dbChanged && !newsOf)) this.emitTimelineUpdated({ threadIds, dbChanged, updatedAt });
   }
 
   /**
@@ -1207,9 +1223,7 @@ export class SyncEngine {
         // T3 wrote only what asks do not depend on, such as a step of a running thread. An open
         // thread view still hears that T3 changed, so its timeline refreshes.
         if (currentSig !== null) this.lastT3DbSignature = currentSig;
-        if (dbChanged) {
-          this.emitTimelineUpdated({ threadIds: [], dbChanged: true, updatedAt: new Date().toISOString() });
-        }
+        this.tellConversations([], dbChanged);
         return { ran: false, changed: dbChanged, dbChanged, changedThreadIds: [] };
       }
       this.t3Kept.start(mark, files);
@@ -1407,13 +1421,7 @@ export class SyncEngine {
         before.coverageSig !== after.coverageSig;
 
       if (snapshotChanged) this.announce();
-      if (changedThreadIds.length > 0 || dbChanged) {
-        this.emitTimelineUpdated({
-          threadIds: changedThreadIds,
-          dbChanged,
-          updatedAt: nowIso,
-        });
-      }
+      this.tellConversations(changedThreadIds, dbChanged, nowIso);
       const changed = snapshotChanged || changedThreadIds.length > 0 || dbChanged;
       // Pending requests read on their own, and an older T3 cannot answer them, so only the history
       // read decides whether the pass read T3. A thread whose details failed is listed apart.
@@ -2130,13 +2138,7 @@ export class SyncEngine {
     this.lastSyncedAt = nowIso;
     this.store.setMeta('last_synced_at', nowIso);
     this.announce();
-    if (changedThreadIds.length > 0 || dbChanged) {
-      this.emitTimelineUpdated({
-        threadIds: changedThreadIds,
-        dbChanged,
-        updatedAt: nowIso,
-      });
-    }
+    this.tellConversations(changedThreadIds, dbChanged, nowIso);
   }
 
   reapplyRules(): void {

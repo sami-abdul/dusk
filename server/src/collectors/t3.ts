@@ -3178,8 +3178,11 @@ async function runT3SqlDetailed<T>(
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
   const together = columns && await readTogether(config, { query, columns, maxRows: clampedMaxRows }, async (all, rows) => {
-    const answer = await startReader(config, all, rows, ms);
-    return answer.error === null ? answer.rows : null;
+    const { rows: answered, error } = await startReader(config, all, rows, ms);
+    if (error === null) return answered;
+    // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
+    noteHistoryRead(config, false);
+    return null;
   });
   const answer = together ? { rows: together, error: null, stderr: '' } : await startReader(config, query, clampedMaxRows, ms);
   if (answer.error === null) {
@@ -3425,6 +3428,11 @@ function t3Files(config: RuntimeConfig): { signature: string; writtenAt: number 
     }
   }
   return parts.length > 0 ? { signature: parts.join('|'), writtenAt } : null;
+}
+
+/** When T3 last wrote to its database, by the clock of this computer. */
+export function t3WrittenAt(config: RuntimeConfig): number | null {
+  return t3Files(config)?.writtenAt ?? null;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -258,6 +258,7 @@ const READER = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+fs.appendFileSync(path.join(__dirname, 'starts'), '.');
 if (fs.existsSync(path.join(__dirname, 'broken'))) {
   process.stderr.write('t3-history: SQLite: database is locked');
   process.exit(2);
@@ -313,6 +314,10 @@ export function ownHistory(id = 'studio') {
     /** The reader stops reading, or reads again. */
     breaks: () => writeFileSync(path.join(dir, 'broken'), ''),
     works: () => rmSync(path.join(dir, 'broken'), { force: true }),
+    /** How often the reader was started. */
+    starts: () => statSync(path.join(dir, 'starts'), { throwIfNoEntry: false })?.size ?? 0,
+    /** T3 writes something that no card or conversation shows, now or so many milliseconds from now. */
+    stores: (inMs = 0) => utimesSync(path.join(dir, 'statev2.sqlite'), new Date(Date.now() + inMs), new Date(Date.now() + inMs)),
   };
 }
 

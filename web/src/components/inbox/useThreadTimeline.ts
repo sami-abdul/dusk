@@ -158,27 +158,30 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     epoch,
   });
 
-  const emit = () => {
-    if (!disposed) {
-      opts.onChange?.(getState());
-    }
+  /** What the page shows, so a read that brought nothing new draws nothing again. */
+  let shown = '';
+  const emit = ({ always = true } = {}) => {
+    const next = JSON.stringify(getState());
+    if (disposed || (!always && next === shown)) return;
+    shown = next;
+    opts.onChange?.(getState());
   };
 
-  const syncPolling = () => {
+  /** `afterRead` counts the wait from now, so a read that news brought takes the place of the next poll. */
+  const syncPolling = (afterRead = false) => {
     const shouldPoll = Boolean(
       !disposed &&
         threadId &&
         (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply || unanswered)
     );
-    if (shouldPoll) {
-      if (pollTimer === null) {
-        pollTimer = setInterval(() => {
-          void refresh();
-        }, pollIntervalMs);
-      }
-    } else if (pollTimer !== null) {
+    if (pollTimer !== null && (afterRead || !shouldPoll)) {
       clearInterval(pollTimer);
       pollTimer = null;
+    }
+    if (shouldPoll && pollTimer === null) {
+      pollTimer = setInterval(() => {
+        void refresh();
+      }, pollIntervalMs);
     }
   };
 
@@ -250,8 +253,8 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
         loaded = true;
         epoch += 1;
       }
-      syncPolling();
-      emit();
+      syncPolling(true);
+      emit({ always: false });
     } catch (err) {
       if (disposed || gen !== readGeneration) return;
       unanswered = err instanceof NoAnswerError;
@@ -259,7 +262,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
         error = 'initial';
         state = 'error';
       } else if (!unanswered) error = 'refresh';
-      syncPolling();
+      syncPolling(true);
       emit();
     } finally {
       finishRead(gen);

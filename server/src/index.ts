@@ -57,12 +57,14 @@ import {
   t3DraftCheck,
   type DispatchedReplyRecord,
   type DraftCheck,
+  type ThreadTimelineResult,
   extractDraftBlocks,
   findOwnT3Message,
   getT3DbChangeSignature,
   getThreadSingleMessage,
   getThreadTimelineMessages,
   getThreadTimelineMessagesWithMeta,
+  t3FilesAtRest,
   hashReplyText,
   isAuthFollowUp,
   isExplicitAuthCompletion,
@@ -83,6 +85,7 @@ import {
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
+import { KeptConversations } from './kept-conversations.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
@@ -3633,6 +3636,9 @@ export async function createApp(opts?: {
     return { ok: true, threadId: res.threadId, threadLink, snapshot };
   });
 
+  const conversations = new KeptConversations<ThreadTimelineResult>((threadId) => ({
+    files: t3FilesAtRest(config), news: sync.environmentNews?.()?.(threadId) ?? null,
+  }));
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
     if (!isValidThreadId(threadId)) {
@@ -3649,33 +3655,34 @@ export async function createApp(opts?: {
       : beforeId === undefined ? new Date(beforeMs).toISOString() : query?.before;
     const badCursor = beforeId !== undefined &&
       (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId));
-    // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
-    const [msgExclusion, timeline] = await Promise.all([
-      checkThreadExclusionStatus(config, threadId),
-      badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
-    ]);
-    if (msgExclusion === 'unavailable') {
+    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
+    const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
+    const conversation = await conversations.get(threadId, which, async () => {
+      // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
+      const [exclusion, timeline] = await Promise.all([
+        checkThreadExclusionStatus(config, threadId),
+        badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
+      ]);
+      if (exclusion !== 'allowed') return exclusion;
+      if (!timeline) return 'failed';
+      const messages = await attributeTimelinePage(config, threadId, timeline.messages, limit, receipts);
+      return { messages: await restoreTimelineLinks(config, threadId, messages), activeRun: timeline.activeRun };
+    });
+    if (conversation === 'unavailable') {
       return reply.code(503).send({
         error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
       });
     }
-    if (msgExclusion === 'excluded') {
+    if (conversation === 'excluded') {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
     if (badCursor) return reply.code(400).send({ error: 'Invalid thread history cursor' });
-    if (timeline === null) {
+    if (conversation === 'failed') {
       // The CLI does not redact credentials. Never use its full text as a timeline fallback.
       return reply.code(502).send({ error: 'Failed to load thread messages' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
-    const messages = await attributeTimelinePage(config, threadId, timeline.messages, limit, receipts);
-    return {
-      ok: true,
-      threadId,
-      messages: await restoreTimelineLinks(config, threadId, messages),
-      activeRun: timeline.activeRun,
-    };
+    return { ok: true, threadId, ...conversation };
   });
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
