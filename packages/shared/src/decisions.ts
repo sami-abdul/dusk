@@ -323,15 +323,20 @@ export function sentWords(to: string | null, text: string, changed = false): str
   return changed ? `${sent}this text: “${text.trim()}”` : `${sent}your text “${startOf(text)}”`;
 }
 
+/** The number that the person sees on an item: the one that the agent gave it. Null when a plan read that it gave none. */
+export const shownNumber = ({ itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number): number | null =>
+  (reading ? reading.number : itemNumber ?? index + 1);
+
 /**
  * How a reply says which item it is for: by the number that the agent gave it, or by the agent's own words where it has none
  * or shares it. '' for the only one.
  */
 export function itemPrefix(
-  { itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number, several: boolean
+  item: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number, several: boolean
 ): string {
+  const { reading } = item;
   if (!several && !reading?.oneOfSeveral) return '';
-  const number = reading ? reading.number : itemNumber ?? index + 1;
+  const number = shownNumber(item, index);
   if (number !== null && !reading?.sharesNumber) return `${number}. `;
   return `${number === null ? 'On' : `${number},`} “${startOf(reading!.quote)}”${reading!.nth ? ` (${reading!.nth})` : ''}: `;
 }

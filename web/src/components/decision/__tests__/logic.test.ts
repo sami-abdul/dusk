@@ -791,7 +791,7 @@ describe('stored drafts', () => {
     });
 
     it('is not lost to numbers that make no sense', () => {
-      const stored = JSON.stringify({ ...draftOf({ 1: { choice: 'override', text: 'Five' } }), numbers: ['x', null] });
+      const stored = JSON.stringify({ ...draftOf({ 1: { choice: 'override', text: 'Five' } }), numbers: ['x', 'y'] });
       expect(parseStoredDraft(stored, 'msg_2').note).toBe('2. Five');
     });
   });
@@ -1029,7 +1029,7 @@ describe('a question that the plan read', () => {
   });
 
   it('loses no text that the person changed: with other answers sent, after a refusal, and in storage', () => {
-    const items = [read('Rename it?', { answers: [{ label: 'Yes', says: 'Yes.', ...ANSWERS }] }), read('Send Nora the text', { answers: [SENT], brings: [TEXT] })];
+    const items = [read('Rename it?', { answers: [{ label: 'Yes', says: 'Yes.', ...ANSWERS }] }), read('Send Nora the text', { number: 4, answers: [SENT], brings: [TEXT] })];
     const rows = rowsOf(items);
     const draft: DecisionDraft = { ...emptyDraft('msg_1'), note: 'thanks', rows: {
       0: { ...chosenAs(rows[0].presses[0]), text: '' }, 1: { ...chosenAs(rows[1].presses[0]), text: '', changed: 'We take both.' },
@@ -1045,7 +1045,11 @@ describe('a question that the plan read', () => {
     expect(refused(items, 'reading-1').rows[1]).toMatchObject({ choice: 'offered', offered: 0, changed: 'We take both.' });
     // Another reading: chosen anew, with the text still in its place, or in the reply box when that is gone.
     expect(refused(items, 'reading-2').rows[1]).toMatchObject({ choice: null, changed: 'We take both.' });
-    expect(refused([items[0], read('Send Nora the text')], 'reading-2')).toMatchObject({ rows: {}, note: '2. We take both.' });
+    expect(refused([items[0], read('Send Nora the text', { number: 4 })], 'reading-2')).toMatchObject({ rows: {}, note: '4. We take both.' });
+    // The agent gave it no number, so it knows none.
+    expect(refused([items[0], read('Send Nora the text', { number: null })], 'reading-2')).toMatchObject({ rows: {}, note: 'We take both.' });
+    const later = (now: NeedsOperatorItem[]) => parseStoredDraft(storedDraft({ ...draft, note: '' }, now), 'msg_2').note;
+    expect([later(items), later([items[0], read('Send Nora the text', { number: null })])]).toEqual(['4. We take both.', 'We take both.']);
   });
 
   it('says the time of the agent beside the own one, only where the two clocks differ', () => {

@@ -3,6 +3,7 @@ import { doneAnswerText } from '@dusk/shared/decision-policy';
 import { movesAway } from '@dusk/shared/moves';
 import type { NeedsOperatorItem } from '../types.js';
 import { numberedAnswers } from './numbered.js';
+import { itemsOf } from './question.js';
 
 const item = (ask: string, defaultAction = ''): NeedsOperatorItem =>
   ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
@@ -127,5 +128,23 @@ describe('Lines with the numbers of the items', () => {
     const asked = card([{ ...item('Which colour?'), itemNumber: 2 }, { ...item('How many seats?'), itemNumber: 4 }]);
     expect(read('2. blue\n4. 12', asked)).toEqual({ isWhole: true, 1: 'blue', 2: '12' });
     expect(read('1. blue', asked)).toBeNull();
+  });
+
+  it('takes no line for a number that two items have, and does not count them by their place', () => {
+    const asked = card([item('Which colour?'), { ...item('Which finish?'), itemNumber: 3 }, { ...item('How many seats?'), itemNumber: 3 }]);
+    expect(read('1. blue', asked)).toEqual({ isWhole: true, 1: 'blue' });
+    for (const text of ['3. matt', '2. matt', '1. blue\n3. matt']) expect(read(text, asked)).toBeNull();
+  });
+
+  it('goes by the numbers in the message where a plan has read it, also when an item has none there', () => {
+    const readAs = (ask: string, number: number | null) => ({ ...item(ask), reading: {
+      kind: 'ask' as const, number, oneOfSeveral: true, about: '', quote: ask, open: true, answers: [], default: null, brings: [], missing: null, priority: 'normal' as const,
+    } });
+    const asked = card([readAs('Which finish?', 2), readAs('How many seats?', 3)]);
+    expect(read('2. matt\n3. 12', asked)).toEqual({ isWhole: true, 1: 'matt', 2: '12' });
+    expect(read('1. matt', asked)).toBeNull();
+    expect(read('1. matt', card([readAs('Which finish?', null), readAs('How many seats?', 3)]))).toBeNull();
+    expect(itemsOf(asked).map(({ number }) => number)).toEqual([2, 3]);
+    expect(itemsOf(card([readAs('Which finish?', null), readAs('How many seats?', 1)])).map(({ number, shown }) => [number, shown])).toEqual([[1, null], [2, 1]]);
   });
 });

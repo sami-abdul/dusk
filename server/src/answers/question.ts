@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { hashDecisionItem } from '@dusk/shared/decisions';
+import { hashDecisionItem, shownNumber } from '@dusk/shared/decisions';
 import { endOfPersonDay, momentOf, personClock, personTimeZone, personToday } from '../person-time.js';
 import type { InboxCard } from '../types.js';
 import type { Verdict } from './readings.js';
@@ -165,16 +165,19 @@ export const safeWords = (text: string, isPasswordAsked = false) => withoutPassw
 /** Whether nothing that may be a password has to be left out of these words. */
 export const saysAll = (text: string) => !safeWords(text).includes(LEFT_OUT);
 
-/** The items of an ask as the plan sees them, by the numbers the person sees. An ask without a list of items is one item. */
+/**
+ * The items of an ask as the plan sees them, by the numbers the person sees, or by their place when one of those is missing or
+ * there twice. An ask without a list of items is one item.
+ */
 export function itemsOf({ items, summary, recommendedDefault }: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'>) {
   if (!items.length) {
     const defaultAction = recommendedDefault ?? '';
-    return [{ index: 0, number: 1, mark: hashDecisionItem({ ask: summary, defaultAction }), ask: summary, context: null, default: recommendedDefault }];
+    return [{ index: 0, number: 1, shown: 1, mark: hashDecisionItem({ ask: summary, defaultAction }), ask: summary, context: null, default: recommendedDefault }];
   }
-  const numbers = items.map((item, index) => item.itemNumber ?? index + 1);
-  const isClear = new Set(numbers).size === numbers.length;
+  const shown = items.map(shownNumber);
+  const isClear = !shown.includes(null) && new Set(shown).size === shown.length;
   return items.map((item, index) => ({
-    index, number: isClear ? numbers[index] : index + 1, mark: hashDecisionItem(item),
+    index, number: isClear ? shown[index]! : index + 1, shown: shown[index], mark: hashDecisionItem(item),
     ask: item.ask, context: item.context ?? null, default: item.hasDefault ? item.defaultAction : null,
   }));
 }

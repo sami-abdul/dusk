@@ -64,19 +64,20 @@ function linesOf(text: string): Map<number, string> | null {
 /**
  * What a person answered in lines with the numbers of the items, one for each: "1. yes", "2. the blue one". Such a line
  * needs nobody to read it. One that puts its item off, moves it, asks something or could mean something else is left to a plan.
- * Null for a message that says anything beside such lines, or has a number that the card does not have.
+ * Null for a message that says anything beside such lines, or has a number that the card does not have, or has twice.
  */
 export function numberedAnswers(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string,
   writtenAt = new Date().toISOString()): NumberedAnswers | null {
   const own = ownWords(text);
-  const items = new Map(itemsOf(ask).map((item) => [item.number, item]));
-  const [only, ...others] = items.keys();
+  const all = itemsOf(ask);
+  const [only, ...others] = all;
   // Whoever moves the only thing there is needs no number for it.
-  const lines = linesOf(own) ?? (!others.length && (movesAway(own) || heldUntil(own, writtenAt)) && !own.includes('\n') ? new Map([[only, own]]) : null);
-  if (!lines || [...lines.keys()].some((number) => !items.has(number))) return null;
+  const lines = linesOf(own) ?? (!others.length && (movesAway(own) || heldUntil(own, writtenAt)) && !own.includes('\n') ? new Map([[only.shown, own]]) : null);
+  const itemOf = (number: number | null) => all.filter(({ shown }) => shown === number);
+  if (!lines || [...lines.keys()].some((number) => itemOf(number).length !== 1)) return null;
   const said: NumberedAnswers = { settled: new Map(), moved: new Map(), leftOpen: [], held: [], isWhole: false };
   for (const [number, words] of lines) {
-    const item = items.get(number)!;
+    const [item] = itemOf(number);
     const isMove = movesAway(words);
     if (isHold(words)) said.held.push(item.index);
     if (!isMove && isAnswer(item, words, isTheirs(ask, item))) said.settled.set(item.index, safeWords(words));

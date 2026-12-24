@@ -19,6 +19,7 @@ import {
   putOffWords,
   readDefaultNote,
   requiresExplicitAnswer,
+  shownNumber,
   stepAsksForWords,
   BROUGHT_NAMES,
   type AskItem,
@@ -192,10 +193,14 @@ export function withoutAgain(draft: DecisionDraft): DecisionDraft {
 const written = ({ choice, text, changed }: RowDraft): string[] =>
   [choice === 'override' || choice === null ? text : '', changed ?? ''].filter((words) => words.trim() !== '');
 
+/** The number that each question of a card shows, or null where it shows none. */
+type Numbers = readonly (number | null)[];
 /** Everything typed for a card, piece by piece: what was written for each item, with its number when there are several, and then the note. */
-const typedPieces = ({ rows, note }: Pick<DecisionDraft, 'rows' | 'note'>, items: readonly Pick<NeedsOperatorItem, 'itemNumber'>[]): string[] => [
-  ...Object.entries(rows).flatMap(([index, row]) => written(row)
-    .map((words) => (items.length > 1 ? `${items[Number(index)]?.itemNumber ?? Number(index) + 1}. ${words}` : words))),
+const typedPieces = ({ rows, note }: Pick<DecisionDraft, 'rows' | 'note'>, numbers: Numbers): string[] => [
+  ...Object.entries(rows).flatMap(([index, row]) => {
+    const number = numbers[Number(index)];
+    return written(row).map((words) => (numbers.length > 1 && number !== null ? `${number ?? Number(index) + 1}. ${words}` : words));
+  }),
   note,
 ].filter(Boolean);
 /** The same as one text. */
@@ -351,8 +356,8 @@ function describeItem(
   const moved = item.needed?.saidBy === 'person' ? item.needed : null;
   const row: RowModel = {
     index,
-    number: reading?.number ?? item.itemNumber ?? index + 1,
-    numbered: !reading || reading.number !== null,
+    number: shownNumber(item, index) ?? index + 1,
+    numbered: shownNumber(item, index) !== null,
     ask: item.ask,
     context: item.context?.trim() ? item.context.trim() : null,
     defaultAction,
@@ -859,8 +864,8 @@ interface ConflictedDraft {
   currentDraft: DecisionDraft;
   previousDraft?: DecisionDraft | null;
   submittedDecisions?: DecisionSelection[];
-  /** The items it answers, for their numbers. */
-  submittedItems?: readonly Pick<NeedsOperatorItem, 'itemNumber'>[];
+  /** The numbers of the questions it answers. */
+  submittedNumbers?: Numbers;
   refreshedCard: Pick<InboxCard, 'kind' | 'status' | 'askMessageId' | 'items' | 'metadata' | 'askReading'>;
 }
 
@@ -874,7 +879,7 @@ interface ConflictedDraft {
  *   the ask changed, the card closed, or another window answered that item.
  */
 export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): DecisionDraft {
-  const { currentDraft, previousDraft, submittedDecisions = [], submittedItems, refreshedCard } = args;
+  const { currentDraft, previousDraft, submittedDecisions = [], submittedNumbers, refreshedCard } = args;
   const askMessageId = refreshedCard.askMessageId ?? null;
   const sameAsk = !previousDraft || (previousDraft.askMessageId ?? null) === askMessageId;
   const rows = rowsThatStillFit({ ...args, submittedDecisions: sameAsk ? submittedDecisions : [] });
@@ -887,10 +892,11 @@ export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): Deci
 
   const refused = Object.fromEntries(submittedDecisions.map(({ index, choice, overrideText = '' }) =>
     [index, choice === 'offered' ? { choice, text: '', changed: overrideText } : { ...previousDraft?.rows[index], choice, text: overrideText }]));
-  const itemsThen = submittedItems ?? refreshedCard.items;
+  const numbers = refreshedCard.items.map(shownNumber);
+  const numbersThen = submittedNumbers ?? numbers;
   const since = typedText({ ...currentDraft, rows: placeless(currentDraft.rows) },
-    (currentDraft.askMessageId ?? null) === askMessageId ? refreshedCard.items : itemsThen);
-  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: previousDraft?.note ?? '' }, itemsThen)
+    (currentDraft.askMessageId ?? null) === askMessageId ? numbers : numbersThen);
+  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: previousDraft?.note ?? '' }, numbersThen)
     .filter((piece) => !`\n${since}\n`.includes(`\n${piece.trim()}\n`));
   const note = [back.join('\n'), since].filter(Boolean).join('\n\n');
 
@@ -1263,11 +1269,11 @@ export function sendsWords(rows: RowModel[], selections: DecisionSelection[], { 
 
 /** A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. */
 export const storedDraft = (draft: DecisionDraft, items: InboxCard['items']): string =>
-  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map((item, index) => item.itemNumber ?? index + 1) }) });
+  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map(shownNumber) }) });
 
-/** The questions a stored draft was written for, as far as `typedText` needs them. */
-export const questionsOf = ({ numbers }: { numbers?: unknown }): { itemNumber?: number }[] =>
-  (Array.isArray(numbers) ? numbers : []).map((number) => (Number.isInteger(number) ? { itemNumber: number } : {}));
+/** The numbers of the questions that a stored draft was written for. */
+export const numbersOf = ({ numbers }: { numbers?: unknown }): Numbers =>
+  (Array.isArray(numbers) ? numbers : []).map((number: unknown, index) => (number === null || Number.isInteger(number) ? number as number | null : index + 1));
 
 /** A stored draft, read back defensively: storage can hold anything. `question` is the hash of the words the card has now. */
 export function parseStoredDraft(raw: string | null, askMessageId: string | null, question: string | null = null): DecisionDraft {
@@ -1308,7 +1314,7 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     // A draft written against an older ask answers questions that are no longer on the card, so its choices
     // go. Everything typed stays as the note, marked, each answer with the number of its question.
     if ((parsed.askMessageId ?? null) !== askMessageId || (question && answers && answers !== question)) {
-      const kept = typedText({ rows, note }, questionsOf(parsed));
+      const kept = typedText({ rows, note }, numbersOf(parsed));
       const askChanged = mark === 'reply' || mark === 'again' ? 'reply' : 'text';
       return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged } : emptyDraft(askMessageId);
     }
