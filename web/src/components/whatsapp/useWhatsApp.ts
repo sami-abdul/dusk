@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND } from '@dusk/shared/brand';
 import type { WhatsAppChat, WhatsAppSelection, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { ApiError } from '@/lib/api';
+import { tellElsewhere } from '@/lib/away';
 import { restartServer, type RestartStep } from '@/lib/restart-api';
 import { whatsappApi, type WhatsAppApi } from '@/lib/whatsapp-api';
 import { keepOrder, NO_PICKS, samePicks } from './chat-picks';
@@ -252,6 +253,12 @@ export function useWhatsApp({
   const state = view?.status.state;
   const settled = state === 'not_mac' || state === 'not_connected' || (state === 'ready' && (view?.chats?.length ?? 0) > 0);
   const away = restarting?.phase === 'restarting' || restarting?.phase === 'away';
+  // The panel says how the restart goes, so the line on top of the page does not.
+  useEffect(() => {
+    if (!away) return;
+    tellElsewhere(true);
+    return () => tellElsewhere(false);
+  }, [away]);
   const lost = problem !== null && !problem.ofPress;
   const waits = busy !== null || away || (view !== null && (!open || (settled && !lost)));
   useEffect(() => {

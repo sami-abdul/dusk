@@ -47,10 +47,8 @@ interface InboxViewProps {
   /** Opens Settings on the tidying plan picker. */
   onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
-  sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
-  onRetryConnection?: () => void;
   /** In-card suggestions to connect a tool a card mentions. */
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
@@ -442,10 +440,8 @@ export function InboxView({
   onOpenHealth,
   onOpenTidyingPlan,
   onBusyChange,
-  sseDisconnected = false,
   providerCatalog = [],
   onRefreshCatalog,
-  onRetryConnection,
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
@@ -924,7 +920,7 @@ export function InboxView({
             </div>
           </div>
         ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} comms={snapshot.comms} stamp={snapshot.syncedAt} offline={sseDisconnected}
+          <EnvironmentCard key={activeCard.id} card={activeCard} comms={snapshot.comms} stamp={snapshot.syncedAt}
             onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
         ) : activeCard ? (
           <CardDetail
@@ -948,10 +944,8 @@ export function InboxView({
             onOpenTidyingPlan={onOpenTidyingPlan}
             onBusyChange={setDetailBusy}
             onBack={() => setMobileDetailOpen(false)}
-            sseDisconnected={sseDisconnected}
             providerCatalog={providerCatalog}
             onRefreshCatalog={onRefreshCatalog}
-            onRetryConnection={onRetryConnection}
             connectorNudges={connectorNudges}
             onOpenComms={onOpenComms}
             onOpenConnectors={onOpenConnectors}

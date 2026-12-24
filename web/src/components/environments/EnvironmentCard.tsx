@@ -19,6 +19,7 @@ import { closedReason } from '@/lib/closed-reason';
 import { draftOfCard } from '@/lib/comms-people';
 import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
 import { askKey, openThread, type Source } from '@/lib/environments-api';
+import { useCanReach } from '@/lib/reach';
 import type { CommsItem, DashboardSnapshot, InboxCard, Priority, ReplyFailure } from '@/lib/types';
 
 // crypto.randomUUID is unavailable on an HTTP LAN origin.
@@ -135,16 +136,16 @@ const NO_DRAFTS: readonly CommsItem[] = [];
 /** A card closes with its draft, and what was typed is kept, so there is nothing left to do here. */
 const nothing = () => {};
 
-export function EnvironmentCard({ card, comms = NO_DRAFTS, stamp = '', offline = false, onBack, onSnapshot }: {
+export function EnvironmentCard({ card, comms = NO_DRAFTS, stamp = '', onBack, onSnapshot }: {
   card: InboxCard;
   /** Every conversation of the snapshot. The draft that this card is about is one of them. */
   comms?: readonly CommsItem[];
   /** Changes with every sync. */
   stamp?: string;
-  offline?: boolean;
   onBack(): void; onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
   const source = card.metadata.environment as Source;
+  const online = useCanReach();
   const message = useMemo(() => draftOfCard(card, comms), [card, comms]);
   const waiting = useMemo(() => new Set(comms.filter(isPendingDraft).map(({ id }) => id)), [comms]);
   // What was typed is kept for Undo and a later look, in the place where the full card keeps it: this
@@ -211,7 +212,7 @@ export function EnvironmentCard({ card, comms = NO_DRAFTS, stamp = '', offline =
       : <div className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{card.body}</div>}
     {!source.signIn && !source.request && card.status === 'open' && <>
       {message && <DraftComposer key={draftConfirmKey(message)} item={message} waiting={waiting} to={message.contact} account={null}
-        offline={offline} stamp={stamp} onSnapshot={onSnapshot} onConfirmed={nothing} onUnsaved={nothing} />}
+        offline={!online} stamp={stamp} onSnapshot={onSnapshot} onConfirmed={nothing} onUnsaved={nothing} />}
       {state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
         : <div className="mt-auto space-y-3">
           {state === 'stays open' && <p role="status">Sent to {source.environmentName}. This card stays open.</p>}
