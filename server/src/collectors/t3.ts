@@ -508,7 +508,7 @@ function evaluateDecisionDeferralUnquoted(message: string): {
     return { deferred: false, hasDeferralCue: false };
   }
   let unquoted = message.replace(NO_WAIT_RE, ' ');
-  if (!hasDecisionDeferralCue(unquoted)) return { deferred: false, hasDeferralCue: false };
+  if (unquoted !== message && !hasDecisionDeferralCue(unquoted)) return { deferred: false, hasDeferralCue: false };
   // What follows a second thought counts. When that neither decides nor asks to wait, what stands before it does.
   for (const { 0: thought, index } of [...unquoted.matchAll(SECOND_THOUGHT_RE)].slice(-4).reverse()) {
     if (opensWithDecision(unquoted.slice(index + thought.length))) return { deferred: false, hasDeferralCue: true };
