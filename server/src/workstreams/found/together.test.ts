@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { busy, but, type Ids } from '../../__tests__/made-up-plan.js';
-import { apart, source, thread } from '../../__tests__/made-up-work.js';
+import { apart, row as project, source, thread } from '../../__tests__/made-up-work.js';
 import { pass, Plan } from '../../__tests__/picked-plan.js';
 import { Store } from '../../db.js';
 import type { WorkstreamsChanged } from '../../types.js';
@@ -160,6 +160,21 @@ describe('what the person changes in a list that a plan sorted', () => {
     await stands(picture());
   });
 
+  it('leaves one that the person wrote about by itself, also when the text brings in more than was in it', async () => {
+    const life = busy();
+    const { machines: [one], board } = life;
+    found.stop();
+    await live({
+      ...life, board: [...board, project('linear:linearProjects', 'Winter sale', 'Contoso', [['CO-1', 'Pick the goods']])],
+      machines: [{ ...one, threads: [...one.threads, thread('px', 'Why is the list empty?', { id: 'empty', made: 3 })] }],
+    }, better);
+    const ids = () => ['Winter sale', 'Bookings'].map(id);
+    const before = ids();
+    found.change(before[0], { context: 'The repository northwind/px-mobile is part of it.', contextWas: null });
+    expect([ids(), ['Winter sale', 'Bookings'].map((name) => row(name).places.some((place) => place.id === PHONE))]).toEqual([before, [true, false]]);
+    await stands(picture());
+  });
+
   it('takes along over that border what works for a loose thread that the plan had put into it', async () => {
     const life = apart();
     const { machines: [one] } = life;
@@ -248,6 +263,30 @@ describe('a group that the person made', () => {
     isRight('Budget', 'Lisbon trip', 'Pension', 'Savings');
     // The plan reads one group too.
     expect(plan.now.ids.sent.groups.map((one) => one.name).filter((one) => ['Money', 'Finances'].includes(one))).toEqual([name]);
+  });
+
+  it('keeps what titles put under its first name when the person calls it otherwise and goes on with that', async () => {
+    // No answer of the plan knows it yet.
+    const { made } = found.change(id('Lisbon trip'), { newGroup: 'Money' });
+    for (const title of ['Budget', 'Rent']) await begin('home', `Money / ${title}`, { made: 1 });
+    found.changeGroup(made!, { name: 'Finances' });
+    for (const title of ['Loans', 'Savings']) await begin('home', `Finances / ${title}`, { made: 1 });
+    for (const then of [restart, () => ask((all) => all.same()), restart, restart]) {
+      expect([names(), group('Finances')]).toEqual([{ ...SORTED, Personal: ['Taxes 2026'], Finances: ['Budget', 'Lisbon trip', 'Loans', 'Rent', 'Savings'] }, made]);
+      await then();
+    }
+  });
+
+  it('is the one that the plan means by a name like it, and not by one with another number', async () => {
+    found.changeGroup(group('Retail'), { name: 'Shops' });
+    for (const title of ['Lamps', 'Rugs', 'Vases', 'Clocks']) await begin('home', title, { made: 1 });
+    await ask((all) => but(all, [
+      ...['Lamps', 'Rugs'].map((name) => ({ name, group: 'N1', has: [all.row(name)] })), ...['Vases', 'Clocks'].map((name) => ({ name, group: 'N2', has: [all.row(name)] })),
+    ], [{ id: 'N1', name: 'Shop' }, { id: 'N2', name: 'Shop 2' }]));
+    for (let i = 0; i < 2; i++) {
+      expect(names()).toEqual({ Personal: SORTED.Personal, Northwind: SORTED.Northwind, Shops: ['Lamps', 'Newsletter', 'Online shop', 'Rugs'], 'Shop 2': ['Clocks', 'Vases'] });
+      await restart();
+    }
   });
 
   it('takes nothing of one that is found later, when their names differ in a number alone', async () => {
