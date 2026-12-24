@@ -194,6 +194,9 @@ export const t3ProjectSchema = z.object({
   workspace: z.string(),
   defaultProvider: nullableText,
   defaultModel: nullableText,
+  defaultOptions: z.record(z.string(), z.string()).optional(),
+  environmentId: z.string().optional(),
+  worktree: z.boolean().optional(),
 }) satisfies z.ZodType<T3Project>;
 
 export const t3CoverageSchema = z.object({

@@ -52,6 +52,12 @@ export interface ThreadLink {
   rel?: 'noopener noreferrer';
 }
 
+/** Opens it as a press on a link does. */
+export function follow({ href, target }: ThreadLink): void {
+  if (target) window.open(href, target, 'noopener,noreferrer');
+  else window.location.assign(href);
+}
+
 export interface OpenThread {
   /** Null where nothing would open it from here. Then there is no button. */
   link: ThreadLink | null;
