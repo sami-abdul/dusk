@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import { isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp, parseClosingBlock } from '../collectors/t3.js';
+import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
+import type { InboxCard } from '../types.js';
+
+// The person approves a default to wait like every other default. The agent then knows that it can leave the matter so.
+
+const cardOf = (closing: string, kind: InboxCard['kind'] = 'decision') => ({
+  id: 'card', kind, askMessageId: 'ask', items: parseClosingBlock(`NEEDS YOU\n${closing}`)!.items, metadata: {},
+}) as unknown as InboxCard;
+const send = (card: InboxCard, decisions: DecisionSelectionInput[]) => validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions }, '');
+const agree = (index: number, words: string): DecisionSelectionInput => ({ index, choice: 'default', expectedDefaultAction: words });
+
+const SHOP = cardOf([
+  'Needs operator: Which banner goes up?', 'Default: the winter one',
+  'Needs operator: Which three texts go live? Reply "accept A, B and C", or "no" to any one.', 'Default: wait, because a text on the page is seen at once.',
+  'Needs operator: Change the price rule? Reply "change it" or "no change".', 'Default: none',
+  'Needs operator: Which day for the photos?', 'Default: Monday',
+  'Needs operator: Who writes the newsletter?', 'Default: wait until Friday, then I ask Dana',
+].join('\n'));
+
+describe('the default of a question, also when it is to wait', () => {
+  it('is taken for each of several questions, and answers it', () => {
+    const answer = send(SHOP, [
+      agree(0, 'the winter one'), agree(1, 'wait, because a text on the page is seen at once.'), agree(2, 'none'), agree(3, 'Monday'),
+      agree(4, 'wait until Friday, then I ask Dana'),
+    ]);
+    expect(answer).toMatchObject({ ok: true, allResolved: true });
+    expect(answer.ok && answer.message.split('\n')).toEqual([
+      '1. Default: the winter one',
+      'Item 2: your default is fine: wait, because a text on the page is seen at once. Leave it so and ask again only when something changes.',
+      'Item 3: your default is fine: none. Leave it so and ask again only when something changes.',
+      '4. Default: Monday',
+      '5. Default: wait until Friday, then I ask Dana',
+    ]);
+    const one = send(SHOP, [agree(1, 'wait, because a text on the page is seen at once.')]);
+    expect(one).toMatchObject({ ok: true, allResolved: false, nextAnsweredDecisions: { items: { 1: { choice: 'default' } } } });
+  });
+
+  it('is refused when the agent changed it since, and when there is none', () => {
+    for (const words of ['wait', '', undefined]) {
+      expect(send(SHOP, [{ index: 1, choice: 'default', expectedDefaultAction: words }])).toMatchObject({ ok: false, status: 409 });
+    }
+    expect(send(cardOf('Needs operator: Which banner goes up?'), [agree(0, '')])).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it('answers a sign-in without saying that it was done, and what happens later by itself keeps its extra step', () => {
+    const [waits, later] = ['none, I wait for you', 'wait until 18:00, then I use the old token']
+      .map((line) => cardOf(`Needs operator: Sign in to the package registry again.\nDefault: ${line}`, 'auth_grant'));
+    const answer = send(waits, [agree(0, 'none, I wait for you')]);
+    expect(answer).toMatchObject({ ok: true, allResolved: true, message: 'Your default is fine: none, I wait for you. Leave it so and ask again only when something changes.' });
+    expect(send(later, [agree(0, 'wait until 18:00, then I use the old token')])).toMatchObject({ ok: false, status: 400 });
+    expect(send(later, [{ index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction: '' }]))
+      .toMatchObject({ ok: true, allResolved: false, message: 'I approve the plan. Wait for me to complete this step.' });
+  });
+
+  it('keeps the extra step of a default that writes to somebody later by itself', () => {
+    const [writes, cannot] = ['wait until Friday, then I send the email to Dana', 'wait, because an email to Dana cannot be taken back']
+      .map((line) => cardOf(`Needs operator: Is the text for the newsletter good?\nDefault: ${line}`));
+    expect(send(writes, [agree(0, 'wait until Friday, then I send the email to Dana')])).toMatchObject({ ok: false, status: 400 });
+    expect(send(writes, [{ index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction: '' }])).toMatchObject({ ok: true, allResolved: false });
+    expect(send(cannot, [agree(0, 'wait, because an email to Dana cannot be taken back')])).toMatchObject({ ok: true, allResolved: true });
+  });
+
+  it('is an answer for another Dusk that reads the thread, whatever the agent wrote in it', () => {
+    for (const words of ['wait', 'Wait for your answer.', 'leave it open', 'wait, the sign-in is done only by you']) {
+      const card = cardOf(`Needs operator: Merge pull request 214?\nDefault: ${words}`);
+      const answer = send(card, [agree(0, words)]);
+      if (!answer.ok) throw new Error(answer.error);
+      expect([isGeneralFollowUp(answer.message), isAuthFollowUp(answer.message), isExplicitAuthCompletion(answer.message)], words).toEqual([false, false, false]);
+    }
+  });
+});

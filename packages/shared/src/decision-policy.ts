@@ -1,3 +1,5 @@
+import type { NeedsOperatorItem } from './types.js';
+
 // Shared by the T3 collector, cached decision validation and the browser.
 const REFERENCE_ONLY = /^(?:(?:use|take|follow|apply|do|go\s+with|pick|choose|select|keep|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|default)\s+){0,2}(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|(?:options?|choices?|items?|steps?|proposals?|recommendations?|actions?|plans?|changes?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i;
 
@@ -34,7 +36,7 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
 
 // "Wait", "none", "I will hold", "do nothing": what follows is group 1.
 const WAITING =
-  /^(?:(?:please|kindly|just|simply|i|we|the|agent|will|shall|am|are|is|i'll|we'll|i'm|we're)\s+)*(?:wait|waits|waiting|await|awaiting|hold|holds|holding|pause|pausing|stop|stops|stopping|none|nothing|no default|n\s*\/\s*a|not applicable|no[- ]?op|tbd|undecided|do nothing|keep|leave|stay|remain|not|do not|don't|won't)(?![\w-])(.*)$/i;
+  /^(?:(?:please|kindly|just|simply|i|we|the|agent|will|shall|am|are|is|i'll|we'll|i'm|we're)\s+)*(?:wait|waits|waiting|await|awaiting|hold|holds|holding|pause|pausing|stop|stops|stopping|none|nothing|no default|(?:(?:take|make) )?no (?:(?:further|additional|more|other) )?(?:actions?|changes?)|n\s*\/\s*a|not applicable|no[- ]?op|tbd|undecided|do nothing|keep|leave|stay|remain|not|do not|don't|won't)(?![\w-])(.*)$/i;
 const ONLY_WAITS = /\b(?:you|your|operator|i hear|further notice|for now)\b/i;
 const NAMES_A_TIME = /\d|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight|then)\b/i;
 const BEFORE_A_REASON = /[,.;:]\s+(?:(?:because|since|as)\s+)?|\s+[\u2013\u2014-]+\s+(?:because\s+)?|\s+\((?:because\s+)?|\s+(?:because|since)\s+/i;
@@ -66,8 +68,37 @@ export function readDefaultNote(raw: string | null | undefined): DefaultNote | n
   const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /(?<![\s.)])[\s.)]+$/ : /(?<![\s.])[\s.]+$/, '');
   if (!reason) return null;
   const explained = /\b(?:because|since|as)\s+$/i.test(cut[0]);
-  return !explained && (GOES_ON.test(reason) || AGENT_ACTS.test(reason)) ? own : { waits: true, text: reason };
+  const goesOn = GOES_ON.test(reason) || (AGENT_ACTS.test(reason) && !onlyRests(reason));
+  return !explained && goesOn ? own : { waits: true, text: reason };
 }
+
+/** Nothing happens by such a line: "wait", "I wait for you", "none, because main is red". */
+const onlyRests = (text: string): boolean => !proposedDefaultAction(text) && (readDefaultNote(text)?.waits ?? true);
+
+/** "n/a", "tbd" and "no default" say that there is none. */
+const SAYS_NONE = /^(?:n\s*\/\s*a|not applicable|tbd|to\s+be\s+(?:decided|determined)|undecided|no default)\b/;
+
+export interface OwnDefault {
+  /** The default line as the agent wrote it. */
+  text: string;
+  /** Nothing happens by it. False for "wait until 18:00, then use the small plan" and for "use the defaults above". */
+  rests: boolean;
+}
+
+/**
+ * A default that names no step to approve, such as "wait" or "none, because main is red". The person can agree with it
+ * all the same. Null when the default is a step, and when there is none.
+ */
+export function ownDefault(item: Pick<NeedsOperatorItem, 'hasDefault' | 'defaultAction' | 'defaultNote'>): OwnDefault | null {
+  const line = item.hasDefault ? item.defaultAction.trim() : '';
+  const text = line || (item.defaultNote ?? '').trim();
+  if (!text || proposedDefaultAction(line) || SAYS_NONE.test(bareAction(text))) return null;
+  return { text, rests: onlyRests(text) };
+}
+
+/** What the agent reads when the person agrees with its default to wait. It never says that something was done. */
+export const agreesToWait = (text: string, itemNumber: number | null): string =>
+  `${itemNumber === null ? 'Your' : `Item ${itemNumber}: your`} default is fine: ${text.replace(/[\s.]+$/, '')}. Leave it so and ask again only when something changes.`;
 
 const SUBORDINATE_CONDITION_PREFIX =
   /^(?:(?:when(?!\s+(?:should|shall|can|could|would|will|do|does|did|is|are|was|were)\b)|if|once|after|before|while|as\s+soon\s+as|provided(?:\s+that)?|assuming(?:\s+that)?)\s+[^,?;!]+,\s*)+/i;
@@ -112,7 +143,7 @@ const NEED_VALUE_RE =
 const UNSPECIFIED_ONE_OF_RE =
   /\b(?:approve|pick|choose|select|decide(?:\s+on)?|use|go\s+with|deploy|merge|ship|enable|run|send|apply|keep|adopt|take)\s+(?:one|either)\s+of\b/i;
 
-// Never allow blind bare "Approve" ("Approved. Please proceed.") or blind "Take default" when the
+// Never allow blind bare "Approve" ("Approved. Please proceed.") or blind "Approve default" when the
 // ask only refers back to unshown defaults, options, or proposed steps from an earlier message/discussion or "above".
 const IMPLICIT_REFERENCE_APPROVAL_RE =
   /\b(?:approve|confirm|accept|take|use|follow|apply|go\s+with|proceed\s+with|sign\s+off\s+on)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|other)\s+){0,2}(?:defaults?|options?|choices?|items?|steps?|proposals?|recommendations?|changes?|actions?|plans?)\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)(?:\s+above)?|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4})\b|\b(?:approve|confirm|accept|go\s+with|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining)\s+)*(?:defaults?|proposed\s+steps?|proposed\s+options?|recommended\s+options?)\s*[?.!]*$/i;

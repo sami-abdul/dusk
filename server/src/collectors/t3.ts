@@ -8,7 +8,7 @@ import {
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
@@ -115,9 +115,10 @@ export function classifyDefaultAction(
   };
 }
 
-/** The default line as the agent wrote it, when it proposes no action but says more than "wait". */
+/** The default line as the agent wrote it, when it proposes no step. */
 function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem, 'defaultNote'> {
-  return readDefaultNote(rawDef) ? { defaultNote: rawDef!.trim().slice(0, 500) } : {};
+  const own = proposedDefaultAction(rawDef) ? null : ownDefault({ defaultAction: '', defaultNote: rawDef });
+  return own ? { defaultNote: own.text.slice(0, 500) } : {};
 }
 
 function splitInlineNumbered(text: string): string[] | null {
@@ -291,7 +292,7 @@ function extractBodyNumberedDecisions(
       const own = itemDeadline(wording, rawDefault, anchorIso);
       // A question that names no time takes the closing lines' one, when they speak for it: with the
       // default it takes or the note it takes over, or with a deadline for every answer.
-      const takesClosing = defInfo.hasDefault || (rawDefault === null && Boolean(closingNote));
+      const takesClosing = defInfo.hasDefault || (rawDefault === null && readDefaultNote(closingNote) !== null);
       const closing = takesClosing ? { deadlinePkt: closingDeadlinePkt, deadlineAt: closingDeadlineAt } : answersBy;
 
       parsed.push({
@@ -540,8 +541,12 @@ const EXPLICIT_AUTH_COMPLETION_BODY_RE =
 const EXPLICIT_AUTH_BODY_PREFILTER_RE =
   /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|filed|requested|submitted|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
 
+/** What the person says in a reply that agrees with a default to wait: the agent's own words in it are not theirs. */
+const personsWords = (message: string): string =>
+  normalizeSpaces(message).replace(/\bdefault is fine: .{1,600}? Leave it so and ask again only when something changes\./gi, 'default is fine.');
+
 export function isExplicitAuthCompletion(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (!text || (text.length <= 32 && /^see the attached files\.?$/i.test(text))) return false;
   const matched =
     (text.length <= 160 && EXPLICIT_AUTH_COMPLETION_FULL_RE.test(text)) ||
@@ -662,7 +667,7 @@ const STATUS_OR_PROGRESS_PROMPT_RE =
  * "Use PostgreSQL. What else do you need?", or "Use PostgreSQL. Any update on the rest?".
  */
 export function isGeneralFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (text.length <= 20 && /^(?:status|updates?)[.!]*$/i.test(text)) return true;
   if (
     /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark)\b/i.test(
@@ -687,7 +692,7 @@ export function isGeneralFollowUp(message: string): boolean {
 }
 
 export function isAuthFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (isGeneralFollowUp(text)) return true;
   if (NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(text)) return true;
   if (/\b(?:expir(?:ed|ing)|timed? out|no longer works?|does(?:n't| not) work)\b/i.test(text)) return true;
