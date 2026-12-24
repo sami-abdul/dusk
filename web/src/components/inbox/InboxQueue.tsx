@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
 import { useFinger } from '@/hooks/useMediaQuery';
+import { useHandIn } from '@/hooks/useSteadyPlaces';
 import { formatLocalTime, tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
 import { closedAt, howClosed } from '@/lib/closed-reason';
@@ -501,12 +502,7 @@ export function InboxQueue({
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
   const filtered = filter !== '|';
   const listKey = `${placeKey}|${filter}`;
-  const hand = useRef({ pointer: false, touch: false, focus: false });
-  const handIs = useCallback((part: Partial<typeof hand.current>) => {
-    const { pointer, touch, focus } = Object.assign(hand.current, part);
-    onHand?.(pointer || touch || focus ? Date.now() : null);
-  }, [onHand]);
-  useEffect(() => () => onHand?.(null), [onHand]);
+  const hand = useHandIn(onHand);
 
   const nothingToday =
     statusTab === 'open' && !filtered && cards.length > 0 && sections !== null &&
@@ -535,17 +531,7 @@ export function InboxQueue({
       data-inbox-queue
       aria-label="Needs you queue"
       inert={covered || undefined}
-      onPointerMove={({ pointerType }) => { if (pointerType !== 'touch') handIs({ pointer: true }); }}
-      onPointerLeave={() => handIs({ pointer: false })}
-      onWheel={() => handIs({ pointer: true })}
-      onTouchStart={() => handIs({ touch: true })}
-      onTouchEnd={() => handIs({ touch: false })}
-      onTouchCancel={() => handIs({ touch: false })}
-      onKeyDown={() => handIs({ focus: true })}
-      onFocus={() => handIs({ focus: true })}
-      onBlur={({ currentTarget, relatedTarget }) => {
-        if (!currentTarget.contains(relatedTarget as Node | null)) handIs({ focus: false });
-      }}
+      {...hand}
       className={cn(
         hiddenOnMobile ? 'hidden lg:flex' : 'flex',
         'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'
