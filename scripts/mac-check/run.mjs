@@ -81,8 +81,9 @@ async function once(wanted, round, expected) {
   macs = macs.filter((job) => job.conclusion !== 'skipped');
   if (macs.length === 0) stop(`This run asked for no Mac. Its page says why: ${url}`);
   download(id, path.join(folder, `${round}`), url);
-  // A job that got no Mac did nothing. Then the whole run was cancelled, with the parts on other Macs.
-  return { url, commit, stopped, short: macs.some((job) => job.steps.length === 0) };
+  // patience.mjs stops the whole run when a Mac did not come for 13 minutes. A person who stops it does that sooner.
+  const waited = (job) => Date.parse(job.completedAt) - Date.parse(job.startedAt);
+  return { url, commit, stopped, short: macs.some((job) => job.steps.length === 0 && waited(job) > 12 * 60_000) };
 }
 
 /** Fetches what the parts left. A result that is there and does not arrive must not count as none. */

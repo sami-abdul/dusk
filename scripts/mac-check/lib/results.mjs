@@ -28,7 +28,7 @@ export function readResults(folder, expected, { attempt, stopped = false } = {})
     for (const point of points) if (point.state === 'failed') failed.push({ part, ...point });
     if (finished) continue;
     unfinished.push(part);
-    if (!stopped) failed.push({ part, title: points.length > 0 ? `it broke off after ${points.length} points` : 'it left no result', saw: 'GitHub had no free machine for it, or it was stopped. The page of the run says which.' });
+    if (!stopped) failed.push({ part, title: points.length > 0 ? `it broke off after ${points.length} points` : 'it left no result', saw: 'Its time was up, its machine went away, or the run could not be planned. The page of the run says which.' });
   }
   const points = [...results.values()].flatMap((result) => result.points);
   const ok = points.filter((point) => point.state === 'ok').length;

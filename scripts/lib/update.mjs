@@ -53,14 +53,15 @@ function whatIsNamed(name) {
   return saved;
 }
 
-/** Tells of the file that a browser saved last while this name was taken, such as dusk-2.tar or dusk (1).tar.gz. */
+/** Tells of a file that was saved after this one. While a name is taken, a browser saves dusk-2.tar or dusk (1).tar.gz. */
 function savedLater(named) {
-  if (!named) return '';
-  const ending = /\.(?:tar\.gz|tgz|tar|zip)$/i;
-  const stem = path.basename(named).replace(ending, '');
-  const number = (name) => (ending.test(name) && name.startsWith(stem) ? Number(/^(?:-| ?\()(\d+)\)?$/.exec(name.replace(ending, '').slice(stem.length))?.[1] ?? 0) : 0);
-  const last = fs.readdirSync(path.dirname(named)).filter(number).toSorted((a, b) => number(b) - number(a))[0];
-  return last ? `\nA later file is there too: ${path.join(path.dirname(named), last)}` : '';
+  if (!named || !fs.statSync(named).isFile()) return '';
+  const folder = path.dirname(named);
+  const plain = (name) => name.replace(/(?:-\d+| ?\(\d+\))?\.(?:tar\.gz|tgz|tar|zip)$/i, '');
+  const saved = (name) => fs.statSync(path.join(folder, name), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  const its = path.basename(named);
+  const [last] = fs.readdirSync(folder).filter((name) => plain(name) !== name && plain(name) === plain(its)).toSorted((a, b) => saved(b) - saved(a));
+  return last && saved(last) > saved(its) ? `\nA later file is there too: ${path.join(folder, last)}` : '';
 }
 
 async function findNext(p, named, given, here) {

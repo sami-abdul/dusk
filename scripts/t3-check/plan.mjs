@@ -13,7 +13,7 @@ if (!/^[0-9a-f]{40}$/.test(commit ?? '')) {
   console.error('Name a commit by its full 40 characters.');
   process.exit(2);
 }
-/** A check that was stopped left an open status, which is no answer. */
+/** A check that was stopped before a point failed left an open status, which is no answer. */
 const answered = () => JSON.parse(execFileSync('gh', ['api', `repos/${GITHUB_REPOSITORY}/commits/${commit}/status`], { encoding: 'utf8', timeout: 30_000 }))
   .statuses.some(({ context, state }) => context === STATUS && state !== 'pending');
 const jobs = GITHUB_EVENT_NAME === 'schedule' && answered() ? [] : JOBS;

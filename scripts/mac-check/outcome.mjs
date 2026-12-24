@@ -12,8 +12,9 @@ const [folder, wanted = ''] = process.argv.slice(2);
 const { GITHUB_REPOSITORY, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_STEP_SUMMARY, GH_TOKEN, MACS, RUN_URL, STOPPED } = process.env;
 // A run that could not even be planned names no parts, and has to answer for all of them.
 const parts = names(wanted).length > 0 ? names(wanted) : PARTS;
-// When a Mac did not come, what an earlier attempt of the run left is no answer to this one.
-const outcome = readResults(folder, parts, { stopped: STOPPED === 'true', attempt: MACS === 'cancelled' ? GITHUB_RUN_ATTEMPT : undefined });
+// When a Mac did not come or somebody stopped the run, what an earlier attempt of it left is no answer to this one.
+const stopped = STOPPED === 'true';
+const outcome = readResults(folder, parts, { stopped, attempt: stopped || MACS === 'cancelled' ? GITHUB_RUN_ATTEMPT : undefined });
 const { failed, line } = outcome;
 console.log(`${line}\n${failed.map(({ part, title }) => `  ${part}: ${title}`).join('\n')}`);
 
