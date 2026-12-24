@@ -34,7 +34,7 @@ const SUFFIX = new Set('lab hq inc co ltd llc gmbh ag io app dev team org group 
 const PRIVATE = new Set('personal private privat home life me family'.split(' '));
 
 /** How well two names say one group: 2 for the same, 1 for "Northwind" and "northwind-labs", 0 for two groups. */
-function likeness(a: readonly string[], b: readonly string[]): number {
+export function likeness(a: readonly string[], b: readonly string[]): number {
   const [short, long] = a.join('').length <= b.join('').length ? [a, b] : [b, a];
   const text = short.join('');
   if (!text) return 0;

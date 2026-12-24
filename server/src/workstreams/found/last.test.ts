@@ -127,6 +127,43 @@ describe('a second look', () => {
     expect(inside('Patient app').threads).toEqual(['Northwind: Patient app']);
   });
 
+  it('leaves a thread with the client that its new title names', async () => {
+    const { result } = await askPlan(busy(), (ids) => ids.same());
+    const given = busy();
+    const { machines: [one] } = given;
+    const retitled = { ...given, machines: [{ ...one, threads: [...one.threads.filter(({ title }) => !title.startsWith('Contoso')), thread('sw', 'Northwind / Newsletter', { id: 'news', made: 12 })] }] };
+    const { list } = await askPlan(retitled, () => null, { last: result.last, ask: silent });
+    expect(list.Northwind).toContain('Newsletter');
+  });
+
+  it('keeps a row of a client in a group that the person names in a title since then', async () => {
+    const { result } = await askPlan(busy(), (ids) => but(ids, ['Newsletter', 'Lisbon trip'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Writing' }]));
+    const given = busy();
+    const { machines: [one] } = given;
+    const { list } = await askPlan({ ...given, machines: [{ ...one, threads: [...one.threads, thread('home', 'Writing / Blog', { made: 9 })] }] }, () => null, { last: result.last, ask: silent });
+    expect(list.Writing).toEqual(['Lisbon trip', 'Newsletter']);
+  });
+
+  it('lets the plan bring a row back to its client once other work fills it', async () => {
+    const { result } = await askPlan(busy(), (ids) => but(ids, ['Newsletter', 'Lisbon trip'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Writing' }]));
+    const given = busy();
+    const { machines: [one] } = given;
+    const grown = { ...given, machines: [{ ...one, threads: [...one.threads, ...['spring', 'summer', 'autumn'].map((name) => thread('sw', `Contoso / Newsletter: ${name}`, { made: 5 }))] }] };
+    const { list } = await askPlan(grown, (ids) => but(ids, [{ name: 'Newsletter', group: ids.group('Contoso'), has: [ids.row('Newsletter')] }]), { last: result.last });
+    expect(list.Contoso).toEqual(['Newsletter', 'Shop']);
+  });
+
+  it('sends nothing of a hidden group when new titles make one of the same name', async () => {
+    const one = await askPlan(busy(), (ids) => but(ids, ['Taxes 2026', 'Lisbon trip'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Family' }]));
+    const two = await askPlan(busy(), (ids) => but(ids, [], [{ id: ids.group('Family'), name: 'Home life' }]), { last: one.result.last });
+    const { key } = two.sorted.groups.find(({ name }) => name === 'Home life')!;
+    const given = busy();
+    const { machines: [studioMac] } = given;
+    const grown = { ...given, machines: [{ ...studioMac, threads: [...studioMac.threads, ...['Garden', 'Kitchen'].map((name) => thread('home', `Home life / ${name}`, { made: 9 }))] }] };
+    const { question } = await askPlan(grown, (ids) => ids.same(), { last: two.result.last, hidden: new Set([key]) });
+    expect(JSON.stringify(dataOf(question))).not.toMatch(/taxes|lisbon|home life|garden|kitchen/i);
+  });
+
   it('sends nothing of a group that the person hid, whatever the plan called it since', async () => {
     const one = await askPlan(busy(), (ids) => but(ids, ['Taxes 2026', 'Lisbon trip'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Family' }]));
     const two = await askPlan(busy(), (ids) => but(ids, [], [{ id: ids.group('Family'), name: 'Home life' }]), { last: one.result.last });

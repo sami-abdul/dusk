@@ -1,7 +1,8 @@
 import { NUMBER_RE, sendable } from '../../comms/summaries.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../../services/automation-llm.js';
 import { DAY, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
-import { nameKey } from './names.js';
+import { likeness } from './groups.js';
+import { keyWords } from './names.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import { sharing, type PlaceShare, type Share } from './shares.js';
 import type { Slices } from './slices.js';
@@ -99,13 +100,16 @@ export function owning(workstreams: readonly Pick<SortedWorkstream, 'places'>[])
   return ({ id, part, main }) => part !== null || main === true || holders.get(id) === 1;
 }
 
-/** Tells whether the settings file, or else its owner, says that a place is one of a group that the person hid. */
+/**
+ * Tells whether the settings file, or else its owner, says that a place is one of a group that the person hid. The key of
+ * a group that Dusk found has the name that it had first, whatever a plan calls it now.
+ */
 function hiding(work: Work, { sorted, hidden }: Pick<Asked, 'sorted' | 'hidden'>): (id: string) => boolean {
-  const names = new Set(sorted.groups.filter(({ key }) => hidden.has(key)).map(({ name }) => nameKey(name)));
+  const names = sorted.groups.filter(({ key }) => hidden.has(key)).flatMap(({ key, name }) => [name, key.replace(/^found:/, '')]).map((name) => keyWords(name));
   return (id) => {
     const place = work.places.get(id);
     if (!place || place.setting !== null) return hidden.has(place?.setting ?? '');
-    return place.kind === 'repository' && names.has(nameKey(place.name.split('/')[0]));
+    return place.kind === 'repository' && names.some((name) => likeness(name, keyWords(place.name.split('/')[0])) > 0);
   };
 }
 

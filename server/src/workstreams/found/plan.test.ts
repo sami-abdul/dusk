@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askPlan, busy, but, BY_RULES, dice, FILED, held, studio, type Ids } from '../../__tests__/made-up-plan.js';
+import { askPlan, busy, but, BY_RULES, dice, FILED, held, studio, workspace, type Ids } from '../../__tests__/made-up-plan.js';
 import { facts, machine, project, thread } from '../../__tests__/made-up-work.js';
 import { answerSchema } from './answer.js';
 import type { WorkFacts } from './facts.js';
@@ -204,6 +204,35 @@ describe('borders', () => {
     const alone = await askPlan(busy(), (ids) => but(ids, [{ name: 'Letters', group: 'N1', has: ids.rows('Newsletter', 'Billing') }], [{ id: 'N1', name: 'Writing' }]));
     expect(alone.list).toEqual({ ...BY_RULES, Northwind: ['Exports', 'Letters', 'Patient app', 'Px mobile', 'Reports'] });
     expect(alone.inside('Letters').threads).toEqual(['Northwind: Billing']);
+  });
+
+  it('knows a client in front of a title without a colon', async () => {
+    const given = busy();
+    const { machines: [one] } = given;
+    const { list } = await move({ ...given, machines: [{ ...one, threads: [...one.threads, thread('sw', 'Contoso gift cards', { made: 20 })] }] }, 'Gift cards', 'Northwind');
+    expect(list.Contoso).toEqual(['Gift cards', 'Newsletter', 'Shop']);
+  });
+
+  it('leaves a repository that the settings file names when a loose thread of it goes to another client', async () => {
+    const given = facts({
+      ownWorkspaces: true, workspaces: [workspace('northwind', 'Northwind', { githubRepos: ['northwind/northwind'] }), workspace('contoso', 'Contoso')],
+      machines: [machine('Studio', [project('p', 'northwind', 'northwind/northwind')], [thread('p', 'How do I deploy this?', { made: 3 })])],
+    });
+    const { inside } = await askPlan(given, (ids) => but(ids, [{ name: 'Deployment', group: ids.group('Contoso'), has: [ids.thread('How do I deploy this?')] }]));
+    expect(inside('Deployment')).toMatchObject({ threads: ['How do I deploy this?'], places: [] });
+  });
+
+  it('leaves what lies loose with one client there when all its workstreams go to another', async () => {
+    const theirs = ['Online shop', 'Price list', 'Gift cards'];
+    const given = facts({
+      machines: [machine('Studio', [project('sw', 'shop-web', 'contoso/shop-web'), project('gc', 'gift-cards', 'contoso/gift-cards'), project('pa', 'patient-app', 'northwind/patient-app')], [
+        ...theirs.map((title) => thread(title === 'Gift cards' ? 'gc' : 'sw', title, { made: 20 })), thread('sw', 'Contoso: who pays for the domain?', { id: 'domain', made: 2 }),
+        thread('pa', 'Northwind: Patient app', { made: 40 }), thread('pa', 'Northwind: Billing', { made: 20 }),
+      ])],
+    });
+    const { list, sorted } = await askPlan(given, (ids) => but(ids, theirs.map((name) => ({ name, group: ids.group('Northwind'), has: [ids.row(name)] }))));
+    expect(list).toEqual({ Northwind: ['Billing', 'Gift cards', 'Online shop', 'Patient app', 'Price list'] });
+    expect(sorted.groups.find(({ name }) => name === 'Contoso')?.threads).toEqual(['Studio:domain']);
   });
 
   it('asks about nothing in a group that the person hid, and leaves it alone', async () => {

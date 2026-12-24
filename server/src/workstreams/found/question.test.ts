@@ -104,6 +104,11 @@ describe('a group that the person hid', () => {
       expect(less).toContain('Northwind: Reports');
       expect(less).not.toMatch(/shop|blog|podcast|contoso/i);
     }
+    // A plan can call the group something else than the owner of its repositories.
+    const { sorted } = ask(alone);
+    const renamed = { ...sorted, groups: sorted.groups.map((group) => (group.key === 'found:contoso' ? { ...group, name: 'Retail' } : group)) };
+    const { text } = ask(alone, { sorted: renamed, hidden: new Set(['found:contoso']) });
+    expect(text.slice(text.lastIndexOf('\n'))).not.toMatch(/shop|blog|podcast|contoso|retail/i);
   });
 });
 
