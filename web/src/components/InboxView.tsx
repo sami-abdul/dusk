@@ -732,11 +732,12 @@ export function InboxView({
           linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids)),
       });
 
-  // A card of either kind can go while a person types in it, because it was answered elsewhere.
+  // A card can be answered elsewhere while a person types in it. `CardDetail` tells the guard so itself.
+  const linkedCardId = activeCard?.metadata.environment ? activeCard.id : null;
   useLayoutEffect(() => {
     const card = cardRef.current;
-    return () => notifyEditableContainerUnmounting(card);
-  }, [activeCard?.id]);
+    if (linkedCardId) return () => notifyEditableContainerUnmounting(card);
+  }, [linkedCardId]);
 
   useEffect(() => {
     if (activeCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });

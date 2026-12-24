@@ -62,9 +62,11 @@ function fieldGone(): void {
 }
 
 function handleFocusIn(event: Event): void {
-  letGo();
   const field = isEditableTarget(event.target);
-  if (field) typedIn = { field, sent: false };
+  // The same field gets the focus again when the person comes back from another window.
+  const sent = field !== null && field === typedIn?.field && typedIn.sent;
+  letGo();
+  if (field) typedIn = { field, sent };
 }
 
 function handleInput(event: Event): void {
@@ -77,8 +79,9 @@ function handleKeyDown(event: Event): void {
   if (key === 'Escape') return letGo();
   const field = isEditableTarget(event.target);
   if (field) {
-    // Where Enter starts a new line instead, the `input` event that follows says so.
-    if (key === 'Enter' && !isComposing) typedIn = { field, sent: true };
+    // Where Enter starts a new line instead, the `input` event that follows says so. ArrowUp brings an
+    // earlier text back.
+    if ((key === 'Enter' && !isComposing) || key === 'ArrowUp') typedIn = { field, sent: key === 'Enter' };
   } else if (isShortcutSuppressedAfterInvoluntaryBlur()) {
     hold();
   }
@@ -117,6 +120,11 @@ export function ensureShortcutGuardInstalled(doc?: Document): void {
   if (!targetDoc || typeof targetDoc.addEventListener !== 'function') return;
   if (installedDoc === targetDoc) return;
   installShortcutGuard(targetDoc);
+}
+
+/** Says that Enter sent nothing, so a text that is still in the field is unfinished. */
+export function notifyNothingSent(): void {
+  if (typedIn && (typedIn.field as HTMLTextAreaElement).value) typedIn.sent = false;
 }
 
 /** Says that a part of the page, such as a card, is going. The keys wait if a person was typing in it. */

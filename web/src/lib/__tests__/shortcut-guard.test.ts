@@ -4,6 +4,7 @@ import {
   isShortcutSuppressedAfterInvoluntaryBlur,
   modalDialogOpen,
   notifyEditableContainerUnmounting,
+  notifyNothingSent,
   resetShortcutGuardForTest,
   TYPING_PAUSE_MS,
 } from '../shortcut-guard';
@@ -25,7 +26,9 @@ describe('global shortcuts when the field a person types in goes away', () => {
     removeEventListener: (type: string) => listeners.delete(type),
   } as unknown as Document;
   const body = { tagName: 'BODY', isConnected: true, closest: () => null };
-  const reply = { tagName: 'TEXTAREA', isConnected: true, disabled: false, hasAttribute: () => false, closest: () => reply as unknown };
+  const reply = {
+    tagName: 'TEXTAREA', isConnected: true, disabled: false, value: '', hasAttribute: () => false, closest: () => reply as unknown,
+  };
   const card = { contains: (node: unknown) => node === reply } as unknown as ParentNode;
 
   const send = (type: string, event: object) => listeners.get(type)?.(event as Event);
@@ -34,12 +37,16 @@ describe('global shortcuts when the field a person types in goes away', () => {
     send('keydown', { key, target: reply.isConnected ? reply : body });
     return !isShortcutSuppressedAfterInvoluntaryBlur();
   };
-  const write = () => send('input', { target: reply });
+  const write = () => {
+    reply.value = 'I would say';
+    send('input', { target: reply });
+  };
   const pause = (ms: number) => vi.advanceTimersByTime(ms);
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['performance'] });
     reply.isConnected = true;
+    reply.value = '';
     installShortcutGuard(page);
     send('focusin', { target: reply });
   });
@@ -75,6 +82,40 @@ describe('global shortcuts when the field a person types in goes away', () => {
     expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
     pause(100);
     expect(press('j')).toBe(true);
+  });
+
+  it('counts the next key also when the person was in another window while the answer went out', () => {
+    write();
+    press('Enter');
+    send('focusin', { target: reply });
+    reply.isConnected = false;
+    expect(press('j')).toBe(true);
+  });
+
+  it('holds back a text that Enter did not send, but not a second Enter in the emptied field', () => {
+    write();
+    press('Enter');
+    notifyNothingSent();
+    reply.isConnected = false;
+    expect(press('e')).toBe(false);
+
+    send('pointerdown', {});
+    reply.isConnected = true;
+    write();
+    press('Enter');
+    reply.value = '';
+    press('Enter');
+    notifyNothingSent();
+    reply.isConnected = false;
+    expect(press('j')).toBe(true);
+  });
+
+  it('holds back an earlier text that was brought back after an answer', () => {
+    write();
+    press('Enter');
+    press('ArrowUp');
+    reply.isConnected = false;
+    expect(press('e')).toBe(false);
   });
 
   it('holds back a sentence that goes on after a new line, or after one that was sent', () => {

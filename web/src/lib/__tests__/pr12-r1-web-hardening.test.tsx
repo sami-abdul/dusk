@@ -5507,7 +5507,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     await act(async () => root.unmount());
   });
 
-  it('8. continue-typing (P1): shortcut-guard suppresses global shortcuts after focused editable unmounts until intentional pointerdown/focus/Escape', () => {
+  it('8. continue-typing (P1): shortcut-guard holds the keys when the focused field goes away, and a click, new focus or Escape ends that at once', () => {
     const docListeners = new Map<string, Set<EventListener>>();
     const mockDoc = {
       activeElement: null as unknown,
@@ -5548,7 +5548,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       // Card A unmounts externally (textarea disconnects without firing blur)
       cardATextarea.isConnected = false;
       expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
-      // Stays latched on subsequent keystrokes (e, p, x, 1-5, ?, d, r)
+      // The next key is held back too. When it ends by itself: shortcut-guard.test.ts.
       expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
 
       // Intentional click (pointerdown) clears lock so shortcuts work again
