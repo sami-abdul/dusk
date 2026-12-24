@@ -6,7 +6,8 @@ A card opens at once, and its conversation comes a moment later, over a slow net
 
 - The conversation joins above the question without putting up again what already stands there. A field that a person is in keeps the caret and all that is typed.
 - That field also stays on the screen, at the same height as long as the conversation is long enough, whatever joins or grows above it: earlier messages, the full text of a long question, a picture. Without anyone in a field the card goes to its question, as before.
-- "Load earlier messages" leaves the bubbles below it as they are too, so a long message that was opened stays open.
+- "Load earlier messages" leaves the bubbles below it as they are too, so a long message that was opened stays open. Someone who reads on while they come stays where they are.
+- On a phone a field in the conversation no longer jumps to the middle when only the row that sends grows below it.
 
 ## Capabilities
 

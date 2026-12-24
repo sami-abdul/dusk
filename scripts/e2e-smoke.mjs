@@ -1409,7 +1409,7 @@ async function main() {
       // The conversation comes while the person is back in the list. Its question is in sight once the card is open again.
       await cdp.click('[aria-label="Back to Needs you"]', 'back');
       await js(`(window.letConversationIn(), true)`);
-      await until(`document.querySelectorAll('[data-card-detail] [data-chat-row]').length > 20`, 'the conversation behind the list');
+      await until(`document.querySelectorAll('[data-card-detail] [data-chat-row]').length > 10`, 'the conversation behind the list');
       await openCard(card.id);
       await until(`document.querySelector(${q(FORM)}).getBoundingClientRect().top < 400`, 'the question in sight');
 

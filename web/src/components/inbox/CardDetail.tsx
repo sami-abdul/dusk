@@ -720,7 +720,7 @@ export function CardDetail({
     noSize.current = viewport.clientHeight === 0;
     const reader = prepend.current;
     prepend.current = null;
-    if (typing.current?.keep()) {
+    if (typing.current?.joined()) {
       settleUntil.current = 0;
       return;
     }
@@ -749,7 +749,7 @@ export function CardDetail({
       }
       const settling = performance.now() < settleUntil.current;
       if (settling) alignAsk();
-      else field.keep();
+      else field.resized();
       place?.resized(!settling);
       field.note();
     });
@@ -764,6 +764,8 @@ export function CardDetail({
     const onScroll = () => {
       place?.note();
       field.note();
+      // Who reads on while earlier messages are on their way stays there once they have come.
+      if (prepend.current) prepend.current = { height: viewport.scrollHeight, top: viewport.scrollTop };
     };
     const options = { passive: true } as const;
     viewport.addEventListener('scroll', onScroll, options);
@@ -771,8 +773,8 @@ export function CardDetail({
     viewport.addEventListener('touchstart', release, options);
     viewport.addEventListener('pointerdown', release, options);
     viewport.addEventListener('keydown', release);
-    viewport.addEventListener('focusin', field.note);
-    viewport.addEventListener('input', field.note);
+    viewport.addEventListener('focusin', field.used);
+    viewport.addEventListener('input', field.used);
     return () => {
       typing.current = null;
       observer.disconnect();
@@ -781,8 +783,8 @@ export function CardDetail({
       viewport.removeEventListener('touchstart', release);
       viewport.removeEventListener('pointerdown', release);
       viewport.removeEventListener('keydown', release);
-      viewport.removeEventListener('focusin', field.note);
-      viewport.removeEventListener('input', field.note);
+      viewport.removeEventListener('focusin', field.used);
+      viewport.removeEventListener('input', field.used);
     };
   }, [card.id, alignAsk, phone]);
 

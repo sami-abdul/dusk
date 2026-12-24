@@ -13,23 +13,38 @@ export function fieldIn(view: Element): Element | null {
  */
 export function fieldKeeper(view: HTMLElement) {
   let held: { field: Element; top: number } | null = null;
+  /** The last press was beside the field. A phone leaves the caret in it then. */
+  let beside = false;
   const topOf = (field: Element) => field.getBoundingClientRect().top - view.getBoundingClientRect().top;
+
+  /** Reads where the field stands. Call it after everything that may move it. One that is out of sight is not held. */
+  const note = () => {
+    const field = fieldIn(view);
+    const top = field ? topOf(field) : 0;
+    held = field && top < view.clientHeight && top + field.clientHeight > 0 ? { field, top } : null;
+  };
+
+  /** Call it once messages have joined. False when nobody is in a field that is in sight. */
+  const joined = (): boolean => {
+    if (!held || fieldIn(view) !== held.field) return false;
+    view.scrollTop += topOf(held.field) - held.top;
+    return true;
+  };
+
   return {
-    /** Remembers where it stands. Call it after everything else that may move it. One that is out of sight is let go. */
-    note() {
-      const field = fieldIn(view);
-      const top = field ? topOf(field) : 0;
-      held = field && top < view.clientHeight && top + field.clientHeight > 0 ? { field, top } : null;
+    note,
+    joined,
+    /** Call it when the person goes into the field or types in it. */
+    used() {
+      beside = false;
+      note();
     },
-    /** A press beside the field may open something above it, and then that stays in sight. */
     pressed(target: EventTarget | null) {
-      if (target !== held?.field) held = null;
+      beside = target !== fieldIn(view);
     },
-    /** Puts it back. False when nobody types in a field that is in sight. */
-    keep(): boolean {
-      if (!held || fieldIn(view) !== held.field) return false;
-      view.scrollTop += topOf(held.field) - held.top;
-      return true;
+    /** Call it once something has another size. What a press beside the field opens above it stays in sight instead. */
+    resized() {
+      if (!beside) joined();
     },
   };
 }
@@ -65,7 +80,7 @@ export function placeKeeper(view: HTMLElement, cardHeight: () => number) {
     }
     const field = fieldIn(view);
     if (keyboard) writingInside = field !== null;
-    if (field) return field.scrollIntoView({ block: 'center' });
+    if (field) return field.scrollIntoView({ block: keyboard ? 'center' : 'nearest' });
     if (keyboard || foot > end - 8) view.scrollTop = Math.max(0, foot - next);
     // The button that was just pressed is never covered by what it brought up
     if (press.target?.isConnected && performance.now() - press.at < PRESS_MS) press.target.scrollIntoView({ block: 'nearest' });

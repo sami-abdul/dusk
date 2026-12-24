@@ -54,6 +54,14 @@ describe('the place in a conversation on a phone', () => {
     expect(view.scrollTop).toBe(1000);
   });
 
+  it('leaves a field where it is when only the dock grows, as long as that does not cover it', () => {
+    const { resize, element } = phone();
+    const field = element('textarea');
+    focus(field);
+    resize({ view: 598 });
+    expect(field.scrollIntoView.mock.calls).toEqual([[{ block: 'nearest' }]]);
+  });
+
   it('stays at the end when the dock grows there', () => {
     const { view, keeper, resize } = phone();
     view.scrollTop = 2324;
@@ -102,17 +110,17 @@ describe('the field that a person types in', () => {
     const view = { scrollTop: 1200, clientHeight: 400, contains: (node: unknown) => node === field, getBoundingClientRect: () => ({ top: 50 }) };
     const keeper = fieldKeeper(view as unknown as HTMLElement);
     focus(field);
-    keeper.note();
+    keeper.used();
     return { page, field, view, keeper };
   }
 
   it('stays where it is when something above it grows or goes', () => {
     const { page, view, keeper } = typing();
     page.field += 700;
-    expect(keeper.keep()).toBe(true);
+    expect(keeper.joined()).toBe(true);
     expect(view.scrollTop).toBe(1900);
     page.field -= 40;
-    keeper.keep();
+    keeper.resized();
     expect(view.scrollTop).toBe(1860);
   });
 
@@ -121,23 +129,29 @@ describe('the field that a person types in', () => {
     view.scrollTop = 200;
     keeper.note();
     page.field += 700;
-    expect(keeper.keep()).toBe(false);
+    expect(keeper.joined()).toBe(false);
 
     const other = typing();
     focus(null);
     other.page.field += 700;
-    expect(other.keeper.keep()).toBe(false);
+    expect(other.keeper.joined()).toBe(false);
     expect([view.scrollTop, other.view.scrollTop]).toEqual([200, 1200]);
   });
 
-  it('gives way to what a press beside it opens', () => {
+  it('gives way to what a press beside it opens, and to nothing else', () => {
     const { page, field, view, keeper } = typing();
+    const grow = (by: number) => { page.field += by; keeper.resized(); keeper.note(); return view.scrollTop; };
     keeper.pressed(field as unknown as EventTarget);
-    page.field += 100;
-    expect(keeper.keep()).toBe(true);
+    expect(grow(100)).toBe(1300);
+    // First its place is made, and then the words come.
     keeper.pressed({} as EventTarget);
+    expect(grow(20)).toBe(1300);
+    expect(grow(60)).toBe(1300);
+    // The conversation comes by itself.
     page.field += 700;
-    expect(keeper.keep()).toBe(false);
-    expect(view.scrollTop).toBe(1300);
+    expect(keeper.joined()).toBe(true);
+    expect(view.scrollTop).toBe(2000);
+    keeper.used();
+    expect(grow(10)).toBe(2010);
   });
 });
