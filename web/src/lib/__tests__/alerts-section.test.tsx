@@ -11,14 +11,14 @@ import { AlertsSection, TimeField } from '@/components/settings/AlertsSection';
 import { PREPARE_DICTATION, VoiceSection } from '@/components/settings/VoiceSection';
 import { useRenewedAlerts, type RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ALERT_CHOICE_KEY, ALERT_CHOICES, chooseAlerts, chosenAlerts, type AlertChoice } from '@/lib/alert-choice';
-import { playSound } from '@/lib/alert-sound';
+import { playSound, soundReady } from '@/lib/alert-sound';
 import { alertsTurnedOff, alertsWanted, giveSignUp, madeWithKey, rememberWanted, TURNED_OFF_KEY } from '@/lib/browser-push';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { unreachable } from '@/lib/reach';
 import type { DashboardSnapshot } from '@/lib/types';
 import { shellFiles } from '../../../vite/brand-shell';
 
-vi.mock('@/lib/alert-sound', () => ({ playSound: vi.fn(async () => true) }));
+vi.mock('@/lib/alert-sound', () => ({ playSound: vi.fn(async () => true), soundReady: vi.fn(async () => true) }));
 
 const KEY = 'BPk-7_x9';
 const keyBytes = (key: string) => Uint8Array.from(Buffer.from(key, 'base64url')).buffer;
@@ -1016,11 +1016,27 @@ describe('the choice between a notification and one with a sound', () => {
 
   it('can be heard first, whatever is chosen', async () => {
     await mount();
-    await press('Play');
+    await press('Play it');
     expect([picked(), rings(), text().includes('no sound')]).toEqual(['off', 1, false]);
     vi.mocked(playSound).mockResolvedValueOnce(false);
-    await press('Play');
+    await press('Play it');
     expect(text()).toContain("This browser played no sound. Let this address play sounds, in the browser's settings.");
+  });
+
+  it('says that the browser holds the sound back after the page was opened again, until the next press', async () => {
+    const HELD = 'Your browser holds the sound back until you press something here.';
+    const opened = async (choice: AlertChoice, { ready = false, pressed = false } = {}) => {
+      if (root) await act(async () => root!.unmount());
+      vi.mocked(soundReady).mockResolvedValue(ready);
+      Object.assign(navigator, { userActivation: { hasBeenActive: pressed } });
+      chooseAlerts(choice);
+      await mount();
+      return text().includes(HELD);
+    };
+    expect([await opened('notices'), await opened('sound', { ready: true }), await opened('sound', { pressed: true })]).toEqual([false, false, false]);
+    expect(await opened('sound')).toBe(true);
+    await act(async () => { window.dispatchEvent(new Event('click')); });
+    expect(text()).not.toContain(HELD);
   });
 
   const inApp = { matchMedia: () => ({ matches: true }) };

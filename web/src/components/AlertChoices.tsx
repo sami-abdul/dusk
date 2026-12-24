@@ -6,10 +6,12 @@ import { cn } from '@/lib/utils';
 const NAMES: Record<AlertChoice, string> = { off: 'Off', notices: 'Notifications', sound: 'Notifications with sound' };
 
 /** How this browser alerts, with the sound to hear beside it. Settings and setup have the same. */
-export function AlertChoices({ choice, disabled, onChoose, onPlay }: {
+export function AlertChoices({ choice, disabled, held, onChoose, onPlay }: {
   /** Null while nobody knows it yet. */
   choice: AlertChoice | null;
   disabled?: boolean;
+  /** The browser lets nothing ring before a press in the page. */
+  held: boolean;
   onChoose: (next: AlertChoice) => void;
   onPlay: () => void;
 }) {
@@ -36,9 +38,14 @@ export function AlertChoices({ choice, disabled, onChoose, onPlay }: {
           </button>
         ))}
       </div>
-      <Button type="button" size="compact" variant="ghost" leadingIcon={Volume2} aria-label="Play the sound" data-play-sound onClick={onPlay}>
-        Play
+      <Button type="button" size="compact" variant="ghost" leadingIcon={Volume2} data-play-sound onClick={onPlay}>
+        Play it
       </Button>
+      {held && (
+        <p data-sound-held className="basis-full text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+          Your browser holds the sound back until you press something here.
+        </p>
+      )}
     </div>
   );
 }

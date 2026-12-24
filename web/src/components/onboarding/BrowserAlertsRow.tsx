@@ -11,7 +11,7 @@ export function BrowserAlertsRow({ live, pushStatus, alerts }: {
   pushStatus: DashboardSnapshot['pushStatus'];
   alerts?: RenewedAlerts;
 }) {
-  const { choice, state, text, limit, again, busy, message, check, choose, turnOn, sendTest, play } = useBrowserAlerts(pushStatus, alerts);
+  const { choice, state, text, limit, again, busy, message, soundHeld, check, choose, turnOn, sendTest, play } = useBrowserAlerts(pushStatus, alerts);
 
   // Escape takes the browser's question away. When the page hears it too, it must not end setup.
   const asked = busy === 'asks';
@@ -44,7 +44,7 @@ export function BrowserAlertsRow({ live, pushStatus, alerts }: {
           </button>
         )}
       </div>
-      <AlertChoices choice={choice} disabled={!live} onChoose={choose} onPlay={() => void play()} />
+      <AlertChoices choice={choice} disabled={!live} held={soundHeld} onChoose={choose} onPlay={() => void play()} />
       {limit && <span className="onb-machine-sub" data-onb-alerts-limit>{limit}</span>}
       <span className="onb-status" data-tone={message?.tone === 'high' ? 'warn' : undefined} role="status" data-onb-alerts-said>
         {message?.text}

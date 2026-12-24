@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
+import { newerInThread } from '@/components/inbox/NewerInThread';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { usePageAlerts } from '@/hooks/usePageAlerts';
@@ -10,6 +11,7 @@ import { cardHeadline, cardSource } from '@/lib/card-kinds';
 import { cardToastRef } from '@/lib/cardToast';
 import { groupNamer } from '@/lib/groups';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+import { cn } from '@/lib/utils';
 
 /** How long a notice stays while the page is looked at and the pointer is not on it. */
 const STAYS_MS = 8_000;
@@ -42,11 +44,13 @@ export function newCardWords(cards: InboxCard[], groupOf: ReturnType<typeof grou
  * Tells of each card that newly needs the person while the page is in view, with the way to it. Several are one notice.
  * It goes once they are dealt with, on whatever device, or on the screen.
  */
-export function NewCardNotices({ snapshot, phone, covered, openCardId, onOpen }: {
+export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead, onOpen }: {
   snapshot: DashboardSnapshot | null;
   phone: boolean;
   covered: boolean;
   openCardId: string | null;
+  /** The page has a head like the one of a conversation. */
+  tallHead: boolean;
   onOpen: (cardId: string) => void;
 }) {
   const queue = phone ? toast : topRight;
@@ -59,9 +63,12 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, onOpen }:
 
   const update = () => {
     const cards: InboxCard[] = [];
+    const open = snapshot?.cards.find(({ id }) => id === openCardId);
+    // A strip in the open card leads to a newer one of its thread.
+    const inStrip = open && newerInThread(snapshot?.cards ?? [], open)?.id;
     for (const [id, news] of fresh.current) {
       const card = snapshot?.cards.find((one) => one.id === id && one.status === 'open');
-      if (id === openCardId || (!card && (news.stood || Date.now() - news.at > COMES_WITHIN_MS))) fresh.current.delete(id);
+      if (id === openCardId || id === inStrip || (!card && (news.stood || Date.now() - news.at > COMES_WITHIN_MS))) fresh.current.delete(id);
       else if (card) {
         news.stood = true;
         cards.push(card);
@@ -132,10 +139,15 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, onOpen }:
       toaster={topRight}
       aria-label="New cards"
       // A notice clears all that stand at another place, and those in the sidebar hold an Undo. So this one names
-      // their place, and its classes put it at the top right, under the head of the open card.
+      // their place, and its classes put it at the top right, under the buttons in the head of the page.
       side="bottom"
       align="start"
-      className="top-[calc(var(--away-height,0px)+max(8px,var(--edge-top,env(safe-area-inset-top)))+56px)]! bottom-auto! start-auto! end-[calc(env(safe-area-inset-right)+20px)]!"
+      className={cn(
+        'top-[calc(var(--away-height,0px)+max(8px,var(--edge-top,env(safe-area-inset-top)))+var(--head))]! bottom-auto! start-auto! end-[calc(env(safe-area-inset-right)+20px)]!',
+        tallHead ? '[--head:166px]' : '[--head:68px]'
+      )}
+      // The words of the page would be read through it.
+      tint={0.9}
       maxVisible={1}
       onJumpToCard={onOpen}
     />

@@ -246,7 +246,7 @@ export function AlertsSection({
           )}
         >
           <div className="mt-2.5 flex flex-col gap-2">
-            <AlertChoices choice={browser.choice} onChoose={browser.choose} onPlay={() => void browser.play()} />
+            <AlertChoices choice={browser.choice} held={browser.soundHeld} onChoose={browser.choose} onPlay={() => void browser.play()} />
             {limit && (
               <p data-alert-limit className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{limit}</p>
             )}

@@ -75,7 +75,7 @@ let asked: string[];
 const opened = vi.fn();
 let screen: Mounted;
 
-const shot = () => <NewCardNotices snapshot={page.loaded ? snapshotOf() : null} phone={page.phone} covered={page.covered} openCardId={page.openCardId} onOpen={opened} />;
+const shot = () => <NewCardNotices snapshot={page.loaded ? snapshotOf() : null} phone={page.phone} covered={page.covered} openCardId={page.openCardId} tallHead={false} onOpen={opened} />;
 let again: () => void;
 /** The page with the notices. What it looks like changes with `turn`. */
 async function open() {
@@ -161,6 +161,15 @@ describe('a new card while the page is open', () => {
     expect(seen()).toEqual([['Pick b', 'Print shop · Northwind', 'Open']]);
     await turn({ openCardId: 'b' });
     expect(seen()).toEqual([]);
+  });
+
+  it('has none where the open card leads to it, because it came later in the same thread', async () => {
+    const thread = { threadId: 'thread-1' };
+    cards = [card('a', { ...thread, askCreatedAt: '2026-01-01T10:00:00Z' }), card('b', { ...thread, askCreatedAt: '2026-01-01T11:00:00Z' }), card('c', { threadId: 'thread-2', askCreatedAt: '2026-01-01T12:00:00Z' })];
+    page.openCardId = 'a';
+    await open();
+    await comes('b', 'c');
+    expect(seen()).toEqual([['Pick c', 'Print shop · Northwind', 'Open']]);
   });
 
   it('starts anew after the person closed a notice', async () => {

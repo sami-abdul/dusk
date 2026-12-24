@@ -1031,7 +1031,7 @@ export function App() {
           />
         )}
         {!authRequired && (
-          <NewCardNotices snapshot={snapshot} phone={phone} covered={onboardingOpen} openCardId={cardInView} onOpen={openFromNotice} />
+          <NewCardNotices snapshot={snapshot} phone={phone} covered={onboardingOpen} openCardId={cardInView} tallHead={view === 'comms'} onOpen={openFromNotice} />
         )}
 
         <div

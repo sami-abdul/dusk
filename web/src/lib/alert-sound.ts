@@ -10,8 +10,10 @@ const PARTS = [
   { times: 2, loud: 0.16, lasts: 0.28 },
   { times: 4, loud: 0.05, lasts: 0.1 },
 ];
-/** Of the loudest that a device plays. */
-const LOUD = 0.15;
+/** Of the loudest that a device plays. Both tones together reach 0.35, which is heard beside music and in a room with people. */
+const LOUD = 0.3;
+/** Nobody hears it any more, so a tone may end there. */
+const GONE = 0.0002;
 const RISES_IN = 0.006;
 /** A sound that starts at once would lose its first moment while the device wakes up. */
 const AHEAD = 0.03;
@@ -30,7 +32,7 @@ export function writeSound(context: BaseAudioContext, at: number): AudioSchedule
       wave.frequency.value = hertz * times;
       volume.gain.setValueAtTime(0, from);
       volume.gain.linearRampToValueAtTime(LOUD * loud, from + RISES_IN);
-      volume.gain.exponentialRampToValueAtTime(0.0001, from + lasts);
+      volume.gain.exponentialRampToValueAtTime(GONE, from + lasts);
       wave.connect(volume).connect(context.destination);
       wave.start(from);
       wave.stop(from + lasts);

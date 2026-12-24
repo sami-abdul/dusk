@@ -39,6 +39,19 @@ async function start() {
   vi.resetModules();
   return import('@/lib/alert-sound');
 }
+/** The highest point of all tones together, where 1 is the loudest that a device plays. */
+function loudest(): number {
+  let peak = 0;
+  for (let at = made[0].currentTime; at < made[0].currentTime + 1; at += 1 / 48_000) {
+    const now = tones.reduce((sum, { hertz, from, to, volume: [, [top, topAt], [end]] }) => {
+      if (at < from || at > to) return sum;
+      const loud = at < topAt ? (top * (at - from)) / (topAt - from) : top * (end / top) ** ((at - topAt) / (to - topAt));
+      return sum + loud * Math.sin(2 * Math.PI * hertz * (at - from));
+    }, 0);
+    peak = Math.max(peak, Math.abs(now));
+  }
+  return peak;
+}
 const press = (type: string) => window.dispatchEvent(new Event(type));
 const settled = () => vi.advanceTimersByTimeAsync(0);
 
@@ -56,7 +69,7 @@ afterEach(() => {
 });
 
 describe('the sound for a new card', () => {
-  it('is two short, quiet tones without a click', async () => {
+  it('is two short tones that are heard beside music, without a click', async () => {
     const { playSound, SOUND_MS } = await start();
     expect(await playSound()).toBe(true);
     const [first, second] = tones.filter(({ volume }) => Math.max(...volume.map(([value]) => value)) > 0.1);
@@ -66,8 +79,8 @@ describe('the sound for a new card', () => {
     expect(first.from).toBeGreaterThan(made[0].currentTime);
     expect(SOUND_MS).toBeLessThan(1000);
     expect(Math.max(...tones.map(({ to }) => to)) - made[0].currentTime).toBeCloseTo(SOUND_MS / 1000, 2);
-    // Everything at once is a quarter of the loudest at most, and each tone comes from silence and goes back to it.
-    expect(tones.reduce((sum, { volume }) => sum + Math.max(...volume.map(([value]) => value)), 0)).toBeLessThan(0.4);
+    // Loud enough to be heard beside music, with room left to the loudest. Each tone comes from silence and goes back to it.
+    expect(loudest()).toBeCloseTo(0.35, 2);
     for (const { volume, from, to } of tones) {
       expect([volume[0], volume.at(-1)![1]]).toEqual([[0, from], to]);
       expect(volume.at(-1)![0]).toBeLessThan(0.001);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND, type AlertRefusal } from '@dusk/shared';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { useSoundHeld } from '@/hooks/useSoundHeld';
 import { chooseAlerts, chosenAlerts, useAlertChoice, type AlertChoice } from '@/lib/alert-choice';
 import { playSound } from '@/lib/alert-sound';
 import {
@@ -83,6 +84,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
   // The page is giving the server this browser's sign-up again. Until then the answer would be old.
   const renewing = renewed?.renewing ?? false;
   const chosen = useAlertChoice();
+  const soundHeld = useSoundHeld(chosen === 'sound');
   const [alerts, setAlerts] = useState<BrowserAlerts>({ state: 'checking', stopped: false, refusal: null });
   /** While the browser `asks`, everything can be pressed: a question that was clicked away comes again so. */
   const [busy, setBusy] = useState<'asks' | 'on' | 'off' | 'test' | null>(null);
@@ -296,6 +298,6 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     busy,
     // Nothing about the last alert while a change or a test is on its way, and no old good news after a refusal.
     message: busy || !alerts.refusal || message?.tone === 'high' ? message : lastRefused(alerts.refusal),
-    check, choose, turnOn, sendTest, play,
+    soundHeld, check, choose, turnOn, sendTest, play,
   };
 }
