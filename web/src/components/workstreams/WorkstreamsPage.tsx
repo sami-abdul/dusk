@@ -9,7 +9,7 @@ import { CenterState } from '@/components/center-state';
 import { Button } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
-import { useBackLayer } from '@/hooks/useBackLayer';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { spring } from '@/lib/springs';
@@ -62,11 +62,16 @@ export function forgetWorkPageForTest(): void {
 
 const same = (a: Chosen | null, b: Chosen | null) => a?.kind === b?.kind && a?.id === b?.id;
 const LINES = '[data-work-row], [data-work-loose]';
-const UNDER_MOUSE = '[data-work-row]:hover, [data-work-loose]:hover';
+const UNDER_MOUSE = '[data-work-row]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
 /** The mouse has to rest on a row before what it holds is read. Crossing the list reads nothing. */
 const REST_MS = 90;
 const lineOf = (list: HTMLElement | null, { kind, id }: Chosen) =>
   list?.querySelector<HTMLElement>(kind === 'work' ? `[data-work-row="${CSS.escape(id)}"]` : `[data-work-group-line="${CSS.escape(id)}"]`) ?? null;
+/** The one whose line has the focus in it. */
+const focusedLine = (): Chosen | null => {
+  const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line]')?.dataset;
+  return line?.workRow ? { kind: 'work', id: line.workRow } : line?.workGroupLine ? { kind: 'group', id: line.workGroupLine } : null;
+};
 const focusLine = (list: HTMLElement | null, one: Chosen) =>
   lineOf(list, one)?.querySelector<HTMLElement>('.work-name, .work-group-name')?.focus({ preventScroll: true });
 
@@ -86,12 +91,11 @@ export interface WorkstreamsPageProps {
   onWorkspaceFilter?: (filter: string) => void;
   /** On a phone an open workstream covers the app's own bars. */
   onCover?: (covered: boolean) => void;
-  onLeave?: () => void;
 }
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, onLeave,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -148,6 +152,13 @@ export function WorkstreamsPage({
   useEffect(() => {
     left = { ...left, tab, chosen: current, open, quiet };
   }, [tab, current, open, quiet]);
+  const latest = useRef({ phone, wide, current });
+  latest.current = { phone, wide, current };
+  // The focus goes along, for example when a change is taken back, so that the next key means the one that is marked
+  useEffect(() => {
+    const at = focusedLine();
+    if (current && at && !same(at, current)) focusLine(listRef.current, current);
+  }, [current]);
   const panelRow = row ?? shown.rows.find(({ id }) => id === first);
 
   /** The group that would fold the open one away, once that is quiet or a search ends. */
@@ -184,8 +195,22 @@ export function WorkstreamsPage({
       const line = list && (list.querySelector<HTMLElement>(UNDER_MOUSE)
         ?? (list.scrollTop > 0 ? [...list.querySelectorAll<HTMLElement>(LINES)].find((el) => el.getBoundingClientRect().bottom > edge) : null));
       const before = line?.getBoundingClientRect().top;
+      const focused = document.activeElement;
+      const own = focusedLine();
       flushSync(change);
-      if (list && line?.isConnected && before !== undefined) list.scrollTop += line.getBoundingClientRect().top - before;
+      // In another group its line is drawn anew. Once it is gone, the chosen one takes over.
+      if (own && !focused?.isConnected) {
+        const next = lineOf(list, own) ? own : latest.current.current;
+        if (next) focusLine(list, next);
+      }
+      if (!list || !line?.isConnected || before === undefined) return;
+      const off = () => line.getBoundingClientRect().top - before;
+      list.scrollTop += off();
+      // At its end the list can go no further, so the foot gets the room that is missing
+      if (off() > 1 && line.matches('[data-work-foot]')) {
+        line.style.paddingBottom = `${parseFloat(getComputedStyle(line).paddingBottom) + off()}px`;
+        list.scrollTop += off();
+      }
     };
     return () => {
       commit.current = null;
@@ -237,8 +262,6 @@ export function WorkstreamsPage({
   }, []);
 
   // ---- Going to one ----
-  const latest = useRef({ phone, wide });
-  latest.current = { phone, wide };
   const showSide = () => {
     setSlid(false);
     setSide(true);
@@ -282,8 +305,7 @@ export function WorkstreamsPage({
     setSlid(instant);
     setSide(false);
   }, []);
-  useBackLayer(0, phone && Boolean(onLeave), () => onLeave?.());
-  useBackLayer(1, sideShown, closeSide);
+  useBackLayer(BACK.detail, sideShown, closeSide);
   const covered = phone && sideShown;
   useEffect(() => onCover?.(covered), [covered, onCover]);
   useEffect(() => () => onCover?.(false), [onCover]);
@@ -291,7 +313,8 @@ export function WorkstreamsPage({
   useEffect(() => {
     const back = goingBack.current;
     goingBack.current = false;
-    if (sideShown) return sideRef.current?.focus({ preventScroll: true });
+    // A field in it may have the focus already
+    if (sideShown) return sideRef.current?.contains(document.activeElement) ? undefined : sideRef.current?.focus({ preventScroll: true });
     // Only now, because the list takes no focus while a page covers it
     if (back && left.chosen) focusLine(listRef.current, left.chosen);
   }, [sideShown]);
@@ -313,11 +336,8 @@ export function WorkstreamsPage({
   };
 
   // ---- By keyboard ----
-  /** The line with the focus, or else the one that is chosen. */
-  const aimed = (): Chosen | null => {
-    const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line]')?.dataset;
-    return line?.workRow ? { kind: 'work', id: line.workRow } : line?.workGroupLine ? { kind: 'group', id: line.workGroupLine } : current;
-  };
+  /** The one with the focus, or else the one that is chosen. */
+  const aimed = () => focusedLine() ?? current;
   const goTo = (id: string) => {
     const one: Chosen = { kind: 'work', id };
     if (!phone) setChosen(one);
@@ -337,21 +357,22 @@ export function WorkstreamsPage({
   };
 
   // ---- What the person changes ----
-  /** Where the focus goes once the menu is closed. Null where a field takes it. */
-  const afterMenu = useRef<(() => void) | null>(null);
+  /** Gives the focus back to where the menu came from. */
+  const focusBack = useRef<(() => void) | null>(null);
   const panelDots = () => document.querySelector<HTMLElement>('[data-work-dots="panel"]');
   const openMenu = (one: Chosen, at: HTMLElement | Point, more: Partial<Pick<OpenMenu, 'page' | 'from' | 'end'>> = {}) => {
     const button = at instanceof HTMLElement ? at : null;
     const { left: x, top, width, height } = button?.getBoundingClientRect() ?? new DOMRect((at as Point).x, (at as Point).y);
-    afterMenu.current = () => (more.from === 'panel' && button ? button.focus({ preventScroll: true }) : focusLine(listRef.current, one));
+    focusBack.current = () => (more.from === 'panel' && button ? button.focus({ preventScroll: true }) : focusLine(listRef.current, one));
     setMenu({ ...one, page: 'all', from: 'row', end: button !== null, ...more, at: { left: x, top, width, height } });
   };
   const closeMenu = () => {
     setMenu(null);
-    const next = afterMenu.current;
-    afterMenu.current = null;
-    // The menu lets go of the focus first
-    if (next) requestAnimationFrame(next);
+    const back = focusBack.current;
+    focusBack.current = null;
+    const at = document.activeElement;
+    // At once, so that the next key counts. A press beside the menu may have put it somewhere else already.
+    if (!at || at === document.body || at.closest('[role="menu"]')) back?.();
   };
 
   const startNaming = (one: Chosen, from: OpenMenu['from']) => {
@@ -388,15 +409,14 @@ export function WorkstreamsPage({
     };
   };
   /** Goes on to the next one, because this one leaves the list. */
-  const goingOn = ({ id }: FoundWorkstream) => {
+  const leave = ({ id }: FoundWorkstream, change: WorkChange) => {
     const at = order.findIndex((one) => one.id === id);
     const next = at < 0 ? undefined : order[at + 1] ?? order[at - 1];
-    if (next && !phone) afterMenu.current = () => goTo(next.id);
-    return goingTo(next ? { kind: 'work', id: next.id } : null, open === id ? null : open);
+    void changes.make({ ...change, ...goingTo(next ? { kind: 'work', id: next.id } : null, open === id ? null : open) });
+    if (next && !phone) goTo(next.id);
   };
-  const move = (own: FoundWorkstream, change: WorkChange) =>
-    // Where the page shows one group, it leaves the list
-    void changes.make({ ...change, ...(groupId !== null && goingOn(own)) });
+  // Where the page shows one group, what moves to another leaves the list
+  const move = (own: FoundWorkstream, change: WorkChange) => (groupId === null ? void changes.make(change) : leave(own, change));
   const hide = (own: WorkGroup, hidden: boolean) => {
     const leaves = (one: Chosen | null) => hidden && one !== null && (one.kind === 'group' ? one.id : workOf(one.id)?.groupId) === own.id;
     void changes.make({ ...hideGroup(own, hidden), ...goingTo(leaves(current) ? null : current, open && leaves({ kind: 'work', id: open }) ? null : open) });
@@ -406,20 +426,19 @@ export function WorkstreamsPage({
     const into = groupOf(one.groupId);
     void changes.make({
       ...restoreWork(one, into?.hidden ? into.name : undefined),
-      arrived: () => {
-        if (!phone) setChosen({ kind: 'work', id: one.id });
+      arrived: ({ workstreams }) => {
+        const back = workstreams.find(({ id }) => id === one.id);
+        // Among the quiet ones it would come back behind their line
+        if (back?.standing === 'quiet') setQuiet((now) => new Set(now).add(back.groupId));
+        if (back && !phone) setChosen({ kind: 'work', id: one.id });
       },
     });
   };
 
   const act = ({ kind, id, from }: OpenMenu, what: WorkAct) => {
     const one: Chosen = { kind, id };
-    if (what.do === 'rename' || what.do === 'context') {
-      afterMenu.current = null;
-      if (what.do === 'rename') startNaming(one, from);
-      else write(one);
-      return;
-    }
+    if (what.do === 'rename') return startNaming(one, from);
+    if (what.do === 'context') return write(one);
     const group = kind === 'group' ? groupOf(id) : undefined;
     if (group && what.do === 'hide') hide(group, true);
     const own = kind === 'work' ? workOf(id) : undefined;
@@ -432,11 +451,11 @@ export function WorkstreamsPage({
     } else if (what.do === 'merge') {
       const into = workOf(what.into);
       if (!into) return;
-      if (!phone) afterMenu.current = () => goTo(into.id);
       void changes.make({ ...mergeWork(own, into), ...goingTo({ kind: 'work', id: into.id }, phone ? null : into.id) });
+      if (!phone) goTo(into.id);
     } else if (what.do === 'dismiss') {
       const into = what.how.why === 'duplicate' ? workOf(what.how.of) : undefined;
-      void changes.make({ ...dismissWork(own, what.how, into, new Date(nowMs).toISOString()), ...goingOn(own) });
+      leave(own, dismissWork(own, what.how, into, new Date(nowMs).toISOString()));
     }
   };
   /** A letter for the chosen one. The menus that it opens hang from its line. */

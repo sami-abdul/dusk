@@ -138,7 +138,8 @@ export function WorkTitleBar({
           </div>
         </div>
       )}
-      {!bare && <div className="flex overflow-x-auto [scrollbar-width:none]">{tabs}</div>}
+      {/* The room above and below is what a finger hits around a tab, and a strip that scrolls would cut it off */}
+      {!bare && <div className="-my-1 flex overflow-x-auto py-1 [scrollbar-width:none]">{tabs}</div>}
     </div>
   );
 }

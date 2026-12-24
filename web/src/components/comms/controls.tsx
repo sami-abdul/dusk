@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
+import { Menu as PlainMenu } from '@/components/Menu';
 import { Button as StockButton } from '@/components/ui/button';
-import { DropdownMenu } from '@/components/ui/dropdown';
 import { MenuItem as StockMenuItem } from '@/components/ui/menu-item';
 import { TabsItem as StockTabsItem } from '@/components/ui/tabs';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
@@ -23,12 +23,14 @@ export function Button({ size = 'compact', className, ...props }: ComponentProps
     : <StockButton {...props} size="default" className={cn('h-11', className)} />;
 }
 
-export function Menu(props: Omit<ComponentProps<typeof DropdownMenu>, 'size'>) {
-  return <DropdownMenu {...props} size={useFingers() ? 'default' : 'compact'} />;
+export function Menu(props: Omit<ComponentProps<typeof PlainMenu>, 'size'>) {
+  return <PlainMenu {...props} size={useFingers() ? 'default' : 'compact'} />;
 }
 
 export function MenuItem({ className, ...props }: ComponentProps<typeof StockMenuItem>) {
-  return <StockMenuItem {...props} className={cn(useFingers() && 'h-11', className)} />;
+  // One with a sentence under its label is as high as that needs
+  const height = props.description ? 'min-h-11' : 'h-11';
+  return <StockMenuItem {...props} className={cn(useFingers() && height, className)} />;
 }
 
 /** A tab keeps its height, because the open one is a filled pill. The finger hits the space around it too. */

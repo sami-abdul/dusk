@@ -10,11 +10,14 @@ import {
   toast,
   type GlassToasterProps,
 } from '@/components/liquid-glass/glass-toast';
+import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { extractCardToastData } from '@/lib/cardToast';
 
 export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children'> {
   /** Navigates straight to the referenced card (switching workspace/tab if needed). */
   onJumpToCard: (cardId: string) => void;
+  /** The card on the screen. A toast about it needs no way there. */
+  openCardId?: string | null;
   /** Gets what the newest toast says and its buttons, to measure how much room they take. */
   frontRef?: Ref<HTMLDivElement>;
 }
@@ -27,9 +30,11 @@ export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children
  * The page stays as it is while a toast arrives. `gather` would bend a picture of it around the
  * toast, which shows an old list over the new one for a second.
  */
-export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlassToasterProps) {
+export function CardGlassToaster({ onJumpToCard, openCardId, frontRef, offset = 16, ...props }: CardGlassToasterProps) {
+  // An iPhone pushes the page up under its keyboard. Notices at the top stay on what is seen of it.
+  const pushed = useVisualViewport(props.side === 'top')?.top ?? 0;
   return (
-    <GlassToaster gather={false} {...props}>
+    <GlassToaster gather={false} offset={offset + pushed} {...props}>
       {(item, { index, leaving }) => {
         const cardLink = extractCardToastData(item.data);
         return (
@@ -39,7 +44,7 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
               <div className="flex min-w-0 grow basis-40 flex-col gap-0.5 py-0.5 wrap-anywhere">
                 <GlassToastTitle />
                 <GlassToastDescription />
-                {cardLink && (
+                {cardLink && cardLink.cardId !== openCardId && (
                   <button
                     type="button"
                     data-glass-pick=""

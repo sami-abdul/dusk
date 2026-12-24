@@ -29,6 +29,7 @@ import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/compon
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
+import { Menu, MenuContent } from '@/components/Menu';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { FilesOn } from '@/components/rich/RichContent';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
@@ -38,11 +39,11 @@ import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } f
 import { ConnectorNudgeChip } from '@/components/connectors/ConnectorNudgeChip';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { Button } from '@/components/ui/button';
-import { MenuContent } from '@/components/Menu';
-import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
@@ -900,6 +901,8 @@ export function CardDetail({
     setHideOpen(true);
   }, [card.sender, card.threadTitle]);
   const closeHide = useCallback(() => setHideOpen(false), []);
+  // On a phone the form is a sheet, which does the same.
+  useBackLayer(BACK.menu, hideOpen && touch && !phone, closeHide);
   useEffect(() => {
     if (hideOpen) hideInputRef.current?.focus();
   }, [hideOpen]);
@@ -1364,7 +1367,7 @@ export function CardDetail({
                       {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
                       <span className="ml-1.5 hidden text-[12.5px] xl:inline">Done</span>
                     </GlassButtonGroupItem>
-                    <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
+                    <Menu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
                       <DropdownTrigger
                         render={
                           <GlassButtonGroupItem aria-label="Snooze card" title="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
@@ -1379,8 +1382,8 @@ export function CardDetail({
                           <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => void snooze(choice.until())} />
                         ))}
                       </MenuContent>
-                    </DropdownMenu>
-                    <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
+                    </Menu>
+                    <Menu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
                       <DropdownTrigger
                         render={
                           <GlassButtonGroupItem aria-label="Set priority" title="Set priority" data-action="priority" disabled={anyHeaderBusy}>
@@ -1401,7 +1404,7 @@ export function CardDetail({
                           />
                         ))}
                       </MenuContent>
-                    </DropdownMenu>
+                    </Menu>
                     <GlassButtonGroupItem
                       aria-label="Hide and teach"
                       title="Hide and teach"
@@ -1602,9 +1605,10 @@ export function CardDetail({
                         const tracker = trackerName(item);
                         const openUrl = safeHttpUrl(item.url);
                         return (
-                          <li key={item.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
+                          <li key={item.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
                             <span className="font-mono text-[11.5px] text-[var(--ink-secondary)]">{item.issueKey}</span>
-                            <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink)]">{item.title}</span>
+                            {/* The title keeps room for its words, and what does not fit beside it goes on the next line. */}
+                            <span className="min-w-0 flex-[1_1_10rem] text-[12.5px] wrap-anywhere text-[var(--ink)]">{item.title}</span>
                             <span className={`text-[11.5px] ${item.isOverdue ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'}`}>
                               {item.stateName}
                               {item.dueDate ? ` · due ${item.dueDate}` : ''}
@@ -1626,7 +1630,7 @@ export function CardDetail({
                                 </Button>
                               )
                             ) : (
-                              <>
+                              <span className="flex gap-2">
                                 <Button
                                   type="button"
                                   size="compact"
@@ -1647,7 +1651,7 @@ export function CardDetail({
                                 >
                                   Close
                                 </Button>
-                              </>
+                              </span>
                             )}
                           </li>
                         );
