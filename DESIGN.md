@@ -107,6 +107,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - A control that has to look smaller, such as a switch, reaches past its own edge with `after:absolute after:-inset-…`. The stylesheet leaves those alone.
 - The glass controls are drawn at fixed sizes. Give them a larger `size` while `useFinger()` is true.
 - A small drawing with letters in it sets `--least-text: 0px` for itself.
+- A phone on its side is about 390px high. The variant `turned:` is for it: put what takes a line of its own beside something else there.
 - The page reaches under the notch and the home bar. The shell and every layer that covers the page keep what can be read or pressed clear of them, with `env(safe-area-inset-…)`.
 
 ## Focus and keys
