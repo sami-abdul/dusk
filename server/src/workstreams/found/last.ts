@@ -246,7 +246,7 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   const answer: PlanAnswer = {
     groups: last.groups.map(({ key, name }) => ({ id: idOf(key), name })),
     // Of two that have one name the first keeps it, and what the person took out of the list stands last.
-    workstreams: last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its, isOver: row.isOver }] : []; }),
+    workstreams: last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its, ...(row.isOver ? { letIn: new Set(keysOf(row)) } : {}) }] : []; }),
   };
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
   const { sorted: laid, said, apart } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();

@@ -6,7 +6,7 @@ import { joinPlaces, keysOf } from './kept.js';
 import { namedInSettings } from './named.js';
 import { after, areAlike, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
 import { Owners, type Things } from './owners.js';
-import { isChanged, isOpen, LATELY, owning, type AskedRow, type AskedThing, type Numbered } from './question.js';
+import { areShared, isChanged, isOpen, LATELY, owning, singly, type AskedRow, type AskedThing, type Numbered, type Side } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
 import type { Slices } from './slices.js';
@@ -53,9 +53,9 @@ export const answerSchema = z.preprocess((said) => (typeof said === 'string' ? r
   })),
 }));
 type Read = z.output<typeof answerSchema>;
-/** What a plan said, or the last list as if a plan had just said it. Then `isOver` marks what was let in over two owners at that time. */
+/** What a plan said, or the last list as if a plan had just said it. Then `letIn` holds the keys of what was let in over two owners at that time. */
 export interface PlanAnswer extends Pick<Read, 'groups'> {
-  workstreams: (Read['workstreams'][number] & { isOver?: boolean })[];
+  workstreams: (Read['workstreams'][number] & { letIn?: ReadonlySet<string> })[];
 }
 
 /** A row does not fall into more parts than this. An answer that says so did not understand it. */
@@ -100,6 +100,15 @@ const heaviest = <T>(all: Iterable<readonly [T, number]>): T | undefined => {
   return [...sums].sort((a, b) => b[1] - a[1])[0]?.[0];
 };
 const mostOf = <T>(all: Iterable<T>) => heaviest([...all].map((one) => [one, 1] as const));
+/** These in parts that hang together, by what links two of them. */
+function linked<T>(all: Iterable<T>, isLink: (one: T, other: T) => boolean): T[][] {
+  let parts: T[][] = [];
+  for (const one of all) {
+    const near = parts.filter((part) => part.some((other) => isLink(one, other)));
+    parts = [...parts.filter((part) => !near.includes(part)), [...near.flat(), one]];
+  }
+  return parts;
+}
 
 /** What a thread goes along with when its row is divided: one of the person's with itself, and an agent's with the thread it works for, or else with its place. */
 const follows = ({ threads, places }: SortedWorkstream, { own, ref, leader, place }: Thread): string | null =>
@@ -130,7 +139,7 @@ class Making {
 interface Entry {
   name: string;
   group: string;
-  isOver: boolean;
+  letIn: ReadonlySet<string>;
   rows: AskedRow[];
   things: AskedThing[];
 }
@@ -386,7 +395,7 @@ export class Answering {
    */
   private entries(): Entry[] {
     const { rows, things } = this.asked;
-    const read = this.answer.workstreams.map(({ name, group, has, isOver = false }) => ({ name, group, isOver, ids: [...new Set(has.map((id) => id.trim()))] }));
+    const read = this.answer.workstreams.map(({ name, group, has, letIn = new Set<string>() }) => ({ name, group, letIn, ids: [...new Set(has.map((id) => id.trim()))] }));
     const often = count(read.flatMap(({ ids }) => ids));
     const entries = read.map(({ ids, ...entry }) => {
       const its = ids.filter((id) => often.get(id) === 1);
@@ -426,37 +435,39 @@ export class Answering {
     return { threads: kind === 'thread' ? [...new Set([ref, ...its])] : its, places: kind === 'place' ? [{ id: ref, part: null }] : [] };
   }
 
+  /** The same, by its owners. A row that has things of two owners is several, and what nobody can be named for says nothing then. */
+  private sidesOf(one: Asked): Side[] {
+    const all = this.partsOf(one);
+    // A thread can work for a place and stay where it is when that leaves.
+    const by = isRow(one) || !one.row ? all.threads : one.row.stream.threads;
+    const known = singly(this.work, { threads: [...all.threads], places: [...all.places] as PlaceShare[] }).filter((single) => this.owners.of(single).size > 0);
+    const sides = linked(known, (a, b) => this.owners.areOne(a, b));
+    const agents = [...all.threads].filter((ref) => !isOpen(this.work.threads.get(ref)));
+    return sides.length < 2 ? [{ ...all, by }] : sides.map((side) => ({ threads: [...side.flatMap(({ threads }) => [...threads]), ...agents], places: side.flatMap(({ places }) => [...places]), by }));
+  }
+
   /**
    * What of these can be one piece of work: what is of one owner with `first`, or else what there is most of, with all that
-   * is not known to be somebody else's. Of another owner it takes only what something works for that works for this one too,
-   * and nothing that merely belongs to the same owner as that.
+   * is not known to be somebody else's. Something works for each two of it that are of two owners, so one tie does not open
+   * it for the other work of both. What was `letIn` stays, also when the pull request that tied it is merged by now.
    */
-  private ofOneOwner(all: readonly Asked[], first: Asked | undefined): ReadonlySet<Asked> {
+  private ofOneOwner(all: readonly Asked[], first: Asked | undefined, letIn: ReadonlySet<string>): ReadonlySet<Asked> {
     if (all.length < 2) return new Set(all);
-    const its = new Map(all.map((one) => { const parts = this.partsOf(one); return [one, { parts, groups: new Set([...this.owners.of(parts)].flatMap((name) => this.groupSaid(name))) }]; }));
+    const its = new Map(all.map((one) => [one, this.sidesOf(one).map((side) => ({ side, groups: new Set([...this.owners.of(side)].flatMap((name) => this.groupSaid(name))) }))]));
     // A plan or the person can call a group otherwise than the account in it is called.
-    const isOneGroup = (one: Asked, other: Asked) => [...its.get(one)!.groups].some((key) => its.get(other)!.groups.has(key));
-    const partsOf = (one: Asked) => its.get(one)!.parts;
-    const areOne = (one: Asked, other: Asked) => isOneGroup(one, other) || this.owners.areOne(partsOf(one), partsOf(other));
-    const areOthers = (one: Asked, other: Asked) => !isOneGroup(one, other) && this.owners.areOthers(partsOf(one), partsOf(other));
-    const areTied = (one: Asked, other: Asked) => this.owners.areTied(partsOf(one), partsOf(other));
-    let sides: Asked[][] = [];
-    for (const one of all) {
-      const near = sides.filter((side) => side.some((other) => areOne(one, other)));
-      sides = [...sides.filter((side) => !near.includes(side)), [...near.flat(), one]];
-    }
+    const any = (one: Asked, other: Asked, is: (a: Side, b: Side, isOneGroup: boolean) => boolean) => (
+      its.get(one)!.some((a) => its.get(other)!.some((b) => is(a.side, b.side, [...a.groups].some((key) => b.groups.has(key))))));
+    const areTwo = (one: Asked, other: Asked) => any(one, other, (a, b, isOneGroup) => !isOneGroup && this.owners.areOthers(a, b) && !areShared(this.owners, this.work, a, b));
     const isFirst = (one: Asked) => Number(one === first);
-    const [lead, ...others] = sides.sort((a, b) => Math.max(...b.map(isFirst)) - Math.max(...a.map(isFirst)) || sumOf(b) - sumOf(a));
-    const kept: Asked[] = [];
-    for (const one of [lead, ...others].flatMap((side) => side.sort((a, b) => isFirst(b) - isFirst(a) || weigh(b) - weigh(a)))) {
-      const foreign = kept.filter((other) => areOthers(one, other));
-      if (foreign.every((other) => areTied(one, other)) || foreign.some((other) => lead.includes(other) && areTied(one, other))) kept.push(one);
-    }
-    return new Set(kept);
+    const sides = linked(all, (one, other) => any(one, other, (a, b, isOneGroup) => isOneGroup || this.owners.areOne(a, b)))
+      .sort((a, b) => Math.max(...b.map(isFirst)) - Math.max(...a.map(isFirst)) || sumOf(b) - sumOf(a));
+    const kept = new Set(all.filter((one) => (isRow(one) ? keysOf(one.stream) : [one.ref]).some((key) => letIn.has(key))));
+    for (const one of sides.flatMap((side) => side.sort((a, b) => isFirst(b) - isFirst(a) || weigh(b) - weigh(a)))) if (![...kept].some((other) => other !== one && areTwo(one, other))) kept.add(one);
+    return kept;
   }
 
   /** Decides the group of an entry and drops what cannot be in it. `isOne` is not said when it put two together that the person changed, or two owners' things. */
-  private settle({ group: named, rows, things: all, isOver }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
+  private settle({ group: named, rows, things: all, letIn }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
     // Two rows that the person changed are two things to them.
     const [first] = rows.filter(({ settled }) => isChanged(settled)).sort((a, b) => weigh(b) - weigh(a));
     const isBound = first !== undefined && this.isBound(first);
@@ -465,8 +476,7 @@ export class Answering {
       // Nor does it get a thread or a place from there, which would go along with it when they take their word back.
       ...(isBound ? all.filter(({ row, group }) => row === first || first.stream.foundIn?.includes(group)) : all),
     ];
-    // What was let in over two owners stays, also when the pull request that tied them is merged by now.
-    const kept = isOver ? new Set(can) : this.ofOneOwner(can, first);
+    const kept = this.ofOneOwner(can, first, letIn);
     const isMost = sumOf(kept) >= MOST * sumOf(can);
     for (const one of can) if (!isMost || !kept.has(one)) for (const key of isRow(one) ? keysOf(one.stream) : [one.ref]) this.apart.add(key);
     const left = can.filter((one) => kept.has(one));

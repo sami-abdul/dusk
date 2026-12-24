@@ -104,14 +104,60 @@ export function owning(workstreams: readonly Pick<SortedWorkstream, 'places'>[])
   return ({ id, part, main }) => part !== null || main === true || holders.get(id) === 1;
 }
 
+/** Each open thread of the person's and each place alone. */
+export const singly = (work: Work, { threads, places }: Pick<SortedWorkstream, 'threads' | 'places'>): Things[] => (
+  [...threads.filter((ref) => isOpen(work.threads.get(ref))).map((ref) => ({ threads: [ref], places: [] })), ...places.map((place) => ({ threads: [], places: [place] }))]);
+
 /** Tells whether a row has things of two owners in it, whatever brought them together. */
 export function overTwo(owners: Owners, work: Work, workstreams: readonly Pick<SortedWorkstream, 'places'>[]): (row: Pick<SortedWorkstream, 'threads' | 'places'>) => boolean {
   const isOwn = owning(workstreams);
   return ({ threads, places }) => {
-    const all: Things[] = [...threads.filter((ref) => isOpen(work.threads.get(ref))).map((ref) => ({ threads: [ref], places: [] })), ...places.filter(isOwn).map((place) => ({ threads: [], places: [place] }))];
+    const all = singly(work, { threads, places: places.filter(isOwn) });
     return all.some((one, i) => all.slice(i + 1).some((other) => owners.areOthers(one, other)));
   };
 }
+
+/** Things that something can work for together with those of another owner. `by` holds all threads of the entry that they are in, or come out of. */
+export interface Side extends Things {
+  by: Iterable<string>;
+}
+
+/** Where the pull requests of a thread are, and the tasks that it names. */
+const reachOf = ({ pulls, tasks }: Work, thread: Thread): string[] => (
+  [...[...thread.pulls].flatMap((id) => pulls.get(id)?.place ?? []), ...[...thread.tasks].flatMap((id) => tasks.get(id)?.place ?? [])]);
+
+/**
+ * What of one a thread, a branch or a pull request works for together with the other, and whether that is half of it at least:
+ * of its places, and of the person's threads that work in none of these. That two threads run in one repository of the
+ * person's own ties nothing, since anybody's work can lie there.
+ */
+function tiedIn(owners: Owners, work: Work, one: Side, other: Side): { refs: string[]; isHalf: boolean } {
+  const isKnown = (id: string) => owners.accountOf(id) !== null;
+  const waysOf = ({ by }: Side) => [...by].flatMap((ref) => work.threads.get(ref) ?? []).map((thread) => {
+    const [place, reach] = [thread.place === null ? [] : [thread.place], reachOf(work, thread)];
+    return { thread, at: [...place, ...reach], reach: [...place.filter(isKnown), ...reach] };
+  });
+  const singles = (side: Side, its: ReturnType<typeof waysOf>, others: ReturnType<typeof waysOf>) => {
+    const [threads, places] = [new Set(side.threads), [...side.places]];
+    return [
+      ...places.map(({ id, part }) => ({
+        ref: id, at: part === null || isKnown(id) ? [id] : [], serves: [...work.places.get(id)?.serves.keys() ?? []],
+        ways: [...its.filter(({ at }) => at.includes(id)), ...others.filter(({ reach }) => reach.includes(id))],
+      })),
+      ...its.filter(({ thread, at }) => threads.has(thread.ref) && isOpen(thread) && !places.some(({ id }) => at.includes(id))).map(({ thread, reach }) => ({
+        ref: thread.ref, at: reach.filter(isKnown), serves: [], ways: its.filter((way) => way.thread === thread || way.thread.leader === thread.ref),
+      })),
+    ];
+  };
+  const [here, there] = [waysOf(one), waysOf(other)];
+  const [all, theirs] = [singles(one, here, there), singles(other, there, here)];
+  type Single = (typeof all)[number];
+  const isTie = ({ ways, serves }: Single, { at }: Single) => at.some((id) => serves.includes(id) || ways.some(({ reach }) => reach.includes(id)));
+  const refs = all.filter((its) => theirs.some((single) => isTie(its, single) || isTie(single, its))).map(({ ref }) => ref);
+  return { refs, isHalf: refs.length > 0 && refs.length * 2 >= all.length };
+}
+/** Whether two owners' things can be one, since something works for both. One pull request does not bring all else of a client along. */
+export const areShared = (owners: Owners, work: Work, one: Side, other: Side): boolean => tiedIn(owners, work, one, other).isHalf && tiedIn(owners, work, other, one).isHalf;
 
 /**
  * Tells whether a name is that of a group that the person hid. The key of a group that Dusk found has the name that it had
@@ -153,7 +199,7 @@ const INSTRUCTION = `You sort a person's work. The result is the list they would
 Before the name of a repository stands the account that it is in, as in "northwind/shop". One without it is in the person's own account, where work for anybody can lie. Behind the name of a project stand its tracker and the account that works on its tasks. When nobody knows that, it says what the project is in there, as in "in Autumn". That can be a team or a larger plan, so two of one owner can be in two.
 Give back the whole list as it should be.
 "has": what the entry is made of, by ID. The ID of an entry (W1) brings all that is in it. The ID of one thread (T1) or place (P1) takes only that one, out of the entry it was in. Name every W once. Use an ID in one place only.
-No entry holds things of two owners. Every client has a website, an API, agents and security, so the same name at two owners means two things. The first guess goes by names and mixes them up. So look into each entry, take out by its ID what is of another owner than the rest, and put it with the other work of that owner, or make an entry of its own. What stands before the title of a thread, as in "Northwind: Billing", says whose it is too. Only an entry with "tied" can be one with those that it names, since a thread or a pull request works for both, and only when they are one thing. One with "both" is made of two such already, so that alone is no reason to take it apart. Whatever else puts two owners together is thrown away.
+No entry holds things of two owners. Every client has a website, an API, agents and security, so the same name at two owners means two things. The first guess goes by names and mixes them up. So look into each entry, take out by its ID what is of another owner than the rest, and put it with the other work of that owner, or make an entry of its own. What stands before the title of a thread, as in "Northwind: Billing", says whose it is too. Only what "tied" names, an entry or a single thing in one, can be one with that entry, since a thread or a pull request works for both, and only when they are one thing. One with "both" is made of two such already, so that alone is no reason to take it apart. Whatever else puts two owners together is thrown away.
 Put entries together when a person would call them one thing: the app, its server and its website under one product, a thread and the repository or project it works on, the same thing in other words or in another language, small parts beside the larger work they serve. Keep apart what a person would tell a colleague in two sentences: two products, two clients, a trip and the taxes. An entry with a project of its own and many open tasks is mostly a thing of its own. When the titles do not tell you whether two belong together, keep them apart. Take a thread or a place out of its entry only when it is clearly about something else. A loose thread can go into an entry, or be one of its own when it is a piece of work. Leave it out when it is about all of its group, or a test, a greeting or one small question.
 "name": what the person would call it when they talk to a colleague, in two to four words and in the language of its titles. The words of their own threads come before all others. Without them say what it is for, as in "Supplier orders" and not the technical standard behind it, or "Video messages" and not the made-up name of a small tool. Only a product that they sell goes by its own name. Say the thing, not the task of today. Never write a repository's name, a short code, a word with hyphens or underscores between its parts, "HQ", or the name of the group in front.
 "group": the ID of the group where the person would look for it. The one in the data is only a guess from who owns the repository or the tracker, and is often wrong. The titles say more: work for a client, with its people, prices and replies, belongs where the clients are, and a product that is to be sold or published belongs with their products, even when it lies in a private account. Move the entry there. Nothing goes into or out of a group with "apart". "groups" holds each group you use, with its ID and its name. Those with "fixed" keep both. When several entries clearly belong to a client, a company or a product that has no group, add one with a new ID such as N1. Do not add a group for one entry.
@@ -199,9 +245,9 @@ class Asking {
   private readonly isHiddenName: ReturnType<typeof namingHidden>;
   private readonly whose: Owners;
   private readonly me: WorkFacts['me'];
-  /** The accounts by a number, while nobody knows which of them is the person's own. */
-  private readonly numbers: ReadonlyMap<string, number> | null;
-  /** The accounts in which the person hid everything. */
+  /** The accounts by a number, at each host where nobody knows which of them is the person's own. */
+  private readonly numbers: ReadonlyMap<string, number>;
+  /** The accounts of which the person hid all that stands somewhere. */
   private readonly hiddenAccounts: ReadonlySet<string>;
   private readonly placeNames = new Map<string, string>();
 
@@ -219,11 +265,13 @@ class Asking {
     this.me = me;
     this.whose = new Owners({ me }, work);
     const { sorted: { homes }, hidden } = asked;
-    const isAway = ({ id }: Place) => this.isHidden(id) || hidden.has(homes.get(id) ?? '');
-    this.hiddenAccounts = new Set([...Map.groupBy(places.filter(({ kind }) => kind === 'repository'), ({ id }) => this.whose.accountOf(id) ?? '')].flatMap(([account, its]) => (its.every(isAway) ? account : [])));
-    const accounts = [...new Set(names.map((name) => name.toLowerCase().split('/')[0]))];
-    const isKnown = !me.isUnsure && (me.logins.length > 0 || accounts.some((account) => isMe(account, me)));
-    this.numbers = isKnown ? null : new Map(accounts.map((account, i) => [account, i + 1]));
+    const repositories = places.filter(({ kind }) => kind === 'repository').map((place) => ({ ...place, host: place.id.split(/[:/]/)[1], account: place.name.toLowerCase().split('/')[0] }));
+    // A repository where nothing happens stands nowhere, and shows nothing.
+    const [away, seen] = [true, false].map((isAway) => new Set(repositories.filter(({ id, setting }) => (setting ?? homes.get(id)) !== undefined && (this.isHidden(id) || hidden.has(homes.get(id) ?? '')) === isAway).map(({ account }) => account)));
+    this.hiddenAccounts = new Set([...away].filter((account) => !seen.has(account)));
+    // The names that the person signs in with are those of GitHub.
+    const known = new Set([...Map.groupBy(repositories, ({ host }) => host)].filter(([host, its]) => !me.isUnsure && ((host === 'github.com' && me.logins.length > 0) || its.some(({ account }) => isMe(account, me)))).flatMap(([, its]) => its.map(({ account }) => account)));
+    this.numbers = new Map([...new Set(repositories.map(({ account }) => account))].filter((account) => !known.has(account)).map((account, i) => [account, i + 1]));
   }
 
   /** Whether a place is one of a group that the person hid. No row speaks of it then, although its agents were there too. */
@@ -279,30 +327,39 @@ class Asking {
     const account = this.whose.accountOf(id);
     const [home = ''] = scope === null ? [] : over;
     if (this.isHidden(id) || this.isHiddenName(account ?? home)) return '';
-    if (account !== null) return this.hiddenAccounts.has(account) ? '' : this.numbers ? `account ${this.numbers.get(account)}` : account;
+    if (account !== null) return this.hiddenAccounts.has(account) ? '' : this.numbers.has(account) ? `account ${this.numbers.get(account)}` : account;
     const said = isMe(home, this.me) ? '' : this.say(home);
     return said && `in ${said}`;
   }
 
-  /** For each entry the others that a thread, a branch or a pull request works for too, although the places of both have two owners. */
-  private *tying(rows: Iterable<AskedRow>): Slices<ReadonlyMap<AskedRow, readonly AskedRow[]>> {
-    const { threads, tasks, pulls } = this.work;
+  /** For each entry what a thread, a branch or a pull request works for too, although it is another owner's: other entries, or single things in them. */
+  private *tying(rows: Iterable<AskedRow>, thingsOf: ReadonlyMap<AskedRow | null, readonly AskedThing[]>): Slices<ReadonlyMap<AskedRow, readonly string[]>> {
     const isOwn = owning(this.asked.sorted.workstreams);
-    const at = ({ place, pulls: its, tasks: named }: Thread) => [place, ...[...its].map((id) => pulls.get(id)?.place), ...[...named].map((id) => tasks.get(id)?.place)];
     const all = [...rows].map((row) => {
-      const places = row.stream.places.filter(isOwn);
-      const here = new Set<string | null | undefined>(places.map(({ id }) => id));
-      // Nearly all threads work in their own entry only, and those tie it to none.
-      return { row, places, threads: row.stream.threads.filter((ref) => { const thread = threads.get(ref); return thread && at(thread).some((id) => !here.has(id)); }) };
+      const { threads, places: held } = row.stream;
+      const places = held.filter(isOwn);
+      const here = new Set(places.map(({ id }) => id));
+      const at = [...threads.flatMap((ref) => {
+        const thread = this.work.threads.get(ref);
+        return thread ? [...(thread.place !== null && this.whose.accountOf(thread.place) !== null ? [thread.place] : []), ...reachOf(this.work, thread)] : [];
+      }), ...places.flatMap(({ id }) => [...this.work.places.get(id)?.serves.keys() ?? []])];
+      // Nearly all work of an entry is in there, and ties it to none.
+      return { row, side: { threads, places, by: threads } satisfies Side, here, out: new Set(at.filter((id) => !here.has(id))) };
     });
-    const tied = new Map<AskedRow, AskedRow[]>();
-    const tie = (row: AskedRow, other: AskedRow) => tied.set(row, [...(tied.get(row) ?? []), other]);
+    type One = (typeof all)[number];
+    const isOut = ({ out }: One, { here, out: others }: One) => [...out].some((id) => here.has(id) || others.has(id));
+    // A thread in both can say that their places are one owner's, and that is said here too.
+    const areOthers = ({ side: a }: One, { side: b }: One) => this.whose.areOthers({ ...a, threads: [] }, { ...b, threads: [] }) || this.whose.areOthers(a, b);
+    const tied = new Map<AskedRow, string[]>();
+    const tie = (row: AskedRow, ids: readonly string[]) => tied.set(row, [...(tied.get(row) ?? []), ...ids]);
+    const idsOf = (row: AskedRow, refs: readonly string[]) => (thingsOf.get(row) ?? []).filter(({ ref }) => refs.includes(ref)).map(({ id }) => id);
     for (const [i, one] of all.entries()) {
       yield;
       for (const other of all.slice(i + 1)) {
-        if (!this.whose.areOthers({ ...one, threads: [] }, { ...other, threads: [] }) || !this.whose.areTied(one, other)) continue;
-        tie(one.row, other.row);
-        tie(other.row, one.row);
+        if (!(isOut(one, other) || isOut(other, one)) || !areOthers(one, other)) continue;
+        const [here, there] = [tiedIn(this.whose, this.work, one.side, other.side), tiedIn(this.whose, this.work, other.side, one.side)];
+        if (here.isHalf) tie(one.row, there.isHalf ? [other.row.id] : idsOf(other.row, there.refs));
+        if (there.isHalf) tie(other.row, here.isHalf ? [one.row.id] : idsOf(one.row, here.refs));
       }
     }
     return tied;
@@ -325,12 +382,12 @@ class Asking {
     const isNew = ({ ref }: AskedThing) => Number(this.asked.fresh?.has(ref) ?? false);
     const newest = (its: readonly AskedThing[]) => [...its].sort((a, b) => isNew(b) - isNew(a) || (this.work.threads.get(b.ref)?.movedAt ?? 0) - (this.work.threads.get(a.ref)?.movedAt ?? 0));
 
-    const tied = yield* this.tying(rows.values());
+    const tied = yield* this.tying(rows.values(), thingsOf);
     const isOver = overTwo(this.whose, this.work, sorted.workstreams);
     const entries: Entry[] = [];
     for (const row of rows.values()) {
       yield;
-      const others = (tied.get(row) ?? []).slice(0, TIED).map(({ id }) => id);
+      const others = (tied.get(row) ?? []).slice(0, TIED);
       const whose = { ...(others.length ? { tied: others } : {}), ...(isOver(row.stream) ? { both: true } : {}) };
       entries.push(this.entry(row, thingsOf.get(row) ?? [], shares.of.get(row.stream)!, ids.get(row.stream.group)!, whose, (its) => name(newest(its), THREADS_OF_ONE)));
     }
@@ -350,15 +407,15 @@ class Asking {
     room = limit - INSTRUCTION.length - JSON.stringify(shown).length - 100;
     const list = this.fit(entries, room);
     const sent = new Set(list.map(({ id }) => id));
-    for (const one of list) {
-      const its = (one.tied as string[] | undefined)?.filter((id) => sent.has(id));
-      if (its?.length) one.tied = its;
-      else delete one.tied;
-    }
     for (const { row } of entries) {
       if (sent.has(row.id)) continue;
       rows.delete(row.id);
       for (const { id } of thingsOf.get(row) ?? []) things.delete(id);
+    }
+    for (const one of list) {
+      const its = (one.tied as string[] | undefined)?.filter((id) => rows.has(id) || things.has(id));
+      if (its?.length) one.tied = its;
+      else delete one.tied;
     }
     return {
       ...numbered, text: `${INSTRUCTION}\n${JSON.stringify({ groups: shown, list })}`,
