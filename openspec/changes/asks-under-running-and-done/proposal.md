@@ -10,7 +10,7 @@ Of a thread on this computer the inbox shows up to ten questions, and of more th
 
 - A conversation has one question, the newest that its agent stopped for. It takes the place of every older one. The limit of ten questions for each thread is gone.
 - A question that gives way closes as "Asked again later". Recent activity says so with Undo, and nothing rings.
-- A card that the person opened again, one in Later, a draft that waits, what T3 itself asks and a failed run stay beside a newer question.
+- A card that the person opened again, one in Later, one with a point that they moved to another day, a draft that waits, what T3 itself asks and a failed run stay beside a newer question.
 - With the update the newest question of each thread shows, if nobody answered it since, and the old ones go.
 - A real `Needs operator:` line counts under every state word. "none" and its like stay no question. "nothing new" brings no question and closes none.
 - What an agent asks while it goes on, or as a wish at the end of its work, has one card beside the question. A newer question that the agent stops for takes its place too.
@@ -33,6 +33,7 @@ Of a thread on this computer the inbox shows up to ten questions, and of more th
 - `t3-environments`: the same for the cards of linked machines.
 - `plain-questions`: what a report and a wish do to a question in plain words. That change is not archived, so its text is changed there.
 - `done-closes-what-it-answers`: its scenarios with several questions in one thread. That change is not archived either, and its text is changed there.
+- `answers-read-at-once`: which question the person's words are for when the agent asked something without stopping. Not archived either, and changed there.
 
 ## Impact
 
