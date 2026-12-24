@@ -12,6 +12,8 @@ About fifty files set heights of 20 to 32 pixels and letters of 9.5 to 11.5 pixe
 - **What has to look small reaches past its own edge.** A switch, a small cross on a picture or a pill in a line of text keeps its look and takes a finger around it, as the switches in Settings do already. The rule leaves alone what is written like that, and the glass controls, which get their larger size where they are used.
 - **The page takes the whole screen, and the shell keeps clear of its edges.** Each layer that covers the page does it for itself, because a layer may cover the notch with its colour but not with its words.
 
+- **A turned phone gets its own arrangement of the list, and nothing else does.** It has about 390 pixels of height, and three lines of controls left room for one card. `turned` in `web/src/index.css` asks for a finger and for a low screen, so a low window on a computer keeps the lines it had. Alternative rejected: hiding the filter there, because a person who turns the phone would look for it.
+
 ## Risks / Trade-offs
 
 - [Lists show fewer rows on a phone] → Rows of a list were tall enough before. Only menus and rows of buttons grow.

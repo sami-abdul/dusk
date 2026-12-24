@@ -37,6 +37,28 @@ The page SHALL use the whole screen of a phone. Everything that can be read or p
 - **WHEN** Dusk is open from the Home Screen and the page is scrolled to its end
 - **THEN** the last button is above the home bar
 
+### Requirement: Room For The List On A Turned Phone
+On a phone that lies on its side the heading of the list, its tabs, its filter and "Select" SHALL share one line, and the four actions for selected cards SHALL share one row.
+
+#### Scenario: The list on its side
+- **WHEN** the list is open at 844 by 390 with a finger, below a notice about a sign-in
+- **THEN** two whole cards can be read
+
+#### Scenario: Two cards are selected
+- **WHEN** two cards are selected at that size
+- **THEN** all four actions stand in one row, and a whole card can be read below them
+
+### Requirement: Whole Words In Narrow Rows
+A row SHALL NOT tear a word from what it belongs to, and SHALL NOT put a single tab on a line of its own at 360 pixels or wider.
+
+#### Scenario: The tabs of Settings
+- **WHEN** Settings is open at 360 pixels
+- **THEN** its four tabs stand on one line, by their names alone
+
+#### Scenario: Quiet hours in setup
+- **WHEN** the step about alerts is open at 360 pixels
+- **THEN** the word "to" stands beside the time it belongs to
+
 ### Requirement: No Keys Without A Keyboard
 Where the main pointer is a finger, the app SHALL NOT offer the page of keyboard shortcuts or show key caps beside a button. The keys themselves SHALL go on working for a keyboard that is attached.
 
