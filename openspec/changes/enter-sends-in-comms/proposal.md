@@ -10,7 +10,7 @@ A reply in Comms asks twice before it goes out: "Read it over, then send", then 
 - Nothing is tried twice. A reply that the service refused comes back with the reason. When the service gave no answer, the conversation asks the person to look there first, as before.
 - Words that an agent wrote keep the slide, also when the person put them into the box of their own reply.
 - Enter saves a reply to Outlook as a draft at once, with the same words as before.
-- A reply in Slack names the person it goes to. It showed Slack's ID for the channel.
+- A reply in Slack names the person or the channel it goes to. It showed an ID of Slack's.
 
 ## Capabilities
 

@@ -1,5 +1,5 @@
 import { BRAND } from '@dusk/shared/brand';
-import { commsDisplayName, REPLY_UNDO_MS } from '@dusk/shared/comms-people';
+import { commsDisplayName, isSlackChannel, REPLY_UNDO_MS } from '@dusk/shared/comms-people';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
 import { ApiError } from './api';
@@ -36,9 +36,9 @@ export function openConversationsWith(open: (commsId: string) => void): void {
   openConversation = open;
 }
 
-/** Who gets it. Slack's own word for them is an ID. */
-export const recipientOf = (item: Pick<CommsItem, 'contact' | 'linkedReply'>): string =>
-  commsDisplayName(item.contact) || item.linkedReply?.recipient || 'them';
+/** Who gets it, as the list names them. In a Slack channel that is everybody there. */
+export const recipientOf = (item: CommsItem): string =>
+  (isSlackChannel(item) && item.subject.trim()) || commsDisplayName(item.contact) || item.linkedReply?.recipient || 'them';
 
 /** One toast tells all of a reply, and a change keeps what it does not name. */
 const noteOf = (replyId: string) => ({ id: `reply:${replyId}`, description: undefined, action: undefined, duration: SAID_MS });

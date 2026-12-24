@@ -365,6 +365,9 @@ describe('a reply in a linked account', () => {
     expect([frame(slack).to, wordsOf(frame(slack).hint)]).toEqual(['To Mira Holt', 'Sends from you@studio.example in Slack, as a reply in the thread.']);
     const email = await open(asked('missive'));
     expect([frame(email).to, wordsOf(frame(email).hint)]).toEqual(['To mira@studio.example', 'Sends from you@studio.example in Missive, with the subject “Sketch”.']);
+    // Everybody in a channel reads what is written there
+    const channel = await open({ ...asked(), conversationKey: 'C2', subject: '#launch-room' });
+    expect([frame(channel).to, field(channel)!.placeholder]).toEqual(['To #launch-room', 'Write to #launch-room']);
   });
 
   describe('with words that an agent wrote', () => {

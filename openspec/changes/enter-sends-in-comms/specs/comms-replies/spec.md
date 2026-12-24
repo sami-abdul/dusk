@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One Press Sends A Person's Own Words
-In Comms, Enter or the button beside the box SHALL send a reply that the person typed themself, without a second step. That press SHALL be the confirmation that the send guard asks for, for exactly the words in the box. Shift and Enter SHALL start a new line, and so SHALL Return on a device that is worked by touch. Enter SHALL send nothing while a word is being composed, while the box is empty or holds more than the service takes, and while the server does not answer.
+In Comms, Enter or the button beside the box SHALL send a reply that the person typed themself, without a second step. That press SHALL be the confirmation that the send guard asks for, for exactly the words in the box. Shift and Enter SHALL start a new line, and so SHALL Return on a device that is worked by touch. The box SHALL name who gets the reply, and for a Slack channel that is the channel. Enter SHALL send nothing while a word is being composed, while the box is empty or holds more than the service takes, and while the server does not answer.
 
 #### Scenario: Enter
 - **WHEN** the person writes "Thursday works." to somebody in Slack and presses Enter
