@@ -44,7 +44,7 @@ export function VoiceSection({ available }: Pick<DashboardSnapshot['voiceStatus'
           </div>
         )}
       </div>
-      <ToneBadge tone={available ? 'ok' : 'neutral'}>{available ? 'Ready' : 'Not set up'}</ToneBadge>
+      <ToneBadge tone={available ? 'ok' : 'neutral'} className="shrink-0">{available ? 'Ready' : 'Not set up'}</ToneBadge>
     </section>
   );
 }
