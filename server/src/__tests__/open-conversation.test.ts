@@ -215,7 +215,8 @@ describe('An open conversation', () => {
     const { history, d, writes, read, named } = await here();
     await d.sync.syncNow();
     history.breaks();
-    expect((await d.call('GET', '/threads/pages/messages?limit=16')).status).toBe(502);
+    // The link says it in place of the reader.
+    expect((await read())[0]).toBe('I read the pages.');
     history.works();
     expect(await named()).toEqual(['pages']);
     await read();

@@ -11,6 +11,8 @@ export interface WorkGroup {
   id: string;
   name: string;
   hidden: boolean;
+  /** What the person wrote about it: what it is, what belongs to it, who is in it. It counts more than any title when Dusk sorts. */
+  context: string | null;
   /**
    * How much is known to belong to the group and to none of its workstreams, such as a pull request without
    * an issue in a repository that several of them share. It stands under the group, never under a guess.
@@ -84,8 +86,14 @@ export interface FoundWorkstream {
   namedBy: 'person' | 'plan' | 'rule';
   /** What it is, in one sentence. Null when no tool describes it. */
   about: string | null;
+  /** What the person wrote about it themself. It counts more than titles, repositories and projects when Dusk sorts. */
+  context: string | null;
   pinned: boolean;
-  hidden: boolean;
+  /**
+   * When it came back by itself, because the person wrote there again after they dismissed it as out of date. The page
+   * says so once for each time. Null for every other one.
+   */
+  backSince: string | null;
   standing: WorkstreamStanding;
   /** Where it stands, in one line. Null when there is nothing to say. */
   status: string | null;
@@ -108,6 +116,24 @@ export interface FoundWorkstream {
  * yet that it may read the names. `off`: tidying is off or paused, so nothing goes to a plan.
  */
 export const WORKSTREAMS_WITHOUT_PLAN = ['no_plan', 'not_agreed', 'off', 'no_room', 'no_answer'] as const;
+
+/**
+ * Why the person took one out of the list. `out_of_date`: it is over, and comes back only when they write there again.
+ * `duplicate`: it is another one, and all of it went there. `wrong`: it is no piece of work, and its parts are free again.
+ */
+export const WORKSTREAM_DISMISSALS = ['out_of_date', 'duplicate', 'wrong'] as const;
+
+/** One that the person took out of the list. It keeps its ID, also when it comes back. */
+export interface DismissedWorkstream {
+  id: string;
+  name: string;
+  /** It is among the groups of the answer. */
+  groupId: string;
+  why: (typeof WORKSTREAM_DISMISSALS)[number];
+  /** The one that a duplicate went into. Null for the other two. */
+  of: string | null;
+  at: string;
+}
 
 export interface WorkstreamsFinding {
   /**
@@ -132,8 +158,10 @@ export interface WorkstreamsFinding {
 export interface WorkstreamsAnswer {
   /** In the order to show them. Hidden ones too, and ones that nothing is in. */
   groups: WorkGroup[];
-  /** In the order to show them within their group. Hidden ones too. */
+  /** In the order to show them within their group. */
   workstreams: FoundWorkstream[];
+  /** Those that the person took out of the list, the last one first. They count nowhere else. */
+  dismissed: DismissedWorkstream[];
   finding: WorkstreamsFinding;
   /** What GitHub, Linear and Plane said at their last read, and which of them could not be read. */
   tools: TrackerReading;
@@ -180,19 +208,34 @@ export interface WorkGroupDetail extends WorkGroup {
 
 /** The longest name of a workstream or a group. */
 export const WORK_NAME_MAX = 60;
+/** The longest text of the person's about one. */
+export const WORK_CONTEXT_MAX = 2_000;
+
+/** The person's own words about a workstream or a group. An empty text is the same as null. */
+interface ContextChange {
+  context?: string | null;
+  /**
+   * The text that the person saw when they began to write. It has to go with every `context`. When another one is stored
+   * by then, the change is refused with status 409 and nothing of it is kept, so that two windows never overwrite each
+   * other without a word.
+   */
+  contextWas?: string | null;
+}
 
 /** `PATCH /api/workstreams/:id`. Only what it names changes. */
-export interface WorkstreamChange {
+export interface WorkstreamChange extends ContextChange {
   /** Null goes back to the name that Dusk found. */
   name?: string | null;
   groupId?: string;
   /** Moves it into a new group of this name, in place of `groupId`. */
   newGroup?: string;
   pinned?: boolean;
-  hidden?: boolean;
 }
 
-/** `POST /api/workstreams/:id/merge`. Everything of that workstream goes into this one. */
+/** `POST /api/workstreams/:id/dismiss`. One that is gone already answers with the list, and with no error. */
+export type WorkstreamDismiss = { why: 'out_of_date' | 'wrong' } | { why: 'duplicate'; of: string };
+
+/** `POST /api/workstreams/:id/merge`. Everything of that workstream goes into this one, as with a duplicate. */
 export interface WorkstreamMerge {
   into: string;
 }
@@ -209,7 +252,7 @@ export interface WorkGroupMake {
 }
 
 /** `PATCH /api/workstreams/groups/:id` */
-export interface WorkGroupChange {
+export interface WorkGroupChange extends ContextChange {
   name?: string;
   hidden?: boolean;
 }
