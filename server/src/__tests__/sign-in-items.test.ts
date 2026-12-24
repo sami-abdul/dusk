@@ -407,6 +407,20 @@ describe('odd answers', () => {
     expect(isOpen()).toBe(false);
   });
 
+  it('gitlab: a list longer than what is read holds the card of a finished to-do for a while only', async () => {
+    await start();
+    const { gitlab } = dusk.companies;
+    await new Browser(dusk).signIn('gitlab');
+    await sync();
+    const [first] = cards();
+    gitlab.todos = Array.from({ length: 350 }, (_, at) => fakeTodo(at + 2));
+    const isOpen = () => cards().some((card) => card.fingerprint === first.fingerprint);
+    await sync();
+    expect(isOpen()).toBe(true);
+    await syncForLong();
+    expect(isOpen()).toBe(false);
+  });
+
   it.each([
     ['linear', { result: { structuredContent: { generatedFilter: '{}' } } }],
     ['plane', { result: { structuredContent: { result: { error: { pql: ['Invalid'] } } } } }],

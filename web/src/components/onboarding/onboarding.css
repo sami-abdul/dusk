@@ -1062,7 +1062,11 @@
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
 }
 
-/* A phone held sideways: the sentence and the button would leave the plans no room, so the whole card scrolls */
+/* A small phone, or one held sideways: that foot would leave the plans no room, so it comes after them */
+@media (max-width: 760px) and (max-height: 640px), (max-width: 340px) {
+  .onb-float[data-onb-tidying] > .onb-float-foot { position: static; }
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-block: 12px; }
+}
 @media (min-width: 761px) and (max-height: 520px) {
   .onb-float[data-onb-tidying] { flex: none; max-height: none; }
   .onb-float[data-onb-tidying] > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
