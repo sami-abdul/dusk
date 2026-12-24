@@ -194,7 +194,7 @@ export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<
               index={index++}
               icon={PLACE_ICONS[other.kind]}
               label={other.name}
-              description={other.part ? partWords(other) ?? undefined : undefined}
+              description={partWords(other) ?? undefined}
               hint={holder.name}
               data-work-pick={other.id}
               shortcut={at === 0 && query.trim() ? key('↵') : undefined}

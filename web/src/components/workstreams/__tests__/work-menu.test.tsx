@@ -139,6 +139,10 @@ it('adds a repository or project that another workstream has, and names that one
   expect(onAct.mock.calls).toEqual([[{ do: 'place', place: rows[2].places[0], into: 'shop' }]]);
   await type('nothing like it');
   expect(labels()).toEqual([]);
+  // One that several use says so here too, because it belongs to this one alone after the press
+  await view.again(pages(placeMenu('billing')));
+  await type('shop-web');
+  expect(find(view.now(), (props) => props['data-work-pick'] === 'web')?.description).toBe('Other workstreams use it too');
 });
 
 it('closes once something is picked, also with Enter, and shows the same until it is gone', async () => {

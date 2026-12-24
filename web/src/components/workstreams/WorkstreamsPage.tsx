@@ -548,7 +548,8 @@ export function WorkstreamsPage({
   const drags = !useFingers();
   const placeOf = (id: string) => panelRow?.places.find((place) => place.id === id);
   const onDragStart = useWorkDrag({
-    nameOf: ({ kind, id }) => (kind === 'work' ? workOf(id) : placeOf(id))?.name,
+    // The link of a place can be dragged by a long press too, and a finger has the menu
+    nameOf: ({ kind, id }) => (drags ? (kind === 'work' ? workOf(id) : placeOf(id))?.name : null),
     // A pinned one keeps its group, so nothing can be put among the pinned ones
     takes: ({ kind, id }, target) => (kind === 'place' ? target !== panelRow?.id : target !== workOf(id)?.groupId && groupOf(target) !== undefined),
     onDrop: ({ kind, id }, target) => {
@@ -830,7 +831,7 @@ export function WorkstreamsPage({
                   {title}
                 </header>
               ) : (
-                <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-10 bg-[var(--surface)]" onClick={() => closeSide()}><X /></Button>
+                <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-20 bg-[var(--surface)]" onClick={() => closeSide()}><X /></Button>
               )}
               <div key={current ? `${current.kind}:${current.id}` : 'none'} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">{panel}</div>
             </motion.aside>

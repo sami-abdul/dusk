@@ -195,7 +195,8 @@
 @media (pointer: coarse) {
   .work-group > .work-dots, .work-place > .work-dots { display: grid; width: 44px; height: 44px; }
   .work-place > .work-dots { top: 0; right: 0; }
-  .work-place > :first-child { padding-right: 48px; }
+  /* One without a page is no link, and has to be as high as its menu all the same */
+  .work-place > :first-child { display: flex; flex-direction: column; justify-content: center; min-height: 44px; padding-right: 48px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

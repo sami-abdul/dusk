@@ -222,7 +222,9 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
           onChange={(event) => {
             setText(event.target.value);
             setState('typing');
-            keepTypedContext(kind, id, { text: event.target.value, was });
+            // Typed back to what stands there, nothing is left to save. While a text is on its way, that is an answer to it.
+            if ((event.target.value.trim() || null) === was && !underWay.has(own)) forgetTypedContext(kind, id);
+            else keepTypedContext(kind, id, { text: event.target.value, was });
           }}
           onBlur={() => {
             // Leaving it a second time does not answer the question that stands under it
