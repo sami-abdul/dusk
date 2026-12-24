@@ -7,13 +7,12 @@ import {
   collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse,
   type LinkedTrackerAccess, type TrackerReadResult,
 } from '../collectors/trackers.js';
-import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
+import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { immediateHealthCards, resolveRecoveredHealth } from '../services/automation.js';
-import { connectorAlert } from '../services/connector-alert.js';
+import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
-import { connectorName, linkedCheckId, linkedHealthCheck, signInAlertCard, type NewCard } from './cards.js';
+import { connectorName, linkedCheckId, linkedHealthCheck, type NewCard } from './cards.js';
 import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
 import type { LinkedAccountsProvider } from './index.js';
 import { timedRead } from './timed-read.js';
@@ -394,37 +393,35 @@ export class AccountReads {
   private store(id: string, { generation, linked, tracker }: Found, nowIso: string): [Clocks, HealthCheck[]] {
     const { store } = this.deps;
     const clocks: Clocks = { ...this.clocks, [id]: { ...this.clocks[id] } };
-    const rows: HealthCheck[] = [...(linked?.health ?? [])];
+    const found: HealthCheck[] = [...(linked?.health ?? [])];
     const alerts: NewCard[] = [...(linked?.alertCards ?? [])];
     const waiting = new Set(linked?.signInConnectorIds);
     if (tracker && isTracker(id)) {
       const kept = this.fileTrackerItems(id, tracker, clocks[id], nowIso);
       if (tracker.refused) {
         // Its one sign-in card is the linked account's, so the tracker's own Health stays quiet.
-        const summary = refusedSummary(id);
-        rows.push(linkedHealthCheck(id, 'broken', summary, nowIso));
-        alerts.push(signInAlertCard(id, summary, fallbackWorkspaceId(this.deps.config), nowIso));
+        const row = linkedHealthCheck(id, 'broken', refusedSummary(id), nowIso);
+        found.push(row);
+        alerts.push(alertCard(this.deps.config, row));
         waiting.add(id);
         delete clocks[id].failing;
       } else {
         const row = this.trackerHealth(id, tracker.res, kept, clocks[id], generation, nowIso);
         if (row) {
-          rows.push(row);
-          if (row.state === 'broken') {
-            const { name } = TRACKER_TEXT[id];
-            alerts.push(connectorAlert(
-              row, { title: `Connector broken: ${name}`, ask: `Repair or re-authenticate ${name}`, sender: name },
-              fallbackWorkspaceId(this.deps.config), nowIso
-            ));
-          }
-        } else {
-          // Disconnected, or never set up: there is nothing left to repair.
-          this.closeAlert(`auto-health:connector:${id}`);
+          found.push(row);
+          if (row.state === 'broken') alerts.push(alertCard(this.deps.config, row));
         }
+        // It answered, if only in part, or it was disconnected and there is nothing left to repair.
+        if (!row || !tracker.res.error) this.closeAlert(`auto-health:connector:${id}`);
       }
     } else if (isTracker(id)) {
       this.trackerItemsAre(id, 'kept', getTodayPkt(), nowIso);
     }
+    // A row that is not good keeps the time the account last answered, so its alert can say since when.
+    const answered = new Map(store.listHealthChecks().map((check) => [check.id, check.lastSuccessAt]));
+    const rows = found.map((row) => ({
+      ...row, lastSuccessAt: row.lastSuccessAt ?? answered.get(row.id) ?? answered.get(`connector:${id}`) ?? null,
+    }));
     // Without its sign-in nothing is known about the linked account, so its row stays as it is.
     store.putHealthChecks([...(linked ? [linkedCheckId(id)] : []), ...(tracker ? [`connector:${id}`] : [])], rows);
     this.fileCollectionRow(id, linked, nowIso);
@@ -439,6 +436,7 @@ export class AccountReads {
   private fileCollectionRow(id: string, linked: LinkedFeedResult | null, nowIso: string): void {
     if (!this.deps.provider()) return;
     if (linked) this.unopened.delete(id);
+    if (this.unopened.size === 0) this.closeAlert(`auto-health:${COLLECTION_CHECK}`);
     this.deps.store.putHealthChecks([COLLECTION_CHECK], this.unopened.size === 0 ? [] : [{
       id: COLLECTION_CHECK, category: 'connector', name: 'Linked accounts', state: 'degraded',
       summary: 'Could not read linked accounts. Existing cards stay open.', detail: null,
@@ -529,8 +527,8 @@ export class AccountReads {
   ): HealthCheck | null {
     const { name, items, repair } = TRACKER_TEXT[source];
     const row = (state: HealthCheck['state'], summary: string): HealthCheck => ({
-      id: `connector:${source}`, category: 'connector', name, state, summary, detail: null,
-      repairHint: state === 'ok' ? null : res.repair ?? repair, lastCheckedAt: nowIso, lastSuccessAt: state === 'ok' ? nowIso : null,
+      id: `connector:${source}`, category: 'connector', name, state, summary, detail: res.error ? res.why ?? null : null,
+      repairHint: state === 'ok' ? null : res.repair ?? repair, lastCheckedAt: nowIso, lastSuccessAt: res.error ? null : nowIso,
     });
     if (!res.error) {
       delete clocks.failing;
@@ -555,9 +553,10 @@ export class AccountReads {
   /** Raises what needs the person, and takes back what this read shows is over. */
   private fileAlerts(id: string, rows: HealthCheck[], alerts: NewCard[], waiting: ReadonlySet<string> | null): void {
     const { store, config } = this.deps;
+    // Nobody can be done with an alert, so it closes also while no new ones are raised.
+    if (rows.some((row) => row.state === 'ok')) resolveRecoveredHealth(store);
     if (this.deps.healthAlertsOn()) {
       this.fileCards(immediateHealthCards(config, rows, alerts));
-      if (rows.some((row) => row.state === 'ok')) resolveRecoveredHealth(store);
       // An older version filed a refused linked Linear or Plane key as the tracker's own alert. Once
       // the linked account's sign-in card stands for it, that alert closes, unless the tracker is
       // itself broken. The note lets it open again if the tracker breaks later.

@@ -1467,6 +1467,8 @@ export class Store {
         // A linked item reopens only when it came back at its service. A new title or reason, such
         // as Due turning Overdue, does not reopen one the user closed.
         input.kind !== 'linked_item' &&
+        // An alert reopens only when its cause comes back, not when a version words it another way.
+        input.source !== 'health' &&
         input.status === 'open' &&
         existing.status === 'done' &&
         sameAskMessageEarly &&

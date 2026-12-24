@@ -1,8 +1,10 @@
 import { classifyWorkspace } from '../config.js';
-import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
+import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
+import { isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
+import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, laterHuman, markOf, newestOf, noteHuman,
@@ -357,18 +359,20 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
 const REFUSED_MS = 6 * 60_000;
 
 function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
-  const summary = 'Connect ' + adapter.host.name + ' again';
+  const title = `Connect ${adapter.host.name} again`;
+  const line = `T3 there no longer lets ${BRAND.name} in, so nothing new comes in from it.`;
+  const alert: AlertInfo = { fix: { text: 'Connect it again', to: 'connections' }, since: null };
   const id = '@signin/' + adapter.host.id;
   // Stored with the machine, so each pairing that ends alerts once, also over a restart.
   const since = adapter.host.refusedAt ?? adapter.host.addedAt;
   return {
     ...tags(adapter), id, fingerprint: id, threadId: null, threadTitle: null, threadLink: null,
     source: 't3', sourceRef: id, sender: adapter.host.name, channel: 'T3 Thread', kind: 'auth_grant',
-    title: summary, summary, body: summary, workspace: classifyWorkspace(config, ''), priority: 'urgent',
+    title, summary: line, body: line, workspace: classifyWorkspace(config, ''), priority: 'urgent',
     basePriority: 'urgent', score: 116, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
     reversibleDefault: false, items: [], askCreatedAt: since, updatedAt: since,
     buriedTurns: 0, appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null,
-    metadata: { environment: { ...tags(adapter), request: false, signIn: true } },
+    metadata: { environment: { ...tags(adapter), request: false, signIn: true }, alert },
   };
 }
 

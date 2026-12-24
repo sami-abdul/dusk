@@ -188,7 +188,7 @@ describe('when a session cannot be renewed', () => {
       await sync();
     }
     expect((await browser.connector(id)).status).toBe('expired');
-    expect(signInCards()).toEqual([expect.stringMatching(/^Sign in to (Linear|Jira|Plane|GitLab)/)]);
+    expect(signInCards()).toEqual([expect.stringMatching(/^Connect (Linear|Jira|Plane|GitLab) again$/)]);
     expect(cards()).toEqual(before);
     if (isOnBoard) expect(rows(id)).toEqual(issues);
     expect(await board()).toEqual({ signedOut: isOnBoard ? [id] : [], issues });

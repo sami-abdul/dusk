@@ -229,7 +229,7 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
         expect(missiveCard).toBeDefined();
         expect(missiveCard?.kind).toBe('auth_grant');
         expect(missiveCard?.priority).toBe('urgent');
-        expect(missiveCard?.title).toBe('Sign in to Missive');
+        expect(missiveCard?.title).toBe('Sign in to Missive again');
       } finally {
         fx.store.close();
       }

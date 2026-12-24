@@ -1,0 +1,293 @@
+import fs from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AlertInfo } from '@dusk/shared/alerts';
+import { alertCard, alertKind } from '../services/alert-cards.js';
+import type { HealthCheck, InboxCard } from '../types.js';
+import { accountsBench, type AccountsBench } from './fakes/bench.js';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+let bench: AccountsBench;
+/** A folder with made-up readings of the plans, and one with a WhatsApp log. */
+let files: string;
+
+beforeEach(() => {
+  files = fs.mkdtempSync(path.join(os.tmpdir(), 'alert-cards-'));
+  vi.useFakeTimers({ toFake: ['Date'] });
+});
+
+afterEach(async () => {
+  await bench?.close();
+  fs.rmSync(files, { recursive: true, force: true });
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
+const card = (checkId: string) => bench.store.getCardById(`auto-health:${checkId}`)!;
+const told = (checkId: string) => card(checkId).metadata.alert as AlertInfo;
+const shown = ({ title, summary, body, askCreatedAt, status }: InboxCard) => ({ title, summary, body, askCreatedAt, status });
+const post = (url: string, payload: object = {}) => bench.app.inject({ method: 'POST', url, payload });
+
+function write(file: string, content: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+/** What the readings say of each plan now. A plan that is not named is left out of them. */
+function readings(plans: Record<string, 'ok' | 'signed_out'>) {
+  write(path.join(files, 'usage', 'readings.jsonl'), `${JSON.stringify({
+    at: new Date().toISOString(),
+    accounts: Object.entries(plans).map(([name, state]) => ({
+      name, provider: 'claude', provider_id: name.replace('-', '_'), state, can_serve: state === 'ok',
+      five_hour: 10, seven_day: 20, five_hour_resets: null, seven_day_resets: null,
+    })),
+  })}\n`);
+}
+const withPlans = () => accountsBench({ configOverride: { wattsonDir: files } });
+
+/** Connects GitHub, reads it once, and lets it refuse from then on. */
+async function refusedGitHub() {
+  bench = await accountsBench();
+  await bench.connect('github');
+  await bench.tick();
+  expect(await bench.until(() => bench.health('linked:github')?.state === 'ok')).toBe(true);
+  const lastRead = bench.health('linked:github')!.lastSuccessAt;
+  pass(10 * MINUTE);
+  bench.services.services.github.instead = () => ({ status: 401, body: null });
+  await bench.tick();
+  expect(await bench.until(() => card('linked:github')?.status === 'open')).toBe(true);
+  return lastRead;
+}
+
+describe('the card of an alert', () => {
+  it('is one card, whichever pass finds it and however often, so it goes to the phone once', async () => {
+    bench = await withPlans();
+    readings({ 'acct-a': 'signed_out' });
+    await bench.tick();
+    const first = shown(card('sub-auth:acct-a'));
+    expect(first).toMatchObject({ title: 'Sign in to acct-a again', status: 'open' });
+    expect(first.body).toContain('In T3, open Settings, then Providers.');
+
+    pass(15 * MINUTE);
+    expect((await post('/api/automation/run', { taskId: 'triage_degraded_health' })).json()).toMatchObject({ ok: true });
+    expect(shown(card('sub-auth:acct-a'))).toEqual(first);
+    // The next reading says the same again, at a later time. A phone hears of a card once for the time it asks since.
+    readings({ 'acct-a': 'signed_out' });
+    await bench.tick();
+    expect(shown(card('sub-auth:acct-a'))).toEqual(first);
+    expect(bench.openCards()).toEqual(['Sign in to acct-a again']);
+  });
+
+  it('says since when nothing came in, and when Dusk noticed', async () => {
+    const lastRead = await refusedGitHub();
+    expect(card('linked:github')).toMatchObject({ title: 'Connect GitHub again', kind: 'auth_grant' });
+    expect(told('linked:github')).toEqual({ since: lastRead, fix: { text: 'Connect again', to: 'connectors', tool: 'github' } });
+    expect(Date.parse(card('linked:github').askCreatedAt) - Date.parse(lastRead!)).toBeGreaterThanOrEqual(10 * MINUTE);
+  });
+
+  it('stays closed when the person closed it in an earlier version, and opens when the tool refuses the next time', async () => {
+    await refusedGitHub();
+    const { db } = bench.store as unknown as { db: DatabaseSync };
+    db.exec(`UPDATE cards SET title = 'Sign in to GitHub', summary = 'GitHub refused the sign-in.', body = 'GitHub refused the sign-in.',
+      items_json = REPLACE(items_json, 'Connect GitHub again', 'Sign in to GitHub') WHERE id = 'auto-health:linked:github'`);
+    bench.store.updateCardStatus('auto-health:linked:github', 'done', { resolutionNote: 'marked_done_in_inbox' });
+    pass(MINUTE);
+    await bench.tick();
+    await bench.until(() => false, 200);
+    expect(card('linked:github').status).toBe('done');
+
+    bench.services.services.github.instead = undefined;
+    await bench.connect('github');
+    expect(await bench.until(() => card('linked:github').resolutionNote === 'recovered_automatically')).toBe(true);
+    pass(MINUTE);
+    bench.services.services.github.instead = () => ({ status: 401, body: null });
+    await bench.tick();
+    expect(await bench.until(() => card('linked:github').status === 'open')).toBe(true);
+    expect(card('linked:github').title).toBe('Connect GitHub again');
+  });
+
+  it('asks for a new sign-in only when one was refused', () => {
+    const check = (id: string, summary: string, state: HealthCheck['state'] = 'broken'): HealthCheck => ({
+      id, category: 'connector', name: 'Linear Tracker', state, summary, detail: null, repairHint: null,
+      lastCheckedAt: new Date().toISOString(), lastSuccessAt: null,
+    });
+    expect(alertKind(check('connector:linear', 'Linear HTTP 401'))).toBe('auth_grant');
+    expect(alertKind(check('connector:linear', 'Linear does not let this sign-in read'))).toBe('connector_alert');
+    expect(alertKind(check('linked:github', 'GitHub refused the sign-in.'))).toBe('auth_grant');
+    // A tool that fails now and then is no alert, whatever its words are.
+    expect(alertKind(check('connector:linear', 'Linear is unreachable', 'degraded'))).toBeNull();
+    expect(alertKind(check('vault-connector:missive', 'Missive HTTP 429', 'degraded'))).toBeNull();
+    // T3's own reader can fail with such words too, and nobody can sign in to it.
+    expect(alertKind(check('t3:history-reader', 'T3 read failed: 401'))).toBe('connector_alert');
+  });
+});
+
+describe('an alert closes when its cause is gone', () => {
+  it('closes a plan that no reading has named for a day', async () => {
+    bench = await withPlans();
+    readings({ 'acct-a': 'signed_out', 'acct-b': 'ok' });
+    await bench.tick();
+    expect(bench.openCards()).toEqual(['Sign in to acct-a again']);
+    for (const hours of [1, 22]) {
+      pass(hours * HOUR);
+      readings({ 'acct-b': 'ok' });
+      for (let round = 0; round < 3; round++) await bench.tick();
+      expect(bench.openCards(), `${hours} hours later`).toEqual(['Sign in to acct-a again']);
+    }
+    pass(2 * HOUR);
+    readings({ 'acct-b': 'ok' });
+    for (let round = 0; round < 3; round++) await bench.tick();
+    expect(card('sub-auth:acct-a')).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
+    expect(bench.store.listSubscriptions().map((sub) => sub.name)).toEqual(['acct-b']);
+  });
+
+  it('closes when what it was about is gone from this computer, once two passes in a row say so', async () => {
+    const log = path.join(files, 'meetings', '2026-01-02-dana-whatsapp.md');
+    write(log, '# Dana on WhatsApp\n');
+    fs.utimesSync(log, new Date(Date.now() - 80 * HOUR), new Date(Date.now() - 80 * HOUR));
+    bench = await accountsBench({ configOverride: { vaultDir: files } });
+    await bench.tick();
+    expect(bench.openCards()).toEqual(['No new WhatsApp messages for a while']);
+    fs.rmSync(log);
+    await bench.tick();
+    expect(bench.openCards()).toEqual(['No new WhatsApp messages for a while']);
+    await bench.tick();
+    expect(card('connector:whatsapp-bridge')).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
+  });
+
+  it('closes also while the person wants no new alerts', async () => {
+    await refusedGitHub();
+    const off = await bench.app.inject({
+      method: 'PATCH', url: '/api/automation/settings', payload: { tasks: { triage_degraded_health: false } },
+    });
+    expect(off.statusCode).toBe(200);
+    bench.services.services.github.instead = undefined;
+    await bench.connect('github');
+    expect(await bench.until(() => card('linked:github').status === 'done')).toBe(true);
+  });
+
+  it('leaves the card about a plan for tidying to the one who asked for it', async () => {
+    bench = await accountsBench();
+    const check: HealthCheck = {
+      id: 'pick-tidying-plan', category: 'host', name: 'Tidying', state: 'broken', summary: 'Pick one.', detail: null, repairHint: null,
+      lastCheckedAt: new Date().toISOString(), lastSuccessAt: null,
+    };
+    bench.store.upsertCard(alertCard({ workspaces: [] }, check));
+    for (let round = 0; round < 3; round++) await bench.tick();
+    expect(card('pick-tidying-plan').status).toBe('open');
+    expect((await post('/api/cards/auto-health:pick-tidying-plan/status', { status: 'done' })).statusCode).toBe(200);
+  });
+});
+
+describe('what an alert refuses', () => {
+  const url = '/api/cards/auto-health:linked:github';
+
+  it('takes no answer, no default and no closing word, and can be put off', async () => {
+    await refusedGitHub();
+    const before = shown(card('linked:github'));
+    for (const [route, payload] of [
+      ['decide', { decisions: [{ index: 0, choice: 'approve' }] }], ['take-default', {}],
+      ['status', { status: 'done' }], ['status', { status: 'hidden' }],
+    ] as const) {
+      const res = await post(`${url}/${route}`, payload);
+      expect([route, res.statusCode]).toEqual([route, 409]);
+      expect(res.json().error).toMatch(route === 'status' ? /^This card closes by itself/ : /^This card asks no question/);
+    }
+    expect(shown(card('linked:github'))).toEqual(before);
+
+    const snoozedUntil = new Date(Date.now() + HOUR).toISOString();
+    expect((await post(`${url}/status`, { status: 'snoozed', snoozedUntil })).statusCode).toBe(200);
+    expect(card('linked:github').status).toBe('snoozed');
+    // Putting it right closes it also while it is put off.
+    bench.services.services.github.instead = undefined;
+    await bench.connect('github');
+    expect(await bench.until(() => card('linked:github').status === 'done')).toBe(true);
+  });
+
+  it('stays when it is closed together with others', async () => {
+    await refusedGitHub();
+    const other = bench.store.upsertCard({
+      ...alertCard({ workspaces: [] }, bench.health('linked:github')!), id: 'other', fingerprint: 'other', source: 't3', sourceRef: 't3:thread-1',
+      kind: 'decision', metadata: {},
+    }).card;
+    const res = await post('/api/cards/batch-status', { ids: [other.id, 'auto-health:linked:github'], status: 'done' });
+    expect(res.statusCode).toBe(200);
+    expect([bench.store.getCardById('other')!.status, card('linked:github').status]).toEqual(['done', 'open']);
+    const alone = await post('/api/cards/batch-status', { ids: ['auto-health:linked:github'], status: 'hidden' });
+    expect([alone.statusCode, card('linked:github').status]).toEqual([409, 'open']);
+  });
+});
+
+describe('Check again', () => {
+  const check = async (checkId: string) => {
+    const res = await post(`/api/cards/auto-health:${checkId}/check`);
+    return { ...(res.json() as { state?: string; checkedAt?: string | null; error?: string }), code: res.statusCode };
+  };
+
+  it('reads the plans again at once, and says whether that helped', async () => {
+    bench = await withPlans();
+    readings({ 'acct-a': 'signed_out' });
+    await bench.tick();
+    pass(MINUTE);
+    readings({ 'acct-a': 'signed_out' });
+    expect(await check('sub-auth:acct-a')).toMatchObject({ code: 200, state: 'same', checkedAt: new Date(Date.now()).toISOString() });
+    pass(MINUTE);
+    readings({ 'acct-a': 'ok' });
+    expect(await check('sub-auth:acct-a')).toMatchObject({ code: 200, state: 'works' });
+    expect(card('sub-auth:acct-a').status).toBe('done');
+  });
+
+  /** Lets Linear fail for long enough that it is an alert. */
+  async function silentLinear() {
+    bench = await accountsBench();
+    await bench.connect('linear');
+    bench.services.services.linear.instead = () => ({ status: 500, body: null });
+    await bench.tick();
+    expect(await bench.until(() => bench.health('connector:linear')?.state === 'degraded')).toBe(true);
+    for (let round = 0; round < 2; round++) {
+      pass(8 * MINUTE);
+      await bench.tick();
+      // The read is over, so the next one is a new one.
+      await bench.until(() => false, 100);
+    }
+    expect(card('connector:linear')).toMatchObject({ status: 'open', title: 'Nothing new from Linear for a while' });
+  }
+
+  it('asks the tool itself, and only that one', async () => {
+    await silentLinear();
+    expect(await check('connector:linear')).toMatchObject({ code: 200, state: 'same' });
+    bench.services.services.linear.instead = undefined;
+    expect(await check('connector:linear')).toMatchObject({ code: 200, state: 'works' });
+    expect(bench.openCards()).toEqual([]);
+  });
+
+  it('answers after a while also when the tool does not, and the check goes on', async () => {
+    await silentLinear();
+    let answer = () => {};
+    bench.services.services.linear.instead = () => new Promise((resolve) => { answer = () => resolve(undefined); });
+    // The wait is twenty seconds, which a test need not sit through.
+    const later = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...rest: []) =>
+      later(run, ms === 20_000 ? 50 : ms, ...rest)) as typeof setTimeout);
+    expect(await check('connector:linear')).toMatchObject({ code: 200, state: 'checking' });
+    expect(card('connector:linear').status).toBe('open');
+    bench.services.services.linear.instead = undefined;
+    answer();
+    expect(await bench.until(() => card('connector:linear').status === 'done')).toBe(true);
+  });
+
+  it('is refused where a second look can find nothing else', async () => {
+    await refusedGitHub();
+    const asked = bench.services.services.github.requests.length;
+    expect(await check('linked:github')).toMatchObject({ code: 409, error: 'There is nothing to check again on this card.' });
+    expect(bench.services.services.github.requests).toHaveLength(asked);
+    expect(await check('no-such-check')).toMatchObject({ code: 404 });
+  });
+});

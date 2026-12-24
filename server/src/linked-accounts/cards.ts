@@ -97,43 +97,6 @@ export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: stri
   };
 }
 
-/** The alert raised when a service refuses a linked account. The sync turns it into a sign-in card. */
-export function signInAlertCard(connectorId: string, summary: string, workspace: string, nowIso: string): NewCard {
-  const name = connectorName(connectorId);
-  const checkId = linkedCheckId(connectorId);
-  return {
-    fingerprint: `health:${checkId}`,
-    kind: 'auth_grant',
-    workspace,
-    priority: 'urgent',
-    basePriority: 'urgent',
-    score: 116,
-    status: 'open',
-    title: `Sign in to ${name}`,
-    summary,
-    body: summary,
-    recommendedDefault: null,
-    defaultDeadlinePkt: null,
-    dueAt: null,
-    askMessageId: null,
-    reversibleDefault: false,
-    items: [{ ask: `Sign in to ${name}`, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-    threadId: null,
-    threadTitle: null,
-    threadLink: null,
-    sourceRef: `health:${checkId}`,
-    sender: name,
-    channel: 'Connectors',
-    buriedTurns: 0,
-    askCreatedAt: nowIso,
-    snoozedUntil: null,
-    resolvedAt: null,
-    resolutionNote: null,
-    appliedRuleIds: [],
-    metadata: { checkId },
-  };
-}
-
 export function linkedHealthCheck(
   connectorId: string,
   state: HealthCheck['state'],

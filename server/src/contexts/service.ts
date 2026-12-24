@@ -1,4 +1,4 @@
-import type { EnvironmentSource } from '@dusk/shared/types';
+import { isHostAlert } from '@dusk/shared/alerts';
 import { workspaceContextName } from '../config.js';
 import type { Store } from '../db.js';
 import type {
@@ -41,15 +41,11 @@ export function filterItemsByVisibleWorkspaces<T extends { workspace: string }>(
   return items.filter((item) => !isWorkspaceHidden(item.workspace, hiddenWorkspaceIds));
 }
 
-/** A card about the host and not about a context's work: a broken connector, an expired sign-in or a machine to pair again. */
-export function isHostAlert(card: InboxCard): boolean {
-  return card.source === 'health' || (card.metadata.environment as EnvironmentSource | undefined)?.signIn === true;
-}
-
 /**
- * Drops hidden contexts' cards, except host alerts. Those are filed under a workspace only because
- * every card needs one, and the background work of every context depends on them, so they move to a
- * visible workspace. If none is left, Health and Connections list them.
+ * Drops hidden contexts' cards, except host alerts: a broken connector, an expired sign-in or a machine
+ * to pair again. Those are filed under a workspace only because every card needs one, and the background
+ * work of every context depends on them, so they move to a visible workspace. If none is left, Health and
+ * Connections list them.
  */
 export function filterCardsForView(
   cards: InboxCard[],

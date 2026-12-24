@@ -24,7 +24,7 @@ import * as trackers from '../collectors/trackers.js';
 import type { Store } from '../db.js';
 import { createApp } from '../index.js';
 import * as llm from '../services/automation-llm.js';
-import { immediateHealthCards } from '../services/automation.js';
+import { immediateHealthCards } from '../services/alert-cards.js';
 import { SyncEngine } from '../sync.js';
 import type { CommsItem, HealthCheck, InboxCard, SubscriptionStatus } from '../types.js';
 
