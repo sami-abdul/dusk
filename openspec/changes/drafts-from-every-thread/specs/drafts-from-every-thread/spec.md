@@ -20,7 +20,7 @@ Dusk SHALL file every draft that an agent addressed to a person in a finished me
 - **THEN** nothing is filed until the message is finished
 
 ### Requirement: A draft waits as long as its thread does
-Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew. A draft SHALL leave the list once the agent says DONE after it, and once a newer one for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, or the answer to a change the person asked for. Other drafts for the same person SHALL stay side by side. A message of a run that was rolled back SHALL NOT count.
+Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, and once a newer one for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, or the answer to a change the person asked for. Other drafts for the same person SHALL stay side by side. A message of a run that was rolled back SHALL NOT count.
 
 #### Scenario: The agent finishes
 - **WHEN** the agent writes DONE after the draft
@@ -73,11 +73,15 @@ Confirming a draft or asking for a change SHALL write one note into the thread o
 - **THEN** nothing is sent, the draft stays, and Dusk says that the machine cannot be reached
 
 ### Requirement: Drafts follow their machine
-When a person takes a machine out of Connections or turns it off there, its waiting drafts SHALL leave Comms, and they SHALL come back once the machine is read again. Drafts the person confirmed or put away SHALL NOT come back. A machine that is only offline SHALL keep its drafts.
+When a person takes a machine out of Connections or turns it off there, its waiting drafts SHALL leave Comms. They SHALL come back as they were once the machine is turned on or paired again, also when their thread is old by then. Drafts the person confirmed or put away SHALL NOT come back. A machine that is only offline SHALL keep its drafts.
 
 #### Scenario: A machine is turned off and on
 - **WHEN** a person turns a machine off in Connections and later on again
 - **THEN** its waiting drafts are gone in between and are back afterwards, each once
+
+#### Scenario: A machine was off for a month
+- **WHEN** a person turns a machine on again after a month, and nobody used its threads since
+- **THEN** its waiting drafts are back, although Dusk files no new draft from a thread so old
 
 #### Scenario: A machine sleeps
 - **WHEN** a linked machine goes offline

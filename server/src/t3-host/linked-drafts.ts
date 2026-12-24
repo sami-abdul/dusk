@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { localHistoryState } from '../adapters/t3-history.js';
 import { draftNames, waitingDrafts, type DraftMessage, type DraftThread, type StoredDraft } from '../collectors/thread-drafts.js';
 import { asCollectedText, evaluateT3ThreadAsks, matchDispatchedReplies } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
@@ -33,8 +34,6 @@ export class LinkedDrafts {
   private readonly seen = new Map<string, string>();
   /** Threads with a draft that somebody was just asked about. It keeps its place until they answered. */
   private readonly held = new Set<string>();
-  /** Machines that are turned off, whose drafts are gone already. */
-  private readonly off = new Set<string>();
   /** What decides how every draft is filed: this computer's T3 ID, who reads its threads, and the contexts. */
   private places = '';
 
@@ -47,7 +46,8 @@ export class LinkedDrafts {
     if (!thread.read || !this.keeps(environmentId)) return false;
     const { row } = thread;
     const out = (m: MessageMark) => thread.takenBack.has(m.id) || (m.runId !== null && (thread.takenBack.has(m.runId) || thread.queue.has(m.runId)));
-    const marks = thread.evidence.marks.filter((m) => m.text && !out(m));
+    // A person's message can have no words, such as a picture alone.
+    const marks = thread.evidence.marks.filter((m) => m.text !== null && !out(m));
     const key = scoped(environmentId, row.id);
     const says = createHash('sha1').update(JSON.stringify([row.title, ...marks.map((m) => m.id + m.updatedAt)])).digest('base64');
     if (this.seen.get(key) === says && !this.held.delete(key)) return false;
@@ -67,7 +67,8 @@ export class LinkedDrafts {
   /**
    * Looks again at the threads whose drafts were kept for somebody's answer. When this computer got its T3
    * ID, when its threads change hands with the history reader, and when the contexts changed, at every
-   * thread. A machine that was turned off loses its drafts. Returns whether anything may have changed.
+   * thread. A machine that is turned off takes its drafts along, and one that is turned on brings them
+   * back. Returns whether anything may have changed.
    */
   check(machines: Iterable<[string, { enabled: boolean; threads: Iterable<ThreadWithDrafts> }]>): boolean {
     const here = this.config.t3EnvironmentId;
@@ -80,13 +81,8 @@ export class LinkedDrafts {
     }
     let changed = false;
     for (const [environmentId, { enabled, threads }] of machines) {
-      if (!enabled) {
-        if (!this.off.has(environmentId)) changed = this.remove(environmentId) || changed;
-        this.off.add(environmentId);
-        continue;
-      }
-      this.off.delete(environmentId);
-      if (!all && !this.held.size) continue;
+      changed = (enabled ? this.comeBack(environmentId) : this.leave(environmentId)) || changed;
+      if (!enabled || (!all && !this.held.size)) continue;
       for (const thread of threads) {
         if (all || this.held.has(scoped(environmentId, thread.row.id))) changed = this.look(environmentId, thread) || changed;
       }
@@ -95,17 +91,28 @@ export class LinkedDrafts {
   }
 
   /**
-   * Nobody can answer a draft of a machine that is not in Connections, or is turned off there: its waiting
-   * drafts go, and come back when it is read again. Those of this computer stay while the reader brings them.
+   * Nobody can answer a draft of a machine that is not in Connections, or is turned off there, so its
+   * waiting drafts leave Comms. Those of this computer stay while the history reader looks after them.
    */
-  remove(environmentId: string): boolean {
-    this.off.delete(environmentId);
+  leave(environmentId: string): boolean {
     for (const key of [...this.seen.keys()]) {
       if (!key.startsWith(scoped(environmentId, ''))) continue;
       this.seen.delete(key);
       this.held.delete(key);
     }
-    return this.keeps(environmentId) && this.store.removeWaitingDrafts(environmentId) > 0;
+    // `local` is no machine: it stands for this computer until T3 has written its ID.
+    if (environmentId === 'local') return false;
+    if (environmentId === this.config.t3EnvironmentId && localHistoryState(this.config) !== 'unreadable') return false;
+    return this.store.takeDraftsAway(environmentId) > 0;
+  }
+
+  /**
+   * They come back as they were, before anything new is read: a thread can be old by then, or no longer
+   * hold the message, and a question about two drafts stays open as long as one of them waits. Those of
+   * this computer the sync brings back as well, once the history reader reads.
+   */
+  comeBack(environmentId: string): boolean {
+    return this.store.bringDraftsBack(environmentId, this.config.t3EnvironmentId) > 0;
   }
 
   private file(thread: DraftThread, threadTitle: string, marks: readonly MessageMark[], stored: readonly StoredDraft[]) {

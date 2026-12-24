@@ -1,5 +1,9 @@
+import { rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { Store } from '../db.js';
+import { EnvironmentStore } from '../t3-host/store.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import {
   anotherMachine, at, cleanUp, database, DONE, dusk, listed, ownHistory, pair, said,
@@ -56,6 +60,8 @@ describe('A draft in a thread', () => {
     thread('asks', 'Footer', ['assistant', `The footer is ready.\n\n${draft('Omar Lindt', 'Hi Omar, the footer is ready.', 'email')}\n\n${ASKS('Send it')}`]),
     thread('two-people', 'Two people', ['assistant', `${HELLO}\n\n${draft('Omar Lindt', 'Hi Omar, the same for you.')}`]),
     thread('answered', 'Answered', ['assistant', draft('Dana Reyes', 'Hi Dana, an old one.')], ['user', 'I wrote to them myself.']),
+    // The person sent a picture and no words.
+    thread('pictured', 'Pictured', ['assistant', draft('Dana Reyes', 'Hi Dana, another old one.')], ['user', '']),
     thread('finished', 'Finished', ['assistant', draft('Dana Reyes', 'Hi Dana, one more old one.')], ['assistant', DONE]),
     thread('better', 'Better', ['assistant', draft('Dana Reyes', 'Hi Dana, a first try.')],
       ['assistant', `Use this one instead.\n\n${draft('Dana Reyes', 'Hi Dana, a better try.')}`]),
@@ -223,20 +229,24 @@ describe('One draft', () => {
     });
   }
 
-  it('keeps its row when the machine turns out to be this computer', async () => {
-    const studio = await anotherMachine();
-    studio.hold(...thread('header', 'Header', ['assistant', HELLO]));
-    const first = await dusk(studio);
-    await shows(first, 'Dana Reyes: Hi Dana, the new header is live.');
-    const [before] = await waiting(first);
-    expect(before.threadId).toBe('@studio/header');
-    await first.close();
-    const next = await dusk(null, first.dbPath, { t3EnvironmentId: 'studio' });
-    await check(next);
-    await next.shows('Header');
-    await check(next);
-    expect(await waiting(next)).toMatchObject([{ id: before.id, threadId: 'header', fullText: 'Hi Dana, the new header is live.' }]);
-  });
+  for (const off of [false, true]) {
+    it(`keeps its row when the machine turns out to be this computer${off ? ' while it is turned off' : ''}`, async () => {
+      const studio = await anotherMachine();
+      studio.hold(...thread('header', 'Header', ['assistant', HELLO]));
+      const first = await dusk(studio);
+      await shows(first, 'Dana Reyes: Hi Dana, the new header is live.');
+      const [before] = await waiting(first);
+      expect(before.threadId).toBe('@studio/header');
+      if (off) await first.call('PATCH', '/environments/studio', { enabled: false });
+      await first.close();
+      const next = await dusk(null, first.dbPath, { t3EnvironmentId: 'studio' });
+      await check(next);
+      if (off) await next.call('PATCH', '/environments/studio', { enabled: true });
+      await next.shows('Header');
+      await check(next);
+      expect(await waiting(next)).toMatchObject([{ id: before.id, threadId: 'header', fullText: 'Hi Dana, the new header is live.' }]);
+    });
+  }
 });
 
 describe('The drafts of a machine', () => {
@@ -245,6 +255,8 @@ describe('The drafts of a machine', () => {
     thread('footer', 'Footer', ['assistant', `${draft('Omar Lindt', 'Hi Omar, the footer is ready.')}\n\n${ASKS('Send it')}`]),
   ];
   const BOTH = ['Dana Reyes: Hi Dana, the new header is live.', 'Omar Lindt: Hi Omar, the footer is ready.'];
+  /** The same threads, which T3 has not touched for a month. Nothing new is read out of those. */
+  const old = two.map(([row, messages]): typeof two[number] => [{ ...row, updatedAt: new Date(Date.now() - 30 * 86_400_000).toISOString() }, messages]);
   const both = async (d: Dusk) => vi.waitFor(async () => expect((await words(d)).sort()).toEqual(BOTH), { timeout: 5000 });
   const turn = (d: Dusk, enabled: boolean) => d.call('PATCH', '/environments/studio', { enabled });
 
@@ -266,6 +278,24 @@ describe('The drafts of a machine', () => {
     await turn(d, true);
     await shows(d, 'Omar Lindt: Hi Omar, the footer is ready.');
     expect(d.store.getCommsById(dana.id)).toMatchObject({ state: 'archived' });
+  });
+
+  it('come back as they were in a thread that is old by then, and also when T3 no longer sends the message', async () => {
+    const studio = await anotherMachine();
+    for (const one of two) studio.hold(...one);
+    const d = await dusk(studio);
+    await both(d);
+    const before = await waiting(d);
+    await turn(d, false);
+    const [header, said] = old[0];
+    studio.hold({ ...header, title: 'Header, read again' }, said);
+    studio.hold({ ...two[1][0], title: 'Footer, read again' }, []);
+    await turn(d, true);
+    for (const title of ['Header, read again', 'Footer, read again']) await d.shows(title);
+    // Both threads are read again.
+    await vi.waitFor(() => expect(studio.state.reads).toHaveLength(4), { timeout: 5000 });
+    await check(d);
+    expect(await waiting(d)).toEqual(before);
   });
 
   it('stay while it sleeps', async () => {
@@ -298,5 +328,65 @@ describe('The drafts of a machine', () => {
     expect((await d.call('DELETE', '/environments/studio')).status).toBe(200);
     await check(d);
     expect((await words(d)).sort()).toEqual(BOTH);
+  });
+
+  it('leave when it is taken out right after its history reader stopped, and come back when that reads again', async () => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    for (const one of two) { studio.hold(...one); history.hold(...one); }
+    const d = await here(studio, history.config);
+    await both(d);
+    const before = await waiting(d);
+    history.breaks();
+    await check(d);
+    expect((await words(d)).sort()).toEqual(BOTH);
+    expect((await d.call('DELETE', '/environments/studio')).status).toBe(200);
+    expect(await words(d)).toEqual([]);
+    await check(d);
+    expect(await words(d)).toEqual([]);
+    for (const one of old) history.hold(...one);
+    history.works();
+    await check(d);
+    expect(await waiting(d)).toEqual(before);
+  });
+
+  it('are back as soon as it is paired again, before its threads are read', async () => {
+    const { t3DataDir } = ownHistory().config;
+    const studio = await anotherMachine();
+    for (const one of two) studio.hold(...one);
+    writeFileSync(path.join(t3DataDir, 'server-runtime.json'), JSON.stringify({ port: Number(new URL(studio.origin).port) }));
+    const d = await here(studio, { t3DataDir });
+    await both(d);
+    const before = await waiting(d);
+    expect((await d.call('DELETE', '/environments/studio')).status).toBe(200);
+    expect(await words(d)).toEqual([]);
+    for (const one of old) studio.hold(...one);
+    expect((await d.call('POST', '/environments/pair', { mode: 'direct', url: studio.origin, code: 'ABCD-EFGH-JKLM' })).status).toBe(200);
+    expect(await waiting(d)).toEqual(before);
+  });
+
+  it('stay when T3 writes its ID only after the history reader read them', async () => {
+    const history = ownHistory();
+    for (const one of two) history.hold(...one);
+    const dbPath = database();
+    const itsId = path.join(history.config.t3DataDir, 'environment-id');
+    rmSync(itsId);
+    const first = await dusk(null, dbPath, { ...history.config, t3EnvironmentId: 'local' });
+    await first.sync.syncNow();
+    await both(first);
+    expect((await waiting(first)).map((item) => item.threadLink).sort()).toEqual(['t3-thread://v2/local/footer', 't3-thread://v2/local/header']);
+    await first.close();
+    writeFileSync(itsId, 'studio');
+    // Until then this computer is in Connections under a name that is no machine's.
+    const seed = new Store(dbPath);
+    new EnvironmentStore(seed.db, dbPath).pair({
+      id: 'local', name: 'Studio', kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: true,
+      linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0,
+      routes: [{ kind: 'local', origin: 'http://127.0.0.1:9', latencyMs: null, mode: 'compatibility', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
+    }, 'local', null);
+    seed.close();
+    const next = await dusk(null, dbPath, history.config);
+    expect((await next.feed()).environments).toMatchObject([{ environmentId: 'studio' }]);
+    expect((await words(next)).sort()).toEqual(BOTH);
   });
 });

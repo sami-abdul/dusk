@@ -2489,6 +2489,11 @@ export async function createApp(opts?: {
 
       if (inComms) {
         const { clientRequestId, confirmNotDelivered, sendAnyway } = body;
+        if (body.lane || body.attachments.length) {
+          return reply.code(400).send({
+            error: 'The note that a draft was sent takes no files and no lane. Nothing was sent.', dispatchFailedBeforeDelivery: true,
+          });
+        }
         const sent = await actOnComms(inComms.id, { action: 'approved_sent', clientRequestId, confirmNotDelivered, sendAnyway }, reply, 'Confirmed sent.');
         // What it refused, it has answered itself.
         return reply.sent ? reply : confirmedInComms('ok' in sent && sent.dispatchedMessage || '');

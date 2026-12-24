@@ -349,6 +349,13 @@ export class Store {
         updated_at TEXT NOT NULL
       );
 
+      -- Waiting drafts of machines that are turned off or not in Connections, as they were in comms_items.
+      CREATE TABLE IF NOT EXISTS away_drafts (
+        id TEXT PRIMARY KEY,
+        environment_id TEXT NOT NULL,
+        item_json TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS health_checks (
         id TEXT PRIMARY KEY,
         category TEXT NOT NULL,
@@ -2004,12 +2011,39 @@ export class Store {
     ).all(threadId) as ReturnType<Store['threadDrafts']>;
   }
 
-  /** Takes the waiting drafts of a machine's threads out of Comms. Returns how many. */
-  removeWaitingDrafts(environmentId: string): number {
+  /** Puts the waiting drafts of a machine's threads aside, where no list or count sees them. Returns how many. */
+  takeDraftsAway(environmentId: string): number {
     const link = `t3-thread://v2/${environmentId}/`;
-    return Number(this.db.prepare(
-      `DELETE FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND substr(thread_link, 1, ?) = ?`
-    ).run(link.length, link).changes);
+    const rows = this.db.prepare(
+      `SELECT id FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND substr(thread_link, 1, ?) = ?`
+    ).all(link.length, link) as { id: string }[];
+    if (rows.length) {
+      this.transaction(() => {
+        const keep = this.db.prepare('INSERT OR REPLACE INTO away_drafts (id, environment_id, item_json) VALUES (?, ?, ?)');
+        const take = this.db.prepare('DELETE FROM comms_items WHERE id = ?');
+        for (const { id } of rows) {
+          keep.run(id, environmentId, JSON.stringify(this.getCommsById(id)));
+          take.run(id);
+        }
+      });
+    }
+    return rows.length;
+  }
+
+  /**
+   * Puts them back into Comms as they were, except those a person closed meanwhile. Returns how many.
+   * That the machine is this computer, whose T3 ID is `here`, can have turned out after they left.
+   */
+  bringDraftsBack(environmentId: string, here: string): number {
+    const rows = this.db.prepare('SELECT item_json AS item FROM away_drafts WHERE environment_id = ?').all(environmentId) as { item: string }[];
+    if (rows.length) {
+      this.transaction(() => {
+        for (const { item } of rows) this.upsertCommsItem(JSON.parse(item) as CommsItem);
+        this.db.prepare('DELETE FROM away_drafts WHERE environment_id = ?').run(environmentId);
+        if (environmentId === here) this.renameThreads(`@${here}/`);
+      });
+    }
+    return rows.length;
   }
 
   /**

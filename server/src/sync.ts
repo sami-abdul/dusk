@@ -863,6 +863,8 @@ export class SyncEngine {
   ): Promise<Map<string, ThreadAskEvalResult>> {
     const refreshedEvalByThread = new Map<string, ThreadAskEvalResult>();
     if (t3Res.t3Error) return refreshedEvalByThread;
+    // The history reader reads, so this computer's drafts are looked after, whatever Connections says.
+    this.store.bringDraftsBack(this.config.t3EnvironmentId, this.config.t3EnvironmentId);
     if (t3Res.projectsOk) {
       this.store.replaceProjects(t3Res.projects);
     }

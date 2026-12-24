@@ -20,7 +20,7 @@ One difference stays, and it is not about drafts: a thread on a linked machine h
 
 ## Reading drafts over the link
 
-The link already keeps marks of the last 200 messages of a thread, for its asks. The marks of a person's message and of a message with a draft now keep their text as well, cut as the collector cuts it. A second list of messages was rejected: two lists of one thread can disagree about edits, late reads and removed messages, and the marks already settle those.
+The link already keeps marks of the last 200 messages of a thread, for its asks. The marks of a person's message and of a message with a draft now keep their text as well, cut as the collector cuts it. A person's message without words, such as a picture alone, is an answer too. A second list of messages was rejected: two lists of one thread can disagree about edits, late reads and removed messages, and the marks already settle those.
 
 `linked-drafts.ts` looks at a thread once T3 has sent its messages, and again when a finished message, the title or the runs changed. It leaves out messages of runs that were rolled back or still wait in the queue, as the reader does. It then asks the shared evaluator what the person answered and what the agent finished, and files and retires rows exactly as the sync does for the reader.
 
@@ -49,7 +49,7 @@ An earlier note is found by its ID, in the messages or as the message that start
 
 The `t3` command only ever writes to this computer. A machine that cannot be reached means that nothing was sent, that the draft stays, and that Dusk says so.
 
-A draft has one way to be confirmed, also from its card in the Inbox: the route for cards hands it to the one for Comms, so a press in each place is one note. The confirmation closes the draft's own card.
+A draft has one way to be confirmed, also from its card in the Inbox: the route for cards hands it to the one for Comms, so a press in each place is one note. The confirmation closes the draft's own card. The note that a draft was sent takes no files and no choice of lane, so a request from the card that brings one is refused and nothing goes out.
 
 A note about a draft leaves the thread's question open until the agent answers, over the link as with the reader. Its record names that question. When the agent then says that it is done with that draft, a card that holds another draft nobody answered stays, as with the reader.
 
@@ -57,7 +57,11 @@ A machine whose sign-in allows reading but not writing still says what came afte
 
 ## Machines that go
 
-Drafts of a machine that is offline stay. When a person takes a machine out of Connections or turns it off, its waiting drafts leave Comms, because nobody could confirm them. They are filed again when the machine is read again. Drafts a person has confirmed or put away stay as they are, so none comes back twice. Rejected: keeping the rows and hiding them in the view, because every count and every list would need to know about machines.
+Drafts of a machine that is offline stay. When a person takes a machine out of Connections or turns it off, its waiting drafts leave Comms, because nobody could confirm them. Rejected: keeping the rows and hiding them in the view, because every count and every list would need to know about machines.
+
+They are put aside in a table of their own and come back as they were once the machine is turned on or paired again, before anything new is read from it. Rejected: filing them again from the threads. By then a thread can be older than 14 days, or T3 no longer sends the message, and the draft would be lost. And a question about two drafts would close, because the second one is missing when the first is done.
+
+Drafts a person has confirmed or put away stay as they are, so none comes back twice. This computer's drafts stay as long as the history reader reads them, whatever Connections says. If the reader had stopped when they left, the first sync that reads again brings them back.
 
 A thread that is settled, archived or deleted in T3 keeps its rows, as with the reader.
 

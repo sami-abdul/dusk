@@ -91,6 +91,12 @@ for (const [where, options, threadId] of [
       expect([state(), card()?.status]).toEqual(['approved', 'done']);
     });
 
+    it('is not confirmed on its card with a wish that the note would leave out', async () => {
+      const { t3, confirmCard, state } = await written(options);
+      expect(await confirmCard({ lane: 'max' })).toMatchObject({ status: 400, dispatchFailedBeforeDelivery: true });
+      expect([t3.answers(), state()]).toEqual([[], 'pending_review']);
+    });
+
     it('is changed on request, while its question stays open, until the agent writes a new one', async () => {
       const { t3, commands, inbox, item, change, look, card, words, shows, waiting } = await written(options);
       expect(await change()).toMatchObject({ status: 200, ok: true, dispatchedMessage: CHANGE });
@@ -325,6 +331,20 @@ describe('A draft of a machine that is no longer there', () => {
     expect(words()).toEqual([]);
     expect(await confirm()).toMatchObject({ status: 404 });
     expect([t3.answers(), commands()]).toEqual([[], []]);
+  });
+
+  it('still has its card after the machine was off, also when the other draft of the message was sent before', async () => {
+    const { t3, inbox, confirm, words, waiting } = await written({}, `${draft(HELLO)}\n\n${draft('Hi Omar, the footer is ready.', 'Omar Lindt')}\n\n${ASKS('Send both')}`);
+    expect(await confirm({}, waiting().find((item) => item.contact === 'Omar Lindt')!)).toMatchObject({ status: 200 });
+    t3.agent(DONE);
+    await later();
+    expect([words(), await inbox.linked()]).toEqual([[HELLO], ['Send both']]);
+    await inbox.turn(false);
+    expect([words(), await inbox.linked()]).toEqual([[], []]);
+    await inbox.turn(true);
+    await inbox.online();
+    await later();
+    expect([words(), await inbox.linked()]).toEqual([[HELLO], ['Send both']]);
   });
 
   it('is there again, once, when it is paired again', async () => {

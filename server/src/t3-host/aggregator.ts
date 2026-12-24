@@ -414,12 +414,13 @@ export class EnvironmentAggregator {
     const prior = this.hosts.get(adapter.host.id);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       heardAt: prior?.heardAt ?? -Infinity });
+    if (adapter.host.enabled) this.drafts.comeBack(adapter.host.id);
   }
 
   /** A machine taken out of Connections takes its cards off the list, and its drafts out of Comms. Closed says why. */
   remove(id: string) {
     this.cards.remove(id);
-    this.drafts.remove(id);
+    this.drafts.leave(id);
     this.hosts.delete(id);
   }
 
