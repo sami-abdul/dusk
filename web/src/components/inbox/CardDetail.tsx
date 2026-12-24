@@ -875,8 +875,8 @@ export function CardDetail({
   const onSent = (row: Element): boolean => {
     // The person is at their message now, so the view does not go back to the ask
     settleUntil.current = 0;
-    // On a phone what the card still asks stands below the message, and the end is past it
-    const view = phone && (decisionPanel || draftBar) ? row.closest<HTMLElement>('[role="region"]') : null;
+    // Where what the card still asks stands below the message, the end is past it
+    const view = answersInTalk && (decisionPanel || draftBar) ? row.closest<HTMLElement>('[role="region"]') : null;
     if (view) showSent(view, row);
     return view !== null;
   };
