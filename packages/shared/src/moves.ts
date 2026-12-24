@@ -10,9 +10,21 @@ export const namesDay = (text: string): boolean => NAMES_DAY.test(text);
 export const NUMBERED_LINE = /^(\d{1,3})(?:[.):]| [-\u2013\u2014](?= ))(?:\s+|(?=[a-z]))(\S.*)$/i;
 
 const MOVES = /^(?:please )?(?:move|shift|push|reschedule)\b/i;
+const linesOf = (text: string) => text.split(/\r?\n/).map((line) => line.trim().replace(NUMBERED_LINE, '$2'));
+const moves = (words: string) => MOVES.test(words) && namesDay(words);
 /**
  * Whether somebody writes that a thing shall move to another day, also in a line with its number. That is no answer to it: it stays
  * open, and stands under its new day.
  */
-export const movesAway = (text: string): boolean =>
-  [text.trim(), ...text.split(/\r?\n/).map((line) => line.trim().replace(NUMBERED_LINE, '$2'))].some((words) => MOVES.test(words) && namesDay(words));
+export const movesAway = (text: string): boolean => [text.trim(), ...linesOf(text)].some(moves);
+
+/** Moves "it" to a day, and says nothing else. The day stands in the first group. */
+export const MOVES_IT = /^(?:please )?(?:move|shift|push|reschedule)(?: (?:it|this|that|these|them|both|all))? (?:to|until|till) (\S.{2,30}?)[\s.!]*$/i;
+/** The line that says no more than "Move it to Tuesday". It is about what it stands beside. Null when there is none. */
+export const lineThatMovesIt = (text: string): string | null => linesOf(text).find((line) => namesDay(MOVES_IT.exec(line)?.[1] ?? '')) ?? null;
+
+/** Whether words that somebody types on an item itself move that item. An answer to it can move something else in a later line. */
+export const movesItem = (text: string): boolean => moves(linesOf(text.trim())[0]) || lineThatMovesIt(text) !== null;
+
+/** The words that move something, for whoever wonders later why it did not go: the first such line, or all of them. */
+export const movingWords = (text: string): string => linesOf(text).find(moves) ?? text.trim();

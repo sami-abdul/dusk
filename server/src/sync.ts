@@ -2492,8 +2492,9 @@ export class SyncEngine {
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = shownCards.map((card) => {
       const reading = this.answers?.readingOf(card);
+      const keptBy = this.answers?.keptBy(card);
       const hydrated = {
-        ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}),
+        ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
       };
       return hydrated.items.length === 0
         ? hydrated
