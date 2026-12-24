@@ -265,6 +265,11 @@ export class SignInAttempts {
     }
   }
 
+  /** Ends all of them but those that came back already. Their links open nothing, and whoever is on a company's page presses again. */
+  endAll(): void {
+    for (const [key, { state }] of this.attempts) if (state !== 'finishing') this.attempts.delete(key);
+  }
+
   // ---- What is kept ----
 
   private attempt(id: SignInServiceId, attemptId: string): Attempt {

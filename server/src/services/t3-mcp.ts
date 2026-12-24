@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RuntimeConfig } from '../types.js';
+import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { t3ProfileProblem } from '../config.js';
 
@@ -593,7 +594,9 @@ export class T3McpClient {
     url: string,
     body: string,
     includeSession: boolean,
-    timeoutMs: number
+    timeoutMs: number,
+    /** Whether it changes something in T3, for the browser that asked for that. */
+    changes = false
   ): Promise<{ ok: true; response: T3McpHttpResponse } | McpFailure> {
     let token: string | null = this.isAuthFresh() ? this.cachedAuth!.token : null;
     // Remote HTTPS MCP relay endpoints require a bearer credential; issue upfront when available
@@ -602,6 +605,7 @@ export class T3McpClient {
         (this.cachedAuth || (!this.transport.authOnChallenge && !isLoopbackUrl(url)))) {
       token = await this.ensureAuthToken(false);
     }
+    if (changes && !askerStillIn()) return { ok: false, error: SIGNED_OUT, rejected: true };
 
     const doPost = async (authToken: string | null) =>
       this.transport.postJson(url, this.buildHeaders(authToken, includeSession), body, timeoutMs);
@@ -764,7 +768,7 @@ export class T3McpClient {
           arguments: args,
         },
       });
-      const posted = await this.postWithAuthRetry(url, payload, true, timeoutMs);
+      const posted = await this.postWithAuthRetry(url, payload, true, timeoutMs, responding || toolName === 't3_thread_organize');
       if (!posted.ok) return posted;
       const { response } = posted;
       const envelope = parseMcpRpcResponse(response.body, getHeader(response.headers, 'content-type'), rpcId);
