@@ -41,6 +41,8 @@ esac
 OS="${KEEP_RUNNING_OS:-$(uname -s)}"
 SYSTEMCTL="${KEEP_RUNNING_SYSTEMCTL:-systemctl}"
 LAUNCHCTL="${KEEP_RUNNING_LAUNCHCTL:-launchctl}"
+# This folder is there while systemd runs this computer. WSL and containers can be without it.
+SYSTEMD="${KEEP_RUNNING_SYSTEMD:-/run/systemd/system}"
 # How many seconds launchd gets to let a stopped job go, and then to take the new one.
 WAIT="${KEEP_RUNNING_WAIT:-30}"
 MARK="Written by scripts/keep-running.sh"
@@ -275,6 +277,12 @@ install_linux() {
   need_build
   node="$(find_node)"
   refuse_other_copy "$node"
+  # The file alone starts nothing, and every other command would ask systemd about its service.
+  if ! "$SYSTEMCTL" --user show-environment >/dev/null; then
+    echo "$APP cannot start by itself here, for the reason above. To run it in this terminal, run: $(typed start.sh)" >&2
+    echo "If you came to this account with su or sudo, log in to it directly. Then run: $AGAIN" >&2
+    exit 1
+  fi
   mkdir -p "$(dirname "$unit")"
   cat >"$unit" <<EOF
 # $MARK. Remove it with: scripts/keep-running.sh uninstall --name $NAME
@@ -311,7 +319,8 @@ uninstall_linux() {
   fi
   check_ours "$unit"
   # Nothing here can stop a service whose file is gone, so the file stays until systemd says it is off.
-  if ! "$SYSTEMCTL" --user disable --now "$NAME.service"; then
+  # On a computer that systemd does not run, no service runs either, and the file only stands in the way.
+  if ! "$SYSTEMCTL" --user disable --now "$NAME.service" && [ -d "$SYSTEMD" ]; then
     case "$("$SYSTEMCTL" --user is-active "$NAME.service" 2>/dev/null)" in
       inactive | failed | unknown) ;;
       *)
@@ -321,7 +330,7 @@ uninstall_linux() {
     esac
   fi
   rm -f "$unit"
-  "$SYSTEMCTL" --user daemon-reload
+  "$SYSTEMCTL" --user daemon-reload || true
   say_removed
 }
 

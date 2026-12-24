@@ -34,6 +34,13 @@ const MARK = 'Written by scripts/keep-running.sh';
 /** Makes the login service of a copy and starts it, or stops it and takes it away. */
 export const keepRunning = (root, action, name = NAME) => run('bash', [path.join(root, 'scripts', 'keep-running.sh'), action, '--name', name]);
 
+/** Whether this computer starts a program at every login without an administrator. */
+export const canServe = () => MAC || run(SYSTEMCTL, ['--user', 'show-environment']).then(() => true, () => false);
+
+/** How a person starts a copy that does not run: here, or at every login again after `keep-running.sh stop`. */
+export const howToStart = async (root) => `Start it with: ${command(root, 'start.sh')}` +
+  ((await canServe()) ? `\nTo start it whenever you log in, run: ${command(root, 'keep-running.sh start')}` : '');
+
 const serviceFolder = () => MAC
   ? path.join(HOME, 'Library', 'LaunchAgents')
   : path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), 'systemd', 'user');

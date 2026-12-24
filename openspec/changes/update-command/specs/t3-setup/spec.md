@@ -19,6 +19,11 @@ The repository SHALL ship a script that installs, removes and reports a per-user
 - **WHEN** the user runs the script's stop, and systemd or launchd does not stop the service, as after `su` without a session of its own
 - **THEN** the service file stays, and the script says that Dusk was not stopped and what to do
 
+#### Scenario: A computer without systemd
+- **WHEN** the user runs the script's start on Linux where systemd does not serve their account, as in some WSL installs
+- **THEN** no service file is written, and the script says how to run Dusk in the terminal
+- **AND** its stop removes a file that is there from before, so the other commands work again
+
 #### Scenario: Remove
 - **WHEN** the user runs the script's uninstall
 - **THEN** the service is stopped and its file removed, and the checkout is left as it was

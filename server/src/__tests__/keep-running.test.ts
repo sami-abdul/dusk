@@ -45,12 +45,15 @@ function scratch(built = true, waitSeconds = 30) {
     `echo "systemctl $*" >> '${log}'`,
     `[ -e '${stays}' ] || exit 0`,
     'case "$2" in',
-    "  disable) echo 'Failed to connect to bus' >&2; exit 1 ;;",
+    "  show-environment | disable | daemon-reload) echo 'Failed to connect to bus' >&2; exit 1 ;;",
     `  is-active) cat '${stays}' ;;`,
     'esac',
     '',
   ].join('\n'));
   chmodSync(systemctl, 0o755);
+  // Without this folder systemd does not run this computer.
+  const systemd = path.join(dir, 'systemd');
+  mkdirSync(systemd);
   // A fake launchd with one label. The file \`loaded\` holds the plist the label was loaded from, and
   // \`print\` reports it as the real one does; with no such file it answers that no job is loaded.
   const loaded = path.join(dir, 'loaded');
@@ -98,6 +101,7 @@ function scratch(built = true, waitSeconds = 30) {
           KEEP_RUNNING_OS: os,
           KEEP_RUNNING_SYSTEMCTL: path.join(bin, 'systemctl'),
           KEEP_RUNNING_LAUNCHCTL: path.join(bin, 'launchctl'),
+          KEEP_RUNNING_SYSTEMD: systemd,
           KEEP_RUNNING_WAIT: String(waitSeconds),
         },
       });
@@ -108,7 +112,7 @@ function scratch(built = true, waitSeconds = 30) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, tools, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state, stays };
+  return { checkout, home, tools, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state, stays, systemd };
 }
 
 describe('Keeping Dusk running', () => {
@@ -124,6 +128,7 @@ describe('Keeping Dusk running', () => {
     expect(body).toContain('Restart=always');
     expect(body).toContain('WantedBy=default.target');
     expect(s.calls()).toEqual([
+      'systemctl --user show-environment',
       'systemctl --user daemon-reload',
       'systemctl --user enable command-inbox.service',
       'systemctl --user restart command-inbox.service',
@@ -356,6 +361,25 @@ describe('Keeping Dusk running', () => {
         : `${BRAND.name} is stopped, and stays off when you log in.`);
     },
   );
+
+  // The other commands ask systemd about each service file, so one that nothing can start would stop them all.
+  it('leaves no service file on a Linux without systemd', () => {
+    const s = scratch();
+    const units = () => readdirSync(path.join(s.home, '.config/systemd/user'));
+    expect(s.run('Linux', 'start').code).toBe(0);
+    // WSL can switch systemd off, with the file still there.
+    rmSync(s.systemd, { recursive: true });
+    writeFileSync(s.stays, '');
+    expect(s.run('Linux', 'stop').code).toBe(0);
+    expect(units()).toEqual([]);
+    const at = `sh "${realpathSync(s.checkout)}/scripts/`;
+    expect(s.run('Linux', 'start')).toEqual({
+      code: 1,
+      out: `Failed to connect to bus\n${BRAND.name} cannot start by itself here, for the reason above. To run it in this terminal, run: ${at}start.sh"\n` +
+        `If you came to this account with su or sudo, log in to it directly. Then run: ${at}keep-running.sh" start\n`,
+    });
+    expect(units()).toEqual([]);
+  });
 
   it('says what launchd said, and what to do, when the job never loads', () => {
     const s = scratch(true, 1);

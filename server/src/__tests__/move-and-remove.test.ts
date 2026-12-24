@@ -336,8 +336,9 @@ describe('Removing', () => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
     await product.works(folder, 'install', '--yes');
-    await product.works(folder, 'keep-running', 'uninstall');
-    await product.works(folder, 'start-over', '--yes');
+    await product.works(folder, 'keep-running', 'stop');
+    expect(await product.works(folder, 'start-over', '--yes')).toContain(
+      `Start it with: ${line(folder, 'start.sh')}\nTo start it whenever you log in, run: ${line(folder, 'keep-running.sh start')}\n`);
     const [old] = copies(folder) as [string];
     // Another copy, under a login service with a name of its own.
     const other = product.get('git');
