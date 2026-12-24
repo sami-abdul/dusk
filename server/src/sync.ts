@@ -183,6 +183,8 @@ export class SyncEngine {
   tidyingUpdatedAt?: () => string | null;
   /** Whether tidying runs now. */
   tidies?: () => boolean;
+  /** How many workstreams have finished work that the person has not looked at. */
+  workDone?: () => number;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
@@ -2538,6 +2540,7 @@ export class SyncEngine {
       ...(tidyingFault ? { tidyingFault } : {}),
       tidyingUpdatedAt: this.tidyingUpdatedAt?.() ?? null,
       ...(this.tidies?.() ? { tidying: true as const } : {}),
+      ...(this.workDone ? { workDone: this.workDone() } : {}),
       subscriptions,
       trackers,
       rules,
