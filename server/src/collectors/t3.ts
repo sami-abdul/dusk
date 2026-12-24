@@ -3231,7 +3231,7 @@ async function startReader(config: RuntimeConfig, query: string, maxRows: number
   // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
   if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
   // At its own limit the reader ends with an error in its own words, so the clock tells.
-  if (performance.now() - started >= seconds * 1000) return { ...outOfTime(), stderr };
+  if (performance.now() - started >= seconds * 1000) return outOfTime();
   // Errors can include a CLI command or a fragment of the response.
   return failed('t3-history sql failed', stderr);
 }
