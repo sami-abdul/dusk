@@ -1,3 +1,4 @@
+import { ALERT_CHOICE_KEY } from './alert-choice';
 import { TURNED_OFF_KEY } from './browser-push';
 import { THEME_KEY } from './theme';
 
@@ -21,8 +22,8 @@ function eachStorage(use: (storage: Storage) => void): void {
   }
 }
 
-/** Two choices for the device itself, which say nothing of the person's: light or dark, and no alerts here. */
-const STAYS: readonly (string | null)[] = [THEME_KEY, TURNED_OFF_KEY];
+/** Choices for the device itself, which say nothing of the person's: light or dark, and how it alerts. */
+const STAYS: readonly (string | null)[] = [THEME_KEY, ALERT_CHOICE_KEY, TURNED_OFF_KEY];
 /** The names of all else that is stored. */
 const stored = (storage: Storage) =>
   Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter((key): key is string => key !== null && !STAYS.includes(key));

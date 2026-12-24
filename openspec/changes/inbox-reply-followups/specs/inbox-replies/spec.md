@@ -265,7 +265,7 @@ A card of a linked machine SHALL have the same reply box, decisions, messages an
 
 #### Scenario: A draft that Comms keeps too
 - **WHEN** a person confirms such a draft on a card that this device's own link keeps
-- **THEN** it is confirmed the way Comms does it, by the record that both share, and never over the link
+- **THEN** it is confirmed the way Comms does it, by the record that both share
 
 #### Scenario: A page from before the update
 - **WHEN** a page that was opened before the update sends a reply to the address it still knows
