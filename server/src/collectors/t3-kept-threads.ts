@@ -2,6 +2,8 @@ import { asOne, type Row } from './t3-joined-reads.js';
 
 /** Everything is read again after this long, for what no event would say. */
 export const T3_READ_ALL_MS = 60 * 60_000;
+/** So many looks in a row may get the list of threads without what is new in them. After that it is not asked for before everything is read again. */
+const NEWS_FAILURES = 3;
 /** The messages of a thread that are read first, and the most that are read of a long one. */
 export const THREAD_MSG_WINDOW_SIZE = 60;
 export const THREAD_DEEP_MSG_CEILING = 500;
@@ -179,9 +181,7 @@ export class KeptThreads {
   through = 0;
   /** Only ever replaced as a whole. */
   threads: ReadonlyMap<string, KeptThread> = new Map();
-  /** How often in a row T3 could not say what is new, and whether the reader ran out of time over it the last time. */
-  failures = 0;
-  late = false;
+  private failures = 0;
 
   /**
    * Starts over after an hour, or when the reader, the database file, the T3 profile or T3's own tables
@@ -195,8 +195,18 @@ export class KeptThreads {
     this.since = at;
     this.threads = new Map();
     this.failures = 0;
-    this.late = false;
     return true;
+  }
+
+  /** Whether a pass whose reads begin at `at` asks T3 what it wrote since the last one. */
+  asksForNews(at: number): boolean {
+    return this.threads.size > 0 && at - this.since < T3_READ_ALL_MS && this.failures < NEWS_FAILURES;
+  }
+
+  /** The list of threads came, and what is new in them came with it or did not. */
+  gotNews(news: boolean): void {
+    this.failures = news ? 0 : this.failures + 1;
+    if (this.failures === NEWS_FAILURES) console.warn('[t3] T3 cannot say what it wrote since the last look. Threads that changed are read whole for up to an hour.');
   }
 
   keep(through: number, threads: ReadonlyMap<string, KeptThread>): void {

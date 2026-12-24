@@ -9,7 +9,7 @@ const MAX_BYTES = 100_000;
 const APART_MINUTES = [1, 10, 60];
 /** Reads that ran out of time in one start go in one again once their two starts take less than this together. */
 const QUICK_MS = 5_000;
-/** After so many starts of one moment ran out of time, nothing more is asked for it. */
+/** After so many starts of one moment ran out of time, nothing more is asked for it, unless it insists. */
 const MAX_LATE = 2;
 
 export type Row = Record<string, unknown>;
@@ -19,10 +19,10 @@ export interface T3Answer<T = Row> {
   rows: T[];
   error: string | null;
   stderr: string;
-  /** It failed because the reader ran out of time. */
+  /** The reader ran out of time. */
   late?: boolean;
 }
-/** The answer to a read whose start ran out of time. */
+/** The answer to a read that the reader had no time for. */
 export const outOfTime = (): T3Answer<never> => ({ rows: [], error: 't3-history sql timed out', stderr: '', late: true });
 
 interface Question {
@@ -37,6 +37,8 @@ interface Read extends Question {
   ofAll?: boolean;
   /** It takes the rows the others leave of a start, and goes alone when its answer does not fit there. */
   rest?: boolean;
+  /** Every read of its moment is asked alone before the reader gives it up, however long that takes. */
+  insists?: boolean;
 }
 type Waiting = Read & { answer: (answer: T3Answer | null) => void };
 /** Starts the reader for one query. */
@@ -45,8 +47,13 @@ type Ask = (query: string, maxRows: number) => Promise<T3Answer>;
 const waiting = new WeakMap<RuntimeConfig, Waiting[]>();
 /** Until when reads that failed in one start go apart, and how often they failed in a row, by the columns they ask for. */
 const apart = new WeakMap<RuntimeConfig, Map<string, { until: number; failures: number }>>();
-/** The reads that ran out of time in one start and go in two, by the columns they ask for. */
-const halved = new WeakMap<RuntimeConfig, Set<string>>();
+/** The reads that ran out of time in one start, by the columns they ask for. Several go in two, and one goes after all others. */
+const tooSlow = new WeakMap<RuntimeConfig, Set<string>>();
+/** How many starts of one moment ran out of time, and how many may. */
+interface Late {
+  starts: number;
+  most: number;
+}
 
 /**
  * The answer to a read that goes to T3's history with the others of the same moment, in one start of
@@ -65,15 +72,25 @@ export function readTogether(config: RuntimeConfig, read: Read, ask: Ask): Promi
     queueMicrotask(() => process.nextTick(() => {
       waiting.delete(config);
       const place = ({ ofAll, rest }: Read) => (ofAll ? 0 : rest ? 2 : 1);
-      const groups = grouped(reads.sort((a, b) => place(a) - place(b)));
-      for (const group of groups) {
-        // Several starts at once look at several moments, and nothing speaks of all of them.
-        for (const read of group) if (read.ofAll && groups.length > 1) read.answer(null);
-        if (group.length > 1) void answerAll(config, group, ask, { late: 0 });
-        else group[0].answer(null);
-      }
+      if (reads.length === 1) answer(null);
+      else void answerMoment(config, reads.sort((a, b) => place(a) - place(b)), ask);
     }));
   });
+}
+
+const kindOf = (reads: readonly Read[]): string => reads.map(({ columns }) => columns.join()).join('; ');
+
+/** Answers the reads of one moment. What ran out of time alone goes alone after the others, so a few that never end hold up none of them. */
+async function answerMoment(config: RuntimeConfig, reads: readonly Waiting[], ask: Ask): Promise<void> {
+  const last = [...tooSlow.get(config) ?? []].flatMap((kind) => reads.filter((read) => !read.ofAll && kindOf([read]) === kind));
+  const groups = grouped(reads.filter((read) => !last.includes(read)));
+  const late = { starts: 0, most: reads.some(({ insists }) => insists) ? Infinity : MAX_LATE };
+  await Promise.all(groups.map((group) => {
+    // Several starts at once look at several moments, and nothing speaks of all of them.
+    for (const read of group) if (read.ofAll && groups.length > 1) read.answer(null);
+    return answerAll(config, group, ask, late);
+  }));
+  for (const read of last) await answerAll(config, [read], ask, late);
 }
 
 /** The reads in as few starts as their rows and their text allow. */
@@ -94,52 +111,57 @@ function grouped(reads: readonly Waiting[]): Waiting[][] {
 /**
  * Answers the reads of one group in one start, and says whether all of them were answered. When they
  * run out of time there, they go in two starts, one after the other, and so do reads like them until
- * both starts together are quick. `moment` counts the starts of this group that ran out of time.
+ * both starts together are quick.
  */
-async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: Ask, moment: { late: number }): Promise<boolean> {
+async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: Ask, late: Late): Promise<boolean> {
   const answerEach = (answer: () => T3Answer | null) => {
     for (const read of reads) read.answer(answer());
     return false;
   };
-  if (moment.late >= MAX_LATE) return answerEach(outOfTime);
+  if (late.starts >= late.most) return answerEach(outOfTime);
+  const kind = kindOf(reads);
+  const slow = tooSlow.get(config) ?? new Set<string>();
+  tooSlow.set(config, slow);
   if (reads.length === 1) {
-    const [{ query, maxRows, answer }] = reads;
-    const own = await ask(query, maxRows);
-    if (own.late) moment.late += 1;
-    answer(own);
+    const own = await ask(reads[0].query, reads[0].maxRows);
+    // Of those that go last, the one asked longest ago is the first.
+    slow.delete(kind);
+    if (own.late) {
+      late.starts += 1;
+      slow.add(kind);
+    }
+    reads[0].answer(own);
     return own.error === null;
   }
-  const kind = reads.map(({ columns }) => columns.join()).join('; ');
   const failed = apart.get(config) ?? new Map<string, { until: number; failures: number }>();
   const { until, failures } = failed.get(kind) ?? { until: 0, failures: 0 };
   if (performance.now() < until) return answerEach(() => null);
-  const inTwo = halved.get(config) ?? new Set<string>();
-  if (!inTwo.has(kind)) {
-    const { rows, error, late } = await ask(joined(reads), MAX_ROWS);
-    const answers = error === null ? divided(rows, reads) : null;
+  if (!slow.has(kind)) {
+    const answer = await ask(joined(reads), MAX_ROWS);
+    const answers = answer.error === null ? divided(answer.rows, reads) : null;
     if (answers) {
       failed.delete(kind);
       // The reads that take what is left come last, so a full answer is cut in one of them.
-      const full = rows.length >= MAX_ROWS;
-      reads.forEach(({ answer, rest }, at) => answer(rest && full ? null : { rows: answers[at], error: null, stderr: '' }));
+      const full = answer.rows.length >= MAX_ROWS;
+      reads.forEach((read, at) => read.answer(read.rest && full ? null : { rows: answers[at], error: null, stderr: '' }));
       return true;
     }
     if (readersStopped(config)) return answerEach(() => null);
-    if (!late) {
+    if (!answer.late) {
       const minutes = APART_MINUTES[Math.min(failures, APART_MINUTES.length - 1)];
       apart.set(config, failed.set(kind, { until: performance.now() + minutes * 60_000, failures: failures + 1 }));
       console.warn(`[t3] The history reader did not answer ${reads.length} questions in one start. It is asked each one alone for ${minutes} min.`);
       return answerEach(() => null);
     }
-    moment.late += 1;
-    halved.set(config, inTwo.add(kind));
+    late.starts += 1;
+    slow.add(kind);
     console.warn(`[t3] The history reader ran out of time with ${reads.length} questions in one start. It gets them in two until both are quick.`);
   }
   const started = performance.now();
   const half = Math.ceil(reads.length / 2);
-  const first = await answerAll(config, reads.slice(0, half), ask, moment);
-  const both = await answerAll(config, reads.slice(half), ask, moment) && first;
-  if (both && performance.now() - started < QUICK_MS) inTwo.delete(kind);
+  const first = await answerAll(config, reads.slice(0, half), ask, late);
+  const both = await answerAll(config, reads.slice(half), ask, late) && first;
+  if (both && performance.now() - started < QUICK_MS) slow.delete(kind);
   return both;
 }
 

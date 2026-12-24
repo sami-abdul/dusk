@@ -14,7 +14,7 @@ import { agree, said, takeAway } from '../lib/commands.mjs';
 import { installNodeFromItsSite } from '../lib/node.mjs';
 import { installWith } from '../lib/outside.mjs';
 import { readme } from '../lib/readme.mjs';
-import { check, Skip } from '../lib/report.mjs';
+import { check } from '../lib/report.mjs';
 import { openT3 } from '../lib/t3-mac.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
@@ -168,10 +168,8 @@ export default async function run(report, { repo, out, home, temp }) {
     await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-card-id]').first().click({ timeout: 15_000 });
     const microphone = page.locator('[data-voice-button]').first();
-    await microphone.or(page.getByLabel(/^Reply to /)).first().waitFor({ timeout: 15_000 });
+    await microphone.waitFor({ timeout: 15_000 });
     await shot('card');
-    // The OpenSpec change one-kind-of-card gives the cards of a connected T3 the full reply field.
-    if ((await microphone.count()) === 0) throw new Skip('The cards of a connected T3 have a plain reply field, without a microphone.');
     const field = page.locator('[data-prompt-composer] textarea').first();
     await microphone.click({ timeout: 10_000 });
     await page.waitForTimeout(6000);

@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
 import { outOfTime } from '../collectors/t3-joined-reads.js';
 import { newsQuestion } from '../collectors/t3-kept-threads.js';
-import { collectFromT3, T3KeptReads, withT3KeptReads } from '../collectors/t3.js';
+import { collectFromT3, T3KeptReads, withT3KeptReads, type CollectFromT3Options } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { readFixturesInProcess } from './fixtures/in-process-reader.js';
@@ -44,9 +44,9 @@ const server = (): RuntimeConfig => ({
   workspaces: [{ id: 'work', label: 'Work', threadTitlePatterns: ['.'], commsFilePatterns: [], trackerSources: [] }],
 });
 /** What a server makes of T3's history. Threads with an open card are read far back. */
-async function read(config: RuntimeConfig, open: string[] = []) {
+async function read(config: RuntimeConfig, open: string[] = [], options?: CollectFromT3Options) {
   // Which long threads this very pass went through again is not for a comparison.
-  const { readWhole: _, ...all } = await collectFromT3(config, new Map(), new Set(), open);
+  const { readWhole: _, ...all } = await collectFromT3(config, new Map(), new Set(), open, options);
   return all;
 }
 /** What `work` gave, and what each start of the reader was asked for it. */
@@ -65,37 +65,43 @@ const readWhole = (starts: readonly string[]) => inbox.threads.map(({ id }) => i
 
 let clock: number;
 const later = (ms = 1000) => new Date(clock += ms).toISOString();
+let statements: Map<string, StatementSync>;
+function sql(query: string): StatementSync {
+  const known = statements.get(query) ?? t3.prepare(query);
+  statements.set(query, known);
+  return known;
+}
 type Payload = Record<string, unknown> & { id: string };
 const payloadOf = (table: string, key: string, id: string): Payload =>
-  ({ ...JSON.parse((t3.prepare(`SELECT payload_json AS json FROM ${table} WHERE ${key} = ?`).get(id) as { json: string }).json), id });
+  ({ ...JSON.parse((sql(`SELECT payload_json AS json FROM ${table} WHERE ${key} = ?`).get(id) as { json: string }).json), id });
 
 function note(threadId: string, type: string, payload: object): void {
-  t3.prepare(`INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, actor_kind,
+  sql(`INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, actor_kind,
     payload_json, metadata_json, application_event_version) SELECT hex(randomblob(8)), 'thread', ?, COALESCE(MAX(stream_version), 0) + 1, ?,
     ?, 'provider', ?, '{}', 2 FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ?`)
     .run(threadId, type, later(0), JSON.stringify(payload), threadId);
-  t3.prepare('UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?').run(later(0), threadId);
+  sql('UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?').run(later(0), threadId);
 }
 /** Writes a row whole, as T3 does, and names it in the log. */
 const T3 = {
   message(threadId: string, message: Payload & { role: string; createdAt: string }, noted = true) {
-    t3.prepare(`INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+    sql(`INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (message_id) DO UPDATE SET run_id = excluded.run_id, streaming = excluded.streaming,
       created_at = excluded.created_at, updated_at = excluded.updated_at, payload_json = excluded.payload_json`)
       .run(message.id, threadId, (message.runId as string) ?? null, message.role, message.streaming ? 1 : 0, message.createdAt, later(), JSON.stringify(message));
     if (noted) note(threadId, 'message.updated', message);
   },
   step(threadId: string, step: Payload & { type: string; status: string }) {
-    const known = t3.prepare('SELECT ordinal FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?').get(step.id) as { ordinal: number } | undefined;
-    t3.prepare(`INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+    const known = sql('SELECT ordinal FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?').get(step.id) as { ordinal: number } | undefined;
+    sql(`INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
       VALUES (?, ?, ?, COALESCE(?, (SELECT MAX(ordinal) + 1 FROM orchestration_v2_projection_turn_items WHERE thread_id = ?), 0), ?, ?, ?, ?)
       ON CONFLICT (turn_item_id) DO UPDATE SET run_id = excluded.run_id, status = excluded.status, updated_at = excluded.updated_at, payload_json = excluded.payload_json`)
       .run(step.id, threadId, (step.runId as string) ?? null, known?.ordinal ?? null, threadId, step.type, step.status, later(), JSON.stringify(step));
     note(threadId, 'turn-item.updated', step);
   },
   run(threadId: string, run: Payload & { status: string; requestedAt: string; completedAt?: string | null }) {
-    const known = t3.prepare('SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id = ?').get(run.id) as { ordinal: number } | undefined;
-    t3.prepare(`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json, provider_instance_id)
+    const known = sql('SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id = ?').get(run.id) as { ordinal: number } | undefined;
+    sql(`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json, provider_instance_id)
       VALUES (?, ?, COALESCE(?, (SELECT MAX(ordinal) + 1 FROM orchestration_v2_projection_runs WHERE thread_id = ?), 0), 'claude-slot-a', ?, ?, ?, ?, 'claude-slot-a')
       ON CONFLICT (run_id) DO UPDATE SET status = excluded.status, completed_at = excluded.completed_at, payload_json = excluded.payload_json`)
       .run(run.id, threadId, known?.ordinal ?? null, threadId, run.status, run.requestedAt, run.completedAt ?? null, JSON.stringify(run));
@@ -127,16 +133,16 @@ function write(threadId: string, text: string, status: 'running' | 'queued' = 'r
   });
   return { id, runId };
 }
-const newestRun = (threadId: string) => (t3.prepare('SELECT run_id AS id FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1')
+const newestRun = (threadId: string) => (sql('SELECT run_id AS id FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1')
   .get(threadId) as { id: string }).id;
-const messagesOf = (threadId: string) => t3.prepare('SELECT message_id AS id, role FROM orchestration_v2_projection_messages WHERE thread_id = ? ORDER BY created_at, message_id')
+const messagesOf = (threadId: string) => sql('SELECT message_id AS id, role FROM orchestration_v2_projection_messages WHERE thread_id = ? ORDER BY created_at, message_id')
   .all(threadId) as { id: string; role: string }[];
-const messageOf = (id: string) => {
-  const row = t3.prepare('SELECT role, created_at AS createdAt FROM orchestration_v2_projection_messages WHERE message_id = ?').get(id) as { role: string; createdAt: string };
+const messageOf = (id: string): Payload & { role: string; createdAt: string } => {
+  const row = sql('SELECT role, created_at AS createdAt FROM orchestration_v2_projection_messages WHERE message_id = ?').get(id) as { role: string; createdAt: string };
   return { ...payloadOf('orchestration_v2_projection_messages', 'message_id', id), ...row };
 };
 const runOf = (id: string) => {
-  const row = t3.prepare('SELECT status, requested_at AS requestedAt, completed_at AS completedAt FROM orchestration_v2_projection_runs WHERE run_id = ?').get(id) as { status: string; requestedAt: string; completedAt: string | null };
+  const row = sql('SELECT status, requested_at AS requestedAt, completed_at AS completedAt FROM orchestration_v2_projection_runs WHERE run_id = ?').get(id) as { status: string; requestedAt: string; completedAt: string | null };
   return { ...payloadOf('orchestration_v2_projection_runs', 'run_id', id), ...row };
 };
 
@@ -160,6 +166,7 @@ beforeEach(async () => {
   ids = 0;
   afterwards = [];
   t3 = new DatabaseSync(path.join(dir, 'statev2.sqlite'));
+  statements = new Map();
   t3.exec('PRAGMA synchronous = OFF');
   warm = server();
   const { cards, t3Error } = await read(warm);
@@ -453,16 +460,24 @@ describe('what T3 wrote since the last look', () => {
       expect((await look()).whole).toEqual([]);
     });
 
-    it('has threads read whole at every second look, should the reader never have time for it', async () => {
+    it('has threads read whole by a look that goes on without it, and by every look after three', async () => {
       noTime(() => true);
+      const ask = (n: number) => say(waiting[1], `Again.${closing('NEEDS YOU', `Pick a number above ${n}.`)}`);
       const found: string[][] = [];
-      for (let n = 0; n < 4; n++) {
-        say(waiting[1], `Again.${closing('NEEDS YOU', `Pick a number above ${n}.`)}`);
+      for (let n = 0; n < 5; n++) {
+        ask(n);
         const { after, starts } = await during(() => read(warm));
         found.push(readWhole(starts));
-        if (after.t3Error === null) expect(after).toEqual(await read(server()));
+        expect(after.t3Error).toBe(n < 3 ? outOfTime().error : null);
+        if (n > 2) expect(after).toEqual(await read(server()));
       }
-      expect(found).toEqual([[], [waiting[1]], [], [waiting[1]]]);
+      expect(found).toEqual([[], [], [], [waiting[1]], [waiting[1]]]);
+      warm = server();
+      await read(warm);
+      ask(5);
+      const { after: { late, ...after }, starts } = await during(() => read(warm, [], { insists: true }));
+      expect([late, readWhole(starts)]).toEqual([true, [waiting[1]]]);
+      expect(after).toEqual(await read(server()));
     });
   });
 });

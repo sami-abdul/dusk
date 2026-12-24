@@ -65,6 +65,10 @@
       "types": "./dist/state-changes.d.ts",
       "default": "./dist/state-changes.js"
     },
+    "./git-ref": {
+      "types": "./dist/git-ref.d.ts",
+      "default": "./dist/git-ref.js"
+    },
     "./later-activity": {
       "types": "./dist/later-activity.d.ts",
       "default": "./dist/later-activity.js"

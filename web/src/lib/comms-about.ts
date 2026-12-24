@@ -97,12 +97,12 @@ export function withClosedDraft(about: CommsAbout, person: CommsPerson): CommsAb
   return { ...about, status: { line: 'A draft closed. Say in the conversation whether you sent it.', since: null, tone: 'attention' } };
 }
 
-/** Links the panel opens. Anything else stays text. */
+/** The links of a fact that the panel opens, such as an address to write to. Anything else stays text. */
 export function safeAboutLink(raw: string | null | undefined): string | null {
   if (!raw) return null;
   try {
     const url = new URL(raw.trim());
-    return ['https:', 'http:', 'mailto:', 'tel:', 't3-thread:'].includes(url.protocol) ? url.toString() : null;
+    return ['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol) ? url.toString() : null;
   } catch {
     return null;
   }

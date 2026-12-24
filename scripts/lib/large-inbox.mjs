@@ -336,7 +336,7 @@ export function historyWriter(file, inbox) {
   const running = inbox.threads.filter((t) => t.state === 'running');
   const touch = db.prepare('UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?');
   const item = db.prepare(`INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status,
-    updated_at, payload_json) VALUES (?, ?, ?, ?, 'command_execution', 'completed', ?, ?)`);
+    updated_at, payload_json) VALUES (?, ?, ?, ?, ?, 'completed', ?, ?)`);
   const last = db.prepare(`SELECT rowid AS row, * FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'assistant'
     ORDER BY created_at DESC LIMIT 1`);
   const text = db.prepare('UPDATE orchestration_v2_projection_messages SET payload_json = ?, updated_at = ? WHERE rowid = ?');
@@ -345,6 +345,11 @@ export function historyWriter(file, inbox) {
   const event = eventLog(db);
   let ordinal = 1_000_000;
   let said = 0;
+  const addStep = (threadId, runId, at, step) => {
+    const row = { id: idOf('item', `${step.type}/${ordinal}/${at}`), ...step };
+    item.run(row.id, threadId, runId, ordinal++, row.type, at, JSON.stringify(row));
+    event(threadId, 'turn-item.updated', at, row);
+  };
   return {
     /** One step of each running thread: a tool call and a few more words. Nothing an ask depends on. */
     step() {
@@ -355,11 +360,9 @@ export function historyWriter(file, inbox) {
         const payload = JSON.parse(row.payload_json);
         payload.text = (payload.text + ' More words arrive.').slice(-6000);
         text.run(JSON.stringify(payload), at, row.row);
-        const step = { id: randomUUID(), type: 'command_execution', command: 'pnpm test', output: 'ok' };
-        item.run(step.id, t.id, row.run_id, ordinal++, at, JSON.stringify(step));
         touch.run(at, t.id);
         event(t.id, 'message.updated', at, { ...payload, id: row.message_id });
-        event(t.id, 'turn-item.updated', at, step);
+        addStep(t.id, row.run_id, at, { type: 'command_execution', command: 'pnpm test', output: 'ok' });
       }
       db.exec('COMMIT');
     },
@@ -371,6 +374,7 @@ export function historyWriter(file, inbox) {
       say.run(message.id, t.id, null, at, at, JSON.stringify(message));
       touch.run(at, t.id);
       event(t.id, 'message.updated', at, message);
+      addStep(t.id, null, at, { type: 'assistant_message', messageId: message.id, startedAt: at, completedAt: at });
       return t;
     },
     close: () => db.close(),
