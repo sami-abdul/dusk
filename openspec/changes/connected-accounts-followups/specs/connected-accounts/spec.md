@@ -92,11 +92,19 @@ The Slack reader SHALL ask for one thread at most once per reading window, SHALL
 - **THEN** direct messages and channels are read as before
 
 ### Requirement: A Closed Card Stays Closed
-A card of a connected account that the person closed SHALL stay closed while the same item is still open at the service, also after a disconnect, after another site was connected in between, and when the item has no link. Items that differ only in the letter case of their GitLab path SHALL keep separate cards.
+A card of a connected account that the person closed SHALL stay closed while the same item is still open at the service, also after a disconnect, after another site or account was connected in between, and when the item has no link. Only a whole read with the account that listed the item SHALL count it as gone, and the card SHALL open again when the item then comes back. Items that differ only in the letter case of their GitLab path SHALL keep separate cards.
 
 #### Scenario: Another site and back
 - **WHEN** the person closes a Jira or GitLab card, connects another site and then the first one again
 - **THEN** the card stays closed
+
+#### Scenario: Another person's account and back
+- **WHEN** the person closes a GitHub card, connects another GitHub account and then the first one again
+- **THEN** the card stays closed
+
+#### Scenario: Asked again
+- **WHEN** a closed card's item is gone for the same account and later waits for the person again
+- **THEN** the card opens again
 
 #### Scenario: GitLab to-do without a link
 - **WHEN** a closed card of a GitLab to-do without a link is read again after an upgrade
