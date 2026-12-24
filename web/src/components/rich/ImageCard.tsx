@@ -4,6 +4,7 @@ import { Globe, ImageOff, RotateCw } from 'lucide-react';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton, LoadingSpinner } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { mediaUrl } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import { lazyPart } from '@/lib/chunk-recovery';
@@ -205,6 +206,8 @@ export function ImageGallery({ images, className }: { images: RichImage[]; class
     .map((image, index) => ({ image, index }))
     .filter(({ image, index }) => image.src !== null && !failed[index] && (!image.remote || remoteAllowed));
   const openPosition = openAt === null ? -1 : viewable.findIndex((v) => v.index === openAt);
+  // Here and not in the viewer, which is still on its way at the first picture and fades out after closing.
+  useBackLayer(BACK.picture, openPosition !== -1, () => setOpenAt(null));
   const single = resolved.length === 1;
   const retry = (which: number[]) => {
     setFailed((current) => Object.fromEntries(Object.entries(current).filter(([index]) => !which.includes(Number(index)))));

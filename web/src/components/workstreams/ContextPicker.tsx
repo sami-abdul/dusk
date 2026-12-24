@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { Menu, MenuContent } from '@/components/Menu';
 import { ToneBadge } from '@/components/ToneBadge';
-import { MenuContent } from '@/components/Menu';
-import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import type { ContextVisibilityEntry } from '@/lib/types';
 import type { TrackerWorkstream } from '@/lib/workstreams-api';
@@ -33,7 +33,7 @@ export function ContextPicker({ row, contexts, onAssign }: {
   return (
     // The menu opens in a portal, and React still passes its clicks up through the row.
     <span className="relative inline-flex min-w-0" onClick={e => e.stopPropagation()}>
-      <DropdownMenu size="compact">
+      <Menu size="compact">
         <DropdownTrigger
           render={
             <button
@@ -60,7 +60,7 @@ export function ContextPicker({ row, contexts, onAssign }: {
             />
           ))}
         </MenuContent>
-      </DropdownMenu>
+      </Menu>
     </span>
   );
 }
