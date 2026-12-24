@@ -355,6 +355,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
     providerNote: typeof src.providerNote === 'string' && src.providerNote.trim() ? src.providerNote : null,
     suggestedPlan: suggestedPlanFrom(src.suggestedPlan),
     profile: typeof src.profile === 'string' ? src.profile : '',
+    sorting: src.sorting === true,
     tasks,
     recentRuns,
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,

@@ -10,8 +10,13 @@ import type {
   RuntimeConfig, StateGroup, Tracker, TrackerIssue, TrackerWorkstream, WorkspaceDefinition,
 } from '../types.js';
 
+/** `within` is the project or module of an issue whose row stands for more, such as a team. It stays in the server. */
+export interface SourceIssue extends TrackerIssue { within?: TrackerGroup }
 /** What the trackers hold. The operator's choice of context is added to each response. */
-export type SourceWorkstream = Omit<TrackerWorkstream, 'contextId' | 'contextLabel'>;
+export interface SourceWorkstream extends Omit<TrackerWorkstream, 'contextId' | 'contextLabel' | 'issues'> { issues: SourceIssue[] }
+/** The same as every answer has it. */
+export const withoutProjects = (rows: readonly SourceWorkstream[]): Omit<TrackerWorkstream, 'contextId' | 'contextLabel'>[] =>
+  rows.map((row) => ({ ...row, issues: row.issues.map(({ within: _within, ...issue }) => issue) }));
 
 // Optional selectors on each runtime workspace. Existing trackerSources entries need no migration.
 export interface TrackerWorkspace extends Pick<WorkspaceDefinition, 'id' | 'label'>, Omit<TrackerSelectors, 'id' | 'trackerSources'> {
@@ -57,7 +62,8 @@ class Groups {
           stream = streamFor(ws, this.tracker, id, entity.name, parent);
           this.streams.set(key, stream);
         }
-        stream.issues.push({ ...issue, pullRequests: [] });
+        const within = scope === defaultScope ? undefined : groups.find((group) => group.scope === defaultScope);
+        stream.issues.push({ ...issue, pullRequests: [], ...(within ? { within } : {}) });
       }
     }
   }

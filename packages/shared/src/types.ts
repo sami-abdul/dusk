@@ -398,6 +398,8 @@ export interface AutomationSettingsState {
   suggestedPlan: AutomationSuggestedPlan | null;
   /** The T3 profile on disk when these settings were read. A pick made from this page names it back. */
   profile: string;
+  /** The person agreed that the plan in use also sorts their work: see `MaintenanceConsent.sorting`. */
+  sorting: boolean;
 }
 
 export interface AutomationSuggestedPlan {

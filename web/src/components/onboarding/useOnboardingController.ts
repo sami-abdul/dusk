@@ -51,6 +51,7 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
   const [mode, setMode] = useState<OnboardingMode | null>(null);
   const [unread, setUnread] = useState(false);
   const [reads, setReads] = useState(1);
+  const [skipLost, setSkipLost] = useState(false);
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -90,15 +91,24 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
 
+  const skip = useCallback(() => {
+    onboardingApi.complete({ skipped: true }).then(
+      (res) => {
+        setSkipLost(false);
+        setState(res.state);
+      },
+      () => setSkipLost(true)
+    );
+  }, []);
+  // The plan agreed to in setup counts until the server hears of the skip.
+  useAgainWhenBack(skipLost, skip);
+
   const finish = useCallback(
     (result: OnboardingFinish) => {
       close();
       if (result.state) setState(result.state);
       if (result.outcome === 'skipped') {
-        onboardingApi.complete({ skipped: true }).then(
-          (res) => setState(res.state),
-          () => undefined
-        );
+        skip();
       } else if (result.outcome === 'completed') {
         if (result.applied === false && result.applyError) {
           toast.error('Setup saved, not applied yet', {
@@ -111,7 +121,7 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
         }
       }
     },
-    [close]
+    [close, skip]
   );
 
   const openPreview = useCallback(() => setMode('preview'), []);
@@ -119,6 +129,7 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
   const restart = useCallback(async () => {
     try {
       const next = await onboardingApi.reset();
+      setSkipLost(false);
       setState(next);
       setMode('first-run');
     } catch (err) {
