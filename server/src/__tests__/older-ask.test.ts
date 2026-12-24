@@ -44,6 +44,8 @@ function say(name: string, role: 'user' | 'assistant', text: string, { runId = n
 const DONE = 'All set.\n\nDONE\nNeeds operator: none\nDefault: none';
 const run = (name: string, status: string, payload = {}) =>
   t3.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_runs VALUES (?, 'thread-1', ?, NULL, ?)`).run(id(name), status, JSON.stringify(payload));
+const cancelled = (type: string, name: string) =>
+  t3.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES ('item-1', 'thread-1', ?, 'cancelled', ?)`).run(type, JSON.stringify({ messageId: id(name) }));
 /** The agent goes on with what does not need the answer, woken each time by another one. */
 let page = 0;
 const goesOn = (messages: number) => {
@@ -89,14 +91,21 @@ describe('An answer to an older question', () => {
     ['a person answered', 'closed', () => say('answer', 'user', ANSWER)],
     ['a person answered and took it back', 'open', () => {
       say('answer', 'user', ANSWER);
-      t3.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES ('item-1', 'thread-1', 'user_message', 'cancelled', ?)`)
-        .run(JSON.stringify({ messageId: id('answer') }));
+      cancelled('user_message', 'answer');
     }],
     ['the run of the answer was rolled back', 'open', () => {
       say('answer', 'user', ANSWER, { runId: id('run') });
       run('run', 'rolled_back');
     }],
     ['its agent is done', 'closed', () => say('done', 'assistant', DONE)],
+    ['its agent was done in a message that was taken back', 'open', () => {
+      say('done', 'assistant', DONE);
+      cancelled('assistant_message', 'done');
+    }],
+    ['its agent was done in a run that was rolled back', 'open', () => {
+      say('done', 'assistant', DONE, { runId: id('run') });
+      run('run', 'rolled_back');
+    }],
   ])('counts for the same as one to a new question when %s', async (_what, status, happens) => {
     say('ask', 'assistant', ASK);
     goesOn(FIRST / 2);
@@ -125,6 +134,9 @@ describe('An answer to an older question', () => {
     ['its agent ends the message that it was writing', 'closed', () => rewrite(`page-${page}`, DONE)],
     ['its agent takes the question back', 'closed', () => say('back', 'assistant', 'The previous question is cancelled. Ignore my previous question.')],
     ['a person goes back to before the question', 'closed', () => run('ask-run', 'rolled_back')],
+    ['the question is deleted', 'closed', () => t3.prepare(`UPDATE orchestration_v2_projection_messages
+      SET payload_json = json_set(payload_json, '$.deletedAt', ?) WHERE message_id = ?`).run(at(second), id('ask'))],
+    ['the question goes, and all else with it', 'closed', () => t3.exec('DELETE FROM orchestration_v2_projection_messages')],
     ['a person closes the thread', 'closed', settles],
     ['its agent goes on', 'open', () => goesOn(3)],
     ['a helper reports to its agent', 'open', () => say('report', 'user', 'The pages are read.', { createdBy: 'agent' })],
@@ -148,6 +160,16 @@ describe('An answer to an older question', () => {
     expect((await look()).status).toBe('open');
   });
 
+  it('is held back when an answer that waited in T3 goes to the agent while Dusk looks', async () => {
+    say('ask', 'assistant', ASK);
+    say('answer', 'user', ANSWER);
+    run('run', 'queued', { userMessageId: id('answer') });
+    goesOn(FIRST + 20);
+    expect((await look()).status).toBe('open');
+    meanwhile(() => run('run', 'running', { userMessageId: id('answer'), startedAt: at(second) }));
+    expect((await look()).status).toBe('closed');
+  });
+
   it('goes out when what a person wrote after it was about the question before it', async () => {
     say('icon', 'assistant', 'NEEDS YOU\nNeeds operator: Which icon for the shop?\nDefault: Use the leaf.');
     say('ask', 'assistant', ASK);
@@ -158,14 +180,16 @@ describe('An answer to an older question', () => {
     expect((await look()).status).toBe('open');
   });
 
-  it('goes out when the reader masks the IDs of what followed it', async () => {
+  it('goes out when the reader masks the IDs in T3', async () => {
     const reader = vi.mocked(history.runReader);
     const read = reader.getMockImplementation()!;
     reader.mockImplementation(async (...asked) => {
       const answer = await read(...asked);
-      return { ...answer, stdout: answer.stdout.replace(/"[^"]*page-[^"]*"(?=,"role")/g, '"[masked:high-entropy]"') };
+      return { ...answer, stdout: answer.stdout.replace(/"native-item:[^"]*"/g, '"[masked:high-entropy]"') };
     });
     say('ask', 'assistant', ASK);
+    // A card can also have come from the reader, and then it knows no other ID.
+    for (const known of [id('ask'), '[masked:high-entropy]']) expect((await look(known)).status).toBe('open');
     goesOn(FIRST + 20);
     expect((await look()).status).toBe('open');
     say('answer', 'user', ANSWER);
