@@ -1786,7 +1786,8 @@ export class Store {
           .all(input.threadId, input.askMessageId) as Record<string, unknown>[];
         for (const row of candidateRows) {
           const cand = this.rowToCard(row);
-          const listsNone = !input.items.length && !cand.items.length && cand.kind === input.kind && !linkedSource(cand);
+          const sameClosing = Boolean(input.metadata.closingState) && cand.metadata.closingState === input.metadata.closingState;
+          const listsNone = !input.items.length && !cand.items.length && !linkedSource(cand) && (cand.kind === input.kind || sameClosing);
           if (listsNone || cand.items.some((item) => inputHashes.has(hashDecisionItem(item)))) {
             existing = cand;
             break;

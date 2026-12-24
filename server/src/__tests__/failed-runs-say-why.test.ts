@@ -527,8 +527,8 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     const now = async (title: string) => { await d.sync.syncNow(true); return stored(d).map((card) => [card.id, card.title, card.status]); };
     const [[id]] = await now(TITLE);
     expect(await now(TITLE)).toEqual([[id, `${TITLE}: ${words}`, 'open']]);
-    // An earlier version took the name of the thread, or the closing lines themselves.
-    d.store.db.exec(`UPDATE cards SET fingerprint = 'of-an-earlier-version', summary = '${TITLE} needs your input'`);
+    // An earlier version took the name of the thread, which could also set another card kind.
+    d.store.db.exec(`UPDATE cards SET fingerprint = 'of-an-earlier-version', kind = 'pr_review', summary = '${TITLE} needs your input'`);
     history.hold(listed('build', 'Publish the app'), messages);
     expect(await now('Publish the app')).toEqual([[id, `Publish the app: ${words}`, 'open']]);
     await d.call('POST', `/cards/${id}/status`, { status: 'done' });
