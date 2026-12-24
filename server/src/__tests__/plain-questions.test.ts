@@ -767,12 +767,17 @@ describe('What an agent does after its question', () => {
     t3.send(t3.updated(now[0]));
     await vi.waitFor(async () => expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-2-1' }), { timeout: 5000 });
     await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
-    // It stays when they open the first card again.
+    // It stays when they open the first card again, and also when they answer that one, which T3 has yet to show.
     await move(d, card, 'open');
     t3.drop();
     await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
     await later();
     expect([await d.cards(), d.asks()]).toEqual([['page', 'page'], { 'page/page-1-1': 'open', 'page/page-2-1': 'open' }]);
+    expect(await d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, { message: 'The round one.', clientRequestId: 'round' })).toMatchObject({ status: 200 });
+    t3.send(t3.updated(now[0]));
+    d.environments.cardsMoved();
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page'], { 'page/page-1-1': 'answered_in_dusk', 'page/page-2-1': 'open' }]);
   });
 
   it('leaves a later offer its quiet card when the person has answered it and opened its card again', async () => {

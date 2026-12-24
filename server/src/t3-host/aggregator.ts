@@ -966,15 +966,17 @@ export class EnvironmentAggregator {
       };
       for (const ask of others) if (found.includes(ask)) record(ask);
       const known = stored.find((ask) => ask.id === question?.id);
-      // Whether an ask has a card on the list, or gets it now. An answer to one from here is also for the question that
-      // was known by then. T3 says so as soon as it shows that answer, so until then the ask counts for that question.
+      // Whether an ask has a card on the list, or gets it now. One that was answered here still counts for a question
+      // that waited then, because the answer is for both. T3 says so as soon as it shows that answer.
       const hasCard = ({ id }: AskInput) => {
         const ask = this.asks.get(id)!;
-        return stands(ask) ? !isPutAway(id) : Boolean(known) && ask.resolutionNote === 'answered_in_dusk' && time(ask.resolvedAt) >= time(known!.createdAt);
+        if (stands(ask)) return !isPutAway(id);
+        return ask.resolutionNote === 'answered_in_dusk' && known?.resolutionNote === BEHIND && time(ask.resolvedAt) >= time(known.resolvedAt);
       };
       const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
       // One card for one stop, for as long as that card is on the list. A run that failed later is a stop of its own, so
-      // the question stays next to it. What that run asked itself is on its card. An offer waits until a run got through.
+      // the question stays next to it. What that run asked itself is on its card. An offer waits while the thread's last
+      // word is that something failed.
       const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
       const isLaterFailure = (ask: AskInput) => onlyFailed(ask) && !onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs));
       const inFront = question ? others.filter((ask) => !isLaterFailure(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && hasCard(ask)) : [];
