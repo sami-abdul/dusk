@@ -956,7 +956,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   const signedOut = store.listSubscriptions().filter((s) => s.state === 'signed_out');
   for (const check of store.listHealthChecks()) {
     if (check.state === 'ok' || passesByItself(check)) continue;
-    if (check.id === 'wattson:logins' && (signedOut.length || check.state !== 'broken')) continue;
+    if (check.id === 'wattson:logins' && signedOut.length) continue;
     const kind = alertKind(check);
     if (kind) alerts.set(check.id, alertCard(config, check, kind));
     else if (!isOwnTool(check.id)) ambiguous.set(check.id, check);

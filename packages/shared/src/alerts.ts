@@ -41,8 +41,7 @@ export const wasNotRead = (check: Pick<HealthCheck, 'summary'>) => check.summary
 export function alertKind(check: HealthCheck): AlertKind | null {
   if (check.state === 'ok' || passesByItself(check)) return null;
   const broken = check.state === 'broken';
-  if (check.id.startsWith('sub-auth:')) return 'auth_grant';
-  if (check.id === 'wattson:logins') return broken ? 'auth_grant' : null;
+  if (check.id.startsWith('sub-auth:') || (broken && check.id === 'wattson:logins')) return 'auth_grant';
   if (isOwnTool(check.id)) {
     if (!broken || cameInPart(check.summary)) return null;
     // Its words can say "sign-in" while nothing was refused, as in "does not let this sign-in read".
@@ -135,11 +134,12 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
   }
 
   if (check.id.startsWith('sub-auth:')) {
-    // A name in small letters alone, such as "gemini", is a word here.
-    const plan = planMachine(check.id) ? check.name
-      : check.id.slice('sub-auth:'.length).replace(/^[a-z]+$/, (word) => word[0].toUpperCase() + word.slice(1));
+    // What T3 told of closes as soon as T3 says otherwise. The other ones go by their own readings, by a name
+    // that is a word when it has small letters alone, such as "gemini".
+    const told = planMachine(check.id) !== null;
+    const plan = told ? check.name : check.id.slice('sub-auth:'.length).replace(/^[a-z]+$/, (word) => word[0].toUpperCase() + word.slice(1));
     return words(`Sign in to ${plan} again`, SIGN_IN.line, {
-      who: plan, steps: `${SIGN_IN.steps} If you no longer use this plan, turn it off there, and this card closes.`,
+      who: plan, steps: SIGN_IN.steps + (told ? ' If you no longer use this plan, turn it off there, and this card closes.' : ''),
     });
   }
 

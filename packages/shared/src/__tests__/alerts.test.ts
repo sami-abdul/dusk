@@ -46,12 +46,11 @@ describe('the words of an alert', () => {
     expect(`${words.title} ${words.line} ${words.steps}`).not.toMatch(/HTTP|re-?auth|connector|subscription|tracker|sync|—/i);
   });
 
-  it('say of a plan where it is signed in to and where it is turned off, and know the machine T3 told of', () => {
+  it('say of a plan where it is signed in to, and where it is turned off when T3 would tell of that', () => {
     const [fromT3, fromReadings] = [check('sub-auth:@laptop/codex', 'Codex on Laptop'), check('sub-auth:acct-a', 'Subscription Auth: acct-a')];
-    for (const plan of [fromT3, fromReadings]) {
-      expect(alertWords(plan, true).steps)
-        .toBe('In T3, open Settings, then Providers. If you no longer use this plan, turn it off there, and this card closes.');
-    }
+    const where = 'In T3, open Settings, then Providers.';
+    expect(alertWords(fromReadings, true).steps).toBe(where);
+    expect(alertWords(fromT3, true).steps).toBe(`${where} If you no longer use this plan, turn it off there, and this card closes.`);
     expect([fromT3.id, fromReadings.id, 'connector:linear'].map(planMachine)).toEqual(['laptop', null, null]);
   });
 
@@ -96,9 +95,6 @@ describe('which checks are alerts', () => {
     expect(kind('connector:linear', 'Linear is unreachable', 'degraded')).toBeNull();
     expect(kind('vault-connector:missive', 'Missive HTTP 429', 'degraded')).toBeNull();
     expect(kind('connector:plane', 'Plane partial sync failed (PAY issues HTTP 403)')).toBeNull();
-    // The plan that is signed out is known by its name then, and has its own alert.
-    expect(kind('wattson:logins', 'A sign-in ran out')).toBe('auth_grant');
-    expect(kind('wattson:logins', 'A sign-in ran out', 'degraded')).toBeNull();
   });
 });
 

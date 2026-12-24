@@ -1937,11 +1937,8 @@ export class SyncEngine {
     const shownSubs = mergedSubs.filter((sub) => !plans?.overrules(sub));
     const stillOut = new Set(shownSubs.filter((sub) => sub.state === 'signed_out').map((sub) => sub.name));
     const settledRows = new Set(mergedSubs.filter((sub) => !shownSubs.includes(sub) && !stillOut.has(sub.name)).map((sub) => `sub-auth:${sub.name}`));
-    const t3SignedOut = plans?.signedOut ?? [];
-    extraHealth.push(...t3SignedOut);
-    extraAlertCards.push(...t3SignedOut.map((check) => alertCard(this.config, check)));
-    // The kit then says no more than that some plan here is signed out, and T3 says which one.
-    const t3NamesIt = t3SignedOut.some((check) => planMachine(check.id) === this.config.t3EnvironmentId);
+    extraHealth.push(...plans?.signedOut ?? []);
+    extraAlertCards.push(...(plans?.signedOut ?? []).map((check) => alertCard(this.config, check)));
 
     // Reconcile per-underlying-source vault connector watermarks (keyed by underlying source key,
     // e.g. `missive:acct-a`, `missive:acct-b`) so older readings never overwrite newer ones and
@@ -2005,7 +2002,7 @@ export class SyncEngine {
           h.id.startsWith('sub-auth:') &&
           ignoredStaleSignedOutNames.has(h.id.slice('sub-auth:'.length))
         )
-    ).map((h) => (t3NamesIt && h.id === 'wattson:logins' && h.state === 'broken' ? { ...h, state: 'degraded' as const } : h));
+    );
     const freshHealthIds = new Set(freshHealth.map((h) => h.id));
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
     const preservedHealth = storedHealth.filter((h) => {
@@ -2019,7 +2016,13 @@ export class SyncEngine {
       }
       return false;
     });
-    const mergedHealth = [...freshHealth, ...preservedHealth];
+    const allHealth = [...freshHealth, ...preservedHealth];
+    // The kit can say no more than that some plan here is signed out. Once it is known which one, that says nothing.
+    const here = this.config.t3EnvironmentId;
+    const isNamed = allHealth.some((h) => h.id.startsWith('sub-auth:') && h.state === 'broken' && (planMachine(h.id) ?? here) === here);
+    const vague = allHealth.find((h) => h.id === 'wattson:logins' && h.state !== 'ok' && (isNamed || plans?.names(h.lastCheckedAt)));
+    if (vague) settledRows.add(vague.id);
+    const mergedHealth = allHealth.filter((h) => h !== vague);
     const preservedSubAuthSources = Array.from(retainedSignedOutNames).map((name) => `health:sub-auth:${name}`);
     this.store.replaceHealthChecks(mergedHealth);
     this.store.replaceSubscriptions(shownSubs);
