@@ -17,6 +17,7 @@ import {
   type DefaultNote,
   type OwnDefault,
 } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {
@@ -308,7 +309,7 @@ export function choiceLabel(choice: DecisionChoice, row: Pick<RowModel, 'hasDefa
 
 /** What the person told the agent, on the line of an answered item. */
 export function answerWords({ choice, text }: Pick<StoredAnswer, 'choice' | 'text'>): string {
-  if (choice === 'override' || choice === 'offered') return text ? `You said: ${text}` : 'You answered';
+  if (choice === 'override' || choice === 'offered') return text ? `You said: ${plainWords(text)}` : 'You answered';
   return { default: 'You approved the default', approve: 'You approved', done: 'You did it', hold: 'You said not now' }[choice];
 }
 

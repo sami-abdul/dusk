@@ -1,4 +1,5 @@
 import { isHostAlert } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
 import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
@@ -67,9 +68,9 @@ export function cardHeadline(
   return card.summary;
 }
 
-/** Who the card is from, as the queue and the detail header show it. */
+/** Who the card is from, as the queue and the detail header show it. An agent can name its thread with marks. */
 export function cardSource(card: Parameters<typeof cardFace>[0] & Pick<InboxCard, 'sender' | 'threadTitle'>): string {
-  return card.sender ?? card.threadTitle ?? cardFace(card).kind;
+  return plainWords(card.sender ?? card.threadTitle ?? cardFace(card).kind);
 }
 
 export const URGENCY_TONE: Record<UrgencyLevel, Tone> = {

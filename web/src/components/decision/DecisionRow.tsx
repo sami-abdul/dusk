@@ -141,7 +141,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           {multi && (
             <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
           )}
-          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{row.ask}</span>
+          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+            <InlineMarkdown plainLinks text={row.ask} />
+          </span>
           <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
             {answerWords(row.answered)}
           </span>
