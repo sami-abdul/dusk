@@ -3,6 +3,8 @@
 ### Requirement: Direct New Workstream Launcher
 "Start a new thread" in the command palette SHALL open a window that asks for the machine, the project, the plan and the first message, and starts one T3 thread on that machine. The live state SHALL name the projects a thread can start in: those that T3 lists on each connected machine that takes replies, and those of the history reader for this computer while its T3 is not connected. Archived and excluded projects and those of a hidden workspace SHALL be left out, and no folder of a project SHALL reach the page. The machine SHALL be asked for only when more than one is known. A machine that cannot take a thread now SHALL be named with its reason, and not be offered.
 
+An empty window SHALL begin with the project of the last start from that browser, or with the only project there is, and otherwise with none. A picked project SHALL stay with the text typed for it, also when T3 no longer lists it, and nothing SHALL start until another one is picked.
+
 The plan SHALL be the one T3 would pick for that project until the person picks another, and the list SHALL show the plans of the picked machine alone. A title, a worktree of its own and its branches SHALL stand in a closed part. The worktree SHALL be ticked as T3 is set for that project.
 
 `POST /api/threads/start` SHALL need the same sign-in as every other write, and SHALL check the machine, the project, the title, the plan, the model, its options and the git names before anything is sent. After a start the page SHALL say on which machine it runs and offer to open it in T3. Typed text SHALL stay until T3 has confirmed the start.
@@ -18,6 +20,14 @@ The plan SHALL be the one T3 would pick for that project until the person picks 
 #### Scenario: A machine that cannot take a thread
 - **WHEN** Studio is offline or can only be read
 - **THEN** the window names Studio with that reason, it cannot be picked, and a text typed for it stays
+
+#### Scenario: Several projects
+- **WHEN** a person who never started a thread from this browser opens the window, and T3 lists two projects
+- **THEN** none is picked, and the button starts nothing until one is
+
+#### Scenario: T3 refuses the start
+- **WHEN** the person names a branch that the project does not have
+- **THEN** the window says so with the name of the project and of the branch, the text stays, and no thread is left in T3
 
 #### Scenario: Excluded project or invalid git ref is rejected
 - **WHEN** a request names an excluded project, a project the machine does not have, a git name that starts like a flag, or a model without its plan
