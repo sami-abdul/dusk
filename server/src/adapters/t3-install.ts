@@ -5,7 +5,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { T3_SETUP_GUIDANCE, type T3InstallState } from '@dusk/shared/types';
 import { defaultT3Home, hasT3Marker, isExecutableFile } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import { isDirectory } from './files.js';
+import { isDirectory, isFile } from './files.js';
 
 export type { T3InstallState };
 
@@ -55,6 +55,30 @@ function macAppInstalled(homeDir: string): boolean {
       return false;
     }
   });
+}
+
+/**
+ * Whether the T3 Code app that ran here last is still there. On Linux it writes a file on each start that names the
+ * program for links to its threads. An AppImage writes a small script for that, which stays when the app is deleted.
+ */
+function linuxAppInstalled(env: NodeJS.ProcessEnv, homeDir: string): boolean {
+  const entry = path.join(env.XDG_DATA_HOME || path.join(homeDir, '.local', 'share'), 'applications', 'com.t3tools.T3Code.desktop');
+  try {
+    const program = /^Exec="?(.+?)"? %U$/m.exec(fs.readFileSync(entry, 'utf8'))?.[1] ?? '';
+    if (path.basename(program) !== 'open-url') return isFile(program);
+    return isFile(/^app='(.+)'$/m.exec(fs.readFileSync(program, 'utf8'))?.[1] ?? '');
+  } catch {
+    return false;
+  }
+}
+
+/** Whether T3's desktop app is on this computer, so that a link to a thread opens it there. */
+export function t3AppInstalled(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir(),
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  return platform === 'darwin' ? macAppInstalled(homeDir) : platform === 'linux' && linuxAppInstalled(env, homeDir);
 }
 
 /**
