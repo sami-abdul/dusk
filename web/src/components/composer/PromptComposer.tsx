@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown, Gauge, Info, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
+import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { ComposerEdgeBanners } from '@/components/composer/ComposerEdgeBanners';
 import {
   buildFallbackProviderCatalog,
@@ -470,15 +471,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           </BannerDescription>
         </Banner>
       )}
-      {reply.askChangedLine && reply.open && (
-        <Banner role="status" status="warning" size="compact" className="mb-2" data-ask-changed={reply.askChangedLine}>
-          <BannerTitle>
-            {reply.askChangedLine === 'reply'
-              ? 'The ask changed, and your last reply may already have reached the agent. Check the thread before you send it.'
-              : 'The ask changed. Check your text before you send it.'}
-          </BannerTitle>
-        </Banner>
-      )}
+      {reply.askChangedLine && reply.open && <AskChangedLine mark={reply.askChangedLine} />}
       {reply.nativeQuestionChanged && reply.open && (
         <Banner
           role="alert"

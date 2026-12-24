@@ -8,7 +8,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
-import { EnvironmentAskStore, failedRunOf, runMovedOn, stillOpenIn } from '../t3-host/asks.js';
+import { EnvironmentAskStore, failedRunOf, runMovedOn, closedIn } from '../t3-host/asks.js';
 import type { Message, ShellThread } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 
@@ -93,10 +93,10 @@ describe('Paired-machine asks after Codex R6', () => {
     const stored = asks.get(cardId(placeholder))!;
     expect(stored).toMatchObject({ status: 'open', content: { runId: 'run-2', runStartedAt: at(4) } });
     // The check a reply makes agrees, whether the stored ask knows the start or only the run list does.
-    expect(stillOpenIn(stored, messages, runs)).toBe(true);
-    expect(stillOpenIn({ ...stored, content: { ...stored.content, runStartedAt: null } }, messages, runs)).toBe(true);
+    expect(closedIn(stored, messages, runs)).toBeNull();
+    expect(closedIn({ ...stored, content: { ...stored.content, runStartedAt: null } }, messages, runs)).toBeNull();
     expect(runMovedOn(runs, failedRunOf(stored))).toBe(false);
-    expect(aggregate.replyTarget(ENV, THREAD, cardId(placeholder))).not.toBeNull();
+    expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: placeholder })).toBeNull();
     expect(opened).toEqual([cardId(placeholder)]);
   });
 
@@ -138,14 +138,14 @@ describe('Paired-machine asks after Codex R6', () => {
     aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: pruned });
     expect(open()).toEqual([]);
     expect(aggregate.feed().cards).toEqual([]);
-    expect(aggregate.replyTarget(ENV, THREAD, cardId('failed-report'))).toBeNull();
+    expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'failed-report' })).not.toBeNull();
     // The same after a restart: the bodyless list, then the pruned read.
     const after = start();
     after.aggregate.update(ENV, { type: 'snapshot', threads: [list] });
     after.aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: pruned });
     expect(open()).toEqual([]);
     expect(after.aggregate.feed().cards).toEqual([]);
-    expect(after.aggregate.replyTarget(ENV, THREAD, cardId('failed-report'))).toBeNull();
+    expect(after.aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'failed-report' })).not.toBeNull();
     expect([...opened, ...after.opened]).toEqual([cardId(placeholder)]);
   });
 
@@ -173,7 +173,7 @@ describe('Paired-machine asks after Codex R6', () => {
     expect(open()).toEqual([]);
     expect(asks.get(cardId('failed:run-1'))).toBeNull();
     expect(second.aggregate.feed().cards).toEqual([]);
-    expect(second.aggregate.replyTarget(ENV, THREAD, cardId('failed:run-1'))).toBeNull();
+    expect(second.aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'failed:run-1' })).not.toBeNull();
     expect([...first.opened, ...second.opened]).toEqual([]);
     // A newer run that fails is new news, and files.
     second.aggregate.update(ENV, { type: 'snapshot', threads: [failedRow(null, {
@@ -234,7 +234,7 @@ describe('Paired-machine asks after Codex R6', () => {
       expect(open()).toEqual([]);
       expect(asks.get(cardId('q'))).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
       expect(after.aggregate.feed().cards).toEqual([]);
-      expect(after.aggregate.replyTarget(ENV, THREAD, cardId('q'))).toBeNull();
+      expect(after.aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'q' })).not.toBeNull();
       expect(after.opened).toEqual([]);
     });
   }
@@ -251,11 +251,11 @@ describe('Paired-machine asks after Codex R6', () => {
 
     // T3's full read lists the note first, then the ask and 199 progress messages: 201 in all.
     const messages = [note, q, ...progress(199, 5)];
-    expect(stillOpenIn(asks.get(cardId('q'))!, messages)).toBe(true);
+    expect(closedIn(asks.get(cardId('q'))!, messages)).toBeNull();
     aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs: [] } });
     expect(open()).toEqual(['q']);
     expect(asks.get(cardId('q'))).toMatchObject({ status: 'open', resolutionNote: null });
-    expect(aggregate.replyTarget(ENV, THREAD, cardId('q'))).not.toBeNull();
+    expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'q' })).toBeNull();
     // The note stays with the ask, so sent again on its own it still answers nothing.
     aggregate.update(ENV, { type: 'message.updated', threadId: THREAD, message: note });
     expect(open()).toEqual(['q']);
