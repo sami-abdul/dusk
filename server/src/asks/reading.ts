@@ -4,8 +4,9 @@ import {
   type Priority,
 } from '@dusk/shared/types';
 import { itemPrefix, sentWords } from '@dusk/shared/decisions';
+import { personToday } from '../person-time.js';
 import { isDecisionItemSensitive } from '../services/decisions.js';
-import { passage, reportedParts, wordInMarks } from './cited.js';
+import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
 import { citedParts, hidesSomething, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
@@ -82,7 +83,7 @@ class Reader {
   /** What the agent and the person say themselves. */
   private readonly ownWords: string;
   private readonly figures: Set<string>;
-  private readonly partsOf = new Map<SentMessage, { cited: Span[]; reported: Span[] }>();
+  private readonly partsOf = new Map<SentMessage, { cited: Span[]; reported: Span[]; doubtful: Span[] }>();
 
   constructor(private readonly question: AskQuestion, private readonly rules: readonly NeedsOperatorItem[]) {
     this.asked = question.messages[question.asked];
@@ -107,7 +108,7 @@ class Reader {
     const isAlone = pointed.length + left.length === 1;
     const several = !isAlone || this.rules.length > 1;
     const made = new Map(pointed.map((one) => [one, this.item(one.item, one.place, several, isAlone)]));
-    this.rules.forEach((rule, index) => this.keepOfRule(rule, holders[index].map((one) => ({ place: one.place, item: made.get(one)! }))));
+    this.keepOfRules(pointed.map((one) => ({ one, item: made.get(one)! })), holders);
     const read = [
       ...pointed.map((one) => ({ item: made.get(one)!, at: this.order(one.place) })),
       ...left.map((rule) => ({ item: this.byRules(rule, several), at: this.order({ message: this.asked, start: this.asked.sent.find(rule.ask)[0]?.start ?? Infinity }) })),
@@ -130,7 +131,7 @@ class Reader {
 
   private finished(piece: PlanAnswer['finished'][number] | undefined): FinishedPiece | null {
     if (!piece) return null;
-    const [place] = this.own([piece.line]);
+    const [place] = this.own([piece.line], true);
     const what = place && this.said(piece.what, MOST.finished);
     if (!what) return null;
     const url = this.question.links[piece.link - 1] ?? null;
@@ -195,10 +196,10 @@ class Reader {
   private whenDone(given: PlanAnswer['items'][number]['answers'], { message, start, end }: Place, text: Brought | undefined): OfferedAnswer {
     // Of several words nobody can say which one tells that it is done. The button does not show what it says, so it is only the
     // word that the agent puts in quotation marks where it asks for this.
-    const isAsked = given.length === 1 && loose(given[0].says).text === loose(wordInMarks(message.text.slice(start, end))).text;
+    const isAsked = given.length === 1 && loose(given[0].says).text === loose(wordToHear(message.text.slice(start, end)) ?? '').text;
     const word = isAsked ? this.offered(given[0].says, message) : null;
     // The agent goes on with what it said, also when it hears another word than the one it named.
-    const effect = EFFECTS_BY_WEIGHT.findLast((one) => given.some((answer) => answer.effect === one)) ?? 'unsure';
+    const effect = given.length ? heaviest(given.map((answer) => answer.effect)) : 'unsure';
     const sent = text && sentWords(text.to, text.text);
     return sent ? answer('Done', word ? `${ended(word)} ${sent}` : sent, effect, { sent: true }) : answer('Done', word || PLAIN_ANSWERS.done, effect);
   }
@@ -225,24 +226,27 @@ class Reader {
   /** Where an item asks. A plan often names the sentences around it too, such as the default or one that explains it. */
   private asking({ lines, default: [without] }: Pick<PlanAnswer['items'][number], 'lines' | 'default'>): Place | undefined {
     const ask = lines.filter((line) => !without?.lines.includes(line));
-    const places = this.own(ask.length ? ask : lines);
+    const places = this.own(ask.length ? ask : lines, true);
     return places.find((place) => this.rules.some((rule) => this.holds(place, rule))) ?? places.find(({ words }) => words.includes('?')) ?? places.at(-1);
   }
 
-  /** What the agent says itself in these sentences, in the message that asks or in a later one. */
-  private own(numbers: readonly number[]): Place[] {
+  /** What the agent says itself in these sentences, in the message that asks or in a later one. `orDoubtful` as below. */
+  private own(numbers: readonly number[], orDoubtful = false): Place[] {
     const { messages, asked } = this.question;
-    return this.places(numbers, (message) => message.by === 'agent' && messages.indexOf(message) >= asked);
+    return this.places(numbers, (message) => message.by === 'agent' && messages.indexOf(message) >= asked, orDoubtful);
   }
 
-  /** What somebody says themselves in these sentences. Those that follow each other are one place. */
-  private places(numbers: readonly number[], isTheirs: (message: SentMessage) => boolean): Place[] {
+  /**
+   * What somebody says themselves in these sentences. Those that follow each other are one place. `orDoubtful`: also where nobody
+   * can say whether a mail goes on, because an ask below it is lost otherwise.
+   */
+  private places(numbers: readonly number[], isTheirs: (message: SentMessage) => boolean, orDoubtful = false): Place[] {
     const { sentences } = this.question;
     const parts: Sentence[][] = [];
     let before = 0;
     for (const number of [...new Set(numbers)].sort((a, b) => a - b)) {
       const one = sentences[number - 1];
-      if (!one || !isTheirs(one.message) || this.isOthers(one.message, one.span)) continue;
+      if (!one || !isTheirs(one.message) || this.isOthers(one.message, one.span, orDoubtful)) continue;
       if (ONLY_STATE.test(one.message.text.slice(one.span.start, one.span.end))) continue;
       if (number === before + 1 && parts.at(-1)?.[0].message === one.message) parts.at(-1)!.push(one);
       else parts.push([one]);
@@ -262,21 +266,21 @@ class Reader {
   private parts(message: SentMessage) {
     const known = this.partsOf.get(message);
     if (known) return known;
-    const parts = { cited: citedParts(message.text), reported: reportedParts(message.text) };
+    const parts = { cited: citedParts(message.text), ...theirParts(message.text) };
     this.partsOf.set(message, parts);
     return parts;
   }
 
   /** Whether a part of these words is a quotation, code, or what somebody else wrote. */
   private isCited(message: SentMessage, span: Span): boolean {
-    const { cited, reported } = this.parts(message);
-    return [...cited, ...reported].some((part) => touches(part, span));
+    const { cited, reported, doubtful } = this.parts(message);
+    return [...cited, ...reported, ...doubtful].some((part) => touches(part, span));
   }
 
   /** Whether a sentence is not its writer's. 'Nora says "all fine", shall I merge?' is, and 'Nora wrote: "Shall we pay?"' is not. */
-  private isOthers(message: SentMessage, span: Span): boolean {
-    const { cited, reported } = this.parts(message);
-    return cited.some((part) => touches(part, span)) ||
+  private isOthers(message: SentMessage, span: Span, orDoubtful = false): boolean {
+    const { cited, reported, doubtful } = this.parts(message);
+    return [...cited, ...(orDoubtful ? [] : doubtful)].some((part) => touches(part, span)) ||
       reported.some((part) => touches(part, span) && (span.start >= part.start || !/[\p{L}\p{N}]/u.test(message.text.slice(part.end, span.end))));
   }
 
@@ -285,10 +289,10 @@ class Reader {
     if (isMasked(link) || hidesSomething(link)) return null;
     return this.question.messages.find((message) => {
       if (message.by === 'other') return false;
-      const { reported } = this.parts(message);
+      const { reported, doubtful } = this.parts(message);
       for (let start = message.text.indexOf(link); start >= 0; start = message.text.indexOf(link, start + 1)) {
         const line = message.text.slice(message.text.lastIndexOf('\n', start) + 1, start);
-        if (!/^\s*>/.test(line) && !reported.some((part) => touches(part, { start, end: start + link.length }))) return true;
+        if (!/^\s*>/.test(line) && ![...reported, ...doubtful].some((part) => touches(part, { start, end: start + link.length }))) return true;
       }
       return false;
     }) ?? null;
@@ -315,24 +319,29 @@ class Reader {
     return settledBy ? [{ rule, settledBy }] : [];
   }
 
-  /** What the rules know for sure of an ask is not lost with the reading. */
-  private keepOfRule(rule: NeedsOperatorItem, holders: { place: Place; item: NeedsOperatorItem }[]) {
-    const does = loose(plainWords(rule.defaultAction)).text;
-    const isKnown = holders.some(({ item: { reading } }) => {
-      const read = loose(reading!.default?.does ?? '').text;
-      return read && (read.includes(does) || does.includes(read));
-    });
-    for (const { item } of holders) {
+  /** What the rules know for sure of an ask is not lost with the reading: what the agent does by itself, and until when. */
+  private keepOfRules(read: { one: Read; item: NeedsOperatorItem }[], holders: readonly Read[][]) {
+    const itemsOf = (index: number) => read.filter(({ one }) => holders[index].includes(one));
+    const isKnown = this.rules.map((rule, index) => !rule.hasDefault || holdsAll(itemsOf(index).map(({ item }) => item.reading!.default?.does ?? ''), plainWords(rule.defaultAction)));
+    /** One sentence can hold two asks of the rules, and only one of them names the time. */
+    const isDue = (index: number, one: Read) => {
+      const { deadlineAt, deadlinePkt } = this.rules[index];
+      const names = ({ place }: Read) => Boolean(deadlinePkt) && loose(place.words).text.includes(loose(deadlinePkt!).text);
+      return Boolean(deadlineAt) && (names(one) || !holders[index].some(names));
+    };
+    for (const { one, item } of read) {
+      const mine = this.rules.flatMap((rule, index) => (holders[index].includes(one) ? [{ rule, index }] : []));
       const reading = item.reading!;
       // The agent acts by itself when nobody answers, or it has a time, so it is no offer that can wait.
-      if (reading.kind === 'offer' && (rule.hasDefault || rule.deadlineAt)) Object.assign(reading, { kind: 'ask', priority: 'normal' });
-      if (rule.hasDefault && !isKnown) Object.assign(item, withDefault(Object.assign(reading, { default: defaultOfRule(rule) })));
-      // Only the person can move it to a later time than the message says.
-      if (rule.deadlineAt && item.needed?.saidBy === 'agent' && firstMoment(item.needed) > Date.parse(rule.deadlineAt)) Object.assign(item, { needed: null, deadlinePkt: null, deadlineAt: null });
+      if (reading.kind === 'offer' && mine.some(({ rule }) => rule.hasDefault || rule.deadlineAt)) Object.assign(reading, { kind: 'ask', priority: 'normal' });
+      const acting = mine.filter(({ rule }) => rule.hasDefault);
+      if (acting.some(({ index }) => !isKnown[index])) {
+        const each = acting.map(({ rule }) => defaultOfRule(rule)!);
+        Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect))) })));
+      }
+      const [first] = mine.filter(({ index }) => isDue(index, one)).map(({ rule }) => rule).sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
+      if (first) Object.assign(item, untilOfRule(first, item.needed ?? null));
     }
-    if (!rule.deadlineAt || holders.some(({ item }) => item.needed)) return;
-    const near = holders.filter(({ place }) => rule.deadlinePkt && loose(place.words).text.includes(loose(rule.deadlinePkt).text));
-    for (const { item } of near.length ? near : holders) Object.assign(item, { deadlinePkt: rule.deadlinePkt, deadlineAt: rule.deadlineAt });
   }
 
   /** An ask that the plan says nothing about, in the words of the rules. */
@@ -418,7 +427,8 @@ class Reader {
 export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): Quoted | null {
   const { message, span } = sentences[line - 1] ?? {};
   if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && !isForPerson))) return null;
-  if ([...citedParts(message.text), ...reportedParts(message.text)].some((part) => touches(part, span))) return null;
+  const { reported, doubtful } = theirParts(message.text);
+  if ([...citedParts(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
   const quote = short(plainWords(message.text.slice(span.start, span.end)), MOST.quote);
   return quote ? { messageId: message.id, quote } : null;
 }
@@ -431,6 +441,7 @@ const eachOnce = (answers: OfferedAnswer[]): OfferedAnswer[] =>
 
 /** The last one weighs most. */
 const EFFECTS_BY_WEIGHT: readonly AnswerEffect[] = ['none', 'here', 'unsure', 'outside', 'final'];
+const heaviest = (effects: readonly AnswerEffect[]): AnswerEffect => EFFECTS_BY_WEIGHT.findLast((one) => effects.includes(one)) ?? 'none';
 
 /** What the agent does by itself, in its own words. With the effect `none` it only waits. */
 function byItself(does: string, effect: AnswerEffect): OfferedDefault {
@@ -446,6 +457,31 @@ function byItself(does: string, effect: AnswerEffect): OfferedDefault {
 function defaultOfRule(rule: NeedsOperatorItem): OfferedDefault | null {
   const does = plainWords(rule.hasDefault ? rule.defaultAction : rule.defaultNote ?? '');
   return does ? byItself(does, !rule.hasDefault ? 'none' : rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : null;
+}
+
+/** Whether these texts, each of one or more pieces of a message, hold all of these words together. */
+function holdsAll(texts: readonly string[], words: string): boolean {
+  const read = texts.map((text) => loose(text).text);
+  const wanted = loose(words).text;
+  const left = read.flatMap((text) => text.split(' ... ')).filter(Boolean).reduce((rest, piece) => rest.replace(piece, ' '), wanted);
+  return read.some((text) => text.includes(wanted)) || !/[\p{L}\p{N}]/u.test(left);
+}
+
+/** A time of the clock in the words of a deadline. "Friday" has none, though the rules make six in the evening of it. */
+const HAS_CLOCK = /\d{1,2}[:.]\d{2}|\d\s*(?:[ap]\.?m\b|uhr\b)|\bnoon\b/i;
+
+/** Until when it is, where the rules found a time in the message, and `needed` is what the plan read. */
+function untilOfRule({ deadlinePkt, deadlineAt }: NeedsOperatorItem, needed: Needed | null): Pick<NeedsOperatorItem, 'deadlinePkt' | 'deadlineAt' | 'needed'> {
+  const byRule = { deadlinePkt, deadlineAt };
+  if (!needed) return byRule;
+  // Only the person can move it to a later time than the message says.
+  if (needed.saidBy === 'person') return { ...deadlineOf(needed), needed };
+  const until = Date.parse(deadlineAt!);
+  if (firstMoment(needed) > until) return { ...byRule, needed: null };
+  // "You can do it from 14:00 on" does not take back that it is due at 18:00.
+  if (needed.is === 'from') return { ...byRule, needed };
+  const isThatDay = needed.at === null && HAS_CLOCK.test(deadlinePkt ?? '') && personToday(new Date(until)) === needed.day;
+  return isThatDay ? { ...byRule, needed: { ...needed, at: deadlineAt! } } : { ...deadlineOf(needed), needed };
 }
 
 /** The default as every item of a card has it. One that only waits is none there. */
@@ -475,9 +511,12 @@ const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|opera
 
 /** What the agent does without an answer, what has a time, and what goes outside: a plan's word alone takes none of it off a card. */
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule);
+/** Words that stand in any ask, whatever it is about. */
+const FILLER = new Set(('shall should would could will must might does have been this that these those with your yours from into when what which where while then than they '
+  + 'them their there here please want need only also just some more once still about after before like sure okay').split(' '));
 /** Whether two texts share a longer word or a figure, so that they can be about the same. */
 function sharesWord(one: string, other: string): boolean {
-  const [ones, others] = [one, other].map((text) => new Set(loose(text).text.match(/[\p{L}\p{N}]{4,}|\d+/gu)));
+  const [ones, others] = [one, other].map((text) => new Set(loose(text).text.match(/[\p{L}\p{N}]{4,}|\d+/gu)?.filter((word) => !FILLER.has(word))));
   return [...ones].some((word) => others.has(word));
 }
 
