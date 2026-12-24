@@ -3,7 +3,7 @@ import { Cloud, Laptop, LoaderCircle, Plus, Server } from 'lucide-react';
 import type { EnvironmentRoute, SetupMapMachine } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { environmentsApi as api, routeLabel, type Machine, type Patch, type RouteKind } from '@/lib/environments-api';
-import { isConnecting, machineButton, machineText } from '@/lib/machines';
+import { isConnecting, machineButton, machineText, wayText } from '@/lib/machines';
 import type { PairOptions } from './AddEnvironmentModal';
 
 /** One machine and how it stands, with its routes and settings once it has been connected. */
@@ -65,19 +65,19 @@ function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine
   const [test, setTest] = useState('');
   const { id, name, routes, preferredRoute, enabled, thisDevice } = view;
   const label = (kind: RouteKind) => routeLabel(kind, thisDevice);
-  const inUse = machine.connection.route;
-  const preferred = preferredRoute ?? routes[0]?.kind;
+  const { state, route: inUse, reserve } = machine.connection;
   const patch = (values: Patch) => controls.run(() => api.patch(id, values));
   return <>
     <div className="flex flex-wrap items-center gap-2">
       {routes.map((route) => <span key={route.kind} data-active={route.kind === inUse} className="env-route-badge"
         title={route.origin ?? 'Reads the T3 history on this device'}>
-        {label(route.kind)} · {route.kind === inUse && 'in use · '}{routeText(route)}
+        {label(route.kind)} · {route.kind === inUse ? 'in use · ' : reserve?.includes(route.kind) && 'in reserve · '}{routeText(route)}
       </span>)}
       {!thisDevice && <button className="env-link" type="button" onClick={() => controls.add({ machine })}>
         <Plus size={14} />Add another address</button>}
     </div>
-    {inUse && preferred && inUse !== preferred && <p>Uses {label(inUse)} until {label(preferred)} answers steadily.</p>}
+    {/* The line of a machine that can only be read says that, and not how it is reached. */}
+    {state === 'read_only' && <p>{wayText(machine.connection)}</p>}
     <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-3" disabled={controls.busy}>
       <label>Name
         <input key={name} maxLength={80} defaultValue={name}

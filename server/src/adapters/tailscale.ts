@@ -13,23 +13,24 @@ import { isFile } from './files.js';
  * is on here is read from the network interfaces, with no command.
  */
 
-/** The addresses Tailscale gives every device beside its `100.x` one. Nothing else uses them. */
-const tailscaleV6 = new BlockList();
-tailscaleV6.addSubnet('fd7a:115c:a1e0::', 48, 'ipv6');
+/** The addresses Tailscale gives a device: one of each kind. Nothing else uses the IPv6 ones. */
+const tailscales = new BlockList();
+tailscales.addSubnet('100.64.0.0', 10);
+tailscales.addSubnet('fd7a:115c:a1e0::', 48, 'ipv6');
 
 /**
- * This device's own addresses on its Tailscale interface, none while Tailscale is off. Linux and
- * Windows name the interface after Tailscale. A Mac calls every tunnel `utunN`, so there it is the
- * tunnel that holds one of Tailscale's own IPv6 addresses. A network card never counts: anyone on
- * the local network can hand it such an address.
+ * This device's own addresses in Tailscale, none while Tailscale is off. Linux and Windows name the
+ * interface after Tailscale, and keep it with an address of its own while Tailscale is off. A Mac calls
+ * every tunnel `utunN`, so there it is the tunnel that holds one of Tailscale's own IPv6 addresses. A
+ * network card never counts: anyone on the local network can hand it such an address.
  */
 export function tailscaleAddresses(interfaces = os.networkInterfaces()): Set<string> {
   const out = new Set<string>();
   for (const [name, addresses = []] of Object.entries(interfaces)) {
+    const own = addresses.filter(({ address }) => tailscales.check(address, isIPv4(address) ? 'ipv4' : 'ipv6'));
     const tunnel = /^utun\d+$/.test(name) || addresses.every((a) => a.mac === '00:00:00:00:00:00');
-    if (/^tailscale/i.test(name)
-        || (tunnel && addresses.some((a) => a.family === 'IPv6' && tailscaleV6.check(a.address, 'ipv6')))) {
-      for (const { address } of addresses) out.add(address);
+    if (/^tailscale/i.test(name) || (tunnel && own.some(({ address }) => !isIPv4(address)))) {
+      for (const { address } of own) out.add(address);
     }
   }
   return out;
