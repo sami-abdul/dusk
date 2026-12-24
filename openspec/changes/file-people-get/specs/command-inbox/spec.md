@@ -4,7 +4,7 @@
 The system SHALL send text replies, voice-transcribed replies, default approvals, lane switches, and provider/model changes to T3 threads only through T3's own interfaces, and SHALL NOT write to T3's SQLite database. A reply to a thread of a paired machine SHALL go over the authenticated session with that machine, also when the machine is this device. When this device is not paired with itself, a reply to one of its threads SHALL go through the official local `t3 thread` command.
 
 #### Scenario: Taking a card default dispatches to the owning thread
-- **WHEN** the operator activates `Take Default` on an open decision card bound to a T3 thread
+- **WHEN** the operator activates `Approve default` on an open decision card bound to a T3 thread
 - **THEN** the server sends the operator's approval message to that thread and records an audit entry
 
 #### Scenario: This device is not paired with itself
