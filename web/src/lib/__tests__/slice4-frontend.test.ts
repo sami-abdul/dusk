@@ -388,7 +388,8 @@ describe('Slice 4: Move alerts, spoken answers and the rules for cards from Heal
     expect(settingsHtml).not.toContain('other browsers');
     expect(settingsHtml).toContain('data-settings-voice');
     expect(settingsHtml).toContain('Speak your answers');
-    expect(settingsHtml).toContain('Ready');
+    // This test runs without a microphone.
+    expect(settingsHtml).toContain('This browser cannot record.');
 
     expect(settingsHtml).toContain('data-settings-rules');
     expect(settingsHtml).toContain('Rules for cards');

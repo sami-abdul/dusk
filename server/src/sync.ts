@@ -123,6 +123,8 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 const ACCOUNTS_GRACE_MS = 2000;
 /** How long a thread on T3's list counts as open. A sync that waited longer for something else asks T3 again. */
 const T3_LIST_PROVES_MS = 2000;
+/** So many reads of T3 in a row may run out of time and change nothing. The next one brings what it can get, and says what it could not. */
+const T3_LATE_READS = 5;
 /** How often T3 is read while accounts are still being read, as with a window open. */
 const T3_DURING_ACCOUNTS_MS = 2000;
 /** While T3 itself says what changes, the history reader looks this often for what it may have left out. */
@@ -133,7 +135,10 @@ const T3_JOIN_MS = 250;
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
-  /** Whether a card is on the list now. One of a paired machine that is turned off is not, and does not alert. */
+  /**
+   * Whether a card is on the list now and alerts by itself. One of a paired machine that is turned off does not,
+   * nor one that `notifyTogether` is about to tell of.
+   */
   environmentShows?: (card: InboxCard) => boolean;
   /** Paired machines that must be connected again, as cards that alert. They are not stored. */
   environmentAlerts?: () => InboxCard[];
@@ -216,6 +221,8 @@ export class SyncEngine {
   private t3ListedAt = -Infinity;
   /** When the last read of T3 began. */
   private t3ReadFrom = '';
+  /** How many reads of T3 in a row ran out of time. */
+  private t3LateReads = 0;
   /** When the history reader last began to look for changes. */
   private t3LookedAt = -Infinity;
   /** When T3 last said that a card may rest on another thing now, and when it last did so in words that can be read here. */
@@ -365,9 +372,29 @@ export class SyncEngine {
     const mayAlert = this.contexts.pushFilter();
     // The list can be newer than the card. Then the stored one stands in its new group already.
     const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card));
-    if (allowed.length === 0) return;
-    void Promise.allSettled(allowed.map((card) => Promise.race([
-      this.push.notifyForCard(card),
+    this.alert(allowed.map((card) => this.push.notifyForCard(card)));
+  }
+
+  /** Notes at once which cards make one alert, so that a restart before it is out makes no more of them. */
+  bringTogether(cards: readonly InboxCard[]): void {
+    this.push.bringTogether(cards);
+  }
+
+  /** The cards of a machine that this one alert is still to tell of. */
+  untold(environmentId: string): InboxCard[] {
+    return this.push.untold(environmentId);
+  }
+
+  /** Sends one alert for all the cards that a machine brought as it came back. */
+  notifyTogether(cards: readonly InboxCard[]): void {
+    const ids = new Set(cards.map((card) => card.id));
+    this.pushOpenCards((card) => ids.has(card.id));
+  }
+
+  private alert(sent: readonly Promise<boolean>[]): void {
+    if (sent.length === 0) return;
+    void Promise.allSettled(sent.map((one) => Promise.race([
+      one,
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
     ]))).catch((err) => console.warn('[push] batch notify error:', err));
   }
@@ -402,16 +429,8 @@ export class SyncEngine {
         }
       }
     }
-    if (stored.length === 0) return;
-    const pushBatch = Promise.allSettled(
-      stored.map((card) =>
-        Promise.race([
-          this.checkThenNotify(card),
-          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
-        ])
-      )
-    );
-    pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
+    const { alone, together } = this.push.sortOut?.(stored) ?? { alone: stored, together: [] };
+    this.alert([...alone.map((card) => this.checkThenNotify(card)), ...together.map((cards) => this.push.notifyTogether(cards))]);
   }
 
   /**
@@ -1357,6 +1376,7 @@ export class SyncEngine {
       if (askedAt < (readUntil.get(threadId) ?? -Infinity)) readUntil.set(threadId, askedAt);
     }
     const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
+    const insists = this.t3LateReads >= T3_LATE_READS;
     const t3Res = await collectFromT3(
       this.config,
       dispatchedReplies,
@@ -1372,9 +1392,14 @@ export class SyncEngine {
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
+        insists,
       }
     );
-    return { runtime: await requests, t3Res, autoReconcileEnabled };
+    const runtime = await requests;
+    this.t3LateReads = t3Res.late || runtime.late ? this.t3LateReads + 1 : 0;
+    // A part that is still missing now counts as one that cannot be read.
+    if (insists) t3Res.late = runtime.late = false;
+    return { runtime, t3Res, autoReconcileEnabled };
   }
 
   /**
@@ -1418,7 +1443,8 @@ export class SyncEngine {
       // A read that failed keeps nothing, so the next tick reads everything.
       if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
 
-      if (!runtime.error) {
+      // A computer that had no time for all of it has none for more.
+      if (!runtime.error && !t3Res.late) {
         this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
       }
       let refreshedEvalByThread: Map<string, ThreadAskEvalResult> | undefined;
@@ -1828,12 +1854,16 @@ export class SyncEngine {
     }
     // A read that failed keeps nothing, so the next pass reads everything.
     if (t3Res.t3Error || runtime.error) this.t3Kept.reset();
-    if (t3Res.t3Error) {
+    if (t3Res.t3Error && !t3Res.late) {
       // Without the reader nothing here reads T3 history, so there is no partial coverage to report.
       if (t3HistoryAvailable(this.config)) this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
       else this.store.deleteMeta('t3_coverage');
     }
-    const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
+    // A pass that ran out of time counted no runs, so the counts of the last one stay.
+    const runs24h = !t3Res.late ? t3Res.providerRuns24h
+      : new Map(this.store.listSubscriptions().filter((sub) => sub.runs24h > 0)
+        .map((sub) => [sub.providerId, { runs: sub.runs24h, failed: sub.failedRuns24h }]));
+    const healthRes = await collectHealthAndUsage(this.config, runs24h, this.adapters);
     const gone = longUnread(this.store, healthRes.failedSourcePrefixes);
     if (gone.size > 0) {
       healthRes.failedSourcePrefixes = healthRes.failedSourcePrefixes.filter((source) => !gone.has(source));
@@ -1860,11 +1890,13 @@ export class SyncEngine {
         !healthRes.health.some((check) => check.id === 'wattson:stale')) {
       reportRecovery('wattson:stale', 'Host: fleet-health timer', 'host');
     }
-    // Absence from a bounded message scan is never proof of settlement.
-    await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
+    // Absence from a bounded message scan is never proof of settlement. A computer that had no time for all of it has none for more.
+    if (!t3Res.late) {
+      await this.closeInactive(t3Res, [...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId)]);
+    }
     // Without the history reader there is nothing to repair: T3 is read through its own interface.
     const historyReader = t3HistoryAvailable(this.config);
-    if (runtime.error && historyReader) {
+    if (runtime.error && historyReader && !runtime.late) {
       extraHealth.push({
         id: 't3:runtime-requests', category: 'connector', name: 'T3 requests', state: 'degraded',
         summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
@@ -1872,10 +1904,12 @@ export class SyncEngine {
       });
     } else if (!runtime.error) {
       reportRecovery('t3:runtime-requests', 'T3 requests', 'connector');
-      this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
+      if (!t3Res.late) {
+        this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
+      }
     }
 
-    if (t3Res.t3Error && historyReader) {
+    if (t3Res.t3Error && historyReader && !t3Res.late) {
       const check: HealthCheck = {
         id: 't3:history-reader',
         category: 'connector',
@@ -2134,6 +2168,8 @@ export class SyncEngine {
       if (freshHealthIds.has(h.id) || settledRows.has(h.id) || planMachine(h.id)) return false;
       // An account's row is written by that account's own read.
       if (this.accountReads.ownsHealthRow(h.id)) return true;
+      // A pass that ran out of time says nothing of the reader.
+      if ((t3Res.late && h.id === 't3:history-reader') || (runtime.late && h.id === 't3:runtime-requests')) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
       if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
         return true;
@@ -2226,9 +2262,12 @@ export class SyncEngine {
     const rules = this.store.listRules();
     this.reconcileSettlements(t3Res);
     const activeRequests = runtime.cards.filter((card) => !this.settledDuringSync.has(card.threadId));
-    this.liveRequests = new Map(activeRequests
-      .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
-      .map((card) => [card.fingerprint, card]));
+    // Requests there was no time to read keep their links and codes.
+    if (!runtime.late) {
+      this.liveRequests = new Map(activeRequests
+        .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
+        .map((card) => [card.fingerprint, card]));
+    }
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
       ...activeRequests.map(runtimeCardForStorage), ...allAlertCards,
@@ -2299,8 +2338,11 @@ export class SyncEngine {
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     this.store.pruneOldResolvedCards(30);
-    this.lastSyncedAt = nowIso;
-    this.store.setMeta('last_synced_at', nowIso);
+    // The page says how old it is when T3 could not be read for some minutes.
+    if (!t3Res.late) {
+      this.lastSyncedAt = nowIso;
+      this.store.setMeta('last_synced_at', nowIso);
+    }
     this.announce();
     this.tellConversations(changedThreadIds, dbChanged, nowIso);
   }

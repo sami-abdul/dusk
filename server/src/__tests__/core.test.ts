@@ -468,6 +468,13 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(isValidPushEndpoint('http://127.0.0.1:8470/api/health')).toBe(false);
     expect(isValidPushEndpoint('https://169.254.169.254/latest/meta-data')).toBe(false);
     expect(isValidPushEndpoint('https://evil.example.com/hook')).toBe(false);
+    // One whole name of Google's, and nothing that only looks like it or that somebody's own network may answer to
+    expect(isValidPushEndpoint('https://jmt17.google.com/fcm/send/abc123')).toBe(true);
+    for (const other of [
+      'http://jmt17.google.com/fcm/send/abc123', 'https://evil.jmt17.google.com/', 'https://jmt18.google.com/', 'https://www.google.com/',
+      'https://google.com/', 'https://jmt17.google.com.example.org/', 'https://xjmt17.google.com/', 'https://jmt17.google.com@example.org/',
+      'https://192.168.1.10/', 'https://[fd00::1]/', 'https://localhost/', 'https://router.local/', 'https://permanently-removed.invalid/',
+    ]) expect(isValidPushEndpoint(other), other).toBe(false);
     store.close();
   });
 

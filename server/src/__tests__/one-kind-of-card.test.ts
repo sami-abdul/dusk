@@ -88,7 +88,8 @@ describe('A card of a paired machine', () => {
     const d = await dusk(t3);
     await have(d, 'Done', 'Snoozed', 'Hidden', 'Raised');
     const before = await d.board();
-    await vi.waitFor(() => expect(d.alerts).toHaveLength(4));
+    // What a machine brings as it connects makes one alert.
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
     const until = tomorrow();
     expect((await press(d, before.Done, 'done')).status).toBe(200);
     expect((await press(d, before.Snoozed, 'snoozed', { snoozedUntil: until })).status).toBe(200);
@@ -190,7 +191,8 @@ describe('A card of a paired machine', () => {
     expect(cards.Finished).toMatchObject({ status: 'open', summary: expect.stringContaining('Choose the footer') });
     expect(cards.Later).toMatchObject({ id: before.Later.id, status: 'snoozed', snoozedUntil: until, askMessageId: 'later-again' });
     expect(d.store.listCards().filter((c) => c.threadTitle === 'Later')).toHaveLength(1);
-    await vi.waitFor(() => expect(d.alerts).toHaveLength(3));
+    // One for both as the machine connected, and one for the new question.
+    await vi.waitFor(() => expect(d.alerts).toEqual([expect.any(String), cards.Finished.id]));
   });
 
   it('comes back with Undo as the question that is open now, when the hidden one was asked again word for word', async () => {
@@ -291,7 +293,8 @@ describe('A card of a paired machine', () => {
     expect(cards.map((c: InboxCard) => [c.threadId, c.status]).sort()).toEqual([['@laptop/asks', 'open'], ['@laptop/same', 'open'], ['same', 'open']]);
     expect(workstreams.map((w: { threadId: string }) => w.threadId).sort()).toEqual(['@laptop/asks', '@laptop/same', 'same']);
     expect(counts.needsYou).toBe(3);
-    await vi.waitFor(() => expect(d.alerts).toHaveLength(3));
+    // One for the laptop, which brought both of its cards at once, and one for this computer.
+    await vi.waitFor(() => expect(d.alerts.map((id) => id.split('/')[0]).sort()).toEqual(['@laptop', expect.not.stringContaining('@')]));
   });
 
   it('moves to the context its thread\'s name belongs to when the contexts change', async () => {
@@ -409,9 +412,9 @@ describe('One turn is one card', () => {
     };
     await vi.waitFor(() => expect(t3.state.reads.concat(t3.state.subscribed).filter((id) => id === 'report').length).toBeGreaterThan(1));
     await are(d);
-    // Each run alerted once, and so does the question the person has not seen.
+    // Both runs made one alert, and so does the question the person has not seen.
     const question = (await d.board())['Nightly build'].id;
-    await vi.waitFor(() => expect([...d.alerts].sort()).toEqual([bare['Nightly build'].id, bare['Weekly build'].id, question].sort()));
+    await vi.waitFor(() => expect(d.alerts).toEqual([expect.stringMatching(/\/failed:run:(question|report):1$/), question]));
     await d.close();
     const next = await dusk(t3, d.dbPath);
     await next.shows('Weekly build');
@@ -563,7 +566,8 @@ describe('A report that says FAILED on a run that ended well', () => {
     await later();
     expect((await next.board())[TITLE]).toMatchObject(over);
     expect(stored(next)).toHaveLength(1);
-    expect([...d.alerts, ...next.alerts]).toEqual([id]);
+    // While T3 did not answer for its thread, the alert waited for it, and by then the failure was over.
+    expect([...d.alerts, ...next.alerts]).toEqual(bare ? [] : [id]);
   });
 
   it.each([
@@ -896,7 +900,9 @@ describe('This computer, while its history reader stops and comes back', () => {
       await check(d);
       await have(d, ...names);
       await check(d);
-      await vi.waitFor(() => expect(alerts(d)).toHaveLength(5));
+      // The link brings all of them at once, for which there is one alert.
+      const told = first === 'works' ? 5 : 1;
+      await vi.waitFor(() => expect(alerts(d)).toHaveLength(told));
       const before = await d.board();
       expect(stored(d).map((c) => c.threadId).sort()).toEqual(names.map((n) => n.toLowerCase()).sort());
       const until = tomorrow();
@@ -917,7 +923,7 @@ describe('This computer, while its history reader stops and comes back', () => {
         expect(stored(d)).toHaveLength(5);
         expect(shown(cards.Open)).toEqual(shown(before.Open));
       }
-      expect(alerts(d)).toHaveLength(5);
+      expect(alerts(d)).toHaveLength(told);
     });
   }
 

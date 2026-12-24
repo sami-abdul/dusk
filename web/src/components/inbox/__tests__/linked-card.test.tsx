@@ -392,7 +392,8 @@ describe('the card of a paired machine', () => {
 
   it('has no Reopen once the agent no longer waits, and says why', () => {
     for (const [note, says] of Object.entries({ answered_in_t3: 'Done · answered in T3', answered_in_dusk: 'Done · answered here',
-      superseded_in_t3: 'Closed · the agent went on', machine_removed: 'Closed · its machine was taken out of Connections' })) {
+      superseded_in_t3: 'Closed · the agent went on', behind_another_ask: 'Closed · the thread waits for something else first',
+      machine_removed: 'Closed · its machine was taken out of Connections' })) {
       const closed = markup(linkedCard({ status: 'done', resolutionNote: note }, {}, { closedByThread: { note } }));
       expect(closed).toContain('Status: ' + says);
       expect(closed).not.toContain('Reopen');
