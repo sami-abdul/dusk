@@ -11,6 +11,10 @@ An open ask that stands under a later day in Needs you SHALL NOT alert before th
 - **WHEN** an ask is needed on Tuesday from 14:00 on
 - **THEN** its alert comes on Tuesday at 14:00
 
+#### Scenario: Something for now on the same card
+- **WHEN** a card asks for one thing from 18:00 on and for another without a day
+- **THEN** it alerts as it comes, and not again at 18:00
+
 #### Scenario: Moved by the person
 - **WHEN** a person moves an ask that alerted when it came to Tuesday, and on Monday to Thursday
 - **THEN** nothing alerts on Tuesday, and one alert comes on Thursday
@@ -30,6 +34,10 @@ An open ask that stands under a later day in Needs you SHALL NOT alert before th
 #### Scenario: The server was off
 - **WHEN** the computer with the server is off on Tuesday at 09:00 and starts at 11:00
 - **THEN** the alert comes then, once, also when the server starts again after it
+
+#### Scenario: It came while the server was off
+- **WHEN** an ask for Tuesday came on Sunday while the server was off, and the server starts on Tuesday at 00:30
+- **THEN** nothing alerts in that night, and its alert comes at 09:00
 
 #### Scenario: Answered elsewhere while the server was off
 - **WHEN** the server starts after 09:00 and a linked machine has yet to say how its asks stand

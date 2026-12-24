@@ -27,10 +27,10 @@ export interface AskDay {
 
 /** Null for a card that names no day, or that asks for now. */
 export function askDay(card: InboxCard, now: number, quietHours: QuietHoursConfig): AskDay | null {
-  const { heading, item } = whenCardNeeded(card, now, personTimeZone() ?? undefined);
+  const { heading, item, asksNow } = whenCardNeeded(card, now, personTimeZone() ?? undefined);
   if (!item || item.isNow) return null;
   const { atMs, day, is } = item;
-  if (is === 'from' && atMs !== null) return { names: new Date(atMs).toISOString(), alertsAt: atMs, waits: atMs > now, isLate: false };
+  if (is === 'from' && atMs !== null) return { names: new Date(atMs).toISOString(), alertsAt: atMs, waits: atMs > now && !asksNow, isLate: false };
   const clock = (time: string, days = 0) => momentOf(Date.parse(`${day.iso}T${time}:00Z`) + days * DAY_MS);
   const isLater = heading.standing === 'later';
   const morning = clock(DAY_BEGINS);

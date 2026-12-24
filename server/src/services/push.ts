@@ -384,7 +384,12 @@ export class PushService {
     // A computer can sleep from the move on until that day, before a look at the cards noted that this one waits.
     const isMovedTo = ({ day: date, at, movedAt }: (typeof moves)[number]) =>
       (date === day!.names || (at !== null && Date.parse(at) === Date.parse(day!.names))) && Date.parse(movedAt) < day!.alertsAt;
-    if (day && (asks.some((key) => isTaken(waitsKey(day.names, key))) || moves.some(isMovedTo))) {
+    // Nor may anybody have looked at one that came for a later day while the server was off.
+    const cameBefore = () => {
+      const then = asks.some(isTaken) || moves.length > 0 ? null : askDay(card, Date.parse(card.askCreatedAt), this.quietHours());
+      return Boolean(then?.waits) && then!.names === day!.names;
+    };
+    if (day && (asks.some((key) => isTaken(waitsKey(day.names, key))) || moves.some(isMovedTo) || cameBefore())) {
       if (day.alertsAt <= nowDate.getTime()) {
         if (days.some(isTaken) || Date.parse(card.reopenedAt ?? '') >= day.alertsAt) return null;
         const since = new Date(day.alertsAt).toISOString();

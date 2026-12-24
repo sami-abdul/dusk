@@ -292,8 +292,23 @@ describe('an ask for a later day', () => {
   it('alerts when it comes where it comes on its day or asks for something now as well', async () => {
     ask('today', [on('2026-12-25', '18:00')]);
     ask('both', [on(TUESDAY), null]);
-    expect((await look()).sort()).toEqual(['Ask both: Pick a date', 'Ask today: Pick a date']);
+    // Beside something from 18:00 on, they ask for something now, or until some time today.
+    ask('evening', [on('2026-12-25', '18:00', 'from'), null]);
+    ask('until', [on('2026-12-25', '18:00', 'from'), on('2026-12-25', '20:00')]);
+    expect((await look()).sort()).toEqual(['both', 'evening', 'today', 'until'].map((id) => `Ask ${id}: Pick a date`));
     expect([await look(), await look('2026-12-25T18:00:00Z'), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], [], []]);
+    // Nor when the person has just answered the other ask of that card.
+    ask('both', [on(TUESDAY)], { askCreatedAt: store.getCardById('both')!.askCreatedAt });
+    expect(await look()).toEqual([]);
+  });
+
+  it('waits for the morning of its day also when the server was off since before it came', async () => {
+    ask('a', [on(TUESDAY)], { askCreatedAt: '2026-12-27T10:00:00.000Z' });
+    ask('b', [on('2026-12-28')], { askCreatedAt: '2026-12-27T10:00:00.000Z' });
+    // One that came that night is as new as any other.
+    ask('night', [on(TUESDAY)], { askCreatedAt: `${TUESDAY}T00:10:00.000Z` });
+    expect((await look(`${TUESDAY}T00:30:00Z`)).sort()).toEqual(['Ask b: Needed since Mon 28 Dec. Pick a date', 'Ask night: Pick a date']);
+    expect([await look(`${TUESDAY}T08:59:59Z`), await look(`${TUESDAY}T09:00:00Z`), await look(`${TUESDAY}T10:00:00Z`)]).toEqual([[], ['Ask a: Needed today. Pick a date'], []]);
   });
 
   it('that an agent asks anew for the same day alerts once, on that day', async () => {
