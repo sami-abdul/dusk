@@ -215,6 +215,9 @@ export function remarkInOneDirection() {
     if (node.value) node.value = inOneDirection(node.value);
     if (node.alt) node.alt = inOneDirection(node.alt);
     if (node.title) node.title = inOneDirection(node.title);
+    // The address of a file shows as its path.
+    const path = node.url ? localPathFromUrl(node.url) : null;
+    if (path) node.url = pathToUrl(inOneDirection(path));
     node.children?.forEach(clean);
   };
   return clean;

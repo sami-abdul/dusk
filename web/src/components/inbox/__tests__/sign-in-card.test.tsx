@@ -250,6 +250,17 @@ describe('the words of a sign-in', () => {
     expect(html).not.toMatch(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
     expect([...html.matchAll(/ href="([^"]+)"/g)].map(([, href]) => href)).toEqual(
       ['http://pages.example/in', 'http://www.example.com/in', 'http://maps.example/map.png', 'https://lists.example/', 'http://signin.example.com/in']);
+    // A link that the agent did not close keeps its address, and the path of a file comes out of its own.
+    expect(request(without({ reason: 'Open [the page](https://pages.example/in?flow=x' }))).toContain('href="https://pages.example/in?flow=x"');
+    expect(words(request(without({ reason: '# See [it](/work/shop/%E2%80%AElist.html)' })))).toContain('/work/shop/list.html');
+  });
+
+  it('name what it is for as the agent wrote it, and the one field with it', () => {
+    const whole = 'Paint samples of TEAM-BLUE';
+    const html = request({ ...TAKES, label: 'Paint samples of [code redacted]', words: { ...WORDS, label: whole, fields: [{ name: null, label: whole, placeholder: null, isHidden: true, isOptional: false }] } });
+    expect(words(html)).toContain(`Sign-in: ${whole} The shop`);
+    expect(html).not.toMatch(/code redacted|<label/);
+    expect(html).toContain(`aria-label="${whole}"`);
   });
 
   it('stay words: a page or a table in them is its text, and a file or a picture is no more than its name', async () => {

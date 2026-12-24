@@ -259,6 +259,10 @@ When an agent asks for a sign-in, a key or a password through T3's own card, the
 - **WHEN** the request alerts, or its card is stored
 - **THEN** the alert and the store have its name and neither the link, the code nor the reason
 
+#### Scenario: Link or code in the name
+- **WHEN** the agent wrote a link or a code into the name of the request
+- **THEN** the list, the alert and the store have the name without it, and the open card has all of it
+
 #### Scenario: Saved, declined or over
 - **WHEN** a person saves or declines it in T3, or T3 stops asking because the time is up, somebody wrote to the agent, or the agent was stopped
 - **THEN** the card closes, says that it was saved, that it was declined or that T3 stopped asking, and "Done" only where a person did it
@@ -268,7 +272,7 @@ When an agent asks for a sign-in, a key or a password through T3's own card, the
 - **THEN** the card stays open with its name, says that this T3 cannot be reached, and shows the rest again once it is back
 
 #### Scenario: Words that cannot be shown
-- **WHEN** a link is no web page, parts of the request are hidden or cut, or a field cannot be read
+- **WHEN** a link is no web page, parts of the request are hidden or cut, or a part of it cannot be read
 - **THEN** the card shows the rest, says that T3 has more, and opens the thread there
 
 #### Scenario: Machine to connect

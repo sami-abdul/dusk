@@ -261,6 +261,26 @@ describe('The code of a sign-in', () => {
     expect([label, words.code]).toEqual(['Northwind, code [code redacted]', 'ABCD-1234']);
   });
 
+  it('is no part of the name that comes after the reason', () => {
+    const { label, words } = signInItem.parse({ id: 'item-1', type: 'secret_request', secretStatus: 'pending', label: 'AWS-PROD login', reason: 'Open the page and enter the code' });
+    expect([label, words.code, words.isWhole]).toEqual(['AWS-PROD login', null, true]);
+  });
+
+  it('is not enough when T3 sends another part in a form that nobody here can read', () => {
+    for (const part of [{ url: { href: PAGE } }, { reason: ['Needed to publish.'] }, { placeholder: { text: 'Paste it' } }]) {
+      const { words, form } = signInItem.parse({ id: 'item-1', type: 'secret_request', secretStatus: 'pending', ...SIGN_IN, ...part });
+      expect([words.isWhole, form]).toEqual([false, null]);
+    }
+  });
+
+  it('comes out of the label for a list and an alert, and the open card has all of it', () => {
+    for (const [label, shown] of [['Key for BLUE-TEAM', 'Key for [code redacted]'], [`Northwind at ${PAGE}`, 'Northwind at [sign-in link]'], ['Northwind  packages', undefined]] as const) {
+      const read = signInItem.parse({ id: 'item-1', type: 'secret_request', secretStatus: 'pending', label, reason: 'Needed to publish.' });
+      expect([read.label, read.words.label, read.words.isWhole]).toEqual(shown ? [shown, label, true] : ['Northwind packages', undefined, true]);
+      expect(read.words.fields).toMatchObject([{ label: shown ? label : 'Northwind packages' }]);
+    }
+  });
+
   it('is not in a label, also when the words name another one', () => {
     expect(withoutCodes('Northwind, code 482913', 'ABCD-1234')).toBe('Northwind, code [code redacted]');
     expect(withoutCodes('Northwind ABCD-1234-EFGH')).toBe('Northwind [code redacted]');

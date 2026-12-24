@@ -342,14 +342,17 @@ const remarkLimits = (length: number) =>
     (data.fromMarkdownExtensions ??= []).unshift(tree);
   };
 
-/** A text read as Markdown, or null when that takes too much. `isPlain` is what `PlainWords` says of it. */
+const PLUGINS = [remarkGfm, remarkSettledMarks, remarkLocalMedia];
+/** For `PlainWords`. A mark that nothing closes stays there as it is, since the address of a link can stand behind it. */
+const PLAIN_PLUGINS = [remarkGfm, remarkInOneDirection, remarkLocalMedia];
+
+/** A text read as Markdown, or null when that takes too much. */
 export function readMarkdown(source: string, isPlain = false): ReactNode {
   if (source.length > MAX_MARKDOWN_CHARS) return null;
   try {
     // A plain function: called here, what it throws is caught here.
     return Markdown({
-      children: source, components: COMPONENTS, urlTransform,
-      remarkPlugins: [remarkGfm, remarkSettledMarks, ...(isPlain ? [remarkInOneDirection] : []), remarkLocalMedia, remarkLimits(source.length)],
+      children: source, remarkPlugins: [...(isPlain ? PLAIN_PLUGINS : PLUGINS), remarkLimits(source.length)], components: COMPONENTS, urlTransform,
     });
   } catch (error) {
     if (error instanceof TooMuchMarkdown) return null;

@@ -23,7 +23,8 @@ const namedFields = (fields: SignInField[], label: string) =>
 export function T3SignIn({ card, signIn, online, onSnapshot }: {
   card: InboxCard; signIn: CardSignIn; online: boolean; onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
-  const { kind, label, words } = signIn;
+  const { kind, words } = signIn;
+  const label = words?.label ?? signIn.label;
   const source = card.metadata.environment as Source | undefined;
   const isAway = signIn.isAway || ((card as Partial<Source>).stale && source);
   const away = !online ? BRAND.name : isAway ? source?.environmentName ?? 'T3' : null;
@@ -37,7 +38,7 @@ export function T3SignIn({ card, signIn, online, onSnapshot }: {
     mayHaveArrived ? 'Not known yet whether your answer arrived' : 'Not sent', { ...cardToastRef(card), description: error });
   return <div data-sign-in={kind} className="space-y-3 text-[13px] leading-[19px] text-[var(--ink)]">
     <p dir="auto" className="text-[14px] leading-[20px] [overflow-wrap:anywhere]" style={{ fontVariationSettings: '"wght" 600' }}>
-      {signInLine(signIn)}
+      {signInLine({ kind, label })}
     </p>
     {(!words || (signIn.isAway && !signIn.form && card.status === 'open')) && <p data-sign-in-unread className="text-[var(--ink-secondary)]">
       {!away ? 'The rest of it is not here yet. T3 shows it.'

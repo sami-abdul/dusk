@@ -102,7 +102,7 @@ T3 has another card for these. It is an entry of the thread and no request: the 
 - **Asked for by its ID.** Nothing promises that the newest part of a thread still holds an entry that waits. So the server asks T3 for that one entry, once for each connection. A thread read again without it never closes the card.
 - **T3 says how it ended.** The state of the entry is the same for one that was declined and one that nobody answered. Its own field tells them apart, so the card does too. T3 stops asking after ten minutes unless the agent gave more time, at most an hour. It also stops when somebody writes to the agent meanwhile and when the agent is stopped, and says the same of all three. So the card says only that T3 stopped asking.
 - **A link says where it leads.** The button has the host of the page as its words, and each link in the reason has its host beside it, with `http://` before it where the page is not encrypted. A link with a user name or a password before its host is no link here. Signs that turn the reading direction come out of all these words. A link and its host stand in one element that is read from left to right, so they always stay together.
-- **Words are only words.** The reason has paragraphs, lists, tables and links, as in T3. A web page or a file in it shows as text, and a picture as a link. So nothing in that card loads by itself.
+- **Words are only words.** The reason has paragraphs, lists, tables and links, as in T3. A mark that the agent did not close stays there as it was written, since the address of a link can stand behind it. A web page or a file in it shows as text, and a picture as a link. So nothing in that card loads by itself.
 
 What a person gives for it goes to T3 alone:
 

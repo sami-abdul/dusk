@@ -217,11 +217,15 @@ const signInField = z.object({
 /** T3 takes the values by the names of their fields, so two of one name could not both be given. Agents can ask for eight. */
 const signInFields = z.array(signInField).min(1).max(20).refine((all) => new Set(all.map(({ name }) => name)).size === all.length);
 /** The one value of a request that names none. */
-const oneField = (label: string, hint: string | null | undefined): SignInField[] | undefined => (besideField.nullish().safeParse(hint).success
-  ? [{ name: null, label, placeholder: signInWords(hint) || null, isHidden: true, isOptional: false }] : undefined);
+function oneField(label: string, hint: unknown): SignInField[] | undefined {
+  const read = besideField.nullish().safeParse(hint);
+  return read.success ? [{ name: null, label, placeholder: signInWords(read.data) || null, isHidden: true, isOptional: false }] : undefined;
+}
 const maybeText = z.string().nullish().catch(null);
+/** What a part of a request says. Null for one that a newer T3 sends in another form, which nobody can read here. */
+const asText = (part: unknown) => (part == null ? '' : typeof part === 'string' ? part : null);
 const askedFor = {
-  id: threadId, runId: maybeText, reason: z.string().catch(''), url: maybeText, startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
+  id: threadId, runId: maybeText, reason: z.unknown(), url: z.unknown(), startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
 };
 /** A page that a browser can open, and that does not hide behind the name of another one. A reader can have hidden a part of its address. */
 function pageOf(raw: string): string | null {
@@ -240,33 +244,37 @@ const markOf = (parts: unknown) => createHash('sha256').update(JSON.stringify(pa
  * list names it by its own ID, and T3 keeps no request of it.
  */
 export const signInItem = z.discriminatedUnion('type', [
-  z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: maybeText, fields: z.unknown(),
+  z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: z.unknown(), fields: z.unknown(),
     /** `file` when the agent reads what is typed from a file of its own. Otherwise only T3 has it. */
     delivery: z.unknown() }),
   z.object({ ...askedFor, type: z.literal('link_request'), linkStatus: z.string(), label: maybeText, hint: maybeText,
     /** How much the agent wants to be allowed there. T3 has it chosen already in the window that asks for the link. */
     requestedAccess: maybeText }),
 ]).transform((item): SignIn => {
-  const url = item.url ? pageOf(item.url.trim()) : null;
-  const read = readableText(item.reason);
-  const reason = signInWords(read);
   const isSecret = item.type === 'secret_request';
-  const named = signInWords(isSecret ? item.label : item.label ?? item.hint);
-  const code = isSecret ? codeIn(`${reason}\n${named}`) : null;
-  const label = withoutCodes(cutText(named, MAX_LABEL), code, url);
+  const [why, page] = [asText(item.reason), asText(item.url)?.trim() ?? null];
+  const url = page ? pageOf(page) : null;
+  const read = readableText(why ?? '');
+  const reason = signInWords(read);
+  const name = signInWords(isSecret ? item.label : item.label ?? item.hint).replace(/\s+/g, ' ');
+  const whole = cutText(name, MAX_LABEL);
+  // Each is read by itself: a reason that ends with "enter the code" says nothing of the name after it.
+  const code = isSecret ? codeIn(reason) ?? codeIn(name) : null;
+  // A list and an alert show this one, and only the open card the whole.
+  const label = withoutCodes(whole, code, url);
+  const fields = !isSecret ? [] : item.fields == null ? oneField(whole, item.placeholder) : signInFields.safeParse(item.fields).data;
   // A person reads all of it before they answer. Only blanks can be fewer.
-  const isCut = named.length > MAX_LABEL || read !== withoutLongBlanks(item.reason);
-  const fields = !isSecret ? [] : item.fields == null ? oneField(label, item.placeholder) : signInFields.safeParse(item.fields).data;
-  const isHidden = [reason, label, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
+  const isRead = why !== null && read === withoutLongBlanks(why) && page !== null && (!page || url !== null) && name === whole && fields !== undefined;
+  const isHidden = [reason, whole, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
   // A person has to know who gets what they type. Of a way that is new here, only T3 can say it.
   const isKnown = isSecret ? item.delivery == null || item.delivery === 'file' : !item.requestedAccess;
-  const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && !isCut && isKnown;
+  const isWhole = isRead && !isHidden && isKnown;
   const form = isSecret && isWhole ? { isReadable: item.delivery === 'file' || item.fields != null,
     mark: markOf([item.id, item.label, item.reason, item.url, item.placeholder, item.delivery, item.fields]) } : null;
   return {
     id: item.id, kind: isSecret ? 'secret' : 'machine', label, state: isSecret ? item.secretStatus : item.linkStatus, runId: item.runId ?? null,
     askedAt: item.startedAt ?? item.updatedAt ?? '', endedAt: item.completedAt ?? null,
-    words: { reason, url, code, fields: fields ?? [], isWhole }, form,
+    words: { ...(whole !== label && { label: whole }), reason, url, code, fields: fields ?? [], isWhole }, form,
   };
 });
 /** Such a request as T3 has it. `state` is `pending` while it waits, and then says how it ended. */

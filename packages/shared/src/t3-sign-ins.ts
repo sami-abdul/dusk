@@ -17,6 +17,8 @@ export interface SignInField {
 
 /** All that the request says. Only an open card has it, and nothing stores it: it can hold a link or a code that signs somebody in. */
 export interface SignInWords {
+  /** What it is for as the agent wrote it, when that has a link or a code in it. */
+  label?: string;
   /** Why it is needed, in Markdown. */
   reason: string;
   /** The page to sign in at, or the machine to connect. */
@@ -24,7 +26,7 @@ export interface SignInWords {
   /** The code that such a page wants to have. */
   code: string | null;
   fields: SignInField[];
-  /** Whether this is all that T3 shows. A link or a field that cannot be read here is missing. */
+  /** Whether this is all that T3 shows. What cannot be read here is missing, and so is the middle of a very long reason. */
   isWhole: boolean;
 }
 
