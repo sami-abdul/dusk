@@ -128,7 +128,7 @@ describe('the builds of a workstream', () => {
     checks: 'passing', reviewers: ['Omar'],
     reviews: [{ by: 'Claude Code', agent: true, said: 'rounds', at: null, url: null, rounds: { count: 3, found: 8, fixed: 7 } }],
     agents: [{ ref: 'studio:t-1', title: 'Checkout', link: 't3-thread://v2/studio/t-1', machine: 'Studio', model: 'Opus 5.6', running: false, ranAt: null }],
-    task: 'NW-142', taskBy: 'name', module: null, startedAt: null, movedAt: null, landedAt: null,
+    task: 'NW-142', taskId: 'nw-142', taskBy: 'name', module: null, startedAt: null, movedAt: null, landedAt: null,
   };
   const passes = (change: object) => schemas.workBuildSchema.safeParse({ ...build, ...change }).success;
 
@@ -139,10 +139,21 @@ describe('the builds of a workstream', () => {
     }
     expect(pullBuild('https://git.example.com/Lumen/Billing/-/merge_requests/7/diffs')).toBe('pull:https://git.example.com/lumen/billing/-/merge_requests/7');
     expect(pullBuild('https://example.com/changes/7?tab=files')).toBe('pull:https://example.com/changes/7?tab=files');
+    expect(pullBuild('https://dev.azure.com/lumen/billing/_git/api/pullrequest/7?_a=files')).toBe('pull:https://dev.azure.com/lumen/billing/_git/api/pullrequest/7');
+    // An owner can be called "pull", and its repository can begin with a number.
+    expect(pullBuild('https://github.com/pull/123-app/pull/5/files')).toBe('pull:https://github.com/pull/123-app/pull/5');
     // The ID of a thread keeps its letters: T3 tells them apart.
     expect(passes({ id: threadBuild('studio:mcp:launch:4C3e'), pull: null })).toBe(true);
     expect(threadBuild('studio:mcp:launch:4C3e')).toBe('thread:studio:mcp:launch:4C3e');
     expect(passes({ id: 'https://github.com/northwind/shop-web/pull/214' })).toBe(false);
+    expect(passes({ id: `pull:https://example.com/${'c'.repeat(1_400)}` })).toBe(false);
+    expect([passes({ pull: null }), passes({ id: threadBuild('studio:t-1') })]).toEqual([false, false]);
+  });
+
+  it('say how their task is known, also when the person said that there is none', () => {
+    const none = { task: null, taskId: null };
+    expect([passes({ ...none, taskBy: 'person' }), passes({ ...none, taskBy: null })]).toEqual([true, true]);
+    expect([passes({ taskBy: null }), passes({ taskId: null }), passes({ task: null })]).toEqual([false, false, false]);
   });
 
   it('open nothing that is no page on the web, and no thread anywhere but in T3', () => {
@@ -158,6 +169,7 @@ describe('the builds of a workstream', () => {
   it('count the rounds of a review only where there were some', () => {
     const review = (change: Partial<WorkReview>) => schemas.workReviewSchema.safeParse({ ...build.reviews[0], ...change }).success;
     expect([review({}), review({ rounds: null }), review({ said: 'approved' }), review({ said: 'approved', rounds: null })]).toEqual([true, false, false, true]);
+    expect(review({ rounds: { count: 0, found: 0, fixed: 0 } })).toBe(false);
   });
 
   it('never say that more tasks are done, looked at or worked on than there are', () => {
