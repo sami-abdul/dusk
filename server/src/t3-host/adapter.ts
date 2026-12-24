@@ -165,6 +165,8 @@ export class T3HostAdapter {
   /** When the connection was last there. A machine this inbox just took up counts from now. */
   private lastConnectedAt = Date.now();
   private lost = false;
+  /** Whether T3 has answered since the connection was lost, and took no new one. */
+  tookNone = false;
   /** When the connection was last lost, while it is. */
   private lostAt: number | null = null;
   private lastSyncedAt: string | null = null;
@@ -490,7 +492,12 @@ export class T3HostAdapter {
 
   /** Whether a reply goes over the connection: it may write, and is there or went away less than a minute ago. */
   get takesReplies() {
-    return this.paired && this.canReply && (this.connected || Date.now() - this.lastConnectedAt < RECONNECT_MS);
+    return this.paired && this.canReply && this.downMs < RECONNECT_MS;
+  }
+
+  /** How long this machine has had no connection. A machine this inbox just took up counts from then. */
+  get downMs() {
+    return this.connected ? 0 : Date.now() - this.lastConnectedAt;
   }
 
   /** The machines this one links to in T3, whether T3 said where they are, and when it was asked for that answer. */
@@ -599,6 +606,8 @@ export class T3HostAdapter {
       held: this.held,
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
+        if (connected) this.tookNone = false;
+        else if (!this.connected && route.health === 'healthy') this.tookNone = true;
         this.setConnected(connected);
         this.lost = !connected;
         this.lostAt = connected ? null : Date.now();
@@ -642,6 +651,11 @@ export class T3HostAdapter {
   async providerLimits(): Promise<T3ProviderLimits[] | null> {
     if (!this.client?.ready || !this.connected) return null;
     return this.client.providerLimits();
+  }
+
+  /** The same as T3 sent it last by itself, without asking. */
+  get sentLimits(): readonly T3ProviderLimits[] | null {
+    return this.client?.ready && this.connected ? this.client.sentLimits : null;
   }
 
   async timeline(id: string) {

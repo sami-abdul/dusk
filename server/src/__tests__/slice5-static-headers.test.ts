@@ -108,7 +108,7 @@ describe('Slice 5 static HTML cache-control headers', () => {
         expect(html.headers, url).toMatchObject({ 'content-encoding': 'gzip' });
         expect(html.headers['content-type'], url).toContain('text/html');
         expect(html.headers['cache-control'], url).toContain('no-store');
-        expect(html.headers['content-security-policy'], url).toBe("frame-src 'none'");
+        expect(html.headers['content-security-policy'], url).toBe("frame-src 'none'; frame-ancestors 'none'");
         expect(zlib.gunzipSync(html.rawPayload).toString(), url).toBe(page);
       }
 

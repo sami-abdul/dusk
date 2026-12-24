@@ -41,7 +41,7 @@
 
 ## 7. Model picker and an empty Inbox
 
-- [ ] 7.1 Logos, no "No matching models" without a search, lane only where it exists
+- [ ] 7.1 Logos, no "No matching models" without a search (the lane went to `lane-only-where-it-exists`)
 - [ ] 7.2 An Inbox with no T3 connected says so
 
 ## 8. Proof

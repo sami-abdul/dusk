@@ -982,6 +982,21 @@ describe('A machine that was paired before', () => {
     expect(await dusk.stands('studio')).toMatchObject({ reason: expect.stringMatching(/^It can be read, but not answered\./), fix: 'link' });
   }, 15_000);
 
+  it('says that a machine sleeps, not that a press on it was refused while it was awake', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE], { refuses: 'refused' });
+    stored(d.dbPath, studio, ['orchestration:read']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'read_only');
+    await dusk.press('studio');
+    await vi.waitFor(async () => expect(await dusk.stands('studio')).toMatchObject(
+      { state: 'read_only', reason: expect.stringMatching(/^Its T3 refused\./) }), PATIENT);
+    d.net.shut(TAILSCALE);
+    await dusk.call('POST', '/studio/probe');
+    await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(
+      { state: 'asleep', route: null, reason: 'Asleep or offline. Wake it, then try again.', fix: 'press' }), PATIENT);
+  }, 15_000);
+
   it('says that a press got no answer from a machine that can be read all the same, and does not call it asleep', async () => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE], { refuses: 'unreachable' });

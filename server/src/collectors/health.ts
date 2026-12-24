@@ -1,6 +1,6 @@
 import os from 'node:os';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
-import { hostMemory } from '../adapters/memory.js';
+import { hostMemory, type HostMemory } from '../adapters/memory.js';
 import { alertCard, asksForSignIn } from '../services/alert-cards.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
@@ -46,18 +46,20 @@ export interface HealthAndUsageResult {
   excludedVaultConnectorCheckIds?: string[];
 }
 
-export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
-  if (check.state !== 'broken') return false;
-  if (check.category === 'connector') return true;
-  if (check.id.startsWith('sub-auth:') || check.id === 'wattson:logins') return true;
-  return false;
-}
+// What counts, and what an error text means, is decided once for the server and the page.
+export { isActionableHealthCheck as isActionableHealthIssue, isTrackerAuthError } from '@dusk/shared/sorting';
 
-export function isTrackerAuthError(errorMsg: string | null | undefined): boolean {
-  if (!errorMsg) return false;
-  return /\b(?:http\s*(?:401|403)|status\s*(?:401|403)|unauthorized|forbidden|invalid\s+(?:api\s+)?(?:key|token)|(?:token|key|session)\s+expired|revoked|authentication\s+failed|bad\s+credentials)\b/i.test(
-    errorMsg
-  );
+/** The memory of the computer this server runs on, for the last line of Health. */
+export function hostRow(hostName: string, now: string, { used, short }: HostMemory, total = os.totalmem()): HealthCheck {
+  const gb = (bytes: number) => Math.round(bytes / 1024 ** 3);
+  return {
+    id: 'host:local-resources', category: 'host', name: hostName.replace(/\.local$/i, ''),
+    state: short ? 'degraded' : 'ok',
+    summary: `${gb(used)} of ${gb(total)} GB of memory in use.`,
+    detail: null, repairHint: short ? 'Memory is short. Close programs you do not need.' : null,
+    // An alert says since when from this, so while memory is short it is not now.
+    lastCheckedAt: now, lastSuccessAt: short ? null : now,
+  };
 }
 
 /** The programs that read the plans and this computer write every few minutes. What one wrote longer ago says nothing of now. */
@@ -881,22 +883,7 @@ export async function collectHealthAndUsage(
     failedSourcePrefixes.push('health:connector:whatsapp-bridge');
   }
 
-  // 5. Local Host resources (uptime, RAM, load)
-  const memTotalGb = os.totalmem() / 1024 ** 3;
-  const memory = await hostMemory();
-  const load1 = os.loadavg()[0];
-  health.push({
-    id: 'host:local-resources',
-    category: 'host',
-    name: `Host: ${hostName}`,
-    state: memory.short ? 'degraded' : 'ok',
-    summary: `RAM ${(memory.used / 1024 ** 3).toFixed(1)}/${memTotalGb.toFixed(0)} GiB · Load ${load1.toFixed(2)} · Up ${(os.uptime() / 3600).toFixed(0)}h`,
-    detail: null,
-    repairHint: memory.short ? 'Memory is short. Close programs you do not need.' : null,
-    lastCheckedAt: now,
-    // An alert says since when from this, so while memory is short it is not now.
-    lastSuccessAt: memory.short ? null : now,
-  });
+  health.push(hostRow(hostName, now, await hostMemory()));
 
   return {
     health,
