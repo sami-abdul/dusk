@@ -60,7 +60,7 @@ What stands in front is the other card, not what it asks. When the person puts t
 
 An ask without a card is in front of nothing either. Closing lines that were answered can look open again for a moment: while a question back is on its way to T3, and T3 no longer sends the answer to those lines. Only the store of asks knows then that they are dealt with, so it decides.
 
-One that was just answered here is the exception. That answer is for what was known by then, so the question behind it is dealt with too. But T3 needs a moment to show the answer, and the question would come up in between and alert. So until then the answered ask still counts as in front, for a question that was known when the answer went out. One that the agent asked after that has nothing in front of it.
+One that was just answered here is the exception. That answer is also for the question that waited behind it. But T3 needs a moment to show the answer, and the question would come up in between and alert. So until then the answered ask still counts as in front of that question. One that has a card of its own, or that the agent asked after the answer went out, has nothing in front of it.
 
 A question that waits is stored like any other ask. Its turn can come after days, when T3 has long stopped sending its message.
 
