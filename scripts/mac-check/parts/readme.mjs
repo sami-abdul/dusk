@@ -155,7 +155,7 @@ export default async function run(report, { repo, out, home, temp }) {
       ...['Library/LaunchAgents', 'Library/Logs'].flatMap((folder) => list(path.join(home, folder)).filter((name) => name.includes('command-inbox'))),
     ];
     check(left.length === 0, `This is still there: ${left.join(', ')}\n${said}`);
-    check(list(home).filter((name) => name.startsWith('dusk-copy-')).length === 1, `There is no copy.\n${said}`);
+    check(list(home).filter((name) => name.startsWith(`${APP.toLowerCase()}-copy-`)).length === 1, `There is no copy.\n${said}`);
     return said;
   }, { needs: moved });
 }

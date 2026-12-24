@@ -16,6 +16,8 @@ Dusk looks for each file in `~/.config/command-inbox/` first and in `~/.config/d
 sh ~/dusk/scripts/keep-running.sh install
 ```
 
+If you installed Dusk with `--no-service`, press `Ctrl+C` in its terminal and run `sh ~/dusk/scripts/start.sh` instead.
+
 | Entry | What it sets | When it is not there |
 |---|---|---|
 | `port`, `host` | Where Dusk listens. `COMMAND_INBOX_PORT` and `COMMAND_INBOX_HOST` do the same in a terminal. | `8470` and `127.0.0.1` |

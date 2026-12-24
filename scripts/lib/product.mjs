@@ -13,8 +13,14 @@ export const CODE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 /** The folder a person knows, with the inbox and the commands in it. */
 export const ROOT = path.basename(path.dirname(CODE)) === '.versions' ? path.resolve(CODE, '..', '..') : CODE;
 
-/** The folder the person is in. Some commands leave it later, because they delete or move it. */
-const HERE = process.cwd();
+/** The folder the person is in, or null when it is gone. Some commands leave it later, because they delete or move it. */
+const HERE = (() => {
+  try {
+    return process.cwd();
+  } catch {
+    return null;
+  }
+})();
 
 /** One of the commands of the copy in `root`, as the person can type it in the folder they are in. */
 export function command(root, words) {
