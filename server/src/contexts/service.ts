@@ -1,5 +1,4 @@
 import { isHostAlert } from '@dusk/shared/alerts';
-import { BRAND } from '@dusk/shared/brand';
 import { withDueItems } from '../collectors/tracker-triage.js';
 import { workspaceContextName } from '../config.js';
 import type { Store } from '../db.js';
@@ -72,8 +71,8 @@ export function dueCardForView(
 
 class UnknownGroupError extends Error {
   readonly statusCode = 400;
-  constructor(id: string) {
-    super(`${BRAND.name} has no group "${id}" any more. Reload the page.`);
+  constructor() {
+    super('That group is not there any more. Reload the page.');
   }
 }
 
@@ -173,8 +172,7 @@ export class ContextService {
 
   private requireKnown(named: readonly string[]): string[] {
     const known = this.groups().map(({ id }) => id);
-    const unknown = named.find((id) => !known.includes(id));
-    if (unknown !== undefined) throw new UnknownGroupError(unknown);
+    if (named.some((id) => !known.includes(id))) throw new UnknownGroupError();
     return known;
   }
 
