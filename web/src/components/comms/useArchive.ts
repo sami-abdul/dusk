@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
-import { isPendingDraft } from '@/lib/comms';
+import { isOnItsWay, isPendingDraft } from '@/lib/comms';
 import { endDraft, keptDrafts } from '@/lib/comms-held-drafts';
 import { hasClosedDraft, itemsToArchive, waitingDrafts } from '@/lib/comms-people';
+import { isTakenBack, readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
 import { clearUncertainCommsRevision } from '@/lib/comms-revision';
 import { forgetTyped } from '@/lib/comms-typed';
 import { errorWords, shortName } from '@/lib/comms-words';
@@ -22,9 +23,16 @@ export function useArchive({ view, onSnapshot, onArchived }: {
   onArchived: () => void;
 }): ArchiveAction | null {
   const [busy, setBusy] = useState(false);
-  if (!view || view.status !== 'open') return null;
-  const { messages, drafts } = itemsToArchive(view.thread);
-  if (messages.length + drafts.length === 0) return null;
+  const open = view && view.status === 'open' ? itemsToArchive(view.thread) : null;
+  const held = useSyncExternalStore(
+    subscribeReplyLocks,
+    () => Boolean(open?.messages.some(({ id, linkedReply }) =>
+      (isOnItsWay(linkedReply?.outgoing) && !isTakenBack(linkedReply.outgoing.id)) || Boolean(readReplyLock(id)?.replyId)
+    )),
+    () => false
+  );
+  if (!view || !open || open.messages.length + open.drafts.length === 0) return null;
+  const { messages, drafts } = open;
   const name = shortName(view.person);
 
   const putAway = async (items: readonly CommsItem[]) => {
@@ -58,9 +66,12 @@ export function useArchive({ view, onSnapshot, onArchived }: {
       setBusy(false);
     }
   };
+  const explainHeld = () =>
+    void toast('Your reply is still on its way', { description: 'Archive the conversation once it is out, or take the reply back first.' });
   return {
     busy,
-    onAll: () => void putAway([...messages, ...drafts]),
+    held,
+    onAll: held ? explainHeld : () => void putAway([...messages, ...drafts]),
     onDrafts: messages.length > 0 && drafts.length > 0 ? () => void putAway(drafts) : null,
   };
 }

@@ -37,6 +37,8 @@ export interface ArchiveAction {
   /** Puts only the drafts away. Null when there is nothing else to tell apart. */
   onDrafts: (() => void) | null;
   busy: boolean;
+  /** A reply in this conversation is still on its way, so it cannot be archived yet. */
+  held: boolean;
 }
 
 export interface ConversationHeaderProps {
@@ -59,12 +61,15 @@ export interface ConversationHeaderProps {
 
 /** One press archives. With a draft in the conversation it asks what goes. */
 function ArchiveButton({ archive }: { archive: ArchiveAction }) {
+  const held = archive.held && !archive.onDrafts;
   const button = (
     <Button
       type="button"
       size="icon-compact"
       variant="ghost"
       aria-label="Archive this conversation"
+      aria-disabled={held || undefined}
+      className={held ? 'aria-disabled:cursor-default aria-disabled:opacity-60' : undefined}
       data-archive
       loading={archive.busy}
       disabled={archive.busy}
@@ -73,7 +78,9 @@ function ArchiveButton({ archive }: { archive: ArchiveAction }) {
       <Archive />
     </Button>
   );
-  if (!archive.onDrafts) return <Tooltip content="Archive this conversation">{button}</Tooltip>;
+  if (!archive.onDrafts) {
+    return <Tooltip content={archive.held ? 'You can archive this once your reply is out' : 'Archive this conversation'}>{button}</Tooltip>;
+  }
   return (
     <Menu>
       <DropdownTrigger render={button} />

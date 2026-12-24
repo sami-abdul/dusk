@@ -24,6 +24,15 @@ const changed = () => {
   for (const listener of listeners) listener();
 };
 
+/** Taken back. The page can still show one for a moment. */
+const undone = new Set<string>();
+export const isTakenBack = (replyId: string | undefined): boolean => replyId !== undefined && undone.has(replyId);
+export function markTakenBack(replyId: string): void {
+  if (undone.has(replyId)) return;
+  undone.add(replyId);
+  changed();
+}
+
 export function readReplyLock(itemId: string): ReplyLock | null {
   try {
     const raw = window.localStorage.getItem(PREFIX + itemId);

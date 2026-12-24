@@ -5,7 +5,8 @@ import { MenuContent } from '@/components/Menu';
 import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { dropLeftText, leftFromDrafts, leftReply } from '@/lib/comms-begun-replies';
 import { isDraftHeld, openedAt, rememberDraft } from '@/lib/comms-held-drafts';
-import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
+import { isTakenBack, readReplyLock, sentWordsMark, subscribeReplyLocks } from '@/lib/comms-reply-lock';
+import { forgetReply } from '@/lib/comms-sending';
 import {
   closedDrafts, composerChoices, standingDrafts, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply,
 } from '@/lib/comms-people';
@@ -31,7 +32,9 @@ const lastWords = (item: CommsItem) =>
 
 /** Whether an answer from here is on its way, or nobody is sure of it, or it did not go out. */
 const isUnsettled = ({ id, linkedReply }: CommsItem) =>
-  readReplyLock(id) !== null || (linkedReply?.outgoing !== undefined && linkedReply.outgoing.state !== 'sent');
+  readReplyLock(id) !== null ||
+  sentWordsMark(id) !== '' ||
+  (linkedReply?.outgoing !== undefined && linkedReply.outgoing.state !== 'sent' && !isTakenBack(linkedReply.outgoing.id));
 
 /** Whether the operator is in the middle of this draft, began an answer of their own there, or has one that is not settled. */
 const isStarted = ({ kind, item }: ComposerChoice) =>
@@ -148,18 +151,42 @@ export function Composer({
   /** Changes with every text that is put into the field from outside, so the field reads it. */
   const [filled, setFilled] = useState(0);
   const [, setDropped] = useState(0);
-  const drop = () => {
-    if (left) dropLeftText(left);
+  const [dropping, setDropping] = useState(false);
+  const atLeft = useRef(false);
+  const drop = async () => {
+    if (!left || atLeft.current) return;
+    if (left.back) {
+      atLeft.current = true;
+      setDropping(true);
+      try {
+        if (!(await forgetReply(left.item, left.back.id))) return;
+      } finally {
+        atLeft.current = false;
+        setDropping(false);
+      }
+    } else {
+      dropLeftText(left);
+    }
     setDropped((n) => n + 1);
   };
-  const takeLeft = () => {
-    if (!left || !field) return;
+  const takeLeft = async () => {
+    if (!left || !field || atLeft.current) return;
     // It was opened in WhatsApp since this was drawn: draw it again, without the button
     if (mayBeOut(field)) return setDropped((n) => n + 1);
+    if (left.back) {
+      atLeft.current = true;
+      setDropping(true);
+      try {
+        if (!(await forgetReply(left.item, left.back.id))) return;
+      } finally {
+        atLeft.current = false;
+        setDropping(false);
+      }
+    }
     const own = readReply(field.item);
     writeReply(field.item, own.trim() ? `${left.text.trimEnd()}\n\n${own}` : left.text);
-    if (left.kind === 'draft' || isReplyByAgent(left.item)) markReplyByAgent(field.item);
-    dropLeftText(left);
+    if (left.back ? left.back.byAgent : left.kind === 'draft' || isReplyByAgent(left.item)) markReplyByAgent(field.item);
+    if (!left.back) dropLeftText(left);
     setHeld({ chosen: choiceKey(field), picked: true, after: null });
     setFilled((n) => n + 1);
   };
@@ -270,6 +297,7 @@ export function Composer({
         <LeftTextNotice
           left={left}
           status={choices.length > closed.size ? 'answerable' : status}
+          busy={dropping}
           onUse={field && !fieldMayBeOut && !left.lockedAt && left.kind !== 'note' ? takeLeft : null}
           onDrop={drop}
         />

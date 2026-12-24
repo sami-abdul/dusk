@@ -8,8 +8,8 @@ import { useFinger } from '@/hooks/useMediaQuery';
 import { api } from '@/lib/api';
 import { isOnItsWay } from '@/lib/comms';
 import type { SentReply } from '@/lib/comms-people';
-import { readReplyLock, subscribeReplyLocks, unlockReply } from '@/lib/comms-reply-lock';
-import { recipientOf, saveInOutlook, sendReply, takeBack, wordsBeside, type SentWords } from '@/lib/comms-sending';
+import { isTakenBack, readReplyLock, readSentWords, sentWordsMark, subscribeReplyLocks, unlockReply } from '@/lib/comms-reply-lock';
+import { recipientOf, saveInOutlook, sendReply, takeBack } from '@/lib/comms-sending';
 import { isReplyByAgent, readReply, writeReply } from '@/lib/comms-typed';
 import { errorWords, whenWords } from '@/lib/comms-words';
 import { sha256Hex } from '@/lib/draft-store';
@@ -42,7 +42,7 @@ export interface ReplyComposerProps {
 export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onSnapshot, onTaken, onSent, onUnsaved }: ReplyComposerProps) {
   const [fingers, touch] = [useFingers(), useFinger()];
   const target = item.linkedReply!;
-  const { outgoing } = target;
+  const outgoing = isTakenBack(target.outgoing?.id) ? undefined : target.outgoing;
   const savesDraft = target.connectorId === 'outlook-zoho';
   const most = target.connectorId === 'slack' ? 4000 : 50_000;
   const name = recipientOf(item);
@@ -52,6 +52,15 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   /** What was pressed here and has no answer yet. */
   const [working, setWorking] = useState<'send' | 'undo' | 'arrived' | null>(null);
   const lock = useSyncExternalStore(subscribeReplyLocks, () => readReplyLock(item.id), () => null);
+  const mark = useSyncExternalStore(subscribeReplyLocks, () => sentWordsMark(item.id), () => '');
+  const own = mark ? readSentWords(item.id) : null;
+  const openId = own?.id ?? lock?.replyId;
+  // The button that was pressed says it until there is an answer
+  const isSaid = working === 'send' ? lock?.step !== 'taken'
+    : working === 'undo' && outgoing !== undefined && outgoing.id === openId && !isOnItsWay(outgoing);
+  const isLeaving = isOnItsWay(outgoing) || (openId !== undefined && !isSaid);
+  const unsure = working === null && lock && !lock.replyId ? lock : null;
+  const maybeOut = unsure ? { id: null, text: body, at: unsure.at } : outgoing?.state === 'unsure' ? outgoing : null;
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   useAutoHeight(fieldRef, body, useFieldMax());
   const setBody = (text: string) => {
@@ -64,16 +73,20 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   const sliderRef = useRef<HTMLDivElement>(null);
   const goTo = useRef<'field' | 'slider' | null>(null);
   // Once a reply is settled, its words are gone from here, or back
-  const wasLocked = useRef(lock !== null);
+  const isOpen = lock !== null || own !== null;
+  const inFrame = isLeaving || maybeOut !== null || outgoing?.state === 'back';
+  const wasOpen = useRef(isOpen);
+  const wasInFrame = useRef(inFrame);
   useEffect(() => {
-    if (wasLocked.current && !lock) {
+    if ((wasOpen.current && !isOpen) || (wasInFrame.current && !inFrame)) {
       setBodyState(readReply(item));
       setByAgent(isReplyByAgent(item));
       setReadingOver(false);
       goTo.current = 'field';
     }
-    wasLocked.current = lock !== null;
-  }, [lock, item]);
+    wasOpen.current = isOpen;
+    wasInFrame.current = inFrame;
+  }, [isOpen, inFrame, item]);
   useEffect(() => {
     const [to, slider] = [goTo.current, sliderRef.current?.querySelector<HTMLElement>('[role="slider"]')];
     const next = to === 'field' ? fieldRef.current : to === 'slider' ? slider : null;
@@ -84,9 +97,6 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     if (!at || at === document.body || next.closest('[data-composer]')?.contains(at)) next.focus({ preventScroll: true });
   });
 
-  // Here the button says that a press has no answer yet. In another window, or after a reload, the lock does
-  const unsure = working ? null : lock;
-  const isLeaving = isOnItsWay(outgoing) || lock?.step === 'taken' || Boolean(unsure?.replyId);
   const unsaved = body.trim().length > 0 && !isLeaving;
   useEffect(() => onUnsaved(unsaved), [unsaved, onUnsaved]);
   useEffect(() => () => onUnsaved(false), [onUnsaved]);
@@ -119,9 +129,9 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     goTo.current = 'slider';
     setReadingOver(true);
   };
-  const undo = (reply: SentWords, didNotArrive = false) => work('undo', () => takeBack(item, reply, didNotArrive));
+  const undo = (replyId: string, didNotArrive = false) => work('undo', () => takeBack(item, replyId, didNotArrive));
   /** The operator looked and found the reply there: the conversation is answered. */
-  const itArrived = (text: string, at: string) => work('arrived', async () => {
+  const itArrived = (reply: { id: string | null; text: string; at: string }) => work('arrived', async () => {
     try {
       if (!savesDraft) {
         const res = await api.confirmComms(item.id, 'archive', undefined, {
@@ -129,13 +139,15 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           expectedEventId: item.sourceMessageId ?? null,
           expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
           // Another tab, or this browser after it was closed, has no words. They were answered all the same
-          arrivedReply: { text, at },
+          arrivedReply: { text: reply.text, at: reply.at },
         });
         onSnapshot(res.snapshot);
       }
-      writeReply(item, wordsBeside(item, text));
-      unlockReply(item.id);
-      if (!savesDraft) onSent({ itemId: item.id, text, at });
+      if (reply.id === null) {
+        writeReply(item, '');
+        unlockReply(item.id);
+      }
+      if (!savesDraft) onSent({ itemId: item.id, text: reply.text, at: reply.at });
     } catch (error) {
       toast.error('Could not close the conversation', { description: errorWords(error) });
     }
@@ -169,33 +181,33 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
   const to = `To ${target.connectorId === 'slack' ? name : target.recipient}`;
 
   if (isLeaving) {
+    const replyId = (isOnItsWay(outgoing) ? outgoing.id : openId)!;
     const isGoing = outgoing?.state === 'going';
+    const isBack = working === null && lock?.replyId === replyId && lock.step === 'back';
     // Until the server has it, its words stand nowhere else
     const isHeld = !isOnItsWay(outgoing) && lock?.step !== 'taken';
-    // Before that the box can also hold what this window has typed itself, so Undo leaves it as it is
-    const reply: SentWords = isOnItsWay(outgoing) ? outgoing : { id: lock!.replyId!, text: isHeld ? '' : body };
     return (
       <ComposerFrame
         data-linked-reply
-        data-reply-sending={isGoing ? 'going' : isHeld ? 'asking' : 'waiting'}
-        chip={{ tone: 'brand', icon: Send, label: lock?.step === 'back' ? 'Taking it back' : 'Sending' }}
+        data-reply-sending={isGoing ? 'going' : isBack ? 'back' : isHeld ? 'asking' : 'waiting'}
+        chip={{ tone: 'brand', icon: Send, label: !isGoing && isBack ? 'Taking it back' : 'Sending' }}
         to={to}
         menu={menu}
         hint={isGoing ? `${item.channel} gets it now.`
+          : isBack ? `${BRAND.name} has not answered yet. It takes the reply back as soon as it does, unless that is out by then.`
           : isHeld ? `${BRAND.name} has not answered yet. Your reply goes out once or not at all, and this will say which.`
           : 'It goes out in a moment, also when you close this page.'}
         right={!isGoing && (
-          <Button type="button" variant="secondary" data-undo-reply loading={working === 'undo'} disabled={working !== null} onClick={() => void undo(reply)}>
+          <Button type="button" variant="secondary" data-undo-reply loading={working === 'undo' || isBack} disabled={working !== null || isBack} onClick={() => void undo(replyId)}>
             Undo
           </Button>
         )}
       >
-        {isHeld && body && <ComposerWords data-reply-text>{body}</ComposerWords>}
+        {isHeld && own?.id === replyId && own.text && <ComposerWords data-reply-text>{own.text}</ComposerWords>}
       </ComposerFrame>
     );
   }
 
-  const maybeOut = unsure ? { id: null, text: body, at: unsure.at } : outgoing?.state === 'unsure' ? outgoing : null;
   if (maybeOut) {
     return (
       <ComposerFrame
@@ -216,7 +228,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
             data-reply-arrived
             loading={working === 'arrived'}
             disabled={working !== null || offline}
-            onClick={() => void itArrived(maybeOut.text, maybeOut.at)}
+            onClick={() => void itArrived(maybeOut)}
           >
             {savesDraft ? 'It is there' : 'It arrived'}
           </Button>
@@ -228,7 +240,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
             data-reply-not-arrived
             loading={working === 'undo'}
             disabled={working !== null || (maybeOut.id !== null && offline)}
-            onClick={() => (maybeOut.id === null ? unlockReply(item.id) : void undo({ ...maybeOut, id: maybeOut.id }, true))}
+            onClick={() => (maybeOut.id === null ? unlockReply(item.id) : void undo(maybeOut.id, true))}
           >
             {savesDraft ? 'It is not there, write it again' : 'It did not arrive'}
           </Button>
@@ -249,7 +261,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         menu={menu}
         hint={outgoing.why}
         left={
-          <Button type="button" variant="ghost" data-change-reply loading={working === 'undo'} disabled={working !== null || offline} onClick={() => void undo(outgoing)}>
+          <Button type="button" variant="ghost" data-change-reply loading={working === 'undo'} disabled={working !== null || offline} onClick={() => void undo(outgoing.id)}>
             Change it
           </Button>
         }
@@ -337,7 +349,8 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         onChange={(event) => setBody(event.target.value)}
         onKeyDown={(event) => {
           // Safari ends the composition before the Enter that chose the word, and marks that key with 229
-          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229 || event.nativeEvent.keyCode === 229) return;
+          if (event.altKey) return;
           // A phone's keyboard has no Shift and Return, so there Return starts a new line. So it does in an agent's
           // words, which nobody has read over yet.
           if (!event.metaKey && !event.ctrlKey && (event.shiftKey || touch || byAgent)) return;

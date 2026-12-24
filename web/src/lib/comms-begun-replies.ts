@@ -1,9 +1,9 @@
 import { isWaitingOnOperator } from './comms';
 import { timeOf, type CommsThread, type ComposerChoice } from './comms-people';
-import { pruneReplyLocks, readReplyLock, unlockReply } from './comms-reply-lock';
+import { isTakenBack, pruneReplyLocks, readReplyLock, unlockReply } from './comms-reply-lock';
 import { forgetPart, readReply, typedForDraft, writeReply } from './comms-typed';
 import { typedSlotOf } from './draft-store';
-import type { CommsItem } from './types';
+import type { CommsItem, OutgoingReply } from './types';
 
 /**
  * What was typed here while the conversation went on elsewhere. Nothing that was typed goes away
@@ -53,14 +53,22 @@ export interface LeftText {
   text: string;
   /** For a reply: when it went out without an answer about its delivery. */
   lockedAt: string | null;
+  /** A reply that the server kept and did not send, on a message that has no field any more. */
+  back?: OutgoingReply;
 }
 
 /** The newest reply of a conversation that was begun and has no field any more. */
 export function leftReply(thread: CommsThread, choices: readonly ComposerChoice[]): LeftText | null {
   const open = new Set(choices.flatMap(({ kind, item }) => (kind === 'draft' ? [] : [item.id])));
   for (const { item } of [...thread.entries].reverse()) {
-    const text = item && !open.has(item.id) ? readReply(item) : '';
-    if (item && text.trim()) return { kind: 'reply', item, text, lockedAt: readReplyLock(item.id)?.at ?? null };
+    if (!item || open.has(item.id)) continue;
+    const back = item.linkedReply?.outgoing;
+    if (back?.state === 'back' && !isTakenBack(back.id) && back.text.trim()) {
+      return { kind: 'reply', item, text: back.text, lockedAt: null, back };
+    }
+    const text = readReply(item);
+    const lock = readReplyLock(item.id);
+    if (text.trim()) return { kind: 'reply', item, text, lockedAt: lock && !lock.replyId ? lock.at : null };
   }
   return null;
 }
@@ -84,8 +92,9 @@ export function leftFromDrafts(
 }
 
 /** Lets go of them, and of nothing else that was typed. */
-export function dropLeftText({ kind, item }: LeftText): void {
+export function dropLeftText({ kind, item, back }: LeftText): void {
+  if (back) return;
   if (kind !== 'reply') return forgetPart(item, kind === 'note' ? 'note' : 'text');
   writeReply(item, '');
-  unlockReply(item.id);
+  if (!readReplyLock(item.id)?.replyId) unlockReply(item.id);
 }

@@ -1,5 +1,6 @@
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConversationHeader } from '@/components/comms/ConversationHeader';
 import { useArchive } from '@/components/comms/useArchive';
 import { useAskedConversation, type AskedOptions } from '@/components/comms/useAskedConversation';
 import { useNextUp } from '@/components/comms/useNextUp';
@@ -13,7 +14,7 @@ import { rememberTyped, typedForDraft } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, closedMeanwhile, DAY, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
-import { installBrowser, mount } from './harness';
+import { find, installBrowser, mount, withData } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Thursday?']] });
 const mira = chat({ id: 'mira', contact: 'Mira Holt', lines: [[HOUR, 'them', 'Can you look?']] });
@@ -405,5 +406,47 @@ describe('Archive', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith('Not archived', { description: 'A new message came in.' });
     expect(view.onArchived).not.toHaveBeenCalled();
+  });
+
+  it('waits while a reply is on its way, while putting only a draft away still works', async () => {
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    const sending: CommsItem = {
+      ...dana,
+      linkedReply: {
+        connectorId: 'slack', generation: 1, recipient: 'D1', subject: 'Sketch',
+        outgoing: { id: 'on-its-way', text: 'On it.', at: ago(0), goesAt: ago(0), state: 'waiting' },
+      },
+    };
+    const both = await archiving([sending, answer]);
+    expect(both.now()!.held).toBe(true);
+    await act(async () => both.now()!.onAll());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(toast.toasts()[0]).toMatchObject({
+      title: 'Your reply is still on its way',
+      description: 'Archive the conversation once it is out, or take the reply back first.',
+    });
+    // Putting only the draft away still works
+    await act(async () => both.now()!.onDrafts!());
+    expect(confirm.mock.calls.map(([id]) => id)).toEqual(['answer']);
+
+    // Without a draft the Archive button is aria-disabled and explains why in its tooltip
+    const only = await archiving([sending]);
+    const header = await mount(() => ConversationHeader({
+      person: directoryOf([sending]).people[0]!, groupLabel: null, facts: null, layout: 'wide', place: 0, total: 1,
+      canStep: { prev: false, next: false }, onStep: () => {}, onBack: null, onAbout: null, aboutOpen: false,
+      threadLink: null, archive: only.now(),
+    }));
+    let archiveButton: ReactNode = null;
+    find(header.now(), (props, type) => {
+      if (props.archive === only.now() && typeof type === 'function') {
+        archiveButton = (type as (p: unknown) => ReactNode)(props);
+        return true;
+      }
+      return false;
+    });
+    const tip = find(archiveButton, (props) => props.content === 'You can archive this once your reply is out');
+    expect(tip).not.toBeNull();
+    expect(withData(archiveButton, 'data-archive')!['aria-disabled']).toBe(true);
+    expect(withData(archiveButton, 'data-archive')!.disabled).toBe(false);
   });
 });
