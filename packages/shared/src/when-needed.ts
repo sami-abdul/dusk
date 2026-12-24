@@ -104,7 +104,7 @@ export interface WhenChip {
 export type ScheduleCard = Partial<
   Pick<
     InboxCard,
-    'id' | 'kind' | 'priority' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading'
+    'id' | 'kind' | 'priority' | 'threadId' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading'
   >
 >;
 
@@ -124,7 +124,9 @@ const BUCKET_RANK: Record<WhenBucketKind, number> = {
 };
 
 /** Non-blocking card kinds that stand under `No date` when undated and not urgent. */
-const NON_BLOCKING_KINDS = new Set<InboxCard['kind']>(['pr_review', 'linked_item', 'tracker_triage']);
+const NON_BLOCKING_KINDS = new Set<InboxCard['kind']>(['linked_item', 'tracker_triage']);
+/** The last word of an agent that goes on with its work or is done with it. After any other it has stopped. */
+const GOES_ON = new Set<unknown>(['RUNNING', 'DONE']);
 
 const utcWeekdayFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'short' });
 const utcMonthShortFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', month: 'short' });
@@ -577,6 +579,8 @@ export function isNonBlockingUndatedCard(card: ScheduleCard, nowMs = Date.now())
   if (card.priority === 'urgent') return false;
   if (goesOnByItself(card, nowMs)) return true;
   if (card.kind && NON_BLOCKING_KINDS.has(card.kind)) return true;
+  // An agent that has stopped is held up by all it asks, also by a review or a merge.
+  if (card.kind === 'pr_review' && (!card.threadId || GOES_ON.has(card.metadata?.closingState))) return true;
   if (isOfferCard(card)) return true;
   if (card.askReading?.needsYou === false) return true;
   const remaining = remainingItemsOf(card);

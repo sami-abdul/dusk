@@ -13,9 +13,9 @@ Needs you SHALL group open cards by when the person is needed in the viewer's ow
 - **THEN** they appear under `Today`, `Tomorrow`, the formatted weekday-and-date heading (such as `Tue 29 Dec`), and the month heading (such as `January`)
 
 #### Scenario: Undated work that holds something up stands under Today, while non-blocking undated work stands under No date
-- **WHEN** undated open cards include a stopped agent waiting for an answer, a failed run, a broken connector alert, an undated pull request review, and an offer card
-- **THEN** the stopped agent, failed run, and broken connector alert appear under `Today`
-- **AND** the undated pull request review and offer card appear under `No date`
+- **WHEN** undated open cards include a stopped agent waiting for an answer, a stopped agent that asks for a review or a merge, a failed run, a broken connector alert, a pull request review that no thread asks for, and an offer card
+- **THEN** both stopped agents, the failed run, and the broken connector alert appear under `Today`
+- **AND** the pull request review and offer card appear under `No date`, and so does a review that an agent asks for while it goes on with its work
 
 #### Scenario: A multi-item card follows its earliest unanswered item
 - **WHEN** a card has two open items, one needed tomorrow and one needed next week
