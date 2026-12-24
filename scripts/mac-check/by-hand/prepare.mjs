@@ -9,6 +9,8 @@ import path from 'node:path';
 import { lookAtScreen } from '../lib/screen.mjs';
 import { linkT3, openBothT3 } from '../lib/second-t3.mjs';
 import { openT3 } from '../lib/t3-mac.mjs';
+import { sleep } from '../lib/terminal.mjs';
+import { click, open, t3OfThisMac } from './presses.mjs';
 
 const { RUNNER_TEMP: temp, COMMIT, NEWER, T3, ORIGIN } = process.env;
 const home = os.homedir();
@@ -23,6 +25,17 @@ const step = async (name, work) => {
 };
 const node = fs.realpathSync(process.execPath);
 
+await step('Icons', () => {
+  // macOS 26 cannot draw its glass icons on GitHub's Intel Macs, and the service that tries ends with an error
+  // each time. launchd then waits up to 20 minutes before it starts it again, and every program that wants an
+  // icon stands still until then. Without that service they go on without the icon.
+  const service = `gui/${process.getuid()}/com.apple.iconservices.iconservicesagent`;
+  const { stdout } = spawnSync('launchctl', ['print', service], { encoding: 'utf8' });
+  const crashes = Number(/successive crashes = (\d+)/.exec(stdout)?.[1] ?? 0);
+  if (process.arch === 'arm64' && crashes === 0) return 'macOS draws them here';
+  const { status, stderr } = spawnSync('launchctl', ['bootout', service], { encoding: 'utf8', timeout: 60_000 });
+  return `its service ended with an error ${crashes} times, and ${status === 0 ? 'is off now' : `could not be switched off: ${stderr.trim()}`}`;
+});
 await step('New Terminal windows are zsh, as on a new Mac', () => {
   execFileSync('sudo', ['dscl', '.', '-create', `/Users/${os.userInfo().username}`, 'UserShell', '/bin/zsh']);
   // Folders and files of GitHub's that no person has.
@@ -76,6 +89,21 @@ if (T3 !== 'none') {
 await step('The helper that reads the screen', () => {
   lookAtScreen(path.join(temp, 'first.jpg'), { temp });
 });
+if (T3 !== 'none') {
+  await step('What T3 asks at its first start is answered', async () => {
+    const answered = [];
+    await open(path.basename(t3OfThisMac().app, '.app'), 30).catch((err) => answered.push(err.message));
+    for (let i = 0; i < 12; i++) {
+      const { text } = lookAtScreen(path.join(temp, 'first.jpg'), { temp });
+      const next = /local networks/i.test(text) ? 'Allow' : ['Skip for now', 'Skip', 'Continue', 'Get started'].find((word) => text.split('\n').some((line) => line.trim().toLowerCase() === word.toLowerCase()));
+      if (!next) break;
+      answered.push(next);
+      click(next);
+      await sleep(3000);
+    }
+    return answered.join(', ') || 'it asked nothing';
+  });
+}
 spawnSync('osascript', ['-e', 'tell application "Finder" to activate'], { timeout: 20_000 });
 // The connections of this program to T3 would hold it.
 process.exit(0);

@@ -18,6 +18,28 @@ const apple = (lines, ...args) => {
   if (status !== 0) throw new Error(`macOS says: ${stderr.trim() || 'nothing for a minute'}`);
 };
 
+/** The program in front, and how many windows it has. */
+export function front() {
+  const { stdout } = spawnSync('osascript', ['-e', 'tell application "System Events" to tell (first process whose frontmost is true) to get (name) & linefeed & (count of windows)'], { encoding: 'utf8', timeout: 20_000 });
+  const [name = '', windows = '0'] = (stdout ?? '').trim().split('\n');
+  return { name, windows: Number(windows) };
+}
+/** Opens an app, a folder, a file or an address, and waits until it is there. What is typed before that goes elsewhere. */
+export async function open(what, seconds = 60) {
+  const place = what.replace(/^~/, home);
+  const { status, stderr } = spawnSync('open', /^(https?:|\/)/.test(place) ? [place] : ['-a', what], { encoding: 'utf8', timeout: 90_000 });
+  if (status !== 0) throw new Error(stderr.trim() || 'It did not open within 90 seconds.');
+  const wanted = /^https?:/.test(place) ? 'Safari' : !place.startsWith('/') ? what : fs.statSync(place).isDirectory() ? 'Finder' : null;
+  for (const from = Date.now(); wanted && Date.now() - from < seconds * 1000; await sleep(500)) {
+    const { name, windows } = front();
+    if (name.toLowerCase() !== wanted.toLowerCase() || windows === 0) continue;
+    await sleep(1000);
+    return '';
+  }
+  if (!wanted) return sleep(3000);
+  throw new Error(`It was started, and after ${seconds} seconds its window is not in front. In front is ${front().name}.`);
+}
+
 /** Where to click: a place such as `640,400`, or words on the screen, with a number before them for the second, the third... */
 function find(what) {
   const place = /^(\d+)\s*,\s*(\d+)$/.exec(what.trim());
@@ -40,7 +62,7 @@ function find(what) {
   const more = all.length > 1 ? ` It is there ${all.length} times: ${all.map((other, i) => `${i + 1} at ${Math.round(other.x)},${Math.round(other.y)}`).join(', ')}.` : '';
   return { x, y: one.y, text: one.text, more };
 }
-const click = (what, times = 1, right = false) => {
+export const click = (what, times = 1, right = false) => {
   const { x, y, text, more = '' } = find(what);
   hand(temp, 'click', Math.round(x), Math.round(y), times, ...(right ? ['right'] : []));
   return `on "${text}" at ${Math.round(x)},${Math.round(y)}.${more}`;
@@ -54,11 +76,7 @@ export function t3OfThisMac() {
 }
 
 export const PRESSES = {
-  open: (what) => {
-    const { status, stderr } = spawnSync('open', /^(https?:|\/|~)/.test(what) ? [what.replace(/^~/, home)] : ['-a', what], { encoding: 'utf8', timeout: 90_000 });
-    if (status !== 0) throw new Error(stderr.trim() || 'It did not open within 90 seconds.');
-    return '';
-  },
+  open: (what) => open(what),
   type: (what) => apple(['on run argv', 'tell application "System Events" to keystroke (item 1 of argv)', 'end run'], what),
   paste: (what) => {
     execFileSync('pbcopy', { input: what });
