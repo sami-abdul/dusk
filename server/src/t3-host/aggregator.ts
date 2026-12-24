@@ -4,6 +4,7 @@ import { localHistoryState } from '../adapters/t3-history.js';
 import type { LanesAdapter } from '../adapters/types.js';
 import { itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
+import { namedBy } from '../collectors/t3.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
@@ -1548,15 +1549,29 @@ export class EnvironmentAggregator {
   /**
    * What the agent had asked last when the person wrote these words, when that is another ask than the one at hand: `to` is one
    * before it, so the agent has asked again since, and `after` a later one. That is what they had in front of them, and the
-   * numbers in their words are the ones of its items. An answer from the card of this ask is for it, whatever came after.
+   * numbers in their words are the ones of its items. An answer from the card of this ask is for it, whatever came after. The
+   * inbox on another computer says in the line above the words which ask they are for, and that counts more than the time.
+   * `isElsewhere`: that line names another ask, so the words are no answer to this one at all.
    */
-  private askThen({ evidence: { marks } }: Talk, ask: AskInput, words: MessageMark): Pick<PersonsWords, 'to' | 'after'> {
+  private askThen({ evidence: { marks } }: Talk, ask: AskInput, words: MessageMark): Pick<PersonsWords, 'to' | 'after' | 'isForIt'> & { isElsewhere?: true } {
+    const { environmentId, nativeThreadId, askId } = ask;
     const [at, askAt] = [time(wordedAt(words)), time(ask.askAt)];
     const isLater = at >= askAt;
-    if (isLater && this.store.replyByMessage(this.keyOf(ask.environmentId, ask.nativeThreadId), words.id)?.askMessageId === ask.askId) return {};
-    const last = marks.filter((mark) => mark.id !== ask.askId && isAsking(mark) && time(mark.finishedAt) <= at && (!isLater || time(mark.finishedAt) > askAt))
-      .reduce<MessageMark | null>((latest, mark) => (latest && time(latest.finishedAt) > time(mark.finishedAt) ? latest : mark), null);
-    return last ? { [isLater ? 'after' : 'to']: this.asRead(askIn(last, ask)) } : {};
+    if (isLater && this.store.replyByMessage(this.keyOf(environmentId, nativeThreadId), words.id)?.askMessageId === askId) return { isForIt: true };
+    const shown = marks.filter(isAsking).map((mark) => askIn(mark, ask));
+    // T3 no longer sends the message of one that has waited for its day for long.
+    const stored = this.asks.standing(environmentId, nativeThreadId).filter((one) => (one.kind === 'closing' || one.kind === 'plain') && !shown.some(({ id }) => id === one.id));
+    const others = [...stored, ...shown].filter((one) => one.askId !== askId && time(one.askAt) <= at);
+    const newest = (found: AskInput[]) => found.reduce<AskInput | null>((latest, one) => (latest && time(latest.askAt) > time(one.askAt) ? latest : one), null);
+    const names = namedBy(words.words ?? '');
+    const isNamed = (one: AskInput) => {
+      const { summary, items } = this.asRead(one);
+      return names!([summary, ...items.map((item) => item.ask)]);
+    };
+    const named = names ? others.filter(isNamed) : [];
+    if (names && isLater && isNamed(ask) !== named.length > 0) return named.length ? { after: this.asRead(newest(named)!), isElsewhere: true } : { isForIt: true };
+    const last = !isLater && named.length === 1 ? named[0] : newest(others.filter((one) => !isLater || time(one.askAt) > askAt));
+    return last ? { [isLater ? 'after' : 'to']: this.asRead(last) } : {};
   }
 
   /** An ask as its card shows it, for the reader of answers. */
@@ -1609,9 +1624,13 @@ export class EnvironmentAggregator {
     const marks = this.wordsFor(talk, ask, stored, new Set(kept.map(({ messageId }) => messageId)), gone);
     if (!marks.length && !kept.length && !waits) return NO_WORDS;
     const said = stored?.status === 'done' ? this.closedWith(talk, stored) : undefined;
-    const read = marks.length
-      ? answers.look({ ...this.asRead(ask), said }, marks.map((mark) => ({ ...asWords(mark), ...this.askThen(talk, ask, mark) }))) : null;
-    const asides: Aside[] = marks.filter(({ id }) => read?.words.get(id) !== 'rules').map((mark) => ({ id: mark.id, at: time(wordedAt(mark)) }));
+    const elsewhere = new Set<string>();
+    const read = marks.length ? answers.look({ ...this.asRead(ask), said }, marks.map((mark) => {
+      const { isElsewhere, ...then } = this.askThen(talk, ask, mark);
+      if (isElsewhere) elsewhere.add(mark.id);
+      return { ...asWords(mark), ...then };
+    })) : null;
+    const asides: Aside[] = marks.filter(({ id }) => read?.words.get(id) !== 'rules' || elsewhere.has(id)).map((mark) => ({ id: mark.id, at: time(wordedAt(mark)) }));
     if (stored?.status !== 'open') return { read, asides };
     // After a start T3's list says when the person wrote, before T3 sends the words that were read back then.
     for (const { messageId: id, writtenAt } of kept) if (!marks.some((mark) => mark.id === id)) asides.push({ id, at: time(writtenAt) });
