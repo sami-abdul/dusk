@@ -5,6 +5,8 @@ When an agent has ended its run with a message that has no closing lines and ask
 
 Words in code, quotes, links and tables SHALL NOT count. Neither SHALL what somebody else asked, such as the paragraph or the list right below "The customer wrote:" or "You asked:", a question that the message answers itself, a sentence about what an app asks or needs, one that says that nothing is needed, nor a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask".
 
+A question to which only the person has the answer SHALL count whatever stands after it, such as a reason, a word on what happens after a yes or a no, or that there is no hurry. When something is still missing, not decided or not begun, the message asks. When it was missing and is there now, the message does not.
+
 The card SHALL show what is asked as its title and the whole message below it, and take an answer like every other card. A message that has closing lines SHALL be judged by them alone.
 
 #### Scenario: A choice at the end
@@ -34,6 +36,22 @@ The card SHALL show what is asked as its title and the whole message below it, a
 #### Scenario: A word about the question
 - **WHEN** a message ends with "Should I delete the old table? It is still used by the nightly job."
 - **THEN** there is a card, because only the person can say whether they want that
+
+#### Scenario: What a yes or a no leads to
+- **WHEN** a message ends with "Should I merge it? Yes: I do it today. No: I leave it."
+- **THEN** there is a card
+
+#### Scenario: A question about what the person said
+- **WHEN** a message ends with "Should I use the address you mentioned? The old one still works."
+- **THEN** there is a card
+
+#### Scenario: A report in the words of its reader
+- **WHEN** a message says "What do you need to do? Restart the app once." and asks nothing else
+- **THEN** there is no card
+
+#### Scenario: Still missing, or here by now
+- **WHEN** a message ends with "I still don't have everything I need from you.", or with "I now have everything I need."
+- **THEN** there is a card for the first one, and none for the second
 
 #### Scenario: An answer
 - **WHEN** the person answers that card in the Inbox
@@ -118,7 +136,7 @@ A message SHALL count whole only when it ended a run that got through. When the 
 
 #### Scenario: The list is faster than the message
 - **WHEN** T3's list says that a run is over before its last message has reached Dusk
-- **THEN** a question in the middle of that run makes no card and no alert
+- **THEN** a question in the middle of that run makes no card and no alert, and an older question that had no card gets none either until that message is here
 
 #### Scenario: The connection broke during a run
 - **WHEN** the person wrote to an agent and the connection breaks while it works on that, and T3 does not name that run any more once the connection is back
@@ -133,9 +151,11 @@ A message SHALL count whole only when it ended a run that got through. When the 
 - **THEN** the question has a card
 
 ### Requirement: One Card for One Stop
-A question in plain words SHALL have no card while something that T3 itself asks in that thread has one, while closing lines have one, or when the run that asked it failed, whose card says both. Once that other card is closed, or the person has put it away, the question SHALL have its card, which comes back as it was and without a second alert if it was there before. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
+A question in plain words SHALL have no card while another card of its thread stands in front of it: that of something T3 itself asks, of closing lines, or of the run that asked it and then failed, whose card says both. Once that other card is closed, or the person has put it away, the question SHALL have its card, also when T3 no longer sends its message. A card that was there before SHALL come back as it was, without a second alert. In the same way, closing lines and a failed run SHALL wait behind what T3 itself asks, and SHALL have their card when the person puts that one away.
 
-A run that fails after the question is a stop of its own, also when only its closing lines say that it failed. Its card SHALL stand next to that of the question and alert as always. An offer SHALL wait until a later run got through, also when the person puts the card of the failed run away. Which cards a thread has SHALL NOT depend on whether Dusk was running at the time, started since, or has just been connected.
+An answer in the Inbox to closing lines or to a failed run is a message of the person, so it SHALL count for the question behind that card too, and the question SHALL NOT come up while the answer is on its way to T3. An approval says nothing to a question. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
+
+A run that fails after the question is a stop of its own, also when only its closing lines say that it failed. Its card SHALL stand next to that of the question and alert as always. An offer SHALL wait as long as that failure is the last word of the thread, also when the person puts the card of the failed run away. Which cards a thread has SHALL NOT depend on whether Dusk was running at the time, started since, or has just been connected.
 
 #### Scenario: T3 asks for an approval
 - **WHEN** T3 waits for an approval in a thread with such a question
@@ -144,6 +164,18 @@ A run that fails after the question is a stop of its own, also when only its clo
 #### Scenario: The card in front is put away
 - **WHEN** closing lines or an approval have the only card of a thread whose agent has also asked something in plain words, and the person puts that card away
 - **THEN** the question has a card at once, and it alerts unless an alert told of it before
+
+#### Scenario: The card in front is answered
+- **WHEN** the person answers the closing lines in the Inbox, and the agent has also asked something in plain words after them
+- **THEN** no card comes up for that question, because T3 shows the answer below both
+
+#### Scenario: The run that asked failed
+- **WHEN** a run fails right after its agent asked something, and the person puts the card of the failed run away
+- **THEN** the question has a card at once
+
+#### Scenario: Closing lines behind an approval
+- **WHEN** T3 waits for an approval in a thread with closing lines that nobody has answered, and the person puts the card of the approval away
+- **THEN** the closing lines have a card at once
 
 #### Scenario: A run fails later
 - **WHEN** an agent asks and stops, and a run that a schedule began in its thread fails

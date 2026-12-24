@@ -3,12 +3,12 @@
 - [x] 1.1 Read a question, or a clear request without a question mark, out of the end of a message, in a file of its own
 - [x] 1.2 Tell an offer from a question the agent waits on
 - [x] 1.3 Hold it against a list of real endings: asks found, asks missed, false cards
-- [x] 1.4 Read a "no" for what it denies, and hold that in whole families of sentences
+- [x] 1.4 Read a "no" for what it denies, tell what is past from what is open, and hold both in whole families of sentences
 
 ## 2. The card
 
 - [x] 2.1 A third kind of ask: opens when the run is over, and stays until the person writes, a newer question comes or closing lines speak for the thread
-- [x] 2.2 Off the list while something else of the thread has a card, and back without a second alert, also when the person puts that other card away
+- [x] 2.2 Off the list while something else of the thread has a card, and back without a second alert, also when the person puts that other card away or T3 no longer sends the question. The same for closing lines and a failed run behind what T3 itself asks
 - [x] 2.3 Three days before the machine was first connected, and never where the kit is installed
 - [x] 2.4 The words, the kind and the priority of the card, and why it closed
 - [x] 2.5 Only questions for the person: not what an agent says to itself, nor what it asks another agent
