@@ -270,7 +270,6 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
-      hiddenGroups: () => this.contexts.hiddenGroups(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }
@@ -1524,10 +1523,12 @@ export class SyncEngine {
         this.retireDrafts(t3Res, initialDispatchIds);
       }
 
-      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation
+      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation. Due tasks wait for the
+      // full pass, which puts them on the card of today.
       const nowMs = Date.now();
       for (const snoozed of this.store.listCards('snoozed')) {
         if (
+          snoozed.kind !== 'tracker_triage' &&
           snoozed.snoozedUntil &&
           Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
           Date.parse(snoozed.snoozedUntil) <= nowMs
@@ -1902,11 +1903,12 @@ export class SyncEngine {
     reusedKeptReads: boolean
   ): Promise<void> {
     const todayPkt = getTodayPkt();
+    const alignedAt = new Date();
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
     // state, still shows it under the old one.
     this.store.transaction(() => {
       this.store.remapRetiredWorkspaces(this.config, todayPkt);
-      this.accountReads.alignTriageCards(new Date().toISOString(), todayPkt);
+      this.accountReads.alignTriageCards(alignedAt.toISOString(), todayPkt);
     });
     this.settledDuringSync.clear();
     const prevActiveRuns = new Map(this.activeRunsByThread);
@@ -2323,13 +2325,14 @@ export class SyncEngine {
       );
     }
 
-    // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
+    // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation. Due tasks whose time came
+    // during this pass wait for the next one, which puts them on the card of today.
     const nowMs = Date.now();
     for (const snoozed of this.store.listCards('snoozed')) {
       if (
         snoozed.snoozedUntil &&
         Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
-        Date.parse(snoozed.snoozedUntil) <= nowMs
+        Date.parse(snoozed.snoozedUntil) <= (snoozed.kind === 'tracker_triage' ? alignedAt.getTime() : nowMs)
       ) {
         this.store.updateCardStatus(snoozed.id, 'open');
       }

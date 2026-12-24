@@ -70,6 +70,14 @@ describe('queue order', () => {
     expect(getUrgencyLevel(answered, NOW)).toBe('normal');
   });
 
+  it('shows a failed run as high, unless T3 has its agent go on by itself soon', () => {
+    const failed = (failure: object) => getUrgencyLevel(card({ kind: 'failed_run', items: [], metadata: { failure } }), NOW);
+    const limit = (hours: number, goesOn = true) => failed({ reason: null, limitEndsAt: at(hours), goesOn });
+    expect([failed({ reason: null }), limit(3, false), limit(3)]).toEqual(['high', 'high', 'normal']);
+    // T3 may take a moment once the limit is over. Later than that the agent did not go on.
+    expect([limit(-1 / 60), limit(-3 / 60)]).toEqual(['normal', 'high']);
+  });
+
   it('shows a fault as high whatever a rule made of it, and an offer as what it is', () => {
     const level = (checkId: string, patch: Partial<InboxCard>) => getUrgencyLevel(card({ kind: 'connector_alert', metadata: { checkId }, ...patch }), NOW);
     const priorities = ['low', 'normal', 'high'] as const;
