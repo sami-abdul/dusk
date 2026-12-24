@@ -18,7 +18,10 @@ import type {
   ProviderCatalogEntry,
 } from './pr11-types';
 import type { DashboardSnapshot } from './types';
-import type { TidyingPlans } from '@dusk/shared';
+import type { MaintenanceModelCandidate, TidyingPlans } from '@dusk/shared';
+
+/** How much is left in a plan, and whether it can run now. */
+export type PlanQuota = MaintenanceModelCandidate['quota'];
 
 async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
   const known = newestState();
@@ -33,7 +36,7 @@ async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
-    if (res.status === 401) notifyUnauthorized();
+    if (res.status === 401) notifyUnauthorized(res);
     let msg = `HTTP ${res.status}`;
     let isServerJsonError = false;
     let dispatchFailedBeforeDelivery = false;
@@ -101,6 +104,16 @@ function isNullableString(value: unknown): boolean {
 
 function isDuration(value: unknown): boolean {
   return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+}
+
+function isPlanQuota(value: unknown): value is PlanQuota {
+  return (
+    isRecord(value) &&
+    typeof value.healthy === 'boolean' &&
+    typeof value.exhausted === 'boolean' &&
+    (value.headroomPct === null || typeof value.headroomPct === 'number') &&
+    isNullableString(value.note)
+  );
 }
 
 function isTask(value: unknown): value is AutomationTaskConfig {
@@ -566,6 +579,16 @@ export const pr11Api = {
       throw new ApiError('Unexpected list of plans', 200, false);
     }
     return plans as unknown as TidyingPlans;
+  },
+
+  /** The room in every plan T3 names, as it says now, by the plan's ID. Empty while T3 does not answer. */
+  getPlanRooms: async (): Promise<Record<string, PlanQuota>> => {
+    const raw = await pr11Fetch<unknown>('/api/providers/room');
+    const rooms = isRecord(raw) ? raw.rooms : null;
+    if (!isRecord(rooms) || !Object.values(rooms).every(isPlanQuota)) {
+      throw new ApiError('Unexpected room of the plans', 200, false);
+    }
+    return rooms as Record<string, PlanQuota>;
   },
 
   updateAutomationSettings: async (

@@ -1,4 +1,4 @@
-import { needList, needRecord, type AskTool, type SignedInPerson } from './reading.js';
+import { goesOn, needList, needRecord, type AskTool, type SignedInPerson } from './reading.js';
 import { asRecord, ServiceError } from './http.js';
 import { itemLink, type SignInService } from './services.js';
 import { cleanId, cleanMoment, cleanText } from './text.js';
@@ -49,7 +49,8 @@ export async function gitlabTodos(ask: AskTool, service: SignInService): Promise
   let after: string | null = null;
   for (let page = 1; ; page++) {
     const answer: Record<string, unknown> = needRecord(await ask('list_todos', { state: 'pending', first: PAGE, ...(after ? { after } : {}) }));
-    for (const raw of needList(answer.nodes)) {
+    const rows = needList(answer.nodes);
+    for (const raw of rows) {
       const row = asRecord(raw);
       const id = todoNumber(row?.id);
       if (!row || !id) {
@@ -68,8 +69,8 @@ export async function gitlabTodos(ask: AskTool, service: SignInService): Promise
       });
     }
     const info = asRecord(answer.pageInfo);
-    if (info?.hasNextPage !== true) return done(false);
-    const next: string | null = typeof info.endCursor === 'string' ? info.endCursor : null;
+    const next: string | null = typeof info?.endCursor === 'string' ? info.endCursor : null;
+    if (!goesOn(info?.hasNextPage, rows.length, PAGE, next)) return done(false);
     if (page >= MOST_PAGES || !next || next === after) return done(true);
     after = next;
   }

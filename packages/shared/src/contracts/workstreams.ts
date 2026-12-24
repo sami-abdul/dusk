@@ -59,6 +59,8 @@ export interface TrackerSnapshot {
   unavailable: WorkstreamSource[];
   /** Those of `unavailable` that stay so until the person connects them again. Left out when there are none. */
   signedOut?: Tracker[];
+  /** How many open issues of a tracker came without something the tab needs and are missing here. Left out when there are none. */
+  unreadable?: Partial<Record<Tracker, number>>;
   /** Those of hidden contexts too. The tab leaves them out, so they are ready when shown again. */
   workstreams: TrackerWorkstream[];
 }
