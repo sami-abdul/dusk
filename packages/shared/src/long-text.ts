@@ -1,7 +1,17 @@
-/** What stands in the place of the middle of a very long message. */
-export const TEXT_GAP = '\n...[truncated]...\n';
+/** The line that stands in the place of the middle of a very long message. */
+export const CUT_MARK = '...[truncated]...';
+export const TEXT_GAP = `\n${CUT_MARK}\n`;
 /** What a very long closed card ends with in the lists. */
 export const LIST_CUT = '\n...[truncated in archive view]';
+
+/** What stands before that line, or null in a text without one. What comes after it may belong to something else. */
+export function beforeCut(text: string): string | null {
+  const at = `\n${text}\n`.indexOf(TEXT_GAP);
+  return at < 0 ? null : text.slice(0, Math.max(0, at - 1));
+}
+export const isCut = (text: string): boolean => beforeCut(text) !== null;
+/** Words of which the rest is not known. */
+export const asCut = (words: string): string => `${words.trimEnd()}\n${CUT_MARK}`.trimStart();
 
 /** A message as the cards and the conversations hold it: one of more than 24,000 characters keeps its start and its end. */
 export function asCollectedText(text: string): string {

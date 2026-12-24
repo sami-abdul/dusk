@@ -48,6 +48,7 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
 import { namesOf } from './comms/own-messages.js';
@@ -722,7 +723,7 @@ export class SyncEngine {
         // The paired link may have filed it after this pass read the thread, and closes it itself.
         linkedSource(c) ||
         this.settledDuringSync.has(c.threadId) ||
-        this.store.isDraftHeld(c.metadata.draftId)
+        this.store.holdsDraftOf(c)
       ) {
         continue;
       }
@@ -951,6 +952,7 @@ export class SyncEngine {
         Boolean(t3Res.metadataUnavailable) ||
         t3Res.coverage.threadsOmitted > 0 ||
         t3Res.coverage.messageWindowsTruncated > 0 ||
+        Boolean(t3Res.coverage.draftsUnread) ||
         Boolean(t3Res.coverage.threadsUnread) ||
         actualAsksOmitted > 0,
     };
@@ -973,6 +975,8 @@ export class SyncEngine {
   ): Promise<Map<string, ThreadAskEvalResult>> {
     const refreshedEvalByThread = new Map<string, ThreadAskEvalResult>();
     if (t3Res.t3Error) return refreshedEvalByThread;
+    // The history reader reads, so this computer's drafts are looked after, whatever Connections says.
+    this.store.bringDraftsBack(this.config.t3EnvironmentId);
     if (t3Res.projectsOk) {
       this.store.replaceProjects(t3Res.projects);
     }
@@ -1075,6 +1079,7 @@ export class SyncEngine {
               doneRuleFrom: evalInput.doneRuleFrom,
               cardMarks: evalInput.cardMarks,
               metadataUnavailable: evalInput.metadataUnavailable,
+              nameDrafts: draftNames(tid, (threadId) => this.store.threadDrafts(threadId)),
             });
           } catch (error) {
             // A rule failed on a card from before what was read. The cards and drafts of this thread stay as they are,
@@ -1106,7 +1111,7 @@ export class SyncEngine {
     );
     for (const card of parked) {
       const resolvedAt = resolvedCardIds.get(card.id);
-      if (!resolvedAt || this.store.isDraftHeld(card.metadata.draftId)) continue;
+      if (!resolvedAt || this.store.holdsDraftOf(card)) continue;
       this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt });
     }
     return refreshedEvalByThread;
@@ -1419,6 +1424,8 @@ export class SyncEngine {
         rules: this.store.listRules(),
         manualPriorityByFingerprint: this.collectManualPriorityOverrides(),
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
+        storedDrafts: (threadId) => this.store.threadDrafts(threadId),
+        isAsked: (threadId, messageId) => this.store.getWaitingCard(threadId, messageId) !== null,
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
         answeredThreads: this.store.answeredThreads(),
@@ -2380,6 +2387,7 @@ export class SyncEngine {
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     this.store.pruneOldResolvedCards(30);
+    this.store.pruneAwayDrafts(90);
     // The page says how old it is when T3 could not be read for some minutes.
     if (!t3Res.late) {
       this.lastSyncedAt = nowIso;

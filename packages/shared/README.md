@@ -15,6 +15,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/badges` | The counts in the sidebar |
 | `@dusk/shared/decisions` | Hashes that tie an answer to the exact question or draft it was given for |
 | `@dusk/shared/decision-policy` | Which asks need a person |
+| `@dusk/shared/drafts` | How a draft stands in an agent's message, and which drafts a card shows |
 | `@dusk/shared/reply-context` | The context added to a reply |
 | `@dusk/shared/state-changes` | What changed between two states of the app, and how a page applies it |
 | `@dusk/shared/git-ref` | Which names a new thread may start its branch from |
