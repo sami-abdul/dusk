@@ -40,10 +40,12 @@ export interface Around {
 }
 type OtherCard = Pick<InboxCard, 'status' | 'items' | 'summary' | 'recommendedDefault'>;
 
-/** Whether a card that waits shows this ask, in the words of the rules. */
-function shows(card: OtherCard | null, quote: string): boolean {
+const waitsStill = (card: OtherCard | null): card is OtherCard => card?.status === 'open' || card?.status === 'snoozed';
+
+/** Whether a card shows this ask, in the words of the rules. */
+function shows(card: OtherCard | null, quote: string): card is OtherCard {
   const words = loose(quote).text;
-  return (card?.status === 'open' || card?.status === 'snoozed') && itemsOf(card).some(({ ask }) => {
+  return card !== null && itemsOf(card).some(({ ask }) => {
     const own = loose(plainWords(ask)).text;
     return own !== '' && (own.includes(words) || words.includes(own));
   });
@@ -55,17 +57,20 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
   const asks = itemsOf(card);
   const isOpen = (index: number) => !progress.items[index];
   const newerCard = (place: number) => (reading.askedIn[place] === card.askMessageId ? null : cardOf(reading.askedIn[place]));
-  // Who opened a card again wants to see it, so only what was written after that settles anything.
+  // Who opened a card again wants to see it, so only what was written after that settles anything. The same goes for an item that
+  // the person did something with, such as taking an answer back.
   const over = reading.gone.filter(({ rule, settledBy }) => isOpen(rule) && !progress.moved?.[rule] && (settledBy
     ? isAfter(settledBy, progress.revisions[rule]) && isAfter(settledBy, card.reopenedAt) && (settledBy.by === 'agent' || counts(settledBy))
-    : !card.reopenedAt));
+    : !card.reopenedAt && !progress.revisions[rule]));
   // The agent asked for it once more, and the card of that message has it. A failure is told by the first one, and who opened that again wants to see it.
   const isAskedAgain = (index: number) => !card.reopenedAt && card.kind !== 'failed_run' && !progress.moved?.[index] && reading.ofRules[index].length > 0 &&
-    reading.ofRules[index].every((place) => shows(newerCard(place), reading.items[place].reading!.quote));
+    reading.ofRules[index].every((place) => waitsStill(newerCard(place)) && shows(newerCard(place), reading.items[place].reading!.quote));
   const again = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && isAskedAgain(index));
   const waits = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && !again.some((one) => one.index === index));
-  // What the plan alone found waits too. This card does not show it, so it stays as it is, unless the message has a card of its own.
-  const others = reading.items.filter((_, place) => !reading.ofRules.some((places) => places.includes(place)) && !newerCard(place));
+  // What the plan alone found waits too. This card does not show it, so it stays as it is, unless the message has a card of its
+  // own: one that waits stays for it, and on one that is over somebody dealt with it where that showed it.
+  const isElsewhere = (place: number) => waitsStill(newerCard(place)) || shows(newerCard(place), reading.items[place].reading!.quote);
+  const others = reading.items.filter((_, place) => !reading.ofRules.some((places) => places.includes(place)) && !isElsewhere(place));
   const partsOf = (index: number) => reading.ofRules[index].map((place) => reading.items[place]);
   const isOffer = ({ reading: item }: NeedsOperatorItem) => item!.kind === 'offer';
   const words = over.flatMap(({ settledBy }) => settledBy ?? []).sort((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? ''));

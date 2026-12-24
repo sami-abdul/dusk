@@ -539,6 +539,8 @@ function cardDraft({ metadata }: InboxCard) {
 }
 
 const isClosed = (status: InboxCard['status']) => status === 'done' || status === 'hidden';
+/** Whether a plan closed the card, by the person's own words or by all that was written since. Who is at it can go on all the same. */
+const isClosedByPlan = (card: InboxCard) => isClosedByWords(card) || (card.status === 'done' && card.metadata.closedByReading !== undefined);
 /** The tab that lists a card, as the page names it. */
 const CARD_TAB: Record<InboxCard['status'], string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 
@@ -775,7 +777,7 @@ export async function createApp(opts?: {
     isRead: (card, messageId) => answers.hasRead(card, messageId),
     changed: (card, closed) => {
       if (closed) environments.cardsMoved();
-      sync.askRead(card.id);
+      sync.askRead(card);
     },
   });
   sync.asks = asks;
@@ -1188,8 +1190,8 @@ export async function createApp(opts?: {
       });
       return true;
     }
-    // The person's own words closed the card, and they go on.
-    if (live.status === 'closed' && isClosedByWords(card)) return false;
+    // A plan closed the card, and the person goes on with it.
+    if (live.status === 'closed' && isClosedByPlan(card)) return false;
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -1305,7 +1307,7 @@ export async function createApp(opts?: {
     const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
     const quoted = withReplyContext(ask, message, true, siblings);
     // The history here is this computer's. The link counts what the agent wrote after the ask.
-    const words = isClosedByWords(card) || needsReplyContext(card, otherOpen, undefined) ? quoted : message;
+    const words = isClosedByPlan(card) || needsReplyContext(card, otherOpen, undefined) ? quoted : message;
     return { words, bare: !namesItsAsk(ask, words, siblings), alike: [message, quoted] };
   }
 
@@ -1749,10 +1751,10 @@ export async function createApp(opts?: {
     card.items.length ? card.items.map((item) => hashDecisionItem(item)) : card.recommendedDefault, cardDraft(card).body,
     store.repliesInOwnWords(card.id, seen)]);
 
-  /** Whether a plan read that the person's own words settled the last of this card. They can go on all the same. */
-  const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByWords(card);
+  const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByPlan(card);
   const closedMeanwhile = (card: InboxCard) => ({
-    error: `This card closed with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”. Look at it again before you send this.`,
+    error: `This card closed ${isClosedByWords(card) ? `with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”`
+      : 'because nothing on it waits for you any more'}. Look at it again before you send this.`,
     dispatchFailedBeforeDelivery: true,
   });
   /**
@@ -1844,7 +1846,7 @@ export async function createApp(opts?: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
     earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[]; late?: () => string | null;
   }): Promise<{ sentAt: string; messageId: string } | null> {
-    const more = isClosedByWords(card);
+    const more = isClosedByPlan(card);
     const fail = (error: HostError) => {
       const dispatchFailedBeforeDelivery = !(error instanceof UnknownOutcome);
       reply.code(error.status).send({ error: error.message, dispatchFailedBeforeDelivery });
@@ -2665,7 +2667,7 @@ export async function createApp(opts?: {
         // What a plan has read has settled what it settles.
         const isRead = card !== null && answers.hasRead(card, name);
         // A reply that T3 has closes its card, whichever try brought it there, for what it answered alone.
-        const closes = card !== null && !isClosedByWords(card) && !itemsChanged && !isRead && !leavesOpen(card, body);
+        const closes = card !== null && !isClosedByPlan(card) && !itemsChanged && !isRead && !leavesOpen(card, body);
         if (card?.status === 'open' && sent && !itemsChanged && !isRead && (card.askMessageId ?? null) === sent.askMessageId) {
           words = readWords(card, body, pressMs, closes, body.message);
         }
@@ -2731,7 +2733,7 @@ export async function createApp(opts?: {
         return refusal !== null;
       };
       if (isOvertaken(card)) return reply;
-      const isMore = isClosedByWords(card);
+      const isMore = isClosedByPlan(card);
       if (
         body.expectedAskMessageId !== undefined &&
         (card.askMessageId ?? null) !== (body.expectedAskMessageId ?? null)
@@ -3507,7 +3509,7 @@ export async function createApp(opts?: {
       const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
       if (card.status !== 'open') {
-        return reply.code(409).send(isClosedByWords(card) ? closedMeanwhile(card) : { error: `Card is already ${card.status}` });
+        return reply.code(409).send(isClosedByPlan(card) ? closedMeanwhile(card) : { error: `Card is already ${card.status}` });
       }
       if (
         body?.expectedAskMessageId !== undefined &&
@@ -4337,11 +4339,14 @@ export async function createApp(opts?: {
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? await linked.message(askMessageId) : await getThreadSingleMessage(config, threadId, askMessageId);
     const messages = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const isRunning = Boolean(page.activeRun);
+    // The agent may still be writing its newest one, and a message that was read is not read again.
+    if (isRunning && messages.at(-1)?.role === 'assistant' && messages.at(-1)!.id !== askMessageId) messages.pop();
     return {
-      messages: messages.map(({ id, role, createdBy, sentByOperator, text, createdAt }): ThreadMessage => ({
-        id, by: role === 'assistant' ? 'agent' : sentByOperator || createdBy === 'user' ? 'person' : 'other', text, at: createdAt,
+      messages: messages.map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
+        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: createdAt,
       })),
-      isRunning: Boolean(page.activeRun),
+      isRunning,
     };
   };
 

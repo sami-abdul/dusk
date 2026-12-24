@@ -394,9 +394,10 @@ export class SyncEngine {
   }
 
   /** A plan has read what the agent asks on this card, or none can. An alert that waited for that goes out now. */
-  askRead(cardId: string): void {
+  askRead(read: InboxCard): void {
     if (this.closing) return;
-    this.pushOpenCards((card) => card.id === cardId);
+    const machineOf = this.push.toldWith?.() ?? (() => null);
+    this.pushOpenCards((card) => card.id === read.id || (machineOf(card) !== null && machineOf(card) === machineOf(read)));
     this.announce();
   }
 
@@ -438,8 +439,13 @@ export class SyncEngine {
    */
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
-    // A card may be about to close with what the person wrote. It alerts once it is known that something is open.
-    const shown = this.store.listCards('open').filter((card) => (this.environmentShows?.(card) ?? true) && !this.isBeingRead(card));
+    // A card may be about to close with what the person wrote. It alerts once it is known that something is open, and one alert
+    // for several cards once that is known of each.
+    const open = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true);
+    const machineOf = this.push.toldWith?.() ?? (() => null);
+    const unclear = open.filter((card) => this.isBeingRead(card));
+    const machines = new Set(unclear.map(machineOf));
+    const shown = open.filter((card) => !unclear.includes(card) && (machineOf(card) === null || !machines.has(machineOf(card))));
     let stored = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter).filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts

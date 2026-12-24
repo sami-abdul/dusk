@@ -6,6 +6,7 @@ import {
 import { itemPrefix, sentWords } from '@dusk/shared/decisions';
 import { extractDeadlineLabel } from '../collectors/deadlines.js';
 import { personToday } from '../person-time.js';
+import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import { isDecisionItemSensitive } from '../services/decisions.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
@@ -287,7 +288,7 @@ class Reader {
       const { end } = part.at(-1)!.span;
       const text = message.text.slice(start, end);
       const lead = LEAD.exec(text)?.[0].length ?? 0;
-      const words = short(plainWords(text.slice(lead)), 1_000);
+      const words = short(quoted(message, text.slice(lead)), 1_000);
       const line = message.text.slice(message.text.lastIndexOf('\n', start - 1) + 1, start + lead).replace(/\s+/g, ' ');
       return words ? [{ message, start, end, words, number: Number(NUMBERED.exec(line)?.[1]) || null }] : [];
     });
@@ -426,7 +427,7 @@ class Reader {
     const spans = sentences.slice(from - 1, until).map(({ span }) => span);
     const text = passage(first.message.text, spans, isWords && first.message === asking.message && spans.some((span) => touches(span, asking)), given.to);
     if (!text) return null;
-    if (text.length > LONGEST_BROUGHT || (isWords && isMasked(text))) return 'hidden';
+    if (text.length > LONGEST_BROUGHT || (isWords && (isMasked(text) || text.includes('[redacted]')))) return 'hidden';
     const to = this.name(given.to, text);
     // The agent's text for somebody that the person has to send is a message, whatever the plan calls it. One that the agent sends is none.
     const isMessage = isToDo && to !== null && first.message.by === 'agent';
@@ -458,13 +459,16 @@ class Reader {
   }
 }
 
+/** Words of a message as a card shows them. A link that the person gave the agent can open something for whoever has it. */
+const quoted = ({ by }: SentMessage, words: string): string => plainWords(by === 'person' ? withoutLinksAndKeys(words) : words);
+
 /** The words on this line, when the person said them after the message at `place`, or the agent where its word is enough. */
 export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): SettlingWords | null {
   const { message, span } = sentences[line - 1] ?? {};
   if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && !isForPerson))) return null;
   const { reported, doubtful } = theirParts(message.text);
   if ([...citedParts(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
-  const quote = short(plainWords(message.text.slice(span.start, span.end)), MOST.quote);
+  const quote = short(quoted(message, message.text.slice(span.start, span.end)), MOST.quote);
   return quote ? { messageId: message.id, quote, by: message.by, at: message.at } : null;
 }
 
