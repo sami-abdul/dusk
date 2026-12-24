@@ -376,15 +376,35 @@ export class T3HostAdapter {
   }
 
   /**
-   * Goes over to the next session on every address, once this machine's T3 is known to take it. With it stay the names of
-   * T3's other entries, now also of the session before. The connection starts over at once: the one that T3 shows as
-   * connected is then the one whose end ends this app's access.
+   * Goes over to the next session on every address, once this machine's T3 is known to take it. `earlier` names T3's other
+   * entries, now also that of the session before. The connection starts over at once: the one that T3 shows as connected is
+   * then the one whose end ends this app's access.
    */
-  renew(session: AuthSession) {
+  renew(session: AuthSession, earlier: Record<string, number>) {
     const kinds = this.host.routes.filter((r) => r.mode === 'rpc').map((r) => r.kind);
-    this.store.pair(this.host, kinds, { ...session, earlier: this.entries(session.token) });
+    this.store.pair(this.host, kinds, { ...session, earlier });
+    // What T3 said of the session before on an address is no word on this one.
+    const refused = this.host.routes.filter((r) => r.mode === 'rpc' && r.health === 'unauthorized');
+    for (const kind of kinds) this.scopes.delete(kind);
+    for (const route of refused) route.health = 'unknown';
     this.disconnect();
     this.manager.select();
+    for (const route of refused) void this.manager.ask(route);
+  }
+
+  /** Whether a command to this machine is on its way, such as a reply, which a connection that starts over would cut off. */
+  get sending() { return this.client?.sending ?? false; }
+
+  /**
+   * Notes that this machine's T3 may list this app by one more name until then, so that a disconnect says that one too.
+   * Returns the names without it, for when that session is the one in use.
+   */
+  noteEntry(name: string, until: number): Record<string, number> {
+    const route = this.active;
+    if (!route) throw offline();
+    const before = this.entries(), session = this.store.session(this.host, route.kind);
+    this.store.pair(this.host, route.kind, { ...session, earlier: { ...session.earlier, [name]: until } });
+    return before;
   }
 
   /** Every address T3 gave for this machine, once each, https before plain http. */

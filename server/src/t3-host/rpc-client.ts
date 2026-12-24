@@ -167,7 +167,8 @@ export class RpcClient {
   private outdated = new Set<string>();
   /** Threads whose last read failed: how many tries that makes, and the timer of the next one. */
   private failed = new Map<string, { tries: number; timer: NodeJS.Timeout }>();
-  private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+  /** What T3 was asked and has not answered. T3 finishes one that `stands`, also when nobody waits for its answer any more. */
+  private requests = new Map<string, { stands: boolean; resolve(value: unknown): void; reject(error: Error): void }>();
   /** Each provider's health and quota as T3 sent them last. It sends them again with each change. */
   sentLimits: readonly T3ProviderLimits[] = [];
   /** The server refused `peerLinks.list` on this socket, so only names are asked for. */
@@ -190,6 +191,8 @@ export class RpcClient {
   get heard() { return this.line?.bytesRead ?? 0; }
   /** T3 took the connection, and its first list is not here yet. */
   get loading() { return this.open && !this.ready; }
+  /** Whether a command is on its way, such as a reply. Without T3's answer nobody knows what became of it. */
+  get sending() { return [...this.requests.values()].some(({ stands }) => stands); }
   /**
    * Some of that list came in the last seconds. What T3 sends ahead of it, such as its settings, comes at
    * once and whole, also when the list never does.
@@ -349,6 +352,7 @@ export class RpcClient {
       };
       let timer = setTimeout(late, ms).unref();
       this.requests.set(id, {
+        stands: !interrupt,
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
       });

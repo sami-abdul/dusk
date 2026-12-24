@@ -1950,6 +1950,99 @@ describe('The connection to another machine in its last days', () => {
     expect(studio.knows(first)).toBe(true);
   });
 
+  it('is left as it is by a T3 that gives a shorter one', async () => {
+    const { studio, pass, codes, goesOn } = await lastDays();
+    studio.state.sessionSeconds = 2 * DAY;
+    await pass();
+    expect(codes()).toBe(1);
+    await goesOn();
+  });
+
+  it('lets a reply that is on its way arrive first', async () => {
+    const { dusk, studio, first, pass, codes } = await lastDays();
+    const { until, settle } = held(), { sockets } = studio.state;
+    studio.state.commandGate = until;
+    const reply = dusk.reply('studio');
+    await vi.waitFor(() => expect(studio.state.sent).toHaveLength(1), PATIENT);
+    const passed = pass();
+    await vi.waitFor(() => expect(codes()).toBe(1), PATIENT);
+    await new Promise((resolve) => { setTimeout(resolve, 300); });
+    expect(studio.state.sockets).toBe(sockets);
+    settle();
+    expect((await reply).status).toBe(200);
+    await passed;
+    await dusk.until('studio', 'connected');
+    expect(studio.state.sockets).toBe(sockets + 1);
+    studio.endSessions(first);
+    expect(await dusk.stands('studio')).toMatchObject({ state: 'connected' });
+  });
+
+  it('is not used when the person ends the one before while a reply is still on its way', async () => {
+    const { dusk, studio, first, pass, codes } = await lastDays();
+    studio.state.commandGate = new Promise(() => undefined);
+    const reply = dusk.reply('studio');
+    await vi.waitFor(() => expect(studio.state.sent).toHaveLength(1), PATIENT);
+    const { verifySession } = transport;
+    let waits = false;
+    vi.spyOn(transport, 'verifySession').mockImplementation(async (to, session, signal) => {
+      const scopes = await verifySession(to, session, signal);
+      waits ||= codes() === 1 && session.token === first.token;
+      return scopes;
+    });
+    const passed = pass();
+    await vi.waitFor(() => expect(waits).toBe(true), PATIENT);
+    studio.endSessions(first);
+    await passed;
+    expect((await reply).status).not.toBe(200);
+    await dusk.until('studio', 'refused');
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('Studio'));
+  });
+
+  it.each<[string, (all: LastDays) => void]>([
+    ['its answer never arrived', loseAnswer],
+    ['it may do less', ({ studio }) => { studio.state.withheld = ['orchestration:operate']; }],
+  ])('is named by a disconnect when nobody uses it, because %s', async (_, does) => {
+    vi.spyOn(os, 'hostname').mockReturnValue('Laptop');
+    const all = await lastDays();
+    // The next one has the name this computer goes by now.
+    vi.mocked(os.hostname).mockReturnValue('Workshop');
+    does(all);
+    await all.pass();
+    expect(all.codes()).toBe(1);
+    expect((await all.dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('Studio', `${BRAND.name} on Laptop or ${BRAND.name} on Workshop`));
+  });
+
+  it('counts at once at an address that refused the one before', async () => {
+    vi.spyOn(os, 'hostname').mockReturnValue('Workshop');
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE, LAN]);
+    // Tailscale and the LAN were paired one by one for reading alone, and T3 there ended the one on the LAN.
+    const { token } = studio.signIn(['orchestration:read']);
+    studio.endSessions({ token });
+    studio.auth.expiresAt = Date.now() + 3 * DAY * 1000;
+    stored(d.dbPath, studio, REPLIES.slice(0, 1), { tailscale: TAILSCALE, lan: LAN }, { lan: { ...studio.auth, token } });
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    await dusk.until('studio', 'read_only');
+    const health = async () => Object.fromEntries((await dusk.environment('studio'))!.routes.map((route) => [route.kind, route.health]));
+    await vi.waitFor(async () => expect(await health()).toEqual({ tailscale: 'healthy', lan: 'unauthorized' }), PATIENT);
+    await dusk.environments.checkLocal();
+    expect(studio.state.codesTried).toHaveLength(1);
+    expect((await health()).lan).not.toBe('unauthorized');
+    expect((await dusk.call('DELETE', '/studio')).body.note).toContain(`${BRAND.name} on Workshop`);
+  });
+
+  it('is named by a disconnect also when the person ended the one before while T3 there made it', async () => {
+    const { dusk, studio, first, pass, codes } = await lastDays();
+    const { until, settle } = held();
+    studio.state.tradeGate = until;
+    void vi.waitFor(() => expect(codes()).toBe(1), { ...PATIENT, interval: 5 }).then(() => { studio.endSessions(first); settle(); });
+    await pass();
+    await dusk.until('studio', 'refused');
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('Studio'));
+  });
+
   it.each<[string, (studio: StandIn) => void]>([
     ['may do less', ({ state }) => { state.withheld = ['orchestration:operate']; }],
     ['is refused', (studio) => {
@@ -1991,6 +2084,29 @@ describe('The connection to another machine in its last days', () => {
     expect([d.laptop.state.pairClientAsked.length, codes()]).toEqual([3, 1]);
     expect(studio.auth.token).not.toBe(first.token);
     await dusk.until('studio', 'connected');
+  });
+
+  it.each<[string, (all: LastDays) => unknown]>([
+    ['code', ({ d }) => { d.laptop.state.links[0].refuses = 'refused'; }],
+    ['check', ({ d }) => onCode(() => d.net.shut(TAILSCALE))],
+    ['trade', loseAnswer],
+    ['check', ({ studio }) => { studio.state.withheld = ['orchestration:operate']; }],
+  ])('says in the log how far one came that failed, and not which machine it is: %s', async (step, does) => {
+    const warned = vi.spyOn(console, 'warn').mockReturnValue();
+    const all = await lastDays();
+    does(all);
+    await all.pass();
+    expect(warned.mock.calls).toEqual([[`[machines] a connection was not renewed. It stopped at: ${step}`]]);
+  });
+
+  it('says nothing in the log when it worked, or when the person came in between', async () => {
+    const warned = vi.spyOn(console, 'warn').mockReturnValue();
+    const renewed = await lastDays();
+    await renewed.pass();
+    const cut = await lastDays();
+    onCode(() => cut.dusk.call('DELETE', '/studio'));
+    await cut.pass();
+    expect([renewed.codes(), cut.codes(), warned.mock.calls]).toEqual([1, 0, []]);
   });
 
   it('is tried once a day after that machine took a code, because T3 there lists the session of each', async () => {
@@ -2235,6 +2351,17 @@ describe('The connection to another machine in its last days', () => {
     await pass();
     await dusk.until('studio', 'connected');
     expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('Studio', `${BRAND.name} on Workshop or ${BRAND.name} on Laptop`));
+  });
+
+  it('is named by a disconnect no longer than T3 there lists it', async () => {
+    const { dusk, studio, pass } = await lastDays();
+    await pass();
+    await dusk.until('studio', 'connected');
+    // The one before is over by itself, and the person ends this one.
+    later(4 * DAY * 1000);
+    studio.endSessions();
+    await dusk.until('studio', 'refused');
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBeNull();
   });
 });
 

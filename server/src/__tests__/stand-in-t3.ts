@@ -264,6 +264,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     shellDelayMs: 0,
     /** Holds that snapshot until it settles, when a test sets it. */
     shellGate: null as Promise<void> | null,
+    /** Holds the answer to a message or a start until it settles, when a test sets it. */
+    commandGate: null as Promise<void> | null,
     /** Ends each new connection at once and answers everything else, as behind a proxy that passes no sockets. */
     hangsUp: false,
     /** The machines this T3 links to. */
@@ -853,7 +855,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         state.loses = null;
         const answer = loses !== 'command' && (tag === LAUNCH ? launch(payload) : take(payload));
         if (loses === 'reason') return exit(fail('OrchestrationV2ThreadLaunchError', { message: 'Failed to launch thread' }));
-        return answer && !loses ? exit(answer) : client.terminate();
+        if (!answer || loses) return client.terminate();
+        return void (state.commandGate ? state.commandGate.then(() => exit(answer)) : exit(answer));
       }
       const { threadId } = payload;
       if (threadId && !['list', 'archived'].includes(threads.get(threadId)?.place ?? '')) {
