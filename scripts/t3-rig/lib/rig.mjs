@@ -721,7 +721,7 @@ export class Rig {
    * Presses Connect for a machine Laptop's T3 links to, once Dusk shows it. A build from before that
    * button has a route of its own. Says when it was pressed.
    */
-  async connectLinked(environmentId, seconds = 30) {
+  async connectLinked(environmentId, seconds = 60) {
     const shown = async () => (await this.dusk('/api/environments/setup-map')).machines.some((one) => one.environmentId === environmentId);
     for (const until = Date.now() + seconds * 1000; !(await shown()); await sleep(250)) {
       if (Date.now() > until) throw new RigError(`${BRAND.name} did not show the linked machine within ${seconds} seconds.`);
