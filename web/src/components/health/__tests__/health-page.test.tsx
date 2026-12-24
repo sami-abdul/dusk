@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type FC } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -6,7 +6,7 @@ import {
   type ConnectorSetupResponse, type DashboardSnapshot, type HealthCheck, type MachineHealth, type T3Health, type T3Plans, type WhatsAppStatusResponse,
 } from '@dusk/shared';
 import { HealthPage, HealthView } from '@/components/HealthView';
-import { call, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, call, click, findAll, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { coverageWords } from '@/components/T3CoverageBanner';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { HealthStrip } from '../HealthStrip';
@@ -239,6 +239,18 @@ describe('what the page reads on its own', () => {
     expect(ask).toHaveBeenCalledTimes(2);
     await set({ at: 'three', lost: false });
     expect(ask).toHaveBeenCalledTimes(3);
+  });
+
+  it('opens the tools at the row of the one that needs the person', async () => {
+    const openSettings = vi.fn();
+    const { view } = await mount(() => HealthPage({
+      snapshot: snapshot({ health: [check({ id: 'connector:linear', name: 'Linear', state: 'broken', summary: 'Linear HTTP 401' })], t3: t3([], { state: 'missing' }) }),
+      lostSince: null, reads: reads(), nowMs: NOW, onCheckNow: () => {}, onOpenSettings: openSettings,
+    }));
+    for (const { type, props } of findAll(view(), (el) => el.props.entry !== undefined)) {
+      await click(byAttr((type as FC)(props), 'data-health-fix'));
+    }
+    expect(openSettings.mock.calls).toEqual([['connections', undefined], ['connectors', 'linear']]);
   });
 
   it('reads the plans again when T3 on this computer comes back, also while another machine stayed connected', async () => {

@@ -260,14 +260,15 @@ describe('machines, tools and plans', () => {
       service('linear', { status: 'expired' }),
       service('jira', { intake: { state: 'reading', line: 'Reading your issues' } as ConnectorSetupService['intake'] }),
       service('plane', { intake: { state: 'failed', line: 'Plane did not answer' } as ConnectorSetupService['intake'] }),
-      service('gitlab', { status: 'error' }),
+      service('gitlab', { status: 'error', intake: { state: 'read', line: '3 issues assigned to you' } as ConnectorSetupService['intake'] }),
       service('slack', { status: 'not_connected' as ConnectorSetupService['status'], usedBy: ['Claude Code'] }),
     ), null);
     expect(rows.map((row) => [row.id, row.state, row.tone])).toEqual([
       ['github', 'Connected', 'ok'], ['linear', 'Connect again', 'high'], ['jira', 'Reading', 'neutral'],
-      ['plane', 'Does not answer', 'high'], ['gitlab', 'Does not answer', 'high'],
+      ['plane', 'Does not answer', 'high'], ['gitlab', 'Connected', 'neutral'],
     ]);
     expect(rows[0].line).toBe('7 issues assigned to you');
+    expect(rows[4].line).toBe('The last check of this account did not work.');
   });
 
   it('lists WhatsApp once chats are chosen, and as good only while they can be read', () => {

@@ -7,6 +7,7 @@ import {
 } from '@dusk/shared/types';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { isSetupService } from './api-keys.js';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry, isKnownConnectorId } from './catalog.js';
 import type { ConnectorHealthMonitor } from './health-monitor.js';
 import {
@@ -23,7 +24,6 @@ import {
   type OutboundSendGuard,
 } from './send-guard.js';
 import type { ConnectorStore } from './store.js';
-import { isValidT3ServerName, type T3McpReuseService } from './t3-mcp-reuse.js';
 import type { EncryptedTokenStore } from './token-store.js';
 import type {
   ConnectorHealthResponse,
@@ -51,11 +51,16 @@ export interface ConnectorRouteDeps {
   connectorStore: ConnectorStore;
   tokenStore: EncryptedTokenStore;
   oauthManager: OAuthPkceManager;
-  t3McpReuse: T3McpReuseService;
   healthMonitor: ConnectorHealthMonitor;
   sendGuard: OutboundSendGuard;
   deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
   onConnected?: (connectorId: string) => void;
+  /** Called after the person chose which workspace an account's items go to. */
+  onRouted?: (connectorId: string) => void;
+  /** Called after the person had an account checked and its service answered. */
+  onChecked?: (connectorId: string) => void;
+  /** The workspace that takes what no other one claims. */
+  defaultWorkspaceId?: () => string;
   defaultOrigin: string;
 }
 
@@ -70,13 +75,6 @@ const oauthStartSchema = z
   .object({
     redirectUri: z.string().min(1).max(2048).optional(),
     scopes: z.array(z.string().min(1).max(200)).max(24).optional(),
-  })
-  .strict();
-
-const t3ToggleSchema = z
-  .object({
-    enabled: z.boolean(),
-    routing: routingPatchSchema.optional(),
   })
   .strict();
 
@@ -234,7 +232,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
     const tokenless = !tokenMeta.hasToken && state?.authMode != null && TOKENLESS_AUTH_MODES.has(state.authMode);
     if (tokenMeta.hasToken && tokenMeta.isExpired) {
       status = 'expired';
-    } else if (!tokenMeta.hasToken && !tokenless && status === 'connected') {
+    } else if (!tokenMeta.hasToken && !tokenless && (status === 'connected' || status === 'error')) {
       status = 'expired';
     }
 
@@ -248,6 +246,8 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
       scopeDetails: entry.scopeDetails.map((s) => ({ ...s })),
       sendPolicy: entry.sendPolicy,
       oauthConfigured: deps.oauthManager.isOAuthConfigured(entry.id),
+      connectable: deps.setup.methods(entry.id).length > 0,
+      readable: isSetupService(entry.id),
       clientIdEnvVar: entry.oauth.clientIdEnvVar,
       status,
       accountLabel: accountName(tokenMeta.accountLabel ?? state?.accountLabel ?? null, authMode),
@@ -275,18 +275,17 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
 }
 
 export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRouteDeps): void {
-  // GET /api/connectors — full catalog + connection status + live probe badges + Tier A + Tier C + privacy policy
+  // GET /api/connectors: every tool with its account and the workspaces chosen for it, and servers from older versions
   app.get('/api/connectors', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     deps.healthMonitor.scanAllConnectors();
-    const t3Bridge = await deps.t3McpReuse.listServers();
     const overview: ConnectorsOverviewResponse = {
       privacy: CONNECTOR_PRIVACY_POLICY,
-      t3Bridge,
       connectors: buildPublicConnectorItems(deps),
       remoteMcps: deps.connectorStore.listRemoteMcpServers(),
       dismissedNudges: deps.connectorStore.listDismissedNudges(),
       healthAlerts: deps.healthMonitor.listRecoveryAlertCards(),
+      defaultWorkspaceId: deps.defaultWorkspaceId?.() ?? null,
     };
     return overview;
   });
@@ -361,10 +360,8 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         error: query.error,
         errorDescription: query.error_description,
       });
-      if (result.authMode !== 'local_demo') {
-        deps.setup.holdFileKey(result.connectorId);
-        deps.onConnected?.(result.connectorId);
-      }
+      deps.setup.holdFileKey(result.connectorId);
+      deps.onConnected?.(result.connectorId);
 
       const accept = String(req.headers.accept ?? '').toLowerCase();
       const wantsHtml =
@@ -441,10 +438,11 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       return reply.code(404).send({ error: `Unknown connector: ${id}`, code: 'UNKNOWN_CONNECTOR' });
     }
     const probe = await deps.healthMonitor.probeConnector(id);
+    if (probe.status !== 'error') deps.onChecked?.(id);
     return { ok: probe.ok, probe } satisfies ConnectorProbeResponse;
   });
 
-  // PATCH /api/connectors/:id/routing — assigns connector (Tier A/B/C) to specific workspaces or `all`
+  // PATCH /api/connectors/:id/routing: which workspaces an account's items go to, or `all`
   app.patch('/api/connectors/:id/routing', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { id } = req.params as { id: string };
@@ -453,12 +451,6 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     let connectorKey: string;
     if (isKnownConnectorId(id)) {
       connectorKey = id;
-    } else if (id.startsWith('t3:')) {
-      const serverName = id.slice(3);
-      if (!isValidT3ServerName(serverName)) {
-        return reply.code(400).send({ error: 'Invalid T3 MCP server key' });
-      }
-      connectorKey = `t3:${serverName}`;
     } else if (id.startsWith('remote:')) {
       const remoteId = id.slice(7);
       if (!deps.connectorStore.getRemoteMcpServer(remoteId)) {
@@ -477,19 +469,8 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       mode,
       body.workspaceIds ?? []
     );
+    if (isKnownConnectorId(id)) deps.onRouted?.(id);
     return { ok: true, connectorId: id, connectorKey, routing };
-  });
-
-  // POST /api/connectors/t3-mcp/:name/toggle — 1-tap Tier A paired-T3 MCP reuse toggle
-  app.post('/api/connectors/t3-mcp/:name/toggle', async (req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    const { name } = req.params as { name: string };
-    const body = t3ToggleSchema.parse(req.body ?? {});
-    if (!isValidT3ServerName(name)) {
-      return reply.code(400).send({ error: 'Invalid T3 MCP server name' });
-    }
-    const server = await deps.t3McpReuse.toggleServer(name, body.enabled, body.routing);
-    return { ok: true, server };
   });
 
   // POST /api/connectors/mcp/remote — Tier C Remote OAuth MCP registration

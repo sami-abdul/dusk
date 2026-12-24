@@ -10,14 +10,14 @@ export type {
   ConnectorPrivacyPolicy, ConnectorProbeResponse, ConnectorProbeResult, ConnectorPublicItem,
   ConnectorRecoveryAlertCard, ConnectorScopeDetail, ConnectorSendPolicy, ConnectorsOverviewResponse,
   ConnectorSetupResponse, ConnectResponse,
-  DiscoveredT3McpServer, DismissNudgeResponse, McpImportPreviewResponse, McpImportPreviewResult,
-  McpImportPreviewServer, OAuthStartResponse, OAuthStartResult, RemoteMcpTransport, T3McpBridge, T3McpReuseEntry,
-  WorkspaceRoute, WorkspaceRouteMode,
+  DismissNudgeResponse, McpImportPreviewResponse, McpImportPreviewResult,
+  McpImportPreviewServer, OAuthStartResponse, OAuthStartResult, RemoteMcpTransport, WorkspaceRoute, WorkspaceRouteMode,
 } from '@dusk/shared/types';
 export type RemoteMcpServerRow = RemoteMcpServer;
 export type ConnectorHealthEventRow = ConnectorHealthEvent;
 
-export type ConnectorTier = 'tier_a' | 'tier_b' | 'tier_c';
+/** An older version also wrote T3's own tools here, as `tier_a`. Nothing reads those rows. */
+export type ConnectorTier = 'tier_b' | 'tier_c';
 
 export interface ConnectorOAuthConfig {
   authorizationUrl: string;
@@ -69,7 +69,7 @@ export interface StoredOAuthToken {
   expiresAt: string | null;
   obtainedAt: string;
   accountLabel: string | null;
-  authMode: 'oauth_pkce' | 'local_demo' | 'api_key';
+  authMode: 'oauth_pkce' | 'api_key';
   /** For `api_key`: settings stored beside the key, such as Plane's workspace. Never secret. */
   settings?: Record<string, string>;
 }
@@ -84,7 +84,7 @@ export interface TokenMetadataSummary {
   expiresAt: string | null;
   obtainedAt: string | null;
   accountLabel: string | null;
-  authMode: 'oauth_pkce' | 'local_demo' | 'api_key' | null;
+  authMode: 'oauth_pkce' | 'api_key' | null;
   isExpired: boolean;
 }
 

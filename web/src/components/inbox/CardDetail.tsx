@@ -193,7 +193,7 @@ export interface CardDetailProps {
   /** Suggests connecting a tool the card mentions, once, until it is connected or dismissed. */
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
-  onOpenConnectors?: () => void;
+  onOpenConnectors?: (toolId: string) => void;
 }
 
 export function buildCardStatusGuard(

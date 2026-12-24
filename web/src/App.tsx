@@ -274,19 +274,23 @@ export function App() {
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
   const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
+  // The tool that a suggestion in the inbox or Health named, for Settings to open at its row.
+  const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
     if (view !== 'settings') {
       setSettingsSection('general');
       setSettingsFocus(null);
+      setToolToConnect(null);
     }
   }, [view]);
-  const openSettingsAt = useCallback((place: SettingsSectionId | 'tidying-plan') => {
+  const openSettingsAt = useCallback((place: SettingsSectionId | 'tidying-plan', toolId: string | null = null) => {
     setSettingsSection(place === 'tidying-plan' ? 'general' : place);
     setSettingsFocus(place === 'tidying-plan' ? place : null);
+    setToolToConnect(toolId);
     setView('settings');
   }, []);
   const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
-  const openConnectors = useCallback(() => openSettingsAt('connectors'), [openSettingsAt]);
+  const openConnectors = useCallback((toolId: string | null) => openSettingsAt('connectors', toolId), [openSettingsAt]);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
@@ -1258,7 +1262,7 @@ export function App() {
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
                     contexts={snapshot.contextVisibility?.contexts}
-                    onOpenConnectors={openConnectors}
+                    onOpenConnectors={() => openConnectors(null)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1279,7 +1283,7 @@ export function App() {
                     syncing={syncing}
                     onSync={() => void handleSync()}
                     onWorkspaceFilter={setWorkspaceFilter}
-                    onOpenConnectors={openConnectors}
+                    onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
                   />
@@ -1305,6 +1309,7 @@ export function App() {
                     key={settingsSection}
                     initialSection={settingsSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
+                    openTool={toolToConnect}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}

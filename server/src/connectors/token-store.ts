@@ -411,7 +411,10 @@ export class EncryptedTokenStore {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('Invalid connector token vault payload');
     }
-    return parsed as Record<string, StoredOAuthToken>;
+    // Older versions stored a made-up account for a tool this computer could not sign in to. It is no
+    // account, so nothing here sees it, and the next save leaves it out.
+    const records = Object.entries(parsed as Record<string, StoredOAuthToken>);
+    return Object.fromEntries(records.filter(([, record]) => String(record?.authMode) !== 'local_demo'));
   }
 
   private loadAll(): Record<string, StoredOAuthToken> {

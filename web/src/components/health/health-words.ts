@@ -287,7 +287,8 @@ export function toolRows(setup: ConnectorSetupResponse | null, whatsapp: WhatsAp
     if (state !== 'connected') return [];
     if (intake?.state === 'failed') return row('Does not answer', 'high', intake.line);
     if (intake?.state === 'reading') return row('Reading', 'neutral', intake.line);
-    if (!intake && service.status === 'error') return row('Does not answer', 'high', 'The last check of this account did not work.');
+    // The words of Settings, but never as good: it has not answered since that check.
+    if (service.status === 'error') return row('Connected', 'neutral', 'The last check of this account did not work.');
     return row('Connected', 'ok', intake?.line ?? service.blurb);
   });
   if (whatsapp?.connected && hasPicks(whatsapp.selection)) {

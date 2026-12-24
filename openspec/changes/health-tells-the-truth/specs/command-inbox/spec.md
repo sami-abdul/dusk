@@ -5,7 +5,7 @@ Health SHALL start with one list of everything that does not work: a tool, an ac
 
 #### Scenario: A key that is refused
 - **WHEN** Linear answers a read with 401
-- **THEN** Health says that Linear does not accept the key, with a button that opens the tools in Settings
+- **THEN** Health says that Linear does not accept the key, with a button that opens Linear's row among the tools in Settings, ready for a new one
 - **AND** it shows neither the status code nor a file name
 
 #### Scenario: A tool that does not answer

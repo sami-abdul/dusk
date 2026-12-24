@@ -1,8 +1,9 @@
 import { OAuthPkceError } from '../connectors/oauth-pkce.js';
-import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
+import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { ConnectorRouteDeps } from '../connectors/routes.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
+import { messageWorkspace } from './cards.js';
 import { connectorCredentialSource } from './credentials.js';
 import { collectLinkedAccounts, fetchLinkedHttp, refusedSummary, runGhApi, type LinkedCollectOptions, type LinkedFeedResult } from './feed.js';
 import { messageReaders } from './messages.js';
@@ -31,8 +32,12 @@ export interface LinkedAccountsProvider {
    * generation the read started on, it files nothing once the account has changed, and returns false.
    */
   reportRefused(connectorId: string, generation?: number): boolean;
+  /** Records that an account answered a read, so a check that failed before says nothing any more. */
+  reportRead(connectorId: string, generation: number): void;
   /** The connector's generation now. A read that started on another one belongs to a gone account. */
   generation(connectorId: string): number;
+  /** Where every message of this account goes. Null for one whose items are filed one by one. */
+  messageWorkspace(connectorId: string, config: Pick<RuntimeConfig, 'workspaces'>): string | null;
 }
 
 export interface LinkedAccountsOptions {
@@ -126,8 +131,15 @@ export function createLinkedAccountsProvider(
       }
       return runtime.healthMonitor.fileRecoveryAlertIfCurrent(connectorId, generation, 'token_revoked', summary);
     },
+    reportRead(connectorId, generation) {
+      runtime.healthMonitor.clearFailedCheck(connectorId, generation);
+    },
     generation(connectorId) {
       return runtime.connectorStore.getGeneration(connectorId);
+    },
+    messageWorkspace(connectorId, config) {
+      if (getConnectorCatalogEntry(connectorId)?.category !== 'client_and_team_comms') return null;
+      return messageWorkspace(config, runtime.connectorStore.getWorkspaceRoute(connectorId));
     },
     // Async, so a throw here, such as an unreadable token vault, rejects instead of ending the caller.
     async collect(config, { only, signal, onRead } = {}) {

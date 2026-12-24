@@ -129,7 +129,7 @@ async function main() {
       await sleep(900);
       // The tidying step goes on once a plan is picked.
       if (step === 4) {
-        await cdp.click('[data-plan]', 'pick a plan for tidying');
+        await cdp.click('[data-onb-tidying] [data-plan]', 'pick a plan for tidying');
         await shot('setup-tidying-light');
       }
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);

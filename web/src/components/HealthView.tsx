@@ -31,7 +31,8 @@ export interface HealthViewProps {
   syncing?: boolean;
   /** Reads every source again. Resolves once the state is new, or once the person was told that it failed. */
   onCheckNow: () => Promise<void> | void;
-  onOpenSettings: (section: FixPlace) => void;
+  /** `tool` names the one whose row the tools open at. */
+  onOpenSettings: (section: FixPlace, tool?: string) => void;
   nowMs?: number;
 }
 
@@ -97,7 +98,7 @@ function EntryRow({ entry, onFix }: { entry: HealthEntry; onFix: HealthViewProps
       )}
       <Words title={entry.title} line={entry.line} />
       {fix && (
-        <Button type="button" size="compact" variant="secondary" className={cn('justify-self-start max-sm:col-start-2', TOUCH)} data-health-fix={fix.to} onClick={() => onFix(fix.to)}>
+        <Button type="button" size="compact" variant="secondary" className={cn('justify-self-start max-sm:col-start-2', TOUCH)} data-health-fix={fix.to} onClick={() => onFix(fix.to, 'tool' in picture ? picture.tool : undefined)}>
           {fix.text}
         </Button>
       )}
