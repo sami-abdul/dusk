@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
+import { linkedItemCard } from '../linked-accounts/cards.js';
 import { AutomationService, inQuestions } from '../services/automation.js';
 import { INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, tidyingProblem, UNREADABLE } from '../services/automation-llm.js';
 
@@ -244,7 +245,8 @@ describe('A tidying run on an Antigravity plan', () => {
     const { env } = started();
     expect(env).toMatchObject({
       HTTPS_PROXY: 'http://proxy.example.test', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_ACP_FORCE_FILE_STORAGE: '1',
-      AGY_CLI_DISABLE_AUTO_UPDATE: 'true', SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0', MISE_CONFIG_DIR: at('home', '.config', 'mise'),
+      AGY_CLI_DISABLE_AUTO_UPDATE: 'true', SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0',
+      MISE_CONFIG_DIR: at('home', '.config', 'mise'), MISE_DATA_DIR: at('home', '.local', 'share', 'mise'),
     });
     expect(Object.keys(env).filter((name) => /^(?:GEMINI|GOOGLE)_/i.test(name))).toEqual([]);
   });
@@ -282,7 +284,7 @@ describe('The Antigravity that a run starts', () => {
 
   it('is the first one on PATH that is new enough, and then T3\'s own', async () => {
     // The editor of the same name, which opens a window, and one that spoils the sign-in it renews.
-    program('editor', { version: 'Antigravity 1.107.0\n0123abc\nx64' });
+    program('editor', { version: '1.107.0\n0123abc\nx64' });
     program('old', { version: '1.5.27' });
     program('newer', { version: 'v1.6.0-nightly.3' });
     vi.stubEnv('PATH', ['editor', 'old', 'newer', 'bin'].map((folder) => at(folder)).join(path.delimiter));
@@ -300,6 +302,11 @@ describe('The Antigravity that a run starts', () => {
     expect(await run()).toEqual({ ok: false, error: 'Tidying needs a newer Antigravity. Update it, then try again.' });
     plan({ config: { binaryPath: at('editor', 'agy') } });
     expect(await run()).toEqual({ ok: false, error: NOT_STARTED });
+    // Of several that will not do, the one that only has to be updated is what the person hears of.
+    plan();
+    fs.rmSync(at(folder), { recursive: true });
+    vi.stubEnv('PATH', [at('old'), at('editor')].join(path.delimiter));
+    expect(await run()).toEqual({ ok: false, error: 'Tidying needs a newer Antigravity. Update it, then try again.' });
     expect([...notes('started', 'old'), ...notes('started', 'editor')]).toEqual([]);
   });
 
@@ -327,8 +334,8 @@ describe('An Antigravity plan', () => {
   it.each<[string, object, RegExp]>([
     ['signs in for a company', { config: { authMethod: 'oauth-business' } }, /^Its sign-in method in T3 is not "Google account"\.$/],
     ['signs in with a key', { config: { authMethod: 'gemini-api-key' } }, /^Its sign-in method in T3 is not "Google account"\.$/],
-    ['sends its requests to a place that T3 keeps secret', secret('GOOGLE_GEMINI_BASE_URL'), /secret variable GOOGLE_GEMINI_BASE_URL\.$/],
-    ['goes through a secret proxy', secret('HTTPS_PROXY'), /secret variable HTTPS_PROXY\.$/],
+    ...['HTTPS_PROXY', 'AGY_ADC_AUTH', 'ANTIGRAVITY_PROJECT_ID', 'GEMINI_BASE_URL', 'GOOGLE_GEMINI_BASE_URL', 'GCLOUD_ACCOUNT', 'CLOUDSDK_CORE_ACCOUNT', 'CLOUD_CODE_URL']
+      .map((name): [string, object, RegExp] => [`needs the secret ${name}`, secret(name), new RegExp(`^Only T3 can read its secret variable ${name}\\.$`)]),
   ])('is named with the reason when it %s', (_what, instance, reason) => {
     plan(instance);
     expect(why()?.reason).toMatch(reason);
@@ -351,7 +358,7 @@ describe('An Antigravity plan', () => {
     });
 });
 
-describe('Conversations that are too long for one question', () => {
+describe('What is too long for one question', () => {
   /** Two others wrote in it, so a plan may say whether it is answered. */
   function waiting(store: Store, id: string, text = 'The draft is with the printer.') {
     store.db.prepare(`insert into comms_items(id, workspace, channel, direction, state, contact, subject, preview, full_text,
@@ -371,12 +378,17 @@ describe('Conversations that are too long for one question', () => {
     expect(sizes(10, 300_000, 10, 10)).toEqual(['0', '1', '2 3']);
   });
 
-  it('stay on the list, and the others are looked at all the same', async () => {
+  function tidying() {
     const store = new Store(':memory:');
     const settings = { ...loadConfig(dir), ...config(), vaultDir: '', wattsonDir: '', operatorNames: ['Operator'],
       workspaces: [{ id: 'tools', label: 'Tools', threadTitlePatterns: [], commsFilePatterns: [] } as never] };
     const automation = new AutomationService(store, settings, () => {});
     automation.update({ provider: 'google', model: 'gemini-4-neon' }, { profile: t3ProfileOnDisk(settings) });
+    return { store, automation };
+  }
+
+  it('stay on the list, and the others are looked at all the same', async () => {
+    const { store, automation } = tidying();
     waiting(store, 'long', 'é'.repeat(4000));
     waiting(store, 'short');
     program('bin', { answer: { resolvedIds: ['short'] } });
@@ -384,5 +396,22 @@ describe('Conversations that are too long for one question', () => {
     expect(asked()).toEqual([expect.stringContaining('"id":"short"')]);
     expect(asked()[0]).not.toContain('"id":"long"');
     expect(store.listComms().filter((item) => item.state === 'needs_reply').map((item) => item.id)).toEqual(['long']);
+  });
+
+  it('nor do the asks of one thread keep those of another from it', async () => {
+    const { store, automation } = tidying();
+    for (const [thread, asks] of [['long', 90], ['short', 1]] as const) {
+      for (const [i, title] of ['Choose the new name', 'Decide the delivery date'].entries()) {
+        const card = linkedItemCard({ url: null, connectorId: 'gitlab', externalId: `${thread}${i}`, reason: 'Decide', title, where: null, from: null,
+          updatedAt: '2026-12-20T09:00:00Z' } as never, 'tools', `2026-12-20T09:0${i}:00Z`);
+        store.upsertCard({ ...card, threadId: thread, kind: 'decision', askMessageId: String(i),
+          items: Array.from({ length: asks }, () => ({ ask: title.padEnd(600, 'é'), defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null })) });
+      }
+    }
+    expect((await automation.run('reconcile_cards')).run).toMatchObject({ status: 'ok', error: null });
+    const ids = (thread: string) => store.listCards('open').filter((card) => card.threadId === thread).map((card) => card.id);
+    expect(ids('long')).toHaveLength(2);
+    expect(asked()).toEqual([expect.stringContaining(ids('short')[0])]);
+    expect(asked()[0]).not.toContain(ids('long')[0]);
   });
 });
