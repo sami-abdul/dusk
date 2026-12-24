@@ -274,16 +274,14 @@ describe.each(WAYS)('the tasks of a project in %s, read with %s', (tracker, way)
 });
 
 describe('the tasks of a project', () => {
-  it('in a team of Linear are those without a project, and one that was archived before anybody finished it is left out', async () => {
-    const issues = [fakeIssue(1, { project: '' }), fakeIssue(2, { project: '', ...done('10') }), fakeIssue(3, { project: '', archived: true }), fakeIssue(4)];
-    for (const way of ['a key', 'a browser sign-in'] as const) {
-      await connect('linear', way, issues);
-      expect(Object.keys((await whole(`linear:linearTeams:${FAKE_TEAM}`))[0]!)).toEqual(['WEB-1', 'WEB-2']);
-      if (way === 'a key') {
-        service.stop();
-        await dusk.close();
-      }
-    }
+  it.each(['a key', 'a browser sign-in'] as const)('in a team of Linear are those without a project, and one that was archived before anybody finished it is left out, with %s', async (way) => {
+    await connect('linear', way, [
+      fakeIssue(1, { project: '' }), fakeIssue(2, { project: '', ...done('10') }), fakeIssue(3, { project: '', archived: true }), fakeIssue(4),
+      // One that is a duplicate of another is no work of its own.
+      fakeIssue(5, { project: '', state: 'Duplicate', stateType: 'duplicate' }), fakeIssue(6, { project: '', state: 'Duplicate', stateType: 'duplicate', archived: true }),
+    ]);
+    const [all] = await whole(`linear:linearTeams:${FAKE_TEAM}`);
+    expect(Object.values(all!).map(({ issueKey, stateGroup }) => [issueKey, stateGroup])).toEqual([['WEB-1', 'started'], ['WEB-2', 'completed'], ['WEB-5', 'cancelled'], ['WEB-6', 'cancelled']]);
   });
 
   it('come page by page, and are read once more when the list moves meanwhile', async () => {

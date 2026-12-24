@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Task Says What It Is Part Of And When
-Each task of Linear and Plane SHALL carry the ID of the task it is a step of, its milestone in Linear or its module in Plane, and when it was made, begun and done, as far as the tracker says so. This SHALL hold with a key and with a browser sign-in, and the ID of a task SHALL be the same with both. A cancelled task SHALL carry no day on which it was done. A task SHALL never be left out because one of these is missing or odd.
+Each task of Linear and Plane SHALL carry the ID of the task it is a step of, its milestone in Linear or its module in Plane, and when it was made, begun and done, as far as the tracker says so. This SHALL hold with a key and with a browser sign-in, and the ID of a task SHALL be the same with both. A cancelled task SHALL carry no day on which it was done, and one that Linear marks as a duplicate SHALL count as cancelled. A task SHALL never be left out because one of these is missing or odd.
 
 #### Scenario: A step of a larger task
 - **WHEN** Linear or Plane says that a task is a step of another one

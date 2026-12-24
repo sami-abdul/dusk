@@ -12,5 +12,5 @@
 
 ## 3. Before it is called done
 
-- [ ] 3.1 A command that says how many tasks each project has, whole or not, as counts only
+- [x] 3.1 A command that says how many tasks each project has, whole or not, as counts only
 - [ ] 3.2 The whole suite on GitHub, and the review loop
