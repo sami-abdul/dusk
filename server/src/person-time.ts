@@ -24,11 +24,11 @@ export function momentOf(wall: number, offsetAt = personOffsetMs): number {
   return wall - offsetAt(wall - offsetAt(wall));
 }
 
-/** The first moment of the year 10000. A time from there on has five digits for its year and sorts before every other. */
-const YEAR_10000 = Date.UTC(10_000);
+/** The latest moment that counts for something that already came. The day leaves room for a clock in another zone. */
+export const latestTime = (): number => Date.now() + 24 * 3_600_000;
 
-/** A time that came from outside, as an ISO text. Null for one that no date with four digits for its year can say. */
-export const isoTime = (ms: number): string | null => (ms >= 0 && ms < YEAR_10000 ? new Date(ms).toISOString() : null);
+/** When something came, as an ISO text, by a time from outside. Null for a time that no calendar has, and for one still to come. */
+export const isoTime = (ms: number): string | null => (ms > 0 && ms <= latestTime() ? new Date(ms).toISOString() : null);
 
 /** The clock where the person is, such as `18:05`. */
 export const personClock = (at: number): string => new Date(at + personOffsetMs(at)).toISOString().slice(11, 16);

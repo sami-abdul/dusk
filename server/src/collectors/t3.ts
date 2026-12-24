@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
-import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
+import {
+  classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, NON_ROOT_THREAD_PREFIXES, type ThreadOrigin,
+} from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
@@ -2659,6 +2661,9 @@ const OPEN_ITEM_STATES = `('pending', 'running', 'waiting')`;
 /** Words a published ask, draft or closing block carries. GLOB, unlike LIKE, matches case. */
 const ASK_MARKERS = ['*Draft for*', '*NEEDS YOU*', '*FAILED*', '*DONE*', '*[[]Re: *'];
 
+/** Leaves out T3's own threads for what agents hand on. They can be most of all threads, and nothing in them is an ask. */
+export const listedThreadSql = (id: string) => NON_ROOT_THREAD_PREFIXES.map((prefix) => `${id} NOT LIKE '${prefix}%'`).join(' AND ');
+
 /**
  * Rows an open, snoozed or hidden card or a pending draft rests on, read by key in the fingerprint:
  * the request items behind runtime cards and the messages behind asks and drafts.
@@ -2707,7 +2712,8 @@ function watchedIdList(ids: readonly string[]): string {
 /**
  * One row that changes whenever T3 writes something an ask, a closed ask or a running thread depends
  * on, and stays the same while threads only work: T3 bumps a thread's time and adds tool calls on
- * every step. Its parts, each read through an index T3 keeps:
+ * every step. What agents hand on to threads of T3's own counts for none of it. Its parts, each read
+ * through an index T3 keeps:
  * - runs: each queued or active run and its state, so a run that starts, fails or is interrupted shows;
  * - newest_run: the newest run row;
  * - requests: each open approval, question, secret request and user message, so one answered or
@@ -2732,25 +2738,27 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
   const markers = ASK_MARKERS.map((glob) => `m.payload_json GLOB '${glob}'`).join(' OR ');
   return `SELECT ${T3_CHANGE_MARK_TAG}
   (SELECT COALESCE(group_concat(rowid || ' ' || status), '') FROM orchestration_v2_projection_runs
-    WHERE status IN ${ACTIVE_RUN_STATES}) AS runs,
-  (SELECT COALESCE(MAX(rowid), 0) FROM orchestration_v2_projection_runs) AS newest_run,
+    WHERE status IN ${ACTIVE_RUN_STATES} AND ${listedThreadSql('thread_id')}) AS runs,
+  COALESCE((SELECT rowid FROM orchestration_v2_projection_runs WHERE ${listedThreadSql('thread_id')}
+    ORDER BY rowid DESC LIMIT 1), 0) AS newest_run,
   (SELECT COALESCE(group_concat(rowid || ' ' || status || ' ' || length(turn_item_id)), '')
-    FROM orchestration_v2_projection_turn_items WHERE status IN ${OPEN_ITEM_STATES}
+    FROM orchestration_v2_projection_turn_items WHERE status IN ${OPEN_ITEM_STATES} AND ${listedThreadSql('thread_id')}
     AND +type IN ('secret_request', 'user_input_request', 'approval_request', 'user_message')) AS requests,
   (SELECT COALESCE(group_concat(i.rowid), '') FROM orchestration_v2_projection_turn_items i
-    WHERE i.status IN ${OPEN_ITEM_STATES} AND +i.type = 'assistant_message'
+    WHERE i.status IN ${OPEN_ITEM_STATES} AND +i.type = 'assistant_message' AND ${listedThreadSql('i.thread_id')}
     AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
       WHERE r.run_id = i.run_id AND r.status IN ${ACTIVE_RUN_STATES})) AS late_final,
   (SELECT COALESCE((SELECT m.rowid FROM orchestration_v2_projection_messages m
-    WHERE NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+    WHERE ${listedThreadSql('m.thread_id')} AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
       WHERE r.run_id = m.run_id AND r.status IN ${ACTIVE_RUN_STATES})
     ORDER BY m.rowid DESC LIMIT 1), 0)) AS newest_message,
   (SELECT COALESCE(MAX(m.updated_at), '') || ' ' || COUNT(*) FROM orchestration_v2_projection_runs r
     JOIN orchestration_v2_projection_messages m ON m.run_id = r.run_id
-    WHERE r.rowid > (SELECT COALESCE(MAX(rowid), 0) - 30 FROM orchestration_v2_projection_runs)
+    WHERE r.rowid IN (SELECT rowid FROM orchestration_v2_projection_runs WHERE ${listedThreadSql('thread_id')}
+      ORDER BY rowid DESC LIMIT 30)
     AND r.status NOT IN ${ACTIVE_RUN_STATES}) AS recent_runs,
   (SELECT COALESCE(MAX(updated_at), '') || ' ' || COUNT(*) FROM orchestration_v2_projection_messages
-    WHERE role = 'user') AS user_messages,
+    WHERE role = 'user' AND ${listedThreadSql('thread_id')}) AS user_messages,
   (SELECT COUNT(*) || ' ' || total(archived_at IS NOT NULL) || ' ' || total(deleted_at IS NOT NULL)
     || ' ' || total(length(title)) || ' ' || total(unicode(title)) || ' ' || total(unicode(substr(title, -1)))
     || ' ' || total(unicode(substr(title, length(title) / 2 + 1, 1)) * unicode(substr(thread_id, -1)))
@@ -2758,13 +2766,13 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.unsettledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledOverride'), '')))
-    FROM orchestration_v2_projection_threads) AS threads,
+    FROM orchestration_v2_projection_threads WHERE ${listedThreadSql('thread_id')}) AS threads,
   (SELECT COALESCE(group_concat(m.rowid || ' ' || COALESCE(m.updated_at, '') || ' ' || length(m.payload_json) || ' '
     || COALESCE((SELECT group_concat(i.status) FROM orchestration_v2_projection_turn_items i
       WHERE i.run_id = m.run_id AND +i.type = 'assistant_message'
       AND json_extract(i.payload_json, '$.messageId') = m.message_id), '-')), '')
     FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_messages m ON m.run_id = r.run_id
-    WHERE r.status IN ${ACTIVE_RUN_STATES} AND m.role = 'assistant' AND (${markers})) AS active_asks,
+    WHERE r.status IN ${ACTIVE_RUN_STATES} AND ${listedThreadSql('r.thread_id')} AND m.role = 'assistant' AND (${markers})) AS active_asks,
   ${items ? `(SELECT COUNT(*) || ' ' || COALESCE(group_concat(turn_item_id || ' ' || status || ' '
     || COALESCE(updated_at, '') || ' ' || length(payload_json)), '') FROM (SELECT * FROM orchestration_v2_projection_turn_items
     WHERE turn_item_id IN (${items}) ORDER BY turn_item_id))` : `''`} AS watched_items,
@@ -3069,6 +3077,8 @@ const T3_CHANGE_MARK_COLUMNS = [
 
 /** How long answers kept against an unchanged fingerprint are reused before everything is read again. */
 export const T3_KEPT_READ_MAX_AGE_MS = 5 * 60_000;
+/** Stands for a fingerprint that is still being read, in one start with the first of the answers. */
+export const T3_MARK_TO_COME = 'to come';
 
 /**
  * Answers of T3 history reads kept against one fingerprint. They are reused while the fingerprint
@@ -3118,6 +3128,11 @@ export class T3KeptReads {
     this.owed = false;
   }
 
+  /** The fingerprint that was to come is here. Without one these answers are good only until T3 writes something. */
+  named(mark: string | null): void {
+    if (mark !== null && this.mark === T3_MARK_TO_COME) this.mark = mark;
+  }
+
   /** These answers are used with rows read at `at`, so all of them are read again when those are. */
   goWith(at: number): void {
     this.oldest = Math.min(this.oldest, at);
@@ -3155,15 +3170,18 @@ export function withT3KeptReads<T>(kept: T3KeptReads | null, fn: () => Promise<T
 /**
  * The fingerprint of what T3's asks depend on, keyed with the reader, database file and profile it
  * was read from. Null when it cannot be read, or comes back without every part: the caller counts
- * that as a change and reads everything.
+ * that as a change and reads everything. `along` reads it in one start with the answers it is to stand
+ * for, and gives null when that cannot be: read by itself at the same time it could be newer than they are.
  */
-export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3WatchedRows): Promise<string | null> {
+export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3WatchedRows, along = false): Promise<string | null> {
   if (!t3HistoryAvailable(config)) return null;
   const profile = readerProfileKey(config);
   if (!profile) return null;
-  const { rows, error } = await withT3KeptReads(null, () =>
-    runT3SqlDetailed<Record<string, unknown>>(config, t3ChangeMarkSql(watched), 1)
-  );
+  const query = t3ChangeMarkSql(watched);
+  const { rows, error } = along
+    ? { rows: await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true }), error: null }
+    : await withT3KeptReads(null, () => runT3SqlDetailed<Row>(config, query, 1));
+  if (!rows) return null;
   const parts = error || rows.length !== 1 ? [] : T3_CHANGE_MARK_COLUMNS.map((column) => rows[0][column])
     .filter((value) => typeof value === 'string' || typeof value === 'number');
   const worked = parts.length === T3_CHANGE_MARK_COLUMNS.length;
@@ -3176,6 +3194,16 @@ interface T3Answer<T> {
   error: string | null;
   stderr: string;
 }
+
+/** Reads in one start with the others of the same moment. Null when this one has to go alone. */
+const readWithOthers = (config: RuntimeConfig, read: Parameters<typeof readTogether>[1], ms = READER_BOUNDS.runMs) =>
+  readTogether(config, read, async (all, maxRows) => {
+    const { rows, error } = await startReader(config, all, maxRows, ms);
+    if (error === null) return rows;
+    // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
+    noteHistoryRead(config, false);
+    return null;
+  });
 
 /**
  * Asks T3's history. A read that names the `columns` of its answer goes in one start of the reader with
@@ -3197,13 +3225,7 @@ async function runT3SqlDetailed<T>(
   const keptKey = `${clampedMaxRows}\0${query}`;
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
-  const together = columns && await readTogether(config, { query, columns, maxRows: clampedMaxRows }, async (all, rows) => {
-    const { rows: answered, error } = await startReader(config, all, rows, ms);
-    if (error === null) return answered;
-    // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
-    noteHistoryRead(config, false);
-    return null;
-  });
+  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows }, ms);
   const answer = together ? { rows: together, error: null, stderr: '' } : await startReader(config, query, clampedMaxRows, ms);
   if (answer.error === null) {
     kept?.set(keptKey, answer.rows);
@@ -7372,9 +7394,7 @@ async function readT3History(
       AND json_extract(t.payload_json, '$.createdBy') = 'user'
       AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
       AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-      AND t.thread_id NOT LIKE 'thread:project:%'
-      AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-      AND t.thread_id NOT LIKE 'thread:subagent:%'
+      AND ${listedThreadSql('t.thread_id')}
       AND NOT ${SETTLED_THREAD_SQL}
       ${titleExclSql}
     ORDER BY CASE

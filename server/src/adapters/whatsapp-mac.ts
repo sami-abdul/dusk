@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp';
-import { isoTime } from '../person-time.js';
+import { isoTime, latestTime } from '../person-time.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
 
 /**
@@ -228,7 +228,7 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
  * archived. Which chats are read at all is decided by their recent activity.
  */
 function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): WhatsAppMessage[] {
-  const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at'];
+  const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at', 'm.ZMESSAGEDATE > ? AS late'];
   const joins: string[] = [];
   if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) select.push('m.ZMESSAGETYPE AS type');
   if (has(columns, 'ZWAMESSAGE', 'ZSTANZAID')) select.push('m.ZSTANZAID AS stanza');
@@ -247,13 +247,22 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
       select.push('pn.ZPUSHNAME AS pushName');
     }
   }
-  const rows = rowsOf(db,
+  const newest = rowsOf(db,
     `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
      WHERE m.ZCHATSESSION = ?
-     ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`, chat.pk, limit);
+     ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`, latestTime() / 1000 - CORE_DATA_EPOCH_S, chat.pk, limit);
+  const rows = newest.filter((row) => !num(row.late)).reverse();
+  // SQLite counts a broken date as later than every other, for good. Its message goes behind the one that was there before
+  // it, and is left out when that one is too old to be among these.
+  const olderExist = rows.length > 0 && newest.length === limit;
+  const isBefore = (a: Row, b: Row) => (a.pk as bigint) < (b.pk as bigint);
+  for (const odd of newest.filter((row) => num(row.late)).sort((a, b) => (isBefore(a, b) ? -1 : 1))) {
+    const at = rows.findLastIndex((row) => isBefore(row, odd));
+    if (at >= 0 || !olderExist) rows.splice(at + 1, 0, odd);
+  }
 
   const messages: WhatsAppMessage[] = [];
-  for (const row of rows.reverse()) {
+  for (const row of rows) {
     const type = num(row.type);
     if (SKIPPED_TYPES.has(type)) continue;
     // Media keeps its note in front of a caption, so a reader knows a photo or voice note came with it.
@@ -354,13 +363,23 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
         key = keyNow();
         const wanted = chatIds === null ? null : new Set(chatIds);
         const conversations: WhatsAppConversation[] = [];
-        for (const chat of readChats(db, columns)) {
+        const chats = readChats(db, columns);
+        let undated = false;
+        for (const chat of chats) {
           if (wanted && !wanted.has(chat.chat.id)) continue;
           const lastMs = chat.chat.lastMessageAt ? Date.parse(chat.chat.lastMessageAt) : NaN;
           if (Number.isFinite(lastMs) && lastMs < sinceMs) continue;
           const messages = readMessages(db, columns, chat, perChat);
-          const recent = messages.some((message) => message.sentAt !== null && Date.parse(message.sentAt) >= sinceMs);
+          const last = messages.at(-1);
+          if (!last) continue;
+          // A broken date does not make the newest message old, as long as its chat or another message has one that can be read.
+          const recent = last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt);
           if (recent) conversations.push({ chat: chat.chat, messages });
+          else undated ||= !last.sentAt;
+        }
+        // When nothing in the file has a date, WhatsApp writes them in another way now. That is no quiet week.
+        if (undated && conversations.length === 0 && !chats.some(({ chat }) => chat.lastMessageAt)) {
+          throw new Error('No message has a date that can be read');
         }
         return conversations;
       });

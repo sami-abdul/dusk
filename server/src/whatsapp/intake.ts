@@ -234,8 +234,10 @@ export class WhatsAppIntake {
       teamMemberNames: this.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [],
     });
     const inbound = commsMessages.findLast((message) => !message.isOperator);
-    // A message can have a date that cannot be read. The one before it says when the chat last moved.
-    const updatedAt = commsMessages.findLast((message) => message.sentAt)?.sentAt ?? chat.lastMessageAt ?? new Date().toISOString();
+    // One whose date cannot be read goes by the message before it. By a later one, each answer would open an archived chat again.
+    const inboundAt = commsMessages.slice(0, commsMessages.indexOf(inbound!) + 1).findLast((message) => message.sentAt)?.sentAt ?? null;
+    // A message can have a date that cannot be read. Then its chat says when it came, or the message before it.
+    const updatedAt = last.sentAt ?? chat.lastMessageAt ?? commsMessages.findLast((message) => message.sentAt)?.sentAt ?? new Date().toISOString();
     return {
       id: itemId(chat.id),
       workspace,
@@ -244,7 +246,7 @@ export class WhatsAppIntake {
       state: attention.state,
       conversationKey: whatsappMacConversationKey(chat.id),
       sourceMessageId: inbound?.id ?? null,
-      lastInboundAt: inbound?.sentAt ?? null,
+      lastInboundAt: inboundAt,
       lastActivityAt: last.sentAt,
       waitReason: attention.waitReason,
       contact: chat.name,
