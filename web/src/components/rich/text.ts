@@ -94,8 +94,8 @@ export function normalizeTypedBullets(body: string): string {
 
 /** The longest text drawn as Markdown. A longer one is a log or a whole file. */
 export const MAX_MARKDOWN_CHARS = 60_000;
-/** A line whose quotes, lists and footnotes stand a hundred deep in each other, or that begins with as many steps of indent. */
-const DEEP_LINE = /^(?:[ \t]{200}|(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\s]+\]:)){100})/m;
+/** A line whose quotes, lists and footnotes stand a hundred deep in each other, or one of a list that has as many steps of indent. */
+const DEEP_LINE = /^(?:[ \t]{200,}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t])|(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\s]+\]:)){100})/m;
 /** Each closing bracket with no opening one before it makes the reader of Markdown look through the whole text. */
 const MAX_LOOSE_BRACKETS = 1_000;
 /** Each block of code gets a frame with buttons of its own. */

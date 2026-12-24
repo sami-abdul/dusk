@@ -42,18 +42,24 @@ describe('a message that is too much for Markdown', () => {
       expect(cost(() => draw(text)), piece).toBeLessThan(400);
     }
     for (const piece of [']', '```\n', '~~~\na\n']) expect(isTooMuchMarkdown(filled(piece, 20_000)), piece).toBe(true);
+    // Word for word, also where a drawn message reads a typed bullet as a list.
+    expect(draw(filled('• one\r\n', 80_000))).toContain('• one\n• one\n');
   });
 
-  it('shows a hundred of its files as cards, and the others as words', () => {
+  it('shows a hundred of its files as cards, and the others in their line', () => {
     for (const piece of [
       '/srv/shots/a.png ', '![a](/srv/shots/a.png) ', '![a](https://a.example/a.png) ', '`/srv/out/a.csv` ', '[a](/srv/out/a.html) ', '/srv/out/a.html\n\n',
     ]) {
       expect(draw(piece.repeat(100)).split('<figure'), piece).toHaveLength(101);
       const markup = draw(`${piece.repeat(400)} the end`);
       expect(markup.split('<figure'), piece).toHaveLength(101);
-      expect(markup.split(/<code>\/srv\/|href="https:\/\/a\.example\/a\.png"/), piece).toHaveLength(301);
+      expect(markup.split(/<code>\/srv\/|data-inline-image/), piece).toHaveLength(301);
       expect(markup, piece).toContain('the end');
     }
+    // A file in a table is never a card, so it takes no place of one.
+    const listing = `| Shot |\n|---|\n${'| ![Step 7](/srv/shots/a.png) |\n'.repeat(120)}\nThe sum: /srv/shots/sum.png`;
+    expect(draw(listing).split('<figure')).toHaveLength(3);
+    expect(draw(listing).split('>Step 7</a>')).toHaveLength(121);
   });
 
   it('is not a message people and agents write', () => {
@@ -62,7 +68,7 @@ describe('a message that is too much for Markdown', () => {
     const quotes = Array.from({ length: 9 }, (_, level) => `${'> '.repeat(9 - level)}answer ${level}`).join('\n');
     const code = `\`\`\`json\n${filled('[[1, 2], [3]],\n', 9_000)}\`\`\``;
     const divider = `${'-'.repeat(400)}\n${'='.repeat(400)}\n${'* '.repeat(40)}\n${'>'.repeat(60)}`;
-    const aligned = `${' '.repeat(150)}right`;
+    const aligned = `\`\`\`\n${' '.repeat(260)}right\n${' '.repeat(300)}\n${'\t'.repeat(210)}\n\`\`\``;
     for (const text of [table, nested, quotes, code, divider, aligned, filled('A sentence of a long report. ', 40_000)]) {
       expect(isTooMuchMarkdown(text), text.slice(0, 40)).toBe(false);
       expect(draw(text)).not.toContain('data-as-written');

@@ -126,29 +126,14 @@ function convertInline(parent: MdNode): void {
 
 /**
  * The most files of one message that become a card. A card of a table or a page asks for its file at
- * once, and hundreds of them are a listing: the files after these stay the words they are.
+ * once, and hundreds of them are a listing: the files after these stay in their line of text.
  */
 const MAX_CARDS = 100;
-
-/** Pass 2: turn the files after the last card back into words. */
-function keepWords(parent: MdNode, cards = { left: MAX_CARDS }): void {
-  if (!parent.children) return;
-  parent.children = parent.children.map((child) => {
-    if (!isMedia(child)) {
-      if (child.type !== 'link') keepWords(child, cards);
-      return child;
-    }
-    if (cards.left-- > 0) return child;
-    const path = child.type === 'image' ? localPathFromUrl(child.url ?? '') : String(child.data?.hProperties?.dataPath);
-    if (path) return { type: 'inlineCode', value: path };
-    return { type: 'link', url: child.url, children: [{ type: 'text', value: child.alt || (child.url ?? '') }] };
-  });
-}
 
 /** Leftovers around a lifted file that are only punctuation: "(", ".", ":" and the like. */
 const PUNCTUATION_ONLY = /^[\s.,;:!?()[\]"'`-]*$/;
 
-function splitParagraph(paragraph: MdNode): MdNode[] {
+function splitParagraph(paragraph: MdNode, cards: { left: number }): MdNode[] {
   const out: MdNode[] = [];
   let run: MdNode[] = [];
   let media: MdNode[] = [];
@@ -172,7 +157,7 @@ function splitParagraph(paragraph: MdNode): MdNode[] {
   };
 
   for (const child of paragraph.children ?? []) {
-    if (isMedia(child)) {
+    if (isMedia(child) && cards.left-- > 0) {
       // Words before a file close as their own paragraph. Blank space between two files is a
       // separator, so the files stay one group.
       if (run.some((n) => !isBlank(n))) flushRun();
@@ -193,17 +178,17 @@ function splitParagraph(paragraph: MdNode): MdNode[] {
   return out;
 }
 
-/** Pass 3: lift media out of paragraphs, so a card never sits inside a line of text. */
-function liftMedia(parent: MdNode): void {
+/** Pass 2: lift media out of paragraphs, so a card never sits inside a line of text. */
+function liftMedia(parent: MdNode, cards = { left: MAX_CARDS }): void {
   if (!parent.children) return;
   const next: MdNode[] = [];
   for (const child of parent.children) {
     if (child.type === 'paragraph') {
-      if (child.children?.some(isMedia)) next.push(...splitParagraph(child));
+      if (child.children?.some(isMedia)) next.push(...splitParagraph(child, cards));
       else next.push(child);
       continue;
     }
-    liftMedia(child);
+    liftMedia(child, cards);
     next.push(child);
   }
   parent.children = next;
@@ -219,7 +204,6 @@ function liftMedia(parent: MdNode): void {
 export function remarkLocalMedia() {
   return (tree: MdNode): void => {
     convertInline(tree);
-    keepWords(tree);
     liftMedia(tree);
   };
 }

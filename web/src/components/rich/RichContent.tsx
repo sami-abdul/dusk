@@ -1,4 +1,4 @@
-import { Component, memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
+import { Component, memo, Suspense, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
@@ -210,7 +210,7 @@ function MediaGroup({ node }: ExtraProps) {
   );
 }
 
-/** An image that could not be lifted to a card (inside a heading or a table cell): a link to it. */
+/** An image that could not be lifted to a card (inside a heading or a table cell, or after many others): a link to it. */
 function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
   const image = resolveImage({ source: String(src ?? ''), alt: alt ?? undefined });
   if (!image.src) return <span>{image.alt}</span>;
@@ -299,15 +299,16 @@ export interface RichContentProps {
  * rendered: it shows as the text it is. So does a whole message that is too much for Markdown.
  */
 export const RichContent = memo(function RichContent({ content, className, compact = false }: RichContentProps) {
-  const source = useMemo(() => normalizeTypedBullets(content.replace(/\r\n?/g, '\n')), [content]);
+  const text = content.replace(/\r\n?/g, '\n');
+  const source = normalizeTypedBullets(text);
   return (
     <div
       data-rich-content
       className={cn('typeset ci-prose min-w-0', compact && 'typeset-compact ci-prose-compact', className)}
     >
-      <MessageBoundary text={source}>
+      <MessageBoundary text={text}>
         {isTooMuchMarkdown(source) ? (
-          <AsWritten text={source} />
+          <AsWritten text={text} />
         ) : (
           <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
             {source}

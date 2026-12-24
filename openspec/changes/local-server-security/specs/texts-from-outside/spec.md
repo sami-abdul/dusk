@@ -2,7 +2,7 @@
 
 ### Requirement: One message never takes the page away
 
-The page draws texts that other people and their agents wrote. An error in the drawing of one message SHALL stay inside that message, which then SHALL show as it was written, and everything around it SHALL stay in use. A text SHALL show as it was written from the start when its marks stand deeper in each other than anybody writes them, when it is as long as a log, or when it holds more blocks of code than a message can. Of the files a message names, a hundred at most SHALL open as cards, and the others SHALL stay words. When a whole view fails, the page SHALL say so there and leave the other views to open.
+The page draws texts that other people and their agents wrote. An error in the drawing of one message SHALL stay inside that message, which then SHALL show as it was written, and everything around it SHALL stay in use. A text SHALL show as it was written from the start when its marks stand deeper in each other than anybody writes them, when it is as long as a log, or when it holds more blocks of code than a message can. Of the files a message names, a hundred at most SHALL open as cards, and the others SHALL stay in their line of text. When a whole view fails, the page SHALL say so there and leave the other views to open.
 
 #### Scenario: Marks thousands deep
 
