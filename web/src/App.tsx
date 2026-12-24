@@ -220,7 +220,7 @@ function NavItem({
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       data-nav={id}
-      className={`relative flex min-w-0 outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+      className={`focus-ring-on-top relative flex min-w-0 transition-colors ${
         row
           ? 'h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-[13px]'
           : 'h-12 w-full flex-col items-center justify-center gap-0.5 rounded-xl text-[10.5px]'
@@ -842,14 +842,14 @@ export function App() {
   );
 
   const handleJumpToComms = useCallback(
-    (commsId: string) => {
+    (commsId: string, tab?: CommsJump['tab']) => {
       if (snapshot) {
         const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
           ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
         if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
-      setCommsJumpRequest({ commsId, nonce: Date.now() });
+      setCommsJumpRequest({ commsId, tab, nonce: Date.now() });
       setView('comms');
     },
     [snapshot, workspaceFilter]
@@ -1396,7 +1396,10 @@ export function App() {
                   <ActivityDrawer
                     open={activityOpen}
                     onClose={() => setActivityOpen(false)}
-                    entries={snapshot.recentAudit}
+                    snapshot={snapshot}
+                    onSelectCard={handleJumpToCard}
+                    // Most entries are of a conversation that was archived just then. With its list named, it opens to be read.
+                    onSelectComms={(commsId) => handleJumpToComms(commsId, 'all')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
