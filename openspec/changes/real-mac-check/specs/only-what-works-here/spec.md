@@ -31,9 +31,9 @@ The command palette SHALL say what a sync reads and what Workstreams shows in wo
 The command palette SHALL find a command by the words of its name, in any order and with words left out, and by other common words for the same thing. A command whose name only mentions a typed word SHALL stand below the commands, cards and threads that the word stands for.
 
 #### Scenario: Typing what is on the screen
-- **WHEN** a person types "activity log" and the palette has the command "Open recent activity log"
+- **WHEN** a person types "activity log" and the palette has the command "Open recent activity"
 - **THEN** the palette shows that command
 
 #### Scenario: A word that a command only mentions
-- **WHEN** Dusk knows a project and a person types "thread", which "Sync all connectors & threads now" mentions, and presses Enter
-- **THEN** the new thread window opens, and no sync starts
+- **WHEN** a card is about recent tabs and a person types "recent", which "Open recent activity" mentions, and presses Enter
+- **THEN** the card opens, and not the activity

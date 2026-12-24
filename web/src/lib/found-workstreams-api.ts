@@ -1,0 +1,48 @@
+import { apiFetch } from './api';
+import type {
+  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamMerge,
+  WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
+} from './types';
+
+const base = '/api/workstreams';
+const at = (...parts: string[]) => [base, ...parts.map(encodeURIComponent)].join('/');
+
+function whole<T extends WorkstreamsAnswer>(answer: T): T {
+  if (!Array.isArray(answer?.groups) || !Array.isArray(answer.workstreams) || !answer.finding || !Array.isArray(answer.tools?.configured)) {
+    throw new Error('Incomplete answer from the server');
+  }
+  return answer;
+}
+
+/** Every change answers with the whole list as it is afterwards. A refused one throws the server's words. */
+async function send(method: 'POST' | 'PATCH', url: string, body: object = {}): Promise<WorkstreamsChanged> {
+  return whole(await apiFetch<WorkstreamsChanged>(url, { method, body: JSON.stringify(body) }));
+}
+
+/** The groups and workstreams, and how far the finding is. `subscribeWorkstreamsFound` says when to read again. */
+export async function readFoundWorkstreams(signal?: AbortSignal): Promise<WorkstreamsAnswer> {
+  return whole(await apiFetch<WorkstreamsAnswer>(base, { signal }));
+}
+
+async function opened<T extends FoundWorkstreamDetail | WorkGroupDetail>(id: string, url: string, signal?: AbortSignal): Promise<T> {
+  const detail = await apiFetch<T>(url, { signal });
+  if (detail?.id !== id || ![detail.waits, detail.tasks, detail.pullRequests].every(Array.isArray)) {
+    throw new Error('Incomplete answer from the server');
+  }
+  return detail;
+}
+
+/** One workstream with what waits in it, its tasks and its pull requests. */
+export const readFoundWorkstream = (id: string, signal?: AbortSignal) => opened<FoundWorkstreamDetail>(id, at(id), signal);
+/** What belongs to a group and to none of its workstreams. */
+export const readWorkGroup = (id: string, signal?: AbortSignal) => opened<WorkGroupDetail>(id, at('groups', id), signal);
+
+/** Looks again. It answers at once, and `finding.state` moves on from there. */
+export const findWorkstreams = () => send('POST', at('find'));
+export const changeWorkstream = (id: string, change: WorkstreamChange) => send('PATCH', at(id), change);
+export const mergeWorkstream = (id: string, into: string) => send('POST', at(id, 'merge'), { into } satisfies WorkstreamMerge);
+export const movePlace = (placeId: string, to: WorkPlaceMove) => send('PATCH', at('places', placeId), to);
+export const makeWorkGroup = (name: string) => send('POST', at('groups'), { name } satisfies WorkGroupMake);
+export const changeWorkGroup = (id: string, change: WorkGroupChange) => send('PATCH', at('groups', id), change);
+/** Takes the last change back, with the `undo` that it answered. */
+export const undoWorkstreams = (undo: string) => send('POST', at('undo'), { undo } satisfies WorkstreamsUndo);
