@@ -11,7 +11,7 @@ Health SHALL start with one list of everything that does not work: a tool, an ac
 #### Scenario: A tool that could not be read
 - **WHEN** a tool cannot be reached, or does not let the sign-in read
 - **THEN** Health says that it could not be read and that Dusk tries again by itself
-- **AND** once that has lasted, a button opens the tool's row in Settings
+- **AND** once a tracker could not be read for a quarter of an hour, a button opens its row in Settings
 
 #### Scenario: A tool that was read only in part
 - **WHEN** GitLab sends a to-do that cannot be read beside others that can

@@ -1,8 +1,8 @@
 # Installs and updates the real program next to a real login service, when a push changes one of the
 # commands and whenever someone asks for it. What it does is in scripts/ci/try-commands.mjs.
 #
-# The answer is the commit status `dusk/commands`. A failure does not make the run red, for the reason
-# in tests.yml.
+# The answer is the commit status `dusk/commands`. A failure does not make the run red, and some pushes are
+# left out, both for the reasons in tests.yml. Whoever asks for a run always gets one.
 name: commands
 
 on:
@@ -36,9 +36,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Only a push to main and a merge are looked at first: they may repeat what has been tested. Every other push
+  # starts at once, and so does a run that somebody starts again.
+  look:
+    if: >-
+      ${{ github.event.repository.visibility == 'public' && github.event_name == 'push' && github.run_attempt == 1 &&
+      (github.ref == 'refs/heads/main' || vars.MERGE_LINE == 'true' &&
+      startsWith(github.event.head_commit.message, 'Merge ') &&
+      !contains(github.event.head_commit.message, 'for the merge line')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      statuses: write
+    outputs:
+      needed: ${{ steps.look.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+          fetch-depth: 0
+      - id: look
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          STATUS_NAME: dusk/commands
+        run: node scripts/ci/look.mjs answer.json
+
   try:
     name: under systemd
-    if: github.event.repository.visibility == 'public'
+    needs: look
+    if: ${{ !cancelled() && needs.look.outputs.needed != 'no' && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
@@ -69,8 +99,8 @@ jobs:
           retention-days: 7
 
   answer:
-    needs: try
-    if: ${{ !cancelled() && github.event.repository.visibility == 'public' }}
+    needs: [look, try]
+    if: ${{ !cancelled() && needs.look.outputs.needed != 'no' && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}

@@ -60,7 +60,7 @@ type MachineCard = InboxCard & { environmentId?: string };
 /** A person's device: its T3, the `t3` command, the networks around it, and Dusk on it. */
 async function desk() {
   const laptop = await standInT3('laptop', cleanup);
-  Object.assign(laptop.state, { label: 'Laptop', capabilities: { peerLinks: true } });
+  laptop.state.label = 'Laptop';
   const root = mkdtempSync(path.join(os.tmpdir(), 'connect-machines-'));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const dir = path.join(root, 'userdata');
@@ -402,7 +402,7 @@ describe('A machine that cannot be connected says why', () => {
     const studio = await d.link('studio', [TAILSCALE], link);
     if (asleep) await studio.close();
     if (hereOff) d.laptop.state.linksOff = true;
-    if (hereOld) d.laptop.state.capabilities = null;
+    if (hereOld) d.laptop.state.capabilities = { peerLinks: true };
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
     await dusk.press('studio');
@@ -423,6 +423,19 @@ describe('A machine that cannot be connected says why', () => {
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
     expect(await dusk.stands('studio')).toEqual({ state: 'asleep', route: null, fix: 'press',
       reason: 'Tailscale is off on this device. Turn it on, or turn on T3 Connect on that machine.' });
+  });
+
+  it('one that T3 here was asked about when it closed: it can be tried again, and nothing calls T3 too old', async () => {
+    const d = await desk();
+    await d.link('studio', [TAILSCALE]);
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    d.laptop.state.linksGate = new Promise<void>(() => undefined);
+    await dusk.press('studio');
+    await vi.waitFor(() => expect(d.laptop.state.calls).toContain('peerLinks.pairClient'), PATIENT);
+    await d.laptop.close();
+    await vi.waitFor(async () => expect((await dusk.stands('studio'))?.state).not.toBe('connecting'), PATIENT);
+    expect(await dusk.stands('studio')).toMatchObject({ reason: 'T3 on this device did not answer. Try again.', fix: 'press' });
   });
 
   it('one that also has a LAN address is asleep, whether or not Tailscale is on here', async () => {
@@ -988,7 +1001,6 @@ describe('The routes of one machine', () => {
   it('take over from each other one by one, and the best comes back', async () => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE, LAN, CONNECT]);
-    studio.state.sessionSeconds = 3600;
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
     await dusk.press('laptop', 'studio');

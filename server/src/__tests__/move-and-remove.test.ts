@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it as test, type TestContext } from 'vitest';
@@ -138,6 +138,15 @@ describe('Moving', () => {
     expect(await refused('server/inside')).toContain('is in the folder that moves.');
     expect(await refused('../nowhere/small')).toBe(`There is no folder ${product.home}/nowhere. Make it first, or name another one.\n`);
     expect(await product.run(other, 'move', '../third', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is not installed here yet') });
+    // While another copy has the port, the login service could not start again, neither there nor here.
+    const copy = path.join(product.home, 'copy');
+    for (const part of ['server/dist', 'data']) fs.mkdirSync(path.join(copy, part), { recursive: true });
+    const running = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', path.join(copy, 'server/dist/start.js')]);
+    t.onTestFinished(() => void running.kill());
+    fs.writeFileSync(path.join(copy, 'data/running.json'), JSON.stringify({ pid: running.pid, url: `http://127.0.0.1:${product.port}` }));
+    expect(await refused('../moved')).toBe(`Small already runs from ${copy}, at port ${product.port}, so this copy could not start from its new folder. ` +
+      'Nothing was changed.\nTo move this one, first stop the other one, with Ctrl+C in its terminal or in the program that started it.\n');
+    running.kill();
 
     const to = path.join(product.home, 'apps/my small');
     expect(await product.works(folder, 'move', '../linked/my small', '--yes')).toContain(`Small is in ${to} now and runs at http://127.0.0.1:${product.port}.`);

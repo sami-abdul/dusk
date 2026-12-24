@@ -39,6 +39,7 @@ export const tidyingFaultSchema = z.object({
       source: z.enum(['t3', 'kit']).nullable(),
       note: z.string().nullable(),
       resetsAt: z.string().nullable().optional(),
+      someLess: z.boolean().optional(),
     }),
   }).nullable(),
   covered: z.boolean(),

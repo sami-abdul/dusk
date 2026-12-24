@@ -1,7 +1,12 @@
+import { useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { ModelEffortPicker, shortPlanName, type ModelEffortPickerProps } from '@/components/composer/ModelEffortPicker';
+import { usePlanRooms } from '@/components/composer/usePlanRooms';
+import { planWith } from '@/components/onboarding/__tests__/fixtures';
+import { call, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { pr11Api, type PlanQuota } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 
 const plan = (providerId: string, provider: string, label: string, status: ProviderCatalogEntry['status'] = 'ok'): ProviderCatalogEntry => ({
@@ -19,8 +24,7 @@ const show = (props: Partial<ModelEffortPickerProps> = {}) => renderToStaticMark
   </FluidProvider>
 );
 /** The words and logos of one plan's button in the list. */
-const row = (id: string) => {
-  const html = show({ mode: 'inline' });
+const row = (id: string, html = show({ mode: 'inline' })) => {
   const from = html.indexOf(`data-picker-provider="${id}"`);
   const button = html.slice(from, html.indexOf('</button>', from));
   return { html: button, logo: /data-logo="([^"]+)"/.exec(button)?.[1], text: button.replace(/^[^>]*>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() };
@@ -33,8 +37,7 @@ describe('the list of plans', () => {
     expect(row('cursor').logo).toBe('cursor');
   });
 
-  it('says in words what keeps a plan from serving, and nothing when that is not known', () => {
-    expect(row('codex').text).toBe('Codex Out of room');
+  it('says that a plan is signed out, and nothing of one that nobody checked', () => {
     expect(row('cursor').text).toBe('Cursor Signed out');
     expect(row('mystery').text).toBe('NA Northwind Agent');
   });
@@ -42,6 +45,144 @@ describe('the list of plans', () => {
   it('marks the plan in use, not the one whose models are open', () => {
     expect(row('claude_work').html).toContain('lucide-check');
     expect(row('codex').html).not.toContain('lucide-check');
+  });
+});
+
+describe('the room left in each plan', () => {
+  const http = vi.fn<(url: string) => Promise<Response>>();
+  const answer = (rooms: Record<string, Partial<PlanQuota>>) =>
+    Response.json({ rooms: Object.fromEntries(Object.entries(rooms).map(([id, quota]) => [id, planWith(quota).quota])) });
+  const say = (rooms: Record<string, Partial<PlanQuota>>) => http.mockResolvedValueOnce(answer(rooms));
+  const full = (hours: number) => ({ headroomPct: 0, exhausted: true, healthy: false, resetsAt: new Date(Date.now() + hours * 3_600_000).toISOString() });
+  /** The open list once the room was read. */
+  const list = async (entries = plans) =>
+    (await mount(() => ModelEffortPicker({ entries, providerId: 'claude_work', model: 'claude_work-model', onSelect: () => undefined, mode: 'inline' }))).markup();
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    stubWindow();
+    vi.stubGlobal('fetch', http.mockReset());
+  });
+  afterEach(async () => {
+    await unmountAll();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('stands under its name', async () => {
+    say({ claude_work: { headroomPct: 63 }, mystery: { headroomPct: 8 } });
+    const html = await list();
+    expect(row('claude_work', html).text).toBe('Studio Claude 63% left');
+    expect(row('mystery', html).text).toBe('NA Northwind Agent 8% left');
+    expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/providers/room']);
+  });
+
+  it('says of a full plan when it has room again: the time within a day, else the day', async () => {
+    say({ claude_work: full(23), codex: full(25), mystery: { ...full(1), resetsAt: null } });
+    const html = await list();
+    expect(row('claude_work', html).text).toMatch(/^Studio Claude Room again \d{2}:\d{2}$/);
+    // September is "Sept".
+    expect(row('codex', html).text).toMatch(/^Codex Room again \d{2} \w{3,4}$/);
+    expect(row('codex', html).html).toMatch(/title="Codex: Out of room\. Room again \d{2} \w{3,4}, \d{2}:\d{2}"/);
+    expect(row('mystery', html).text).toBe('NA Northwind Agent Out of room');
+    // Above the models of the plan in view, where the list may have scrolled it away.
+    expect(html).toMatch(/Studio Claude<\/span><span class="[^"]*rounded-full[^"]*">Out of room<\/span>/);
+  });
+
+  it('says when some of the models of a plan have less', async () => {
+    say({ claude_work: { headroomPct: 70, someLess: true }, mystery: { headroomPct: 0, someLess: true } });
+    const html = await list();
+    expect(row('claude_work', html).text).toBe('Studio Claude Up to 70% left');
+    expect(row('claude_work', html).html).toContain('title="Studio Claude: Up to 70% left. Some of its models have less"');
+    expect(row('mystery', html).text).toBe('NA Northwind Agent Less than 1% left');
+  });
+
+  it('waits for T3 where the last check found a plan full, and goes by its numbers', async () => {
+    let late!: () => void;
+    http.mockReturnValueOnce(new Promise((resolve) => { late = () => resolve(answer({ codex: { headroomPct: 40 } })); }));
+    const { markup } = await mount(() => ModelEffortPicker({ entries: plans, providerId: 'codex', model: 'codex-model', onSelect: () => undefined, mode: 'inline' }));
+    expect(row('codex', markup()).text).toBe('Codex');
+    expect(markup()).not.toContain('Out of room');
+    await call(late);
+    expect(row('codex', markup()).text).toBe('Codex 40% left');
+  });
+
+  it('gives a long reason in fewer words, and in full in the title', async () => {
+    say({ claude_work: { headroomPct: null, healthy: false, note: 'T3 cannot find its program' } });
+    const html = await list();
+    expect(row('claude_work', html).text).toBe('Studio Claude Program not found');
+    expect(row('claude_work', html).html).toContain('title="Studio Claude: T3 cannot find its program"');
+    expect(html).toMatch(/Studio Claude<\/span><span class="[^"]*rounded-full[^"]*">Program not found<\/span>/);
+  });
+
+  it('says that a plan is signed out, whatever room it has', async () => {
+    say({ cursor: { headroomPct: 40 }, mystery: { ...full(1), note: 'Signed out in T3' } });
+    const html = await list();
+    expect(row('cursor', html).text).toBe('Cursor Signed out');
+    expect(row('mystery', html).text).toBe('NA Northwind Agent Signed out in T3');
+  });
+
+  it('goes by the last check where T3 does not know it, or where it could not be read', async () => {
+    const unread = [
+      () => say({ claude_work: { headroomPct: null, note: 'No usage reading yet' }, codex: { headroomPct: null, note: 'T3 has no usage for it' } }),
+      () => http.mockRejectedValueOnce(new TypeError('Failed to fetch')),
+      () => http.mockResolvedValueOnce(Response.json({ rooms: { claude_work: { headroomPct: 'much' } } })),
+      () => http.mockResolvedValueOnce(Response.json({ error: 'Not Found' }, { status: 404 })),
+    ];
+    for (const fails of unread) {
+      fails();
+      const html = await list();
+      expect([row('claude_work', html).text, row('codex', html).text]).toEqual(['Studio Claude', 'Codex Out of room']);
+    }
+  });
+
+  it('is read each time the list opens, and an old number is never shown', async () => {
+    let open!: (yes: boolean) => void;
+    const { view } = await mount(() => {
+      const [isOpen, setOpen] = useState(false);
+      open = setOpen;
+      return usePlanRooms(isOpen)?.codex?.text ?? null;
+    });
+    expect(http).not.toHaveBeenCalled();
+    say({ codex: { headroomPct: 40 } });
+    await call(open, true);
+    expect(view()).toBe('40% left');
+    await call(open, false);
+    // T3 answers late this time.
+    let late!: () => void;
+    http.mockReturnValueOnce(new Promise((resolve) => { late = () => resolve(answer({ codex: { headroomPct: 31 } })); }));
+    await call(open, true);
+    expect(view()).toBeNull();
+    await call(late);
+    expect(view()).toBe('31% left');
+    await call(open, false);
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await call(open, true);
+    expect(view()).toBeNull();
+    expect(http).toHaveBeenCalledTimes(3);
+  });
+
+  it('is read again each minute while the list stays open, so a full plan does not stay full', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const pass = (seconds: number) => call(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+    let open!: (yes: boolean) => void;
+    say({ codex: full(1) });
+    const { view } = await mount(() => {
+      const [isOpen, setOpen] = useState(true);
+      open = setOpen;
+      return usePlanRooms(isOpen)?.codex?.text ?? null;
+    });
+    await pass(59);
+    expect([view(), http.mock.calls.length]).toEqual(['Out of room', 1]);
+    say({ codex: { headroomPct: 100 } });
+    await pass(1);
+    expect(view()).toBe('100% left');
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await pass(60);
+    expect(view()).toBeNull();
+    await call(open, false);
+    await pass(300);
+    expect(http).toHaveBeenCalledTimes(3);
   });
 });
 

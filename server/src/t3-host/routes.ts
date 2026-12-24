@@ -14,7 +14,7 @@ import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.j
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
-import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, sentAlready, type Linked } from './adapter.js';
+import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
@@ -28,7 +28,7 @@ import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type Foun
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode } from './address.js';
 import { describe, directTarget, exchange, verifySession, type Target } from './transport.js';
-import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
+import { BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
   pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
   type StreamEvent } from './types.js';
 
@@ -121,7 +121,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let looking = 0;
   sync.environmentHealth = () => t3Health({
     machines: [...hosts.values()].map((adapter) => (
-      { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs })),
+      { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
     looking: looking > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
@@ -479,15 +479,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       session = await trade(to, credentials.credential, to.kind === 'local' ? BASE_SCOPES : MACHINE_SCOPES);
     } else if (to) {
       // This device's own T3 also lets this app read where the machines it links to can be reached.
+      // A T3 that will not allow that leaves it out of the session it gives.
       const scopes = local?.info.capabilities?.peerLinks ? LOCAL_SCOPES : BASE_SCOPES;
-      try {
-        session = await trade(to, await mint(scopes, abort, auto), scopes);
-      } catch (error) {
-        // A T3 that offers linked machines may still refuse to let this app read them. The code may be
-        // spent, so a fresh one pairs with the usual scopes.
-        if (!(error instanceof AuthError) || scopes === BASE_SCOPES) throw error;
-        session = await trade(to, await mint(BASE_SCOPES, abort), BASE_SCOPES);
-      }
+      session = await trade(to, await mint(scopes, abort, auto), scopes);
     }
     try {
       if (to && session) session.scopes = await verifySession(to, session, abort);
@@ -699,7 +693,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     } finally {
       if (force) {
         looking--;
-        sync.announce();
+        if (!closing.signal.aborted) sync.announce();
       }
     }
   }
@@ -908,9 +902,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
      * with an `UnknownOutcome` when the answer may have arrived. After any other error nothing went out. `bare`: the
      * answer does not say itself what it is for, such as an approval. Returns what the message is called in T3,
-     * which is another window's name for it when that one sent the same words and the agent has not answered yet.
+     * which is another window's name for it when that one sent one of `alike` and the agent has not answered yet.
      */
-    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds, bare: boolean): Promise<string> {
+    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds,
+      { bare, alike }: { bare: boolean; alike: readonly string[] }): Promise<string> {
       const { environmentId, environmentName, threadId } = source;
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? environmentName;
@@ -919,7 +914,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (!adapter) throw unreachable(name);
         const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
           const closed = closedBy(live);
-          if (!closed) return sentAlready(live, text);
+          if (!closed) return aggregate.sentAlready(source, messageId, live, alike);
           // What keeps the answer back is news for the card too, which the person looks at next.
           publish(environmentId, { type: 'projection', threadId, projection: live });
           return new HostError(whyClosed(closed, name), 409);

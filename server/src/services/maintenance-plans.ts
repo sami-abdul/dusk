@@ -1,7 +1,7 @@
 import type {
   AutomationSettingsState, MaintenanceModelCandidate, MaintenanceModelConfig, T3Plan, T3Plans, TidyingFault, TidyingModel, TidyingPlans,
 } from '@dusk/shared/types';
-import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
+import { planWindows, type T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
 import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-catalog.js';
 
@@ -303,24 +303,29 @@ function stillTrue(answer: readonly T3ProviderLimits[], now: number): T3Provider
 
 export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] } | null = null;
+  /** The list T3 had sent when it last answered a question. The answer is newer, until T3 sends another list. */
+  private sentBefore: readonly T3ProviderLimits[] | null = null;
   /** The last answer of `fault`, and what it went by. */
   private judged: { by: readonly unknown[]; fault: TidyingFault | null } = { by: [], fault: null };
   /** The plans of T3's settings that its answer did not name when it was last asked about them. */
   private askedAbout = '';
+  /** The read for `rooms` that is under way, which another list opened meanwhile waits for too. */
+  private roomsRead: ReturnType<MaintenancePlanner['t3']> | null = null;
 
   constructor(private readonly deps: PlannerDeps) {}
 
   /**
    * The plan picked for tidying while it cannot run, by the list T3 sent last. Every state for a page asks
    * for it and it reads T3's files, so it is worked out again only once T3, the kit or the person changed
-   * something. `changes` counts what the person changed.
+   * something. `changes` counts what the person changed. While tidying is paused, because another T3
+   * profile is on disk, no plan is at fault.
    */
   fault(automation: { settings: FaultInputs['settings']; changes: number }, subscriptions: readonly SubscriptionStatus[]): TidyingFault | null {
     const t3 = this.deps.t3Sent?.();
-    if (!t3?.length) return null;
-    const by = [t3, automation.changes, JSON.stringify(subscriptions)];
+    if (!t3?.length || this.deps.profileProblem?.()) return null;
+    const by = [t3, automation.changes, JSON.stringify(subscriptions), this.deps.profile?.()];
     if (by.some((one, i) => one !== this.judged.by[i])) {
-      this.judged = { by, fault: tidyingFault({ settings: automation.settings, t3, subscriptions, canRun: this.deps.canRun }) };
+      this.judged = { by, fault: tidyingFault({ settings: automation.settings, t3, subscriptions, canRun: (id, driver) => this.canRun(id, driver) }) };
     }
     return this.judged.fault;
   }
@@ -333,12 +338,13 @@ export class MaintenancePlanner {
   private async t3(fresh: boolean): Promise<{ answer: readonly T3ProviderLimits[] | null; last: readonly T3ProviderLimits[] | null; reused?: true }> {
     const now = (this.deps.now ?? Date.now)();
     const profile = this.deps.profile?.() ?? null;
-    const sent = fresh ? null : this.deps.t3Sent?.();
-    if (sent?.length) {
-      this.t3Cache = { at: now, profile, value: sent };
-      return { answer: sent, last: null, reused: true };
-    }
+    const sent = this.deps.t3Sent?.() ?? null;
     const kept = this.t3Cache?.profile === profile ? this.t3Cache : null;
+    if (sent?.length && !fresh) {
+      const value = kept && sent === this.sentBefore ? kept.value : sent;
+      this.t3Cache = { at: now, profile, value };
+      return { answer: value, last: null, reused: true };
+    }
     const recent = kept !== null && now - kept.at < (this.deps.t3TtlMs ?? 60_000);
     if (kept && recent && !fresh) return { answer: kept.value, last: null, reused: true };
     let value: readonly T3ProviderLimits[] | null = null;
@@ -351,6 +357,7 @@ export class MaintenancePlanner {
     // the drivers it knows, so an empty list is none.
     if (value?.length) {
       this.t3Cache = { at: now, profile, value };
+      this.sentBefore = sent;
       return { answer: value, last: null };
     }
     return { answer: null, last: kept && (recent ? kept.value : stillTrue(kept.value, now)) };
@@ -443,6 +450,23 @@ export class MaintenancePlanner {
     if (!listed && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);
     else if (!live) notes.push((connected === false ? T3_NOT_CONNECTED : T3_NO_ANSWER)[listed ? 'some' : 'none']);
     return { candidates, notes, live };
+  }
+
+  /**
+   * The room in every plan T3 names, by the plan's ID, those tidying cannot run on too. It is for a
+   * list that has no place to say that a number may be old. So only what T3 answers now or did within
+   * the last minute counts, not what it said before, nor the kit's readings. Without it there is none.
+   */
+  async rooms(): Promise<Record<string, MaintenanceModelCandidate['quota']>> {
+    if (this.deps.profileProblem?.()) return {};
+    this.roomsRead ??= this.t3(false).finally(() => { this.roomsRead = null; });
+    const { answer } = await this.roomsRead;
+    const now = (this.deps.now ?? Date.now)();
+    return Object.fromEntries((answer ?? []).map((said) => {
+      const { windows, someLess } = planWindows(said, now);
+      const quota = quotaFor({ driver: said.driver, enabled: true, status: 'unknown' }, { ...said, limits: said.limits && { ...said.limits, windows } }, true, undefined);
+      return [said.instanceId, { ...quota, someLess }];
+    }));
   }
 }
 

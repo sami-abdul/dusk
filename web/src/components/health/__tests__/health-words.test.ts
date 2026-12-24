@@ -52,6 +52,23 @@ describe('what needs a look', () => {
     }]);
   });
 
+  it('says what keeps T3 on this computer out while it was never paired, with the button to Connections', () => {
+    const never = studio({ state: 'history', silent: true, reason: 'It could not be connected. Try again.' });
+    expect(entriesOf({ t3: t3([never]) })).toMatchObject([{
+      title: 'Threads on Studio cannot be answered',
+      line: `They show, but ${BRAND.name} cannot connect to T3 there. It could not be connected. Try again.`, fix: { to: 'connections' },
+    }]);
+    expect(machineWords(never)).toMatchObject({ state: 'Cannot be answered', tone: 'high', line: never.reason });
+  });
+
+  it('says of what only the agents read whether it was read in part or not at all, and promises no new try', () => {
+    const row = (state: HealthCheck['state']) => entriesOf({ health: [check({ id: 'vault-connector:notes', name: 'Notes', state })] })[0];
+    expect(row('degraded')).toMatchObject({ title: 'Notes was not read in full', tone: 'high' });
+    expect(row('broken')).toMatchObject({ title: 'Notes does not work', tone: 'urgent' });
+    expect(row('unknown')).toMatchObject({ title: 'Notes was not checked yet', tone: 'high' });
+    expect(row('degraded').line + row('broken').line + row('unknown').line).not.toContain('tries again');
+  });
+
   it('names each machine that must be connected again, with the reason and the button to it', () => {
     const reason = 'Its T3 ended this connection.';
     const entries = entriesOf({ t3: t3([studio(), machine('Laptop', { state: 'refused', reason }), machine('Attic', { state: 'asleep', silent: true })]) });
@@ -92,9 +109,24 @@ describe('what needs a look', () => {
     const partial = 'Linear read partial: 12 open items synced, and some it sent incomplete';
     expect(of({ ...linear, summary: `${partial} keep their last good rows until Linear sends them whole` }))
       .toEqual(['Not everything in Linear could be read', `What could not be read shows as it was. ${BRAND.name} tries again by itself.`]);
-    expect(of({ ...linear, summary: `${partial} were left out` })[1]).toMatch(/^What could not be read is missing here\./);
+    for (const rest of ['', ', and the list it sent may lack some']) {
+      expect(of({ ...linear, summary: `${partial} were left out${rest}` })[1]).toMatch(/^What could not be read is missing here\./);
+    }
+    expect(of({ ...linear, summary: 'Linear read partial: 12 open items synced, and the list it sent may lack some' })[1])
+      .toMatch(/^What could not be read shows as it was\./);
     expect(of({ id: 'connector:plane', name: 'Plane Tracker', summary: 'Plane partial sync failed (Payments: HTTP 500)' })[1])
       .toMatch(/^What could not be read shows as it was\./);
+    // One project that refuses says nothing about the key: the others were read.
+    expect(entriesOf({ health: [check({ id: 'connector:plane', name: 'Plane Tracker', state: 'broken', summary: 'Plane partial sync failed (PAY issues HTTP 403)' })] }))
+      .toMatchObject([{ title: 'Not everything in Plane could be read', tone: 'urgent', fix: { to: 'connectors' } }]);
+  });
+
+  it('is not green while the open questions of T3 cannot be read', () => {
+    const unread = check({ id: 't3:runtime-requests', name: 'T3 requests', state: 'degraded', summary: 'Could not read pending T3 requests' });
+    expect(entriesOf({ t3: t3([studio()]), health: [unread] })).toMatchObject([{
+      title: "T3's open questions could not be read", line: `An agent that waits for you may be missing. ${BRAND.name} tries again by itself.`,
+      picture: { icon: 't3' }, tone: 'high', fix: null,
+    }]);
   });
 
   it('names a plan, a WhatsApp and a history that cannot be read', () => {
@@ -203,6 +235,8 @@ describe('the headline', () => {
       kind: 'offline', title: 'Attic and Garage are offline', line: 'Nothing new comes in from them until they are back. Everything else works.',
     });
     expect(gone(4)).toMatchObject({ kind: 'offline', title: '4 machines are offline' });
+    expect(say({ t3: t3([studio(), machine('Attic', { state: 'asleep', silent: true }), machine('Shed', { state: 'connecting' })]) })?.line)
+      .toBe('Nothing new comes in from it until it is back. Connecting to Shed.');
     // One that only just left, or T3 that starts again here, is on its way back.
     const back = (count: number) => say({ t3: t3([studio({ state: 'asleep' }), ...names(count).map((name) => machine(name, { state: 'connecting' })), machine('Shed')]) });
     expect(back(0)).toEqual({ kind: 'connecting', title: 'Connecting to Studio', line: 'Everything else works.' });

@@ -213,6 +213,18 @@ describe('what the page reads on its own', () => {
     expect(now().plans?.live).toBe(true);
   });
 
+  it('keeps the plans that T3 was asked for, when the check brings a new state meanwhile', async () => {
+    const { api, waiting } = heldApi();
+    const { now, set } = await open(api);
+    await call(() => void now().refresh(true));
+    await set({ at: 'two', lost: false });
+    expect([waiting.plans.length, waiting.tools.length]).toEqual([2, 3]);
+    await call(waiting.plans[1].answer, { plans: [], live: true });
+    expect(now().plans?.live).toBe(true);
+    await set({ at: 'three', lost: false });
+    expect(waiting.plans.map((asked) => asked.fresh)).toEqual([false, true, false]);
+  });
+
   it('keeps what it read when a later read fails, and says so only when there is nothing', async () => {
     let works = false;
     const { now } = await open(quick({

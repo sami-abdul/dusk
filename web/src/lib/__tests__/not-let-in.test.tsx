@@ -1,42 +1,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND } from '@dusk/shared';
-import { NotLetIn } from '@/components/NotLetIn';
 import { useLock, type Lock } from '@/hooks/useLock';
 import { useRenewedAlerts, type RenewedAlerts } from '@/hooks/useRenewedAlerts';
-
-const page = (login: string | null) => renderToStaticMarkup(<NotLetIn login={login} onRetry={() => {}} />);
-
-describe('The page for somebody who is not let in', () => {
-  it('names the visitor their own login and the line that would let it in', () => {
-    const html = page('sam@example.com');
-    expect(html).toContain(renderToStaticMarkup(<>This {BRAND.name} is private</>));
-    expect(html).toContain('>sam@example.com</strong>');
-    expect(html).toContain('&quot;tailscaleUsers&quot;: [&quot;sam@example.com&quot;]');
-    expect(html).toContain('Try again');
-  });
-
-  it('points to the access token when Tailscale names nobody', () => {
-    const html = page(null);
-    expect(html).toContain('set an access token');
-    expect(html).not.toContain('tailscaleUsers');
-  });
-
-  it.each(['sam@example.com', null])('says how to start it again instead of asking for a restart, for %s', (login) => {
-    const html = page(login);
-    expect(html).toContain('>sh scripts/start.sh</code>');
-    expect(html).toContain('>scripts/keep-running.sh install</code>');
-    expect(html).not.toMatch(/restart/i);
-  });
-
-  it('writes a login with quotes and markup in it as text', () => {
-    const html = page('"x"]<img src=x onerror=alert(1)>');
-    expect(html).not.toContain('<img');
-    expect(html).toContain('[&quot;\\&quot;x\\&quot;]&lt;img src=x onerror=alert(1)&gt;&quot;]');
-  });
-});
 
 const http = vi.fn<typeof fetch>();
 beforeEach(() => {

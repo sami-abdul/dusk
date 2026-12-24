@@ -698,14 +698,32 @@ export class EnvironmentAggregator {
   }
 
   /** Our own messages on a thread that left their ask open. When T3 wrote one is kept as soon as T3 shows it. */
-  private asides(environmentId: string, threadId: string): Aside[] {
+  private asides(environmentId: string, threadId: string): (Aside & { askId: string })[] {
     const { marks } = this.lookup(environmentId, threadId)?.evidence ?? { marks: [] };
     const key = environmentId === this.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId);
-    return this.store.repliesLeavingAskOpen(key).map(({ id, writtenAt }) => {
+    return this.store.repliesLeavingAskOpen(key).map(({ id, askId, writtenAt }) => {
       const shown = writtenAt ?? marks.find((mark) => mark.id === id)?.writtenAt;
       if (shown && !writtenAt) this.store.noteReplyWritten(id, shown);
-      return { id, at: shown ? time(shown) : null };
+      return { id, askId, at: shown ? time(shown) : null };
     });
+  }
+
+  /**
+   * What T3 calls the message another window sent on this ask in one of these wordings, as long as the agent has
+   * written nothing to it. That one can wait behind a run that goes on, with news of that run below it. Only the
+   * last thing said from here on this ask counts: after "Red", "Blue" is an answer of its own, whatever came
+   * before. `messageId` is what T3 calls the one that sets out now.
+   */
+  sentAlready({ environmentId, threadId, askId }: LinkedSource, messageId: string, { messages, runs }: Projection, wordings: readonly string[]): string | null {
+    // In the order they set out, and by T3's times where it shows both. One that it does not show may be on its way.
+    const written = ({ id, at }: Aside) => at ?? Date.parse(messages.find((m) => m.id === id)?.createdAt ?? '');
+    const last = this.asides(environmentId, threadId).filter((aside) => aside.askId === askId && aside.id !== messageId)
+      .reduce<Aside | null>((latest, next) => (latest && written(latest) > written(next) ? latest : next), null);
+    const said = messages.find((m) => m.id === last?.id && wordings.includes(m.text));
+    const run = said && runs.find(({ userMessageId, status }) => userMessageId === said.id && (active.has(status) || status === 'queued'));
+    if (!run) return null;
+    const read = messages.some((m) => m.role === 'assistant' && onRun(markOf(m), { id: run.id, startedAt: run.startedAt ?? null }));
+    return read ? null : said.id;
   }
 
   /** Why the ask of a linked card takes no answer any more, as this inbox knows it, or null while it waits for one. */
@@ -867,10 +885,12 @@ export class EnvironmentAggregator {
         const source = { ...info, threadLink, nativeThreadId: row.id };
         const requests = [...state.requests.values()].map((r) => ({ ...r, ...source }));
         const open = byThread.get(threadId) ?? [];
-        const activeRun = row.activeRunId && active.has(row.status) ? {
-          ...source, runId: row.activeRunId, status: row.status === 'running' || row.status === 'waiting'
+        // While a message waits, the row tells of the turn it will start, and names the one that runs.
+        const waits = row.status === 'queued';
+        const activeRun = row.activeRunId && (waits || active.has(row.status)) ? {
+          ...source, runId: row.activeRunId, status: waits || row.status === 'running' || row.status === 'waiting'
             ? 'running' as const : 'starting' as const,
-          startedAt: row.latestRunStartedAt ?? row.updatedAt, provider: row.providerInstanceId,
+          startedAt: (waits ? state.runStarts.get(row.activeRunId) : row.latestRunStartedAt) ?? row.updatedAt, provider: row.providerInstanceId,
         } : null;
         if (activeRun) activeRunsByThread[threadId] = activeRun;
         workstreams.push({
