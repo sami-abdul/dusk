@@ -131,7 +131,11 @@ export function testCame(): AlertMessage {
   const { device, browser } = thisDevice();
   const from = browser === 'home' ? BRAND.name : 'this browser';
   const quiet = ['mac', 'iphone', 'ipad'].includes(device) ? 'A Focus' : '“Do not disturb”';
-  return ok(`The test alert reached this browser. If you did not see it, allow notifications from ${from} in the settings of this ${deviceWord(device)}. ${quiet} hides them too.`);
+  // The first time a program shows an alert, macOS asks for itself, on a card that does not look like a question.
+  const where = device === 'mac' && browser !== 'safari'
+    ? `your Mac may ask about ${from} in the top right corner of the screen. Press Options there and choose Allow. You also find this in System Settings, under Notifications`
+    : `allow notifications from ${from} in the settings of this ${deviceWord(device)}`;
+  return ok(`The test alert reached this browser. If you did not see it, ${where}. ${quiet} hides alerts too.`);
 }
 
 export function testLate(): AlertMessage {

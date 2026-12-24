@@ -632,9 +632,11 @@ describe('alerts in this browser', () => {
   });
 
   it.each<[keyof typeof AGENTS, object, string]>([
-    ['mac', {}, 'allow notifications from this browser in the settings of this Mac. A Focus hides them too.'],
-    ['iphone', home, `allow notifications from ${BRAND.name} in the settings of this iPhone. A Focus hides them too.`],
-    ['android', {}, 'allow notifications from this browser in the settings of this phone. “Do not disturb” hides them too.'],
+    ['mac', {}, 'allow notifications from this browser in the settings of this Mac. A Focus hides alerts too.'],
+    ['macFirefox', {}, 'your Mac may ask about this browser in the top right corner of the screen. Press Options there and choose Allow.'],
+    ['macFirefox', home, `your Mac may ask about ${BRAND.name} in the top right corner of the screen.`],
+    ['iphone', home, `allow notifications from ${BRAND.name} in the settings of this iPhone. A Focus hides alerts too.`],
+    ['android', {}, 'allow notifications from this browser in the settings of this phone. “Do not disturb” hides alerts too.'],
   ])('says where to look when a test came on %s and nobody saw it', async (agent, more, words) => {
     Object.assign(navigator, { userAgent: AGENTS[agent] });
     Object.assign(window, more);
