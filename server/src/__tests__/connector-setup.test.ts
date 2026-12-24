@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { BRAND } from '@dusk/shared/brand';
 import {
-  toolState, type ConnectorSetupResponse, type ConnectorsOverviewResponse, type ToolIntake, type WorkspaceDefinition,
+  OFFERED_TOOLS, toolState, type ConnectorSetupResponse, type ConnectorsOverviewResponse, type ToolIntake, type WorkspaceDefinition,
 } from '@dusk/shared/types';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -180,6 +180,7 @@ describe('the list of tools and the scan', () => {
     const body = await list();
     // Gmail is deferred, WhatsApp has a row of its own, and Outlook has no way in without a client ID.
     expect(ids(body)).toEqual(['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'missive']);
+    expect({ ...Object.fromEntries(body.services.map(({ id, name }) => [id, name])), whatsapp: 'WhatsApp' }).toEqual(OFFERED_TOOLS);
     expect(body.services.map(toolState)).toEqual(Array(7).fill('not_connected'));
     expect(body).toMatchObject({ lastCheck: null, scanAllowed: false, scanDue: false, computer: { name: 'Studio', mac: true } });
   });

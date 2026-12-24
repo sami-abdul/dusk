@@ -97,6 +97,12 @@ export const hide = (text: string): string => text.replace(SECRETS, (found) => (
     `${to}${hide(name)}${password ? ':[masked:token]' : ''}@`)
   : '[masked:token]'));
 const spoken = z.string().transform(hide);
+/** Why something failed. Of a very long reason, such as a whole page that a service answered with, the start. */
+const reason = spoken.transform((text) => {
+  const all = text.trim();
+  const start = Array.from(all.slice(0, 8_000)).slice(0, 4_000).join('');
+  return start.length < all.length ? `${start.trimEnd()}…` : all;
+});
 /** Marks a text by its very words. The key is new with each start, so the mark tells nobody what is hidden in it. */
 const wordsKey = randomBytes(32);
 const wordsOf = (text: string) => createHmac('sha256', wordsKey).update(text).digest('hex');
@@ -122,8 +128,8 @@ export const message = z.object({
   const text = hide(said.text);
   return text === said.text ? said : { ...said, text, words: wordsOf(said.text) };
 });
-// Who started a thread and where it hangs. The local reader uses the same fields to keep agent-made
-// threads out of the inbox, so a paired machine must not drop them at the wire.
+// Who opened a thread and where it hangs. The local reader goes by the same fields to tell the person's threads
+// from an agent's, so a paired machine must not drop them at the wire.
 export const lineage = z.object({
   parentThreadId: z.string().nullish(), rootThreadId: z.string().nullish(),
   relationshipToParent: z.string().nullish(),
@@ -136,17 +142,25 @@ const pulls = z.array(z.unknown()).transform((all) => all.flatMap((one) => pull.
 export const shellThread = z.object({
   id: threadId, title: spoken.transform(shortTitle), updatedAt: z.string(), status: z.string(),
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string(), options: z.unknown() }),
-  createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
-  delegatedFrom: z.unknown().optional(),
+  createdBy: z.string().nullish(), creationSource: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
+  delegatedFrom: z.unknown().optional(), handoff: z.object({ state: z.string() }).nullish().catch(undefined),
   activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(),
   latestRunStartedAt: z.string().nullish(), latestRunCompletedAt: z.string().nullish(),
   latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
   latestUserAuthoredMessageAt: z.string().nullish(),
+  /** Why its latest run failed, when that is so. An older T3 leaves this out. */
+  lastError: reason.nullish().catch(undefined), usageLimitResetAt: z.string().nullish().catch(undefined),
+  /** What T3 does by itself once the limit that stopped this run is over. */
+  limitRecovery: z.object({ runId: z.string(), resetAt: z.string(), autoResume: z.boolean() }).nullish().catch(undefined),
   itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
   archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
   snoozedUntil: z.string().nullish(), pullRequests: pulls.optional().catch(undefined),
 });
-export type ShellThread = z.infer<typeof shellThread>;
+/**
+ * A row of T3's list, with what it does not say itself: whether T3's own command opened the thread, once T3 said so, and
+ * whether the thread is an agent's. The inbox holds one of those only while T3 waits for a person in it.
+ */
+export type ShellThread = z.infer<typeof shellThread> & { byCommand?: boolean; isAgents?: boolean };
 export type Message = z.infer<typeof message>;
 /** Whether a message has these very words, also in what is hidden here. */
 export const says = ({ text, words }: Message, said: string) => (words ? words === wordsOf(said) : text === said);
@@ -246,26 +260,52 @@ export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
   userMessageId: z.string().nullish(),
+  /** The run itself among all that belongs to it, such as each tool and each question. */
+  rootNodeId: z.string().nullish(),
   providerInstanceId: z.string().nullish(),
   /** T3 holds it back, as it does with all that waits when a run fails, until a person writes again. */
   queueHeld: z.boolean().nullish(),
 });
 export type Run = z.infer<typeof run>;
+/**
+ * What went wrong in a run and why. That is why the run failed when it is about the run itself, by `nodeId`. It stands
+ * until T3 tries that run again and calls it cancelled.
+ */
+export const failure = z.object({
+  id: z.string(), type: z.literal('error'), status: z.string(), runId: z.string().nullish(), nodeId: z.string().nullish(),
+  failure: z.object({ class: z.string().nullish(), message: reason, resetAt: z.string().nullish() }),
+}).transform(({ id, status, runId = null, nodeId = null, failure: { class: kind, message, resetAt } }) => (
+  { id, stands: status === 'failed', runId, nodeId, reason: message, limitEndsAt: kind === 'usage_limit' ? resetAt ?? null : null }));
+export type Failure = z.infer<typeof failure>;
+/** The step of a message, with whoever sent one that no person wrote: a thread, one of another machine, or a scheduled task. */
+export const messageStep = z.object({
+  item: z.object({ senderThreadId: z.unknown(), linkedSender: z.unknown(), scheduledTaskId: z.unknown() }).nullable(),
+});
 export const projection = z.object({
-  // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
+  // The origin fields come along so a reply can check, on a fresh read, that no agent works in the thread for another.
   thread: shellThread.pick({
     id: true, title: true, archivedAt: true, settledAt: true, deletedAt: true,
-    createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true,
+    createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true, handoff: true,
   }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
-  // Of the entries of a thread only those that ask a person are read here. A window always has the questions that wait.
-  turnItems: z.array(z.unknown()).transform((items) => items.flatMap((one): (QuestionItem | SignIn)[] => {
-    const item = questionItem.safeParse(one).data ?? signInItem.safeParse(one).data;
-    return item ? [item] : [];
-  })).optional().catch(undefined),
 });
 export type Projection = z.infer<typeof projection>;
+/**
+ * A thread for who begins to follow it. Of all its entries only what went wrong is read here, and what asks a person:
+ * the words of the questions and of the sign-ins. A window always has those that wait.
+ */
+export const followed = projection.extend({
+  turnItems: z.array(z.unknown()).transform((items) => {
+    // The agent's own steps are thousands in a long thread, and trying to read one as something else takes its time.
+    const ofType = (...types: string[]) => items.filter((one) => types.includes(String((one as { type?: unknown } | null)?.type)));
+    return {
+      wrong: ofType('error').flatMap((one) => failure.safeParse(one).data ?? []),
+      questions: ofType('user_input_request').flatMap((one) => questionItem.safeParse(one).data ?? []),
+      signIns: ofType('secret_request', 'link_request').flatMap((one) => signInItem.safeParse(one).data ?? []),
+    };
+  }).optional().catch(undefined),
+});
 /**
  * One entry of a thread: something that was said, or a tool, a note or a checkpoint between that. A thread that was
  * forked begins with the entries of the thread before it, and in each the entries are numbered in order.
@@ -312,7 +352,8 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('sign-in.updated'), threadId, item: z.custom<SignIn>(), sequence }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
-  z.object({ type: z.literal('projection'), threadId, projection, sequence }),
+  z.object({ type: z.literal('failure.updated'), threadId, failure }),
+  z.object({ type: z.literal('projection'), threadId, projection: followed, sequence }),
   // Something else of the thread that its conversation may show, such as that a message reached the agent.
   // Without a thread, T3 said something that cannot be read, which may be about any of them.
   z.object({ type: z.literal('conversation.updated'), threadId: threadId.optional(), forCards: z.enum(['certain', 'perhaps']).optional() }),

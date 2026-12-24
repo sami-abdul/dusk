@@ -18,6 +18,7 @@ Step 2 of setup moves on although a machine it lists is not connected. A machine
 - A machine that setup went on without, or that T3 links to later, gets one quiet card once it can be connected, with the press that connects it. After Done it is never offered again.
 - This computer goes by the name its person gave it on every screen, without the `.local` a Mac adds.
 - T3 lists Dusk as `Dusk on Laptop`, whichever way it was connected, and a disconnect and the removal name that entry. Before, it stood there as `Dusk`, `command-inbox` or `t3 pair`.
+- A connection to another machine is renewed in its last week, with the permissions it has, so nobody has to press again each month. One that ended or that the person revoked in T3 comes back with a press alone.
 - **BREAKING** Dusk's own T3 Connect sign-in is gone, with its routes, its tab, its texts and `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`. It never worked for anyone.
 
 ## Capabilities

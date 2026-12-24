@@ -4,7 +4,7 @@ import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
-import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr } from './github.js';
+import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr, type OpenPulls } from './github.js';
 import {
   linearAsk, readLinear, readPlane, readSignedIn, TrackerReadError,
   type PlaneLine, type PlaneReadOptions, type SourceIssue, type SourceWorkstream, type TrackerConfig, type TrackerRead,
@@ -37,6 +37,8 @@ export interface TrackerDependencies {
   onRead?: (isOver?: boolean) => void;
   /** Whether a page is open. The tasks of whole projects are read only then. */
   isWatched?: () => boolean;
+  /** Called after each read with the open pull requests that it brought, one list for each way to GitHub that answered. */
+  onPulls?: (open: OpenPulls[]) => void;
 }
 
 export const CACHE_MS = 120_000;
@@ -86,7 +88,7 @@ export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstream
  * One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub. `tasks` reads
  * the tasks of whole projects with the same account.
  */
-interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWorkstream[]; prs?: GitHubPr[]; tasks?: TaskReader }
+interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWorkstream[]; prs?: GitHubPr[]; open?: OpenPulls; tasks?: TaskReader }
 
 /**
  * The account that each source was asked with, by a name that holds no secret, and whether there is an answer of it, if
@@ -122,18 +124,21 @@ interface Source extends Line {
   waits: boolean;
   /** The last good read. Before `partUntil` it is a part, and there was no whole list before it. */
   kept?: SourceRead & { at: number; partUntil: number };
+  /** The open pull requests from the last good read, until they have been handed on. */
+  pendingOpen?: OpenPulls;
 }
 
 export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const { config, request = fetch, readKey = readEnvValue, now = Date.now } = deps;
   const warn = deps.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
   let sources: ReadonlyMap<WorkstreamSource, Source> = new Map();
+  let githubChanged = false;
   /** The pull requests that the GitHub CLI sees, beside those of a connected account. */
-  const cli: Line & { prs: GitHubPr[]; whole: ReadonlySet<string> } = {
+  const cli: Line & { prs: GitHubPr[]; whole: ReadonlySet<string>; pendingOpen?: OpenPulls } = {
     ...untried, prs: [], whole: new Set(),
     async load() {
-      const { prs, whole, partial } = await readGitHub(config, deps.runGh, cli.prs);
-      Object.assign(cli, { prs, whole, isWhole: !partial, freshUntil: now() + CACHE_MS });
+      const { prs, whole, partial, open } = await readGitHub(config, deps.runGh, cli.prs);
+      Object.assign(cli, { prs, whole, isWhole: !partial, freshUntil: now() + CACHE_MS, pendingOpen: open });
       snapshot = undefined;
     },
   };
@@ -225,7 +230,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       // Its rows go where the person sends the account's items, so another choice there reads as another account.
       found.set('github', {
         account: linkedId(github.generation, null) + ':' + hash(github.route),
-        read: ask ? async (before) => ({ rows: [], prs: await readWaiting(ask, config, before?.prs) }) : null,
+        read: ask ? async (before) => ({ rows: [], ...await readWaiting(ask, config, before?.prs) }) : null,
       });
     }
     return found;
@@ -244,7 +249,9 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       Object.assign(one, { waits, load: () => load(name, one, read) });
       next.set(name, one);
     }
+    if (sources.has('github') && sources.get('github') !== next.get('github')) githubChanged = true;
     if (next.size !== sources.size) snapshot = undefined;
+    if (!next.size) cli.pendingOpen = undefined;
     sources = next;
     wholeTasks.keep(new Map([...next].map(([name, { account }]) => [name, account])));
   }
@@ -254,13 +261,14 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     try {
       // Asking again changes nothing for one that waits for the person, and its own row says so.
       if (!read) throw new TrackerReadError('The account waits for a new sign-in', 'signed_out');
-      const { fault, restMs = 0, tasks, ...brought } = await read(one.kept);
+      const { fault, restMs = 0, tasks, open, ...brought } = await read(one.kept);
       if (tasks && name !== 'github' && sources.get(name) === one) wholeTasks.follow(name, one.account, tasks);
       const { kept } = one;
       // An issue that a list cut short leaves out may still be open, so the last whole list stands a while.
       if (!brought.partial || !kept || kept.partial || now() - kept.at >= WHOLE_LIST_MS) {
         one.kept = { ...brought, at: now(), partUntil: !brought.partial ? 0 : kept ? kept.partUntil : now() + WHOLE_LIST_MS };
       }
+      if (open) one.pendingOpen = open;
       const restsUntil = Math.min(began + restMs, now() + LONGEST_REST_MS);
       Object.assign(one, { isWhole: !brought.partial, isCold: false, freshUntil: now() + CACHE_MS, restsUntil });
       if (fault) warn('Tracker source read in part', { tracker: name, reason: reasonOf(fault) });
@@ -344,8 +352,29 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     }
   }
 
+  /** Hands on every open pull request that came since the last time, and tells when GitHub left. */
+  function flushPulls(allowEmpty = false): void {
+    const batch: OpenPulls[] = [];
+    const github = sources.get('github');
+    if (github?.pendingOpen) {
+      batch.push(github.pendingOpen);
+      github.pendingOpen = undefined;
+    }
+    if (sources.size && cli.pendingOpen) {
+      batch.push(cli.pendingOpen);
+      cli.pendingOpen = undefined;
+    } else if (!sources.size) {
+      cli.pendingOpen = undefined;
+    }
+    const tell = batch.length > 0 || githubChanged || (allowEmpty && !sources.size);
+    githubChanged = false;
+    // Whoever takes them asks for the logins, which come with the same read.
+    if (tell) deps.onPulls?.(batch);
+  }
+
   /** Whoever goes by the rows looks again, and a source that has nothing to show yet is asked again soon. */
-  function told(isOver = false): void {
+  function told(isOver = false, allowEmpty = false): void {
+    flushPulls(allowEmpty);
     deps.onRead?.(isOver);
     const soonest = Math.min(...lines().filter(({ isCold }) => isCold).map(({ restsUntil }) => restsUntil));
     if (Number.isFinite(soonest)) deps.retrySoon?.(Math.max(SOONEST_RETRY_MS, soonest - now()));
@@ -353,9 +382,13 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
 
   /** Reads what `wants` picks, and answers with what is there a moment later. `always`: it is told also when nothing was due. */
   async function read(wants: (one: Line) => boolean, always = false): Promise<SourceSnapshot> {
+    const hadSources = sources.size > 0;
     tune();
     let due = lines().filter(one => wants(one) && !(one.running && one.isLate));
-    if (!due.length && !always) return current();
+    if (!due.length && !always) {
+      if (githubChanged || (hadSources && !sources.size)) flushPulls(true);
+      return current();
+    }
     // An account that changes under its read is read again, so nobody gets the old one's rows, but not for ever.
     for (let round = 0; due.length && round < MAX_READS_PER_GET; round++) {
       due.forEach(ask);
@@ -365,7 +398,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     }
     for (const one of due) Object.assign(one, { isWhole: false, isCold: true, restsUntil: now() + COLD_RETRY_MS });
     if (due.length) snapshot = undefined;
-    told();
+    told(false, true);
     return current();
   }
 
@@ -374,7 +407,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     tune();
     for (const one of lines()) one.isPressed = true;
     snapshot = undefined;
-    return read(() => true);
+    return read(() => true, !sources.size);
   }
 
   /** The tracker's own name for the account, without where it reads, which one that waits for a new key no longer says. */

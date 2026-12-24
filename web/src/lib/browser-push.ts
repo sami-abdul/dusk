@@ -1,4 +1,6 @@
 import { TEST_ALERT_TAG } from '@dusk/shared';
+import { newTryId } from './access-api';
+import { chosenAlerts } from './alert-choice';
 import { alertsApi } from './alerts-api';
 import { ApiError } from './api';
 
@@ -99,14 +101,39 @@ export async function signUp(): Promise<PushSubscription | null> {
   return inTime(ask(), NOT_ALLOWED_LIMIT_MS).catch(() => null);
 }
 
+const NAME_KEY = 'command-inbox-browser';
+/** How long a card may wait until the browser says what it is signed up with. */
+const NAME_LIMIT_MS = 500;
+let ownName: string | null = null;
+let lastSignUp: PushSubscription | null = null;
+
+/** A name for a browser that gets no alerts from a push service. All its windows have the same, unless it keeps nothing. */
+function nameOfItsOwn(): string {
+  ownName ??= newTryId();
+  try {
+    ownName = localStorage.getItem(NAME_KEY) ?? ownName;
+    localStorage.setItem(NAME_KEY, ownName);
+  } catch {
+    // It lasts as long as the page then.
+  }
+  return ownName;
+}
+
+/** What the server knows this browser by when a card comes, and whether the system shows alerts in it. */
+export async function thisBrowser(): Promise<{ name: string; signedUp: boolean }> {
+  const sub = await inTime(signUp(), NAME_LIMIT_MS).catch(() => lastSignUp);
+  lastSignUp = sub;
+  return sub && !alertsTurnedOff() ? { name: sub.endpoint, signedUp: true } : { name: nameOfItsOwn(), signedUp: false };
+}
+
 const drop = (sub: PushSubscription) => sub.unsubscribe().catch(() => false);
 
-/** Tells the server where this browser's alerts go. One that it never sends to is of no use, so it goes. */
+/** Tells the server where this browser's alerts go, and whether they ring. A sign-up that it never sends to is of no use, so it goes. */
 export async function giveSignUp(sub: PushSubscription, signal?: AbortSignal): Promise<void> {
   const { endpoint, keys } = sub.toJSON();
   if (!endpoint || !keys?.p256dh || !keys?.auth) throw new Error('The browser gave an incomplete sign-up.');
   try {
-    await alertsApi.subscribe({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } }, signal);
+    await alertsApi.subscribe({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth }, sound: chosenAlerts() === 'sound' }, signal);
   } catch (err) {
     // A proxy in front of the server can answer 400 for a reason of its own, which says nothing about the browser.
     if (err instanceof ApiError && err.status === 400 && err.isServerJsonError) await drop(sub);

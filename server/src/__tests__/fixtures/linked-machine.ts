@@ -14,7 +14,7 @@ import { THIS_COMPUTER } from '../../own-devices.js';
 import { linkedSource } from '../../t3-host/linked-source.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import * as transport from '../../t3-host/transport.js';
-import type { Environment } from '../../t3-host/types.js';
+import type { AuthSession, Environment } from '../../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../../types.js';
 
 /** What a test opened, closed again by `cleanUp`, the last first. Each test file calls that after every test. */
@@ -70,6 +70,7 @@ export const listed = (id: string, title: string, extra: Record<string, unknown>
   modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, runtimeMode: 'full-access', interactionMode: 'default',
   lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, forkedFrom: null,
   latestRunId: `run:${id}:1`, latestRunStartedAt: at(0), latestRunCompletedAt: at(1), activeRunId: null, status: 'completed',
+  lastError: null, lastErrorClass: null, lastErrorCode: null, usageLimitResetAt: null, limitRecovery: null,
   pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: at(0), latestUserAuthoredMessageAt: at(0),
   itemCount: 2, createdAt: at(0), updatedAt: at(1), archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
   snoozedUntil: null, deletedAt: null, ...extra,
@@ -110,6 +111,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     leavesOut: false, failEntries: 0,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, Run[]>(),
+    /** What went wrong in a thread, which T3 lists for who begins to follow it. */
+    wentWrong: new Map<string, object[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
     work: new Map<string, number>(),
     /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
@@ -153,6 +156,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     if (req.url === '/.well-known/t3/environment') {
       return respond({ environmentId: id, label: name, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2 });
     }
+    // It takes any pairing code.
+    if (req.url === '/oauth/token') return respond({ access_token: token, token_type: 'Bearer', expires_in: 3600, scope: session.scopes.join(' ') });
     if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
     if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: session.scopes });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() - state.behindMs + 60_000).toISOString() });
@@ -302,7 +307,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         if (state.slowToTell) return;
         return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence,
           projection: { ...projection(payload.threadId), turnItems: [
-            ...asked.get(payload.threadId) ?? [], ...(state.leavesOut ? [] : [wanted.get(payload.threadId)].filter((one) => one !== undefined))] } });
+            ...asked.get(payload.threadId) ?? [], ...state.wentWrong.get(payload.threadId) ?? [],
+            ...(state.leavesOut ? [] : [wanted.get(payload.threadId)].filter((one) => one !== undefined))] } });
       }
       if (tag === 'orchestration.getThreadProjection') {
         state.reads.push(payload.threadId);
@@ -512,13 +518,16 @@ export function ownHistory(id = 'studio') {
       WHERE thread_id = ? AND status = 'waiting'`).all(threadId) as { id: string }[]).map(({ id }) => id),
     /** Adds or changes a thread as T3 stores it. */
     hold(row: Listed, messages: readonly Said[]) {
+      db.exec('BEGIN');
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
-        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user', settledAt: row.settledAt, pullRequests: row.pullRequests }));
+        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: row.createdBy, settledAt: row.settledAt, pullRequests: row.pullRequests }));
       db.prepare('DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ?').run(row.id);
       for (const m of messages) {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
-          .run(m.id, row.id, m.role, m.createdAt, m.updatedAt, JSON.stringify({ createdBy: m.createdBy, text: m.text }));
+          .run(m.id, row.id, m.role, m.createdAt, m.updatedAt,
+            JSON.stringify({ createdBy: m.createdBy, senderThreadId: m.senderThreadId, text: m.text, updatedAt: m.updatedAt, streaming: m.streaming }));
       }
+      db.exec('COMMIT');
     },
     /** Changes T3's database itself, as another version of T3 does. */
     change: (sql: string) => db.exec(sql),
@@ -539,7 +548,8 @@ export function ownHistory(id = 'studio') {
  * network, or both. A network address of a test's machine is on this computer too, which Dusk itself refuses.
  * `firstAddedAt` is when a machine that was connected again was so for the first time.
  */
-export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, addedAt = at(0), firstAddedAt?: string) {
+export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Machine, 'id' | 'name' | 'origin'> & { session: AuthSession }>>,
+  addedAt = at(0), firstAddedAt?: string) {
   const t3 = (by.local ?? by.lan)!;
   const routes = (['local', 'lan'] as const).flatMap((kind) => (by[kind] ? [{ kind, origin: by[kind].origin, latencyMs: null,
     mode: 'rpc' as const, health: 'unknown' as const, successes: 0, checkedAt: null, lastSuccessAt: null }] : []));
@@ -573,7 +583,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return { statusCode: 201, body: '', headers: {} };
   });
   const none = path.join(path.dirname(dbPath), 'none');
-  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, configOverride: {
+  const { app, store, sync, environments, pulls } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, ...config,
   } });
@@ -610,5 +620,5 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
       message, clientRequestId: randomUUID(), expectedAskMessageId: card.askMessageId });
     return [sent.status, sent.body.error];
   };
-  return { app, store, sync, environments, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
+  return { app, store, sync, environments, pulls, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
 }

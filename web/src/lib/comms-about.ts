@@ -1,4 +1,4 @@
-import { commsDisplayName, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
+import { commsDisplayName, draftWords, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
 import { buildCommsChat, CHANNEL_ORDER, draftArrived, isClosedDraft, isComment, timeOf, type CommsPerson, type CommsThread } from './comms-people';
 import { plainLine } from './comms-words';
 import type { CommsItem, CommsMessage } from './types';
@@ -76,7 +76,7 @@ export function aboutFromPage(
     // The newest that are open, in the order they were written
     waitingOnYou: waitingOnYou.sort(newestFirst).slice(0, 5).reverse(),
     waitingOnThem: waitingOnThem.sort(newestFirst).slice(0, 3).reverse(),
-    draft: drafts[0] ? { itemId: drafts[0].id, state: 'Not sent', madeAt: drafts[0].updatedAt, line: line(drafts[0].fullText) } : null,
+    draft: drafts[0] ? { itemId: drafts[0].id, state: 'Not sent', madeAt: drafts[0].updatedAt, line: line(draftWords(drafts[0].fullText)) } : null,
     calls: {
       next: null,
       last: call

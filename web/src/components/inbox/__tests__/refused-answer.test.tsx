@@ -1,13 +1,22 @@
 import { act, Children, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { card as cardOf, installSessionStorage } from '@/components/composer/__tests__/card-harness';
+import { OutgoingRows } from '@/components/chat/OutgoingRows';
+import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
+import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer } from '@/components/composer/PromptComposer';
-import { clearAllCardOutboxes, getCardOutboxItems, resetOutboxMemoryForTest } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
+import { DecisionRow } from '@/components/decision/DecisionRow';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import { byType, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { api, ApiError } from '@/lib/api';
+import { cardToast } from '@/lib/cardToast';
 import { clearAllScopedDrafts } from '@/lib/draft-store';
+import { FluidProvider } from '@/lib/fluid-provider';
+import { outgoing, take } from '@/lib/outgoing';
+import { startSending } from '@/lib/sending';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 // As in open-card.test.tsx: the suite runs under Node, so the pane runs with all its hooks and effects on a
@@ -25,12 +34,13 @@ const snapshotOf = (card: InboxCard) => ({
 }) as unknown as DashboardSnapshot;
 
 let root: Root | undefined;
+let stop = () => {};
 let view: ReactNode;
-let receive: (card: InboxCard) => void;
+let show: (snapshot: DashboardSnapshot) => void;
 
 function Pane({ first }: { first: InboxCard }) {
   const [snapshot, setSnapshot] = useState(() => snapshotOf(first));
-  receive = (card) => setSnapshot(snapshotOf(card));
+  show = setSnapshot;
   view = CardDetail({
     card: snapshot.cards[0], snapshot, nowMs: Date.parse('2026-12-20T03:00:00.000Z'), workspaceLabel: null, threadCount: 1,
     threadFilterActive: false, onToggleThreadFilter: () => undefined, keysEnabled: false, onSnapshot: setSnapshot, onOpenHealth: () => undefined,
@@ -41,18 +51,15 @@ function Pane({ first }: { first: InboxCard }) {
 async function open(card: InboxCard) {
   root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
   await act(async () => root!.render(<Pane first={card} />));
+  stop = startSending(show);
 }
 
+/** What the browser stored is all that a reload keeps. */
 async function leave() {
+  stop();
   if (root) await act(async () => root?.unmount());
   root = undefined;
-}
-
-/** A reload keeps the browser's session storage and nothing else. */
-async function reload(card: InboxCard) {
-  await leave();
-  resetOutboxMemoryForTest();
-  await open(card);
+  clearAllScopedDrafts();
 }
 
 function find<P>(type: unknown, node: ReactNode): P | null {
@@ -74,29 +81,33 @@ async function type(index: number, text: string, note = '') {
   if (note) await act(async () => composer().setNote(note));
 }
 
-const refuse = (message: string) => vi.spyOn(api, 'decideCard').mockRejectedValue(new ApiError(message, 409, true, true));
+/** What the server says to a message that it does not take. */
+const refusal = (says: string, more: Partial<ApiError> = {}) =>
+  Object.assign(new ApiError(says, 409), { outcome: { repeat: false, mayHaveArrived: false } }, more);
+const stopped = (reason: string) =>
+  act(async () => vi.waitFor(() => expect(outgoing()).toMatchObject([{ stopped: true, reason }]), { interval: 1 }));
 
-/** After a refusal the page looks at the card again. That look ends when the test says so. */
-function look() {
-  const looks: { sees: (snapshot: DashboardSnapshot) => void; fails: (reason: Error) => void }[] = [];
-  vi.spyOn(api, 'getSnapshot').mockImplementation(() => new Promise((sees, fails) => void looks.push({ sees, fails })));
-  return {
-    shows: (card: InboxCard) => act(async () => looks.forEach(({ sees }) => sees(snapshotOf(card)))),
-    breaks: () => act(async () => looks.forEach(({ fails }) => fails(new Error('No answer')))),
-  };
+/** Sends what is in the box. The server refuses it, and has the card as it is `now`. */
+async function sendTo(now: InboxCard, says: string) {
+  vi.spyOn(api, 'decideCard').mockRejectedValue(refusal(says));
+  vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(now));
+  await act(async () => questions().onSend());
+  await stopped(says);
 }
-const send = () => act(async () => questions().onSend());
+const edit = () => act(async () => find<ComponentProps<typeof OutgoingRows>>(OutgoingRows, view)!.onEdit!(outgoing()[0].id));
+const box = () => ({ note: composer().note, rows: questions().state.draft.rows, line: composer().askChangedLine });
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   installSessionStorage();
   vi.spyOn(api, 'getThreadMessages').mockResolvedValue({ messages: [] } as never);
+  vi.spyOn(cardToast, 'error').mockReturnValue('error');
 });
 
 afterEach(async () => {
+  await unmountAll();
   await leave();
-  clearAllCardOutboxes();
-  clearAllScopedDrafts();
+  for (const { id } of outgoing()) take(id);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -104,112 +115,234 @@ afterEach(async () => {
 const MOVED = 'The ask changed or closed before dispatch. Refresh first.';
 
 describe('an answer that the server refuses', () => {
-  it('stays with the person when the agent asked again meanwhile', async () => {
+  it('waits under its conversation when the agent asked again meanwhile, and Edit brings its words back', async () => {
     await open(asked('ask-a'));
     await type(1, 'Keep the old logo.', 'And tell Dana.');
-    refuse(MOVED);
-    const seen = look();
-    await send();
-    expect(api.decideCard).toHaveBeenCalledTimes(1);
-    await seen.shows(asked('ask-b'));
-    expect(composer().note).toBe('2. Keep the old logo.\nAnd tell Dana.');
-    expect(composer().askChangedLine).toBe('text');
-    expect(questions().state.draft.rows).toEqual({});
-    expect(getCardOutboxItems('card-1')).toEqual([]);
-  });
-
-  it('stays too when the page shows the newer ask before it has looked again', async () => {
-    await open(asked('ask-a'));
-    await type(1, 'Keep the old logo.', 'And tell Dana.');
-    refuse(MOVED);
-    const seen = look();
-    await send();
-    await act(async () => receive(asked('ask-b', [question('Which font?', 1)])));
+    await sendTo(asked('ask-b', [question('Which font?', 1)]), MOVED);
+    expect(box()).toEqual({ note: '', rows: {}, line: null });
     await act(async () => composer().setNote('The font can stay.'));
-    await seen.shows(asked('ask-b', [question('Which font?', 1)]));
-    expect(composer().note).toBe('2. Keep the old logo.\nAnd tell Dana.\n\nThe font can stay.');
-    expect(composer().askChangedLine).toBe('text');
+    await edit();
+    expect(box()).toEqual({ note: '2. Keep the old logo.\nAnd tell Dana.\n\nThe font can stay.', rows: {}, line: 'text' });
+    expect([outgoing(), vi.mocked(api.decideCard).mock.calls.length]).toEqual([[], 1]);
   });
 
-  it('stays on a card that was closed meanwhile', async () => {
+  it('is still there after a reload, with the number of its question', async () => {
     await open(asked('ask-a'));
-    await type(1, 'Keep the old logo.', 'And tell Dana.');
-    refuse('Card is already done');
-    const seen = look();
-    await send();
-    await seen.shows(asked('ask-a', undefined, { status: 'done' }));
-    expect(composer().note).toBe('2. Keep the old logo.\nAnd tell Dana.');
+    await type(1, 'Keep the old logo.');
+    const next = asked('ask-b', [question('Which font?', 1)]);
+    await sendTo(next, MOVED);
+    await leave();
+    await open(next);
+    await edit();
+    expect(box()).toEqual({ note: '2. Keep the old logo.', rows: {}, line: 'text' });
+    expect(api.decideCard).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the words for a question that another window answered, and says where they are', async () => {
+  it('goes back to the questions that still wait, and leaves the answer of another window alone', async () => {
     await open(asked('ask-a'));
     await type(0, 'Dark green.');
     await type(1, 'Keep the old logo.');
-    refuse('Item 1 was already answered in another tab.');
-    const seen = look();
-    await send();
     const at = '2026-12-20T02:30:00.000Z';
-    await seen.shows(asked('ask-a', undefined, {
+    await sendTo(asked('ask-a', undefined, {
       metadata: { answeredDecisions: { askMessageId: 'ask-a', items: { 0: { choice: 'default', text: '', answeredAt: at } }, revisions: { 0: at } } },
-    }));
-    expect(composer().note).toBe('1. Dark green.');
-    expect(questions().state.draft.rows['1']).toMatchObject({ choice: 'override', text: 'Keep the old logo.' });
-    // The ask is the same, so no line says that it changed. The notice names the reply box.
-    expect(composer().askChangedLine).toBeNull();
-    expect(JSON.stringify(view, (key, value) => (/^_|^type$/.test(key) ? undefined : value))).toContain('What you wrote is in the reply box.');
+    }), 'Item 1 was already answered in another tab.');
+    await edit();
+    // The ask is the same, so no line says that it changed.
+    expect(box()).toEqual({ note: '1. Dark green.', rows: { 1: expect.objectContaining({ choice: 'override', text: 'Keep the old logo.' }) }, line: null });
+  });
+});
+
+describe('the defaults, taken at one press', () => {
+  // The server refuses one without the words that were on the page, once the agent has changed them.
+  it('go out with all that the person saw of the question, and its row says that the answer is on its way', async () => {
+    let refuse = () => {};
+    const decide = vi.spyOn(api, 'decideCard').mockImplementation(() => new Promise((_, reject) => { refuse = () => reject(refusal(MOVED)); }));
+    const first = asked('ask-a', [{ ...question('Which colour for the header?', 1), context: 'The shop opens in spring.' }]);
+    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(first));
+    await open(first);
+    const panel = await mount(() => DecisionPanel(questions()));
+    await act(async () => void (byType(panel.view(), DecisionRow).onTake as () => Promise<void>)());
+    await act(async () => vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(1), { interval: 1 }));
+    expect(decide.mock.calls[0][1].decisions).toEqual([{
+      index: 0, choice: 'default', expectedDefaultAction: 'Keep it', expectedAsk: 'Which colour for the header?',
+      expectedContext: 'The shop opens in spring.', expectedPriorAnsweredAt: null,
+    }]);
+    expect(questions().state.rows[0].answered).toMatchObject({ choice: 'default', onItsWay: true });
+    refuse();
+    await stopped(MOVED);
+    expect(questions().state.rows[0].answered).toBeNull();
   });
 
-  it('survives a reload before the page has looked again', async () => {
+  it('go out for all questions only while no answer of the person stands in one of them', async () => {
+    const panel = () => renderToStaticMarkup(<FluidProvider><DecisionPanel {...questions()} /></FluidProvider>);
     await open(asked('ask-a'));
-    await type(1, 'Keep the old logo.', 'And tell Dana.');
-    const decide = refuse(MOVED);
-    look();
-    await send();
-    const seen = look();
-    await reload(asked('ask-a'));
-    await seen.shows(asked('ask-b'));
-    expect(composer().note).toBe('2. Keep the old logo.\nAnd tell Dana.');
-    expect(decide).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps the number of its question when the page is loaded again once the agent has asked something else', async () => {
-    await open(asked('ask-a'));
+    expect(panel()).toContain('data-approve-defaults');
     await type(1, 'Keep the old logo.');
-    refuse(MOVED);
-    look();
-    await send();
-    const seen = look();
-    const next = asked('ask-b', [question('Which font?', 1)]);
-    await reload(next);
-    await seen.shows(next);
-    expect(composer().note).toBe('2. Keep the old logo.');
+    // Another press closes the field and keeps what stands in it.
+    await act(async () => questions().state.setChoice(1, 'override'));
+    expect(questions().state.draft.rows['1']).toMatchObject({ choice: null, text: 'Keep the old logo.' });
+    expect(panel()).not.toContain('data-approve-defaults');
+    // The button is still there, and only chooses them.
+    expect(panel()).toMatch(/data-safe-defaults[^>]*>.*Approve all defaults/);
   });
 
-  it('is back in its place when the page cannot look again', async () => {
-    await open(asked('ask-a'));
-    await type(1, 'Keep the old logo.', 'And tell Dana.');
-    refuse(MOVED);
-    const seen = look();
-    await send();
-    await seen.breaks();
-    expect(questions().state.draft.rows['1']).toMatchObject({ choice: 'override', text: 'Keep the old logo.' });
-    expect(composer().note).toBe('And tell Dana.');
-    expect(getCardOutboxItems('card-1')).toEqual([]);
+  it('stages instead of sending at once when a note, file, or lane is in the composer', async () => {
+    const one = asked('ask-dirty-1', [question('Which colour for the header?', 1)]);
+    await open(one);
+    for (const extra of [{ hasNote: true }, { fileCount: 1 }, { lane: 'max' as const }]) {
+      const mounted = await mount(() => DecisionPanel({ ...questions(), ...extra }));
+      expect(byType(mounted.view(), DecisionRow).onTake).toBeUndefined();
+      await unmountAll();
+    }
+    await leave();
+    const two = asked('ask-dirty-2');
+    await open(two);
+    for (const extra of [{ hasNote: true }, { fileCount: 1 }, { lane: 'max' as const }]) {
+      const html = renderToStaticMarkup(<FluidProvider><DecisionPanel {...questions()} {...extra} /></FluidProvider>);
+      expect(html).not.toContain('data-approve-defaults');
+      expect(html).toContain('data-safe-defaults');
+    }
   });
 
-  it('comes back from a reply that was sent again after it was not confirmed', async () => {
-    await open(asked('ask-a', []));
-    await act(async () => composer().setNote('Blue, and make it bold.'));
-    const reply = vi.spyOn(api, 'replyCard').mockRejectedValueOnce(new ApiError('T3 did not answer in time', 504, true));
-    await act(async () => void (await composer().submit()));
-    expect(composer().unconfirmed).not.toBeNull();
-    expect(composer().note).toBe('');
-    reply.mockRejectedValueOnce(new ApiError('This card updated with a newer ask.', 409, true, true));
-    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(asked('ask-a', [])));
-    await act(async () => composer().retryUnconfirmed());
-    expect(reply).toHaveBeenCalledTimes(2);
-    expect(composer().unconfirmed).toBeNull();
-    expect(composer().note).toBe('Blue, and make it bold.');
-    expect(composer().askChangedLine).toBe('reply');
+  it('drops a stopped multi-question default once another question is answered elsewhere, and never bypasses Not confirmed or a lane', async () => {
+    const decide = vi.spyOn(api, 'decideCard').mockRejectedValueOnce(refusal(MOVED));
+    const two = asked('ask-two');
+    const at = '2026-12-20T02:30:00.000Z';
+    const oneLeft = asked('ask-two', undefined, {
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-two',
+          items: { 0: { choice: 'default', text: 'Keep it', answeredAt: at } },
+          revisions: { 0: at },
+        },
+      },
+    });
+    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(oneLeft));
+    await open(two);
+    // Queue M1 ([0, 1]) via Approve all defaults; it fails with 409 and stops, and question 0 is now answered.
+    const first = [0, 1].map((index) => ({
+      index, choice: 'default' as const, expectedDefaultAction: 'Keep it',
+      expectedAsk: two.items[index].ask, expectedContext: '', expectedPriorAnsweredAt: null,
+    }));
+    await act(async () => void questions().onSendSelections(first));
+    await stopped(MOVED);
+    await act(async () => show(snapshotOf(oneLeft)));
+
+    // Now only question 1 is open; pressing Approve default drops dead M1 and sends M2 ([1]) right away.
+    decide.mockResolvedValueOnce({ ok: true, messageId: 'm2', askSuperseded: false, allResolved: true, dispatchedMessage: '', snapshot: snapshotOf(oneLeft) });
+    const remaining = [{
+      index: 1, choice: 'default' as const, expectedDefaultAction: 'Keep it',
+      expectedAsk: two.items[1].ask, expectedContext: '', expectedPriorAnsweredAt: null,
+    }];
+    let stands: string | undefined;
+    await act(async () => { stands = await questions().onSendSelections(remaining); });
+    expect(stands).toBeUndefined();
+    await act(async () => vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(2), { interval: 1 }));
+    expect(decide.mock.calls[1][1].decisions).toEqual(remaining);
+    expect(outgoing()).toEqual([]);
+
+    // When M1 stopped with mayHaveArrived, pressing Approve default on question 1 warns and returns Not confirmed.
+    await leave();
+    const warn = vi.spyOn(cardToast, 'warning').mockReturnValue('warn');
+    const uncertain = Object.assign(new ApiError('Timed out', 504), { outcome: { repeat: false, mayHaveArrived: true } });
+    decide.mockRejectedValueOnce(uncertain);
+    await open(two);
+    await act(async () => void questions().onSendSelections(first));
+    await stopped('Timed out');
+    await act(async () => show(snapshotOf(oneLeft)));
+    await act(async () => { stands = await questions().onSendSelections(remaining); });
+    expect(stands).toBe('Not confirmed');
+    expect(warn).toHaveBeenCalled();
+    expect(outgoing()).toHaveLength(1);
+    expect(decide).toHaveBeenCalledTimes(3);
+  });
+
+  it('chooses Done with the D key on a task row, and chooses nothing on a plain question', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const events = new EventTarget();
+    Object.assign(window, {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
+    });
+    const bare = { defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null };
+    const tasks = asked('ask-tasks', [
+      { ...bare, ask: 'File the winter grant tonight: https://grants.example/apply', itemNumber: 1 },
+      { ...bare, ask: 'Which account should the receipt go to?', itemNumber: 2 },
+    ]);
+    await open(tasks);
+    await mount(() => DecisionPanel({ ...questions(), keysEnabled: true }));
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event('keydown'), { key: '1', preventDefault() {} }));
+    });
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event('keydown'), { key: 'd', preventDefault() {} }));
+    });
+    expect(questions().state.draft.rows['0']?.choice).toBe('done');
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event('keydown'), { key: '2', preventDefault() {} }));
+    });
+    await act(async () => {
+      events.dispatchEvent(Object.assign(new Event('keydown'), { key: 'd', preventDefault() {} }));
+    });
+    expect(questions().state.draft.rows['1']?.choice ?? null).toBeNull();
+  });
+});
+
+describe('a change to a draft that something came after', () => {
+  const draft = asked('ask-a', [], { kind: 'outbound_draft', metadata: { draftBody: 'Thursday works.', draftContact: 'Dana Reyes', draftChannel: 'email' } });
+  const laterActivity = { reason: 'user' as const, messageId: 't3-later', excerpt: 'Any news?', at: null };
+  const says = 'Something happened in this thread after this draft. Nothing was sent to T3.';
+  const notice = () => find<ComponentProps<typeof LaterActivityNotice>>(LaterActivityNotice, view);
+  const bar = () => find<ComponentProps<typeof DraftConfirmBar>>(DraftConfirmBar, view)!;
+
+  it('waits on its card, which cannot be confirmed before it is through', async () => {
+    let refuse = () => {};
+    const reply = vi.spyOn(api, 'replyCard').mockImplementation(() =>
+      new Promise((_, reject) => { refuse = () => reject(refusal(says, { laterActivity })); }));
+    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(draft));
+    vi.spyOn(cardToast, 'success').mockReturnValue('success');
+    const confirmable = () => !bar().disabled;
+    await open(draft);
+    await act(async () => composer().setNote('Shorter, please.'));
+    expect([confirmable(), notice()]).toEqual([true, null]);
+
+    await act(async () => void composer().submit());
+    expect([confirmable(), notice()]).toEqual([false, null]);
+    refuse();
+    await stopped(says);
+    expect([confirmable(), notice()?.activity]).toEqual([true, laterActivity]);
+    // One that was written after it waits for the person too.
+    await act(async () => composer().setNote('And warmer.'));
+    await act(async () => void composer().submit());
+    expect([outgoing().length, confirmable()]).toEqual([2, true]);
+    await act(async () => void take(outgoing()[1].id));
+    await act(async () => void notice()!.onDontSend());
+    expect([composer().note, outgoing(), notice()]).toEqual(['Shorter, please.', [], null]);
+
+    await act(async () => void composer().submit());
+    refuse();
+    await stopped(says);
+    reply.mockResolvedValue({ ok: true, messageId: 't3-reply', askSuperseded: false, dispatchedMessage: '', snapshot: snapshotOf(draft) });
+    await act(async () => void notice()!.onSendAnyway());
+    await act(async () => vi.waitFor(() => expect(outgoing()).toEqual([]), { interval: 1 }));
+    expect(reply.mock.calls.map(([, message, { sendAnyway }]) => [message, sendAnyway])).toEqual([
+      ['Shorter, please.', undefined], ['Shorter, please.', undefined], ['Shorter, please.', 't3-later'],
+    ]);
+    expect(notice()).toBeNull();
+  });
+
+  it('also keeps the person from saying that they sent the draft', async () => {
+    const reply = vi.spyOn(api, 'replyCard').mockRejectedValue(refusal(says, { laterActivity }));
+    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(draft));
+    await open(draft);
+    await act(async () => { await Promise.resolve(bar().onConfirm()).catch(() => undefined); });
+    expect(notice()).toMatchObject({ mode: 'send', activity: laterActivity, sendDisabled: false });
+    reply.mockReturnValue(new Promise(() => {}));
+    await act(async () => composer().setNote('Shorter, please.'));
+    await act(async () => void composer().submit());
+    expect(notice()).toMatchObject({ mode: 'send', sendDisabled: true });
+    await act(async () => void notice()!.onSendAnyway());
+    expect(reply.mock.calls.map(([, message]) => message)).toEqual(['Confirmed sent.', 'Shorter, please.']);
   });
 });
