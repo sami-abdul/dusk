@@ -62,3 +62,40 @@ At midnight of the person's clock, and when a question moves to another day, eve
 #### Scenario: The person moves a question
 - **WHEN** the person answers a question with "on Tuesday", and its card is for Tuesday from then on
 - **THEN** the workstream no longer needs them today
+
+### Requirement: The Day On Every Row
+Every row of Workstreams SHALL say at one fixed place when the person is needed there next and for what, in plain words, and "Nothing for you" where nothing needs them. Only what is overdue SHALL be red, and only what is for today or waits now SHALL have the colour of "Needs you". A later day, and a need without a day, SHALL stand there calmly. A row with finished work that needs the person on no day SHALL say there that it is ready for them and how to look at it. A press on that place SHALL open in the panel what it means: the card of the question, or the review or the task, marked among the others. A question that the person put off SHALL open there too, and SHALL stand in the panel as one line with its day until then. The words SHALL go by the clock of the device that shows the page.
+
+#### Scenario: Today at two
+- **WHEN** a question of a workstream has time until 14:00 today
+- **THEN** its row says "Needs you today, 14:00" and what is asked, and a press on that opens the card of the question
+
+#### Scenario: Next week
+- **WHEN** all that a workstream needs the person for is a task that is due on Tuesday, 29 December
+- **THEN** its row says "Needs you Tue 29 Dec" in grey, and how the work stands beside that
+
+#### Scenario: Put off until Monday
+- **WHEN** the person put its only question off until Monday at 09:00, and presses "Needs you Mon 28 Dec, 09:00"
+- **THEN** the panel shows the card of that question
+
+### Requirement: The Tab By Day
+The tab "Needs you" SHALL list all work that needs the person under the headings of the list of Needs you, each with its count, and none that is empty. Its number SHALL count what is overdue or for today. What a group needs them for in none of its workstreams SHALL stand under its day, with the name of the group. In the other tabs the groups of the person SHALL stay as they are, and in each group the row that needs them first SHALL stand first. A row that needs them on any day SHALL NOT be folded away with the quiet ones. While the panel is open, or a pointer, a finger or the keyboard is at work in the list, no row SHALL move to another place because of the hour.
+
+#### Scenario: Days of every kind
+- **WHEN** one workstream has a late task, one a question for today, one a task for Friday, and one a review without a day
+- **THEN** the tab has them under Overdue, Today, Friday and No date in this order, and its number is 2
+
+#### Scenario: A quiet one with a day
+- **WHEN** nothing has moved in a workstream for a month, and a task of the person's there is due next week
+- **THEN** its row stands in its group with that day, and not among the quiet ones
+
+### Requirement: One Line Over The List
+One line over the list SHALL say when the person is needed next in all that the page shows, where, and for what, in every tab. When nothing is left for today, it SHALL say so and then name the next day. A press on it SHALL open what it names, and SHALL go to the tab "Needs you" when the list leaves that row out.
+
+#### Scenario: Something is late
+- **WHEN** a review in "Timetable" was due yesterday, and nothing else is late
+- **THEN** the line says "Next for you: overdue since yesterday, Timetable" and names the review
+
+#### Scenario: Nothing for today
+- **WHEN** the first thing that needs the person is on Tuesday at 08:00
+- **THEN** the line says "Nothing needs you today. Next: Tue 29 Dec, 08:00", where and for what

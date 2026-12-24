@@ -96,7 +96,8 @@
 [data-work-need="look"] .work-need-what { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 button.work-need { margin-inline: -8px; padding-inline: 8px; border-radius: 8px; cursor: pointer; outline: none; }
 button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
-@media (hover: hover) { button.work-need:hover { background: var(--active); } }
+/* Lighter than the row and not darker, because red and blue are too weak on a darker ground */
+@media (hover: hover) { button.work-need:hover { background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); } }
 
 /* A row that has come to a halt says whose turn it is, where the others say how they stand */
 .work-on { display: inline-flex; align-items: center; gap: 5px; height: 18px; color: var(--ink-secondary); vertical-align: top; white-space: nowrap; }
