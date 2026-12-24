@@ -1,8 +1,11 @@
-import { inGroup, isPutAway, type Grouped } from '@dusk/shared';
+import { getActionableHealthSummary, inGroup, isPutAway, sortOpenCards, THREAD_STATES, type Grouped } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  CheckCheck,
+  Clock,
+  EyeOff,
   History,
   Inbox,
   MessageSquare,
@@ -15,6 +18,7 @@ import {
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
+import { healthEntries } from '@/components/health/health-words';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
@@ -22,14 +26,38 @@ import { Button } from '@/components/ui/button';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useFinger } from '@/hooks/useMediaQuery';
-import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
+import { formatRelativeTime } from '@/lib/api';
+import { cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
+import { cardText, issuesOf } from '@/lib/card-search';
+import type { Source } from '@/lib/environments-api';
 import { groupNamer } from '@/lib/groups';
 import { spring } from '@/lib/springs';
-import type { DashboardSnapshot, Workstream } from '@/lib/types';
+import type { CardStatus, DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Where a card is. It opens there. */
+const CARD_PLACE: Record<CardStatus, { group: string; icon: typeof Inbox }> = {
+  open: { group: 'Needs you', icon: Inbox },
+  snoozed: { group: 'Later', icon: Clock },
+  done: { group: 'Closed', icon: CheckCheck },
+  hidden: { group: 'Closed', icon: EyeOff },
+};
+
+/**
+ * The first lines of each group. Every group shows `least`, so many hits of one kind never hide another.
+ * What is left of `room` goes to the first groups.
+ */
+function firstOf<T>(groups: T[][], room: number, least: number): T[] {
+  let left = room - groups.reduce((sum, group) => sum + Math.min(group.length, least), 0);
+  return groups.flatMap((group) => {
+    const more = Math.max(0, Math.min(group.length - least, left));
+    left -= more;
+    return group.slice(0, least + more);
+  });
+}
 
 interface PaletteResult {
   id: string;
@@ -249,62 +277,47 @@ export function CommandPalette({
     /** What the filter leaves out is found too, and says where it stands. */
     const withGroup = (row: Grouped, sublabel: string) => [here(row) ? null : nameOf(row), sublabel].filter(Boolean).join(' · ');
 
-    const openCards = snapshot.cards.filter((x) => x.status === 'open');
-    const orderedCards = [
-      ...openCards.filter(here),
-      ...openCards.filter((c) => !here(c)),
-    ];
-    for (const c of orderedCards) {
-      const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
-        ? (c.metadata.trackerItemIds as unknown[]).map(String)
-        : [];
-      const linkedTrackerItems = trackerIds
-        .map((tid) => trackerById.get(tid))
-        .filter((item): item is NonNullable<typeof item> => Boolean(item));
-      const linkedTrackerText = linkedTrackerItems
-        .map((item) => `${item.issueKey} ${item.title}`)
-        .join(' ');
-      const itemText = c.items.map((it) => it.ask).join(' ');
-      const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemText} ${linkedTrackerText} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${nameOf(c) ?? ''}`.toLowerCase();
-      if (!q || hay.includes(q)) {
-        const matchedTracker =
-          q && !c.summary.toLowerCase().includes(q)
-            ? linkedTrackerItems.find((item) =>
-                `${item.issueKey} ${item.title}`.toLowerCase().includes(q)
-              )
+    const cardsThatAre = (...states: CardStatus[]) => snapshot.cards.filter((c) =>
+      states.includes(c.status) && (!q || cardText(c, trackerById, nameOf(c)).includes(q)));
+    const hasItInItsName = (c: InboxCard) => `${cardHeadline(c)} ${c.threadTitle ?? ''}`.toLowerCase().includes(q);
+    const hitsOf = (cards: InboxCard[]): PaletteResult[] => {
+      // First those of the group on the screen, and of these the ones that have the words in their name.
+      const rank = (c: InboxCard) => (here(c) ? 0 : 2) + (hasItInItsName(c) ? 0 : 1);
+      return cards
+        .sort((a, b) => rank(a) - rank(b))
+        .map((c) => {
+          const issue = q && !cardHeadline(c).toLowerCase().includes(q)
+            ? issuesOf(c, trackerById).find(({ issueKey, title }) => `${issueKey} ${title}`.toLowerCase().includes(q))
             : null;
-        const baseSublabel = matchedTracker
-          ? `${matchedTracker.issueKey} · ${matchedTracker.title}`
-          : c.sender ?? c.threadTitle ?? c.kind;
-        out.push({
-          id: c.id,
-          group: 'Needs you',
-          label: cardHeadline(c),
-          sublabel: withGroup(c, baseSublabel),
-          icon: Inbox,
-          urgency: getUrgencyLevel(c),
-          onSelect: () => {
-            onSelectCard(c.id);
-            onClose();
-          },
+          return {
+            id: c.id,
+            ...CARD_PLACE[c.status],
+            label: cardHeadline(c),
+            sublabel: withGroup(c, issue ? `${issue.issueKey} · ${issue.title}` : cardSource(c)),
+            urgency: c.status === 'open' ? getUrgencyLevel(c) : undefined,
+            onSelect: () => {
+              onSelectCard(c.id);
+              onClose();
+            },
+          };
         });
-      }
-    }
+    };
 
+    const threads: PaletteResult[] = [];
     const orderedWorkstreams = [
       ...snapshot.workstreams.filter(here),
       ...snapshot.workstreams.filter((w) => !here(w)),
     ];
     for (const w of orderedWorkstreams) {
-      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${nameOf(w) ?? ''}`.toLowerCase().includes(q)) {
-        out.push({
+      const { environmentName: machine, stale } = w as Partial<Source>;
+      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${nameOf(w) ?? ''}`.toLowerCase().includes(q)) {
+        threads.push({
           id: w.id,
           group: 'Thread',
           label: w.title,
-          sublabel: withGroup(
-            w,
-            `${w.activeProvider} · ${w.blockedOnMeCount} blocked · ${w.runningWorkersCount} running`
-          ),
+          sublabel: withGroup(w, [
+            machine, stale ? 'Out of date' : THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
+          ].filter(Boolean).join(' · ')),
           icon: Activity,
           onSelect: () => {
             if (onSelectWorkstream) {
@@ -318,6 +331,7 @@ export function CommandPalette({
       }
     }
 
+    const messages: PaletteResult[] = [];
     // Apply query filter across ALL non-archived conversations BEFORE truncating so #21..#113 remain searchable.
     // An answered message can be put away with the last one of its chat. Only the person's entry says so, and it
     // names the newest conversations. What it leaves out may have been put away, so that is not offered.
@@ -328,11 +342,10 @@ export function CommandPalette({
       ...activeComms.filter(here),
       ...activeComms.filter((cm) => !here(cm)),
     ];
-    let commsMatched = 0;
     for (const cm of orderedComms) {
       const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${nameOf(cm) ?? ''}`.toLowerCase();
       if (!q || hay.includes(q)) {
-        out.push({
+        messages.push({
           id: cm.id,
           group: cm.channel,
           label: cm.contact,
@@ -343,28 +356,32 @@ export function CommandPalette({
             onClose();
           },
         });
-        commsMatched++;
-        if (!q && commsMatched >= 20) break;
+        if (!q && messages.length >= 20) break;
       }
     }
 
-    for (const h of snapshot.health.filter((x) => x.state !== 'ok')) {
-      if (!q || `${h.name} ${h.summary}`.toLowerCase().includes(q)) {
-        out.push({
-          id: h.id,
-          group: 'Health',
-          label: h.name,
-          sublabel: h.summary,
-          icon: Server,
-          onSelect: () => {
-            onNavigate('health');
-            onClose();
-          },
-        });
-      }
-    }
+    // What Health lists at its top, in the same words, so Enter leads to it.
+    const health = healthEntries(getActionableHealthSummary(snapshot))
+      .filter(({ title, line }) => !q || `${title} ${line}`.toLowerCase().includes(q))
+      .map(({ id, title, line }): PaletteResult => ({
+        id,
+        group: 'Health',
+        label: title,
+        sublabel: line,
+        icon: Server,
+        onSelect: () => {
+          onNavigate('health');
+          onClose();
+        },
+      }));
 
-    return [...out.slice(0, 14 - mentioned.length), ...mentioned];
+    // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
+    const later = q ? cardsThatAre('snoozed') : [];
+    const groups = [
+      out, hitsOf(sortOpenCards(cardsThatAre('open'))), hitsOf(later.filter(hasItInItsName)), threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
+      messages, health, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
+    ];
+    return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
   }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
   const resolvedIndex = useMemo(() => {
@@ -396,6 +413,9 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      // Enter, Escape and the arrows first belong to a word that an input method is still putting together.
+      // Safari says so of the Enter that ends it only with this number.
+      if (e.isComposing || e.keyCode === 229) return;
       const active = document.activeElement as HTMLElement | null;
       const focusedResult =
         active && dialogRef.current?.contains(active)
@@ -432,6 +452,8 @@ export function CommandPalette({
           }
           return;
         }
+        // On "Close search" Enter closes.
+        if (active && dialogRef.current?.contains(active) && active.closest('button')) return;
         if (activeItem) {
           e.preventDefault();
           activeItem.onSelect();
@@ -489,7 +511,7 @@ export function CommandPalette({
                   setQuery(e.target.value);
                   setSelectedId(null);
                 }}
-                placeholder={touch ? 'Search asks, threads, drafts' : 'Search asks, threads, drafts, connectors...'}
+                placeholder="Search cards, threads and messages"
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               {touch ? (
@@ -511,7 +533,8 @@ export function CommandPalette({
               >
                 {results.length === 0 ? (
                   <div className="py-8 text-center text-xs text-[var(--ink-tertiary)]">
-                    No matches found.
+                    <p>No matches found.</p>
+                    <p>Of closed cards, only the latest are searched. Older questions from your agents are in T3.</p>
                   </div>
                 ) : (
                   <>

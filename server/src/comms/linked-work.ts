@@ -1,3 +1,4 @@
+import { THREAD_STATES } from '@dusk/shared';
 import { commsFullName, spelledForNames } from '@dusk/shared/comms-people';
 import { isHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -8,10 +9,6 @@ import type { PersonDetails, StoredRow } from './people.js';
 /** Of each kind of work, newest first. */
 const LISTED = 5;
 const KEPT_TEXTS = 50_000;
-
-const THREAD_STATES: Record<Workstream['status'], string> = {
-  needs_you: 'Needs you', running: 'Running', waiting_others: 'Waiting on others', failed: 'Failed', idle: 'Quiet',
-};
 
 /** The live threads of the machines Dusk is paired with, this device among them, held in memory. */
 export type LiveThreads = (passes: (thread: { id: string; title: string }) => boolean) => LiveThread[];

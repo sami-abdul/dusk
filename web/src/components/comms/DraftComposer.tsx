@@ -2,7 +2,6 @@ import { BRAND } from '@dusk/shared';
 import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine } from 'lucide-react';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
-import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { InputMessage } from '@/components/ui/input-message';
@@ -10,6 +9,7 @@ import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { endDraft } from '@/lib/comms-held-drafts';
 import { onChannel } from '@/lib/comms-words';
+import { useOpenInT3, type OpenThread } from '@/lib/open-in-t3';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ComposerField, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
@@ -37,11 +37,12 @@ export interface DraftComposerProps {
   onUnsaved: (unsaved: boolean) => void;
 }
 
-function ThreadLink({ href, children = 'Open thread' }: { href: string | null; children?: ReactNode }) {
-  if (!href) return null;
+/** The way to the thread that a notice asks to look into, or where that thread is. */
+function TheThread({ link, place }: OpenThread) {
+  if (!link) return place && <span className="px-1">{`It is in ${place}.`}</span>;
   return (
     <Button asChild variant="ghost" trailingIcon={ExternalLink}>
-      <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+      <a {...link}>Open thread</a>
     </Button>
   );
 }
@@ -81,7 +82,7 @@ export function DraftComposer({
   useAutoHeight(fieldRef, draft.text, useFieldMax());
   const [asking, setAsking] = useState(() => draft.note.trim().length > 0 || draft.uncertainRevision !== null);
   const noteRef = useRef<HTMLDivElement>(null);
-  const threadUrl = safeT3Link(item.threadLink);
+  const thread = useOpenInT3()(item.threadLink);
   const busy = draft.confirming || draft.revising;
 
   useEffect(() => onUnsaved(draft.unsaved), [draft.unsaved, onUnsaved]);
@@ -136,7 +137,7 @@ export function DraftComposer({
             It is not sure that the agent heard about this. Look into the thread first. Trying again tells the agent, and sends nothing to {to}.
           </span>
           <span className="flex flex-wrap items-center gap-1.5">
-            <ThreadLink href={threadUrl} />
+            <TheThread {...thread} />
             <Button type="button" variant="secondary" loading={draft.confirming} disabled={draft.confirming || offline} onClick={() => void draft.retryConfirm()}>
               Tell the agent again
             </Button>
@@ -271,7 +272,7 @@ export function DraftComposer({
             <p className="opacity-85">{draft.uncertainRevision.detail}</p>
           </div>
           <span className="flex flex-wrap items-center gap-1.5">
-            <ThreadLink href={threadUrl} />
+            <TheThread {...thread} />
             <Button
               type="button"
               variant="secondary"

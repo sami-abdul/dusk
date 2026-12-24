@@ -20,7 +20,7 @@ import {
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import type { MachinePlans } from './plan-checks.js';
-import { says, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
+import { says, type ForCards, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
 import type { MachineWork, WorkList } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
@@ -135,6 +135,8 @@ export function listState({ host, status }: T3HostAdapter): ScanMachineState {
   return trying ? 'sending' : LIST_STATE[status];
 }
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
+/** The states of a run, and of a thread, that neither open nor close a card by themselves. */
+const well = new Set([...active, 'queued', 'completed', 'idle']);
 const link = (env: string, id: string) => 't3-thread://v2/' + env + '/' + id;
 
 /** Puts in a thread's row what the thread itself says of its run, before T3's list does. */
@@ -157,6 +159,40 @@ const runOf = ({ status, activeRunId, latestRunId, latestRunStartedAt, latestRun
 const sameConversation = (before: ShellThread, now: ShellThread) =>
   Boolean(now.activeRunId) && before.title === now.title && before.latestUserAuthoredMessageAt === now.latestUserAuthoredMessageAt &&
   isDeepStrictEqual(runOf(before), runOf(now));
+
+/** What a thread's cards rest on, as far as T3 told of it. It stays the same while an agent only works. */
+function restsOn(state: Thread | undefined): string | null {
+  if (!state) return null;
+  const { row, requests, evidence } = state;
+  const last = evidence.marks.findLast((mark) => mark.forCards);
+  return JSON.stringify([
+    row.title, row.snoozedUntil, row.latestUserAuthoredMessageAt, row.pullRequests ?? [], [...requests.keys()],
+    well.has(row.status) || [row.status, row.latestRunId],
+    // An agent can ask before its run ends, and then the end says that nothing more follows.
+    last && [last.id, last.updatedAt, last.agent && last.runId === (row.activeRunId ?? null)],
+  ]);
+}
+
+/**
+ * How far a thread's agent got: its last finished message, and the run it works in. Where a card is open any of it
+ * may close that one, as an agent can take back in plain words what it asked.
+ */
+function gotTo(state: Thread | undefined): string {
+  const last = state?.evidence.marks.findLast((mark) => mark.agent && !mark.streaming);
+  return JSON.stringify([last?.id, last?.updatedAt, state?.row.activeRunId]);
+}
+
+/** Whether what T3 said may open or close a card of this computer, by what the thread's cards rested on `before`. */
+function mayChangeCards(event: StreamEvent, before: string | null, state: Thread | undefined): ForCards {
+  const certain = (is: unknown) => (is ? 'certain' : null);
+  if (event.type === 'snapshot' || event.type === 'runtime-request.updated') return 'certain';
+  if (event.type === 'thread.removed') return certain(before !== null);
+  if (event.type === 'run.updated' && !well.has(event.run.status)) return 'certain';
+  // Something else than a message. Right after one, it can be the step by which the history reader takes that message
+  // for sent. About a thread that nobody here knows, it can be anything.
+  if (event.type === 'conversation.updated') return event.forCards ?? (state ? certain(state.evidence.marks.at(-1)?.forCards) : 'perhaps');
+  return certain(restsOn(state) !== before);
+}
 
 /**
  * A thread as a row of T3's list leaves it. `sequence` is T3's number of a single row. A full list, which
@@ -284,6 +320,10 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   }
   return touched([event.threadId]);
 }
+
+/** The thread an event is about, when it is about one. */
+export const threadOf = (event: StreamEvent | undefined) =>
+  (!event ? undefined : 'threadId' in event ? event.threadId : event.type === 'thread.updated' ? event.thread.id : undefined);
 
 /** The card's `metadata.environment`, as the shared `EnvironmentSource` describes it. */
 function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'request' | 'signIn' | 'askId' | 'runId'> {
@@ -469,18 +509,27 @@ export class EnvironmentAggregator {
     this.hosts.delete(id);
   }
 
-  update(id: string, event: StreamEvent) {
+  /** Takes what T3 said. Returns whether it may open or close a card, and does not only tell how an agent gets on. */
+  update(id: string, event: StreamEvent): ForCards {
     const host = this.hosts.get(id);
-    if (!host) return;
+    if (!host) return null;
     host.heardAt = Date.now();
     host.listed ||= event.type === 'snapshot';
+    const threadId = threadOf(event);
+    const known = host.threads.get(threadId ?? '');
+    const [before, gotSoFar] = [restsOn(known), gotTo(known)];
     if (event.type === 'thread.removed') this.rememberRemoved(id, host.threads.get(event.threadId));
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
     const { ids, fresh, window } = reduce(host, event);
-    if (event.type === 'conversation.updated') return;
+    const state = host.threads.get(threadId ?? '');
+    // A step right after an agent's message is the one by which the history reader takes it for sent.
+    const wentOn = event.type === 'conversation.updated' ? state?.evidence.marks.at(-1)?.agent : gotTo(state) !== gotSoFar;
+    const forCards = mayChangeCards(event, before, state) ?? (threadId && wentOn && this.store.hasOtherOpenAsk(threadId, '') ? 'certain' : null);
+    if (event.type === 'conversation.updated') return forCards;
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();
+    return forCards;
   }
 
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
@@ -1099,7 +1148,8 @@ export class EnvironmentAggregator {
     // The closed cards of machines that were removed still name them.
     if (!this.hosts.size) return { ...base, cards: base.cards.map((c) => (linkedSource(c) ? this.tagged(c) : c)) };
     const localId = this.config.t3EnvironmentId;
-    const local = this.hosts.get(localId)?.adapter;
+    const here = this.hosts.get(localId);
+    const local = here?.adapter;
     const active = local?.host.enabled ?? true;
     const localTags = local ? tags(local) : {
       environmentId: localId, environmentName: 'This device', environmentKind: 'desktop', activeRoute: 'local', stale: false,
@@ -1149,6 +1199,8 @@ export class EnvironmentAggregator {
       return {
         ...original, activeRun: current.activeRun, hasActiveRun: current.hasActiveRun,
         activeModel: current.activeModel, activeProvider: current.activeProvider, lastActivityAt: current.lastActivityAt,
+        // The history reader does not look again for each helper that comes or goes.
+        runningWorkersCount: here!.threads.get(w.threadId)?.row.runningSubagentCount ?? w.runningWorkersCount,
         status: w.blockedOnMeCount ? w.status : current.status,
       };
     }) : [];

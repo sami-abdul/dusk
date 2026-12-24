@@ -3115,7 +3115,7 @@ describe('How T3 stands, for Health', () => {
     writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: (silent.address() as AddressInfo).port }));
     const { sync } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
     const before = sync.buildSnapshot();
-    expect(before.t3).toEqual({ state: 'connecting', otherProfile: false, machines: [] });
+    expect(before.t3).toMatchObject({ state: 'connecting', otherProfile: false, machines: [] });
     expect(before.counts.healthIssues).toBe(0);
     const told: string[] = [];
     cleanup.push(sync.subscribe(() => { told.push(sync.buildSnapshot().t3!.state); }));
@@ -3129,7 +3129,9 @@ describe('How T3 stands, for Health', () => {
       t3EnvironmentId: 'local', t3DataDir: temporary(), t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     } });
     cleanup.push(async () => { await app.close(); });
-    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toEqual({ state: 'missing', otherProfile: false, machines: [] }));
+    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toMatchObject({
+      state: 'missing', otherProfile: false, machines: [], openIn: { here: 'local', machines: { local: { pages: [], linked: false } } },
+    }));
   });
 
   it('names a machine with its state, and calls this computer\'s T3 a fault once it was gone for a minute', async () => {
@@ -3138,7 +3140,8 @@ describe('How T3 stands, for Health', () => {
     const t3 = () => f.sync.buildSnapshot().t3!;
     const issues = () => f.sync.buildSnapshot().counts.healthIssues;
     const row = { id: f.host.id, name: f.host.id, kind: 'desktop', thisDevice: true };
-    expect(t3()).toEqual({
+    const { openIn: _, ...stands } = t3();
+    expect(stands).toEqual({
       state: 'connected', otherProfile: false, machines: [{ ...row, state: 'connected', route: 'local', reason: null, silent: false, lastSuccessAt: null }],
     });
     const before = issues();
