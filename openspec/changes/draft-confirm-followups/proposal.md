@@ -18,7 +18,7 @@ An agent writes a draft, the operator sends it by hand and confirms it in Dusk, 
 - The same change for the same draft gets the existing question, which shows the earlier request. A different change goes out.
 - A draft the operator was just asked about, or whose note failed, stays as it is for 30 minutes, with its card. An archived draft can still be confirmed or sent back, through the same check. Only a confirmed draft is refused.
 - A draft and its Inbox card close together and come back together. A card that asks for more than the draft stays open.
-- A DONE that answers a note about one draft leaves the drafts the operator has not confirmed or sent back, with their cards. The rest closes as before.
+- A DONE that answers a note about one draft leaves the drafts the operator has not answered, with their cards. The rest closes as before.
 - A draft ends where the agent closes its message. The message itself is shown whole. Drafts that are stored already lose those lines at the next start and keep their state.
 - Drafts are taken from finished messages only. A message the operator wrote while the agent was still writing the draft does not bury it.
 - A draft stored without its source message is matched to T3 word for word, and then gets the normal check.
@@ -39,4 +39,4 @@ This replaces one rule of `draft-later-activity-question`: a draft that a sync o
 - `server/src/index.ts`, `server/src/db.ts`, `server/src/sync.ts`, `server/src/collectors/t3.ts`, `server/src/actions/t3-dispatch.ts`, `server/src/t3-host/routes.ts`, `server/src/t3-host/adapter.ts`.
 - `packages/shared/src/reply-context.ts`, `packages/shared/src/later-activity.ts`, `packages/shared/src/schemas.ts`.
 - `web/src/lib/comms-api.ts`, `web/src/components/comms/useDraftActions.ts`: one request when the question before Copy shows. Nothing looks different.
-- Three new columns on `dispatched_replies`.
+- Four new columns on `dispatched_replies`.

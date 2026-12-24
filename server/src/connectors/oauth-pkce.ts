@@ -3,7 +3,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { getConnectorCatalogEntry } from './catalog.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
-import type { OAuthStartResult, StoredOAuthToken, TokenMetadataSummary } from './types.js';
+import type { ConnectorCatalogEntry, OAuthStartResult, StoredOAuthToken, TokenMetadataSummary } from './types.js';
 
 const DEFAULT_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 256;
@@ -166,6 +166,15 @@ export function generateOAuthState(): string {
   return crypto.randomBytes(32).toString('base64url');
 }
 
+/** No service hands out a session for longer than this. A number beyond it is a mistake, and so far off that no date can hold it. */
+const MOST_AHEAD_MS = 10 * 365 * 24 * 60 * 60_000;
+
+/** The moment `seconds` after `fromMs`, as a service writes the end of a session. Null when it says nothing that makes sense. */
+export function endOf(seconds: unknown, nowMs: number, fromMs = nowMs): string | null {
+  const ms = fromMs + Number(seconds) * 1_000;
+  return Number(seconds) > 0 && ms <= nowMs + MOST_AHEAD_MS ? new Date(ms).toISOString() : null;
+}
+
 function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
@@ -257,7 +266,6 @@ interface PendingPkceTransaction {
   scopes: string[];
   createdAtMs: number;
   expiresAtMs: number;
-  demoMode: boolean;
   /** The connector's disconnect generation when sign-in started. */
   generation: number;
   /** Set in an HttpOnly cookie by the start route and checked when the provider sends the browser back. */
@@ -269,7 +277,7 @@ export type StartOAuthResult = OAuthStartResult;
 export interface CompleteOAuthResult {
   connectorId: string;
   status: 'connected';
-  authMode: 'oauth_pkce' | 'local_demo';
+  authMode: 'oauth_pkce';
   tokenMetadata: TokenMetadataSummary;
 }
 
@@ -281,13 +289,14 @@ export interface OAuthPkceManagerOptions {
   env?: NodeJS.ProcessEnv;
   stateTtlMs?: number;
   now?: () => number;
-  allowDemoFallback?: boolean;
   onReauthenticated?: (connectorId: string) => void;
   /**
    * Called once the local token of a disconnected account is gone, before the provider is asked to
    * revoke it, so whatever belonged to that account is cleared before a new one can link.
    */
   onDisconnected?: (connectorId: string) => void;
+  /** Ends a browser sign-in at its service. `note` tells the person what is left there, if anything. */
+  endSignIn?: (token: StoredOAuthToken) => Promise<{ ended: boolean; note: string | null }>;
 }
 
 function parseTokenPayload(rawBody: string): Record<string, unknown> {
@@ -319,9 +328,9 @@ export class OAuthPkceManager {
   private readonly env: NodeJS.ProcessEnv;
   private readonly stateTtlMs: number;
   private readonly now: () => number;
-  private readonly allowDemoFallback: boolean;
   private readonly onReauthenticated?: (connectorId: string) => void;
   private readonly onDisconnected?: (connectorId: string) => void;
+  private readonly endSignIn?: OAuthPkceManagerOptions['endSignIn'];
 
   constructor(opts: OAuthPkceManagerOptions) {
     this.tokenStore = opts.tokenStore;
@@ -331,9 +340,9 @@ export class OAuthPkceManager {
     this.env = opts.env ?? process.env;
     this.stateTtlMs = opts.stateTtlMs ?? DEFAULT_STATE_TTL_MS;
     this.now = opts.now ?? (() => Date.now());
-    this.allowDemoFallback = opts.allowDemoFallback ?? true;
     this.onReauthenticated = opts.onReauthenticated;
     this.onDisconnected = opts.onDisconnected;
+    this.endSignIn = opts.endSignIn;
   }
 
   private pruneExpired(): void {
@@ -350,6 +359,17 @@ export class OAuthPkceManager {
     if (!entry) return false;
     const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
     return Boolean(clientId);
+  }
+
+  /** This install's client ID for the tool. Without one, the tool has no sign-in page to open. */
+  private requireClientId(entry: ConnectorCatalogEntry): string {
+    const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
+    if (clientId) return clientId;
+    throw new OAuthPkceError(
+      503,
+      'OAUTH_NOT_CONFIGURED',
+      `${BRAND.name} cannot sign in to ${entry.name} on this computer, because ${entry.oauth.clientIdEnvVar} is not set.`
+    );
   }
 
   startAuthorization(input: {
@@ -393,6 +413,7 @@ export class OAuthPkceManager {
         );
       }
     }
+    const clientId = this.requireClientId(entry);
 
     this.pruneExpired();
     if (this.pending.size >= MAX_PENDING_STATES) {
@@ -405,18 +426,6 @@ export class OAuthPkceManager {
     const state = generateOAuthState();
     const nowMs = this.now();
     const expiresAtMs = nowMs + this.stateTtlMs;
-
-    const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim() ?? '';
-    const oauthConfigured = Boolean(clientId);
-    if (!oauthConfigured && !this.allowDemoFallback) {
-      throw new OAuthPkceError(
-        503,
-        'OAUTH_NOT_CONFIGURED',
-        `OAuth client ID (${entry.oauth.clientIdEnvVar}) is not configured on this host.`
-      );
-    }
-
-    const demoMode = !oauthConfigured;
     const correlation = crypto.randomBytes(32).toString('base64url');
 
     this.pending.set(state, {
@@ -428,47 +437,31 @@ export class OAuthPkceManager {
       scopes: [...requestedScopes],
       createdAtMs: nowMs,
       expiresAtMs,
-      demoMode,
       generation: this.connectorStore.getGeneration(entry.id),
       correlation,
     });
 
-    let authorizationUrl: string;
-    let warning: string | null = null;
-    if (demoMode) {
-      const localUrl = new URL(validatedRedirectUri);
-      localUrl.searchParams.set('code', `dusk_demo_${crypto.randomBytes(8).toString('hex')}`);
-      localUrl.searchParams.set('state', state);
-      localUrl.searchParams.set('mode', 'demo');
-      authorizationUrl = localUrl.toString();
-      warning = `${entry.oauth.clientIdEnvVar} is not configured on this host. Using safe local demo OAuth completion (no external credentials sent). Set ${entry.oauth.clientIdEnvVar} for live ${entry.name} OAuth.`;
-    } else {
-      const authUrl = new URL(entry.oauth.authorizationUrl);
-      authUrl.searchParams.set('response_type', 'code');
-      authUrl.searchParams.set('client_id', clientId);
-      authUrl.searchParams.set('redirect_uri', validatedRedirectUri);
-      authUrl.searchParams.set('scope', requestedScopes.join(' '));
-      authUrl.searchParams.set('state', state);
-      authUrl.searchParams.set('code_challenge', codeChallenge);
-      authUrl.searchParams.set('code_challenge_method', 'S256');
-      for (const [k, v] of Object.entries(entry.oauth.extraAuthParams ?? {})) {
-        authUrl.searchParams.set(k, v);
-      }
-      authorizationUrl = authUrl.toString();
+    const authUrl = new URL(entry.oauth.authorizationUrl);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', clientId);
+    authUrl.searchParams.set('redirect_uri', validatedRedirectUri);
+    authUrl.searchParams.set('scope', requestedScopes.join(' '));
+    authUrl.searchParams.set('state', state);
+    authUrl.searchParams.set('code_challenge', codeChallenge);
+    authUrl.searchParams.set('code_challenge_method', 'S256');
+    for (const [k, v] of Object.entries(entry.oauth.extraAuthParams ?? {})) {
+      authUrl.searchParams.set(k, v);
     }
 
     return {
       result: {
         connectorId: entry.id,
-        authorizationUrl,
+        authorizationUrl: authUrl.toString(),
         state,
         codeChallengeMethod: 'S256',
         redirectUri: validatedRedirectUri,
         scopes: [...requestedScopes],
         expiresAt: new Date(expiresAtMs).toISOString(),
-        oauthConfigured,
-        demoMode,
-        warning,
       },
       correlation,
     };
@@ -576,126 +569,97 @@ export class OAuthPkceManager {
     }
 
     const obtainedAt = new Date(nowMs).toISOString();
-    let tokenRecord: StoredOAuthToken;
-
-    if (tx.demoMode) {
-      const expiresAt = new Date(nowMs + 3600 * 1000).toISOString();
-      tokenRecord = {
-        connectorId: entry.id,
-        accessToken: `dusk_demo_tok_${crypto.randomBytes(24).toString('base64url')}`,
-        refreshToken: `dusk_demo_ref_${crypto.randomBytes(24).toString('base64url')}`,
-        tokenType: 'Bearer',
-        scope: tx.scopes.join(' '),
-        scopes: [...tx.scopes],
-        expiresAt,
-        obtainedAt,
-        accountLabel: `${entry.name} (Local Demo)`,
-        authMode: 'local_demo',
-      };
-    } else {
-      const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
-      if (!clientId) {
-        throw new OAuthPkceError(
-          503,
-          'OAUTH_NOT_CONFIGURED',
-          `OAuth client ID (${entry.oauth.clientIdEnvVar}) is no longer configured`
-        );
-      }
-      const form: Record<string, string> = {
-        grant_type: 'authorization_code',
-        code,
-        redirect_uri: tx.redirectUri,
-        client_id: clientId,
-        code_verifier: tx.codeVerifier,
-      };
-      const clientSecret = entry.oauth.clientSecretEnvVar
-        ? this.env[entry.oauth.clientSecretEnvVar]?.trim()
-        : undefined;
-      if (clientSecret) {
-        form.client_secret = clientSecret;
-      }
-
-      const response = await this.transport.postForm(entry.oauth.tokenUrl, form);
-      const payload = parseTokenPayload(response.body);
-      if (response.status < 200 || response.status >= 300 || payload.error) {
-        const errCode = tokenErrorCode(payload, response.status);
-        throw new OAuthPkceError(
-          502,
-          'TOKEN_EXCHANGE_FAILED',
-          `OAuth token exchange failed for ${entry.name} (${errCode})`,
-          { providerError: errCode }
-        );
-      }
-
-      const accessToken =
-        typeof payload.access_token === 'string' ? payload.access_token.trim() : '';
-      if (!accessToken) {
-        throw new OAuthPkceError(
-          502,
-          'TOKEN_EXCHANGE_FAILED',
-          `OAuth provider did not return an access token for ${entry.name}`
-        );
-      }
-
-      // A disconnect during the exchange wins: the new token is thrown away, never stored.
-      if (this.connectorStore.getGeneration(entry.id) !== tx.generation) {
-        await this.discardIssuedToken(entry.id, accessToken);
-        this.assertSameGeneration(entry.id, tx.generation);
-      }
-
-      // The grant must stay inside what the operator agreed to. A provider can widen it on its own,
-      // for example GitHub returns every scope the app was ever granted. Nothing is stored then.
-      let granted: string[];
-      try {
-        granted = parseGrantedScopes(payload.scope) ?? [...tx.scopes];
-      } catch (err) {
-        await this.discardIssuedToken(entry.id, accessToken);
-        throw err;
-      }
-      const beyond = scopesBeyondConsent(granted, tx.scopes);
-      if (beyond.length > 0) {
-        await this.discardIssuedToken(entry.id, accessToken);
-        throw new OAuthPkceError(
-          403,
-          'SCOPE_ESCALATION',
-          `${entry.name} granted more access than you agreed to, so nothing was saved. Remove the app's extra access at ${entry.name}, then connect again.`,
-          { requestedScopes: [...tx.scopes], grantedScopes: granted, extraScopes: beyond }
-        );
-      }
-
-      const refreshToken =
-        typeof payload.refresh_token === 'string' && payload.refresh_token.trim()
-          ? payload.refresh_token.trim()
-          : null;
-      const tokenType =
-        typeof payload.token_type === 'string' && payload.token_type.trim()
-          ? payload.token_type.trim()
-          : 'Bearer';
-      const expiresInSec = Number(payload.expires_in);
-      const expiresAt =
-        Number.isFinite(expiresInSec) && expiresInSec > 0
-          ? new Date(nowMs + expiresInSec * 1000).toISOString()
-          : null;
-      const accountLabel =
-        typeof payload.account_email === 'string'
-          ? payload.account_email
-          : typeof payload.email === 'string'
-            ? payload.email
-            : `${entry.name} OAuth`;
-
-      tokenRecord = {
-        connectorId: entry.id,
-        accessToken,
-        refreshToken,
-        tokenType,
-        scope: granted.join(' '),
-        scopes: granted,
-        expiresAt,
-        obtainedAt,
-        accountLabel,
-        authMode: 'oauth_pkce',
-      };
+    const clientId = this.requireClientId(entry);
+    const form: Record<string, string> = {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: tx.redirectUri,
+      client_id: clientId,
+      code_verifier: tx.codeVerifier,
+    };
+    const clientSecret = entry.oauth.clientSecretEnvVar
+      ? this.env[entry.oauth.clientSecretEnvVar]?.trim()
+      : undefined;
+    if (clientSecret) {
+      form.client_secret = clientSecret;
     }
+
+    const response = await this.transport.postForm(entry.oauth.tokenUrl, form);
+    const payload = parseTokenPayload(response.body);
+    if (response.status < 200 || response.status >= 300 || payload.error) {
+      const errCode = tokenErrorCode(payload, response.status);
+      throw new OAuthPkceError(
+        502,
+        'TOKEN_EXCHANGE_FAILED',
+        `OAuth token exchange failed for ${entry.name} (${errCode})`,
+        { providerError: errCode }
+      );
+    }
+
+    const accessToken =
+      typeof payload.access_token === 'string' ? payload.access_token.trim() : '';
+    if (!accessToken) {
+      throw new OAuthPkceError(
+        502,
+        'TOKEN_EXCHANGE_FAILED',
+        `OAuth provider did not return an access token for ${entry.name}`
+      );
+    }
+
+    // A disconnect during the exchange wins: the new token is thrown away, never stored.
+    if (this.connectorStore.getGeneration(entry.id) !== tx.generation) {
+      await this.discardIssuedToken(entry.id, accessToken);
+      this.assertSameGeneration(entry.id, tx.generation);
+    }
+
+    // The grant must stay inside what the operator agreed to. A provider can widen it on its own,
+    // for example GitHub returns every scope the app was ever granted. Nothing is stored then.
+    let granted: string[];
+    try {
+      granted = parseGrantedScopes(payload.scope) ?? [...tx.scopes];
+    } catch (err) {
+      await this.discardIssuedToken(entry.id, accessToken);
+      throw err;
+    }
+    const beyond = scopesBeyondConsent(granted, tx.scopes);
+    if (beyond.length > 0) {
+      await this.discardIssuedToken(entry.id, accessToken);
+      throw new OAuthPkceError(
+        403,
+        'SCOPE_ESCALATION',
+        `${entry.name} granted more access than you agreed to, so nothing was saved. Remove the app's extra access at ${entry.name}, then connect again.`,
+        { requestedScopes: [...tx.scopes], grantedScopes: granted, extraScopes: beyond }
+      );
+    }
+
+    const refreshToken =
+      typeof payload.refresh_token === 'string' && payload.refresh_token.trim()
+        ? payload.refresh_token.trim()
+        : null;
+    const tokenType =
+      typeof payload.token_type === 'string' && payload.token_type.trim()
+        ? payload.token_type.trim()
+        : 'Bearer';
+    const expiresAt = endOf(payload.expires_in, nowMs);
+    const accountLabel =
+      typeof payload.account_email === 'string'
+        ? payload.account_email
+        : typeof payload.email === 'string'
+          ? payload.email
+          : `${entry.name} OAuth`;
+
+    const tokenRecord: StoredOAuthToken = {
+      connectorId: entry.id,
+      accessToken,
+      refreshToken,
+      tokenType,
+      scope: granted.join(' '),
+      scopes: granted,
+      expiresAt,
+      obtainedAt,
+      accountLabel,
+      authMode: 'oauth_pkce',
+    };
 
     this.assertSameGeneration(entry.id, tx.generation);
     // A new account starts a new generation, so a refresh or health check begun for the account
@@ -720,7 +684,7 @@ export class OAuthPkceManager {
     return {
       connectorId: entry.id,
       status: 'connected',
-      authMode: tokenRecord.authMode === 'local_demo' ? 'local_demo' : 'oauth_pkce',
+      authMode: 'oauth_pkce',
       tokenMetadata: this.tokenStore.getTokenMetadata(entry.id, nowMs),
     };
   }
@@ -741,35 +705,7 @@ export class OAuthPkceManager {
     const nowMs = this.now();
     const obtainedAt = new Date(nowMs).toISOString();
 
-    if (existing.authMode === 'local_demo') {
-      const updated: StoredOAuthToken = {
-        ...existing,
-        accessToken: `dusk_demo_tok_${crypto.randomBytes(24).toString('base64url')}`,
-        expiresAt: new Date(nowMs + 3600 * 1000).toISOString(),
-        obtainedAt,
-      };
-      this.tokenStore.setToken(updated);
-      this.connectorStore.upsertConnector({
-        id: entry.id,
-        tier: 'tier_b',
-        status: 'connected',
-        tokenExpiresAt: updated.expiresAt,
-        lastProbeError: null,
-        updatedAt: obtainedAt,
-      });
-      this.onReauthenticated?.(entry.id);
-      return this.tokenStore.getTokenMetadata(entry.id, nowMs);
-    }
-
-    const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
-    if (!clientId) {
-      throw new OAuthPkceError(
-        503,
-        'OAUTH_NOT_CONFIGURED',
-        `OAuth client ID (${entry.oauth.clientIdEnvVar}) is not configured`
-      );
-    }
-
+    const clientId = this.requireClientId(entry);
     const form: Record<string, string> = {
       grant_type: 'refresh_token',
       refresh_token: existing.refreshToken,
@@ -834,11 +770,7 @@ export class OAuthPkceManager {
       }
     }
 
-    const expiresInSec = Number(payload.expires_in);
-    const expiresAt =
-      Number.isFinite(expiresInSec) && expiresInSec > 0
-        ? new Date(nowMs + expiresInSec * 1000).toISOString()
-        : existing.expiresAt;
+    const expiresAt = endOf(payload.expires_in, nowMs) ?? existing.expiresAt;
 
     const updated: StoredOAuthToken = {
       ...existing,
@@ -866,7 +798,7 @@ export class OAuthPkceManager {
     return this.tokenStore.getTokenMetadata(entry.id, nowMs);
   }
 
-  async revoke(connectorId: string): Promise<{ connectorId: string; revoked: boolean; remoteRevoked: boolean }> {
+  async revoke(connectorId: string): Promise<{ connectorId: string; revoked: boolean; remoteRevoked: boolean; note: string | null }> {
     const entry = getConnectorCatalogEntry(connectorId);
     if (!entry) {
       throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${connectorId}`);
@@ -888,21 +820,7 @@ export class OAuthPkceManager {
     // refresh it while that call is out. A slow or unreachable revoke endpoint changes nothing here.
     const existing = this.tokenStore.getToken(connectorId);
     const wiped = this.tokenStore.deleteToken(connectorId);
-    this.connectorStore.upsertConnector({
-      id: entry.id,
-      tier: 'tier_b',
-      status: 'disconnected',
-      accountLabel: null,
-      grantedScopes: [],
-      tokenExpiresAt: null,
-      connectedAt: null,
-      lastProbeAt: null,
-      lastProbeOk: null,
-      lastProbeLatencyMs: null,
-      lastProbeError: null,
-      authMode: null,
-      updatedAt: nowIso,
-    });
+    this.connectorStore.forgetAccount(entry.id, nowIso);
     this.connectorStore.recordHealthEvent({
       connectorId: entry.id,
       eventType: 'token_revoked',
@@ -915,7 +833,10 @@ export class OAuthPkceManager {
     this.onDisconnected?.(entry.id);
 
     let remoteRevoked = false;
-    if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {
+    let note: string | null = null;
+    if (existing?.authMode === 'remote_oauth' && this.endSignIn) {
+      ({ ended: remoteRevoked, note } = await this.endSignIn(existing));
+    } else if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {
       try {
         const form: Record<string, string> = { token: existing.accessToken };
         const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
@@ -928,7 +849,7 @@ export class OAuthPkceManager {
       }
     }
 
-    return { connectorId: entry.id, revoked: wiped || Boolean(existing), remoteRevoked };
+    return { connectorId: entry.id, revoked: wiped || Boolean(existing), remoteRevoked, note };
   }
 
   pendingCount(): number {

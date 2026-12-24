@@ -313,10 +313,12 @@ export function CommsView({
   const archive = useArchive({ view, onSnapshot, onArchived: goOn });
 
   // ---- What the browser keeps ----
+  // With every state, also one in which no message is new: a reply can be marked as not sure to have
+  // arrived after the state that shows it.
   useEffect(() => {
     pruneStaleUncertainCommsRevisions(snapshot.comms);
     settleReplies(snapshot.comms);
-  }, [snapshot.comms]);
+  }, [snapshot]);
   const [unsaved, setUnsaved] = useState(false);
   useEffect(() => onBusyChange?.(unsaved), [unsaved, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);

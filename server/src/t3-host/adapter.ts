@@ -26,6 +26,11 @@ import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredenti
 
 /** How long a reply waits for a connection that went away before it may go another way. */
 const RECONNECT_MS = 60_000;
+/**
+ * So long without a refusal, and T3's earlier ones count no more. The computer slept, or the machine was away or turned off,
+ * and Dusk may be about to renew the pairing of this device by itself.
+ */
+const PAUSE_MS = 3 * 60_000;
 
 export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
   const directory = config.t3DataDir;
@@ -146,6 +151,8 @@ const LOST_MS = 10_000;
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
+  /** Since when T3 has refused the pairing without a pause, as far as this run of the server saw, and when it last did. */
+  private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
   private selected?: Route;
   private stopped = false;
@@ -195,6 +202,8 @@ export class T3HostAdapter {
       await look(route, signal);
       this.scopes.set(route.kind, await verifySession(this.address(route), store.session(host, route.kind), signal));
     }, () => this.reconcile(), undefined, look);
+    this.manager.connection = (route) => route === this.selected && this.client?.open
+      ? { heard: this.client.heard, loading: this.client.loading } : undefined;
   }
 
   /** Notes what the server said about itself. A server that starts offering peer links is asked at once. */
@@ -330,7 +339,7 @@ export class T3HostAdapter {
     if (this.stopped || !this.host.enabled || this.here) return;
     await Promise.all(routeOrder.map(async (kind) => {
       const route = this.host.routes.find((r) => r.kind === kind);
-      if (route && route.health !== 'offline') return;
+      if (route && !this.replaceable(route)) return;
       for (const to of this.addresses()) {
         if (to.kind !== kind || to.origin === route?.origin) continue;
         const wait = kind === 't3_connect' && this.host.activeRoute ? TRY_CONNECT_AGAIN_MS : TRY_AGAIN_MS;
@@ -346,10 +355,18 @@ export class T3HostAdapter {
     }));
   }
 
+  /** T3 has taken a connection, and the machine's thread list is on its way. */
+  get loading() { return this.client?.loading ?? false; }
+
+  /** Whether another address may take a route's place. Not once T3 has taken a new connection on it, whose list would start over. */
+  private replaceable(route: Route) {
+    return route.health === 'offline' && !(route === this.selected && this.client?.open);
+  }
+
   /** Makes an address that answered as this machine its route of that kind, and checks it. */
   private async adopt(to: Target): Promise<boolean> {
     const prior = this.host.routes.find((r) => r.kind === to.kind);
-    if (this.stopped || !this.host.enabled || (prior && prior.health !== 'offline')) return true;
+    if (this.stopped || !this.host.enabled || (prior && !this.replaceable(prior))) return true;
     const session = this.session();
     if (!session) return false;
     const before = this.host.routes;
@@ -442,8 +459,11 @@ export class T3HostAdapter {
   get status(): HostStatus {
     if (!this.host.enabled) return 'disabled';
     if (this.connected) return 'online';
-    if (!this.host.activeRoute && this.host.routes.some((r) => r.health === 'unauthorized')) return 'sign_in';
+    // Not while its connection is open, or one address has just taken the pairing and the rest are still asked.
+    const { activeRoute, routes } = this.host;
+    if (!this.client?.open && !activeRoute && routes.some((r) => r.health === 'unauthorized') && !routes.some((r) => r.health === 'healthy')) return 'sign_in';
     if ((!this.host.activeRoute || this.selected?.mode === 'compatibility') && this.compatible()) return 'compatibility';
+    if (this.client?.arriving) return 'connecting';
     return this.lost || (!this.host.activeRoute && this.host.routes.every((r) => r.health !== 'unknown'))
       ? 'degraded' : 'connecting';
   }
@@ -505,7 +525,9 @@ export class T3HostAdapter {
     this.shareSession();
     const next = this.active;
     // A client that lost its connection waits longer each time. Once its route answers again, a new one starts now.
-    if (next && next === this.selected && !this.connected && this.lostAt !== null && Date.now() - this.lostAt > LOST_MS) this.disconnect();
+    // Not while T3 has taken the next one already, which would start its list over.
+    if (next && next === this.selected && !this.connected && !this.client?.open && this.lostAt !== null &&
+        Date.now() - this.lostAt > LOST_MS) this.disconnect();
     // A single dropped socket retries with jitter. A healthy alternative takes over immediately.
     const retrying = !next && !this.connected && this.host.enabled && this.selected?.health === 'offline' && this.client;
     if (this.selected !== next && !retrying) {
@@ -516,7 +538,30 @@ export class T3HostAdapter {
         catch { this.manager.drop(next, true); return; }
       }
     }
+    this.noteRefusal();
     this.event();
+  }
+
+  /**
+   * Keeps with the machine when T3 first refused the pairing, until T3 takes one again. The next check stores it. A check
+   * without an answer says neither.
+   */
+  private noteRefusal() {
+    const now = Date.now();
+    if (this.status === 'sign_in') {
+      this.refusing = { since: this.refusing && now - this.refusing.last < PAUSE_MS ? this.refusing.since : now, last: now };
+      this.host.refusedAt ??= new Date(now).toISOString();
+    } else if (this.host.activeRoute) {
+      this.refusing = null;
+      this.host.refusedAt = undefined;
+    }
+  }
+
+  /** Whether T3 has refused the pairing for this long, up to now and without a pause. */
+  refusedFor(ms: number): boolean {
+    const now = Date.now();
+    return this.status === 'sign_in' && this.refusing !== null &&
+      now - this.refusing.since > ms && now - this.refusing.last < PAUSE_MS;
   }
 
   private attach(route: Route) {

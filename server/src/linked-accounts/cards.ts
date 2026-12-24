@@ -1,7 +1,7 @@
 import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
-import { classifyWorkspace } from '../config.js';
+import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import type { LinkedItem } from './types.js';
 
@@ -20,7 +20,7 @@ export function connectorName(connectorId: string): string {
   return getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
 }
 
-/** The workspaces picked for a connector that are still there. */
+/** The workspaces chosen for an account. One that was removed since counts no more, so nothing goes to it. */
 export function routedWorkspaces(config: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string[] {
   return route.mode === 'selected' ? route.workspaceIds.filter((id) => config.workspaces.some((ws) => ws.id === id)) : [];
 }
@@ -38,6 +38,14 @@ export function linkedItemWorkspace(
   const guess = classifyWorkspace(config, text);
   const routed = routedWorkspaces(config, route);
   return routed.length === 0 || routed.includes(guess) ? guess : routed[0];
+}
+
+/**
+ * Every message of an account goes to one workspace: the first one chosen for it, or else the one
+ * that takes what no other claims. What a sender wrote never decides it.
+ */
+export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string {
+  return routedWorkspaces(config, route)[0] ?? fallbackWorkspaceId(config);
 }
 
 /** One Needs You card for one linked-account item. */
@@ -130,7 +138,8 @@ export function linkedHealthCheck(
   connectorId: string,
   state: HealthCheck['state'],
   summary: string,
-  nowIso: string
+  nowIso: string,
+  repair = 'Open Settings, Connectors and connect it again.'
 ): HealthCheck {
   return {
     id: linkedCheckId(connectorId),
@@ -139,7 +148,7 @@ export function linkedHealthCheck(
     state,
     summary,
     detail: null,
-    repairHint: state === 'ok' ? null : 'Open Settings, Connectors and connect it again.',
+    repairHint: state === 'ok' ? null : repair,
     lastCheckedAt: nowIso,
     lastSuccessAt: state === 'ok' ? nowIso : null,
   };

@@ -579,7 +579,7 @@ export function previewMcpImport(rawJsonText: string): McpImportPreviewResult {
       requiresAuth: true,
       authGuidance:
         transport === 'stdio'
-          ? 'Command name imported only (no env or args copied). Reuse this server via paired T3 or configure OAuth.'
+          ? 'Command name imported only (no env or args copied).'
           : 'Endpoint imported without credentials. Sign in cleanly via OAuth when connecting.',
     });
   }
@@ -594,7 +594,7 @@ export function previewMcpImport(rawJsonText: string): McpImportPreviewResult {
 
   const notice =
     totalRedactedSecrets > 0
-      ? `${BRAND.name} stripped ${totalRedactedSecrets} credential/env/header field${totalRedactedSecrets === 1 ? '' : 's'} and will NEVER copy secrets from imported files. Authenticate cleanly via OAuth or paired T3 reuse.`
+      ? `${BRAND.name} stripped ${totalRedactedSecrets} credential/env/header field${totalRedactedSecrets === 1 ? '' : 's'} and will NEVER copy secrets from imported files.`
       : `${BRAND.name} imports only server names, transport types, and sanitized endpoints — never secrets or environment variables.`;
 
   return {
