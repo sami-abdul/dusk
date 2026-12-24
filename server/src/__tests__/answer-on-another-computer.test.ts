@@ -115,4 +115,38 @@ describe('The note that a draft went out', () => {
     await rest();
     expect(listed(laptop)).toEqual([[SEND, COLOUR]]);
   });
+
+  it('closes the card of the draft there once the rest was answered', async () => {
+    const MAIL = 'Send the email to Dana Reyes';
+    const { t3, desk, laptop } = await written(MAIL, COLOUR);
+    await answers(desk, t3.askId, [COLOUR]);
+    for (const one of [desk, laptop]) await soon(one, [MAIL]);
+    await saysItWent(desk, 'in Comms');
+    for (const one of [desk, laptop]) await soon(one);
+  });
+
+  it('leaves the card there while another draft of it waits', async () => {
+    const both = `${DRAFT}\n\n${DRAFT.replaceAll('Dana', 'Lee').replace('Reyes', 'Marsh')}`;
+    const t3 = await fakeT3('studio', '', asking('Send both').replace('NEEDS YOU', `${both}\n\nNEEDS YOU`));
+    const [desk, laptop] = [await computer(t3), await computer(t3)];
+    for (const one of [desk, laptop]) await soon(one, ['Send both']);
+    for (const left of [[['Send both']], []]) {
+      const [draft] = desk.store.listComms().filter(({ direction, state }) => direction === 'outbound_draft' && state === 'pending_review');
+      expect(await desk.post(`/api/comms/${draft.id}/action`, { action: 'approved_sent', clientRequestId: randomUUID() })).toMatchObject({ status: 200, ok: true });
+      await rest();
+      expect([desk, laptop].map(listed)).toEqual([left, left]);
+    }
+  });
+
+  it('stays there under its day when the person asks for another text', async () => {
+    const { t3, desk, laptop } = await written(SEND);
+    t3.person('Move it to Tuesday next week.');
+    const newest = t3.agent('It is moved.\n\nDONE\nNeeds operator: nothing until Tuesday\nDefault: none');
+    await rest();
+    const [draft] = desk.store.listComms().filter(({ direction }) => direction === 'outbound_draft');
+    expect(await desk.post(`/api/comms/${draft.id}/action`, { action: 'request_revision', revisionNote: 'Make it shorter', sendAnyway: newest, clientRequestId: randomUUID() }))
+      .toMatchObject({ status: 200, ok: true });
+    await rest();
+    expect(listed(laptop)).toEqual([[SEND]]);
+  });
 });

@@ -1010,10 +1010,13 @@ export async function createApp(opts?: {
   const noteFailure = ({ repeat, preDelivery, timedOut }: ReturnType<typeof outcomeOf>) =>
     timedOut || (repeat && !preDelivery) ? 504 : 502;
 
-  /** The ask that a note about a draft answers: the one with that draft, when it asks for nothing else. */
-  const askOfDraft = ({ threadId, sourceMessageId }: ThreadDraft): string | null => {
+  /**
+   * The ask that a note about a draft answers. That it went out answers the one with that draft when nothing else there waits,
+   * and a wish for a change only one that asks for nothing else.
+   */
+  const askOfDraft = ({ id, threadId, sourceMessageId }: ThreadDraft, isChange: boolean): string | null => {
     const card = sourceMessageId ? store.getCardByAsk(threadId, sourceMessageId) : null;
-    return card?.kind === 'outbound_draft' && card.items.length < 2 && card.askMessageId === sourceMessageId ? sourceMessageId : null;
+    return card?.kind === 'outbound_draft' && card.askMessageId === sourceMessageId && store.isLastOfCard(card, id, isChange) ? sourceMessageId : null;
   };
 
   /**
@@ -1093,7 +1096,7 @@ export async function createApp(opts?: {
         ok: false, stdout: '', stderr: 'Local storage is unavailable or read-only. Nothing was sent to T3.', failedBeforeDelivery: true,
       });
     }
-    const res = await postNote(threadId, words, record, open, askOfDraft(draft));
+    const res = await postNote(threadId, words, record, open, askOfDraft(draft, note.change !== null));
     if (res.ok) keepNote({ id: record, messageId: res.messageId });
     else if (res.preDelivery) {
       try {
@@ -3084,7 +3087,7 @@ export async function createApp(opts?: {
         }
         if (isNativeRuntimeReq) noteAnswered(card.threadId, sentAt);
         const res = aboutSent
-          ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior), draft && askOfDraft(draft))
+          ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior), draft && askOfDraft(draft, false))
           : outcomeOf(await environments.localReply(card.threadId, finalMessage, named ? { ids } : {}));
         messageId = res.messageId;
         finalMessage = res.words ?? finalMessage;

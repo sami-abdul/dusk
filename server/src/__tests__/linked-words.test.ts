@@ -1013,7 +1013,7 @@ describe('An ask that the person moves to another day', () => {
     expect([d.list(), d.card('ask-1')?.status]).toEqual([[], 'done']);
     // The button for its default does the same, whatever that says.
     const other = await movedAlone('Publish the page now?', false);
-    await other.sends('Go with your default: I wait for your word', 50, answerTo('ask-1', 'default'));
+    await other.sends('Your default is fine: wait. Leave it so and ask again only when something changes.', 50, answerTo('ask-1', 'default'));
     expect(other.d.list()).toEqual([]);
   });
 

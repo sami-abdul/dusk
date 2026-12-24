@@ -867,6 +867,34 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(shown()).toEqual([]);
   });
 
+  it('is closed at once by a button from there, and by other words only when a plan that can read finds an answer in them', async () => {
+    moves = { [HALL]: { words: 'Move it to Tuesday next week.', day: TUESDAY } };
+    await start([HALL]);
+    const asked = open()[0].askMessageId;
+    await sends('Move it to Tuesday next week.');
+    await sync();
+    moves = {};
+    await sends(`[Re: ${HALL}]\n\nApproved. But only the small one.`, { id: fromThere(asked) });
+    await sync();
+    expect([shown(), read.map(({ words }) => words)]).toEqual([[{ open: [HALL], settled: {} }], ['Move it to Tuesday next week.', 'Approved. But only the small one.']]);
+    await sends(`[Re: ${HALL}]\n\nApproved. Please proceed.`, { id: fromThere(asked) });
+    await sync();
+    expect([shown(), read]).toEqual([[], expect.objectContaining({ length: 2 })]);
+  });
+
+  it('is closed by the note from there that its draft went out, and by no wish for another text', async () => {
+    const LETTER = 'Reply to Dana Reyes about the offer';
+    const about = (starts: string) => `${starts}\n\nThis is about your Mail draft that reads "Hi Dana, it is ready.".`;
+    await start([LETTER], { reads: false });
+    const id = open()[0].askMessageId;
+    await sends(about('Revise the draft for Dana Reyes: Make it shorter'), { id: fromThere(id) });
+    await sync();
+    expect(shown()).toEqual([{ open: [LETTER], settled: {} }]);
+    await sends(about('Sent message to Dana Reyes.').replace('\n\n', ' '), { id: fromThere(id) });
+    await sync();
+    expect(shown()).toEqual([]);
+  });
+
   it('stays when it is nothing but a message to somebody, where a plan can read, and only words that move it are read', async () => {
     const LETTER = 'Reply to Dana Reyes about the offer';
     moves = { [LETTER]: { words: 'Move it to Tuesday next week.', day: TUESDAY } };

@@ -10,9 +10,9 @@ Since answers are read at once, the ID of an answer names its ask, so every comp
 ## What Changes
 
 - An ask that has more than a draft is answered like any other: each line with a number settles its own item, with or without a plan. A draft alone keeps its button, and a plan reads what is written to it only when that moves it to another day.
-- A note about a draft names the ask of that draft. When that ask has other items too, the note counts for none of them.
+- A note about a draft names the ask of that draft when nothing else on its card waits. Otherwise it counts for none of its items.
 - An answer that names its ask closes no other one, whenever it was sent.
-- A plain answer or a press on the card of a question with one item closes it, also after it was moved. So does the note that its draft went out.
+- A plain answer or a press on the card of a question with one item closes it, also after it was moved. The note that a draft went out closes its ask on every computer.
 
 ## Capabilities
 

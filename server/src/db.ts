@@ -2531,6 +2531,12 @@ export class Store {
     return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
   }
 
+  /** Whether nothing else on a card waits once this draft of it is dealt with. With `onlyAsk` it has to ask for one thing alone. */
+  isLastOfCard(card: InboxCard, draftId: string | null, onlyAsk: boolean): boolean {
+    return !draftIdsOf(card.metadata).some((id) => id !== draftId && this.isDraftWaiting(id)) &&
+      !(card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
+  }
+
   /**
    * Closes the Inbox card that shows this draft, once none of the others on it waits. One that asks for more than
    * the drafts of its message stays open: nobody answered the rest. With `onlyAsk` it has to ask for one thing
@@ -2559,7 +2565,7 @@ export class Store {
       const cardChannelRaw =
         typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel.trim().toLowerCase() : null;
       if (draftIds.length) {
-        if (!draftIds.includes(item.id) || draftIds.some((id) => id !== item.id && this.isDraftWaiting(id))) continue;
+        if (!draftIds.includes(item.id)) continue;
         // The card keeps the words of the first. One of the two can have masked words, when the history reader and
         // the link both brought the draft, or only its beginning.
         const first = draftIds[0] === item.id;
@@ -2571,7 +2577,7 @@ export class Store {
         if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
         if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
       }
-      if (card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card))) continue;
+      if (!this.isLastOfCard(card, item.id, onlyAsk)) continue;
       this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt });
     }
     this.reconcileWorkstreamsFromOpenCards();

@@ -4,8 +4,9 @@ import type { Store } from '../db.js';
 import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
+import { askOfReply } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
-import { numberedAnswers, onlyAnswer } from './numbered.js';
+import { draftWentOut, numberedAnswers, onlyAnswer } from './numbered.js';
 import { answerQuestion, beginning, checked, itemsOf, momentOn, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
 import { AnswerReadings, isPutOffBy, type Reading, type Verdict } from './readings.js';
 
@@ -854,7 +855,7 @@ export class AnswerReader {
   private start(ask: OpenAsk, { messageId, text, at, after, isForIt }: Omit<PersonsWords, 'messageId'> & { messageId: string | null }, rule: WordRule | null,
     { pressed = [], also }: { pressed?: readonly number[]; also?: OpenAsk } = {}): Going | null {
     const threadId = ask.threadId!;
-    const numbered = this.numberedOf(ask, { text, at, after, isForIt }, rule);
+    const numbered = this.numberedOf(ask, { messageId, text, at, after, isForIt }, rule);
     // Lines that go by the numbers of the items are read from any time, those that need a plan too.
     const mayAsk = !numbered?.isWhole && (rule !== null || numbered !== null || Date.parse(at) >= this.from) && this.isReadable(ask, movesAway(ownWords(text)));
     if (!numbered && !mayAsk) return null;
@@ -1022,13 +1023,15 @@ export class AnswerReader {
   /**
    * What a message says in lines with the numbers of the items. In T3 the person can have meant what the agent asked last, so
    * there it counts for nothing older. The rules on words never close an ask that was moved to another day. So an answer without a
-   * number counts here too when it went out from the card of one with a single item after all such moves.
+   * number counts here too when it went out from the card of one with a single item after all such moves. So does the note that a
+   * draft went out, when its ID names this ask.
    */
-  private numberedOf(ask: OpenAsk, { text, at, after, isElsewhere, isForIt }: Omit<PersonsWords, 'messageId'>, rule: WordRule | null): Numbered | null {
+  private numberedOf(ask: OpenAsk, { messageId, text, at, after, isElsewhere, isForIt }: Omit<PersonsWords, 'messageId'> & { messageId: string | null }, rule: WordRule | null): Numbered | null {
     let said = after || isElsewhere ? null : numberedAnswers(ask, text, at);
+    if (!said && isForIt && messageId && askOfReply(messageId, [ask.askMessageId])) said = draftWentOut(ask, text);
     if (!said && isForIt) {
       const moves = this.putOffs(ask.threadId!, ask.askMessageId!);
-      if (moves.length && moves.every(({ writtenAt }) => Date.parse(writtenAt) < Date.parse(at))) said = onlyAnswer(ask, text);
+      if (moves.length && moves.every(({ writtenAt }) => Date.parse(writtenAt) < Date.parse(at))) said = onlyAnswer(ask, text, this.isReadable(ask, false));
     }
     if (!said || !(said.settled.size || said.moved.size || said.held.length)) return null;
     const card = rule || isForIt ? null : this.cardOf(ask);

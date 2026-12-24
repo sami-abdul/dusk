@@ -13,7 +13,7 @@ An ask that has a message to somebody among several items SHALL be answered like
 - **THEN** it stays open under that day, also when the agent says that it is done
 
 ### Requirement: A Note About a Draft Is for Its Ask
-The note that a draft went out, or what shall change in it, SHALL name in its ID the ask with that draft when this ask has nothing else. Otherwise it SHALL say that it is for no ask that is known. On every computer it SHALL close no ask that it does not name. A note that was sent before an update, without an answer from T3, SHALL go out under the same ID after it.
+The note that a draft went out SHALL name in its ID the ask with that draft when nothing else on its card waits for the person. The wish for another text SHALL name it only when the ask has nothing but that draft. Otherwise a note SHALL say that it is for no ask that is known. On every computer, also the one whose own T3 holds the thread, the note that a draft went out SHALL close the ask that it names, with or without a plan, and no note SHALL close one that it does not name. A note that was sent before an update, without an answer from T3, SHALL go out under the same ID after it.
 
 #### Scenario: A newer question
 - **GIVEN** a draft on a card, and a question that the agent asked after it
@@ -25,6 +25,16 @@ The note that a draft went out, or what shall change in it, SHALL name in its ID
 - **WHEN** the person says in Comms on one computer that the draft went out
 - **THEN** the question stays open on the other computer
 
+#### Scenario: The draft was the last to be dealt with
+- **GIVEN** an ask with a draft and a question, and the question is answered
+- **WHEN** the person says in Comms on one computer that the draft went out
+- **THEN** the card closes on both computers
+
+#### Scenario: Two drafts for one item
+- **GIVEN** an ask "Send both" with two drafts
+- **WHEN** the person says that the first one went out
+- **THEN** the card stays on both computers until the second one went out too
+
 ### Requirement: An Answer for the Ask Before
 An answer whose ID names an ask SHALL close no other ask that the agent finished after it was sent, also when no plan can read it.
 
@@ -34,7 +44,7 @@ An answer whose ID names an ask SHALL close no other ask that the agent finished
 - **THEN** the second question stays open on every computer
 
 ### Requirement: An Answer to a Question That Was Moved
-A plain answer or a press on the card of a question with one item SHALL close it on every computer, also after the person had moved it to another day, with or without a plan. So SHALL the note that a draft went out. An answer from before the move SHALL NOT close it. What the person types in T3 itself SHALL leave such a question open while no plan can read it.
+A plain answer or a press on the card of a question with one item SHALL close it on every computer, also after the person had moved it to another day, with or without a plan. A press is only what a button writes, word for word. A plan that can read SHALL judge all other words. The wish for another text of a draft SHALL leave it open. An answer from before the move SHALL NOT close it. What the person types in T3 itself SHALL leave such a question open while no plan can read it.
 
 #### Scenario: Answered on another computer
 - **GIVEN** a question that the person moved to Tuesday, and no plan that can read
