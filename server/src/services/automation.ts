@@ -8,7 +8,7 @@ import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage,
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
-import { PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
+import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import {
   TIDYING_DISCLOSURE,
@@ -16,7 +16,7 @@ import {
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
-import { alertCard, alertKind, isOwnTool, passesByItself, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
+import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
 import {
   arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema, UNREADABLE,
   withoutLinksAndKeys, type LlmResult, type SendCheck,

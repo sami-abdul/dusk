@@ -5,11 +5,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
-import { alertCard, alertKind, longUnread } from '../services/alert-cards.js';
+import { alertCard, longUnread } from '../services/alert-cards.js';
 import { isTier1PushWorthy } from '../services/push.js';
 import type { HealthCheck, InboxCard } from '../types.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
-import type { FakeReply, ServiceId } from './fakes/services.js';
+import { make, type FakeReply, type ServiceId } from './fakes/services.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -148,21 +148,6 @@ describe('the card of an alert', () => {
     expect(await bench.until(() => card('linked:github').status === 'open')).toBe(true);
     expect(card('linked:github').title).toBe('Connect GitHub again');
   });
-
-  it('asks for a new sign-in only when one was refused', () => {
-    const check = (id: string, summary: string, state: HealthCheck['state'] = 'broken'): HealthCheck => ({
-      id, category: 'connector', name: 'Linear Tracker', state, summary, detail: null, repairHint: null,
-      lastCheckedAt: new Date().toISOString(), lastSuccessAt: null,
-    });
-    expect(alertKind(check('connector:linear', 'Linear HTTP 401'))).toBe('auth_grant');
-    expect(alertKind(check('connector:linear', 'Linear does not let this sign-in read'))).toBe('connector_alert');
-    expect(alertKind(check('linked:github', 'GitHub refused the sign-in.'))).toBe('auth_grant');
-    // A tool that fails now and then is no alert, whatever its words are.
-    expect(alertKind(check('connector:linear', 'Linear is unreachable', 'degraded'))).toBeNull();
-    expect(alertKind(check('vault-connector:missive', 'Missive HTTP 429', 'degraded'))).toBeNull();
-    // T3's own reader can fail with such words too, and nobody can sign in to it.
-    expect(alertKind(check('t3:history-reader', 'T3 read failed: 401'))).toBe('connector_alert');
-  });
 });
 
 describe('a connected tool that does not answer', () => {
@@ -215,6 +200,20 @@ describe('a connected tool that does not answer', () => {
     for (const id of ['linear', 'gitlab'] as const) bench.services.services[id].instead = undefined;
     await readsFor(24);
     expect(bench.openCards()).toEqual(['Nothing new from GitHub for a while']);
+  });
+
+  it('closes once a part comes in again, and one project that refuses is no alert', async () => {
+    bench = await accountsBench();
+    bench.services.plane.projects.push(make.planeProject(1, []), make.planeProject(2, []));
+    await bench.connect('plane');
+    await readsFor(0);
+    answers(['plane'], { status: 503, body: null });
+    await readsFor(16);
+    expect(bench.openCards()).toEqual(['Nothing new from Plane for a while']);
+    bench.services.services.plane.instead = ({ url }) => (url.pathname.includes('/projects/project-2/') ? { status: 403, body: null } : undefined);
+    await readsFor(24);
+    expect(bench.openCards()).toEqual([]);
+    expect(bench.health('connector:plane')).toMatchObject({ state: 'degraded', summary: expect.stringContaining('HTTP 403') });
   });
 
   it('is an alert only after two hours while a limit was reached, which ends by itself', async () => {

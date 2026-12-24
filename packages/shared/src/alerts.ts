@@ -1,13 +1,61 @@
 import { BRAND } from './brand.js';
+import { isTrackerAuthError } from './sorting.js';
 import type { HealthCheck, InboxCard } from './types.js';
 
 /**
- * What an alert says and offers: a plan that is signed out, a tool that stopped, a reader that does not
- * work. The words are made once, from the check behind the alert, so the card, its notice on the phone
- * and the pages say the same.
+ * Which checks are alerts, and what an alert says and offers: a plan that is signed out, a tool that
+ * stopped, a reader that does not work. Both are decided once, from the check behind the alert, so the
+ * card, its notice on the phone and the pages say the same.
  */
 
 const { name } = BRAND;
+
+/** `auth_grant` asks for a new sign-in. `connector_alert` says that something does not work. */
+export type AlertKind = 'auth_grant' | 'connector_alert';
+
+const LIMIT = /\b(?:429|rate[- ]?limit(?:ed|ing)?|too many requests|quota (?:exhausted|exceeded)|read less often)\b/i;
+const SIGN_IN_ASKED =
+  /\b(?:sign[ -]?in|signed[ _-]?out|401|403|unauthori[sz]ed|invalid_grant|re-?auth(?:entication|enticate)?|log[ -]?in\s+(?:expired|required|failed|needed)|session\s+(?:expired|invalid|revoked)|auth(?:entication)?\s+(?:expired|failed|invalid|required)|(?:access|refresh|oauth|api|auth)\s+token\s+(?:expired|invalid|revoked|missing)|cookie\s+(?:expired|invalid|missing))\b/i;
+
+/** Whether a text says that a sign-in ran out or was refused. */
+export const asksForSignIn = (text: string) => SIGN_IN_ASKED.test(text);
+
+/** Whether a text says that a limit was reached. Such a limit ends by itself. */
+export const isLimit = (text: string) => LIMIT.test(text);
+
+/** Whether a check is a limit that passes by itself, which is no alert. */
+export const passesByItself = (check: Pick<HealthCheck, 'state' | 'summary' | 'detail'>) =>
+  check.state !== 'broken' && isLimit([check.summary, check.detail].join(' '));
+
+/** A tool the person connected. Its own reads decide when it is broken: at once when it refused, else only after a while. */
+export const isOwnTool = (checkId: string) => /^(?:linked:(?!collection$)|connector:(?:linear|plane)$)/.test(checkId);
+
+/** Whether a read brought a part. The tool answered, and one project that refuses says nothing about the key. */
+export const cameInPart = (summary: string) => /\bpartial\b/i.test(summary);
+
+/** How the row of an account ends that could not be read, and that did not refuse. */
+export const CARDS_STAY = 'Its cards stay as they were.';
+export const wasNotRead = (check: Pick<HealthCheck, 'summary'>) => check.summary.endsWith(CARDS_STAY);
+
+/** What a check asks of the person, or null when it is no alert, or nobody can tell from its words. */
+export function alertKind(check: HealthCheck): AlertKind | null {
+  if (check.state === 'ok' || passesByItself(check)) return null;
+  const broken = check.state === 'broken';
+  if (check.id.startsWith('sub-auth:') || (broken && check.id === 'wattson:logins')) return 'auth_grant';
+  if (isOwnTool(check.id)) {
+    if (!broken || cameInPart(check.summary)) return null;
+    // Its words can say "sign-in" while nothing was refused, as in "does not let this sign-in read".
+    const refused = check.id.startsWith('linked:') ? !wasNotRead(check) : isTrackerAuthError(check.summary);
+    return refused ? 'auth_grant' : 'connector_alert';
+  }
+  const evidence = [check.summary, check.detail].join(' ');
+  if (asksForSignIn(evidence) && !check.id.startsWith('t3:')) return 'auth_grant';
+  if (broken || (check.category === 'connector' &&
+      /\b(?:broken|disconnected|unreachable|connection (?:failed|refused)|unable to connect)\b/i.test(evidence))) {
+    return 'connector_alert';
+  }
+  return null;
+}
 
 /** The part of Settings where something is put right. */
 export type FixPlace = 'connections' | 'connectors' | 'tidying-plan';
@@ -62,7 +110,7 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
     case 't3:history-reader':
       return words("T3's history could not be read", `Some cards may be missing. ${AGAIN}`, { who: 'T3' });
     case 't3:runtime-requests':
-      return words("T3's questions could not be read", `A question or an approval may be missing here. ${AGAIN}`, { who: 'T3' });
+      return words("T3's open questions could not be read", `An agent that waits for you may be missing. ${AGAIN}`, { who: 'T3' });
     case 't3:profile':
       return words(
         `${name} was set up with another T3`,
@@ -108,7 +156,7 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
   // What the agents of this computer read by themselves, such as a mailbox for their notes.
   const vault = check.id.startsWith('vault-connector:');
   if (refused) return words(`Sign in to ${tool} again`, vault ? 'Your agents cannot read it until then.' : check.summary || AGAIN);
-  return words(`${tool} does not work`, vault ? 'Your agents cannot read it. They try again by themselves.' : check.summary || AGAIN);
+  return words(`${tool} does not work`, vault ? 'Your agents read it on their own, and could not. Ask them what is wrong.' : check.summary || AGAIN);
 }
 
 type AlertCard = Pick<InboxCard, 'source' | 'kind' | 'metadata'>;

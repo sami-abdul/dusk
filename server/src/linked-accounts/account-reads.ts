@@ -1,5 +1,6 @@
+import { cameInPart, isLimit, wasNotRead } from '@dusk/shared/alerts';
+import { isTrackerAuthError } from '@dusk/shared/sorting';
 import type { HealthCheck } from '@dusk/shared/types';
-import { isTrackerAuthError } from '../collectors/health.js';
 import { fingerprintAsk } from '../collectors/t3.js';
 import { readTrackerFileKey, trackerDisconnected } from '../collectors/tracker-credentials.js';
 import { trackerTriageContent } from '../collectors/tracker-triage.js';
@@ -9,10 +10,10 @@ import {
 } from '../collectors/trackers.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { alertCard, immediateHealthCards, isLimit, resolveRecoveredHealth } from '../services/alert-cards.js';
+import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
-import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, wasNotRead, type NewCard } from './cards.js';
+import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, type NewCard } from './cards.js';
 import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
 import type { LinkedAccountsProvider } from './index.js';
 import { timedRead } from './timed-read.js';
@@ -365,9 +366,10 @@ export class AccountReads {
     }
     if (!current()) return;
     // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
-    // accounts do, so the dead key is not sent again on every read.
+    // accounts do, so the dead key is not sent again on every read. One project that refuses says
+    // nothing about the key.
     let refused = false;
-    if (res.error && /\bHTTP 40[13]\b/.test(res.error) && linkedKey) {
+    if (res.error && !cameInPart(res.error) && /\bHTTP 40[13]\b/.test(res.error) && linkedKey) {
       try {
         refused = provider?.reportRefused(id, access?.generation) ?? false;
       } catch {
@@ -425,7 +427,7 @@ export class AccountReads {
           if (row.state === 'broken') alerts.push(alertCard(this.deps.config, row));
         }
         // It answered, if only in part, or it was disconnected and there is nothing left to repair.
-        if (!row || !tracker.res.error) this.closeAlert(`auto-health:connector:${id}`);
+        if (!row || !tracker.res.error || cameInPart(tracker.res.error)) this.closeAlert(`auto-health:connector:${id}`);
       }
     } else if (isTracker(id)) {
       this.trackerItemsAre(id, 'kept', getTodayPkt(), nowIso);
@@ -571,9 +573,12 @@ export class AccountReads {
       this.doesNotFail(source, clocks, false);
       return null;
     }
+    if (cameInPart(res.error)) {
+      this.doesNotFail(source, clocks, true);
+      return row('degraded', res.error);
+    }
     const lasting = this.failsForLong(source, clocks, res.error, generation, nowIso);
-    const partial = /\bpartial\b/i.test(res.error);
-    return row(isTrackerAuthError(res.error) || (!partial && lasting) ? 'broken' : 'degraded', res.error);
+    return row(isTrackerAuthError(res.error) || lasting ? 'broken' : 'degraded', res.error);
   }
 
   /** Moves on since when an account cannot be read, and says whether that is for long by now. */

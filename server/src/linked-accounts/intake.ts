@@ -1,3 +1,4 @@
+import { cameInPart } from '@dusk/shared/alerts';
 import type { ToolIntake, TrackerItem } from '@dusk/shared/types';
 import { BRAND } from '@dusk/shared/brand';
 import { isTrackerAuthError } from '../collectors/health.js';
@@ -79,7 +80,7 @@ export class ToolReads {
     }
     // One project that refuses says nothing about the key when the others were read.
     const summary = last.health?.summary ?? '';
-    if (tracker && !/\bpartial\b/i.test(summary) && isTrackerAuthError(summary)) return 'refused';
+    if (tracker && !cameInPart(summary) && isTrackerAuthError(summary)) return 'refused';
     return { state: 'failed', line: last.words ?? `${BRAND.name} could not read ${connectorName(id)} just now. It tries again by itself.` };
   }
 

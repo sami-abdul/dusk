@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { alertInfo, alertWords, BRAND, canCheckAgain, closesByItself, isHostAlert, onlyClosesByItself, PICK_PLAN } from '../index.js';
+import {
+  alertInfo, alertKind, alertWords, BRAND, canCheckAgain, CARDS_STAY, closesByItself, isHostAlert, onlyClosesByItself, PICK_PLAN,
+} from '../index.js';
 import type { HealthCheck, InboxCard } from '../types.js';
 
 const { name } = BRAND;
@@ -13,7 +15,7 @@ const ALERTS: [Asked, boolean, { who: string; title: string; button: string | nu
   [check('sub-auth:gemini', 'Subscription Auth: gemini'), true, { who: 'Gemini', title: 'Sign in to Gemini again', button: null }],
   [check('wattson:logins', 'Logins'), true, { who: 'Your plans', title: 'A plan needs a new sign-in', button: null }],
   [check('t3:history-reader', 'T3 History Connector'), false, { who: 'T3', title: "T3's history could not be read", button: null }],
-  [check('t3:runtime-requests', 'T3 requests'), false, { who: 'T3', title: "T3's questions could not be read", button: null }],
+  [check('t3:runtime-requests', 'T3 requests'), false, { who: 'T3', title: "T3's open questions could not be read", button: null }],
   [check('t3:profile', 'T3 profile'), false, { who: 'T3', title: `${name} was set up with another T3`, button: null }],
   [check('linked:collection', 'Linked accounts'), false, { who: 'Your tools', title: 'Your tools could not be read', button: 'Open your tools' }],
   [check('linked:github', 'GitHub account'), true, { who: 'GitHub account', title: 'Connect GitHub again', button: 'Connect again' }],
@@ -60,6 +62,28 @@ describe('the words of an alert', () => {
     const units = check('wattson:units', 'Vault Updater Connector', { summary: 'The updater has not run since Monday.' });
     expect(alertWords(units, false)).toMatchObject({ title: 'Vault Updater does not work', line: 'The updater has not run since Monday.', fix: null });
     expect(alertWords({ ...units, summary: '' }, false).line).toBe(`${name} tries again by itself.`);
+  });
+});
+
+describe('which checks are alerts', () => {
+  const kind = (id: string, summary: string, state: HealthCheck['state'] = 'broken') => alertKind({
+    id, category: 'connector', name: 'Linear Tracker', state, summary, detail: null, repairHint: null,
+    lastCheckedAt: '2026-12-24T03:00:00.000Z', lastSuccessAt: null,
+  });
+
+  it('asks for a new sign-in only when one was refused', () => {
+    expect(kind('connector:linear', 'Linear HTTP 401')).toBe('auth_grant');
+    expect(kind('connector:linear', 'Linear does not let this sign-in read')).toBe('connector_alert');
+    expect(kind('linked:github', 'GitHub refused the sign-in.')).toBe('auth_grant');
+    expect(kind('linked:github', `GitHub did not answer. ${CARDS_STAY}`)).toBe('connector_alert');
+    // T3's own reader can fail with such words too, and nobody can sign in to it.
+    expect(kind('t3:history-reader', 'T3 read failed: 401')).toBe('connector_alert');
+  });
+
+  it('is none for a tool that fails now and then, reached a limit, or let only one project out', () => {
+    expect(kind('connector:linear', 'Linear is unreachable', 'degraded')).toBeNull();
+    expect(kind('vault-connector:missive', 'Missive HTTP 429', 'degraded')).toBeNull();
+    expect(kind('connector:plane', 'Plane partial sync failed (PAY issues HTTP 403)')).toBeNull();
   });
 });
 

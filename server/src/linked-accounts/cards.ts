@@ -1,3 +1,4 @@
+import { CARDS_STAY } from '@dusk/shared/alerts';
 import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
@@ -97,15 +98,10 @@ export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: stri
   };
 }
 
-const CARDS_STAY = 'Its cards stay as they were.';
-
 /** The check of an account that could not be read, though nobody has to sign in to it again. */
 export function unreadHealthCheck(connectorId: string, reason: string, nowIso: string): HealthCheck {
   return linkedHealthCheck(connectorId, 'degraded', `${connectorName(connectorId)} ${reason}. ${CARDS_STAY}`, nowIso);
 }
-
-/** Whether the check of an account says that it could not be read, and not that it refused. */
-export const wasNotRead = (check: Pick<HealthCheck, 'summary'>): boolean => check.summary.endsWith(CARDS_STAY);
 
 export function linkedHealthCheck(
   connectorId: string,

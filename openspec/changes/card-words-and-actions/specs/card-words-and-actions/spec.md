@@ -111,7 +111,7 @@ When an agent gives a reason for having no default, the card SHALL show it.
 - **THEN** the question says that the agent waits, and why
 
 ### Requirement: Alerts Stay Until Their Cause Is Gone
-An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same. A card that asks for a plan for tidying is about a choice and SHALL keep Done. So SHALL an alert that says only that nothing new came, because the person may no longer use what it is about.
+An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same, and Health SHALL use the same ones. A card that asks for a plan for tidying is about a choice and SHALL keep Done. So SHALL an alert that says only that nothing new came, because the person may no longer use what it is about.
 
 #### Scenario: Plan signed out
 - **WHEN** the Gemini plan is signed out
@@ -152,7 +152,11 @@ An alert about a plan, an account, a machine or a reader SHALL say what stopped,
 
 #### Scenario: The bar over the app
 - **WHEN** the Gemini plan is signed out
-- **THEN** the bar over the app says that Gemini is signed out, in plain words, and leads to the same repair
+- **THEN** the bar over the app says "Sign in to Gemini again", as the card and Health do, and opens Health
+
+#### Scenario: One project that refuses
+- **WHEN** the key for Plane reads one project and is refused by another
+- **THEN** there is no alert, Plane goes on being read, and Health says that not everything in it could be read
 
 ### Requirement: Tracker Changes Can Be Undone
 Close and Tomorrow on a tracker item SHALL wait a few seconds with an Undo before they reach the tracker, and SHALL be sent when the person leaves the card or the page first. While the card is open its rows SHALL keep their places, and each changed row SHALL say what happened to it. A change the tracker refused SHALL say so and offer to try again.

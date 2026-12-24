@@ -1,52 +1,11 @@
-import { alertWords, closesByItself, type AlertInfo } from '@dusk/shared/alerts';
-import { isTrackerAuthError } from '../collectors/health.js';
+import { alertKind, alertWords, closesByItself, type AlertInfo, type AlertKind } from '@dusk/shared/alerts';
 import { fallbackWorkspaceId } from '../config.js';
 import type { Store } from '../db.js';
-import { wasNotRead } from '../linked-accounts/cards.js';
 import type { HealthCheck, InboxCard, RuntimeConfig } from '../types.js';
 
-/** Alerts: which checks need the person, the card each one gets, and when that card closes. */
+/** Alerts: the card for each check that needs the person, and when that card closes. */
 
-/** `auth_grant` asks for a new sign-in. `connector_alert` says that something does not work. */
-export type AlertKind = 'auth_grant' | 'connector_alert';
 export type AlertCard = Omit<InboxCard, 'updatedAt'>;
-
-const transient = /\b(?:429|rate[- ]?limit(?:ed|ing)?|too many requests|quota (?:exhausted|exceeded)|read less often)\b/i;
-const login =
-  /\b(?:sign[ -]?in|signed[ _-]?out|401|403|unauthori[sz]ed|invalid_grant|re-?auth(?:entication|enticate)?|log[ -]?in\s+(?:expired|required|failed|needed)|session\s+(?:expired|invalid|revoked)|auth(?:entication)?\s+(?:expired|failed|invalid|required)|(?:access|refresh|oauth|api|auth)\s+token\s+(?:expired|invalid|revoked|missing)|cookie\s+(?:expired|invalid|missing))\b/i;
-
-/** Whether a text says that a sign-in ran out or was refused. */
-export const asksForSignIn = (text: string) => login.test(text);
-
-/** Whether a text says that a limit was reached. Such a limit ends by itself. */
-export const isLimit = (text: string) => transient.test(text);
-
-/** Whether a check is a limit that passes by itself, which is no alert. */
-export const passesByItself = (check: HealthCheck) =>
-  check.state !== 'broken' && isLimit([check.summary, check.detail].join(' '));
-
-/** A tool the person connected. Its own reads decide when it is broken: at once when it refused, else only after a while. */
-export const isOwnTool = (checkId: string) => /^(?:linked:(?!collection$)|connector:(?:linear|plane)$)/.test(checkId);
-
-/** What a check asks of the person, or null when it is no alert, or nobody can tell from its words. */
-export function alertKind(check: HealthCheck): AlertKind | null {
-  if (check.state === 'ok' || passesByItself(check)) return null;
-  const broken = check.state === 'broken';
-  if (check.id.startsWith('sub-auth:') || (broken && check.id === 'wattson:logins')) return 'auth_grant';
-  if (isOwnTool(check.id)) {
-    if (!broken) return null;
-    // Its words can say "sign-in" while nothing was refused, as in "does not let this sign-in read".
-    const refused = check.id.startsWith('linked:') ? !wasNotRead(check) : isTrackerAuthError(check.summary);
-    return refused ? 'auth_grant' : 'connector_alert';
-  }
-  const evidence = [check.summary, check.detail].join(' ');
-  if (asksForSignIn(evidence) && !check.id.startsWith('t3:')) return 'auth_grant';
-  if (broken || (check.category === 'connector' &&
-      /\b(?:broken|disconnected|unreachable|connection (?:failed|refused)|unable to connect)\b/i.test(evidence))) {
-    return 'connector_alert';
-  }
-  return null;
-}
 
 /** The card for one check. Every path that finds the same check broken makes the same card, so it is filed once. */
 export function alertCard(

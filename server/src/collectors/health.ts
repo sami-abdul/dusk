@@ -1,7 +1,8 @@
 import os from 'node:os';
+import { asksForSignIn } from '@dusk/shared/alerts';
 import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
 import { hostMemory, type HostMemory } from '../adapters/memory.js';
-import { alertCard, asksForSignIn } from '../services/alert-cards.js';
+import { alertCard } from '../services/alert-cards.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 export interface VaultStatusClassification {
