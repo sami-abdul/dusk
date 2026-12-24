@@ -73,7 +73,7 @@ export const CONNECTING_RESCAN_MS = 1_000;
  */
 export const CONNECTING_RESCAN_FOR_MS = 60_000;
 /** What the import screen says when that time is up and no thread came at all. */
-export const CONNECTING_GAVE_UP = 'T3 is paired, and its threads have not arrived yet. Scan again in a moment.';
+export const CONNECTING_GAVE_UP = 'Your threads have not arrived yet. Scan again in a moment.';
 
 /** What the last screen says when another window saved setup while this one finished it. */
 const CHANGED_ELSEWHERE = 'Setup was changed in another window. Check your choices here, then finish again.';
@@ -334,8 +334,7 @@ export function OnboardingFlow({
       const id = ++scanSeq.current;
       if (!quiet) dispatch({ type: 'scan-start' });
       try {
-        // Raw clusters: renames and merges apply here, so they show at once and can be undone.
-        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh, ...(freshPlans ? { freshPlans } : {}) });
+        const result = await onboardingApi.scanPreview({ refresh, ...(freshPlans ? { freshPlans } : {}) });
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-done', result });
       } catch (err) {
@@ -592,9 +591,8 @@ export function OnboardingFlow({
     case 3:
       screen = (
         <ImportPreviewStep
+          live={firstRun}
           scan={flow.scan}
-          prefs={flow.prefs}
-          onPrefsChange={updatePrefs}
           onRescan={readAgain}
           touch={touch}
           onContinue={() => next(3)}

@@ -273,6 +273,22 @@ describe('uncertain settings saves', () => {
     expect(markup()).not.toContain('Retry');
   });
 
+  // What was pressed can stand far below the note, as the plan's button does on a phone.
+  it('keeps the note in sight while a change is not saved, and leaves the keyboard room under it', async () => {
+    const stays = () => /role="alert" class="[^"]*\bsticky\b/.test(markup());
+    const room = () => /data-settings-view="true" class="[^"]*\bscroll-pt-/.test(markup());
+    await mount();
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(Response.json({ settings: initial }));
+    await interval();
+    expect(markup()).toContain('Retry to save it again.');
+    expect([stays(), room()]).toEqual([true, true]);
+    // Saved after all, so nothing is left to press.
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(Response.json({ settings: { ...initial, intervalMinutes: 60 } }));
+    await retry();
+    expect(markup()).toContain('The server now shows your change');
+    expect([stays(), room()]).toEqual([false, false]);
+  });
+
   it('retries verification without resending when the first check fails', async () => {
     await mount();
     http.mockRejectedValueOnce(new TypeError('Failed to fetch'))
