@@ -19,7 +19,13 @@ type Asked = { path: string; ids?: string[]; entries?: CardStateSnapshot[] } & R
 
 /** Keeps cards as the server does: one that is not as a request expects it stays as it is. */
 function serve(...cards: InboxCard[]) {
-  const kept = new Map(cards.map((one) => [one.id, one]));
+  const kept = new Map(cards.flatMap((one) => [one, ...(one.request?.ask ? [one.request.ask] : [])]).map((one) => [one.id, one]));
+  /** What the agent of a card asks stands in that card, as long as both are in the same tab. */
+  const folded = (all: InboxCard[]) => {
+    const inside = new Map(cards.flatMap(({ id, request }) => (request?.ask && kept.get(id)!.status === kept.get(request.ask.id)!.status ? [[id, request.ask.id]] : [])));
+    return all.filter(({ id }) => ![...inside.values()].includes(id))
+      .map((one) => (one.request ? { ...one, request: { ...one.request, ask: kept.get(inside.get(one.id) ?? '') } } : one));
+  };
   /** The newest rule stands first. */
   const rules: PreferenceRule[] = [];
   const workspaces = [{ id: 'northwind', label: 'Northwind' }];
@@ -32,7 +38,7 @@ function serve(...cards: InboxCard[]) {
   const snapshot = () => ({
     syncedAt: '2026-12-24T05:00:00.000Z', counts: {}, pushStatus: {}, voiceStatus: {}, workspaces, workstreams: [],
     projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [...rules], recentAudit: [],
-    cards: [...[...kept.values()].filter((one) => !isClosed(one)), ...[...kept.values()].filter(isClosed).slice(-60)],
+    cards: folded([...[...kept.values()].filter((one) => !isClosed(one)), ...[...kept.values()].filter(isClosed).slice(-60)]),
   });
   const conflict = { status: 409, body: { error: 'This card changed. Refresh before updating it.' } };
   const answer = ({ path, ...body }: Asked): { status?: number; body: object } => {
@@ -482,6 +488,52 @@ describe('several cards', () => {
     await moveCards([card('a'), card('b')], 'done', { show });
     expect(notices()).toEqual(['Some of these cards have just changed | You see them as they are now.']);
     expect(dusk.card('a').status).toBe('open');
+  });
+});
+
+describe('a card with a question of its agent', () => {
+  const until = new Date(2026, 11, 25, 9, 0).toISOString();
+  /** Due tasks whose agent asks something. */
+  const tasks = (state: Partial<InboxCard> = {}) => card('tasks', { kind: 'tracker_triage', askMessageId: null, ...state, request: {
+    words: 'Close the first one.', askedAt: '2026-12-20T02:00:00.000Z', press: 'press-1', messageId: 'message-1', machine: 'Studio', project: 'website', state: 'asks',
+    ask: card('ask', { summary: 'Which one is the first?', ...state }),
+  } });
+  const states = (dusk: ReturnType<typeof serve>) => ['tasks', 'ask'].map((id) => dusk.card(id).status);
+
+  it('goes away with the question and comes back with it, as one card', async () => {
+    const dusk = serve(tasks());
+    await moveCards([tasks()], 'snoozed', { show, snoozedUntil: until });
+    expect(dusk.asked).toMatchObject([{ path: '/api/cards/batch-status', ids: ['tasks', 'ask'], status: 'snoozed', snoozedUntil: until }]);
+    expect(notices()).toEqual(['Snoozed until tomorrow at 09:00 | Pick a colour for tasks | Undo']);
+    await press();
+    expect(states(dusk)).toEqual(['open', 'open']);
+    expect(notices()).toEqual(['Back in Open | Pick a colour for tasks']);
+    expect(opened).toHaveBeenCalledExactlyOnceWith('tasks');
+  });
+
+  it('brings the question along when it is reopened from another tab', async () => {
+    const away = tasks({ status: 'snoozed', snoozedUntil: until });
+    const dusk = serve(away);
+    await moveCards([away], 'open', { show });
+    expect([states(dusk), notices()]).toEqual([['open', 'open'], ['Reopened | Pick a colour for tasks | Undo']]);
+  });
+
+  it('counts as moved by a first try without an answer', async () => {
+    const dusk = serve(tasks());
+    dusk.trouble.push('lost');
+    await moveCards([tasks()], 'snoozed', { show, snoozedUntil: until });
+    expect(notices()).toEqual(['Not snoozed | Pick a colour for tasks | Dusk does not answer. | Try again']);
+    await press();
+    expect(notices()).toEqual(['Snoozed until tomorrow at 09:00 | Pick a colour for tasks | Undo']);
+    await press();
+    expect(states(dusk)).toEqual(['open', 'open']);
+  });
+
+  it('stays when the agent has asked something else since, which nobody has seen', async () => {
+    const dusk = serve(tasks());
+    dusk.change('ask', { askMessageId: 'newer-ask' });
+    await moveCards([tasks()], 'done', { show });
+    expect([states(dusk), notices()]).toEqual([['open', 'open'], ['This card has just changed | Pick a colour for tasks | You see it as it is now.']]);
   });
 });
 

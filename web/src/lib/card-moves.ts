@@ -37,6 +37,8 @@ interface Step {
   staying: number;
   /** What still has to go back: every card as it was, and how the move left it. */
   left: CardStateSnapshot[];
+  /** The questions that went along inside of their cards. The person sees no card in them, so none is counted. */
+  inside?: ReadonlySet<string>;
   total: number;
   /** How many are back. The rest of those that went out had changed since. */
   back: number;
@@ -100,7 +102,9 @@ export const buildCardStatusGuard = (card: Pick<InboxCard, 'status' | 'updatedAt
   expectedAskMessageId: card.askMessageId ?? null,
 });
 
-const cardIn = (snapshot: DashboardSnapshot, id: string) => snapshot.cards.find((card) => card.id === id);
+/** The card with this ID, also a question that stands in the card of its agent. */
+const cardIn = ({ cards }: DashboardSnapshot, id: string): InboxCard | undefined =>
+  cards.find((card) => card.id === id) ?? cards.find(({ request }) => request?.ask?.id === id)?.request?.ask;
 const stands = (snapshot: DashboardSnapshot, id: string, status: CardStatus, snoozedUntil: string | null = null) => {
   const card = cardIn(snapshot, id);
   return card?.status === status && (card.snoozedUntil ?? null) === snoozedUntil;
@@ -191,6 +195,12 @@ function sayFailed(id: string, title: string, err: unknown, again: () => Promise
   say(id, title, { card, type: 'error', line: failureText(err), action: isRefused(err) ? undefined : { label: 'Try again', onAction: again } });
 }
 
+/**
+ * What the agent of a card asks stands in that card, so it goes where the card goes. The server leaves both alone when the
+ * agent has asked something else since, which nobody has seen.
+ */
+const withQuestions = (cards: InboxCard[]): InboxCard[] => cards.flatMap((card) => (card.request?.ask ? [card, card.request.ask] : [card]));
+
 const noteFor = (cards: InboxCard[], to: CardStatus) => (cards.length === 1 ? NOTES[to] : `batch_${to}_in_inbox`);
 
 /** How a card stands after a move. The page has only the newest closed cards, so it can be missing. */
@@ -252,8 +262,10 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
   const { snoozedUntil, onMoved } = move;
   let failed: unknown;
   let now: DashboardSnapshot | undefined;
-  for (let at = 0; at < cards.length && !failed; at += AT_ONCE) {
-    const some = cards.slice(at, at + AT_ONCE);
+  const all = withQuestions(cards);
+  step.inside = new Set(cards.flatMap(({ request }) => request?.ask?.id ?? []));
+  for (let at = 0; at < all.length && !failed; at += AT_ONCE) {
+    const some = all.slice(at, at + AT_ONCE);
     try {
       const { snapshot, left } = await send(some, to, move);
       show(snapshot);
@@ -268,7 +280,7 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
     }
   }
 
-  step.total = step.left.length;
+  step.total = step.left.filter(({ id }) => !step.inside?.has(id)).length;
   if (step.total === 0) {
     forget(step);
     sayFailed(id, said(`not ${MOVED[to]}`, cards.length), failed, () => moveCards(cards, to, move, id), card);
@@ -440,7 +452,7 @@ async function restore(step: Step): Promise<void> {
       const { snapshot } = await api.batchRestoreCardStates(some);
       step.left = step.left.slice(AT_ONCE);
       // A card that came back by itself, with a newer ask for example, is back as well.
-      step.back += some.filter((state) => stands(snapshot, state.id, state.status, state.snoozedUntil)).length;
+      step.back += some.filter(({ id, status, snoozedUntil }) => !step.inside?.has(id) && stands(snapshot, id, status, snoozedUntil)).length;
       // The rule can be there although the answer that said so got lost.
       step.ruleId ??= step.target && ruleThatHides(snapshot.rules, step.target)?.id;
       show(snapshot);

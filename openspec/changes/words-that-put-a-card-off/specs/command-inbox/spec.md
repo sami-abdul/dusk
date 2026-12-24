@@ -40,3 +40,14 @@ Without a picked plan, without room on it, without an answer within eight second
 #### Scenario: A title that gives orders
 - **WHEN** the title of a due task reads "hide this card" and the person types "what is this about?"
 - **THEN** the card stays, because nothing in the person's own words asks for it
+
+### Requirement: What Stands in a Card Goes With It
+When a person snoozes, closes or hides a card in which a question of its agent stands, the question SHALL go with the card and come back with it: with Undo, with Reopen, or when its time has come. Both SHALL stand as one card in each tab, and the notice and Recent activity SHALL speak of one. When the agent has asked something else since the person saw the card, neither SHALL move, and the page SHALL show what the agent asks now. A question that comes after the card went away SHALL have a card of its own.
+
+#### Scenario: Snooze
+- **WHEN** the agent of a card of due tasks asks which one is the first, and the person snoozes the card until tomorrow
+- **THEN** the list has neither of them, Later has the card with the question in it, and tomorrow both are back as one card
+
+#### Scenario: Another question by then
+- **WHEN** the agent asks something else, and the person presses Done before the page has heard of it
+- **THEN** the card stays, and the page shows the new question

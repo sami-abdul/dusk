@@ -101,7 +101,7 @@ const launches = (t3: StandIn) => t3.state.calls.filter((tag) => tag === LAUNCH)
 const firstWords = (t3: StandIn, at = 0): string => t3.state.started[at].initialMessage.text;
 const said = (t3: StandIn) => t3.state.sent.map((one) => one.text);
 /** What the ID of each message to an agent says of the ask that it answers. */
-const namedIn = (t3: StandIn) => t3.state.sent.map((one) => askOfReply(one.messageId, asked()));
+const namedIn = (t3: StandIn) => t3.state.sent.map((one) => askOfReply(String(one.messageId), asked()));
 /** What T3 calls the message of every ask that Dusk knows. */
 const asked = () => (bench.store.db.prepare('SELECT ask_message_id AS id FROM cards WHERE ask_message_id IS NOT NULL').all() as { id: string }[]).map(({ id }) => id);
 /** Waits until the card says that its agent stands like this. */
@@ -328,6 +328,30 @@ describe('What the agent of a card asks', () => {
     expect(await ask('POST', '/api/cards/batch-status', { ids: [id], status: 'snoozed', snoozedUntil: '2999-01-01T00:00:00.000Z', expectedCardStates: { [id]: seen() } }))
       .toMatchObject({ status: 200 });
     expect(bench.store.getCardById(id)?.status).toBe('snoozed');
+  });
+
+  it('goes away and comes back together with that card, and what comes later has a card of its own', async () => {
+    const studio = await asks();
+    await stands('asks');
+    const on = card();
+    const both = [on, on.request!.ask!];
+    const until = '2999-01-01T00:00:00.000Z';
+    const { previousStates } = await ask('POST', '/api/cards/batch-status', { ids: both.map(({ id }) => id), status: 'snoozed', snoozedUntil: until,
+      expectedCardStates: Object.fromEntries(both.map(({ id, status, updatedAt, askMessageId }) => [id, { status, updatedAt, askMessageId }])) });
+    /** Each card on the page with what stands in it, and what Recent activity says last. */
+    const seen = () => {
+      const { cards: all, recentAudit, counts, contextVisibility } = bench.sync.buildSnapshot();
+      expect(contextVisibility!.contexts.reduce((sum, { activeItemCount }) => sum + activeItemCount, 0)).toBe(counts.needsYou);
+      return [all.map((one) => [one.id, one.status, one.request?.ask?.id]), recentAudit[0].summary];
+    };
+    expect(seen()).toEqual([[[on.id, 'snoozed', both[1].id]], `Snoozed: ${on.title}`]);
+    expect(await ask('POST', '/api/cards/batch-restore', { entries: previousStates })).toMatchObject({ status: 200, restoredCount: 2 });
+    expect(seen()).toEqual([[[on.id, 'open', both[1].id]], `Back in Open: ${on.title}`]);
+    bench.store.batchUpdateCardStatus(both.map(({ id }) => id), 'snoozed', { snoozedUntil: until });
+    const updatedAt = '2026-01-02T00:00:00.000Z';
+    studio.update(SHELL, { kind: 'thread.updated', thread: { ...row, id: studio.state.started[0].threadId, title: ORDER, latestRunId: 'next-run', updatedAt,
+      latestVisibleMessage: { id: 'next-ask', role: 'assistant', updatedAt, text: 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: wait' } } });
+    await vi.waitFor(() => expect(cards().map(({ askMessageId }) => askMessageId)).toEqual(['next-ask']), PATIENT);
   });
 
   it('stands there also when T3 snoozed the thread, so the list has no card for it', async () => {

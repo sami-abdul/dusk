@@ -12,6 +12,7 @@
 - [x] 2.1 The notice and Undo of the button, with what became of the rest of the words
 - [x] 2.2 The line over the box says what happens with and without a plan for tidying
 - [x] 2.3 Words go out also while no computer can start an agent, when a plan reads them
+- [x] 2.4 A question that stands in a card goes away and comes back with it, by its buttons too
 
 ## 3. Checks
 

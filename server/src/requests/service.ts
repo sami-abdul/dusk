@@ -28,6 +28,10 @@ const LOOK_EVERY_MS = 400;
 /** The IDs of the tasks on a card. */
 const idsOn = ({ metadata: { trackerItemIds: ids } }: InboxCard): string[] => (Array.isArray(ids) ? ids.map(String) : []);
 
+/** Whether a question went away together with the card that it stood in. It stands there still, and comes back with it. */
+const wentWith = (ask: InboxCard, card: InboxCard): boolean =>
+  ask.status === card.status && ask.snoozedUntil === card.snoozedUntil && ask.resolvedAt === card.resolvedAt;
+
 /** The agent of a card, with what its machine says of its thread now. */
 interface Agent { request: KeptRequest; now: StartedThread }
 
@@ -189,14 +193,23 @@ export class CardRequests {
     return isToldMore || this.asksOf(request, cards).length > 0;
   }
 
-  /** What the thread of a request asks and words answer, the newest first. */
+  /** What the thread of a request asks on these cards and words answer, the newest first. */
   asksOf(request: KeptRequest, cards: readonly InboxCard[] = this.deps.store.listCards('open')): InboxCard[] {
     const here = request.environmentId === this.deps.config.t3EnvironmentId;
     return cards.filter((card) => {
-      if (card.status !== 'open' || isHostAlert(card) || !isAnsweredInWords(card)) return false;
+      if (isHostAlert(card) || !isAnsweredInWords(card)) return false;
       const source = linkedSource(card);
       return source ? source.environmentId === request.environmentId && source.threadId === request.threadId : here && card.threadId === request.threadId;
     }).sort((a, b) => b.askCreatedAt.localeCompare(a.askCreatedAt));
+  }
+
+  /** These cards without each that stands in another one of them, as what its agent asks. */
+  asSeen(cards: readonly InboxCard[]): InboxCard[] {
+    const inside = new Set(cards.map((card) => {
+      const request = takesRequest(card) ? this.lastOf(card) : null;
+      return request && this.asksOf(request, cards)[0];
+    }));
+    return cards.filter((card) => !inside.has(card));
   }
 
   /** What the thread of a card is called where the app keeps answers to it: T3's own ID on this computer, or else with the machine. */
@@ -223,7 +236,7 @@ export class CardRequests {
       // An older ask keeps the card of its own, or nobody would find it before the newest is answered. The list leaves out
       // an ask when its thread is in a hidden group or snoozed in T3. Here it stands all the same, or this card would take
       // no words and not say why.
-      const [newest] = card.status === 'open' ? this.asksOf(request, stored) : [];
+      const [newest] = card.status === 'open' ? this.asksOf(request, stored) : this.asksOf(request, state.cards).filter((ask) => wentWith(ask, card));
       if (newest) folded.add(newest.id);
       return this.joined(card, request, now, newest && (state.cards.find(({ id }) => id === newest.id) ?? this.deps.asShown(newest)), state);
     });
@@ -237,7 +250,7 @@ export class CardRequests {
       contextVisibility: state.contextVisibility && {
         ...state.contextVisibility,
         contexts: state.contextVisibility.contexts.map((context) => ({
-          ...context, activeItemCount: context.activeItemCount - gone.filter(({ groupId }) => groupId === context.contextId).length,
+          ...context, activeItemCount: context.activeItemCount - gone.filter(({ groupId, status }) => status === 'open' && groupId === context.contextId).length,
         })),
       },
     };

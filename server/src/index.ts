@@ -4005,6 +4005,9 @@ export async function createApp(opts?: {
     store.updateCardPriorityAndScore(card.id, priority, { urgent: 110, high: 85, normal: 55, low: 25 }[priority], card.appliedRuleIds, true);
   }
 
+  /** The cards of these that a person sees. What the agent of one asks stands in it and goes along with it. */
+  const asSeen = (ids: readonly string[]) => cardRequests.asSeen(ids.flatMap((id) => store.getCardById(id) ?? []));
+
   app.post('/api/cards/batch-status', async (req, reply) => {
     const body = batchCardStatusRequestSchema.parse(req.body);
 
@@ -4048,11 +4051,12 @@ export async function createApp(opts?: {
       return reply.code(404).send({ error: 'No matching cards found' });
     }
 
+    const moved = asSeen(res.updatedIds);
     store.recordAudit({
       action: `batch_card_${body.status}`,
       targetType: 'card',
       targetId: res.updatedIds[0],
-      summary: pressed(body.status, cardCount(res.updatedIds.length)),
+      summary: pressed(body.status, moved.length === 1 ? moved[0].title : cardCount(moved.length)),
       detail: body.snoozedUntil ?? body.note ?? null,
     });
 
@@ -4097,13 +4101,15 @@ export async function createApp(opts?: {
     }
 
     if (restoredCount > 0) {
+      const back = asSeen(body.entries.map((e) => e.id));
+      const count = skippedCount > 0 ? restoredCount : back.length;
       store.recordAudit({
-        action: body.entries.length === 1 ? 'card_undo' : 'batch_card_undo',
+        action: back.length === 1 ? 'card_undo' : 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
-        summary: body.entries.length === 1
-          ? `Back in ${CARD_TAB[body.entries[0].status]}: ${store.getCardById(body.entries[0].id)?.title}`
-          : `Put ${cardCount(restoredCount)} back where ${restoredCount === 1 ? 'it was' : 'they were'}`,
+        summary: back.length === 1
+          ? `Back in ${CARD_TAB[body.entries[0].status]}: ${back[0].title}`
+          : `Put ${cardCount(count)} back where ${count === 1 ? 'it was' : 'they were'}`,
         detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });
     }
