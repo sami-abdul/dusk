@@ -23,7 +23,9 @@ export function useWorkBack(rows: readonly FoundWorkstream[], nowMs: number): vo
     const fresh = back.filter(({ id, backSince }) => before[id] !== backSince);
     if (fresh.length === 0) return;
     try {
-      localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(back.map(({ id, backSince }) => [id, backSince]))));
+      // One that is away for a moment, such as in a group that is hidden, was said all the same
+      const still = Object.entries(before).filter(([, at]) => nowMs - Date.parse(at) < NEWS_MS);
+      localStorage.setItem(KEY, JSON.stringify(Object.fromEntries([...still, ...back.map(({ id, backSince }) => [id, backSince])])));
     } catch {
       // A browser that blocks its storage says it again after a reload.
     }

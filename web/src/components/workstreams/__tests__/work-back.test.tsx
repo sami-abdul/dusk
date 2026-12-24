@@ -29,6 +29,10 @@ it('says once that one is in the list again, also after a reload, and again when
   expect(said()).toEqual(['“Online shop” is in your list again']);
   await show({ ...shop, backSince: ago(1) });
   expect(said()).toHaveLength(2);
+  // Away while another one came back, it is still no news
+  await show(row('billing', 'north', { backSince: ago(1) }));
+  await show({ ...shop, backSince: ago(1) });
+  expect(said()).toHaveLength(3);
 });
 
 it('puts several into one note, and leaves out what is old news', async () => {

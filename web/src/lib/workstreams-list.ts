@@ -172,11 +172,15 @@ export function firstToShow(sections: readonly WorkSection[]): string | null {
 
 // ---- What a person picks one from ----
 
+/** Zero for one that is called just what was typed. It stands first, because Enter takes the first one. */
+const exactly = (name: string, query: string) => Number(plain(name) !== plain(query.trim()));
+
 /** The groups that a name may mean, and whether one of them is called just that. */
 export function groupsNamed(groups: readonly WorkGroup[], query: string): { found: WorkGroup[]; same: boolean } {
   const words = searchWords(query);
   const visible = groups.filter(({ hidden }) => !hidden);
-  return { found: visible.filter(({ name }) => holds(words, [name])), same: visible.some(({ name }) => plain(name) === plain(query.trim())) };
+  const found = visible.filter(({ name }) => holds(words, [name])).sort((a, b) => exactly(a.name, query) - exactly(b.name, query));
+  return { found, same: visible.some(({ name }) => exactly(name, query) === 0) };
 }
 
 export interface OtherWork {
@@ -198,7 +202,7 @@ export function otherWork(row: FoundWorkstream, rows: readonly FoundWorkstream[]
   const near = (other: FoundWorkstream) => (alike(row.name, other.name) ? 0 : other.groupId === row.groupId ? 1 : 2);
   return rows
     .filter((other) => other.id !== row.id && names.has(other.groupId) && holds(words, [other.name, names.get(other.groupId)]))
-    .sort((a, b) => near(a) - near(b))
+    .sort((a, b) => exactly(a.name, query) - exactly(b.name, query) || near(a) - near(b))
     .map((other) => ({ row: other, groupName: names.get(other.groupId)! }));
 }
 

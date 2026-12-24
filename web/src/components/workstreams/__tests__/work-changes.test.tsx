@@ -101,6 +101,62 @@ it('sends one after the other, and the last one is what ⌘Z takes back', async 
   expect(notes.at(-1)).toEqual({ title: 'This could not be taken back', description: 'This can no longer be taken back.', refused: true });
 });
 
+it('takes back a change that is still on its way once it is done, and none in place of a refused one', async () => {
+  const waiting: { done: (changed: WorkstreamsChanged) => void; refuse: (error: unknown) => void }[] = [];
+  sent.mockImplementation(() => new Promise((done, refuse) => { waiting.push({ done, refuse }); }));
+  undone.mockResolvedValue(list);
+  await act(async () => void view.now().make(moveWork(shop, lumen)));
+  expect(view.now().undo()).toBe(true);
+  expect(undone).not.toHaveBeenCalled();
+  await act(async () => waiting[0].done({ ...inLumen, undo: 'first' }));
+  await settle();
+  expect([undone.mock.calls, groupOfShop()]).toEqual([[['first']], 'north']);
+
+  await act(async () => void view.now().make(moveWork(shop, lumen)));
+  await act(async () => waiting[1].done({ ...inLumen, undo: 'second' }));
+  await settle();
+  await act(async () => void view.now().make(pinWork(shop, 'Northwind')));
+  expect(view.now().undo()).toBe(true);
+  await act(async () => waiting[2].refuse(new ApiError('No.', 409)));
+  await settle();
+  expect(undone).toHaveBeenCalledTimes(1);
+});
+
+it('takes a change back before the next one goes out, however fast the person is', async () => {
+  const asked: string[] = [];
+  const waiting: (() => void)[] = [];
+  const answers = (what: string, given: object) => new Promise<WorkstreamsChanged>((done) => {
+    asked.push(what);
+    waiting.push(() => done({ ...list, ...given }));
+  });
+  sent.mockImplementationOnce(() => answers('pin', { undo: 'pinned' })).mockImplementationOnce(() => answers('move', { ...inLumen, undo: 'moved' }));
+  undone.mockImplementationOnce(() => answers('undo', {}));
+  await act(async () => {
+    void view.now().make(pinWork(shop, 'Northwind'));
+    // Twice, as a finger that is too fast does
+    expect([view.now().undo(), view.now().undo()]).toEqual([true, true]);
+    void view.now().make(moveWork(shop, lumen));
+  });
+  for (const at of [0, 1, 2]) {
+    await act(async () => waiting[at]());
+    await settle();
+  }
+  expect([asked, undone.mock.calls, groupOfShop()]).toEqual([['pin', 'undo', 'move'], [['pinned']], 'lumen']);
+  expect(notes.map((note) => note?.title)).toEqual([undefined, '“Online shop” moved to Lumen']);
+});
+
+it('can take a change back later when the server did not answer the first time', async () => {
+  sent.mockResolvedValue({ ...inLumen, undo: 'token' });
+  await act(async () => void (await view.now().make(moveWork(shop, lumen))));
+  undone.mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValue(list);
+  await act(async () => void view.now().undo());
+  await settle();
+  expect(notes.at(-1)).toMatchObject({ refused: true, undo: expect.any(Function) });
+  await act(async () => expect(view.now().undo()).toBe(true));
+  await settle();
+  expect(undone.mock.calls).toEqual([['token'], ['token']]);
+});
+
 it('leaves it to the field of a context to say how the saving went', async () => {
   sent.mockResolvedValueOnce({ ...list, undo: 'token' });
   await act(async () => expect(await view.now().make(describeWork('work', 'shop', 'Mine', null))).toBeNull());

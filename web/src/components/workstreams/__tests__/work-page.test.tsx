@@ -30,7 +30,7 @@ const some = answer(groups, [
   row('talk', 'harbor', { name: 'Talk in Lisbon', places: [], status: null, counts: { threads: 4, tasks: 0, pullRequests: 0 }, movedAt: ago(3) }),
 ]);
 
-beforeEach(forgetWorkPageForTest);
+beforeEach(() => forgetWorkPageForTest());
 
 describe('the list', () => {
   it('says how a workstream stands, what comes next, and both people it waits on in full', () => {
@@ -81,6 +81,14 @@ describe('the list', () => {
     const gone = [row('past', 'old')];
     expect(text(page(answer([groups[2]], gone)))).toContain('|Every group is hidden|');
     expect(text(page(answer([groups[1], groups[2]], gone)))).toContain('|All of your work is hidden|');
+  });
+
+  it('has the way back at the foot in every tab once all of it is hidden', () => {
+    forgetWorkPageForTest('moving');
+    const html = page(answer([groups[1], groups[2]], [row('past', 'old')]));
+    expect(text(html)).toContain('|Show a group again below, and its work comes up here.|');
+    expect(html).toContain('data-work-away="hidden"');
+    expect(page(some)).not.toContain('data-work-foot');
   });
 });
 

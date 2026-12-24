@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { ApiError } from '@/lib/api';
 import { errorWords } from '@/lib/comms-words';
 import { undoWorkstreams } from '@/lib/found-workstreams-api';
 import type { WorkstreamsAnswer } from '@/lib/types';
@@ -15,14 +16,14 @@ export interface WorkNote {
   title: string;
   description?: string;
   refused: boolean;
-  /** Takes the change back. Missing when it cannot be. */
+  /** Takes the change back, or tries that again. Missing when it cannot be. */
   undo?: () => void;
 }
 
 function showNote(note: WorkNote | null): void {
   if (!note) return void toast.dismiss(NOTE);
   const { title, description, refused, undo } = note;
-  if (refused) toast.error(title, { id: NOTE, description, action: undefined });
+  if (refused) toast.error(title, { id: NOTE, description, action: undo && { label: 'Try again', onAction: undo } });
   else toast.success(title, { id: NOTE, duration: NOTE_MS, description, action: undo && { label: 'Undo', onAction: undo } });
 }
 
@@ -30,6 +31,14 @@ function showNote(note: WorkNote | null): void {
 interface Done {
   token: string;
   undone?: () => void;
+}
+
+/** The newest change, while the server has yet to answer it. */
+interface Going {
+  /** Null when it was refused, or cannot be taken back. */
+  done: Promise<Done | null>;
+  /** The person has taken it back already. */
+  taken: boolean;
 }
 
 export interface WorkChanges {
@@ -54,17 +63,28 @@ export function useWorkChanges(
   /** They go one after the other, because each answer is the whole list. */
   const line = useRef<Promise<unknown>>(Promise.resolve());
   const last = useRef<Done | null>(null);
+  const newest = useRef<Going | null>(null);
   const say = useRef(onNote);
   say.current = onNote;
   const answer = useMemo(() => pending.reduce((list, { edit }) => edit(list), known), [known, pending]);
 
-  const takeBack = useCallback(async ({ token, undone }: Done): Promise<void> => {
-    if (last.current?.token === token) last.current = null;
+  const takeBack = useCallback(async (own: Done | Promise<Done | null>): Promise<void> => {
+    last.current = null;
+    let done: Done | null = null;
+    // In line at once, so that a change that follows waits for it
+    const turn = line.current.then(async () => {
+      done = await own;
+      if (done) await post(() => undoWorkstreams(done!.token), done.undone);
+      return done !== null;
+    });
+    line.current = turn.catch(() => {});
     try {
-      await post(() => undoWorkstreams(token), undone);
-      say.current(null);
+      if (await turn) say.current(null);
     } catch (error) {
-      say.current({ title: 'This could not be taken back', description: errorWords(error), refused: true });
+      // It may still work once the server answers again, unless another change came in between
+      const later = !(error instanceof ApiError && error.status === 404) && last.current === null ? done : null;
+      last.current ??= later;
+      say.current({ title: 'This could not be taken back', description: errorWords(error), refused: true, undo: later ? () => void takeBack(later) : undefined });
       again();
     }
   }, [again, post]);
@@ -83,10 +103,14 @@ export function useWorkChanges(
       settle();
       arrived?.(changed);
     }));
-    line.current = turn.catch(() => {});
+    const going: Going = { done: turn.then(({ undo }) => (undo ? { token: undo, undone } : null), () => null), taken: false };
+    line.current = going.done;
+    newest.current = going;
     try {
-      const { undo } = await turn;
-      const done = undo ? { token: undo, undone } : null;
+      await turn;
+      const done = await going.done;
+      // Its way back is in line already, and says how that went
+      if (going.taken) return null;
       last.current = done;
       // Without one of its own the note of the change before leaves too, because its press would take back this one
       say.current(said ? { ...said, refused: false, undo: done ? () => void takeBack(done) : undefined } : null);
@@ -99,13 +123,19 @@ export function useWorkChanges(
       again();
       if (refused !== null) say.current({ title: refused, description: errorWords(error), refused: true });
       return error;
+    } finally {
+      if (newest.current === going) newest.current = null;
     }
   }, [again, commit, post, takeBack]);
 
   const undo = useCallback(() => {
-    if (!last.current) return false;
-    void takeBack(last.current);
-    return true;
+    const going = newest.current;
+    if (going?.taken) return true;
+    // One that is still on its way is taken back once it is done, and one that is refused goes away by itself
+    if (going) going.taken = true;
+    const own = going?.done ?? last.current;
+    if (own) void takeBack(own);
+    return own !== null;
   }, [takeBack]);
 
   return { answer, make, undo };

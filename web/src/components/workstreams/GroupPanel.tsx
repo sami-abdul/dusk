@@ -66,6 +66,8 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
   const found: readonly (FoundTask | TrackerPullRequest)[] = few ? [...tasks, ...pulls]
     : side === 'tasks' ? tasksWith(words, tasks) : pullsWith(words, pulls);
   const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you');
+  /** Everything in the group belongs to a workstream, and the line above says so. */
+  const none = group.loose.tasks + group.loose.pullRequests === 0 && tasks.length + pulls.length === 0;
   let index = 0;
 
   const line = (one: FoundTask | TrackerPullRequest) => {
@@ -159,13 +161,13 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
             })}
           </SideSection>
         )}
-        {detail && (
+        {detail && !none && (
           <SideSection title={searched ? 'Found' : few ? 'What there is' : 'Newest first'} count={found.length} empty={found.length === 0 ? (searched ? `Nothing matches “${searched}”.` : 'Nothing is left here.') : null}>
             {found.slice(0, reach).map(line)}
             {found.length > reach && <More left={found.length - reach} onMore={() => setReach((n) => n + STEP)} />}
           </SideSection>
         )}
-        {!detail && !failed && (
+        {!detail && !failed && !none && (
           <div role="status" aria-label="Reading the list" className="space-y-4 px-2 pt-5">
             {Array.from({ length: 6 }, (_, at) => (
               <div key={at} className="space-y-1.5">

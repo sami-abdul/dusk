@@ -1,3 +1,4 @@
+import { WORK_NAME_MAX } from '@dusk/shared';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Merge, NotebookPen, Pencil, Pin, PinOff, Plus, Unlink, type LucideIcon } from 'lucide-react';
 import { Menu, MenuItem, useFingers } from '@/components/comms/controls';
@@ -119,12 +120,13 @@ export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<
     />
   );
   /** Enter takes the first one that was found. */
-  const search = (placeholder: string, pickFirst: (() => void) | undefined) => (
+  const search = (placeholder: string, pickFirst: (() => void) | undefined, max?: number) => (
     <DropdownSearch
       value={query}
       onValueChange={setQuery}
       placeholder={placeholder}
       aria-label={placeholder}
+      maxLength={max}
       onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
         if (event.key !== 'Enter' || event.nativeEvent.isComposing || !query.trim() || !pickFirst) return;
         event.preventDefault();
@@ -153,7 +155,7 @@ export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<
       return (
         <>
           {title(`${TITLES.move} “${name.current}” to`)}
-          {search('Find or name a group', pick)}
+          {search('Find or name a group', pick, WORK_NAME_MAX)}
           {found.map(({ id, name: label }, at) => (
             <MenuItem key={id} index={index++} label={label} checked={id === row.groupId} data-work-pick="group" shortcut={at === 0 && typed ? key('↵') : undefined} onSelect={() => onAct({ do: 'move', groupId: id })} />
           ))}

@@ -56,17 +56,26 @@ interface Left {
 const START: Left = { tab: 'all', chosen: null, open: null, quiet: new Set(), scroll: 0 };
 let left = START;
 
-export function forgetWorkPageForTest(): void {
-  left = START;
+export function forgetWorkPageForTest(tab: WorkTab = 'all'): void {
+  left = { ...START, tab };
 }
 
 const same = (a: Chosen | null, b: Chosen | null) => a?.kind === b?.kind && a?.id === b?.id;
 const LINES = '[data-work-row], [data-work-loose]';
-const UNDER_MOUSE = '[data-work-row]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
+const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
 /** The mouse has to rest on a row before what it holds is read. Crossing the list reads nothing. */
 const REST_MS = 90;
 const lineOf = (list: HTMLElement | null, { kind, id }: Chosen) =>
   list?.querySelector<HTMLElement>(kind === 'work' ? `[data-work-row="${CSS.escape(id)}"]` : `[data-work-group-line="${CSS.escape(id)}"]`) ?? null;
+/** The room that the foot of the list got so that nothing moves under the mouse. */
+const roomUnder = (foot: HTMLElement) => parseFloat(foot.style.paddingBottom) || 0;
+/** Takes it away again as far as it is out of sight. */
+const giveBackRoom = (list: HTMLElement) => {
+  const foot = list.querySelector<HTMLElement>('[data-work-foot]');
+  if (!foot || roomUnder(foot) === 0) return;
+  const below = list.scrollHeight - list.clientHeight - list.scrollTop;
+  if (below > 0) foot.style.paddingBottom = `${Math.max(0, roomUnder(foot) - below)}px`;
+};
 /** The one whose line has the focus in it. */
 const focusedLine = (): Chosen | null => {
   const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line]')?.dataset;
@@ -121,6 +130,7 @@ export function WorkstreamsPage({
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   /** The one whose name is being typed, and whether in the list or in the panel. */
   const [naming, setNaming] = useState<(Chosen & Pick<OpenMenu, 'from'>) | null>(null);
+  const typedName = useRef<string | null>(null);
   /** The one whose context the menu or a key wants to have written. */
   const [writing, setWriting] = useState<Chosen | null>(null);
   const words = useDeferredValue(query);
@@ -208,7 +218,7 @@ export function WorkstreamsPage({
       list.scrollTop += off();
       // At its end the list can go no further, so the foot gets the room that is missing
       if (off() > 1 && line.matches('[data-work-foot]')) {
-        line.style.paddingBottom = `${parseFloat(getComputedStyle(line).paddingBottom) + off()}px`;
+        line.style.paddingBottom = `${roomUnder(line) + off()}px`;
         list.scrollTop += off();
       }
     };
@@ -378,6 +388,7 @@ export function WorkstreamsPage({
   const startNaming = (one: Chosen, from: OpenMenu['from']) => {
     const listed = !covered && lineOf(listRef.current, one) !== null;
     if (!listed && !wide) showSide();
+    typedName.current = null;
     setNaming({ ...one, from: listed ? from : 'panel' });
   };
   const write = (one: Chosen) => {
@@ -419,8 +430,17 @@ export function WorkstreamsPage({
   const move = (own: FoundWorkstream, change: WorkChange) => (groupId === null ? void changes.make(change) : leave(own, change));
   const hide = (own: WorkGroup, hidden: boolean) => {
     const leaves = (one: Chosen | null) => hidden && one !== null && (one.kind === 'group' ? one.id : workOf(one.id)?.groupId) === own.id;
-    void changes.make({ ...hideGroup(own, hidden), ...goingTo(leaves(current) ? null : current, open && leaves({ kind: 'work', id: open }) ? null : open) });
-    if (hidden && groupId === own.id) onWorkspaceFilter?.('all');
+    const going = goingTo(leaves(current) ? null : current, open && leaves({ kind: 'work', id: open }) ? null : open);
+    const only = hidden && groupId === own.id;
+    void changes.make({
+      ...hideGroup(own, hidden),
+      ...going,
+      undone: () => {
+        going.undone?.();
+        if (only) onWorkspaceFilter?.(workspaceFilter);
+      },
+    });
+    if (only) onWorkspaceFilter?.('all');
   };
   const restore = (one: DismissedWorkstream) => {
     const into = groupOf(one.groupId);
@@ -451,6 +471,8 @@ export function WorkstreamsPage({
     } else if (what.do === 'merge') {
       const into = workOf(what.into);
       if (!into) return;
+      // Where the page shows one group, the other one may stand in none that is shown
+      if (!shown.rows.some((one) => one.id === into.id)) return leave(own, mergeWork(own, into));
       void changes.make({ ...mergeWork(own, into), ...goingTo({ kind: 'work', id: into.id }, phone ? null : into.id) });
       if (!phone) goTo(into.id);
     } else if (what.do === 'dismiss') {
@@ -493,7 +515,9 @@ export function WorkstreamsPage({
     change: letter,
     undo: changes.undo,
   });
-  useWorkBack(answer.workstreams, nowMs);
+  // One in a hidden group is not in the list
+  const everyRow = useMemo(() => shownWork(answer).rows, [answer]);
+  useWorkBack(everyRow, nowMs);
 
   // ---- The parts ----
   const retry = () => current && ask(current);
@@ -547,6 +571,9 @@ export function WorkstreamsPage({
   const gone = groupId === null ? answer.dismissed : answer.dismissed.filter((one) => one.groupId === groupId);
   const everyGroup = onWorkspaceFilter && (() => onWorkspaceFilter('all'));
 
+  /** Nothing is listed in any tab, and the page says so with the way back at its foot. */
+  const allAway = counts.all === 0 && shown.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
+
   const empty = () => {
     if (searched) {
       return unread > 0 ? (
@@ -565,7 +592,7 @@ export function WorkstreamsPage({
       );
     }
     // The tabs leave out what belongs to no workstream, and that is no work that is hidden
-    if (tab !== 'all' && (counts.all > 0 || shown.groups.some(({ loose }) => loose.tasks + loose.pullRequests > 0))) {
+    if (tab !== 'all' && !allAway) {
       const [title, line] = tab === 'needs_you' ? ['Nothing needs you', 'Work that needs you comes up here on its own.']
         : tab === 'waiting' ? ['Nothing waits on others', 'Work that waits on somebody else comes up here.'] : ['Nothing moves right now', 'Work that goes on without you comes up here.'];
       return (
@@ -593,7 +620,7 @@ export function WorkstreamsPage({
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
   const unsorted = looking || nothing ? 0 : answer.unsorted;
-  const foot = tab === 'all' && !searched && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
+  const foot = (tab === 'all' || allAway) && !searched && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
     <div data-work-foot className="mt-6 border-t border-[var(--hairline)] pt-1.5">
       {unsorted > 0 && (
         <p data-work-unsorted={unsorted} className="px-3 text-[12.5px] leading-8 text-[var(--ink-tertiary)]">
@@ -641,7 +668,10 @@ export function WorkstreamsPage({
           role={nothing ? undefined : 'tabpanel'}
           aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
           data-work-list
-          onScroll={(event) => { left = { ...left, scroll: event.currentTarget.scrollTop }; }}
+          onScroll={({ currentTarget: list }) => {
+            giveBackRoom(list);
+            left = { ...left, scroll: list.scrollTop };
+          }}
           className="work-list relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
         >
           {notes}
@@ -685,6 +715,7 @@ export function WorkstreamsPage({
               naming={naming?.from === 'row' ? naming : null}
               onMenu={onMenu}
               onNamed={onNamed}
+              typedName={typedName}
               onOpen={openWork}
               onOpenGroup={openGroup}
               onNear={near}
