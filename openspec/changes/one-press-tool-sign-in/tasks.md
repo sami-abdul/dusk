@@ -51,10 +51,15 @@
 - [x] 8.3 Workstreams says how many open issues of a tool it had to leave out
 - [x] 8.4 A list that was cut short leaves the last whole one in Workstreams for a while, and the page says that it could not refresh that tool
 
+## 9. Rows that stay true
+
+- [x] 9.1 An open list of tools, in setup or in Settings, follows what Dusk last read and checked, without being loaded again
+- [x] 9.2 A Plane key in the settings file needs no word about whose it is. Where Plane does not say and the settings do not fit, the row says what to add and where
+- [x] 9.3 `docs/settings.md` names the entries that say who the person is in Plane
+
 ## Left for later
 
 None of these loses anything for good:
 
 - When a tool goes from a key to a sign-in or back, and the first read after that lacks an issue, the row of that issue drops out until the next full read.
-- When the panel was closed and the sign-in is finished in another browser, the row turns to connected only when the list is loaded again.
 - A sign-in that comes back after a key was pasted in between takes the place of that key.
