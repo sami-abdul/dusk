@@ -15,7 +15,7 @@
 
 **Words typed under the newest question.** They count for it when they name no other one. A plain thanks counts for nothing. "Go ahead" does, because that is an answer.
 
-**The thread is read with its cards.** A question that was closed on its card would otherwise stand in the way of a yes typed in T3 for good, because the reading counts two open questions where the person sees one. So the reading is told which questions closed or opened on their cards, and when, and takes these in with the messages by time. Cards beyond the limit of ten per thread are judged by the same reading.
+**The thread is read with its cards.** A question that was closed on its card would otherwise stand in the way of a yes typed in T3 for good, because the reading counts two open questions where the person sees one. So the reading is told which questions closed or opened on their cards, and when, and takes these in with the messages by time. A card that closed with its pull request closes only the question it showed: that close carries the time a sync saw it, and the agent can have asked the same again before that. Cards beyond the limit of ten per thread are judged by the same reading.
 
 **Nothing comes back with the update.** The time of the first start with this rule is kept in the store, also for a new inbox. What an agent wrote before is read by the old rule, by which a DONE closes the thread. Without that, old questions would come back in a wave, and with every first install.
 
