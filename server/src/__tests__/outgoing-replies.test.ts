@@ -287,6 +287,22 @@ describe('a reply that goes out with one press', () => {
     expect(card()).not.toBe('open');
     expect(store.getCommsById(commsId)?.linkedReply?.answer?.text).toBe(reply);
     expect(await undo('reply-0001', { didNotArrive: true })).toBe('sent');
+
+    // Also when a sync moved the row to waiting right before the person clicked "It arrived"
+    store.updateCommsState(commsId, 'needs_reply');
+    store.replaceOutgoingReply(commsId, { id: 'reply-0001', state: 'sent' }, null);
+    post.mockResolvedValueOnce({ status: 500, body: null });
+    await press('reply-0002');
+    await vi.waitFor(() => expect(outgoing()?.state).toBe('unsure'));
+    store.updateCommsState(commsId, 'waiting');
+    const confirm = await instance.app.inject({
+      method: 'POST',
+      url: `/api/comms/${encodeURIComponent(commsId)}/confirm`,
+      payload: { action: 'archive', arrivedReply: { text: reply, at } },
+    });
+    expect(confirm.statusCode).toBe(200);
+    expect(store.getCommsById(commsId)?.state).toBe('waiting');
+    expect(outgoing()).toMatchObject({ id: 'reply-0002', state: 'sent', text: '' });
   });
 
   it('that came back is replaced only by somebody who has seen it', async () => {
