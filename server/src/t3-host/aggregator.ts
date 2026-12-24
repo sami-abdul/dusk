@@ -260,6 +260,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     // A thread listed in a row that could not be read stays as it was.
     const unread = new Set(event.unread);
     const kept = [...host.threads].filter(([id]) => unread.has(id));
+    // The whole list is the newest word. A request that it names waits again, also one that was over before the
+    // connection went away.
+    for (const { id, pendingRuntimeRequest: named } of event.threads) {
+      const known = host.threads.get(id);
+      if (named && known?.finished.delete(named.id)) known.again.add(named.id);
+    }
     host.threads = new Map([...kept, ...event.threads.map((row) => [row.id, thread(row, host.threads.get(row.id))] as const)]);
     return touched(event.threads.map((row) => row.id));
   }

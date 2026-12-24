@@ -1,13 +1,12 @@
-import { useEffect } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
-import type { CardQuestion, T3Drafts, ToldAnswer } from '@dusk/shared/t3-asks';
+import type { CardQuestion, T3Drafts } from '@dusk/shared/t3-asks';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { QuestionForm, ToldAnswers } from '@/components/inbox/QuestionForm';
 import { Button } from '@/components/ui/button';
 import { ApiError, api, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { clearScopedDraft, scopedDraftKey } from '@/lib/draft-store';
+import { answerDraftKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -24,22 +23,11 @@ export function questionOf(card: Pick<InboxCard, 'metadata'>): CardQuestion | nu
 export const asksInT3 = (card: Pick<InboxCard, 'metadata'>): boolean =>
   Boolean(card.metadata.t3Question || card.metadata.t3RuntimeRequest || sourceOf(card)?.request);
 
-/** Notes of a question that takes no answer any more. */
-const OVER = ['answered_in_t3', 't3_request_cancelled', 't3_request_expired'];
-
-/** What was answered, maybe elsewhere. What was typed here for a question that is over stays in this browser no longer. */
-function Ended({ told, note, draftKey }: { told: readonly ToldAnswer[]; note: string | null; draftKey: string }) {
-  const isOver = told.length > 0 || OVER.includes(note ?? '');
-  useEffect(() => { if (isOver) clearScopedDraft(draftKey); }, [isOver, draftKey]);
-  return <ToldAnswers told={told} />;
-}
-
 /** The card of a question that T3 waits on: its form while it is open, and then what was answered. */
 export function T3Question({ card, question, online, onSnapshot }: {
   card: InboxCard; question: CardQuestion; online: boolean; onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
-  const draftKey = scopedDraftKey(`${card.workspace}::${card.id}`, 't3-user-input', question.requestId);
-  if (card.status !== 'open') return <Ended told={question.told ?? []} note={card.resolutionNote} draftKey={draftKey} />;
+  if (card.status !== 'open') return <ToldAnswers told={question.told ?? []} />;
   const source = sourceOf(card);
   const away = !online ? BRAND.name : (card as Partial<Source>).stale && source ? source.environmentName : null;
   const send = async (answers: T3Drafts) => {
@@ -54,7 +42,7 @@ export function T3Question({ card, question, online, onSnapshot }: {
       throw error;
     }
   };
-  return <QuestionForm question={question} draftKey={draftKey}
+  return <QuestionForm question={question} draftKey={answerDraftKey(card, question.requestId)}
     waits={!source?.readOnly} onSend={send}
     blocked={source?.readOnly ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
       <a className="text-brand-ink" href="?view=settings&tab=connections">Allow answers in Connections</a></p>

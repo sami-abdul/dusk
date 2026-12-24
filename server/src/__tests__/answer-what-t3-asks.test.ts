@@ -212,16 +212,19 @@ describe('A question that T3 waits on, over the link', () => {
   });
 
   // T3 does so for an approval whose agent goes on to its next step, under the ID of the one before.
-  it('comes back when T3 waits for it once more under the same ID after it was answered', async () => {
+  it.each([
+    ['it was answered', COLOUR, picks(1), { colour: 'Green' }, 'Green'],
+    ['it went out without an answer', { ...COLOUR, required: false }, picks(), {}, 'answered_in_dusk'],
+  ])('comes back when T3 waits for it once more under the same ID after %s', async (_after, question, chosen, sent, note) => {
     const t3 = await anotherMachine();
-    asks(t3);
+    asks(t3, [question]);
     const d = await dusk(t3);
-    expect(await press(d, await shown(d), { colour: picks(1) })).toMatchObject({ status: 200 });
-    expect((await closed(d)).note).toBe('Green');
+    expect(await press(d, await shown(d), { colour: chosen })).toMatchObject({ status: 200 });
+    expect((await closed(d)).note).toBe(note);
     await later();
-    asks(t3);
+    asks(t3, [question]);
     t3.live('header', 'runtime-request.updated', t3.rows.get('header')!.pendingRuntimeRequest as object);
-    t3.live('header', 'turn-item.updated', { id: 'item-request-header', threadId: 'header', type: 'user_input_request', requestId: 'request-header', questions: [COLOUR], status: 'waiting' });
+    t3.live('header', 'turn-item.updated', { id: 'item-request-header', threadId: 'header', type: 'user_input_request', requestId: 'request-header', questions: [question], status: 'waiting' });
     const again = await vi.waitFor(async () => {
       const one = await card(d);
       expect(one.status).toBe('open');
@@ -229,7 +232,7 @@ describe('A question that T3 waits on, over the link', () => {
     }, { timeout: 5000 });
     expect(questionOf(again)!.told).toBeUndefined();
     expect(await press(d, again, { colour: picks(0) })).toMatchObject({ status: 200 });
-    expect(t3.state.responds.map(({ answers }) => answers)).toEqual([{ colour: 'Green' }, { colour: 'Blue' }]);
+    expect(t3.state.responds.map(({ answers }) => answers)).toEqual([sent, { colour: 'Blue' }]);
     expect((await closed(d)).note).toBe('Blue');
   }, 20_000);
 
@@ -345,7 +348,8 @@ describe('An answer to a question whose fate is not known', () => {
   it('is told from an answer that somebody gave in T3 meanwhile', async () => {
     const t3 = await anotherMachine();
     const { d, found } = await lost(t3, false);
-    await online(d);
+    // Before it hears of the thread again, Dusk learns only that nothing waits there any more.
+    await vi.waitFor(() => expect(t3.state.subscribed.filter((id) => id === 'header')).toHaveLength(2), { timeout: 8000 });
     t3.closes('header', 'request-header', { status: 'resolved', answers: { colour: 'Blue' } });
     expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 409, error: 'This was already answered in T3.' });
     expect(await closed(d)).toEqual({ note: 'answered_in_t3', told: [{ question: COLOUR.question, answer: ['Blue'] }] });
@@ -580,6 +584,19 @@ describe('An approval that nobody gave', () => {
     await d.environments.checkLocal();
     // Its list only stops naming the request, so one look says how that came.
     await vi.waitFor(async () => expect((await closed(d)).note).toBe('t3_request_cancelled'), { timeout: 8000 });
+  }, 20_000);
+
+  it('comes back when T3 waits for it once more under the same ID after the connection was away', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    await vi.waitFor(async () => expect((await card(d))?.status).toBe('open'), { timeout: 5000 });
+    t3.closes('header', 'request-header', { status: 'resolved' });
+    expect((await closed(d)).note).toBe('t3_request_completed');
+    // Nothing is sent of the next step, so only the list of the new connection names it.
+    wants(t3);
+    t3.drop();
+    await vi.waitFor(async () => expect((await card(d)).status).toBe('open'), { timeout: 8000 });
   }, 20_000);
 
   it.each([['cancelled', 't3_request_cancelled'], ['expired', 't3_request_expired'], ['resolved', 't3_request_completed']] as const)(

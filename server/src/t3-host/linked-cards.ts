@@ -208,8 +208,9 @@ export class LinkedCards {
       if (left > 0) return left;
     }
     const words = this.words(ask, threadId, card);
-    // T3 waits once more on a question that was answered.
-    let askedAgain = ask.kind === 'request' && card?.status === 'done' && Boolean(questionOf(card)?.told?.length);
+    // T3 waits once more on a question that was answered. One that may stay open can go out without any answer to tell.
+    let askedAgain = ask.kind === 'request' && card?.status === 'done' &&
+      (Boolean(questionOf(card)?.told?.length) || card.resolutionNote === 'answered_in_dusk');
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
