@@ -56,7 +56,6 @@ import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
 import { namesOf } from './comms/own-messages.js';
-import { attachMessageLinks, contactEmailOfItem, syncBroughtDrafts } from './comms/message-for-person.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
@@ -160,8 +159,6 @@ export class SyncEngine {
    * nor one that `notifyTogether` is about to tell of.
    */
   environmentShows?: (card: InboxCard) => boolean;
-  /** Whether a card belongs to an active (non-disabled, non-T3-snoozed) machine/thread, ignoring startup alert batching. */
-  environmentCardShown?: (card: InboxCard) => boolean;
   /** Whether the machine of a card has yet to say how the card stands, since this start or since it is back. */
   environmentAwaits?: (card: InboxCard) => boolean;
   /** Paired machines that must be connected again, as cards that alert. They are not stored. */
@@ -416,27 +413,9 @@ export class SyncEngine {
     return this.answers?.readingOf(card) !== undefined || this.asks?.isAwaited(card) === true;
   }
 
-  /** Keeps plan-read message drafts in Comms in sync with open and snoozed cards. */
-  reconcileBroughtDrafts(): void {
-    try {
-      const cards = [...this.store.listCards('open'), ...this.store.listCards('snoozed')].filter(
-        (card) => this.environmentCardShown?.(card) ?? true
-      );
-      syncBroughtDrafts(
-        this.store,
-        cards,
-        () => this.people.all(new Set()),
-        (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined)
-      );
-    } catch (err) {
-      console.warn('[sync] reconcileBroughtDrafts failed:', err);
-    }
-  }
-
   /** A plan has read what the agent asks on this card, or none can. An alert that waited for that goes out now. */
   askRead(read: InboxCard): void {
     if (this.closing) return;
-    this.reconcileBroughtDrafts();
     const machineOf = this.push.toldWith?.() ?? (() => null);
     this.pushOpenCards((card) => card.id === read.id || (machineOf(card) !== null && machineOf(card) === machineOf(read)));
     this.announce();
@@ -2302,7 +2281,6 @@ export class SyncEngine {
 
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
-    this.reconcileBroughtDrafts();
     this.store.pruneOldResolvedCards(30);
     this.store.pruneAwayDrafts(90);
     // The page says how old it is when T3 could not be read for some minutes.
@@ -2456,15 +2434,7 @@ export class SyncEngine {
       voiceStatus: this.adapters.voice.getStatus(),
       ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
-    const baseState = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
-    const commsById = new Map(baseState.comms.map((item) => [item.id, item]));
-    const linkedCards = attachMessageLinks(
-      baseState.cards,
-      () => this.people.all(hidden),
-      (threadId) => this.store.threadDrafts(threadId),
-      (itemId) => contactEmailOfItem(commsById.get(itemId) ?? this.store.getCommsById(itemId) ?? undefined)
-    );
-    const state = linkedCards === baseState.cards ? baseState : { ...baseState, cards: [...linkedCards] };
+    const state = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
     return this.requests?.show(state) ?? state;
   }
 }

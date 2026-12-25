@@ -3,8 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { sentWords } from '@dusk/shared/decisions';
-import { beforeNextDraft, draftIdsOf, READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
+import { beforeNextDraft, draftIdsOf } from '@dusk/shared/drafts';
 import { asCut, beforeCut, CUT_MARK, LIST_CUT } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
@@ -30,7 +29,6 @@ import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
 import { AskReadings } from './asks/readings.js';
-import { findDraftForMessage } from './comms/message-for-person.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -524,12 +522,6 @@ export class Store {
         thread_id TEXT NOT NULL,
         item_json TEXT NOT NULL,
         away_since TEXT NOT NULL
-      );
-
-      -- Plan-read drafts explicitly archived by the operator in Comms, so sync does not revive them.
-      CREATE TABLE IF NOT EXISTS dismissed_read_drafts (
-        id TEXT PRIMARY KEY,
-        archived_at TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS health_checks (
@@ -1068,17 +1060,6 @@ export class Store {
       .run({ cutoff });
     this.answers.prune(retentionDays);
     this.asksRead.prune(retentionDays);
-    this.db
-      .prepare(
-        `DELETE FROM dismissed_read_drafts
-         WHERE archived_at < ?
-           AND NOT EXISTS (
-             SELECT 1 FROM comms_items c
-             JOIN cards k ON k.thread_id = c.thread_id
-             WHERE c.id = dismissed_read_drafts.id AND k.status IN ('open', 'snoozed')
-           )`
-      )
-      .run(cutoff);
     // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }
@@ -1247,78 +1228,18 @@ export class Store {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
   }
 
-  private cardDraftIds(
-    card: Pick<InboxCard, 'metadata'> & Partial<Pick<InboxCard, 'threadId' | 'askMessageId' | 'askCreatedAt' | 'items'>>,
-    { onlyUnansweredBrought = false }: { onlyUnansweredBrought?: boolean } = {}
-  ): string[] {
-    const linked = new Set<string>(draftIdsOf(card.metadata));
-    if (card.items?.length) {
-      const progress = onlyUnansweredBrought
-        ? extractDecisionProgress({ askMessageId: card.askMessageId ?? null, items: card.items, metadata: card.metadata })
-        : null;
-      let drafts: CommsItem[] | null = null;
-      for (let i = 0; i < card.items.length; i += 1) {
-        if (progress?.items[i]) continue;
-        for (const brought of card.items[i]?.reading?.brings ?? []) {
-          if (brought.what !== 'message') continue;
-          if (brought.draftId) {
-            linked.add(brought.draftId);
-          } else if (card.threadId) {
-            drafts ??= this.threadDrafts(card.threadId);
-            const found = findDraftForMessage(
-              { threadId: card.threadId, askMessageId: card.askMessageId, askCreatedAt: card.askCreatedAt },
-              brought,
-              drafts
-            );
-            if (found) linked.add(found.id);
-          }
-        }
-      }
-    }
-    return [...linked];
-  }
-
   /** Whether one of the drafts that a card shows is held. */
-  holdsDraftOf(
-    card: Pick<InboxCard, 'metadata'> & Partial<Pick<InboxCard, 'threadId' | 'askMessageId' | 'askCreatedAt' | 'items'>>
-  ): boolean {
-    if (this.heldDrafts.size === 0) return false;
-    return this.cardDraftIds(card).some((id) => this.isDraftHeld(id));
+  holdsDraftOf({ metadata }: Pick<InboxCard, 'metadata'>): boolean {
+    return draftIdsOf(metadata).some((id) => this.isDraftHeld(id));
   }
 
   /** The same for every draft that a card shows: a reply on the card is about them all. */
-  holdDraftsOf(
-    card: Pick<InboxCard, 'metadata'> & Partial<Pick<InboxCard, 'threadId' | 'askMessageId' | 'askCreatedAt' | 'items'>>,
-    forMs?: number
-  ): void {
-    for (const id of this.cardDraftIds(card)) this.holdDraft(id, forMs);
+  holdDraftsOf({ metadata }: Pick<InboxCard, 'metadata'>, forMs?: number): void {
+    for (const id of draftIdsOf(metadata)) this.holdDraft(id, forMs);
   }
 
-  releaseDraftsOf(
-    card: Pick<InboxCard, 'metadata'> & Partial<Pick<InboxCard, 'threadId' | 'askMessageId' | 'askCreatedAt' | 'items'>>
-  ): void {
-    for (const id of this.cardDraftIds(card)) this.releaseDraft(id);
-  }
-
-  /** Records that the operator explicitly archived a plan-read draft in Comms so sync does not revive it. */
-  markReadDraftArchivedByOperator(draftId: string, archivedAt = new Date().toISOString()): void {
-    if (!draftId.startsWith(READ_DRAFT_PREFIX)) return;
-    this.db.prepare('INSERT OR REPLACE INTO dismissed_read_drafts (id, archived_at) VALUES (?, ?)').run(draftId, archivedAt);
-  }
-
-  clearReadDraftArchivedByOperator(draftId: string): void {
-    if (!draftId.startsWith(READ_DRAFT_PREFIX)) return;
-    this.db.prepare('DELETE FROM dismissed_read_drafts WHERE id = ?').run(draftId);
-  }
-
-  isReadDraftArchivedByOperator(draftId: string): boolean {
-    if (!draftId.startsWith(READ_DRAFT_PREFIX)) return false;
-    return Boolean(this.db.prepare('SELECT 1 FROM dismissed_read_drafts WHERE id = ?').get(draftId));
-  }
-
-  /** Whether this draft is currently tucked away for a paired machine that is turned off. */
-  isDraftAway(draftId: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM away_drafts WHERE id = ?').get(draftId));
+  releaseDraftsOf({ metadata }: Pick<InboxCard, 'metadata'>): void {
+    for (const id of draftIdsOf(metadata)) this.releaseDraft(id);
   }
 
   /**
@@ -2776,139 +2697,20 @@ export class Store {
   }
 
   /**
-   * Settles any open or snoozed card item whose plan-read brought message shares this Comms draft.
-   * On confirmation (`approved_sent`), marks the matching item answered and closes the card once no
-   * other item waits. On archive (`onlyAsk`), closes the card only when that draft is its sole open item.
-   * Returns the IDs of cards closed to `done` by this call.
-   */
-  settleBroughtDraftOnCards(
-    item: CommsItem,
-    action: 'approved_sent' | 'archive',
-    resolutionNote: string,
-    { onlyAsk = false, resolvedAt }: { onlyAsk?: boolean; resolvedAt?: string } = {}
-  ): string[] {
-    if (!item.threadId || item.direction !== 'outbound_draft') return [];
-    const rows = this.db.prepare(
-      `SELECT * FROM cards WHERE thread_id = ? AND workspace = ? AND status IN ('open', 'snoozed')`
-    ).all(item.threadId, item.workspace);
-    const threadDrafts = this.threadDrafts(item.threadId);
-    const matchableDrafts = threadDrafts.map((d) =>
-      d.id === item.id && d.state === 'approved' ? { ...d, state: 'pending_review' as const } : d
-    );
-    const nowIso = resolvedAt ?? new Date().toISOString();
-    let changed = false;
-    const closedCardIds: string[] = [];
-    for (const row of rows) {
-      const card = this.rowToCard(row);
-      if (card.items.length === 0) continue;
-      const progress = extractDecisionProgress(card);
-      const matchesBrought = (brought: NonNullable<InboxCard['items'][number]['reading']>['brings'][number]): boolean => {
-        if (brought.what !== 'message') return false;
-        if (brought.draftId) return brought.draftId === item.id;
-        return card.threadId ? findDraftForMessage(card, brought, matchableDrafts)?.id === item.id : false;
-      };
-      const matched: number[] = [];
-      for (let i = 0; i < card.items.length; i += 1) {
-        if (progress.items[i]) continue;
-        const messageBrings = card.items[i]?.reading?.brings.filter((b) => b.what === 'message') ?? [];
-        if (messageBrings.length === 0 || !messageBrings.some(matchesBrought)) continue;
-        // When an item brings several messages, do not mark the whole item sent or archived while another message on it still waits.
-        const othersSettled = messageBrings.every((brought) => {
-          if (matchesBrought(brought)) return true;
-          const otherDraft =
-            (brought.draftId ? this.getCommsById(brought.draftId) : null) ??
-            findDraftForMessage(card, brought, threadDrafts);
-          return action === 'approved_sent'
-            ? otherDraft?.state === 'approved'
-            : !otherDraft || otherDraft.state !== 'pending_review';
-        });
-        if (othersSettled) matched.push(i);
-      }
-      if (matched.length === 0) continue;
-      const openIndices = card.items.map((_, index) => index).filter((index) => !progress.items[index]);
-      if (action === 'archive') {
-        if (onlyAsk && openIndices.some((index) => !matched.includes(index))) continue;
-        this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt: nowIso });
-        closedCardIds.push(card.id);
-        changed = true;
-        continue;
-      }
-      for (const index of matched) {
-        const cardItem = card.items[index]!;
-        const msgs = cardItem.reading?.brings.filter((b) => b.what === 'message') ?? [];
-        progress.items[index] = {
-          choice: 'offered',
-          text: msgs.length > 0 ? msgs.map((msg) => sentWords(msg.to, msg.text)).join('\n') : 'Confirmed sent.',
-          answeredAt: nowIso,
-          itemHash: hashDecisionItem(cardItem),
-          itemNumber: cardItem.itemNumber ?? index + 1,
-        };
-        progress.revisions[index] = nowIso;
-        if (progress.moved) delete progress.moved[index];
-        if (progress.held) delete progress.held[index];
-      }
-      this.updateCardMetadata(card.id, { ...card.metadata, answeredDecisions: progress });
-      const stillOpen = card.items.some((_, index) => !progress.items[index]);
-      if (!stillOpen) {
-        this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt: nowIso });
-        closedCardIds.push(card.id);
-      }
-      changed = true;
-    }
-    if (changed) this.reconcileWorkstreamsFromOpenCards();
-    return closedCardIds;
-  }
-
-  /**
    * These cards were closed or opened again. The drafts a card shows go with it: closed with a closed
    * card, waiting again with an open one, whatever answered them before. A confirmed draft stays confirmed.
-   * Never archives a draft still referenced by another open or snoozed card in the same thread, and a
-   * non-draft card never archives an unrelated earlier formatted draft block.
    */
   moveDraftsWithCards(cardIds: readonly string[]): void {
     const forgetAnswer = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?');
-    const movedSet = new Set(cardIds);
     for (const id of cardIds) {
       const card = this.getCardById(id);
-      if (!card) continue;
-      const ownedByCardMeta = new Set<string>(card.kind === 'outbound_draft' ? draftIdsOf(card.metadata) : []);
-      const linked = this.cardDraftIds(card, { onlyUnansweredBrought: true });
-      if (linked.length === 0) continue;
+      if (card?.kind !== 'outbound_draft') continue;
       const closed = card.status === 'done' || card.status === 'hidden';
-      let otherActiveDraftIds: Set<string> | null = null;
-      const isNeededByAnotherCard = (draftId: string): boolean => {
-        if (!card.threadId) return false;
-        if (!otherActiveDraftIds) {
-          otherActiveDraftIds = new Set<string>();
-          const others = this.db
-            .prepare(`SELECT * FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed')`)
-            .all(card.threadId) as Record<string, unknown>[];
-          for (const row of others) {
-            if (movedSet.has(String(row.id))) continue;
-            const other = this.rowToCard(row);
-            for (const otherDraftId of this.cardDraftIds(other, { onlyUnansweredBrought: true })) {
-              otherActiveDraftIds.add(otherDraftId);
-            }
-          }
-        }
-        return otherActiveDraftIds.has(draftId);
-      };
       let answered = false;
-      for (const draftId of linked) {
+      for (const draftId of draftIdsOf(card.metadata)) {
         const draft = this.getCommsById(draftId);
         if (draft?.direction !== 'outbound_draft') continue;
-        // A decision card only owns draft_read_ rows (or a formatted draft from its own ask message), not an earlier thread draft.
-        if (
-          card.kind !== 'outbound_draft' &&
-          !ownedByCardMeta.has(draftId) &&
-          !draft.id.startsWith(READ_DRAFT_PREFIX) &&
-          draft.sourceMessageId !== card.askMessageId
-        ) {
-          continue;
-        }
-        if (closed && isNeededByAnotherCard(draftId)) continue;
         if (draft.state === (closed ? 'pending_review' : 'archived')) {
-          if (!closed && draft.id.startsWith(READ_DRAFT_PREFIX)) this.clearReadDraftArchivedByOperator(draftId);
           this.updateCommsState(draftId, closed ? 'archived' : 'pending_review');
         }
         if (!closed && forgetAnswer.run(draftId).changes) answered = true;
@@ -3469,7 +3271,6 @@ export class Store {
     // A draft waits as long as the card of its message does.
     const waiting = new Map([...this.listCards('open'), ...this.listCards('snoozed')].map((c) => [c.askMessageId, c]));
     for (const row of rows) {
-      if (row.id.startsWith(READ_DRAFT_PREFIX)) continue;
       const held = this.isDraftHeld(row.id);
       if (finishedDraftIds.has(row.id) && !held) {
         this.updateCommsState(row.id, 'archived');
@@ -3505,25 +3306,6 @@ export class Store {
         this.replacedDrafts.set(row.id, row.thread_id);
       }
     }
-  }
-
-  /**
-   * Archives plan-read Comms drafts (`draft_read_*`) that are no longer referenced by any open or
-   * snoozed card item, while leaving held drafts untouched until the operator finishes with them.
-   */
-  retireUnreferencedReadDrafts(activeIds: ReadonlySet<string>): number {
-    const rows = this.db
-      .prepare(
-        `SELECT id FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND id LIKE ?`
-      )
-      .all(`${READ_DRAFT_PREFIX}%`) as { id: string }[];
-    let archived = 0;
-    for (const { id } of rows) {
-      if (activeIds.has(id) || this.isDraftHeld(id)) continue;
-      this.updateCommsState(id, 'archived');
-      archived += 1;
-    }
-    return archived;
   }
 
   /**
@@ -3743,17 +3525,7 @@ export class Store {
     }
 
     for (const row of rows) {
-      if (
-        row.runtime ||
-        (this.heldDrafts.size > 0 &&
-          this.holdsDraftOf(
-            this.getCardById(row.id) ?? {
-              metadata: { draftId: row.draft_id, draftIds: JSON.parse(row.draft_ids ?? '[]') },
-            }
-          ))
-      ) {
-        continue;
-      }
+      if (row.runtime || this.holdsDraftOf({ metadata: { draftId: row.draft_id, draftIds: JSON.parse(row.draft_ids ?? '[]') } })) continue;
       if (options?.managedThreadIds?.has(row.thread_id)) {
         const perCardResolvedAt = options.resolvedCardIds?.get(row.id);
         if (perCardResolvedAt && !isBeforeReopening(perCardResolvedAt, row.reopened_at)) {

@@ -21,7 +21,7 @@ import { useSendAtOnce } from '@/components/composer/useSendAtOnce';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { MachineAway, useMachineAway } from '@/components/environments/MachineAway';
-import { answeredElsewhere, hasBroughtMessage, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
+import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
@@ -451,27 +451,16 @@ export function CardDetail({
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
   };
-  const elsewhere = answeredElsewhere(asked, decision.dirty);
-  const showDecisions = !elsewhere && listsDecisions(asked);
-  const broughtOnCard = showDecisions && hasBroughtMessage(ask);
-  const isDraftCard = card.kind === 'outbound_draft' && !broughtOnCard;
+  const isDraftCard = card.kind === 'outbound_draft';
   /**
    * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
-   * machine's card, those of a message with several, one that is cut off, or any remaining drafts of a card whose reading
-   * brings only some of them. Null for the one draft of any other card, which has a bubble and a bar.
+   * machine's card, those of a message with several, and one that is cut off. Null for the one draft of any other card,
+   * which has a bubble and a bar.
    */
   const listed = useMemo(
-    () => {
-      if (card.kind !== 'outbound_draft') return null;
-      if (broughtOnCard) {
-        const remaining = open ? draftsOfCard(ask, snapshot.comms, { excludeBrought: true }) : [];
-        return remaining.length > 0 ? remaining : null;
-      }
-      return source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft)
-        ? (open ? draftsOfCard(card, snapshot.comms, { excludeBrought: false }) : [])
-        : null;
-    },
-    [broughtOnCard, source, open, card, ask, originalDraft, snapshot.comms]
+    () => (isDraftCard && (source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft))
+      ? (open ? draftsOfCard(card, snapshot.comms) : []) : null),
+    [isDraftCard, source, open, card, originalDraft, snapshot.comms]
   );
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
@@ -509,6 +498,9 @@ export function CardDetail({
       setDraftState({ text: originalDraft, sourceChanged: false });
     }
   }, [draftStorageKey, originalDraftHash, originalDraft]);
+
+  const elsewhere = answeredElsewhere(asked, decision.dirty);
+  const showDecisions = !elsewhere && listsDecisions(asked);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
   const [askFull, setAskFull] = useState<{ id: string; words: string; text: string } | null>(null);
@@ -549,23 +541,17 @@ export function CardDetail({
   const firstOnItsWay = starting !== undefined && starting.id === request?.press;
   const chat = useMemo(() => {
     const messages = timeline.messages.filter((message) => message.id !== answerId);
-    const shownDrafts = [
-      ...(listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : []),
-      ...(broughtOnCard
-        ? ask.items.flatMap((item) => item.reading?.brings.filter((b) => b.what === 'message').map((b) => b.text) ?? [])
-        : []),
-    ];
     const talk = asksNothing(card) ? messages.map(toChatMessage) : buildCardChat(asked, messages, {
       askFullText,
       draftText: isDraftCard && !listed ? draftText : null,
-      shownDrafts,
+      shownDrafts: listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
       linked,
       listed: showDecisions ? asked.items : [],
       inT3,
       from: card.threadId ? undefined : cardSource(card),
     });
     return request || asksNothing(card) ? withCard(card, talk, !firstOnItsWay && (messages.length === 0 || earlier === 'none')) : talk;
-  }, [card, asked, ask, broughtOnCard, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]);
+  }, [card, asked, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]);
   const shownMessages = useMemo(
     () => (request ? [...timeline.messages, { id: request.messageId }] : timeline.messages),
     [request, timeline.messages]
@@ -918,12 +904,12 @@ export function CardDetail({
       className="self-start"
     />
   );
-  const draftBar = open && (listed ? listed.length > 0 && (
+  const draftBar = open && isDraftCard && (listed ? listed.length > 0 && (
     <div className="flex flex-col gap-3">
-      <CardDrafts card={broughtOnCard ? ask : card} comms={snapshot.comms} people={snapshot.people} offline={!online} replying={onItsWay}
-        stamp={snapshot.syncedAt} onSnapshot={onSnapshot} excludeBrought={broughtOnCard} />
+      <CardDrafts card={card} comms={snapshot.comms} people={snapshot.people} offline={!online} replying={onItsWay}
+        stamp={snapshot.syncedAt} onSnapshot={onSnapshot} />
     </div>
-  ) : isDraftCard && (
+  ) : (
     <div className="shrink-0">
       <DraftConfirmBar
         key={cardDraftConfirmKey}

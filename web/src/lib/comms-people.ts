@@ -73,37 +73,10 @@ function isAbout(card: InboxCard, item: CommsItem): boolean {
   return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
 }
 
-/** The Comms draft IDs carried by a card's unanswered plan-read brought messages. */
-export function broughtDraftIdsOf(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): string[] {
-  if (!card.items?.length) return [];
-  const raw = card.metadata?.answeredDecisions;
-  const state = raw && typeof raw === 'object' && 'items' in raw && raw.items && typeof raw.items === 'object'
-    ? (raw as { askMessageId?: string | null; items: Record<string, unknown> })
-    : null;
-  const answered = state && (state.askMessageId ?? null) === (card.askMessageId ?? null) ? state.items : {};
-  const ids = new Set<string>();
-  for (let i = 0; i < card.items.length; i += 1) {
-    if (answered[i]) continue;
-    for (const brought of card.items[i]?.reading?.brings ?? []) {
-      if (brought.what === 'message' && typeof brought.draftId === 'string' && brought.draftId) {
-        ids.add(brought.draftId);
-      }
-    }
-  }
-  return [...ids];
-}
-
 /** The drafts in Comms that a card asks a person to send, while they wait, in the order they were written. */
-export function draftsOfCard(
-  card: InboxCard,
-  comms: readonly CommsItem[],
-  { excludeBrought = true }: { excludeBrought?: boolean } = {}
-): CommsItem[] {
+export function draftsOfCard(card: InboxCard, comms: readonly CommsItem[]): CommsItem[] {
   if (card.kind !== 'outbound_draft' || !card.threadId) return [];
-  const shownInReading = excludeBrought ? new Set(broughtDraftIdsOf(card)) : null;
-  const waiting = comms.filter(
-    (item) => isPendingDraft(item) && item.threadId && (!shownInReading || !shownInReading.has(item.id)) && isAbout(card, item)
-  );
+  const waiting = comms.filter((item) => isPendingDraft(item) && item.threadId && isAbout(card, item));
   const named = draftIdsOf(card.metadata);
   // Without an ID the first one that fits is meant
   return named.length > 0 ? waiting.sort((a, b) => named.indexOf(a.id) - named.indexOf(b.id)) : waiting.slice(0, 1);
@@ -111,12 +84,10 @@ export function draftsOfCard(
 
 /** Drafts with an open card in Needs you. */
 export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'comms'>): ReadonlySet<string> {
-  const openCards = snapshot.cards.filter((card) => card.status === 'open' && card.threadId);
-  if (openCards.length === 0) return new Set();
-  const outboundCards = openCards.filter((card) => card.kind === 'outbound_draft');
-  const broughtIds = new Set(openCards.flatMap((card) => broughtDraftIdsOf(card)));
+  const cards = snapshot.cards.filter((card) => card.status === 'open' && card.kind === 'outbound_draft' && card.threadId);
+  if (cards.length === 0) return new Set();
   return new Set(snapshot.comms
-    .filter((item) => isPendingDraft(item) && item.threadId && (broughtIds.has(item.id) || outboundCards.some((card) => isAbout(card, item))))
+    .filter((item) => isPendingDraft(item) && item.threadId && cards.some((card) => isAbout(card, item)))
     .map((item) => item.id));
 }
 
