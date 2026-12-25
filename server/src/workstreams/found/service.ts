@@ -100,8 +100,8 @@ export type WorkstreamRevertBody =
   | { kind: 'dismiss'; id: string; before: Given | null; at: string }
   | { kind: 'restore'; id: string; before: Given; after: Given | null }
   | { kind: 'move_items'; moves: MovedItemRevert[] }
-  | { kind: 'new_workstream'; id: string; moves: MovedItemRevert[]; after: { name: string; group: string; context: string | null; pinned: boolean } }
-  | { kind: 'new_group'; id: string; before: { givenName: string | null; context: string | null } | null; after: { givenName: string | null; context: string | null; hidden: boolean } }
+  | { kind: 'new_workstream'; id: string; moves: MovedItemRevert[]; after: { name: string; group: string; context: string | null; pinned: boolean }; refBaseline?: number }
+  | { kind: 'new_group'; id: string; before: { givenName: string | null; context: string | null } | null; after: { givenName: string | null; context: string | null; hidden: boolean }; refBaseline?: number }
   | { kind: 'group_name'; id: string; before: string | null; after: string }
   | { kind: 'group_context'; id: string; before: string | null; after: string | null }
   | { kind: 'group_hidden'; id: string; before: boolean; after: boolean };
@@ -109,7 +109,7 @@ export type WorkstreamRevertBody =
 /** Per-key version ranges touched by one maintenance change, so unrelated rows can undo independently. */
 export type VersionStamp = Record<string, { before: number; after: number }>;
 
-export type WorkstreamRevert = WorkstreamRevertBody & { stamp: VersionStamp };
+export type WorkstreamRevert = WorkstreamRevertBody & { stamp: VersionStamp; refs?: string[] };
 
 type TrackedSnapshot = {
   kept: readonly KeptWorkstream[];
@@ -145,8 +145,9 @@ function itemSlicesOf(given: KeptWorkstream['given'] | undefined): Map<string, s
   return out;
 }
 
-function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] {
+function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): { keys: string[]; refs: string[] } {
   const keys = new Set<string>();
+  const refs = new Set<string>();
   const beforeWs = new Map(before.kept.map((one) => [one.id, one]));
   const afterWs = new Map(after.kept.map((one) => [one.id, one]));
   for (const id of new Set([...beforeWs.keys(), ...afterWs.keys()])) {
@@ -164,8 +165,8 @@ function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] 
       keys.add(`ws:${id}:group`);
       const bGroup = bg?.group ?? b?.shown?.groupId ?? b?.group;
       const aGroup = ag?.group ?? a?.shown?.groupId ?? a?.group;
-      if (bGroup) keys.add(`group:${bGroup}:struct`);
-      if (aGroup) keys.add(`group:${aGroup}:struct`);
+      if (bGroup) refs.add(`group:${bGroup}:refs`);
+      if (aGroup) refs.add(`group:${aGroup}:refs`);
       for (const k of [...bItems.keys(), ...aItems.keys()]) keys.add(k);
       if (bg?.dismissed?.of) keys.add(`ws:${bg.dismissed.of}:struct`);
       if (ag?.dismissed?.of) keys.add(`ws:${ag.dismissed.of}:struct`);
@@ -178,8 +179,8 @@ function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] 
       keys.add(`ws:${id}:group`);
       const bGroup = bg?.group ?? b.shown?.groupId ?? b.group;
       const aGroup = ag?.group ?? a.shown?.groupId ?? a.group;
-      if (bGroup) keys.add(`group:${bGroup}:struct`);
-      if (aGroup) keys.add(`group:${aGroup}:struct`);
+      if (bGroup) refs.add(`group:${bGroup}:refs`);
+      if (aGroup) refs.add(`group:${aGroup}:refs`);
     }
     if (!isDeepStrictEqual(bg?.dismissed ?? null, ag?.dismissed ?? null)) {
       keys.add(`ws:${id}:struct`);
@@ -190,7 +191,7 @@ function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] 
     for (const k of new Set([...bItems.keys(), ...aItems.keys()])) {
       if (bItems.get(k) !== aItems.get(k)) {
         keys.add(k);
-        keys.add(`ws:${id}:struct`);
+        refs.add(`ws:${id}:refs`);
       }
     }
   }
@@ -210,7 +211,7 @@ function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] 
     }
     if (before.hidden.has(id) !== after.hidden.has(id)) keys.add(`group:${id}:hidden`);
   }
-  return [...keys];
+  return { keys: [...keys], refs: [...refs] };
 }
 
 function stripPlace(all: readonly (PlaceShare & { from?: string[] })[] | undefined, key: string, taskId?: string): (PlaceShare & { from?: string[] })[] | undefined {
@@ -245,6 +246,7 @@ function hasBroughtPlace(one: KeptWorkstream, key: string, taskId?: string): boo
 
 /** Snapshots what each kept workstream held of this place or task before it moved. */
 export function snapshotPlace(kept: readonly KeptWorkstream[], key: string, taskId?: string): ItemSlice[] {
+  const endOf = endsOf(kept);
   const pick = <T extends PlaceShare>(all: readonly T[] | undefined): T[] => (all ?? []).flatMap((one) => {
     if (placeKey(one) !== key) return [];
     if (!taskId) return [one];
@@ -253,7 +255,7 @@ export function snapshotPlace(kept: readonly KeptWorkstream[], key: string, task
   return kept.flatMap((one): ItemSlice[] => {
     const broughtPlaces = pick(one.given?.brought);
     const ownPlaces = pick(one.given?.own?.places);
-    const merged = one.given?.dismissed?.why === 'duplicate' ? true as const : undefined;
+    const merged = one.given?.dismissed?.why === 'duplicate' && !endOf(one).given?.dismissed ? true as const : undefined;
     return broughtPlaces.length || ownPlaces.length
       ? [{ workstreamId: one.id, ...(broughtPlaces.length && { brought: broughtPlaces }), ...(ownPlaces.length && { ownPlaces }), ...(merged && { merged }) }]
       : [];
@@ -262,10 +264,11 @@ export function snapshotPlace(kept: readonly KeptWorkstream[], key: string, task
 
 /** Snapshots what each kept workstream held of this thread before it moved. */
 export function snapshotThread(kept: readonly KeptWorkstream[], ref: string): ItemSlice[] {
+  const endOf = endsOf(kept);
   return kept.flatMap((one): ItemSlice[] => {
     const broughtThreads = (one.given?.broughtThreads ?? []).filter((item) => item.ref === ref);
     const ownThread = one.given?.own?.threads.includes(ref) || false;
-    const merged = one.given?.dismissed?.why === 'duplicate' ? true as const : undefined;
+    const merged = one.given?.dismissed?.why === 'duplicate' && !endOf(one).given?.dismissed ? true as const : undefined;
     return broughtThreads.length || ownThread
       ? [{ workstreamId: one.id, ...(broughtThreads.length && { broughtThreads }), ...(ownThread && { ownThread: true as const }), ...(merged && { merged }) }]
       : [];
@@ -285,10 +288,18 @@ function leadsBack(kept: readonly KeptWorkstream[], sourceId: string, targetId: 
   return false;
 }
 
-function revertOneMove(kept: readonly KeptWorkstream[], move: MovedItemRevert): readonly KeptWorkstream[] | string {
+const groupOfKept = (one: KeptWorkstream) => one.given?.group ?? one.shown?.groupId ?? one.group;
+
+function revertOneMove(
+  kept: readonly KeptWorkstream[],
+  move: MovedItemRevert,
+  hidden: ReadonlySet<string>,
+  list: Stand['list'],
+): readonly KeptWorkstream[] | string {
   const target = kept.find(({ id }) => id === move.targetId);
   if (!target) return 'It was moved elsewhere since.';
   if (target.given?.dismissed) return 'The workstream it moved to was dismissed since.';
+  if (hidden.has(groupOfKept(target))) return 'The workstream it moved to is in a hidden group.';
   if (move.kind === 'place') {
     if (!hasBroughtPlace(target, move.placeKey, move.taskId)) return 'It was moved elsewhere since.';
   } else if (!(target.given?.broughtThreads ?? []).some((item) => item.ref === move.ref)) {
@@ -301,6 +312,28 @@ function revertOneMove(kept: readonly KeptWorkstream[], move: MovedItemRevert): 
     if (source.given?.dismissed) {
       const stillMerged = slice.merged && source.given.dismissed.why === 'duplicate' && !endOf(source).given?.dismissed;
       if (!stillMerged) return 'The workstream it came from is no longer in the list.';
+    }
+    const destination = source.given?.dismissed ? endOf(source) : source;
+    if (hidden.has(groupOfKept(destination))) return 'The workstream it came from is in a hidden group.';
+  }
+  if (!move.slices.length) {
+    const fromIds = move.kind === 'place'
+      ? (target.given?.brought ?? [])
+        .filter((place) => placeKey(place) === move.placeKey && (!move.taskId || place.tasks?.includes(move.taskId)))
+        .flatMap((place) => place.from ?? [])
+      : (target.given?.broughtThreads ?? []).filter((item) => item.ref === move.ref).flatMap((item) => item.from ?? []);
+    if (fromIds.length) {
+      for (const fromId of fromIds) {
+        const source = kept.find(({ id }) => id === fromId);
+        if (!source) continue;
+        const destination = source.given?.dismissed?.why === 'duplicate' ? endOf(source) : source;
+        if (!destination.given?.dismissed && hidden.has(groupOfKept(destination))) return 'The workstream it came from is in a hidden group.';
+      }
+    } else if (list) {
+      const homeGroup = move.kind === 'thread'
+        ? list.heads.get(move.ref)
+        : list.homes.get(move.taskId ? list.work.tasks.get(move.taskId)?.place ?? '' : move.placeKey);
+      if (homeGroup && hidden.has(homeGroup)) return 'The group it came from is hidden.';
     }
   }
   const byWorkstream = new Map(move.slices.map((slice) => [slice.workstreamId, slice]));
@@ -407,7 +440,7 @@ export class FoundWorkstreams {
   /** The questions that waited when something was new the last time, and what was put off. */
   private asked = asText([], [], []);
   private midnight?: NodeJS.Timeout;
-  private tracking: VersionStamp | null = null;
+  private tracking: { stamp: VersionStamp; refs: string[] } | null = null;
   private isStopped = false;
   /** How many workstreams have finished work, as they heard it. */
   done = 0;
@@ -491,15 +524,20 @@ export class FoundWorkstreams {
     };
   }
 
-  /** Runs one change and collects the before/after version stamp of every workstream, group, or item key it touched. */
-  track<T>(run: () => T): { value: T; stamp: VersionStamp } {
-    const stamp: VersionStamp = {};
-    this.tracking = stamp;
+  /** Runs one change and collects the version stamp and container ref keys it touched. */
+  track<T>(run: () => T): { value: T; stamp: VersionStamp; refs: string[] } {
+    const tracked: { stamp: VersionStamp; refs: string[] } = { stamp: {}, refs: [] };
+    this.tracking = tracked;
     try {
-      return { value: run(), stamp };
+      return { value: run(), stamp: tracked.stamp, refs: tracked.refs };
     } finally {
       this.tracking = null;
     }
+  }
+
+  /** Current container child-activity counter value for a workstream or group ref key. */
+  refCount(key: string): number {
+    return this.saved.versionOf(key);
   }
 
   /** Read-only view of the current list and stored state, for the maintenance agent's hand. */
@@ -815,9 +853,10 @@ export class FoundWorkstreams {
         const next = kept.map((item) => (item.id === edit.id ? { ...item, given: edit.before } : item));
         updateKept(next);
       } else if (edit.kind === 'move_items') {
+        const hidden = this.saved.hiddenGroups();
         let next: readonly KeptWorkstream[] = kept;
         for (const move of [...edit.moves].reverse()) {
-          const out = revertOneMove(next, move);
+          const out = revertOneMove(next, move, hidden, this.finder.now.list);
           if (typeof out === 'string') { problem = out; return; }
           next = out;
         }
@@ -842,13 +881,18 @@ export class FoundWorkstreams {
         });
         const extraThread = (made.given?.broughtThreads ?? []).some(({ ref }) => !allowedThreads.has(ref));
         if (extraPlace || extraThread) { problem = 'Other things were moved into it since, so it stays.'; return; }
+        const hidden = this.saved.hiddenGroups();
         let next: readonly KeptWorkstream[] = kept;
         for (const move of [...edit.moves].reverse()) {
-          const out = revertOneMove(next, move);
+          const out = revertOneMove(next, move, hidden, this.finder.now.list);
           if (typeof out === 'string') { problem = out; return; }
           next = out;
         }
         if (!checkStamp()) return;
+        if (edit.refBaseline !== undefined && this.saved.versionOf(`ws:${edit.id}:refs`) !== edit.refBaseline) {
+          problem = 'Other workstream changes happened since, so this stays as it is.';
+          return;
+        }
         updateKept(next.filter(({ id }) => id !== edit.id));
       } else if (edit.kind === 'new_group') {
         const used = this.workstreams().some(({ groupId }) => groupId === edit.id)
@@ -865,6 +909,10 @@ export class FoundWorkstreams {
         }
         if (!checkRestoredContext(edit.id, edit.before?.context)) return;
         if (!checkStamp()) return;
+        if (edit.refBaseline !== undefined && this.saved.versionOf(`group:${edit.id}:refs`) !== edit.refBaseline) {
+          problem = 'Other workstream changes happened since, so this stays as it is.';
+          return;
+        }
         this.saved.restoreGroup(edit.id, edit.before);
         this.last = null;
       } else if (edit.kind === 'group_name') {
@@ -897,6 +945,7 @@ export class FoundWorkstreams {
         this.last = null;
       }
       this.saved.restoreKeys(edit.stamp);
+      if (edit.refs?.length) this.saved.adjustRefs(edit.refs, -1);
     });
     if (problem !== null) return problem;
     this.follow(beforeHidden);
@@ -924,8 +973,9 @@ export class FoundWorkstreams {
       if (last.seen) this.deps.finished?.unsee(last.seen);
       this.finder.back(last.stand, [...last.stand.kept, ...this.finder.now.kept.filter(({ id }) => !known.has(id) && id !== last.made)]);
       const afterUndo = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
-      const touched = touchedKeys(beforeUndo, afterUndo);
-      if (touched.length) this.saved.bumpKeys(touched);
+      const { keys, refs } = touchedKeys(beforeUndo, afterUndo);
+      if (keys.length) this.saved.bumpKeys(keys);
+      if (refs.length) this.saved.adjustRefs(refs, 1);
     });
     this.last = null;
     // The person can have written there since, and then it is over anyway.
@@ -1004,16 +1054,22 @@ export class FoundWorkstreams {
       const nextSaid = this.said();
       if (nextSaid !== was) {
         const after = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
-        const touched = touchedKeys({ kept: before.stand.kept, groups: before.groups, hidden: before.hidden }, after);
-        if (more.madeGroup) touched.push(`group:${more.madeGroup}:struct`);
-        if (touched.length) {
-          const stamped = this.saved.bumpKeys(touched);
+        const { keys, refs } = touchedKeys({ kept: before.stand.kept, groups: before.groups, hidden: before.hidden }, after);
+        if (more.madeGroup) {
+          keys.push(`group:${more.madeGroup}:struct`, `group:${more.madeGroup}:context`, `group:${more.madeGroup}:hidden`);
+        }
+        if (keys.length) {
+          const stamped = this.saved.bumpKeys(keys);
           if (this.tracking) {
             for (const [key, range] of Object.entries(stamped)) {
-              if (key in this.tracking) this.tracking[key].after = range.after;
-              else this.tracking[key] = { ...range };
+              if (key in this.tracking.stamp) this.tracking.stamp[key].after = range.after;
+              else this.tracking.stamp[key] = { ...range };
             }
           }
+        }
+        if (refs.length) {
+          this.saved.adjustRefs(refs, 1);
+          if (this.tracking) this.tracking.refs.push(...refs);
         }
       }
       return { ...more, said: nextSaid };

@@ -1682,4 +1682,183 @@ describe('WorkstreamsHand', () => {
     expect(hand.takeBack(createdGroup[0].undo)).toBeNull();
     expect(groupCalled('Cedar')).toBeUndefined();
   });
+
+  it('R1-1: allows independent out-of-order single-line Undo on shared-target moves, shared-group moves, sibling creates, and move + merge', async () => {
+    // (a) Shared-target move: undo done[0] BEFORE done[1].
+    let round = 0;
+    plan = ({ workstreams, more }) => {
+      round++;
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!;
+      const wShop = workstreams.find((w) => w.name === 'Shop')!;
+      if (round === 1) return { look: [wBilling.id] };
+      const detail = more[wBilling.id];
+      const threadId = detail.threads!.find((t) => t.title.includes('Billing'))!.id;
+      const taskId = detail.tasks!.find((t) => t.key === 'NW-31')!.id;
+      return {
+        changes: [change('move_into_workstream', [threadId, taskId], 'move the billing thread and NW-31 to Shop', { to: wShop.id })],
+      };
+    };
+    const movedTwo = await tell('Move the billing thread and NW-31 to Shop');
+    expect(movedTwo.done).toHaveLength(2);
+    await agent.undo({ answer: movedTwo.id, changes: [movedTwo.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === movedTwo.id)!.done[0])
+      .toMatchObject({ state: 'undone', why: null });
+    expect(found.threadsOf(rowCalled('Billing')!.id)).toContain('Studio:billing');
+    expect(found.detail(rowCalled('Shop')!.id).tasks.map((t) => t.issueKey)).toContain('NW-31');
+    await agent.undo({ answer: movedTwo.id, changes: [movedTwo.done[1].id] });
+    expect(found.detail(rowCalled('Shop')!.id).tasks.map((t) => t.issueKey)).not.toContain('NW-31');
+
+    // (b) Shared-group move: undo done[0] BEFORE done[1].
+    const northwindId = groupCalled('Northwind')!.id;
+    const contosoId = groupCalled('Contoso')!.id;
+    plan = ({ workstreams, groups }) => {
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!.id;
+      const wExports = workstreams.find((w) => w.name === 'Exports')!.id;
+      const gContoso = groups.find((g) => g.name === 'Contoso')!.id;
+      return {
+        changes: [change('move_workstream', [wBilling, wExports], 'move Billing and Exports to Contoso', { to: gContoso })],
+      };
+    };
+    const movedGroups = await tell('Move Billing and Exports to Contoso');
+    expect(movedGroups.done).toHaveLength(2);
+    await agent.undo({ answer: movedGroups.id, changes: [movedGroups.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === movedGroups.id)!.done[0])
+      .toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Billing')!.groupId).toBe(northwindId);
+    expect(rowCalled('Exports')!.groupId).toBe(contosoId);
+    await agent.undo({ answer: movedGroups.id, changes: [movedGroups.done[1].id] });
+    expect(rowCalled('Exports')!.groupId).toBe(northwindId);
+
+    // (c) Sibling workstream creates in one group: undo done[0] BEFORE done[1].
+    plan = ({ groups }) => {
+      const gContoso = groups.find((g) => g.name === 'Contoso')!.id;
+      return {
+        changes: [
+          change('new_workstream', [], 'create Oak in Contoso', { to: gContoso, text: 'Oak' }),
+          change('new_workstream', [], 'create Pine in Contoso', { to: gContoso, text: 'Pine' }),
+        ],
+      };
+    };
+    const siblings = await tell('Create Oak in Contoso and create Pine in Contoso');
+    expect(siblings.done).toHaveLength(2);
+    await agent.undo({ answer: siblings.id, changes: [siblings.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === siblings.id)!.done[0])
+      .toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Oak')).toBeUndefined();
+    expect(rowCalled('Pine')).toBeDefined();
+    await agent.undo({ answer: siblings.id, changes: [siblings.done[1].id] });
+    expect(rowCalled('Pine')).toBeUndefined();
+
+    // (d) Item move + unrelated merge on the same workstream: undo the earlier item move first, then undo the merge.
+    const billing = rowCalled('Billing')!;
+    const reports = rowCalled('Reports')!;
+    const printerRef = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!.ref;
+    const movedPrinter = hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'workstream', id: billing.id, name: billing.name }, text: '', at: null, words: 'move Printer to Billing',
+    });
+    const mergedReports = hand.carryOut({
+      do: 'merge_workstreams', things: [{ kind: 'workstream', id: reports.id, name: reports.name }],
+      to: { kind: 'workstream', id: billing.id, name: billing.name }, text: '', at: null, words: 'merge Reports into Billing',
+    });
+    expect(hand.takeBack(movedPrinter[0].undo)).toBeNull();
+    expect(found.threadsOf(billing.id)).not.toContain(printerRef);
+    expect(rowCalled('Reports')).toBeUndefined();
+    expect(hand.takeBack(mergedReports[0].undo)).toBeNull();
+    expect(rowCalled('Reports')).toBeDefined();
+
+    // (e) UI undo() bumps container refs so stale chat Undo of create stays blocked after a UI move + UI undo.
+    const oakCreated = hand.carryOut({
+      do: 'new_workstream', things: [], to: { kind: 'group', id: contosoId, name: 'Contoso' }, text: 'OakUI', at: null, words: 'create OakUI',
+    });
+    const oakUi = rowCalled('OakUI')!;
+    const movedInUi = found.moveThread(printerRef, { workstreamId: oakUi.id });
+    found.undo(movedInUi.undo!);
+    expect(hand.takeBack(oakCreated[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(rowCalled('OakUI')).toBeDefined();
+  });
+
+  it('R1-2: refuses move Undo when target, source, or merged source target is in a hidden group', () => {
+    const northwind = groupCalled('Northwind')!;
+    const contoso = groupCalled('Contoso')!;
+    const patient = rowCalled('Patient app')!;
+    const billing = rowCalled('Billing')!;
+    const shop = rowCalled('Shop')!;
+
+    // (a) Merged source in a hidden group: merge Patient app into Billing (Northwind), move patient-app to Shop (Contoso), hide Northwind.
+    found.merge(patient.id, billing.id);
+    const mergedRepo = rowCalled('Billing')!.places.find((p) => p.name === 'northwind/patient-app')!;
+    const movedMerged = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'place', id: mergedRepo.id, name: mergedRepo.name, within: billing.id }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move patient-app to Shop',
+    });
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedMerged[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    // Once Northwind is shown again, Undo succeeds cleanly.
+    found.changeGroup(northwind.id, { hidden: false });
+    expect(hand.takeBack(movedMerged[0].undo)).toBeNull();
+    expect(rowCalled('Billing')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    // (b) Target or automatic source in a hidden group: move Studio:billing from Billing (Northwind) to Shop (Contoso).
+    const movedThread = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: 'Studio:billing', name: 'Billing' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move billing thread to Shop',
+    });
+    found.changeGroup(contoso.id, { hidden: true });
+    expect(hand.takeBack(movedThread[0].undo)).toBe('The workstream it moved to is in a hidden group.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+
+    found.changeGroup(contoso.id, { hidden: false });
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedThread[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+  });
+
+  it('R1-3: does not mark merged on slices whose merge target is dismissed, and blocks revived group Undo after hide and show', () => {
+    // (a) Merge Billing (owning Studio:billing) into Exports, dismiss Exports as wrong (thread becomes loose),
+    //     move loose thread into Shop, forward-restore Exports -> Undo of loose move must NOT place thread into Exports.
+    const billing = rowCalled('Billing')!;
+    const exportsRow = rowCalled('Exports')!;
+    const shop = rowCalled('Shop')!;
+    found.merge(billing.id, exportsRow.id);
+    found.dismiss(exportsRow.id, { why: 'wrong' });
+    const movedLoose = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: 'Studio:billing', name: 'Billing' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move billing thread to Shop',
+    });
+    expect(movedLoose[0]).toMatchObject({ text: 'Moved to Shop' });
+    found.restore(exportsRow.id);
+    expect(hand.takeBack(movedLoose[0].undo)).toBe('The workstream it came from is no longer in the list.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+
+    // (b) Revive an empty auto-found group (Contoso), then hide and re-show it -> Undo of create group must be refused.
+    const contoso = groupCalled('Contoso')!;
+    const northwind = groupCalled('Northwind')!;
+    for (const ws of found.answer().workstreams.filter((w) => w.groupId === contoso.id)) {
+      found.change(ws.id, { groupId: northwind.id });
+    }
+    expect(groupCalled('Contoso')).toBeUndefined();
+    const revived = hand.carryOut({ do: 'new_group', things: [], to: null, text: 'Contoso', at: null, words: 'create group Contoso' });
+    expect(revived[0]).toMatchObject({ text: 'Created group', name: 'Contoso' });
+    found.changeGroup(contoso.id, { hidden: true });
+    found.changeGroup(contoso.id, { hidden: false });
+    expect(hand.takeBack(revived[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(groupCalled('Contoso')).toBeDefined();
+  });
 });
