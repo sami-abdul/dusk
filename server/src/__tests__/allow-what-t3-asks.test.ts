@@ -6,8 +6,9 @@ import { T3McpClient } from '../services/t3-mcp.js';
 import { T3_ASKS } from '../t3-host/adapter.js';
 import { approvalOf } from '../t3-host/approvals.js';
 import type { InboxCard } from '../types.js';
+import { askPlan } from './fixtures/asks.js';
 import {
-  anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, said, signUp, WISH, type Machine, type Pending,
+  anotherMachine, at, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, signUp, WISH, type Machine, type Pending,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -305,15 +306,36 @@ describe('An approval that T3 waits on, over the link', () => {
     expect(send).not.toHaveBeenCalled();
     expect(t3.rows.get('header')!.pendingRuntimeRequest).toMatchObject({ status: 'pending' });
   });
+
+  it('is nothing that a plan reads or answers, while it reads the question beside it', async () => {
+    const t3 = await anotherMachine();
+    // A yes that the person wrote to the agent is no answer to the request either.
+    t3.asksLeave(listed('header', 'Website header'), { ...WISH, prompt: COMMAND }, {}, [...START, said('header-yes', 'user', 'Yes, run it.', 4)]);
+    t3.hold(listed('shop', 'New shop'), [said('shop-start', 'user', 'Do the page.', 0), said('shop-asks', 'assistant', NEEDS('Merge the branch?'), 3)]);
+    const plan = askPlan();
+    const readAnswer = vi.fn(async () => { throw new Error('No plan is asked here.'); });
+    const d = await dusk(t3, database(), {}, undefined, { readAsk: plan.readAsk, readAnswer });
+    const found = await shown(d);
+    await vi.waitFor(() => expect(plan.asked).toHaveLength(1), { timeout: 8000 });
+    await d.sync.syncNow(true);
+    await later();
+    expect(plan.asked).toHaveLength(1);
+    expect(JSON.stringify(plan.asked[0].question)).toContain('Merge the branch?');
+    expect(JSON.stringify(plan.asked)).not.toMatch(/Website header|website build|Yes, run it/);
+    expect(readAnswer).not.toHaveBeenCalled();
+    expect(await card(d)).toMatchObject({ id: found.id, status: 'open', items: [] });
+    expect((await card(d)).askReading).toBeUndefined();
+    expect(t3.state.responds).toEqual([]);
+  }, 20_000);
 });
 
 describe('What was said to an approval while nobody knows whether it arrived', () => {
   /** What Dusk keeps of it. */
   const noted = (d: Dusk) => d.store.db.prepare('SELECT command_id AS id, drafts_json AS said FROM t3_answers').all() as { id: string; said: string }[];
   /** The connection breaks once T3 has it, or before. */
-  async function lost(t3: Machine, arrives: boolean, answer: ApprovalAnswer = { decision: 'accept' }) {
+  async function lost(t3: Machine, arrives: boolean, answer: ApprovalAnswer = { decision: 'accept' }, dbPath = database()) {
     wants(t3);
-    const d = await dusk(t3);
+    const d = await dusk(t3, dbPath);
     const found = await shown(d);
     const { mark } = (await read(d, found)).approval!;
     Object.assign(t3.state, arrives ? { says: null } : { loses: true });
@@ -341,6 +363,26 @@ describe('What was said to an approval while nobody knows whether it arrived', (
     // The words of the person go once T3 has them.
     expect(noted(d)).toMatchObject([{ said: 'null' }]);
   }, 20_000);
+
+  it('does not go out again by itself, also not after a restart', async () => {
+    const t3 = await anotherMachine();
+    const dbPath = database();
+    const { d, mark } = await lost(t3, false, { decision: 'accept' }, dbPath);
+    await online(d);
+    await d.sync.syncNow(true);
+    await d.close();
+    const again = await dusk(t3, dbPath);
+    await online(again);
+    await again.sync.syncNow(true);
+    await later();
+    expect(t3.state.responds).toEqual([]);
+    const found = await is(again, 'open');
+    expect(approvalOf(found)).toMatchObject({ isUnsure: true });
+    // It takes the press of a person, and that still sends the one that set out.
+    expect(await press(again, found, { decision: 'decline' }, mark)).toMatchObject({ status: 409 });
+    expect(await press(again, found, { decision: 'accept' }, mark)).toMatchObject({ status: 200 });
+    expect(t3.state.responds).toMatchObject([{ requestId: 'request-header', decision: 'accept' }]);
+  }, 30_000);
 
   it('counts as given when T3 has it after all', async () => {
     const t3 = await anotherMachine();
