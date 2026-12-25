@@ -667,6 +667,26 @@ describe('a second look', () => {
     expect(afterGardenLaunch.list.Clinics).toEqual(['Billing', 'Booking', 'Wiki']);
     expect(afterGardenLaunch.list.Personal).toEqual(['Garden site', 'Lamps']);
 
+    // 6b. Status/time prefixes ("Urgent:", "Blocked:", etc.) never pull a private thread into a hidden client group either.
+    const urgentBase = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('w', 'wiki', 'fl-care/wiki'), project('x', 'lamps', 'danareyes/lamps'),
+      ], [
+        thread('a', 'Urgent: Booking', { made: 20 }), thread('b', 'Urgent: Billing', { made: 20 }), thread('w', 'Wiki', { made: 20 }), thread('x', 'Lamps', { made: 20, pinned: true }),
+      ])],
+    });
+    const { result: urgentRes } = await askPlan(urgentBase, (ids) => but(ids, ['Billing', 'Booking', 'Wiki'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const urgentClinics = urgentRes.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const [urgentMac] = urgentBase.machines;
+    const withGardenUrgent = {
+      ...urgentBase,
+      machines: [{ ...urgentMac, projects: [...urgentMac.projects, project('misc', 'projects')], threads: [...urgentMac.threads, thread('misc', 'Urgent: Garden site', { made: 2 })] }],
+    };
+    const afterGardenUrgent = await askPlan(withGardenUrgent, () => null, { last: urgentRes.last, hidden: new Set([urgentClinics]) });
+    expect(afterGardenUrgent.list.Clinics).toEqual(['Billing', 'Booking', 'Wiki']);
+    expect(afterGardenUrgent.list.Urgent).toEqual(['Garden site']);
+    expect(afterGardenUrgent.question).toContain('Garden site');
+
     // 7. An unowned loose thread filed in visible T3 group "Rollout" stays visible when the group's only row moves into hidden "Retail".
     const rolloutBase = facts({
       machines: [machine('Studio', [

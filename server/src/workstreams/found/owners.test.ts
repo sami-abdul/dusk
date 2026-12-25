@@ -308,5 +308,18 @@ describe('two owners', () => {
     // A T3 group called after the account itself still counts for that account.
     expect(kind.owners.ownerOf(kind.by('Fl care notes'))).toBe('fl-care');
     expect(kind.owners.positiveOwnerOf(kind.by('Fl care notes'))).toBe('fl-care');
+    // Status/time prefixes ("Urgent:", "Blocked:", "Follow up:", etc.) never prove a client or rename its group.
+    const status = know(facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Urgent: Booking', { made: 20 }),
+        thread('b', 'Urgent: Billing', { made: 20 }),
+        thread('misc', 'Urgent: Garden site', { made: 2 }),
+      ])],
+    }));
+    expect(status.owners.ownerOf(status.by('Urgent: Garden site'))).toBeNull();
+    expect(status.owners.positiveOwnerOf(status.by('Urgent: Garden site'))).toBeNull();
+    expect(status.owners.namesOf('fl-care')).toEqual(['fl-care']);
   });
 });

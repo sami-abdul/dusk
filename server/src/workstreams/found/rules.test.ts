@@ -917,9 +917,60 @@ describe('groups', () => {
     const outOther = sortByRules(otherClientSettings);
     expect(outOther.groups.find(({ name }) => name === 'Fabrikam')!.threads).toEqual(['Studio:fab-loose']);
     expect(outOther.groups.find(({ name }) => name === 'Contoso')!.threads).toEqual([]);
+
+    // Even when Fabrikam has no group yet, Fabrikam's loose thread in a shared folder does not stay inside another client's settings or T3 group "Contoso".
+    const otherClientNoFabGroup = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('contoso', 'Contoso', { githubOrgs: ['contoso'], threadTitlePatterns: ['^menu'] }),
+        workspace('home', 'Personal', { fallback: true }),
+      ],
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Booking', { made: 20 }),
+        thread('c', 'Shop', { made: 20 }),
+        thread('misc', 'Menu', { made: 20, pulls: [['contoso/shop', 1, 'Menu layout']] }),
+        thread('misc', 'Why is this slow?', { id: 'fab-loose', made: 1, pulls: [['fabrikam-labs/app', 1, 'Speed up']] }),
+      ])],
+    });
+    const outNoFab = sortByRules(otherClientNoFabGroup);
+    expect(outNoFab.groups.find(({ name }) => name === 'Personal')!.threads).toEqual(['Studio:fab-loose']);
+    expect(outNoFab.groups.find(({ name }) => name === 'Contoso')!.threads).toEqual([]);
+
+    const otherClientT3 = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Booking', { made: 20 }),
+        thread('c', 'Shop', { made: 20, group: 'Contoso' }),
+        thread('misc', 'Menu', { made: 20, group: 'Contoso', pulls: [['contoso/shop', 1, 'Menu layout']] }),
+        thread('misc', 'Why is this slow?', { id: 'fab-loose', made: 1, pulls: [['fabrikam-labs/app', 1, 'Speed up']] }),
+      ])],
+    });
+    const outT3 = sortByRules(otherClientT3);
+    expect(outT3.groups.find(({ name }) => name === 'Personal')!.threads).toEqual(['Studio:fab-loose']);
+    expect(outT3.groups.find(({ name }) => name === 'Contoso')!.threads).toEqual([]);
+
+    // An unowned private loose thread in a shared folder never follows a moved workstream into a hidden client group.
+    const hiddenWorked = facts({
+      hidden: new Set(['found:contoso']),
+      machines: [machine('Studio', [
+        project('c1', 'shop', 'contoso/shop'), project('c2', 'api', 'contoso/api'), project('c3', 'billing', 'contoso/billing'), project('misc', 'projects'),
+      ], [
+        thread('c1', 'Shop', { made: 20, pulls: [['contoso/shop', 1, 'One'], ['contoso/shop', 2, 'Two'], ['contoso/shop', 3, 'Three']] }),
+        thread('c2', 'Api', { made: 20 }),
+        thread('c3', 'Billing', { made: 20 }),
+        thread('misc', 'Menu', { made: 20, pulls: [['contoso/shop', 4, 'Menu layout']] }),
+        thread('misc', 'Why is this slow?', { id: 'priv-loose', made: 1 }),
+      ])],
+    });
+    const outHiddenWorked = sortByRules(hiddenWorked);
+    expect(outHiddenWorked.groups.find(({ key }) => key === 'found:contoso')!.threads).toEqual([]);
+    expect(outHiddenWorked.groups.find(({ name }) => name === 'Personal')!.threads).toEqual(['Studio:priv-loose']);
   });
 
-  it('keeps a private kind-of-work thread in Personal even when most threads with that prefix belong to a client', () => {
+  it('keeps a private kind-of-work or status-prefix thread in Personal even when most threads with that prefix belong to a client', () => {
     const given = facts({
       machines: [machine('Studio', [
         project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('w', 'wiki', 'fl-care/wiki'), project('misc', 'projects'),
@@ -932,6 +983,50 @@ describe('groups', () => {
     });
     expect(list(given)).toEqual({ 'Fl care': ['Billing', 'Booking', 'Wiki'], Personal: ['Garden site'] });
     expect(list({ ...given, hidden: new Set(['found:fl-care']) })).toEqual({ 'Fl care': ['Billing', 'Booking', 'Wiki'], Personal: ['Garden site'] });
+
+    // Status/time prefixes ("Urgent:", "Blocked:", etc.) neither pull a private thread into a hidden client group nor pull hidden client rows into visible "Urgent".
+    const urgentPicked = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('fl-care', 'Fl care', { githubOrgs: ['fl-care'] }),
+        workspace('home', 'Personal', { fallback: true }),
+      ],
+      hidden: new Set(['fl-care']),
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Urgent: Booking', { made: 20 }),
+        thread('b', 'Urgent: Billing', { made: 20 }),
+        thread('misc', 'Urgent: Garden site', { made: 2 }),
+      ])],
+    });
+    const urgentWork = gather(urgentPicked);
+    for (const repo of ['repository:github.com/fl-care/app', 'repository:github.com/fl-care/billing']) {
+      urgentWork.places.get(repo)!.picked = 'fl-care';
+      urgentWork.places.get(repo)!.setting = 'fl-care';
+    }
+    const urgentOut = sortByRules(urgentPicked, urgentWork);
+    expect(urgentOut.workstreams.filter(({ group }) => group === 'fl-care').map(({ name }) => name).sort()).toEqual(['Billing', 'Booking']);
+    expect(urgentOut.workstreams.filter(({ group }) => group === 'home').map(({ name }) => name).sort()).toEqual(['Urgent garden site']);
+
+    const urgentSecondClient = facts({
+      hidden: new Set(['found:fl-care']),
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('w', 'wiki', 'fl-care/wiki'), project('k', 'api', 'fl-care/api'),
+        project('s1', 'shop', 'contoso/shop'), project('s2', 'site', 'contoso/site'), project('s3', 'docs', 'contoso/docs'),
+      ], [
+        thread('a', 'Urgent: Booking', { made: 20 }),
+        thread('b', 'Urgent: Billing', { made: 20 }),
+        thread('w', 'Wiki', { made: 20 }),
+        thread('k', 'Api', { made: 20 }),
+        thread('s1', 'Shop', { made: 20 }),
+        thread('s2', 'Site', { made: 20 }),
+        thread('s3', 'Docs', { made: 20 }),
+      ])],
+    });
+    const outUrgent = list(urgentSecondClient);
+    expect(outUrgent['Fl care']).toEqual(['Api', 'Wiki']);
+    expect(outUrgent.Urgent).toEqual(['Billing', 'Booking']);
   });
 
   it('never duplicate Website 2 or produce Website 2 2 when a numbered row ranks first', () => {

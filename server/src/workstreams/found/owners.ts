@@ -404,7 +404,8 @@ export class Owners {
       const isFiled = all.some(({ thread }) => thread.group !== null && nameKey(thread.group) === key);
       // "Website: fix the login" is about the website, and says nothing of whose that is.
       if (things.has(key) && !isFiled && !this.accounts.some(isLike)) continue;
-      const kind = isKind(text) && !isFiled;
+      const isPlain = isKind(text) || saysWhen(text);
+      const kind = isPlain && !isFiled;
       // "Launch: Orbit" alone says what kind of work it is. Beside a "Launch: Tally" it says where the person puts both.
       if (kind && new Set(all.map(({ thread }) => nameKey(partsOf(thread.title).name))).size < 2) continue;
       const at = new Map<string, number>();
@@ -412,7 +413,7 @@ export class Owners {
       // An account is the one's that nearly all titles there begin with. A kind of work can be done for many.
       const accounts = this.accounts.filter((one) => isLike(one) || ((at.get(one) ?? 0) > 1 && at.get(one)! >= labelled.get(one)! * NEARLY_ALL && (!kind || at.get(one)! * 2 > all.length)));
       if (kind && !accounts.length && all.filter(({ accounts: its }) => its.length).length * 2 > all.length) continue;
-      const isWord = !isKind(text) && all.some(({ thread }) => nameKey(partsOf(thread.title).area ?? '') === key);
+      const isWord = !isPlain && all.some(({ thread }) => nameKey(partsOf(thread.title).area ?? '') === key);
       this.labels.set(key, {
         text: shown(text), words, accounts, means: isWord ? (this.worksInSeveral(all.map(({ thread }) => thread), accounts) ? 'all' : 'part') : null,
         isOnce: new Set(all.map(({ thread }) => nameKey(partsOf(thread.title).name))).size < 2,
