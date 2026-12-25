@@ -362,5 +362,183 @@ describe('Failed runs and form answers beside open closing asks', () => {
         expect(d.store.getCardById(closingCard.id)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
       }, { timeout: 5000 });
     });
+
+    it('keeps a form echo receipt past 30 days while an open ask relies on it, drops the form text, and prunes once closed', async () => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) }]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(1), updatedAt: at(1),
+      }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open').map((c) => c.askMessageId)).toEqual(['notes-ask']), { timeout: 5000 });
+      const closingCard = cardsOf(d, 'open')[0];
+
+      const prompt: Said = { ...said('notes-agent-go', 'user', 'Check the banner.', 2), createdBy: 'agent', runId: 'run:notes:2' };
+      t3.state.runs.set('notes', [
+        { id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) },
+        { id: 'run:notes:2', status: 'running', startedAt: at(2), completedAt: null },
+      ]);
+      const formRow = listed('notes', TITLE, {
+        status: 'running', activeRunId: 'run:notes:2', latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: null, updatedAt: at(3),
+      });
+      t3.asks(formRow, [COLOUR], { id: 'form-old', createdAt: at(3) }, [TASK, askMsg, prompt]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => expect(cardsOf(d, 'open').some((c) => questionOf(c)?.requestId === 'form-old')).toBe(true), { timeout: 5000 });
+      const formCard = cardsOf(d, 'open').find((c) => questionOf(c)?.requestId === 'form-old')!;
+      const question = questionOf(formCard)!;
+
+      const answerRes = await d.call('POST', `/cards/${encodeURIComponent(formCard.id)}/answer`, {
+        requestId: question.requestId, mark: question.mark, answers: { colour: { picks: [0], own: null } },
+      });
+      expect(answerRes.status).toBe(200);
+
+      const answerMsg = t3.messages.get('notes')!.find((m) => m.id === 'async-answer:form-old')!;
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: answerMsg.updatedAt,
+        latestUserMessageAt: answerMsg.createdAt, latestUserAuthoredMessageAt: answerMsg.createdAt, updatedAt: answerMsg.updatedAt,
+      }), t3.messages.get('notes')!);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+      await later();
+
+      // Age the form receipt and ask beyond 30 days, then run retention pruning while the NEEDS YOU card still waits.
+      const oldSentAt = new Date(Date.now() - 35 * 86_400_000).toISOString();
+      d.store.db.prepare('UPDATE t3_answers SET sent_at = ? WHERE request_id = ?').run(oldSentAt, 'form-old');
+      d.store.db.prepare('UPDATE environment_asks SET created_at = ? WHERE card_id = ?').run(oldSentAt, closingCard.id);
+      d.store.pruneOldResolvedCards(30);
+
+      const row = d.store.db.prepare('SELECT drafts_json, answers, written_at FROM t3_answers WHERE request_id = ?')
+        .get('form-old') as { drafts_json: string; answers: string; written_at: string | null } | undefined;
+      expect(row).toEqual({ drafts_json: 'null', answers: '', written_at: answerMsg.createdAt });
+
+      // Restart with the form echo out of the read window: the open NEEDS YOU card stays open.
+      await d.close();
+      t3.hold(t3.rows.get('notes')!, t3.messages.get('notes')!.filter((m) => m.id !== 'async-answer:form-old'));
+      const next = await dusk(t3, d.dbPath);
+      await later();
+      expect(next.store.getCardById(closingCard.id)?.status).toBe('open');
+
+      // Once the NEEDS YOU card closes, the next retention pass deletes the aged form receipt.
+      next.store.updateCardStatus(closingCard.id, 'done', { resolutionNote: 'manual_done' });
+      next.store.pruneOldResolvedCards(30);
+      expect(next.store.db.prepare('SELECT 1 FROM t3_answers WHERE request_id = ?').get('form-old')).toBeUndefined();
+      await next.close();
+    });
+
+    it('backfills or bounds a pre-upgrade null echo timestamp so a later real answer outside the read window still closes a newer ask', async () => {
+      const t3 = await anotherMachine();
+      const formRow = listed('notes', TITLE, {
+        status: 'running', activeRunId: 'run:notes:1', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: null, updatedAt: at(1),
+      });
+      t3.asks(formRow, [COLOUR], { id: 'form-upgrade', createdAt: at(1) }, [TASK]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open').some((c) => questionOf(c)?.requestId === 'form-upgrade')).toBe(true), { timeout: 5000 });
+      const formCard = cardsOf(d, 'open').find((c) => questionOf(c)?.requestId === 'form-upgrade')!;
+      const question = questionOf(formCard)!;
+
+      const answerRes = await d.call('POST', `/cards/${encodeURIComponent(formCard.id)}/answer`, {
+        requestId: question.requestId, mark: question.mark, answers: { colour: { picks: [0], own: null } },
+      });
+      expect(answerRes.status).toBe(200);
+      await vi.waitFor(() => expect(d.store.getCardById(formCard.id)?.status).toBe('done'), { timeout: 5000 });
+
+      // Simulate upgrading from an older version where written_at started NULL and the echo already left the window.
+      const answerMsg = t3.messages.get('notes')!.find((m) => m.id === 'async-answer:form-upgrade')!;
+      d.store.db.prepare('UPDATE t3_answers SET written_at = NULL WHERE request_id = ?').run('form-upgrade');
+
+      // Within an hour of the form, the agent posts a new NEEDS YOU while the echo is gone from the read window.
+      const newerAskTime = new Date(Date.parse(answerMsg.createdAt) + 60_000).toISOString();
+      const newerAsk: Said = { ...said('notes-ask-2', 'assistant', NEEDS('Approve the banner copy'), 5), createdAt: newerAskTime, updatedAt: newerAskTime, runId: 'run:notes:2' };
+      t3.state.runs.set('notes', [
+        { id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: answerMsg.updatedAt },
+        { id: 'run:notes:2', status: 'completed', startedAt: newerAskTime, completedAt: newerAskTime },
+      ]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:2', latestRunStartedAt: newerAskTime, latestRunCompletedAt: newerAskTime,
+        latestUserMessageAt: answerMsg.createdAt, latestUserAuthoredMessageAt: answerMsg.createdAt, updatedAt: newerAskTime,
+      }), [TASK, newerAsk]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+      await vi.waitFor(() => expect(cardsOf(d, 'open').map((c) => c.askMessageId)).toEqual(['notes-ask-2']), { timeout: 5000 });
+      const newerCard = cardsOf(d, 'open')[0];
+
+      // The person answers in T3 and sends a second message; Dusk reconnects after both messages have left the read window.
+      await d.close();
+      const firstReplyTime = new Date(Date.parse(newerAskTime) + 60_000).toISOString();
+      const secondReplyTime = new Date(Date.parse(newerAskTime) + 120_000).toISOString();
+      const progress: Said = { ...said('notes-progress', 'assistant', 'Wrapping up.', 9), createdAt: secondReplyTime, updatedAt: secondReplyTime, runId: 'run:notes:3' };
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:3', latestRunStartedAt: firstReplyTime, latestRunCompletedAt: secondReplyTime,
+        latestUserMessageAt: secondReplyTime, latestUserAuthoredMessageAt: secondReplyTime, updatedAt: secondReplyTime,
+      }), [TASK, newerAsk, progress]);
+      const next = await dusk(t3, d.dbPath);
+
+      await vi.waitFor(() => {
+        expect(next.store.getCardById(newerCard.id)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+      }, { timeout: 5000 });
+      await next.close();
+    });
+
+    it('keeps a single NEEDS YOU card with failure details when a form is answered on the same run before that run fails, and clears failure on retry', async () => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'running', startedAt: at(0), completedAt: null }]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'running', activeRunId: 'run:notes:1', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: null, updatedAt: at(1),
+      }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open').map((c) => c.askMessageId)).toEqual(['notes-ask']), { timeout: 5000 });
+      const closingCard = cardsOf(d, 'open')[0];
+
+      // On the same run, T3 raises a form and the operator answers it in Dusk.
+      const formRow = listed('notes', TITLE, {
+        status: 'running', activeRunId: 'run:notes:1', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: null, updatedAt: at(2),
+      });
+      t3.asks(formRow, [COLOUR], { id: 'form-same-run', createdAt: at(2) }, [TASK, askMsg]);
+      t3.ends('notes');
+      t3.send(t3.updated(t3.rows.get('notes')!));
+      await vi.waitFor(() => expect(cardsOf(d, 'open').some((c) => questionOf(c)?.requestId === 'form-same-run')).toBe(true), { timeout: 5000 });
+      const formCard = cardsOf(d, 'open').find((c) => questionOf(c)?.requestId === 'form-same-run')!;
+      const question = questionOf(formCard)!;
+
+      const answerRes = await d.call('POST', `/cards/${encodeURIComponent(formCard.id)}/answer`, {
+        requestId: question.requestId, mark: question.mark, answers: { colour: { picks: [0], own: null } },
+      });
+      expect(answerRes.status).toBe(200);
+
+      // The same run then fails after the form echo with no further closing lines.
+      const answerMsg = t3.messages.get('notes')!.find((m) => m.id === 'async-answer:form-same-run')!;
+      const failTime = new Date(Date.parse(answerMsg.createdAt) + 10_000).toISOString();
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'failed', startedAt: at(0), completedAt: failTime }]);
+      t3.hold(failed(DISK, {
+        latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: failTime,
+        latestUserMessageAt: answerMsg.createdAt, latestUserAuthoredMessageAt: answerMsg.createdAt, updatedAt: failTime,
+      }), t3.messages.get('notes')!);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => {
+        const open = cardsOf(d, 'open');
+        expect(open).toHaveLength(1);
+        expect(open[0]).toMatchObject({ id: closingCard.id, kind: 'decision', metadata: { runFailed: true, failure: { reason: DISK } } });
+      }, { timeout: 1500 });
+      await later();
+      expect(cardsOf(d, 'open')).toHaveLength(1);
+
+      // A successful retry of that run clears the stale failure details on the surviving NEEDS YOU card.
+      const okTime = new Date(Date.parse(failTime) + 10_000).toISOString();
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: okTime }]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: okTime,
+        latestUserMessageAt: answerMsg.createdAt, latestUserAuthoredMessageAt: answerMsg.createdAt, updatedAt: okTime,
+      }), t3.messages.get('notes')!);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => {
+        const card = d.store.getCardById(closingCard.id);
+        expect(card?.status).toBe('open');
+        expect(card?.metadata.runFailed).toBeUndefined();
+        expect(card?.metadata.failure).toBeUndefined();
+      }, { timeout: 1500 });
+    });
   });
 });

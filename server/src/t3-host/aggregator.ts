@@ -678,7 +678,7 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
  * they moved it to another day.
  */
 function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string) => boolean, onWords: (ask: AskInput) => Weighed,
-  isKept: (ask: AskInput) => boolean): AskInput[] {
+  isKept: (ask: AskInput) => boolean, extraAsides: (ask: AskInput) => readonly Aside[] = () => []): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -734,7 +734,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
         ? { runFailed: true, runId: run.id, runStartedAt: run.startedAt, failure } : {}),
     });
   };
-  const weigh = (ask: AskInput) => ({ asides: onWords(ask).asides, stays: isKept(ask) });
+  const weigh = (ask: AskInput) => ({ asides: [...onWords(ask).asides, ...extraAsides(ask)], stays: isKept(ask) });
   // A report that is left to its run has no card that the person's words could be for.
   const [closing = null, before = null] = isAsking ? [] : openClosingAsks(state.evidence, (mark) => (isLeft(mark) ? {} : weigh(askOfLines(mark))));
   if (closing && !isLeft(closing)) asks.push(askOfLines(closing));
@@ -1184,7 +1184,7 @@ export class EnvironmentAggregator {
       }
       // What a person sent from this inbox without answering, such as a question back, closes nothing, nor does a message
       // that the agent never got.
-      this.noteShown(environmentId, threadId);
+      this.noteShown(environmentId, threadId, read !== null);
       this.tellReach(environmentId, held);
       const gone = this.unheard(environmentId, held);
       held.evidence.plainSince = plainSince;
@@ -1266,7 +1266,12 @@ export class EnvironmentAggregator {
         return !(isInPassing(ask) ? openInPassing(its) : openClosingAsks(its)).some((mark) => mark.id === ask.askId) || replaced(ask);
       };
       const isPutAway = (id: string) => this.cards.isPutAway(id);
-      const found = liveAsks(host.adapter, state, isPutAway, onWords, isKept).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const storedById = new Map(stored.map((ask) => [ask.id, ask]));
+      const extraAsides = (ask: AskInput): readonly Aside[] => {
+        const own = storedById.get(ask.id);
+        return own ? this.notFor(own) : [];
+      };
+      const found = liveAsks(host.adapter, state, isPutAway, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1533,6 +1538,9 @@ export class EnvironmentAggregator {
       const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
       const note = end.userOnly ? signInEnd(end.status ?? '') : howItEnded(end, tried);
       this.asks.over(ask.id, note, told(ask.content.question?.questions ?? [], end.answers ?? {}));
+      if (ask.kind === 'request' && end.status && end.status !== 'resolved') {
+        this.store.answers.noteWritten(this.keyOf(environmentId, threadId), ask.askId, '');
+      }
       this.forgetTyped(ask);
     }
     ends.clear();
@@ -1789,16 +1797,32 @@ export class EnvironmentAggregator {
   }
 
   /** Keeps when T3 wrote each of our own messages and form answers on a thread, as soon as T3 shows it. */
-  private noteShown(environmentId: string, threadId: string) {
-    const { marks } = this.lookup(environmentId, threadId)?.evidence ?? { marks: [] };
+  private noteShown(environmentId: string, threadId: string, fromRead = false) {
+    const held = this.lookup(environmentId, threadId);
+    const { marks } = held?.evidence ?? { marks: [] };
     const key = this.keyOf(environmentId, threadId);
     for (const id of this.store.repliesNotShown(key)) {
       const shown = marks.find((mark) => mark.id === id)?.writtenAt;
       if (shown) this.store.noteReplyWritten(id, shown);
     }
-    for (const requestId of this.store.answers.notShown(key)) {
+    for (const { requestId, settled } of this.store.answers.notShown(key)) {
       const shown = marks.find((mark) => mark.id === `async-answer:${requestId}`)?.writtenAt;
-      if (shown) this.store.answers.noteWritten(key, requestId, shown);
+      if (shown) {
+        this.store.answers.noteWritten(key, requestId, shown);
+        continue;
+      }
+      const end = held?.ends.get(requestId);
+      if (end && end.status && end.status !== 'resolved') {
+        this.store.answers.noteWritten(key, requestId, '');
+        continue;
+      }
+      if (!fromRead || !held) continue;
+      if (end?.status === 'resolved' && end.resolvedAt) {
+        this.store.answers.noteWritten(key, requestId, end.resolvedAt);
+      } else if (settled && !held.requests.has(requestId) && Number.isFinite(held.evidence.humanAt)) {
+        // Limit an unknown pre-upgrade echo that already left the read window to one observed human timestamp.
+        this.store.answers.noteWritten(key, requestId, new Date(held.evidence.humanAt).toISOString());
+      }
     }
   }
 

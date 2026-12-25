@@ -92,25 +92,32 @@ export class TriedAnswers {
     return row?.sent_at ?? null;
   }
 
-  /** The forms answered from here on a thread whose `async-answer:<id>` message T3 has not shown yet. */
-  notShown(threadId: string): string[] {
-    return (this.db.prepare('SELECT request_id FROM t3_answers WHERE thread_id = ? AND written_at IS NULL ORDER BY rowid')
-      .all(threadId) as { request_id: string }[]).map((row) => row.request_id);
+  /** The forms answered from here on a thread whose `async-answer:<id>` echo time has not been recorded yet. */
+  notShown(threadId: string): { requestId: string; settled: boolean }[] {
+    return (this.db.prepare('SELECT request_id, drafts_json FROM t3_answers WHERE thread_id = ? AND written_at IS NULL ORDER BY rowid')
+      .all(threadId) as { request_id: string; drafts_json: string }[])
+      .map((row) => ({ requestId: row.request_id, settled: row.drafts_json === 'null' }));
   }
 
-  /** Notes when T3 wrote the message of a form answer. */
+  /** Notes when T3 wrote the message of a form answer, or '' when the request ended without an echo. */
   noteWritten(threadId: string, requestId: string, writtenAt: string): void {
     this.db.prepare('UPDATE t3_answers SET written_at = ? WHERE thread_id = ? AND request_id = ?').run(writtenAt, threadId, requestId);
   }
 
   /** The IDs of the answers that the person sent to forms of this thread from here, since this time. */
   forThread(threadId: string, since: string): { id: string; writtenAt: string | null }[] {
-    return (this.db.prepare('SELECT request_id, written_at FROM t3_answers WHERE thread_id = ? AND sent_at >= ? ORDER BY rowid')
+    return (this.db.prepare("SELECT request_id, written_at FROM t3_answers WHERE thread_id = ? AND sent_at >= ? AND (written_at IS NULL OR written_at <> '') ORDER BY rowid")
       .all(threadId, since) as { request_id: string; written_at: string | null }[])
       .map(({ request_id, written_at }) => ({ id: `async-answer:${request_id}`, writtenAt: written_at }));
   }
 
   prune(retentionDays = 30): void {
-    this.db.prepare('DELETE FROM t3_answers WHERE sent_at < ?').run(new Date(Date.now() - retentionDays * 86_400_000).toISOString());
+    const cutoff = new Date(Date.now() - retentionDays * 86_400_000).toISOString();
+    // Expire stored form answers after retention, while keeping the echo receipt as long as an open question relies on it.
+    this.db.prepare("UPDATE t3_answers SET drafts_json = 'null', answers = '' WHERE sent_at < ?").run(cutoff);
+    this.db.prepare(
+      `DELETE FROM t3_answers WHERE sent_at < ?
+         AND NOT EXISTS (SELECT 1 FROM cards WHERE cards.thread_id = t3_answers.thread_id AND cards.status IN ('open', 'snoozed'))`
+    ).run(cutoff);
   }
 }
