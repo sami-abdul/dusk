@@ -11,7 +11,7 @@ import type { StoredGroup } from './store.js';
 
 /** Minimal read-only snapshot needed to check hidden-group visibility boundaries. */
 export interface VisibilityState {
-  groups: readonly WorkGroup[];
+  groups: readonly Pick<WorkGroup, 'id' | 'name' | 'hidden' | 'context'>[];
   workstreams: readonly FoundWorkstream[];
   dismissed: readonly DismissedWorkstream[];
   kept: readonly KeptWorkstream[];

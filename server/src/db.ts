@@ -728,10 +728,6 @@ export class Store {
         this.db.exec('ALTER TABLE comms_items ADD COLUMN ' + column + ' TEXT');
       }
     }
-    const auditCols = this.db.prepare('PRAGMA table_info(audit_log)').all() as { name: string }[];
-    if (!auditCols.some((c) => c.name === 'also_targets')) {
-      this.db.exec('ALTER TABLE audit_log ADD COLUMN also_targets TEXT');
-    }
     const ruleCols = this.db.prepare('PRAGMA table_info(preference_rules)').all() as { name: string }[];
     if (!ruleCols.some((c) => c.name === 'workspace')) {
       this.db.exec('ALTER TABLE preference_rules ADD COLUMN workspace TEXT');
@@ -812,8 +808,9 @@ export class Store {
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_dispatched_replies_draft ON dispatched_replies(draft_id) WHERE draft_id IS NOT NULL');
 
-    // The cards that an entry of Recent activity can open again.
+    // The cards that an entry of Recent activity can open again, and extra target keys for hidden-group filtering.
     const auditCols = this.db.prepare('PRAGMA table_info(audit_log)').all() as { name: string }[];
+    if (!auditCols.some((c) => c.name === 'also_targets')) this.db.exec('ALTER TABLE audit_log ADD COLUMN also_targets TEXT');
     if (!auditCols.some((c) => c.name === 'closed_json')) this.db.exec('ALTER TABLE audit_log ADD COLUMN closed_json TEXT');
 
     // The group of the Workstreams page that a row stands in. Only `contexts/grouping.ts` writes it, and for a card of

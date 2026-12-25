@@ -1195,7 +1195,9 @@ describe('WorkstreamsHand', () => {
     // R2-8: Spruce is ALREADY hidden. Move a thread card to visible Shop (expand records the thread),
     // then move that thread into hidden Finch (in Spruce) and drop the card from visible cards.
     const shop = rowCalled('Shop')!;
-    const threadCard = makeCard('card-billing-hide', 'Secret billing card title', { threadId: 'billing' });
+    const billingRef = found.threadsOf(rowCalled('Billing')!.id)[0]!;
+    const billingThreadId = billingRef.includes(':') ? `@${billingRef.replace(':', '/')}` : billingRef;
+    const threadCard = makeCard('card-billing-hide', 'Secret billing card title', { threadId: billingThreadId });
     cards.set(threadCard.id, threadCard);
     const cardHand = {
       can: {},
@@ -1229,10 +1231,12 @@ describe('WorkstreamsHand', () => {
     });
     await tell('move card to Shop');
 
-    // Thread moves into Finch (hidden Spruce), and card disappears from visible snapshot.
-    found.moveThread('studio:billing', { workstreamId: finchId });
+    // Show Spruce briefly to move the thread into Finch, then hide Spruce again and drop the card from visible snapshot.
+    found.changeGroup(spruceId, { hidden: false });
+    found.moveThread(billingRef, { workstreamId: finchId });
+    found.changeGroup(spruceId, { hidden: true });
     cards.delete(threadCard.id);
-    expect(hand.hidden()({ kind: 'thread', id: 'studio:billing' })).toBe(true);
+    expect(hand.hidden()({ kind: 'thread', id: billingRef })).toBe(true);
     plan = () => ({ say: 'Checked.' });
     await tell('list open work');
     const askedMissing = JSON.parse(prompts.at(-1)!.slice(prompts.at(-1)!.lastIndexOf('\n') + 1)) as { before: unknown[] };
