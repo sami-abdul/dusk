@@ -269,8 +269,14 @@ export const wordsAskOnceMore = (
 ): boolean =>
   isFinal((hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, [ask, context, headingOfDefault({ beside })].filter(Boolean).join(' '));
 
+// Done reports the person's own step. Only what the agent does afterwards can need confirmation.
+export function doneAsksOnceMore({ ask, reading, context }: Pick<NeedsOperatorItem, 'ask' | 'reading' | 'context'>): boolean {
+  const all = [ask, reading?.quote, context].join('\n');
+  return whatComesThen(all).some((next) => isFinal(proposedDefaultAction(next) || PLAIN_ANSWERS.yes, '', all));
+}
+
 /** A question to which a "No" sets something off, because it is about holding back or about what speaks against it. */
-const HOLDS_BACK = /\b(?:hold|keep|stop|cancel|wait|paus|delay|postpon|skip|leave|object|against\b|mind\b|not\b|without|don['\u2019]?t\b)/i;
+const HOLDS_BACK = /\b(?:hold|keep|stop|cancel|wait|paus|defer|delay|postpon|skip|leave|object|against\b|mind\b|not\b|without|don['\u2019]?t\b)/i;
 
 /**
  * Whether an answer that was read asks for one more press. The plan can say so by what the answer sets off, and the rules
@@ -288,11 +294,7 @@ export function asksOnceMore(
   let does = press.says;
   if (typeof offered === 'number') {
     if (reading.answers[offered].sent) return false;
-    // It says what the person did themselves, and what the agent does after that counts all the same.
-    if (/^done\.?$/i.test(does)) {
-      const all = [ask, reading.quote, context].join('\n');
-      return whatComesThen(all).some((next) => isFinal(proposedDefaultAction(next) || PLAIN_ANSWERS.yes, '', all));
-    }
+    if (/^done\.?$/i.test(does)) return doneAsksOnceMore({ ask, reading, context });
     // Any other word can stand for more than it says: "use option B", or "go" for a step after which the agent sends it.
     if ((does === PLAIN_ANSWERS.no || does === PLAIN_ANSWERS.noToAll) && !HOLDS_BACK.test(reading.quote)) return false;
   } else {
@@ -520,7 +522,7 @@ export function validateAndComposeDecisions(
     const effectiveReversible = Boolean(item.reversible) && defaultInfo.reversible;
 
     const requiresOperator = isTheirStep(card, item);
-    if (press && !d.confirmed && asksOnceMore(item, d.offered, requiresOperator)) {
+    if (!d.confirmed && ((press && asksOnceMore(item, d.offered, requiresOperator)) || (d.choice === 'done' && doneAsksOnceMore(item)))) {
       return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
     if (d.awaitOperator) {

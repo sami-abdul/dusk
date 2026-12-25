@@ -85,6 +85,8 @@ export interface NeedsOperatorItem {
    * back, so the page asks for a second press. One that was read says so for each answer, in `reading`.
    */
   onceMore?: boolean;
+  /** Without a reading, the agent takes a step after "Done" that needs a second press. */
+  confirmDone?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
   /** When the person is needed for it, where somebody read that. It goes before `deadlineAt`, which the rules found. */

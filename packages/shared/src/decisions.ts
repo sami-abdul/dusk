@@ -28,7 +28,7 @@ export interface DecisionSelection {
   offered?: number | 'default' | 'missing';
   /** With `offered`: the `id` of the reading that the operator saw. */
   reading?: string;
-  /** With `offered`: the operator pressed once more, for an answer with `confirm`. */
+  /** With `offered` or `done`: the operator pressed once more to confirm the answer. */
   confirmed?: boolean;
   /** Approve the plan only. The operator still has to complete the external step. */
   awaitOperator?: boolean;
