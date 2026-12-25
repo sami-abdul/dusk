@@ -93,7 +93,7 @@ const PLACES: Record<string, () => string> = {
   'an answer that another tab gave': () => row({ pending: true, staleReason: 'revision' }),
   'the sheet of a card on a phone': () => draw(<p>{sheetTitle(PhoneCardHead({
     title: '', meta: '', headline: LINE, level: 'normal', open: true, priority: 'normal', busy: false, finishing: false, threadLink: null, thread: null,
-    more: true, onMore: none, moreRef: { current: null },
+    more: true, onMore: none, moreRef: { current: null }, onTell: none,
   }))}</p>),
   'an alert': () => draw(<AlertCard card={card({ source: 'health', kind: 'connector_alert', metadata: { checkId: 'connector:linear' }, body: `${LINE}\n\n${CUT}` })}
     nowMs={Date.parse(NOW)} keysEnabled={false} onSnapshot={none} />),

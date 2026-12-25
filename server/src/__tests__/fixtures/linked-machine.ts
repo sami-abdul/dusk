@@ -8,8 +8,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, vi } from 'vitest';
 import webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ReadAnswer } from '../../answers/question.js';
-import type { ReadAskWithPlan } from '../../asks/reader.js';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
 import { THIS_COMPUTER } from '../../own-devices.js';
@@ -707,11 +705,11 @@ export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Ma
 /**
  * Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. `config` says
  * which T3 this computer has: without it, none, and no history reader either. Nothing runs by the clock,
- * except the quick watch of this computer's T3 when `watchMs` says how often. `readers` read what a person writes and what an
- * agent asks, in place of a plan.
+ * except the quick watch of this computer's T3 when `watchMs` says how often. `readers` read what a person writes, also to the
+ * maintenance agent, and what an agent asks, in place of a plan.
  */
 export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number,
-  readers: { readAnswer?: ReadAnswer; readAsk?: ReadAskWithPlan } = {}) {
+  readers: Pick<NonNullable<Parameters<typeof createApp>[0]>, 'readAnswer' | 'readAsk' | 'readMaintenance'> = {}) {
   if (t3) pair(dbPath, { local: t3 });
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {

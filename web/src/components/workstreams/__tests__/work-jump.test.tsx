@@ -12,9 +12,9 @@ const lists = {
   now: answer([group('north'), { ...old, hidden: false }], [row('shop', 'old'), row('stores', 'north'), row('archive', 'old')]),
 };
 const [goTo, again] = [vi.fn(), vi.fn()];
-const went = () => goTo.mock.calls.map(([{ id, groupId }]) => `${id} in ${groupId}`);
+const went = () => goTo.mock.calls.map(([to]) => ('groupId' in to ? `${to.id} in ${to.groupId}` : `the group ${to.id}`));
 /** What was picked, as the app keeps it until the page has gone there. */
-let jump: { id: string } | null = null;
+let jump: { id: string; kind?: 'group' } | null = null;
 const onJumped = vi.fn(() => { jump = null; });
 const show = (list: keyof typeof lists, reading: boolean, failed = false) => () => useWorkJump({ answer: lists[list], reading, failed, again }, { jump, onJumped }, goTo);
 let view: Awaited<ReturnType<typeof mount>>;
@@ -55,6 +55,21 @@ it('says so when it is gone by then', async () => {
   expect(toast).not.toHaveBeenCalled();
   await view.again(show('now', false));
   expect([went(), vi.mocked(toast).mock.calls]).toEqual([[], [['This workstream is not in your list']]]);
+});
+
+it('goes to a group in the same way', async () => {
+  jump = { id: 'north', kind: 'group' };
+  view = await mount(show('before', false));
+  expect([went(), onJumped.mock.calls.length]).toEqual([['the group north'], 1]);
+  // Hidden in the list at hand, and shown again by now
+  jump = { id: 'old', kind: 'group' };
+  await view.again(show('before', true));
+  await view.again(show('now', false));
+  // A workstream of the same name is not meant
+  jump = { id: 'shop', kind: 'group' };
+  await view.again(show('now', true));
+  await view.again(show('now', false));
+  expect([went(), vi.mocked(toast).mock.calls]).toEqual([['the group north', 'the group old'], [['This group is not in your list']]]);
 });
 
 it('asks for the list once more before it calls one gone, because this window can have missed it', async () => {

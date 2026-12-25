@@ -38,6 +38,14 @@
       "types": "./dist/groups.d.ts",
       "default": "./dist/groups.js"
     },
+    "./hide-target": {
+      "types": "./dist/hide-target.d.ts",
+      "default": "./dist/hide-target.js"
+    },
+    "./maintenance-examples": {
+      "types": "./dist/maintenance-examples.d.ts",
+      "default": "./dist/maintenance-examples.js"
+    },
     "./comms-people": {
       "types": "./dist/comms-people.d.ts",
       "default": "./dist/comms-people.js"

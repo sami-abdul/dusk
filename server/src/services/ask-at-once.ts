@@ -8,8 +8,11 @@ import type { AutomationService } from './automation.js';
 export interface AtOnceAsk<T> {
   /** Names the question. While one goes on, another one with its key gets the same answer. */
   key: string;
-  /** Where the text belongs. It goes out only while a plan may read that context and its group. */
-  workspace: string;
+  /**
+   * Where the text belongs. It goes out only while a plan may read that context and its group. Null for a text of several,
+   * whose asker looks at each of them and at `stillWanted`.
+   */
+  workspace: string | null;
   groupId?: string | null;
   prompt: string;
   schema: Record<string, unknown>;
@@ -109,7 +112,7 @@ export class PlanAtOnce {
     const unwanted = () => signal?.aborted === true || stillWanted?.() === false;
     if (unwanted()) return NOT_WANTED;
     if (this.isEnough(kind)) return ENOUGH;
-    const chosen = await this.deps.automation.planAtOnce({ workspace, groupId }, signal, quick);
+    const chosen = await this.deps.automation.planAtOnce(workspace === null ? null : { workspace, groupId }, signal, quick);
     if ('none' in chosen) return chosen;
     if (unwanted()) return NOT_WANTED;
     const allow = () => chosen.allow() ?? (unwanted() ? NOT_WANTED.why : null);

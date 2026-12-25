@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
+import type { MaintenanceAnswer, MaintenanceChat, MaintenanceThing } from '@dusk/shared';
 import type { ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import webpush from 'web-push';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import * as dispatch from '../actions/t3-dispatch.js';
+import type { Reading } from '../maintenance/question.js';
 import { T3McpClient } from '../services/t3-mcp.js';
 import { T3_ASKS } from '../t3-host/adapter.js';
 import { approvalOf } from '../t3-host/approvals.js';
@@ -330,6 +333,85 @@ describe('An approval that T3 waits on, over the link', () => {
     expect((await card(d)).askReading).toBeUndefined();
     expect(t3.state.responds).toEqual([]);
   }, 20_000);
+
+  it('is neither shown to nor answered by the maintenance chat, also not by an agent, "close all" or Undo', async () => {
+    const t3 = await anotherMachine();
+    wants(t3, { reason: 'The page needs its files.' });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    const prompts: string[] = [];
+    type Asked = { open: string | null; cards: { id: string }[]; more: Record<string, unknown> };
+    let reply!: (asked: Asked) => Partial<Reading>;
+    const d = await dusk(t3, database(), {}, undefined, {
+      readMaintenance: async (prompt) => {
+        prompts.push(prompt);
+        const asked = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as Asked;
+        return { data: { say: '', changes: [], look: [], options: [], agent: '', opens: [], ...reply(asked) } };
+      },
+    });
+    const found = await shown(d);
+    // Enough other open cards that "close all" asks for confirmation first.
+    for (let i = 1; i <= 25; i += 1) {
+      d.store.upsertCard({
+        ...found, id: undefined, fingerprint: `other-card-${i}`, kind: 'decision', priority: 'normal',
+        title: `Other task ${i}`, summary: `Other task ${i}`, body: `Other task ${i}`, items: [],
+        threadId: null, threadTitle: null, threadLink: null, sourceRef: null, askMessageId: null, metadata: {},
+      });
+    }
+    const readChat = async () => (await d.call('GET', '/maintenance')).body as MaintenanceChat;
+    const tell = async (text: string, about: MaintenanceThing | null = null, picks?: { answer: string; option: string }) => {
+      const id = randomUUID();
+      expect(await d.call('POST', '/maintenance/say', { chat: (await readChat()).id, id, text, about, picks, timeZone: 'UTC' })).toMatchObject({ status: 200 });
+      return vi.waitFor(async () => {
+        const answer = (await readChat()).messages.find((one): one is MaintenanceAnswer => one.from === 'agent' && one.to === id)!;
+        expect(answer.state).toBe('ready');
+        return answer;
+      }, { timeout: 8000 });
+    };
+    const yes = ({ id, question }: MaintenanceAnswer) => tell(question!.options[0].label, null, { answer: id, option: question!.options[0].id });
+
+    // The maintenance agent looks at the card, tries to allow it, and offers a tool agent in T3.
+    reply = ({ open, more }) => (!Object.keys(more).length
+      ? { look: [open!] }
+      : {
+        changes: [{ do: 'allow', ids: [open!], to: '', text: '', at: '', because: 'Allow this command' }],
+        agent: 'Allow this command on Website header',
+      });
+    const askedAgent = await tell('Allow this command', { kind: 'card', id: found.id });
+    expect(askedAgent.done).toMatchObject([{ state: 'refused', why: 'The app has no such thing to do.' }]);
+    expect(askedAgent.question?.options[0].label).toBe('Yes, start it');
+    await yes(askedAgent);
+    expect(prompts.length).toBeGreaterThanOrEqual(2);
+    for (const words of [COMMAND, 'needs its files']) expect(prompts.join('\n')).not.toContain(words);
+    expect(t3.state.responds).toEqual([]);
+    expect(t3.state.answers).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect(t3.rows.get('header')!.pendingRuntimeRequest).toMatchObject({ status: 'pending' });
+    expect((await card(d)).status).toBe('open');
+
+    // "close all" over more than 25 cards closes them in Dusk alone, and says nothing to T3.
+    reply = ({ cards }) => ({ changes: [{ do: 'close', ids: cards.map(({ id }) => id), to: '', text: '', at: '', because: 'close all' }] });
+    const askedClose = await tell('close all');
+    expect(askedClose.text).toContain('26 changes at once');
+    expect((await card(d)).status).toBe('open');
+    const closedAll = await yes(askedClose);
+    expect(closedAll.done.filter(({ state }) => state === 'done')).toHaveLength(26);
+    expect(await card(d)).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox' });
+    expect(t3.state.responds).toEqual([]);
+    expect(t3.state.answers).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect(t3.rows.get('header')!.pendingRuntimeRequest).toMatchObject({ status: 'pending' });
+
+    // Undo brings the card back in Dusk, still without answering T3; a press on the card still works.
+    expect(await d.call('POST', '/maintenance/undo', { answer: closedAll.id, changes: closedAll.done.map(({ id }) => id) })).toMatchObject({ status: 200 });
+    expect((await card(d)).status).toBe('open');
+    expect(t3.state.responds).toEqual([]);
+    expect(t3.state.answers).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect(t3.rows.get('header')!.pendingRuntimeRequest).toMatchObject({ status: 'pending' });
+    expect(await press(d, found, { decision: 'accept' })).toMatchObject({ status: 200 });
+    expect(told(t3)).toEqual([['header', 'request-header', { decision: 'accept' }]]);
+    expect(await closed(d)).toBe('allowed_in_dusk');
+  }, 25_000);
 });
 
 describe('What was said to an approval while nobody knows whether it arrived', () => {

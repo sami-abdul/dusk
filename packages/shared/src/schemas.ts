@@ -11,6 +11,7 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { environmentIdSchema, t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
+import { maintenanceEventSchema } from './contracts/maintenance.schema.js';
 import { neededSchema } from './contracts/needed.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
 import { pageAlertSchema } from './contracts/page-alerts.schema.js';
@@ -34,6 +35,7 @@ export * from './contracts/asks.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
+export * from './contracts/maintenance.schema.js';
 export * from './contracts/needed.schema.js';
 export * from './contracts/onboarding.schema.js';
 export * from './contracts/page-alerts.schema.js';
@@ -558,6 +560,7 @@ export const liveEventSchemas = {
   timeline_updated: timelineUpdatedEventSchema,
   workstreams_updated: workstreamsUpdatedEventSchema,
   workstreams_found: workstreamsFoundEventSchema,
+  maintenance: maintenanceEventSchema,
   alert: pageAlertSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
   heartbeat: z.object({ ts: z.string() }),

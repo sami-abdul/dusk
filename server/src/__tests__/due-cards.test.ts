@@ -137,7 +137,7 @@ describe('a card of due tasks', () => {
 
   it('has a new task at once that the list of groups knows only the project of', async () => {
     const { groupOfPlace } = list;
-    list = { ...list, groupOfPlace: (place) => groupOfPlace(place) ?? (place.kind === 'task' && place.project === 'Portal' ? NORTHWIND : null) };
+    list = { ...list, version: ++version, groupOfPlace: (place) => groupOfPlace(place) ?? (place.kind === 'task' && place.project === 'Portal' ? NORTHWIND : null) };
     trackers.plane = { items: [task('plane', 'OPS-1'), task('plane', 'NEW-1', { projectName: 'Portal' }), task('plane', 'NEW-2')], error: null };
     expect(shown(await read())).toEqual([['Plane', null, 'open', ['NEW-2']], ['Plane', 'Northwind', 'open', ['NEW-1', 'OPS-1']]]);
   });

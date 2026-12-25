@@ -29,7 +29,7 @@
 - [x] 3.5 Add the T3 command that answers a question or an approval to rule 4 of `CLAUDE.md`
 - [x] 3.6 Questions: say how each one ended, show what was answered, and offer the same answer again when its fate is not known
 - [x] 3.7 Approvals: show whole what the agent wants, with T3's own choices, and answer them over the link
-- [ ] 3.8 Both on two real T3 servers, one of each version, and on a phone-sized screen
+- [x] 3.8 Both on two real T3 servers, one of each version, and on a phone-sized screen
 - [x] 3.9 Sign-ins: type the answer in Dusk, which hands it to T3 and keeps nothing of it
 - [ ] 3.10 Show a machine that T3 asks to connect also on a computer that is not linked to its own T3
 

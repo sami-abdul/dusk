@@ -11,6 +11,7 @@ import {
   Inbox,
   Keyboard,
   ListChecks,
+  MessageCircle,
   MessageSquare,
   Moon,
   Network,
@@ -88,6 +89,10 @@ const SETTINGS_PLACES: Place<SettingsPlace>[] = [
   {
     to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan', names: ['automation'],
     about: 'plan schedule cleanup reconcile maintenance',
+  },
+  {
+    to: 'remembered', label: 'What your plan knows about your work', line: 'What you told the maintenance agent, to change or to remove', names: [],
+    about: 'remembered sentences',
   },
   { to: 'rules', label: 'Rules for cards', line: 'Which cards are urgent and which stay hidden', names: ['priority & noise rules'], about: 'hide' },
   { to: 'voice', label: 'Speak your answers', line: 'Set up dictation', names: ['voice', 'dictation'], about: 'microphone' },
@@ -200,6 +205,7 @@ export function CommandPalette({
   onSyncNow,
   onOpenActivity,
   onNewWorkstream,
+  onOpenChat,
   onOpenSettings,
   onShowShortcuts,
   dark = false,
@@ -219,6 +225,7 @@ export function CommandPalette({
   onSyncNow: () => void;
   onOpenActivity?: () => void;
   onNewWorkstream?: () => void;
+  onOpenChat?: () => void;
   /** Opens Settings at a part, or at the row of a tool. */
   onOpenSettings: (place: SettingsPlace, toolId?: string) => void;
   onShowShortcuts?: () => void;
@@ -321,6 +328,17 @@ export function CommandPalette({
         sublabel: 'What you sent, changed and closed',
         icon: History,
         onSelect: pick(onOpenActivity),
+      });
+    }
+
+    if (onOpenChat) {
+      command(['maintenance agent', 'chat'], 'something is wrong here tell ask say fix change undo help', {
+        id: 'act_maintenance',
+        group: 'Action',
+        label: 'Talk to the maintenance agent',
+        sublabel: 'Say what is wrong or what you want changed',
+        icon: MessageCircle,
+        onSelect: pick(onOpenChat),
       });
     }
 
@@ -492,7 +510,7 @@ export function CommandPalette({
     // A start or a text is kept while this is closed.
   }, [
     open, query, snapshot, work, workspaceFilter, touch, dark, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow,
-    onOpenActivity, onNewWorkstream, onOpenSettings, onShowShortcuts, onToggleTheme, onClose,
+    onOpenActivity, onNewWorkstream, onOpenChat, onOpenSettings, onShowShortcuts, onToggleTheme, onClose,
   ]);
 
   const resolvedIndex = useMemo(() => {

@@ -19,7 +19,7 @@ function atOnce(plan: (about: { workspace: string; groupId?: string | null }) =>
   const quicks: boolean[] = [];
   const make = () => new PlanAtOnce({
     config: {} as RuntimeConfig, store: { getMeta: (key) => meta.get(key) ?? null, setMeta: (key, value) => { meta.set(key, value); } }, now: () => clock.now,
-    automation: { planAtOnce: async (about, _signal, quick) => { quicks.push(quick === true); return plan(about); } },
+    automation: { planAtOnce: async (about, _signal, quick) => { quicks.push(quick === true); return plan(about!); } },
     run: ((_config: unknown, _plan: unknown, prompt: string, _schema: unknown, _validator: unknown, signal: AbortSignal, allow: () => string | null) => new Promise((resolve) => {
       runs.push({ prompt, allow, signal, ends: async (outcome) => { resolve({ ok: true, data: 'yes', error: '', ...outcome }); await later(); await later(); } });
     })) as unknown as typeof runStructuredLlm,

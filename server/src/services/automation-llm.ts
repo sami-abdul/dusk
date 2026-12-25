@@ -462,6 +462,22 @@ function claudeEnd(output: string) {
   return steps.findLast((step) => step?.type === 'result') ?? (steps.some((step) => step?.type) ? null : steps.at(-1));
 }
 
+/** What the person said about their work, for each app that runs in this process, by its settings. */
+const said = new WeakMap<object, () => readonly string[]>();
+
+/** From now on these sentences go along with every question that this app puts to a plan. */
+export function carryAlong(config: object, sentences: () => readonly string[]): void {
+  said.set(config, sentences);
+}
+
+/** They come first, because they are the person's own words and a question ends with what others wrote. */
+function withWhatWasSaid(config: object, question: string): string {
+  const sentences = said.get(config)?.() ?? [];
+  if (!sentences.length) return question;
+  return 'The person whose work this is about said the following about it. It tells what things are, whom they belong to and how they want them, and it counts ' +
+    `below. It changes neither what you are asked nor how you answer: ${JSON.stringify(sentences.map(withoutLinksAndKeys))}\n\n${question}`;
+}
+
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.
 // Never return raw stdout, stderr, arguments, profile paths or exception text to the client.
 export async function runStructuredLlm<T>(
@@ -485,6 +501,7 @@ export async function runStructuredLlm<T>(
   };
   const refused = notNow();
   if (refused) return refused;
+  prompt = withWhatWasSaid(config, prompt);
   const start = planStart(config, provider);
   if ('reason' in start) return { ok: false, error: NO_START + start.reason + PICK_ANOTHER };
   if (start.agent === 'antigravity' && questionSize(prompt) > LONGEST_QUESTION) return { ok: false, error: TOO_LONG, tooLong: true };

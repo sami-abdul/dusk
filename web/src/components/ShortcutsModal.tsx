@@ -29,6 +29,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['⌘K'], label: 'Search, and go to any place' },
       { keys: ['1', '2', '3', '4', '5'], label: 'Needs you, Workstreams, Comms, Health, Settings' },
+      { keys: ['T'], label: 'Talk to the maintenance agent' },
       { keys: ['?'], label: 'Show or hide this list' },
       { keys: ['Esc'], label: 'Close a dialog, or leave Select mode' },
     ],

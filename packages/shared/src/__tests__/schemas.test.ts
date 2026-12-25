@@ -8,8 +8,8 @@ import {
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type FinishedReport, type FoundWorkstream, type FoundWorkstreamDetail, type WorkBuild, type WorkBuildsAnswer, type WorkGroup, type WorkGroupDetail, type WorkMessagesAnswer,
   type WorkModule, type WorkPlace, type WorkReview, type WorkstreamNeed, type WorkstreamsAnswer, type WorkstreamsChanged,
-  type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
-  type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PageAlertAnswer, type PairRequest, type PreferenceRule, type RouteHint,
+  type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type MaintenanceChat, type NeedsOperatorItem,
+  type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PageAlertAnswer, type PairRequest, type PreferenceRule, type RememberedAnswer, type RouteHint,
   type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
   type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot,
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream, type WorkstreamContextUpdate,
@@ -45,6 +45,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.hostCapabilitiesSchema>>().toEqualTypeOf<HostCapabilities>();
     expectTypeOf<Out<typeof schemas.inboxCardSchema>>().toEqualTypeOf<InboxCard>();
     expectTypeOf<Out<typeof schemas.linkedEnvironmentSchema>>().toEqualTypeOf<LinkedEnvironment>();
+    expectTypeOf<Out<typeof schemas.maintenanceChatSchema>>().toEqualTypeOf<MaintenanceChat>();
     expectTypeOf<Out<typeof schemas.needsOperatorItemSchema>>().toEqualTypeOf<NeedsOperatorItem>();
     expectTypeOf<Out<typeof schemas.onboardingPreferencesRecordSchema>>().toEqualTypeOf<OnboardingPreferences>();
     expectTypeOf<Out<typeof schemas.onboardingStateSchema>>().toEqualTypeOf<OnboardingStateDto>();
@@ -52,6 +53,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.pairRequestSchema>>().toEqualTypeOf<PairRequest>();
     expectTypeOf<Out<typeof schemas.openPullRequestSchema>>().toEqualTypeOf<OpenPullRequest>();
     expectTypeOf<Out<typeof schemas.preferenceRuleSchema>>().toEqualTypeOf<PreferenceRule>();
+    expectTypeOf<Out<typeof schemas.rememberedAnswerSchema>>().toEqualTypeOf<RememberedAnswer>();
     expectTypeOf<Out<typeof schemas.routeHintSchema>>().toEqualTypeOf<RouteHint>();
     expectTypeOf<Out<typeof schemas.subscriptionStatusSchema>>().toEqualTypeOf<SubscriptionStatus>();
     expectTypeOf<Out<typeof schemas.t3CoverageSchema>>().toEqualTypeOf<T3Coverage>();
@@ -380,6 +382,13 @@ describe('requests', () => {
 
   it('lets take-default omit its body', () => {
     expect(schemas.takeDefaultRequestSchema.parse(undefined)).toBeUndefined();
+  });
+
+  it('takes words for the maintenance agent as they are, from a device whose time zone it knows', () => {
+    const say = { chat: 'one', id: '0b0f6f0a-3c86-4a0b-9d0e-1f0d2a6b7c11', text: ' Put this off until Monday\n', about: { kind: 'card', id: 'card-1' }, timeZone: 'Europe/Berlin' };
+    expect(schemas.maintenanceSaySchema.parse(say)).toEqual({ ...say, text: 'Put this off until Monday' });
+    const other: object[] = [{ text: '  ' }, { text: 'a'.repeat(4_001) }, { timeZone: 'Berlin' }, { about: { kind: 'settings', id: 'general' } }, { id: 'one' }];
+    for (const one of other) expect(schemas.maintenanceSaySchema.safeParse({ ...say, ...one }).success).toBe(false);
   });
 
   it('knows no message action that sends', () => {
