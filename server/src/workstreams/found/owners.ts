@@ -113,10 +113,12 @@ export class Owners {
   private readonly labels = new Map<string, Label>();
   /** Nobody knows the person's own account, so it can be any of these. */
   private readonly isUnsure: boolean;
+  private readonly me: OwnerFacts['me'];
   private readonly found = new Map<string, string | null>();
   private readonly held = new Map<string, Whose>();
 
   constructor({ me, workspaces, ownWorkspaces }: OwnerFacts, private readonly work: Work) {
+    this.me = me;
     this.isUnsure = me.isUnsure === true;
     this.groupNames = new Map(ownWorkspaces ? listContexts(workspaces).map(({ id, label }) => [id, keyWords(label)]) : []);
     const places = [...work.places.values()];
@@ -173,6 +175,58 @@ export class Owners {
       return labels.length ? labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')])) : at;
     })]);
     return owner === NOBODY ? null : owner ?? null;
+  }
+
+  /** The external account of a repository ID, even if that repository is no longer in `work.places`. */
+  private repoAccount(id: string): string | undefined {
+    const known = this.accountAt.get(id);
+    if (known) return known;
+    if (this.work.places.has(id) || !id.startsWith('repository:')) return undefined;
+    const parts = id.slice('repository:'.length).toLowerCase().split('/');
+    const account = parts.length >= 3 ? parts[1] : undefined;
+    return account && !isMe(account, this.me) ? account : undefined;
+  }
+
+  /**
+   * The single owner positively established for these things, without elimination guesses (`findLeft`) or title-slug
+   * matching. Checks all distinct accounts inside each thread (including its pull requests and tasks). Returns null
+   * when nothing positively establishes an owner or more than one distinct owner appears.
+   */
+  positiveOwnerOf({ threads, places }: Things, includeSettled = false): string | null {
+    const byName = (words: Words) => this.accounts.find((account) => isOneOwner(keyWords(account), words));
+    const list = [...places];
+    const own = [...threads].flatMap((ref) => this.work.threads.get(ref) ?? []).filter((thread) => thread.own && (includeSettled || !thread.settled));
+    const rowAccounts = new Set<string>([
+      ...list.flatMap(({ id }) => this.repoAccount(id) ?? []),
+      ...own.flatMap((thread) => [
+        ...(thread.place ? [thread.place] : []),
+        ...[...thread.pulls].flatMap((id) => this.work.pulls.get(id)?.place ?? []),
+      ].flatMap((id) => this.repoAccount(id) ?? [])),
+    ]);
+    const positiveAt = (id: string): string[] => {
+      const place = this.work.places.get(id);
+      if (!place) return [this.repoAccount(id) ?? OWN].filter(Boolean);
+      if (place.scope === null) return [this.accountAt.get(id) ?? OWN].filter(Boolean);
+      const direct = sure(this.named.get(place.id), OFTEN, MOST) ?? this.calledAfter(place) ?? byName(this.groupNames.get(place.setting ?? '') ?? []);
+      if (direct !== undefined) return direct ? [direct] : [];
+      const solo = sure(this.named.get(place.id), 1, 1);
+      if (solo === OWN) return [];
+      const inherited = only(this.teamsOf(place).map((team) => this.workingIn(team))) ?? this.workingIn(this.trackerOf(place)) ?? byName(keyWords(this.workspaceAt.get(place.id) ?? ''));
+      if (solo && (!inherited || solo === inherited || rowAccounts.has(solo))) return [solo];
+      if (solo && inherited) return [solo, inherited];
+      if (inherited) return [inherited];
+      const over = [...place.over, partsOf(place.name).area ?? ''].map(keyWords).filter(({ length }) => length);
+      const labels = [...this.labels.values()].filter(({ isOnce, accounts, words }) => (!isOnce || accounts.length > 0) && over.some((name) => isOneOwner(words, name)));
+      return labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')]));
+    };
+    const all: string[] = [];
+    for (const { id } of list) all.push(...positiveAt(id));
+    for (const thread of own) {
+      const at = this.placesOf(thread).flat().flatMap(positiveAt);
+      const labels = labelsOf(thread).flatMap((text) => this.labels.get(nameKey(text)) ?? []).filter(({ accounts, isOnce }) => accounts.length || !isOnce || !at.length);
+      all.push(...at, ...labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')])));
+    }
+    return only(all) ?? null;
   }
 
   /**
@@ -264,10 +318,12 @@ export class Owners {
     return [...accounts, ...labels.filter((label) => !called.some((name) => isCalledAfter(name, label)))];
   }
 
-  /** Whether an owner of the one has the other too, or that one is called after it. */
+  /** Whether an owner of the one has the other too, or that one is called after it. A known account is never overridden by a title or slug. */
   private isSaid(one: Whose, other: Whose): boolean {
-    const theirs = [...this.namesFor(other, one), ...other.under];
-    return this.namesFor(one, other).some((name) => theirs.some((its) => isOneOwner(name, its))) || one.accounts.some((name) => other.called.some((its) => isCalledAfter(its, name)));
+    const hasOtherAccount = one.accounts.length > 0 && other.accounts.length > 0 && !one.accounts.some((a) => other.accounts.some((b) => isOneOwner(a, b)));
+    const theirs = [...this.namesFor(other, one), ...(hasOtherAccount ? [] : other.under)];
+    return this.namesFor(one, other).some((name) => theirs.some((its) => isOneOwner(name, its)))
+      || (!other.accounts.length && one.accounts.some((name) => other.called.some((its) => isCalledAfter(its, name))));
   }
 
   private trackerOf({ id, kind }: Place): string {
@@ -323,7 +379,12 @@ export class Owners {
 
   /** Learns which titles begin with an owner. `things` has the names of all projects and repositories. */
   private readLabels(own: readonly Thread[], things: ReadonlySet<string>) {
-    const lines = own.flatMap((thread) => labelsOf(thread).map((text) => ({ key: nameKey(text), text, thread, accounts: this.accountsOf(thread) })));
+    const positiveAccount = (id: string) => {
+      const place = this.work.places.get(id);
+      return (!place || place.scope === null ? this.accountAt.get(id) : this.workingOn(place)) || null;
+    };
+    const accountsAt = (thread: Thread) => this.placesOf(thread).map((places) => [...new Set(places.flatMap((id) => positiveAccount(id) ?? []))]).find(({ length }) => length) ?? [];
+    const lines = own.flatMap((thread) => labelsOf(thread).map((text) => ({ key: nameKey(text), text, thread, accounts: accountsAt(thread) })));
     const labelled = new Map<string, number>();
     for (const { accounts } of lines) for (const one of accounts) labelled.set(one, (labelled.get(one) ?? 0) + 1);
     const often = (texts: readonly string[]) => [...Map.groupBy(texts, (text) => text)].sort(([a, its], [b, others]) => others.length - its.length || (a < b ? -1 : 1));

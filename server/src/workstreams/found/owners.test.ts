@@ -252,4 +252,36 @@ describe('two owners', () => {
   it.each([['Northwind', 'northwind-labs', true], ['Acme', 'acme-health', true], ['PCC', 'patient-care-centre', true], ['Launch', 'lauder', false], ['Fabrikam', 'boiler-shop', false]])('%s and %s: %s', (one, other, expected) => {
     expect(isOneOwner(one.toLowerCase().split(' '), other.split('-'))).toBe(expected);
   });
+
+  it('requires positive single-owner evidence without elimination guesses, repo-slug matches, or mixed-PR threads', () => {
+    // Unowned Plane project when only one external account exists: findLeft guesses fl-care, positiveOwnerOf stays null.
+    const single = know(life([['fl-care/app', 'Booking']], [row('plane:planeProjects', 'Garden beds', null, [['GB-1', 'Plant herbs']])]));
+    expect(single.accountOf('Garden beds')).toBe('fl-care');
+    expect(single.owners.positiveOwnerOf(single.at('Garden beds'))).toBeNull();
+    // Conflicting known accounts are never joined by a repository slug.
+    const slug = know(life([['fl-care/contoso-export', 'Export'], ['contoso/returns', 'Returns']]));
+    expect(slug.owners.areOne(slug.at('contoso/returns'), slug.at('fl-care/contoso-export'))).toBe(false);
+    expect(slug.owners.areOthers(slug.at('contoso/returns'), slug.at('fl-care/contoso-export'))).toBe(true);
+    expect(slug.owners.positiveOwnerOf(slug.at('contoso/returns'))).toBe('contoso');
+    expect(slug.owners.positiveOwnerOf(slug.at('fl-care/contoso-export'))).toBe('fl-care');
+    // A loose thread with pull requests in two distinct external accounts has no single positive owner.
+    const mixedPr = know(facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('misc', 'Why is this slow?', { pulls: [['fl-care/app', 1, 'Speed'], ['contoso/shop', 1, 'Sync']] }),
+      ])],
+    }));
+    expect(mixedPr.owners.positiveOwnerOf(mixedPr.by('Why is this slow?'))).toBeNull();
+    // A project served only by the person's own repository does not inherit the client that owns the rest of the tracker.
+    const ownProject = know(life([
+      ['danareyes/garden', 'Plan beds', ['GAR-1', 'GAR-2', 'GAR-3']],
+      ['northwind/app', 'Northwind: App', ['APP-1', 'APP-2', 'APP-3', 'APP-4', 'APP-5', 'APP-6', 'APP-7', 'APP-8', 'APP-9', 'APP-10']],
+    ], [
+      row('plane:planeProjects', 'Garden', null, [['GAR-1', 'Beds'], ['GAR-2', 'Seeds'], ['GAR-3', 'Fence']]),
+      row('plane:planeProjects', 'App', null, Array.from({ length: 10 }, (_, i) => [`APP-${i + 1}`, `Task ${i + 1}`] as [string, string])),
+    ]));
+    expect(ownProject.owners.positiveOwnerOf(ownProject.at('Garden'))).toBeNull();
+    expect(ownProject.owners.positiveOwnerOf(ownProject.at('App'))).toBe('northwind');
+  });
 });

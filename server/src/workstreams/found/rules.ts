@@ -1192,16 +1192,16 @@ class Sorter {
       // Whose the place is, is a guess. When all work there is in one group, the thread is too.
       const isSaid = SAID.has(by) || (by === 'pattern' && !this.facts.ownWorkspaces) || this.isNamed(place);
       const [worked, another] = isSaid ? [] : new Set(groupsAt.get(place ?? '')?.map(({ key }) => key));
-      const isOther = () => {
+      const keepWorked = () => {
+        if (worked === rest) return false;
         const target = this.groups.all.get(worked!);
-        if (this.owners.accountOf(place ?? '') || target?.configured || target?.made) return false;
-        const its = { threads: [ref], places: [] };
-        const owner = this.owners.ownerOf(its);
-        if ((inGroup.get(worked!) ?? []).some(({ piece }) => (owner !== null && this.owners.ownerOf(piece) === owner) || this.owners.areOne(its, piece))) return false;
-        return (groupsAt.get(place ?? '') ?? []).some(({ piece }) => this.owners.areTwo(its, piece));
+        if (this.owners.accountOf(place ?? '') || target?.configured || target?.made) return true;
+        const owner = this.owners.positiveOwnerOf({ threads: [ref], places: [] });
+        return owner !== null && (inGroup.get(worked!) ?? []).some(({ piece }) => this.owners.positiveOwnerOf(piece) === owner);
       };
-      // What stands with the rest, or in a shared folder or personal repository, says nothing against a thread's own client.
-      const key = worked && !another ? (worked === rest || !this.owners.accountOf(place ?? '') ? homeOf(ref) : undefined) ?? (isOther() ? rest : worked)
+      const isOther = () => (groupsAt.get(place ?? '') ?? []).some(({ piece }) => this.owners.areTwo({ threads: [ref], places: [] }, piece));
+      // What stands with the rest, or in an unowned folder's group of another client, says nothing against a thread's own client.
+      const key = worked && !another ? (keepWorked() ? worked : homeOf(ref) ?? (isOther() ? rest : worked))
         : known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : homeOf(ref) ?? rest);
       if (!placed.has(ref) && !this.heads.get(key)?.includes(ref)) this.heads.set(key, [...(this.heads.get(key) ?? []), ref]);
     }

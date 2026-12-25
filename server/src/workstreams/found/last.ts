@@ -1,10 +1,10 @@
 import { Answering, follows, type PlanAnswer } from './answer.js';
-import type { Thread, Work, WorkFacts } from './facts.js';
+import { mayHold, type Thread, type Work, type WorkFacts } from './facts.js';
 import { Groups, likeness } from './groups.js';
 import { keysOf, placeKey, without } from './kept.js';
 import { thingsOf } from './lay.js';
 import { areAlike, keyWords, nameKey, partsOf } from './names.js';
-import { Owners, type OwnerFacts, type Things } from './owners.js';
+import { isOneOwner, Owners, type OwnerFacts, type Things } from './owners.js';
 import { isOpen, numbering, overTwo, owning, singly, type Asked, type AskedRow, type Numbered } from './question.js';
 import type { PlanAsked } from './plan.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
@@ -25,6 +25,8 @@ export interface LastList {
   unsent: readonly string[];
   /** Nothing in it is one with another owner's things without a tie. A list from before that was looked at does not have this. */
   byOwner?: true;
+  /** Hidden groups remembered after their rows finished while the group stays hidden: key, name, and row counts per positive owner. */
+  hiddenOwners?: readonly { key: string; name: string; owners: Readonly<Record<string, number>> }[];
 }
 
 /** What the person put before the title of a thread, and the group of T3 that they filed it in. */
@@ -86,11 +88,52 @@ class Placed {
 /** What to keep of what no plan has got, once this question about a list is answered. */
 export const unsentOf = (first: Unasked, work: Work, question: Pick<Numbered, 'rows' | 'groups'>, last: LastList | null): string[] => new Placed(work, last).left(first, question);
 
-/** What to keep of a list for the next look. */
-export function keeping(facts: OwnerFacts, work: Work, { groups, workstreams }: Sorted, unsent: readonly string[]): LastList {
-  const isOver = overTwo(new Owners(facts, work), work, workstreams);
+/** What to keep of a list for the next look. Preserves hidden groups' owner counts across answers while the group stays hidden. */
+export function keeping(
+  facts: OwnerFacts, work: Work, { groups, workstreams }: Sorted, unsent: readonly string[],
+  { last = null, hidden }: { last?: LastList | null; hidden?: ReadonlySet<string> } = {},
+): LastList {
+  const owners = new Owners(facts, work);
+  const isOver = overTwo(owners, work, workstreams);
+  const hiddenOwners = (() => {
+    if (!hidden?.size || !last) return undefined;
+    const nameOf = new Map([
+      ...(last.hiddenOwners ?? []).map(({ key, name }) => [key, name] as const),
+      ...last.groups.map(({ key, name }) => [key, name] as const),
+      ...groups.map(({ key, name }) => [key, name] as const),
+    ]);
+    const nowByGroup = new Map<string, Set<string>>();
+    for (const row of workstreams) {
+      if (!hidden.has(row.group)) continue;
+      const owner = owners.positiveOwnerOf(row);
+      if (owner !== null) nowByGroup.set(row.group, (nowByGroup.get(row.group) ?? new Set()).add(owner));
+    }
+    const wasByGroup = new Map<string, Map<string, number>>();
+    for (const row of last.workstreams) {
+      if (!hidden.has(row.group)) continue;
+      const owner = owners.positiveOwnerOf(row, true);
+      if (owner === null) continue;
+      const its = wasByGroup.get(row.group) ?? new Map<string, number>();
+      wasByGroup.set(row.group, its.set(owner, (its.get(owner) ?? 0) + 1));
+    }
+    const keptByGroup = new Map((last.hiddenOwners ?? []).map(({ key, owners: held }) => [key, held]));
+    const remembered: NonNullable<LastList['hiddenOwners']>[number][] = [];
+    for (const key of hidden) {
+      const name = nameOf.get(key);
+      if (!name) continue;
+      const active = nowByGroup.get(key);
+      const was = wasByGroup.get(key);
+      const prev = keptByGroup.get(key);
+      const merged = new Map<string, number>();
+      for (const [owner, count] of Object.entries(prev ?? {})) if (count > 0 && !active?.has(owner)) merged.set(owner, count);
+      for (const [owner, count] of was ?? []) if (count > 0 && !active?.has(owner)) merged.set(owner, count);
+      if (merged.size) remembered.push({ key, name, owners: Object.fromEntries(merged) });
+    }
+    return remembered.length ? remembered : undefined;
+  })();
   return {
     unsent, byOwner: true,
+    ...(hiddenOwners ? { hiddenOwners } : {}),
     said: Object.fromEntries([...work.threads.values()].filter(isOpen).map((thread) => [thread.ref, sayings(thread)] as const).filter(([, said]) => said.length)),
     groups: groups.map(({ key, name, threads }) => ({ key, name, threads })),
     workstreams: workstreams.map((row) => { const { name, namedBy, others, group, threads, places } = row; return { name, namedBy, others, group, threads, places, ...(isOver(row) ? { isOver: true } : {}) }; }),
@@ -110,6 +153,11 @@ class Matching {
 
   constructor(private readonly work: Work, private readonly last: LastList, private readonly namesOf: (group: string) => readonly string[]) {
     for (const row of last.workstreams) for (const key of new Set(keysOf(row))) this.rowsOf.set(key, [...(this.rowsOf.get(key) ?? []), row]);
+  }
+
+  /** The words of every name that a group is known by. */
+  names(group: string): readonly (readonly string[])[] {
+    return this.namesOf(group).map(keyWords);
   }
 
   /** The rows that had this. A repository that several of them shared says nothing. */
@@ -223,7 +271,10 @@ export interface LaidOver {
 export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, called = new Map() }: Pick<Asked, 'sorted' | 'hidden'> & Pick<PlanAsked, 'called'>, last: LastList): Slices<LaidOver> {
   const here = underOneName(found, last, { hidden, called });
   const given = [...called].map(([key, name]) => ({ key, name }));
-  const matching = new Matching(work, last, (group) => [...here.groups, ...last.groups, ...given].flatMap(({ key, name }) => (key === group ? name : [])));
+  const remembered = (last.hiddenOwners ?? []).filter(({ key }) => hidden.has(key) && !last.groups.some((group) => group.key === key))
+    .map(({ key, name }) => ({ key, name, threads: [] as string[] }));
+  const lastGroups = [...last.groups, ...remembered];
+  const matching = new Matching(work, last, (group) => [...here.groups, ...lastGroups, ...given].flatMap(({ key, name }) => (key === group ? name : [])));
   const owners = new Owners(facts, work);
   const sorted = besideTies(work, here, last, matching, owners);
   const asked = yield* numbering(work, { sorted, settled: () => undefined, hidden: new Set() });
@@ -262,50 +313,71 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   const ids = new Map([...asked.groups].map(([id, key]) => [key, id]));
   const idOf = (key: string) => ids.get(key) ?? `new ${key}`;
   // What the person filed under a group since then makes that the right one for the rest of it too.
-  const not = new Set([...last.groups.map(({ key }) => key), ...called.keys(), ...[...refiled].map(({ stream: { group } }) => group)]);
+  const not = new Set([...lastGroups.map(({ key }) => key), ...called.keys(), ...[...refiled].map(({ stream: { group } }) => group)]);
   const allGroups = new Groups(facts);
   const rests = [true, false].map((hasOthers) => allGroups.rest(hasOthers));
   const groupByKey = new Map(sorted.groups.map((group) => [group.key, group]));
   const eligible = new Set(sorted.groups.filter(({ key, configured }) => !configured && !not.has(key)).map(({ key }) => key));
   const byGroup = Map.groupBy([...was], ([{ stream }]) => stream.group);
   const now = Map.groupBy(was, ([, row]) => row);
-  // Every old row from the last answer with its current things (if open) plus stored things (if finished).
+  // Every old row from the last answer with its positive single owner (using current things if open, stored things if finished).
   const oldRows = last.workstreams.map((old) => {
     const matched = now.get(old)?.map(([{ stream }]) => stream) ?? [];
     const things: Things = {
       threads: [...old.threads, ...matched.flatMap(({ threads }) => threads)],
       places: [...old.places, ...matched.flatMap(({ places }) => places)],
     };
-    return { old, things };
+    return { old, owner: owners.positiveOwnerOf(things, true) };
   });
-  /** Whether `things` belongs to a single known owner matching `other`, never hiding a row that also has another known owner. */
-  const isOneOwner = (things: Pick<SortedWorkstream, 'threads' | 'places'>, other: Things) => {
-    const owner = owners.ownerOf(things);
-    if (owner !== null && owners.ownerOf(other) === owner) return true;
-    if (!owners.areOne(things, other)) return false;
-    const known = singly(work, things).filter((one) => owners.of(one).size > 0);
-    return !known.some((one, i) => known.slice(i + 1).some((two) => owners.areOthers(one, two)));
+  /** Whether both things positively belong to the exact same single owner. */
+  const sameOwner = (a: Things, b: Things) => {
+    const owner = owners.positiveOwnerOf(a);
+    return owner !== null && owners.positiveOwnerOf(b) === owner;
   };
-  /** Whether the person (or their settings file) filed these things into `group` themselves. */
-  const isFiledIn = (threads: readonly string[], places: readonly PlaceShare[], group: string, matchedOld: readonly LastRow[]) => {
-    if (rests.includes(group)) return false;
+  /** Whether the person (or their settings file) explicitly filed these things into `group` themselves (checked even for Personal/Work). */
+  const isFiledIn = (threads: readonly string[], places: readonly PlaceShare[], group: string, owner: string, matchedOld: readonly LastRow[]) => {
     if (places.some(({ id }) => work.places.get(id)?.setting === group)) return true;
+    const names = matching.names(group);
+    const oldSaid = new Set(matchedOld.flatMap((old) => old.threads.flatMap((ref) => last.said[ref] ?? [])));
+    const ownerNames = [...owners.namesOf(owner), ...owners.productsOf(owner)].map(keyWords);
+    const open = threads.flatMap((ref) => work.threads.get(ref) ?? []).filter(isOpen);
+    const matchesGroup = (text: string) => !oldSaid.has(text) && names.some((name) => likeness(name, text.split(' ')) > 0);
+    if (open.some(({ title, group: t3 }) => {
+      const filed = nameKey(t3 ?? '');
+      if (filed && matchesGroup(filed)) return true;
+      const area = nameKey(partsOf(title).area ?? '');
+      return Boolean(area && !ownerNames.some((name) => isOneOwner(name, area.split(' '))) && matchesGroup(area));
+    })) return true;
+    if (rests.includes(group)) return false;
     const target = groupByKey.get(group);
-    if (facts.ownWorkspaces && target?.configured) return true;
-    return matchedOld.length > 0 && matchedOld.every((old) => matching.isRefiled(threads, group, old));
+    return Boolean(facts.ownWorkspaces && target?.configured);
   };
   /**
-   * One rule for hidden owners: a new row or loose thread of a known owner whose old rows all stand in hidden groups
-   * goes to the hidden group that has most of them, whatever group the rules have it in, unless the person filed it there.
+   * One strict rule for hidden owners: a new row or loose thread positively belonging to a single owner whose old rows
+   * all stand in hidden groups goes to the hidden group with most of them, unless explicitly filed or isolated.
    */
   const hiddenHome = (things: Pick<SortedWorkstream, 'threads' | 'places'>, group: string): string | undefined => {
-    if (!hidden.size || hidden.has(group)) return undefined;
-    const mine = oldRows.filter(({ things: other }) => isOneOwner(things, other)).map(({ old }) => old);
-    if (!mine.length || !mine.every(({ group: key }) => hidden.has(key))) return undefined;
-    if (isFiledIn(things.threads, things.places, group, mine)) return undefined;
-    const [most] = [...Map.groupBy(mine, ({ group: key }) => key)]
-      .sort(([a, its], [b, others]) => others.length - its.length || (a < b ? -1 : 1));
-    return most?.[0];
+    if (!hidden.size || work.apart.has(group)) return undefined;
+    const owner = owners.positiveOwnerOf(things);
+    if (owner === null) return undefined;
+    const counts = new Map<string, number>();
+    const mine: LastRow[] = [];
+    for (const { old, owner: oldOwner } of oldRows) {
+      if (oldOwner !== owner) continue;
+      mine.push(old);
+      counts.set(old.group, (counts.get(old.group) ?? 0) + 1);
+    }
+    for (const { key, owners: held } of last.hiddenOwners ?? []) {
+      if (hidden.has(key) && !counts.has(key) && (held[owner] ?? 0) > 0) counts.set(key, held[owner]);
+    }
+    if (!counts.size || ![...counts.keys()].every((key) => hidden.has(key))) return undefined;
+    if (isFiledIn(things.threads, things.places, group, owner, mine)) return undefined;
+    const [most] = [...counts].sort(([a, its], [b, others]) => others - its || Number(b === group) - Number(a === group) || (a < b ? -1 : 1));
+    const to = most?.[0];
+    if (!to || to === group || work.apart.has(to)) return undefined;
+    if (!things.places.every(({ id }) => mayHold(work, to, id))) return undefined;
+    if (!things.threads.every((ref) => mayHold(work, to, work.threads.get(ref)?.place ?? null))) return undefined;
+    return to;
   };
   const majorityOf = (key: string, entries: readonly [AskedRow, LastRow][]) => {
     const [most, its] = [...Map.groupBy(entries, ([, { group }]) => group)].find(([, { length }]) => length * 2 > entries.length) ?? [];
@@ -321,13 +393,13 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
     if (!eligible.has(key)) return undefined;
     const entries = byGroup.get(key) ?? [];
     if (!entries.length) return undefined;
-    const own = entries.filter(([old]) => isOneOwner(row.stream, old.stream));
+    const own = entries.filter(([old]) => sameOwner(row.stream, old.stream));
     // Follow old rows of the same owner first; when those have no majority, fall back to all rows if that group is visible.
     const ownPlan = own.length ? majorityOf(key, own) : undefined;
     const allPlan = ownPlan ? undefined : majorityOf(key, entries);
     const fitsAll = allPlan && !hidden.has(allPlan.to) && !allPlan.was.some((old) => {
-      if (isOneOwner(row.stream, old.stream)) return false;
-      const hasOwn = allPlan.was.some((one) => isOneOwner(row.stream, one.stream));
+      if (sameOwner(row.stream, old.stream)) return false;
+      const hasOwn = allPlan.was.some((one) => sameOwner(row.stream, one.stream));
       return (owners.of(old.stream).size > 0 || !hasOwn) && owners.areTwo(row.stream, old.stream);
     });
     const plan = ownPlan ?? (fitsAll ? allPlan : undefined);
@@ -347,20 +419,19 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
     return row.namedBy === 'plan' || !names.length || (names.length > 1 && names.includes(nameKey(row.name))) ? row.name : '';
   };
   const answer: PlanAnswer = {
-    groups: last.groups.map(({ key, name }) => ({ id: idOf(key), name })),
+    groups: lastGroups.map(({ key, name }) => ({ id: idOf(key), name })),
     // Of two that have one name the first keeps it, and what the person took out of the list stands last.
     workstreams: [
       ...last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its, ...(row.isOver ? { letIn: new Set(keysOf(row)) } : {}) }] : []; }),
       ...came.map(({ row: { id }, to }) => ({ name: '', group: idOf(to), has: [id] })),
     ],
   };
-  const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));
-  const { sorted: rawLaid, said, apart, from } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...last.groups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
+  const stood = new Map(lastGroups.map(({ key }) => [idOf(key), key]));
+  const { sorted: rawLaid, said, apart, from } = yield* new Answering(facts, work, sorted, asked, answer, { groups: [...lastGroups, ...given], stood, hidden, given: new Set(called.keys()) }).result();
   const laid = (() => {
     if (!hidden.size) return rawLaid;
     const movedThreads = new Map<string, string[]>();
     const groups = rawLaid.groups.map((group) => {
-      if (hidden.has(group.key)) return { ...group, threads: [...group.threads] };
       const kept: string[] = [];
       for (const ref of group.threads) {
         const place = work.threads.get(ref)?.place ?? null;
@@ -377,7 +448,7 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
     }
     if (!movedThreads.size && [...homes].every(([id, home]) => rawLaid.homes.get(id) === home)) return rawLaid;
     const byKey = new Map(groups.map((group) => [group.key, group]));
-    const lastNames = new Map(last.groups.map(({ key, name }) => [key, name]));
+    const lastNames = new Map(lastGroups.map(({ key, name }) => [key, name]));
     for (const [to, refs] of movedThreads) {
       const existing = byKey.get(to);
       if (existing) existing.threads.push(...refs);

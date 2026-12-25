@@ -258,10 +258,11 @@ describe('a second look', () => {
       }],
     };
     const hidden = new Set([result.last!.groups.find(({ name }) => name === 'Clinics')!.key]);
-    const { list, question } = await askPlan(grown, () => null, { last: result.last, hidden, ask: silent });
+    const { list, question } = await askPlan(grown, () => null, { last: result.last, hidden });
     // New fl-care repo goes into hidden "Clinics", never into a visible "Fl care" group, and nothing of it goes to the plan.
     expect(list).toEqual({ Clinics: ['Alerts', 'Billing', 'Booking', 'Wiki'], Personal: ['Lamps'] });
-    expect(question).toBe('');
+    expect(question).not.toContain('Alerts');
+    expect(question).not.toContain('fl-care');
     // An unowned project in a shared tracker must NOT be swallowed into the hidden group.
     const withUnowned = {
       ...base,
@@ -298,12 +299,13 @@ describe('a second look', () => {
     };
     const clinicsKey = result.last!.groups.find(({ name }) => name === 'Clinics')!.key;
     const hidden = new Set([clinicsKey]);
-    const afterHidden = await askPlan(grown, () => null, { last: result.last, hidden, ask: silent });
+    const afterHidden = await askPlan(grown, () => null, { last: result.last, hidden });
     const alerts = afterHidden.rules.workstreams.find(({ name }) => name === 'Alerts')!;
     expect(new Owners(grown, afterHidden.work).ownerOf(alerts)).toBeNull();
     expect(afterHidden.list).toEqual({ Clinics: ['Alerts', 'Billing', 'Booking', 'Wiki'], Personal: ['Shop'] });
     expect(afterHidden.sorted.groups.find(({ key }) => key === clinicsKey)!.threads).toEqual(['Studio:fl-loose']);
-    expect(afterHidden.question).toBe('');
+    expect(afterHidden.question).not.toContain('Alerts');
+    expect(afterHidden.question).not.toContain('fl-care');
     // A project nobody is known for in the same shared tracker still stays out of hidden Clinics.
     const withUnowned = { ...grown, board: [...grown.board, row('plane:planeProjects', 'Side notes', null, [['SN-1', 'Jot it down']])] };
     const afterUnowned = await askPlan(withUnowned, () => null, { last: result.last, hidden, ask: silent });
@@ -352,7 +354,7 @@ describe('a second look', () => {
     expect(visible.list).toEqual({ Clinics: ['Alpha', 'App', 'Beta', 'Epsilon'], Retail: ['Core', 'Delta', 'Gamma'], Personal: ['Lamps'] });
     // With Retail hidden: Delta joins hidden Retail (never leaks into a visible "Migration" group or Clinics).
     const retailKey = result.last!.groups.find(({ name }) => name === 'Retail')!.key;
-    const hidden = await askPlan(grown, () => null, { last: result.last, hidden: new Set([retailKey]), ask: silent });
+    const hidden = await askPlan(grown, () => null, { last: result.last, hidden: new Set([retailKey]) });
     expect(hidden.list).toEqual({ Clinics: ['Alpha', 'App', 'Beta', 'Epsilon'], Retail: ['Core', 'Delta', 'Gamma'], Personal: ['Lamps'] });
     expect(hidden.question).not.toContain('Delta');
 
@@ -369,10 +371,16 @@ describe('a second look', () => {
     expect(kept.last!.groups.some(({ key }) => key === 'found:migration')).toBe(true);
     const grownKept = { ...keptMigration, board: [...keptMigration.board, row('linear:linearProjects', 'Delta', 'Migration', [['BS-5', 'Five']])] };
     const retailKept = kept.last!.groups.find(({ name }) => name === 'Retail')!.key;
-    const afterKept = await askPlan(grownKept, () => null, { last: kept.last, hidden: new Set([retailKept]), ask: silent });
+    const afterKept = await askPlan(grownKept, () => null, { last: kept.last, hidden: new Set([retailKept]) });
     expect(afterKept.list.Retail).toEqual(['Core', 'Delta', 'Gamma']);
     expect(afterKept.list.Migration).toEqual(['Shared notes']);
     expect(afterKept.question).not.toContain('Delta');
+    // Even when BOTH Migration and Retail are hidden, Delta joins Retail (where boiler-shop's rows live) instead of staying split in Migration.
+    const migrationKept = kept.last!.groups.find(({ name }) => name === 'Migration')!.key;
+    const bothHidden = await askPlan(grownKept, () => null, { last: kept.last, hidden: new Set([migrationKept, retailKept]) });
+    expect(bothHidden.list.Retail).toEqual(['Core', 'Delta', 'Gamma']);
+    expect(bothHidden.list.Migration).toEqual(['Shared notes']);
+    expect(bothHidden.question).not.toContain('Delta');
   });
 
   it('hides new rows and loose threads of a fully hidden owner even across ties, finished rows, and Personal, unless filed by the person', async () => {
@@ -396,10 +404,11 @@ describe('a second look', () => {
       machines: [{ ...splitMac, projects: [...splitMac.projects, project('ret', 'returns', 'contoso/returns')], threads: [...splitMac.threads, thread('ret', 'Returns', { made: 2 })] }],
     };
     const bothHidden = new Set(splitRes.last!.groups.filter(({ name }) => name === 'Old shop' || name === 'New shop').map(({ key }) => key));
-    const afterTie = await askPlan(splitGrown, () => null, { last: splitRes.last, hidden: bothHidden, ask: silent });
+    const afterTie = await askPlan(splitGrown, () => null, { last: splitRes.last, hidden: bothHidden });
     expect(afterTie.list.Contoso).toBeUndefined();
     expect([...(afterTie.list['Old shop'] ?? []), ...(afterTie.list['New shop'] ?? [])].sort()).toEqual(['Carts', 'Catalog', 'Orders', 'Returns', 'Search']);
-    expect(afterTie.question).toBe('');
+    expect(afterTie.question).not.toContain('Returns');
+    expect(afterTie.question).not.toContain('contoso');
     // With nothing hidden, a 2-to-2 tie keeps Returns in Contoso.
     const tieVisible = await askPlan(splitGrown, () => null, { last: splitRes.last, ask: silent });
     expect(tieVisible.list.Contoso).toEqual(['Returns']);
@@ -433,13 +442,15 @@ describe('a second look', () => {
         ],
       }],
     };
-    const afterShrunk = await askPlan(shrunk, () => null, { last: clinicRes.last, hidden: new Set([clinicsKey]), ask: silent });
+    const afterShrunk = await askPlan(shrunk, () => null, { last: clinicRes.last, hidden: new Set([clinicsKey]) });
     expect(afterShrunk.rules.workstreams.find(({ name }) => name === 'Alerts')!.group).toBe('personal');
     expect(afterShrunk.list).toEqual({ Clinics: ['Alerts', 'Billing'], Contoso: ['Shop', 'Site'] });
     expect(afterShrunk.sorted.groups.find(({ key }) => key === clinicsKey)!.threads).toEqual(['Studio:fl-loose']);
     expect(afterShrunk.sorted.groups.find(({ name }) => name === 'Personal')?.threads ?? []).toEqual([]);
     expect(afterShrunk.sorted.homes.get('repository:github.com/fl-care/fl-care')).toBe(clinicsKey);
-    expect(afterShrunk.question).toBe('');
+    expect(afterShrunk.question).not.toContain('Alerts');
+    expect(afterShrunk.question).not.toContain('fl-care');
+    expect(afterShrunk.question).not.toContain('Why is it so slow?');
     // With nothing hidden, Alerts stays in Personal (no visible row changes group).
     const shrunkVisible = await askPlan(shrunk, () => null, { last: clinicRes.last, ask: silent });
     expect(shrunkVisible.list.Personal).toEqual(['Alerts']);
@@ -457,10 +468,11 @@ describe('a second look', () => {
         ],
       }],
     };
-    const afterDone = await askPlan(allFinished, () => null, { last: clinicRes.last, hidden: new Set([clinicsKey]), ask: silent });
+    const afterDone = await askPlan(allFinished, () => null, { last: clinicRes.last, hidden: new Set([clinicsKey]) });
     expect(afterDone.sorted.groups.find(({ key }) => key === clinicsKey)!.threads).toEqual(['Studio:fl-loose']);
     expect(afterDone.sorted.groups.find(({ name }) => name === 'Personal')?.threads ?? []).toEqual([]);
-    expect(afterDone.question).toBe('');
+    expect(afterDone.question).not.toContain('Why is it so slow?');
+    expect(afterDone.question).not.toContain('fl-care');
     // Unless the person explicitly filed the new row into a visible group themselves.
     const filedOut = {
       ...shrunk,
@@ -471,6 +483,170 @@ describe('a second look', () => {
     };
     const afterFiled = await askPlan(filedOut, () => null, { last: clinicRes.last, hidden: new Set([clinicsKey]), ask: silent });
     expect(afterFiled.list.Hobby).toEqual(['Alerts']);
+
+    // Finding 7: even after all Clinics rows finish and a plan sorts unrelated visible work (twice), later fl-care/alerts still goes into hidden Clinics.
+    const withVisibleNew = {
+      ...allFinished,
+      machines: [{
+        ...allFinished.machines[0],
+        projects: [...allFinished.machines[0].projects, project('s3', 'returns', 'contoso/returns')],
+        threads: [...allFinished.machines[0].threads, thread('s3', 'Contoso: Returns', { made: 2 })],
+      }],
+    };
+    const afterAnswer1 = await askPlan(withVisibleNew, (ids) => ids.same(), { last: clinicRes.last, hidden: new Set([clinicsKey]) });
+    expect(afterAnswer1.result.plan).not.toBeNull();
+    expect(afterAnswer1.result.last!.workstreams.some(({ group }) => group === clinicsKey)).toBe(false);
+    expect(afterAnswer1.result.last!.hiddenOwners?.some(({ key, owners }) => key === clinicsKey && owners['fl-care'] === 3)).toBe(true);
+    const withVisibleNew2 = {
+      ...withVisibleNew,
+      machines: [{
+        ...withVisibleNew.machines[0],
+        projects: [...withVisibleNew.machines[0].projects, project('s4', 'checkout', 'contoso/checkout')],
+        threads: [...withVisibleNew.machines[0].threads, thread('s4', 'Contoso: Checkout', { made: 1 })],
+      }],
+    };
+    const afterAnswer2 = await askPlan(withVisibleNew2, (ids) => ids.same(), { last: afterAnswer1.result.last, hidden: new Set([clinicsKey]) });
+    expect(afterAnswer2.result.plan).not.toBeNull();
+    const alertsLater = {
+      ...withVisibleNew2,
+      machines: [{
+        ...withVisibleNew2.machines[0],
+        projects: [...withVisibleNew2.machines[0].projects, project('d', 'alerts', 'fl-care/alerts')],
+        threads: [...withVisibleNew2.machines[0].threads, thread('d', 'Alerts', { made: 1 })],
+      }],
+    };
+    const afterAlertsHidden = await askPlan(alertsLater, () => null, { last: afterAnswer2.result.last, hidden: new Set([clinicsKey]) });
+    expect(afterAlertsHidden.list.Clinics).toEqual(['Alerts']);
+    expect(afterAlertsHidden.list.Personal).toBeUndefined();
+    expect(afterAlertsHidden.question).not.toContain('Alerts');
+    expect(afterAlertsHidden.question).not.toContain('fl-care');
+    // When Clinics is un-hidden again, Alerts stays visible where the rules put it.
+    const afterAlertsShown = await askPlan(alertsLater, () => null, { last: afterAnswer2.result.last, hidden: new Set(), ask: silent });
+    expect(afterAlertsShown.list.Personal).toEqual(['Alerts']);
+    expect(afterAlertsShown.list.Clinics).toBeUndefined();
+  });
+
+  it('never hides unowned trackers, repo-slug false matches, mixed-PR loose threads, or threads explicitly filed in Personal', async () => {
+    // 1. Only fl-care as external account, hidden in Clinics: an unowned Plane project "Garden beds" stays visible (no findLeft hiding).
+    const singleAccount = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'wiki', 'fl-care/wiki'), project('c', 'billing', 'fl-care/billing'), project('x', 'lamps', 'danareyes/lamps'),
+      ], [
+        thread('a', 'Booking', { made: 20 }), thread('b', 'Wiki', { made: 20 }), thread('c', 'Billing', { made: 20 }), thread('x', 'Lamps', { made: 20, pinned: true }),
+      ])],
+    });
+    const { result: singleRes } = await askPlan(singleAccount, (ids) => but(ids, ['Booking', 'Wiki', 'Billing'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const singleClinics = singleRes.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const withGarden = { ...singleAccount, board: [row('plane:planeProjects', 'Garden beds', null, [['GB-1', 'Plant herbs']])] };
+    const afterGarden = await askPlan(withGarden, () => null, { last: singleRes.last, hidden: new Set([singleClinics]) });
+    expect(afterGarden.list.Clinics).toEqual(['Billing', 'Booking', 'Wiki']);
+    expect(afterGarden.list.Personal).toEqual(['Garden beds', 'Lamps']);
+    expect(afterGarden.question).toContain('Garden beds');
+
+    // 2. fl-care/contoso-export in hidden Clinics must not swallow the first Contoso row in contoso/returns.
+    const slugBase = facts({
+      machines: [machine('Studio', [
+        project('e', 'contoso-export', 'fl-care/contoso-export'), project('b', 'billing', 'fl-care/billing'), project('x', 'lamps', 'danareyes/lamps'),
+      ], [
+        thread('e', 'Export', { made: 20 }), thread('b', 'Billing', { made: 20 }), thread('x', 'Lamps', { made: 20, pinned: true }),
+      ])],
+    });
+    const { result: slugRes } = await askPlan(slugBase, (ids) => but(ids, ['Export', 'Billing'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const slugClinics = slugRes.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const [slugMac] = slugBase.machines;
+    const withReturns = {
+      ...slugBase,
+      machines: [{ ...slugMac, projects: [...slugMac.projects, project('r', 'returns', 'contoso/returns')], threads: [...slugMac.threads, thread('r', 'Returns', { made: 2, pinned: true })] }],
+    };
+    const afterReturns = await askPlan(withReturns, () => null, { last: slugRes.last, hidden: new Set([slugClinics]) });
+    expect(afterReturns.list.Clinics).toEqual(['Billing', 'Export']);
+    expect(afterReturns.list.Work).toEqual(['Lamps', 'Returns']);
+    expect(afterReturns.question).toContain('Returns');
+
+    // 3. Loose thread in a shared folder with PRs in BOTH fl-care/app and contoso/shop stays visible (not hidden in Clinics).
+    const [singleMac] = singleAccount.machines;
+    const withMixedLoose = {
+      ...singleAccount,
+      machines: [{
+        ...singleMac,
+        projects: [...singleMac.projects, project('s', 'shop', 'contoso/shop'), project('misc', 'projects')],
+        threads: [...singleMac.threads, thread('misc', 'Why is this slow?', { id: 'mixed-loose', made: 1, pulls: [['fl-care/app', 1, 'Speed'], ['contoso/shop', 1, 'Sync']] })],
+      }],
+    };
+    const afterMixedLoose = await askPlan(withMixedLoose, () => null, { last: singleRes.last, hidden: new Set([singleClinics]), ask: silent });
+    expect(afterMixedLoose.sorted.groups.find(({ key }) => key === singleClinics)!.threads).toEqual([]);
+    expect(afterMixedLoose.sorted.groups.find(({ name }) => name === 'Personal')!.threads).toEqual(['Studio:mixed-loose']);
+
+    // 4. Loose thread with only the fl-care PR, explicitly filed in built-in Personal in T3, stays in Personal; without that filing it goes to hidden Clinics.
+    const withFiledPersonal = {
+      ...singleAccount,
+      machines: [{
+        ...singleMac,
+        projects: [...singleMac.projects, project('misc', 'projects')],
+        threads: [...singleMac.threads, thread('misc', 'Why is this slow?', { id: 'filed-personal', made: 1, group: 'Personal', pulls: [['fl-care/app', 1, 'Speed']] })],
+      }],
+    };
+    const afterFiledPersonal = await askPlan(withFiledPersonal, () => null, { last: singleRes.last, hidden: new Set([singleClinics]), ask: silent });
+    expect(afterFiledPersonal.sorted.groups.find(({ name }) => name === 'Personal')!.threads).toEqual(['Studio:filed-personal']);
+    expect(afterFiledPersonal.sorted.groups.find(({ key }) => key === singleClinics)!.threads).toEqual([]);
+    const withUnfiledLoose = {
+      ...singleAccount,
+      machines: [{
+        ...singleMac,
+        projects: [...singleMac.projects, project('misc', 'projects')],
+        threads: [...singleMac.threads, thread('misc', 'Why is this slow?', { id: 'unfiled-loose', made: 1, pulls: [['fl-care/app', 1, 'Speed']] })],
+      }],
+    };
+    const afterUnfiledLoose = await askPlan(withUnfiledLoose, () => null, { last: singleRes.last, hidden: new Set([singleClinics]), ask: silent });
+    expect(afterUnfiledLoose.sorted.groups.find(({ key }) => key === singleClinics)!.threads).toEqual(['Studio:unfiled-loose']);
+    expect(afterUnfiledLoose.sorted.groups.find(({ name }) => name === 'Personal')?.threads ?? []).toEqual([]);
+
+    // 5. Explicit settings choice for Personal keeps a place in Personal, and an isolated hidden workspace never pulls in or gives away rows across its border.
+    const isoBase = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('secret', 'Secret', { githubOrgs: ['fl-care'], isolated: true }),
+        workspace('home', 'Personal', { githubRepos: ['danareyes/shared'], fallback: true }),
+      ],
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'wiki', 'fl-care/wiki'), project('sh', 'shared', 'danareyes/shared'),
+      ], [
+        thread('a', 'Booking', { made: 20 }), thread('b', 'Wiki', { made: 20 }),
+      ])],
+    });
+    const { result: isoRes } = await askPlan(isoBase, (ids) => ids.same());
+    const [isoMac] = isoBase.machines;
+    const withLooseOutside = {
+      ...isoBase,
+      machines: [{ ...isoMac, threads: [...isoMac.threads, thread('sh', 'Why is this slow?', { id: 'outside-loose', made: 1, pulls: [['fl-care/app', 1, 'Speed']] })] }],
+    };
+    const afterIso = await askPlan(withLooseOutside, () => null, { last: isoRes.last, hidden: new Set(['secret']), ask: silent });
+    expect(afterIso.list.Secret).toEqual(['Booking', 'Wiki']);
+    expect(afterIso.list.Personal).toEqual(['Shared']);
+    expect(afterIso.sorted.groups.find(({ key }) => key === 'secret')?.threads ?? []).toEqual([]);
+    // Also a new row in a hidden isolated workspace stays put even when all old rows of its owner stand in another hidden group.
+    const isoLeaveBase = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('secret', 'Secret', { githubRepos: ['fl-care/vault'], isolated: true }),
+        workspace('home', 'Personal', { fallback: true }),
+      ],
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'wiki', 'fl-care/wiki'),
+      ], [
+        thread('a', 'Booking', { made: 20 }), thread('b', 'Wiki', { made: 20 }),
+      ])],
+    });
+    const { result: isoLeaveRes } = await askPlan(isoLeaveBase, (ids) => but(ids, ['Booking', 'Wiki'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const isoClinics = isoLeaveRes.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const [isoLeaveMac] = isoLeaveBase.machines;
+    const withVault = {
+      ...isoLeaveBase,
+      machines: [{ ...isoLeaveMac, projects: [...isoLeaveMac.projects, project('v', 'vault', 'fl-care/vault')], threads: [...isoLeaveMac.threads, thread('v', 'Vault', { made: 2 })] }],
+    };
+    const afterIsoLeave = await askPlan(withVault, () => null, { last: isoLeaveRes.last, hidden: new Set(['secret', isoClinics]), ask: silent });
+    expect(afterIsoLeave.list.Secret).toEqual(['Vault']);
+    expect(afterIsoLeave.list.Clinics).toEqual(['Booking', 'Wiki']);
   });
 
   it('never hides a row joined to a hidden client when another client is known in it too', async () => {

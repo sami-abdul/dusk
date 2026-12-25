@@ -877,6 +877,25 @@ describe('groups', () => {
       ])],
     });
     expect(sortByRules(personMade).groups.find(({ name }) => name === 'Agency')!.threads).toEqual(['Studio:fab-loose']);
+
+    // Even when Fabrikam also has its own listed group, the loose thread stays in person-made Agency.
+    const personMadeWithFabrikam = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('w', 'wiki', 'fabrikam-labs/wiki'), project('b', 'billing', 'fabrikam-labs/billing'),
+        project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Booking', { made: 20 }),
+        thread('w', 'Fabrikam: Wiki', { made: 20 }),
+        thread('b', 'Fabrikam: Billing', { made: 20 }),
+        thread('c', 'Shop', { made: 20, group: 'Agency' }),
+        thread('misc', 'Menu', { made: 20, group: 'Agency', pulls: [['contoso/shop', 1, 'Menu layout']] }),
+        thread('misc', 'Why is this slow?', { id: 'fab-loose', made: 1, pulls: [['fabrikam-labs/app', 1, 'Speed up']] }),
+      ])],
+    });
+    const outMade = sortByRules(personMadeWithFabrikam);
+    expect(outMade.groups.some(({ name }) => name === 'Fabrikam')).toBe(true);
+    expect(outMade.groups.find(({ name }) => name === 'Agency')!.threads).toEqual(['Studio:fab-loose']);
+    expect(outMade.groups.find(({ name }) => name === 'Fabrikam')!.threads).toEqual([]);
   });
 
   it('never duplicate Website 2 or produce Website 2 2 when a numbered row ranks first', () => {
