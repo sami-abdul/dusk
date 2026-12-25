@@ -263,6 +263,7 @@ function QueueList({
   activeCardId,
   hidden,
   selectMode,
+  above,
   empty,
   emptyLine,
   row,
@@ -278,6 +279,8 @@ function QueueList({
   /** On a tablet the open card stands in place of the list. */
   hidden: boolean;
   selectMode: boolean;
+  /** Stands before the cards and scrolls with them. */
+  above: ReactNode;
   empty: ReactNode;
   emptyLine: string | undefined;
   row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
@@ -378,6 +381,7 @@ function QueueList({
       onScroll={keepPlace}
       className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
     >
+      {above}
       {cards.length === 0 ? (
         empty || (
           <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
@@ -472,6 +476,8 @@ export interface InboxQueueProps {
   onSelectAll: (all: boolean) => void;
   onBatch: (to: CardStatus, snoozedUntil?: string) => void;
   onOpenCard: (id: string) => void;
+  /** Stands before the cards and scrolls with them. */
+  above?: ReactNode;
 }
 
 /** The left pane: what needs the operator, most pressing first. */
@@ -503,6 +509,7 @@ export function InboxQueue({
   onSelectAll,
   onBatch,
   onOpenCard,
+  above,
 }: InboxQueueProps) {
   const outboxBadges = useOutboxBadges();
   const touch = useFinger();
@@ -730,6 +737,7 @@ export function InboxQueue({
           activeCardId={activeCardId}
           hidden={hiddenOnMobile}
           selectMode={selectMode}
+          above={above}
           empty={empty}
           emptyLine={emptyLine}
           row={row}

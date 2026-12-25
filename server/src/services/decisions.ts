@@ -1,4 +1,4 @@
-import { ALL_ANSWERED, asksTwice, PLAIN_ANSWERS, type AskItem, type AskRead } from '@dusk/shared/types';
+import { ALL_ANSWERED, asksTwice, PLAIN_ANSWERS, type AskItem, type AskRead, type Needed } from '@dusk/shared/types';
 import {
   hashDecisionItem,
   itemPrefix,
@@ -14,7 +14,9 @@ import {
 } from '@dusk/shared/decisions';
 import { dueItems, isPutOff } from '@dusk/shared/sorting';
 import { laterDay } from '../answers/question.js';
+import { allItems, asksOf, laidOn } from '../asks/laid.js';
 import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
+import { cardDeadline } from '../collectors/deadlines.js';
 import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
 import { hasMaskedLink, matchesCleanedMaskedText, stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
 import { endOfPersonDay, personClock, personToday } from '../person-time.js';
@@ -113,8 +115,8 @@ export function showedAll(before: readonly OnCard[], now: readonly OnCard[]): bo
 }
 
 /**
- * What the person did with each question of a card. `previousItems`: the questions it had until now. `isSameText`: the message has the
- * text that they saw on it, and only the rules read it another way.
+ * What the person did with each question of a card, also with those that only a plan found. `previousItems`: the questions it had
+ * until now. `isSameText`: the message has the text that they saw on it, and only the rules read it another way.
  */
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
@@ -131,22 +133,25 @@ export function extractDecisionProgress(
   if ((state?.askMessageId ?? null) !== progress.askMessageId) return progress;
   const entries = state?.items ?? (raw as Record<string, StoredAnsweredDecision>);
 
+  const items = allItems(card);
   const remapping = previousItems !== card.items;
-  const prevHashes = remapping ? previousItems.map((item) => hashDecisionItem(item)) : null;
-  const nextHashes = card.items.map((item) => hashDecisionItem(item));
+  const before = remapping ? allItems({ ...card, items: previousItems }) : items;
+  const prevHashes = remapping ? before.map((item) => hashDecisionItem(item)) : null;
+  const nextHashes = items.map((item) => hashDecisionItem(item));
   const prevHashCounts = new Map<string, number>();
   const nextHashCounts = new Map<string, number>();
   if (remapping && prevHashes) {
     for (const h of prevHashes) prevHashCounts.set(h, (prevHashCounts.get(h) ?? 0) + 1);
     for (const h of nextHashes) nextHashCounts.set(h, (nextHashCounts.get(h) ?? 0) + 1);
   }
-  const places = remapping && isSameText ? placesBefore(previousItems, card.items) : [];
+  const [was, is] = [before, items].map((all) => all.filter(({ after }) => after === undefined));
+  const places = remapping && isSameText ? placesBefore(was, is) : [];
 
-  for (let i = 0; i < card.items.length; i++) {
+  for (let i = 0; i < items.length; i++) {
     const expectedHash = nextHashes[i];
     let srcIdx = i;
     if (remapping && prevHashes) {
-      if (previousItems[i] && prevHashes[i] === expectedHash) {
+      if (before[i] && prevHashes[i] === expectedHash) {
         srcIdx = i;
       } else if (prevHashCounts.get(expectedHash) === 1 && nextHashCounts.get(expectedHash) === 1) {
         // Carry over saved receipts and deferral revisions when parser cleanup removes an
@@ -164,13 +169,13 @@ export function extractDecisionProgress(
     if (moved?.itemHash === storedHash) (progress.moved ??= {})[i] = { ...moved, itemHash: expectedHash };
     const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
-    const legacyHash = legacyHashDecisionItem(previousItems[srcIdx] ?? card.items[i]);
+    const legacyHash = legacyHashDecisionItem(before[srcIdx] ?? items[i]);
     if (stored?.itemHash && stored.itemHash !== storedHash && stored.itemHash !== legacyHash) {
       continue;
     }
     // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
-    const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
-    if (stored?.choice === 'default' && storedHash === expectedHash && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
+    const step = items[i].hasDefault && proposedDefaultAction(items[i].defaultAction);
+    if (stored?.choice === 'default' && storedHash === expectedHash && !step && stored.text !== (ownDefault(items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored && state?.held?.[srcIdx] === revision) (progress.held ??= {})[i] = revision!;
     if (!stored || typeof stored !== 'object') {
@@ -182,39 +187,73 @@ export function extractDecisionProgress(
     progress.items[i] = {
       ...stored,
       itemHash: expectedHash,
-      itemNumber: card.items[i].itemNumber ?? i + 1,
+      itemNumber: shownNumber(items[i], i) ?? i + 1,
     };
   }
   return progress;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** A day as a deadline, also one from which on the person is needed. */
+function asDeadline({ day, at }: Needed): Pick<NeedsOperatorItem, 'deadlinePkt' | 'deadlineAt'> {
+  const [, month, date] = day.split('-').map(Number);
+  return { deadlineAt: at ?? endOfPersonDay(day), deadlinePkt: `${date} ${MONTHS[month - 1]}${at ? ` ${personClock(Date.parse(at))}` : ''}` };
+}
+
+type DaysOf = Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>;
+/** The days that a plan read for what a card asks now. */
+const daysRead = ({ askMessageId, metadata }: DaysOf): Pick<AskRead, 'needed' | 'undated'> => {
+  const read = metadata?.askRead as AskRead | undefined;
+  return read && (read.askMessageId ?? null) === (askMessageId ?? null) ? read : { needed: {} };
+};
 
 /**
  * The items of a card with the days on which the person is needed, as `card.metadata` has them: the ones that the picked plan
  * read in the conversation, and before these the ones that the person gave. The dates that the rules found stay stored as they
  * are, so that they are back once a day is taken off again.
  */
-export function withTheirDays(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): InboxCard['items'] {
+export function withTheirDays(card: DaysOf): InboxCard['items'] {
   const isMoved = Boolean((card.metadata?.answeredDecisions as Partial<StoredAnsweredDecisionsState> | undefined)?.moved);
-  const askRead = card.metadata?.askRead as AskRead | undefined;
-  const read = askRead && (askRead.askMessageId ?? null) === (card.askMessageId ?? null) ? askRead.needed : {};
-  if (!isMoved && !Object.keys(read).length) return card.items;
+  const { needed: read, undated = {} } = daysRead(card);
+  if (!isMoved && !Object.keys(read).length && !Object.keys(undated).length) return card.items;
   const { moved } = isMoved ? extractDecisionProgress(card) : {};
   return card.items.map((item, index) => {
-    const planned = read[index]?.itemHash === hashDecisionItem(item) && !read[index].takenBack ? read[index] : null;
+    const mark = hashDecisionItem(item);
+    const planned = read[index]?.itemHash === mark && !read[index].takenBack ? read[index] : null;
     if (!moved?.[index]) {
-      if (!planned) return item;
+      if (!planned) return undated[index] === mark ? { ...item, deadlinePkt: null, deadlineAt: null } : item;
       const { itemHash: _, deadlinePkt, deadlineAt, ...needed } = planned;
       return { ...item, needed, deadlinePkt, deadlineAt };
     }
     const { movedAt: _, itemHash: __, ...given } = moved[index];
     // The agent can have said at what time of that day it is.
     const needed = { ...given, at: given.at ?? (planned?.day === given.day ? planned.at : null) };
-    const [, month, date] = needed.day.split('-').map(Number);
-    const time = needed.at ? ` ${personClock(Date.parse(needed.at))}` : '';
-    return { ...item, needed, deadlineAt: needed.at ?? endOfPersonDay(needed.day), deadlinePkt: `${date} ${MONTHS[month - 1]}${time}` };
+    return { ...item, needed, ...asDeadline(needed) };
   });
+}
+
+/**
+ * A card with all that it asks, each with a day of its own, as its page shows it. The items that the rules filed know nothing of what
+ * only a plan found, and where a plan took one apart they have the day of its first part alone.
+ */
+export const withAllAsks = (card: InboxCard): InboxCard =>
+  (laidOn(card)?.more.length ? { ...card, items: withTheirDays({ ...card, items: allItems(card) }) } : card);
+
+/**
+ * When a card as a whole is due, once a plan has read a day for what it asks, or that there is none. Null leaves the time that it has. A
+ * card without a list has no other place for a day. An answer writes this time anew by itself.
+ */
+export function dueByReading(card: InboxCard): Pick<InboxCard, 'dueAt' | 'defaultDeadlinePkt'> | null {
+  const { needed, undated = {} } = daysRead(card);
+  if (!Object.keys(needed).length && !Object.keys(undated).length) return null;
+  const { items: answered, revisions, moved } = extractDecisionProgress(card);
+  if (Object.keys(answered).length || Object.keys(revisions).length || moved) return null;
+  if (card.items.length) return cardDeadline(card.items);
+  const found = allItems(card);
+  const items = withTheirDays({ ...card, items: found.length ? found : asksOf(card) })
+    .map((item) => (item.deadlineAt || !item.needed ? item : { ...item, ...asDeadline(item.needed) }));
+  const now = items.filter((item) => !item.deadlineAt && item.reading?.kind !== 'offer');
+  return cardDeadline(now.length ? now : items);
 }
 
 export function extractValidAnsweredDecisions(
@@ -291,7 +330,7 @@ export function asksOnceMore(
 ): boolean {
   const press = offeredPress(reading, offered);
   if (!reading || !press || offered === 'missing') return false;
-  if (press.confirm || asksTwice(press.effect)) return true;
+  if (asksTwice(press.effect)) return true;
   let does = press.says;
   if (typeof offered === 'number') {
     if (reading.answers[offered].sent) return false;
@@ -306,9 +345,12 @@ export function asksOnceMore(
     [ask, reading.quote].some((asked) => wordsAskOnceMore({ ask: asked, context, beside, defaultAction: does, hasDefault: true }));
 }
 
-/** Whether only the person can do what an item names, by its words or because the whole card is a draft or an access. */
+/**
+ * Whether only the person can do what an item names, by its words or because the whole card is a draft or an access. The rules take a card
+ * for an access when a sign-in is named anywhere in it, so that says nothing of an item that a plan has read.
+ */
 export const isTheirStep = (card: Pick<InboxCard, 'kind' | 'items'>, item: NeedsOperatorItem): boolean =>
-  isDecisionItemSensitive(item) || ((card.kind === 'outbound_draft' || card.kind === 'auth_grant') && !card.items.some(isDecisionItemSensitive));
+  isDecisionItemSensitive(item) || ((card.kind === 'outbound_draft' || (card.kind === 'auth_grant' && !item.reading)) && !card.items.some(isDecisionItemSensitive));
 
 /** What was read of an item, with `confirm` at each answer that asks once more by the rules of today. */
 export function withSecondPresses(card: Pick<InboxCard, 'kind' | 'items'>, item: NeedsOperatorItem & { reading: AskItem }): AskItem {
@@ -326,14 +368,16 @@ export function remainingDecisionSummary(card: InboxCard) {
   const { items: answered, revisions, moved } = extractDecisionProgress(card);
   // Reopening the last answer must also restore the first ask and full count.
   if (!Object.keys(answered).length && !Object.keys(revisions).length && !moved && card.remainingCount === undefined) return null;
-  const remaining = card.items.filter((_, i) => !answered[String(i)]);
+  // What only a plan found counts too, in the words of the agent like all others.
+  const items = withTheirDays({ ...card, items: allItems(card) });
+  const remaining = items.filter((_, i) => !answered[String(i)]);
   // What the person moved to a later day is not pressing until then, and the card is about the others.
   const waiting = remaining.filter((item) => !isPutOff(item));
   const first = waiting[0] ?? remaining[0];
   const earliest = dueItems(remaining).filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  const classes = ownWords(card.items).flatMap((words, i) =>
-    (waiting.includes(card.items[i]) ? [inferCardKindAndPriority('NEEDS YOU', words, false)] : []));
+  const classes = ownWords(items).flatMap((words, i) =>
+    (waiting.includes(items[i]) ? [inferCardKindAndPriority('NEEDS YOU', words, false)] : []));
   const has = (asked: Priority) => classes.some(({ priority }) => priority === asked);
   const priority = calmPriority(
     card.metadata.closingState as ParsedClosingBlock['state'] | undefined,
@@ -342,13 +386,16 @@ export function remainingDecisionSummary(card: InboxCard) {
   );
   const defaults = remaining.flatMap((item) => {
     const action = item.hasDefault && proposedDefaultAction(item.defaultAction);
-    return action ? [remaining.length === 1 ? action : item.itemNumber + '. ' + action] : [];
+    return action ? [remaining.length === 1 || item.itemNumber === undefined ? action : item.itemNumber + '. ' + action] : [];
   });
   const summary = first?.ask ?? ALL_ANSWERED;
   return {
-    title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
-    summary,
-    recommendedDefault: defaults.join(' | ') || null,
+    // One without items of the rules is known by its own words.
+    ...(card.items.length > 0 && {
+      title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
+      summary,
+      recommendedDefault: defaults.join(' | ') || null,
+    }),
     dueAt: earliest?.deadlineAt ?? null,
     defaultDeadlinePkt: earliest ? earliest.deadlinePkt : first?.deadlinePkt ?? null,
     remainingCount: remaining.length,
@@ -373,6 +420,7 @@ export function mergeDecisionProgress(
   const revisions = { ...current.revisions };
   const moved = { ...current.moved };
   const held = { ...current.held };
+  const all = allItems(card);
   const legacyPending = new Set(current.legacyPending);
   for (const selection of payload.decisions ?? []) {
     const { index } = selection;
@@ -384,7 +432,7 @@ export function mergeDecisionProgress(
       if (selection.until) {
         moved[index] = {
           day: selection.until, at: null, is: 'from', quote: '', messageId: null, saidBy: 'person',
-          movedAt: revisions[index], itemHash: hashDecisionItem(card.items[index]),
+          movedAt: revisions[index], itemHash: hashDecisionItem(all[index]),
         };
       }
     }
@@ -400,7 +448,7 @@ export function mergeDecisionProgress(
   }
   // Validation already requires a note or attachment when there are no items.
   return {
-    allResolved: payload.markDone !== false && !payload.mayMove && card.items.every((_, index) => Boolean(items[index])),
+    allResolved: payload.markDone !== false && !payload.mayMove && all.every((_, index) => Boolean(items[index])),
     nextAnsweredDecisions: {
       askMessageId: card.askMessageId ?? null, items, revisions,
       ...(Object.keys(held).length ? { held } : {}),
@@ -470,6 +518,9 @@ export function validateAndComposeDecisions(
   const previous = extractDecisionProgress(card);
   let answeredAtMs = Date.now();
   for (const d of decisions) {
+    if (d.index >= card.items.length && d.expectedAsk !== undefined) {
+      return { ok: false, status: 409, error: 'The agent changed its questions meanwhile. Look at them again before you send.' };
+    }
     if (!Number.isInteger(d.index) || d.index < 0 || d.index >= card.items.length) {
       return {
         ok: false,
@@ -526,7 +577,8 @@ export function validateAndComposeDecisions(
     if (!d.confirmed && ((press && asksOnceMore(item, d.offered, requiresOperator)) || (d.choice === 'done' && doneAsksOnceMore(item)))) {
       return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
-    const itemHashMatched = d.expectedItemHash !== undefined && d.expectedItemHash === hashDecisionItem(item);
+    // A page that got it without the address of a link names it by all the words that it had before.
+    const itemHashMatched = [item, { ...item, mark: undefined }].some((seen) => hashDecisionItem(seen) === d.expectedItemHash);
     if (d.expectedItemHash !== undefined && !itemHashMatched) {
       return {
         ok: false,
@@ -701,7 +753,7 @@ export function validateAndComposeDecisions(
       line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'offered') {
       storedText = offeredWords(item, d)!;
-      line = `${numPrefix}${storedText}`;
+      line = `${numPrefix}${stripMaskedMarkdownLinks(storedText)}`;
     }
 
     if (line) summaryLines.push(line);

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hashDecisionItem, shownNumber } from '@dusk/shared/decisions';
+import { allItems } from '../asks/laid.js';
 import { endOfPersonDay, momentOf, personClock, personTimeZone, personToday } from '../person-time.js';
 import type { InboxCard } from '../types.js';
 import { namesThisDay } from './day-names.js';
@@ -440,22 +441,27 @@ export function withoutSecrets(text: string, isPasswordAsked: boolean): string {
 }
 
 /**
- * The items of an ask as the plan sees them, by the numbers the person sees, or by their place when one of those is missing or
- * there twice. An ask without a list of items is one item.
+ * The items of an ask as the plan sees them, by the numbers the person sees. One without a number, or with one that is there twice,
+ * gets the next that no other has, so that no number of the person means the wrong one. An ask without a list of items is one item.
  */
-export function itemsOf({ items, summary, recommendedDefault }: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'>) {
+export function itemsOf(ask: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'> & Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>>) {
+  const { summary, recommendedDefault } = ask;
+  const items = allItems(ask);
   if (!items.length) {
     const defaultAction = recommendedDefault ?? '';
     return [{ index: 0, number: 1, shown: 1, mark: hashDecisionItem({ ask: summary, defaultAction }), ask: summary, context: null, default: recommendedDefault }];
   }
   const shown = items.map(shownNumber);
-  const isClear = !shown.includes(null) && new Set(shown).size === shown.length;
+  let last = Math.max(0, ...shown.map(Number));
   return items.map((item, index) => ({
-    index, number: isClear ? shown[index]! : index + 1, shown: shown[index], mark: hashDecisionItem(item),
+    index, number: shown[index] !== null && shown.indexOf(shown[index]) === shown.lastIndexOf(shown[index]) ? shown[index] : ++last,
+    shown: shown[index], mark: hashDecisionItem(item),
     ask: item.ask, context: item.context ?? null, default: item.hasDefault ? item.defaultAction : null,
   }));
 }
 export type AskItem = ReturnType<typeof itemsOf>[number];
+/** Whether an ask has a list of items, each of which is answered by itself. */
+export const hasItems = (ask: Parameters<typeof allItems>[0]): boolean => allItems(ask).length > 0;
 
 /** Null for a message that is too long to be an answer, or an ask with more items than one question holds. */
 export function answerQuestion(items: readonly (AskItem & { settledBy?: string | null })[], asked: string, before: readonly string[], words: string,

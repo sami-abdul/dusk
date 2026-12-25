@@ -393,12 +393,21 @@ function daysFor(found: NewCard, items: readonly NeedsOperatorItem[], card: Inbo
   if (!read || !askMessageId || read.askMessageId !== card.askMessageId) return null;
   const holds = ({ takenBack, messageId, quote }: NeededItem) => takenBack || messageId !== card.askMessageId ||
     (dayOf(found) === dayOf(card) && plain(found.body).includes(plain(quote)));
+  const { undated: without = {}, ...rest } = read;
   const again = partners(card.items, items, sameness);
   const needed = again.flatMap((item, i) => {
     const day = item && read.needed[i];
     return day && holds(day) ? [[items.indexOf(item), { ...day, itemHash: hashDecisionItem(item) }] as const] : [];
   });
-  return { ...read, askMessageId, needsYou: read.needsYou || items.some((item) => !again.includes(item)), needed: Object.fromEntries(needed) };
+  // The rules find the same time in the same words again.
+  const undated = again.flatMap((item, i) => {
+    const mark = item && hashDecisionItem(item);
+    return mark && without[i] === mark ? [[items.indexOf(item), mark] as const] : [];
+  });
+  return {
+    ...rest, askMessageId, needsYou: read.needsYou || items.some((item) => !again.includes(item)), needed: Object.fromEntries(needed),
+    ...(undated.length > 0 && { undated: Object.fromEntries(undated) }),
+  };
 }
 
 // ---- Which card shows the rest ----

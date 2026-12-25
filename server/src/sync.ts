@@ -4,6 +4,7 @@ import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
+import { withReading } from './asks/on-card.js';
 import type { AskReader } from './asks/reader.js';
 import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
@@ -198,7 +199,7 @@ export class SyncEngine {
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
   /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
-  asks?: Pick<AskReader, 'isAwaited'>;
+  asks?: Pick<AskReader, 'isAwaited' | 'waitsSince'>;
   /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
   unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
@@ -580,18 +581,21 @@ export class SyncEngine {
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
     const keptBy = this.answers?.keptBy(card);
-    const base = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
+    const askReadSince = this.asks?.waitsSince(card);
+    // The page gets what was read of it on its items.
+    const { askReading: _, ...metadata } = card.metadata;
     const shown = {
-      ...base, ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
+      ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest({ ...withReading(card), metadata }, this.liveRequests))),
+      ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}), ...(askReadSince ? { askReadSince } : {}),
     };
     // The page asks for a second press exactly where the server wants one.
     const withPresses = shown.items.length === 0 ? shown : {
       ...shown,
-      items: shown.items.map((item) => ({
-        ...item,
-        sensitive: isDecisionItemSensitive(item),
-        ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) }),
-      })),
+      items: shown.items.map((item) => {
+        if (!item.reading) return { ...item, sensitive: isDecisionItemSensitive(item), onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) };
+        const read = withSecondPresses(shown, { ...item, reading: item.reading });
+        return { ...item, sensitive: read.kind === 'do', reversible: Boolean(item.hasDefault) && !read.default?.confirm, reading: read };
+      }),
     };
     if (!withPresses.threadId || withPresses.metadata?.environment) return withPresses;
     const liveTitle = this.localLinks?.threadTitle(withPresses.threadId) ?? null;

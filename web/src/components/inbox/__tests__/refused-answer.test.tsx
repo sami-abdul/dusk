@@ -9,14 +9,17 @@ import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer } from '@/components/composer/PromptComposer';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { DecisionRow } from '@/components/decision/DecisionRow';
+import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { CardDetail } from '@/components/inbox/CardDetail';
-import { byType, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, byType, findAll, hasAttr, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { CopyAction } from '@/components/rich/CopyAction';
 import { api, ApiError } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
 import { speaksAt } from '@/lib/dictation';
-import { clearAllScopedDrafts } from '@/lib/draft-store';
+import { clearAllScopedDrafts, scopedDraftKey, setStagedCardAttachments, writeScopedDraft } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { outgoing, take } from '@/lib/outgoing';
+import { change, outgoing, take } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
@@ -331,6 +334,66 @@ describe('the defaults, taken at one press', () => {
       events.dispatchEvent(Object.assign(new Event('keydown'), { key: 'd', preventDefault() {} }));
     });
     expect(questions().state.draft.rows['1']?.choice ?? null).toBeNull();
+  });
+});
+
+describe('a card that closed before its text was sent', () => {
+  const closed = (more: Partial<InboxCard> = {}) => snapshotOf(asked('ask-a', undefined, { status: 'done', resolutionNote: 'answered_in_t3', ...more }));
+  /** What the bar of a card that is not open says of the box, and the text that it gives for copying. */
+  const bar = () => {
+    const { children } = byAttr(view, 'data-reopen-bar');
+    const [copy] = findAll(children, (el) => el.type === CopyAction);
+    return [hasAttr(children, 'data-not-sent-here') ? byAttr(children, 'data-not-sent-here').children : null, copy ? (copy.props.getText as () => string)() : null];
+  };
+
+  it('says so, and gives the text for copying', async () => {
+    await open(asked('ask-a'));
+    await type(1, 'Keep the old logo.', 'And tell Dana.');
+    expect(hasAttr(view, 'data-reopen-bar')).toBe(false);
+    await act(async () => show(closed()));
+    expect(bar()).toEqual(['Your text was not sent.', '2. Keep the old logo.\nAnd tell Dana.']);
+    // A card that is put off keeps its choices and note, also when the note is edited while snoozed.
+    const snoozed = asked('ask-a', undefined, { status: 'snoozed', resolutionNote: null });
+    await act(async () => show(snapshotOf(snoozed)));
+    expect(bar()).toEqual([null, null]);
+    expect([composer().askChangedLine, hasDraft(snoozed)]).toEqual([null, true]);
+    await act(async () => composer().setNote('And tell Dana today.'));
+    // Its answers stand by their questions again when it is opened, without claiming the ask changed.
+    await act(async () => show(snapshotOf(asked('ask-a'))));
+    expect(box()).toEqual({ note: 'And tell Dana today.', rows: { 1: expect.objectContaining({ text: 'Keep the old logo.' }) }, line: null });
+  });
+
+  it('says so and offers Copy when an outbound draft was edited before closing', async () => {
+    const draftCard = asked('ask-a', [], { kind: 'outbound_draft', metadata: { draftBody: 'Thursday works.', draftContact: 'Dana Reyes', draftChannel: 'email' } });
+    writeScopedDraft(scopedDraftKey(draftCard.workspace, 'card-draft', draftCard.id), 'Friday works instead.', 'old');
+    await open({ ...draftCard, status: 'done', resolutionNote: 'comms_closed' });
+    expect(bar()).toEqual(['Your changes to this draft are still here.', 'Friday works instead.']);
+  });
+
+  it('says when it may have arrived all the same, and names files', async () => {
+    await open(asked('ask-a'));
+    await type(1, 'Keep the old logo.');
+    await sendTo(asked('ask-a'), MOVED);
+    await act(async () => void change(outgoing()[0].id, (message) => ({ ...message, mayHaveArrived: true })));
+    await act(async () => show(snapshotOf(asked('ask-b'))));
+    await edit();
+    await act(async () => show(closed({ askMessageId: 'ask-b' })));
+    expect(bar()).toEqual(['Your text may already have reached the agent.', '2. Keep the old logo.']);
+    await act(async () => composer().setNote(''));
+    await act(async () => setStagedCardAttachments('card-1', { ask: null, files: [new File([''], 'a.png'), new File([''], 'b.png')], uploads: {}, lane: null }));
+    expect(bar()).toEqual(['Your files were not sent.', null]);
+    await act(async () => setStagedCardAttachments('card-1', { ask: null, files: [], uploads: {}, lane: 'max' }));
+    expect(bar()).toEqual([null, null]);
+  });
+});
+
+describe('Done with text in the box', () => {
+  it('says where the text is', async () => {
+    vi.spyOn(api, 'setCardStatus').mockResolvedValue({ snapshot: snapshotOf(asked('ask-a', undefined, { status: 'done', resolutionNote: 'marked_done_in_inbox' })) } as never);
+    await open(asked('ask-a'));
+    await act(async () => composer().setNote('And tell Dana.'));
+    await act(async () => (byAttr(view, 'data-action', 'done').onClick as () => void)());
+    expect(toast.toasts()[0]).toMatchObject({ title: 'Marked done', description: 'What you wrote is kept under “Not sent”.' });
   });
 });
 

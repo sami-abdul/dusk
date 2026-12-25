@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { askTextHash } from '@dusk/shared';
-import { readCardDraft, subscribeDictatedDrafts, writeCardDraft } from '@/lib/draft-store';
+import { groupOf } from '@dusk/shared/groups';
+import { draftStorageKey, readCardDraft, subscribeCardDrafts, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
+import { cardSource } from '@/lib/card-kinds';
 import { asksNothing } from '@/lib/card-request';
 import type { InboxCard } from '@/lib/types';
 import {
   applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
+  carriedIn,
   chosenAs,
-  draftStorageKey,
   EMPTY_ROW,
   emptyDraft,
   holdsWork,
@@ -25,6 +27,7 @@ import {
   selectSafeDefaults,
   storedDraft,
   type DecisionDraft,
+  typedIn,
   type NotNow,
   type Press,
   withLinesFirst,
@@ -43,75 +46,74 @@ import {
 export const wordsAsked = (card: InboxCard | null): string | null =>
   card?.status === 'open' && card.metadata?.environment && !asksNothing(card) ? askTextHash(card) : null;
 
-function readStored(card: InboxCard, question: string | null): DecisionDraft {
-  const askMessageId = card.askMessageId ?? null;
-  try {
-    return parseStoredDraft(readCardDraft(draftStorageKey(card.id)), askMessageId, question);
-  } catch {
-    return emptyDraft(askMessageId);
-  }
-}
+/** Open and snoozed cards keep their full box (choices and note); closed cards show no questions, so there everything typed is one text. */
+const keepsBox = (card: InboxCard | null): boolean => card?.status === 'open' || card?.status === 'snoozed';
+
+/** What stands in the box of a card. A closed one shows no questions, so there everything typed is one text. */
+const inBox = (raw: string | null, askMessageId: string | null, question: string | null, keeps: boolean): DecisionDraft =>
+  keeps ? parseStoredDraft(raw, askMessageId, question) : { ...emptyDraft(askMessageId), ...typedIn(raw) };
+
+const readStored = (card: InboxCard, question: string | null): DecisionDraft =>
+  inBox(readCardDraft(draftStorageKey(card.id)), card.askMessageId ?? null, question, keepsBox(card));
 
 /** Whether something is typed or chosen for a card, open or not, that was not sent. */
 export const hasDraft = (card: InboxCard): boolean => !isDraftEmpty(readStored(card, wordsAsked(card)));
 
-/** Keeps what is typed for a card, for the next look at it. `items` and `question` are the ones it was typed for. */
-export function writeStored(cardId: string, draft: DecisionDraft, items: InboxCard['items'], question: string | null = null): void {
-  writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : storedDraft(question ? { ...draft, question } : draft, items));
+/** Changes what stands in the box of a card, starting from what is there now: another window or spoken words can have changed it. */
+export function changeDraft(
+  card: InboxCard,
+  to: (current: DecisionDraft) => DecisionDraft,
+  question = wordsAsked(card),
+  carried?: Record<string, string>
+): void {
+  const key = draftStorageKey(card.id);
+  const raw = readCardDraft(key);
+  const current = inBox(raw, card.askMessageId ?? null, question, keepsBox(card));
+  const next = to(current);
+  if (next === current) return;
+  // A blank alone counts as nothing, but it stays, or nobody could begin with one.
+  const isEmpty = next.note === '' && isDraftEmpty(next);
+  writeCardDraft(
+    key,
+    isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card), carried ?? carriedIn(raw), groupOf(card))
+  );
 }
 
 /**
  * The operator's work in progress on one card: a choice and an override text per item, the
- * composer's note, and which answered items were opened again. It is kept in session storage
- * under `ci.draft.<cardId>`, so moving through the queue and back loses nothing. When the agent
- * asks again its choices are thrown away, since they do not fit the new ask; everything typed is
- * kept as the note, marked `askChanged`, so the composer can say the ask changed.
+ * composer's note, and which answered items were opened again. The browser keeps it under
+ * `ci.draft.<cardId>`, and every window shows what stands there. When the agent asks again the
+ * choices are thrown away, since they do not fit the new ask; everything typed is kept as the note,
+ * marked `askChanged`, so the composer can say the ask changed.
+ *
+ * Only a change by the person writes. Two windows can know different asks of one card for a moment,
+ * and each would write over the other for ever if reading it wrote what fits its own.
  */
 export function useDecisionDraft(card: InboxCard | null) {
-  const cardId = card?.id ?? null;
   const askMessageId = card?.askMessageId ?? null;
   const question = useMemo(() => wordsAsked(card), [card]);
-  const load = () => (card ? readStored(card, question) : emptyDraft(null));
-  const [draft, setDraft] = useState<DecisionDraft>(load);
-  // A different card, or a newer ask on the same card, or other words of it, loads its own draft.
-  const identity = cardId ? `${cardId}|${askMessageId ?? ''}|${question ?? ''}` : null;
-  const loadedFor = useRef<string | null>(identity);
-  if (loadedFor.current !== identity) {
-    loadedFor.current = identity;
-    setDraft(load());
-  }
-
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const itemsRef = useRef<InboxCard['items']>([]);
-  itemsRef.current = card?.items ?? [];
-  const askRef = useRef(askMessageId);
-  askRef.current = askMessageId;
-  const questionRef = useRef(question);
-  questionRef.current = question;
-  useLayoutEffect(() => {
-    if (cardId) writeStored(cardId, draft, itemsRef.current, questionRef.current);
-  }, [cardId, draft]);
+  const keeps = keepsBox(card);
+  const key = card ? draftStorageKey(card.id) : null;
+  const read = () => (key === null ? null : readCardDraft(key));
+  const stored = useSyncExternalStore(subscribeCardDrafts, read, read);
+  const draft = useMemo(() => inBox(stored, askMessageId, question, keeps), [stored, askMessageId, question, keeps]);
 
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
   const rowsRef = useRef<RowModel[]>(rows);
   rowsRef.current = rows;
+  const shown = useRef({ card, question });
+  shown.current = { card, question };
+  const setDraft = useCallback((to: (current: DecisionDraft) => DecisionDraft) => {
+    const { card, question } = shown.current;
+    if (card) changeDraft(card, to, question);
+  }, []);
   const rowsBefore = useRef(rows);
   useLayoutEffect(() => {
     const before = rowsBefore.current;
     rowsBefore.current = rows;
     setDraft((current) => withOpenTexts(openedByWords(current, before, rows), rows));
-  }, [rows]);
-  useLayoutEffect(() => setDraft((current) => withLinesFirst(rows, current)), [rows, draft]);
-  const shown = useRef(card);
-  shown.current = card;
-  // Words spoken at an earlier look at this card can arrive now. The next letter would write over them.
-  useEffect(() => {
-    if (!cardId) return;
-    return subscribeDictatedDrafts((id) => {
-      if (id === cardId && shown.current) setDraft(readStored(shown.current, questionRef.current));
-    });
-  }, [cardId]);
+  }, [rows, setDraft]);
+  useLayoutEffect(() => setDraft((current) => withLinesFirst(rows, current)), [rows, draft, setDraft]);
   const pending = useMemo(() => pendingRows(rows, draft), [rows, draft]);
   const built = useMemo(() => buildSelections(rows, draft), [rows, draft]);
   const staleRows = useMemo(
@@ -349,21 +351,12 @@ export function useDecisionDraft(card: InboxCard | null) {
     setDraft((current) => selectSafeDefaults(among, current));
   }, [rows]);
 
-  const replaceDraft = useCallback(
-    (nextDraft: DecisionDraft) => {
-      setDraft(nextDraft);
-      if (cardId) writeStored(cardId, nextDraft, itemsRef.current, questionRef.current);
-    },
-    [cardId]
-  );
-
+  const replaceDraft = useCallback((next: DecisionDraft) => setDraft(() => next), [setDraft]);
   /** Empties the box once a message set out. `sent` are the answers in it. */
-  const clear = useCallback((sent: readonly DecisionSelection[] = []) => {
-    // The answer that is through set out before the ask that the card may show by now.
-    const left = withoutSent(draftRef.current, sent, askRef.current);
-    setDraft(left);
-    if (cardId) writeStored(cardId, left, itemsRef.current, questionRef.current);
-  }, [cardId]);
+  const clear = useCallback(
+    (sent: readonly DecisionSelection[] = []) => setDraft((current) => withoutSent(current, sent, current.askMessageId)),
+    [setDraft]
+  );
 
   return {
     draft,

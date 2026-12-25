@@ -32,8 +32,8 @@
 - [x] 3.2 One loop that sends and repeats, whichever view or card is open
 - [x] 3.3 The card's pane on the store; the old queue, unconfirmed record and check-then-retry go
 - [x] 3.4 The linked machine's card on the same box and messages, where every answer names the text its page showed
-- [ ] 3.5 Text of a closed card moves to the next ask or shows under "Not sent"
-- [ ] 3.6 The text in the box shared by every window
+- [x] 3.5 Text of a closed card moves to the next ask or shows under "Not sent"
+- [x] 3.6 The text in the box shared by every window
 - [x] 3.7 A message stands below those that T3 has taken already, also when both carry the same time
 
 ## 4. Proof

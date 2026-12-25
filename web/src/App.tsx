@@ -34,8 +34,10 @@ import type { CommsJump } from '@/components/comms/useAskedConversation';
 import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
+import { nextAskOf } from '@/components/inbox/card-actions';
 import { InboxView } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
+import { syncUnsentGroups } from '@/components/inbox/unsent';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
@@ -411,6 +413,9 @@ export function App() {
     // A window that is open goes on writing where it began. Its text follows once it is closed.
     if (snapshot && !newWorkstreamOpen) followGroups(snapshot);
   }, [snapshot, newWorkstreamOpen]);
+  useLayoutEffect(() => {
+    if (snapshot) syncUnsentGroups(snapshot.cards);
+  }, [snapshot]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [inboxBusy, setInboxBusy] = useState(false);
   const [commsBusy, setCommsBusy] = useState(false);
@@ -858,8 +863,10 @@ export function App() {
     // now. The keys would then wait for the rest of a sentence that nobody is writing.
     const field = document.activeElement;
     if (isTypingTarget(field)) (field as HTMLElement).blur();
-    handleJumpToCard(cardId);
-  }, [handleJumpToCard]);
+    // What the notice tells of went along to the newer ask of its thread.
+    const card = snapshot?.cards.find(({ id }) => id === cardId);
+    handleJumpToCard((card && nextAskOf(card, snapshot!.cards)?.id) ?? cardId);
+  }, [snapshot, handleJumpToCard]);
 
   // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
   // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
