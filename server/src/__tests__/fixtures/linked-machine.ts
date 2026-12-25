@@ -49,7 +49,7 @@ export const said = (id: string, role: Said['role'], text: string, minute: numbe
 });
 
 /** A run of a thread as T3 lists it. */
-type Run = Record<string, unknown> & { id: string; status?: unknown; startedAt?: string | null; userMessageId?: string };
+type Run = Record<string, unknown> & { id: string; status?: unknown; startedAt?: string | null; completedAt?: string | null; userMessageId?: string };
 /** The states of a run that is not over. T3 gives all messages of these with the newest ones. */
 const LIVE = new Set<unknown>(['queued', 'preparing', 'starting', 'running', 'waiting']);
 
@@ -105,6 +105,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     subscribed: [] as string[], interrupted: [] as string[],
     /** Full reads of single threads, in order, how many of the next ones fail, and what T3 does right after one. */
     reads: [] as string[], failReads: 0, afterRead: (_threadId: string) => {},
+    /** When set, `getThreadProjection` answers wait for this promise before going out. */
+    holdReads: null as Promise<void> | null,
     /** Sends the repository details right after every full list, as T3 does while they are news. */
     detailsAfterList: true,
     /** The first message of a connection, when a test sets it. */
@@ -222,9 +224,11 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     ?? [{ id: `run:${threadId}:1`, status: rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt as string }];
   /** A thread entry by entry. A person's message is one from when the agent began with it, a moment before its run. */
   const entries = (threadId: string) => (messages.get(threadId) ?? []).flatMap((m) => {
-    const run = runs(threadId).find((r) => r.userMessageId === m.id && r.id === (m.runId ?? r.id));
-    // The message is an entry as soon as its run starts, while the run gets its time only once the agent works.
-    const began = run?.startedAt ?? (run?.status === 'starting' ? new Date().toISOString() : null);
+    const own = runs(threadId).find((r) => r.userMessageId === m.id);
+    const run = own?.id === (m.runId ?? own?.id) ? own : undefined;
+    // The message is an entry as soon as its run starts, while the run gets its time only once the agent works. The run
+    // that a message waited for ends when it is sent into one that works.
+    const began = run ? run.startedAt ?? (run.status === 'starting' ? new Date().toISOString() : null) : own?.completedAt;
     if (run && !began) return [];
     const time = began && began > m.createdAt ? new Date(Date.parse(began) - 24).toISOString() : m.createdAt;
     const item = { threadId, status: 'completed', startedAt: time, completedAt: time, updatedAt: time };
@@ -363,8 +367,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         const answer = fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
           : { _tag: 'Success', value: projection(payload.threadId, whole) };
         if (state.readPieces && !slow) putSlowly({ _tag: 'Exit', requestId: frame.id, exit: answer }, state.readPieces);
-        else exit(answer);
-        return state.afterRead(payload.threadId);
+        else if (state.holdReads) void state.holdReads.then(() => { exit(answer); state.afterRead(payload.threadId); });
+        else { exit(answer); return state.afterRead(payload.threadId); }
+        return;
       }
       if (tag === 'orchestration.getTurnItem') {
         if (state.failEntries > 0) {
@@ -562,8 +567,8 @@ export function ownHistory(id = 'studio') {
       .get(`item-${requestId}`) as { json: string }).json).questions,
     open: (threadId: string) => (db.prepare(`SELECT json_extract(payload_json, '$.requestId') AS id FROM orchestration_v2_projection_turn_items
       WHERE thread_id = ? AND status = 'waiting'`).all(threadId) as { id: string }[]).map(({ id }) => id),
-    /** Adds or changes a thread as T3 stores it. */
-    hold(row: Listed, messages: readonly Said[]) {
+    /** Adds or changes a thread as T3 stores it. With its runs, T3 has an entry for each message that an agent began with. */
+    hold(row: Listed, messages: readonly Said[], runs: readonly Run[] = []) {
       db.exec('BEGIN');
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
         .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: row.createdBy, settledAt: row.settledAt, pullRequests: row.pullRequests }));
@@ -573,6 +578,15 @@ export function ownHistory(id = 'studio') {
           .run(m.id, row.id, m.role, m.createdAt, m.updatedAt,
             JSON.stringify({ createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender, idleCompaction: m.idleCompaction,
               text: m.text, updatedAt: m.updatedAt, streaming: m.streaming, runId: m.runId }));
+        const own = runs.find(({ userMessageId }) => userMessageId === m.id);
+        const startedAt = own ? own.startedAt ?? own.completedAt : m.createdAt;
+        if (runs.length && startedAt) db.prepare('INSERT OR REPLACE INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, 1, ?, ?, ?, ?)')
+          .run(`item-${m.id}`, row.id, m.runId ?? null, `${m.role}_message`, 'completed', m.updatedAt, JSON.stringify({ messageId: m.id, runId: m.runId, startedAt }));
+      }
+      for (const [ordinal, run] of runs.entries()) {
+        const asked = messages.find(({ id }) => id === run.userMessageId)?.createdAt ?? run.startedAt ?? row.updatedAt as string;
+        db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_runs VALUES (?, ?, ?, 'claude', 'claudeAgent', ?, ?, ?, ?)`)
+          .run(run.id, row.id, ordinal, String(run.status), asked, run.completedAt ?? null, JSON.stringify(run));
       }
       db.exec('COMMIT');
     },

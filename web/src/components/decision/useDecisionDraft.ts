@@ -132,6 +132,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     const currentDefault = currentRow ? rowDefaultAction(currentRow, choice) : '';
     const currentAsk = currentRow ? rowAskText(currentRow) : '';
     const currentContext = currentRow ? rowContextText(currentRow) : '';
+    const currentSourceHash = currentRow?.sourceHash;
     setDraft((before) => {
       const current = withoutAgain(before);
       const row = current.rows[String(index)] ?? EMPTY_ROW;
@@ -162,6 +163,12 @@ export function useDecisionDraft(card: InboxCard | null) {
           : hadLegacyDraft
             ? undefined
             : currentContext;
+      const baseSourceHash =
+        row.baseSourceHash !== undefined
+          ? row.baseSourceHash
+          : hadLegacyDraft
+            ? undefined
+            : currentSourceHash;
       const nextRow: RowDraft = {
         ...(next && answer ? chosenAs(answer) : { choice: next }),
         text: row.text,
@@ -169,6 +176,7 @@ export function useDecisionDraft(card: InboxCard | null) {
         baseAnsweredAt,
         ...(baseAsk !== undefined ? { baseAsk } : {}),
         ...(baseContext !== undefined ? { baseContext } : {}),
+        ...(baseSourceHash !== undefined ? { baseSourceHash } : {}),
       };
       if (next === 'approve' || next === 'default') {
         nextRow.baseDefaultAction = currentDefault;
@@ -188,6 +196,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     const prior = currentRow ? rowRevision(currentRow) : null;
     const currentAsk = currentRow ? rowAskText(currentRow) : '';
     const currentContext = currentRow ? rowContextText(currentRow) : '';
+    const currentSourceHash = currentRow?.sourceHash;
     setDraft((before) => {
       const current = withoutAgain(before);
       const row = current.rows[String(index)] ?? EMPTY_ROW;
@@ -211,6 +220,12 @@ export function useDecisionDraft(card: InboxCard | null) {
           : hadLegacyDraft
             ? undefined
             : currentContext;
+      const baseSourceHash =
+        row.baseSourceHash !== undefined
+          ? row.baseSourceHash
+          : hadLegacyDraft
+            ? undefined
+            : currentSourceHash;
       return {
         ...current,
         rows: {
@@ -221,6 +236,7 @@ export function useDecisionDraft(card: InboxCard | null) {
             baseAnsweredAt,
             ...(baseAsk !== undefined ? { baseAsk } : {}),
             ...(baseContext !== undefined ? { baseContext } : {}),
+            ...(baseSourceHash !== undefined ? { baseSourceHash } : {}),
           },
         },
       };
@@ -246,6 +262,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     const currentDefault = currentRow ? rowDefaultAction(currentRow) : '';
     const currentAsk = currentRow ? rowAskText(currentRow) : '';
     const currentContext = currentRow ? rowContextText(currentRow) : '';
+    const currentSourceHash = currentRow?.sourceHash;
     setDraft((current) => {
       const existing = current.rows[String(index)];
       const hadLegacyDraft = current.reopened.includes(index) || holdsWork(existing);
@@ -273,11 +290,18 @@ export function useDecisionDraft(card: InboxCard | null) {
           : hadLegacyDraft
             ? undefined
             : currentContext;
+      const baseSourceHash =
+        existing?.baseSourceHash !== undefined
+          ? existing.baseSourceHash
+          : hadLegacyDraft
+            ? undefined
+            : currentSourceHash;
       const needsRowUpdate =
         existing?.baseAnsweredAt === undefined ||
         (baseDefaultAction !== undefined && existing.baseDefaultAction === undefined) ||
         (baseAsk !== undefined && existing.baseAsk === undefined) ||
-        (baseContext !== undefined && existing.baseContext === undefined);
+        (baseContext !== undefined && existing.baseContext === undefined) ||
+        (baseSourceHash !== undefined && existing.baseSourceHash === undefined);
       const nextRow: RowDraft = {
         ...EMPTY_ROW,
         ...existing,
@@ -285,6 +309,7 @@ export function useDecisionDraft(card: InboxCard | null) {
         ...(baseDefaultAction !== undefined ? { baseDefaultAction } : {}),
         ...(baseAsk !== undefined ? { baseAsk } : {}),
         ...(baseContext !== undefined ? { baseContext } : {}),
+        ...(baseSourceHash !== undefined ? { baseSourceHash } : {}),
       };
       const nextRows = !needsRowUpdate
         ? current.rows

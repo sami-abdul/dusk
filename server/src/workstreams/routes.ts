@@ -4,7 +4,7 @@ import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type { ContextService } from '../contexts/service.js';
 import type { TrackerSnapshot, WorkstreamContext, WorkstreamSource, WorkstreamsUpdatedEvent } from '../types.js';
 import { createTrackerWorkstreamsService, type SourceSnapshot, type TrackerDependencies } from './service.js';
-import { withoutProjects } from './sources.js';
+import { forBoard } from './sources.js';
 
 type Dependencies = TrackerDependencies & {
   contexts: Pick<ContextService, 'assignWorkstream' | 'placeWorkstreams'>;
@@ -25,7 +25,7 @@ export function registerTrackerWorkstreamsRoutes(
   let scheduled: ((due?: boolean) => void) | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const tracker = createTrackerWorkstreamsService({
-    ...deps,
+    isWatched: listening, ...deps,
     // A source that failed with nothing cached is read again soon, not at the next scheduled read.
     // Each such failure sets the wait anew, as its tracker asked, so the retry moves with it: a retry
     // set for an earlier failure would cut a later Retry-After short.
@@ -37,21 +37,22 @@ export function registerTrackerWorkstreamsRoutes(
     },
   });
   const url = '/api/workstreams/tracker';
-  /** Reads the trackers. A read that leaves no source waiting out a cold failure drops the early retry. */
-  async function read(force = false): Promise<SourceSnapshot> {
-    const snapshot = await tracker.get(force);
+  /** A read that leaves no source waiting out a cold failure drops the early retry. */
+  async function settled(pending: Promise<SourceSnapshot>): Promise<SourceSnapshot> {
+    const snapshot = await pending;
     if (!tracker.coolingDown()) {
       clearTimeout(retry);
       retry = undefined;
     }
     return snapshot;
   }
+  const read = (force = false) => settled(tracker.get(force));
 
   // Contexts are added after the read, so a new choice shows without asking the trackers again.
   async function respond(reply: FastifyReply, pending: Promise<SourceSnapshot>): Promise<TrackerSnapshot> {
     reply.header('Cache-Control', 'private, no-store');
     const snapshot = await pending;
-    return { ...snapshot, workstreams: contexts.placeWorkstreams(withoutProjects(snapshot.workstreams)) };
+    return { ...snapshot, workstreams: contexts.placeWorkstreams(forBoard(snapshot.workstreams)) };
   }
   /** Reads the trackers now and tells open windows, as after a Disconnect of `disconnected`. */
   const refreshNow = async (disconnected?: WorkstreamSource): Promise<void> => {
@@ -83,6 +84,8 @@ export function registerTrackerWorkstreamsRoutes(
     return saved;
   });
 
+  app.addHook('onClose', async () => tracker.stop());
+
   // The server decides when the board is read again, so open windows only fetch what it holds.
   if (refreshMs && refreshMs > 0) {
     let running = false;
@@ -90,11 +93,8 @@ export function registerTrackerWorkstreamsRoutes(
     let told = '';
     scheduled = (due = false) => {
       if (running || !listening?.()) return;
-      // A tracker that failed with nothing cached asked to be left alone for a while. The schedule
-      // waits for the retry set for when that wait ends, so a Retry-After is never cut short.
-      if (!due && tracker.coolingDown()) return;
       running = true;
-      read(true)
+      settled(due ? tracker.retry() : tracker.round())
         .then(({ syncedAt, signedOut = [] }) => {
           // One that begins to wait leaves the read time as it was, so windows are asked to read again.
           const waits = signedOut.join();
@@ -112,5 +112,5 @@ export function registerTrackerWorkstreamsRoutes(
       clearTimeout(retry);
     });
   }
-  return { refreshNow, held: tracker.held, asked: tracker.asked, logins: tracker.logins, read: () => read() };
+  return { refreshNow, held: tracker.held, asked: tracker.asked, logins: tracker.logins, whole: tracker.whole, read: () => read() };
 }

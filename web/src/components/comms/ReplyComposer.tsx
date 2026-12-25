@@ -136,7 +136,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     try {
       if (!savesDraft) {
         const res = await api.confirmComms(item.id, 'archive', undefined, {
-          expectedBodyHash: sha256Hex(item.fullText),
+          expectedBodyHash: item.sourceBodyHash ?? sha256Hex(item.fullText),
           expectedEventId: item.sourceMessageId ?? null,
           expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
           // Another tab, or this browser after it was closed, has no words. They were answered all the same

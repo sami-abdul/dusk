@@ -95,7 +95,7 @@ With "Notifications with sound" a card that alerts SHALL come with one short sou
 - **THEN** nothing about a missing sound stands there, and a card rings with Dusk closed
 
 ### Requirement: An Alert Goes Where The Person Is Not
-The server SHALL decide about a card once. It SHALL ask the open pages first and wait two seconds for them at most, read the card again, and send the system's notification to every signed-up browser except one in which the person works in Dusk at that moment. A page that does not answer SHALL count as closed. The server SHALL note a card as told only once a push service took the notification, a page in use has it or, where no browser is signed up for it, any open page has answered, so that nothing which stops the server loses an alert.
+The server SHALL decide about a card once. It SHALL ask the open pages first and wait two seconds for them at most, read the card again, and send the system's notification to every signed-up browser except one in which the person works in Dusk at that moment. A page that does not answer SHALL count as closed. The server SHALL note a card as told only once a push service took the notification, a page in use has it or, where no browser is signed up for it, any open page has answered, so that nothing which stops the server loses an alert. It SHALL note that at the first one of them. When it stops, it SHALL start no more alerts, and SHALL wait two seconds at most for the push services that have one, so that the next start sends no second alert for the same card.
 
 #### Scenario: On the computer, with a phone in the pocket
 - **WHEN** a card needs the person while they work in Dusk on a computer
@@ -108,6 +108,10 @@ The server SHALL decide about a card once. It SHALL ask the open pages first and
 #### Scenario: The server stops while an alert is on its way
 - **WHEN** the server stops after it asked the open pages about a card and before one of them or a push service has answered
 - **THEN** the alert goes out after the next start of the server, unless somebody has dealt with the card by then
+
+#### Scenario: A push service answers while the server stops
+- **WHEN** a push service has a notification as the server is told to stop, and takes it a moment later
+- **THEN** the card counts as told, and the next start sends no second notification for it
 
 #### Scenario: A page that went to sleep
 - **WHEN** a phone has Dusk open and its screen is off

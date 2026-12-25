@@ -26,7 +26,7 @@ import type { OpenView } from './useOpenConversation';
 
 function expectedOf(item: CommsItem) {
   return {
-    expectedBodyHash: sha256Hex(item.fullText),
+    expectedBodyHash: item.sourceBodyHash ?? sha256Hex(item.fullText),
     expectedEventId: item.sourceMessageId ?? null,
     expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
   };
