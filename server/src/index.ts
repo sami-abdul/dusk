@@ -574,40 +574,63 @@ async function attributeHeldMessages(
   }
 
   if (pending.length) {
-    pending.sort((a, b) => a.floor - b.floor || inOrder(a.item, b.item));
-    const groups: { floor: number; maxMs: number; newest: ThreadMessageItem; items: ThreadMessageItem[] }[] = [];
+    // Walk newest-first so nearby echoes reuse already-fetched 40-row history batches even when their
+    // individual receipt windows do not overlap, then match non-failed segments in written order.
+    pending.sort((a, b) => inOrder(b.item, a.item));
+    const segments: { history: ThreadMessageItem[]; items: ThreadMessageItem[]; failed: boolean; reachedStart: boolean }[] = [];
     for (const entry of pending) {
-      const last = groups.at(-1);
-      if (last && entry.floor <= last.maxMs) {
-        if (entry.ms > last.maxMs) last.maxMs = entry.ms;
-        if (inOrder(entry.item, last.newest) > 0) last.newest = entry.item;
-        last.items.push(entry.item);
+      let seg = segments.at(-1);
+      if (!seg || seg.failed || inOrder(entry.item, seg.history[0]) < 0) {
+        seg = { history: [entry.item], items: [entry.item], failed: false, reachedStart: false };
+        segments.push(seg);
       } else {
-        groups.push({ floor: entry.floor, maxMs: entry.ms, newest: entry.item, items: [entry.item] });
+        seg.items.push(entry.item);
       }
-    }
-    for (const group of groups) {
-      const history: ThreadMessageItem[] = [group.newest];
-      let failed = false;
-      while (Date.parse(history[0].createdAt) >= group.floor) {
-        const { createdAt, id } = history[0];
+      while (!seg.failed && !seg.reachedStart && Date.parse(seg.history[0].createdAt) >= entry.floor) {
+        const { createdAt, id } = seg.history[0];
         const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
         if (!batch || batch.partial) missing();
         if (!batch || batch.messages.some((m) => m.id === id)) {
-          failed = true;
+          seg.failed = true;
           break;
         }
-        history.unshift(...batch.messages);
-        if (batch.messages.length < 40) break;
+        seg.history.unshift(...batch.messages);
+        if (batch.messages.length < 40) seg.reachedStart = true;
       }
-      if (failed) {
-        for (const item of group.items) resolved.set(item.id, markOperatorMessages([item], exactReceipts)[0]);
+    }
+    const orderedSegments = segments.reverse();
+    const okHistory: ThreadMessageItem[] = [];
+    const seen = new Set<string>();
+    for (const seg of orderedSegments) {
+      if (seg.failed) continue;
+      for (const m of seg.history) {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          okHistory.push(m);
+        }
+      }
+    }
+    okHistory.sort(inOrder);
+    const byId = new Map(markOperatorMessages(okHistory, receipts).map((m) => [m.id, m]));
+    for (const seg of orderedSegments) {
+      if (seg.failed) {
+        for (const item of seg.items) resolved.set(item.id, markOperatorMessages([item], exactReceipts)[0]);
         continue;
       }
-      const byId = new Map(markOperatorMessages(history, receipts).map((m) => [m.id, m]));
-      for (const item of group.items) {
+      for (const item of seg.items) {
         const matched = byId.get(item.id);
-        resolved.set(item.id, matched ? { ...item, ...(matched.sentByOperator ? { sentByOperator: true } : {}) } : markOperatorMessages([item], exactReceipts)[0]);
+        resolved.set(
+          item.id,
+          matched
+            ? {
+                ...item,
+                ...(matched.sentByOperator ? { sentByOperator: true } : {}),
+                ...(matched.dispatchedCardId !== undefined ? { dispatchedCardId: matched.dispatchedCardId } : {}),
+                ...(matched.dispatchedAskMessageId !== undefined ? { dispatchedAskMessageId: matched.dispatchedAskMessageId } : {}),
+                ...(matched.dispatchedRequestId !== undefined ? { dispatchedRequestId: matched.dispatchedRequestId } : {}),
+              }
+            : markOperatorMessages([item], exactReceipts)[0]
+        );
       }
     }
   }
@@ -4734,7 +4757,12 @@ export async function createApp(opts?: {
     const read = () => getThreadTimelineMessagesWithMeta(config, threadId, MOST_TO_READ);
     const local = await fromHistory(threadId, () => ifAllowed(threadId, read));
     const linked = local ? null : environments.conversation(threadId);
-    const page = local ?? await linked!.page(MOST_TO_READ);
+    const linkedPage = linked ? await linked.forReading(MOST_TO_READ) : null;
+    const page = local ?? linkedPage!;
+    const unknownWritten = linkedPage?.unknownWritten;
+    const receiptAtById = new Map(
+      receipts.filter((r) => r.messageId).map((r) => [r.messageId!, new Date(r.createdAtMs).toISOString()])
+    );
     const named = local ? await attributeTimelinePage(config, threadId, page.messages, MOST_TO_READ, receipts, () => {})
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
@@ -4750,7 +4778,10 @@ export async function createApp(opts?: {
     if (isCut) messages.pop();
     return {
       messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
-        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: writtenAt ?? createdAt,
+        id,
+        by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
+        text,
+        at: role === 'user' && unknownWritten?.has(id) ? (receiptAtById.get(id) ?? null) : (writtenAt ?? createdAt),
       })),
       isRunning, isCut,
     };

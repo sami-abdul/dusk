@@ -4010,16 +4010,29 @@ async function readTimelineBatch(
           THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
           ELSE COALESCE(json_extract(payload_json, '$.text'), '')
         END AS text`;
-  const runBegunSql = `COALESCE(
-        NULLIF(TRIM(json_extract(payload_json, '$.startedAt')), ''),
-        NULLIF(TRIM(json_extract(payload_json, '$.workStartedAt')), ''),
-        CASE WHEN LOWER(COALESCE(status, '')) NOT IN ('failed', 'interrupted', 'rolled_back', 'deleted')
-          THEN COALESCE(NULLIF(TRIM(completed_at), ''), NULLIF(TRIM(json_extract(payload_json, '$.completedAt')), ''))
+  const runBegunExpr = (alias = '') => {
+    const p = alias ? `${alias}.` : '';
+    return `COALESCE(
+        NULLIF(TRIM(json_extract(${p}payload_json, '$.startedAt')), ''),
+        NULLIF(TRIM(json_extract(${p}payload_json, '$.workStartedAt')), ''),
+        CASE WHEN LOWER(COALESCE(${p}status, '')) NOT IN ('failed', 'interrupted', 'rolled_back', 'deleted')
+          THEN COALESCE(NULLIF(TRIM(${p}completed_at), ''), NULLIF(TRIM(json_extract(${p}payload_json, '$.completedAt')), ''))
           ELSE NULL END
       )`;
-  const runBeforeClause = !time ? '' : escapedBeforeId
-    ? `AND (${runBegunSql} < '${time}' OR (${runBegunSql} = '${time}' AND json_extract(payload_json, '$.userMessageId') < '${escapedBeforeId}'))`
-    : `AND ${runBegunSql} < '${time}'`;
+  };
+  const runBegunSql = runBegunExpr();
+  const heldRunBegunSql = runBegunExpr('r');
+  const heldMsgIdSql = `COALESCE(NULLIF(TRIM(json_extract(r.payload_json, '$.userMessageId')), ''), hm.message_id)`;
+  const heldFromSql = `FROM orchestration_v2_projection_runs r
+          LEFT JOIN orchestration_v2_projection_messages hm
+            ON NULLIF(TRIM(json_extract(r.payload_json, '$.userMessageId')), '') IS NULL
+            AND hm.thread_id = r.thread_id
+            AND hm.role = 'user'
+            AND (hm.run_id = r.run_id OR json_extract(hm.payload_json, '$.runId') = r.run_id)`;
+  const heldRunBeforeClause = !time ? '' : escapedBeforeId
+    ? `AND (${heldRunBegunSql} < '${time}' OR (${heldRunBegunSql} = '${time}' AND ${heldMsgIdSql} < '${escapedBeforeId}'))`
+    : `AND ${heldRunBegunSql} < '${time}'`;
+  const runColNames = RUN_COLUMNS.join(', ');
   const runSelectColumns = `
         run_id,
         thread_id,
@@ -4033,8 +4046,8 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.completedAt') AS payload_completed_at,
         json_extract(payload_json, '$.queuePosition') AS queue_position,
         json_extract(payload_json, '$.queueHeld') AS queue_held`;
-  // Active runs and row runs are separated inside one UNION ALL query so a deep queue of unstarted runs
-  // never crowds out a row's cancellation, without adding another joined-read slot.
+  // Active runs, earliest eligible starts per row message, and newest row runs are separated inside one
+  // UNION ALL query so a deep queue or many retries never crowd out cancellations or earliest starts.
   const [res, runsRes, turnItemsRes, presenceRes, heldRunsFirstRes] = await Promise.all([
     runT3Sql<RawTimelineMsgRow>(
       config,
@@ -4055,6 +4068,20 @@ async function readTimelineBatch(
       )
       UNION ALL
       SELECT * FROM (
+        SELECT ${runColNames} FROM (
+          SELECT ${runSelectColumns},
+            ROW_NUMBER() OVER (
+              PARTITION BY json_extract(payload_json, '$.userMessageId')
+              ORDER BY ${runBegunSql} ASC, run_id ASC
+            ) AS _rn
+          FROM orchestration_v2_projection_runs
+          WHERE thread_id = '${escaped}'
+            AND json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows})
+            AND ${runBegunSql} IS NOT NULL
+        ) WHERE _rn = 1
+      )
+      UNION ALL
+      SELECT * FROM (
         SELECT ${runSelectColumns}
         FROM orchestration_v2_projection_runs
         WHERE thread_id = '${escaped}'
@@ -4063,7 +4090,7 @@ async function readTimelineBatch(
         ORDER BY requested_at DESC
         LIMIT 120
       )`,
-      130, RUN_COLUMNS
+      130 + fetchLimit, RUN_COLUMNS
     ),
     runT3Sql<RawTurnItemMetaRow>(
       config,
@@ -4103,16 +4130,16 @@ async function readTimelineBatch(
       ? runT3Sql<RawHeldRunRefRow>(
           config,
           `SELECT
-            run_id,
-            json_extract(payload_json, '$.userMessageId') AS user_message_id,
-            ${runBegunSql} AS run_begun
-          FROM orchestration_v2_projection_runs
-          WHERE thread_id = '${escaped}'
-            AND json_extract(payload_json, '$.userMessageId') IS NOT NULL
-            AND ${runBegunSql} >= (SELECT MIN(created_at) FROM (SELECT created_at ${rows}))
-            ${runBeforeClause}
-            AND json_extract(payload_json, '$.userMessageId') NOT IN (SELECT message_id FROM (SELECT message_id ${rows}))
-          ORDER BY ${runBegunSql} DESC, run_id DESC
+            r.run_id,
+            ${heldMsgIdSql} AS user_message_id,
+            ${heldRunBegunSql} AS run_begun
+          ${heldFromSql}
+          WHERE r.thread_id = '${escaped}'
+            AND ${heldMsgIdSql} IS NOT NULL
+            AND ${heldRunBegunSql} >= (SELECT MIN(created_at) FROM (SELECT created_at ${rows}))
+            ${heldRunBeforeClause}
+            AND ${heldMsgIdSql} NOT IN (SELECT message_id FROM (SELECT message_id ${rows}))
+          ORDER BY ${heldRunBegunSql} DESC, r.run_id DESC, ${heldMsgIdSql} DESC
           LIMIT ${HELD_BATCH_LIMIT}`,
           HELD_BATCH_LIMIT, HELD_RUN_REF_COLUMNS
         )
@@ -4345,24 +4372,26 @@ async function readTimelineBatch(
       const last = pageRows.at(-1);
       const lastBegun = nonEmptyString(last?.run_begun);
       const lastRunId = nonEmptyString(last?.run_id);
-      if (!minWrittenAt || !lastBegun || !lastRunId) {
+      const lastMsgId = nonEmptyString(last?.user_message_id);
+      if (!minWrittenAt || !lastBegun || !lastRunId || !lastMsgId) {
         heldPartial = true;
         break;
       }
       const nextRes = await runT3Sql<RawHeldRunRefRow>(
         config,
         `SELECT
-          run_id,
-          json_extract(payload_json, '$.userMessageId') AS user_message_id,
-          ${runBegunSql} AS run_begun
-        FROM orchestration_v2_projection_runs
-        WHERE thread_id = '${escaped}'
-          AND json_extract(payload_json, '$.userMessageId') IS NOT NULL
-          AND ${runBegunSql} >= '${minWrittenAt.replaceAll("'", "''")}'
-          ${runBeforeClause}
-          AND (${runBegunSql} < '${lastBegun.replaceAll("'", "''")}'
-            OR (${runBegunSql} = '${lastBegun.replaceAll("'", "''")}' AND run_id < '${lastRunId.replaceAll("'", "''")}'))
-        ORDER BY ${runBegunSql} DESC, run_id DESC
+          r.run_id,
+          ${heldMsgIdSql} AS user_message_id,
+          ${heldRunBegunSql} AS run_begun
+        ${heldFromSql}
+        WHERE r.thread_id = '${escaped}'
+          AND ${heldMsgIdSql} IS NOT NULL
+          AND ${heldRunBegunSql} >= '${minWrittenAt.replaceAll("'", "''")}'
+          ${heldRunBeforeClause}
+          AND (${heldRunBegunSql} < '${lastBegun.replaceAll("'", "''")}'
+            OR (${heldRunBegunSql} = '${lastBegun.replaceAll("'", "''")}' AND (r.run_id < '${lastRunId.replaceAll("'", "''")}'
+              OR (r.run_id = '${lastRunId.replaceAll("'", "''")}' AND ${heldMsgIdSql} < '${lastMsgId.replaceAll("'", "''")}'))))
+        ORDER BY ${heldRunBegunSql} DESC, r.run_id DESC, ${heldMsgIdSql} DESC
         LIMIT ${HELD_BATCH_LIMIT}`,
         HELD_BATCH_LIMIT, HELD_RUN_REF_COLUMNS
       );
@@ -4400,13 +4429,29 @@ async function readTimelineBatch(
         ),
         runT3Sql<RawRunMetaRow>(
           config,
-          `SELECT ${runSelectColumns}
-          FROM orchestration_v2_projection_runs
-          WHERE thread_id = '${escaped}'
-            AND json_extract(payload_json, '$.userMessageId') IN (${chunkIdsSql})
-          ORDER BY requested_at DESC
-          LIMIT ${chunkMetaCap}`,
-          chunkMetaCap, RUN_COLUMNS
+          `SELECT * FROM (
+            SELECT ${runColNames} FROM (
+              SELECT ${runSelectColumns},
+                ROW_NUMBER() OVER (
+                  PARTITION BY json_extract(payload_json, '$.userMessageId')
+                  ORDER BY ${runBegunSql} ASC, run_id ASC
+                ) AS _rn
+              FROM orchestration_v2_projection_runs
+              WHERE thread_id = '${escaped}'
+                AND json_extract(payload_json, '$.userMessageId') IN (${chunkIdsSql})
+                AND ${runBegunSql} IS NOT NULL
+            ) WHERE _rn = 1
+          )
+          UNION ALL
+          SELECT * FROM (
+            SELECT ${runSelectColumns}
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id = '${escaped}'
+              AND json_extract(payload_json, '$.userMessageId') IN (${chunkIdsSql})
+            ORDER BY requested_at DESC
+            LIMIT ${chunkMetaCap}
+          )`,
+          chunk.length + chunkMetaCap, RUN_COLUMNS
         ),
         threadUsesTurnItems
           ? runT3Sql<RawTurnItemMetaRow>(

@@ -139,6 +139,8 @@ export class Conversation {
   private first?: ThreadPart['entries'][number];
   /** The messages the agent was still writing when they were read. */
   private unfinished = new Set<string>();
+  /** Verified written times from T3's newest projection, by message ID. Older parts carry only run start/update times. */
+  private knownWritten = new Map<string, string>();
   private activeRun: ActiveRunInfo | null = null;
   /** When the last read of the newest messages began. */
   private readAt = -Infinity;
@@ -187,6 +189,41 @@ export class Conversation {
     });
   }
 
+  /**
+   * The newest non-queued messages in written order, for judging. Excludes queued notes so a burst of
+   * waiting notes cannot push an unfinished assistant line out of the window, and names user messages
+   * that came only from older parts whose true written time T3 did not give.
+   */
+  forReading(limit: number): Promise<ConversationPage & { unknownWritten: ReadonlySet<string> }> {
+    return this.next(async (asked) => {
+      await this.readNewest(asked);
+      const writtenPlace = (line: ThreadMessageItem): Place => ({ createdAt: line.writtenAt ?? line.createdAt, id: line.id });
+      const there = () => this.lines
+        .filter((line) => line.deliveryState !== 'queued' && !this.waiting.some(({ id }) => id === line.id))
+        .sort((a, b) => inOrder(writtenPlace(a), writtenPlace(b)));
+      let more = false;
+      try {
+        await this.readBack(asked, () => there().length >= limit, () => there().length > 0);
+      } catch (error) {
+        if (!there().length) throw error;
+        more = true;
+      }
+      const chosen = there().slice(-limit);
+      const unknownWritten = new Set(
+        chosen.filter((line) => line.role === 'user' && !this.knownWritten.has(line.id)).map((line) => line.id)
+      );
+      return {
+        messages: chosen.map((line) => {
+          const text = readableText(line.text);
+          return { ...line, text, truncated: text !== line.text };
+        }),
+        activeRun: this.activeRun,
+        unknownWritten,
+        ...(more && { more }),
+      };
+    });
+  }
+
   /** One message with its whole text as T3 has it now, or null when the thread has none with this ID. */
   message(id: string): Promise<ThreadMessageItem | null> {
     return this.next(async (asked) => {
@@ -214,6 +251,7 @@ export class Conversation {
     if (wait > 0) await delay(wait);
     const began = now();
     const newest = await this.reader.newest();
+    for (const m of newest.messages) this.knownWritten.set(m.id, m.createdAt ?? m.updatedAt);
     const { said, waiting } = newestLines(newest);
     if (said.length || began - this.newestAt >= CONVERSATION_BOUNDS.silentMs) {
       const named = new Set(said.map((line) => line.id));
@@ -259,7 +297,11 @@ export class Conversation {
         if (short && now() - began > newestMs / 2) this.slowAt = now();
         throw error;
       }
-      const lines = partLines(part);
+      const lines = partLines(part).map((line) => {
+        if (line.role !== 'user') return line;
+        const written = this.knownWritten.get(line.id);
+        return written && written < line.createdAt ? { ...line, writtenAt: written } : line;
+      });
       const named = new Set(lines.map((line) => line.id));
       // The part at the end stands next to what is known when they share a message. After long work it names none,
       // and then stands next to what T3 has just given as the newest.

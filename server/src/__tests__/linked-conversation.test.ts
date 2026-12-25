@@ -942,25 +942,36 @@ describe('The conversation of a thread on this computer', () => {
     d0.store.db.prepare('UPDATE environment_asks SET reopened_at = ? WHERE native_thread_id = ?').run(at(2), 'linked-reopen');
     await d0.close();
 
-    // Finding 1: on the first read of the two-question linked card while a run works, a steered note sorts after the
-    // unfinished assistant line in begun order; written order must still identify and withhold the unfinished line.
+    // Finding 1 (r2): 23 queued notes + a steered reply must not push the unfinished assistant line out of the 24-message judging window.
+    const queuedNotes: Said[] = Array.from({ length: 23 }, (_, k) => ({
+      ...said(`lq-${String(k + 1).padStart(2, '0')}`, 'user', '1. Blue.', 2),
+      createdAt: nowMin(-0.5 + k * 0.01),
+      updatedAt: nowMin(-0.5 + k * 0.01),
+      runId: `run:lq-${k + 1}`,
+    }));
+    const queuedRuns: Run[] = Array.from({ length: 23 }, (_, k) => ({
+      id: `run:lq-${k + 1}`, status: 'queued', startedAt: null, completedAt: null, userMessageId: `lq-${String(k + 1).padStart(2, '0')}`,
+    }));
     const steered: Said[] = [
       askTwo,
       { ...said('lu-note', 'user', '1. Blue.', 1), createdAt: nowMin(-2), updatedAt: nowMin(-2), runId: 'run:l1' },
       { ...said('la1', 'assistant', 'Both are done.', 2), createdAt: nowMin(-1), updatedAt: nowMin(-1), runId: 'run:l1' },
+      ...queuedNotes,
     ];
     t3.state.runs.set('linked-steer', [
       { id: 'run:l0', status: 'completed', startedAt: nowMin(-4), completedAt: nowMin(-3.5), userMessageId: 'lu0' },
       { id: 'run:l1', status: 'running', startedAt: nowMin(-3), completedAt: null, userMessageId: 'lu1' },
       { id: 'run:l-queued', status: 'cancelled', startedAt: null, completedAt: nowMin(-0.1), userMessageId: 'lu-note' },
+      ...queuedRuns,
     ]);
+    const newestQueuedAt = queuedNotes.at(-1)!.createdAt;
     t3.hold(listed('linked-steer', 'Linked steer', {
       status: 'running', activeRunId: 'run:l1', latestRunCompletedAt: null,
-      latestUserMessageAt: nowMin(-2), latestUserAuthoredMessageAt: nowMin(-2), updatedAt: nowMin(-0.1),
+      latestUserMessageAt: newestQueuedAt, latestUserAuthoredMessageAt: newestQueuedAt, updatedAt: nowMin(-0.1),
     }), steered);
 
-    // Finding 2: on the reopened linked card, a message written at minute 1 and steered at minute 3 must pass
-    // its written time (minute 1) to the reopen check so the card reopened at minute 2 stays open.
+    // Finding 2 (r2): on the reopened linked card, a message written at minute 1 and steered at minute 3 must pass
+    // its written time (minute 1) when in newest, and pass null (requiring proof after reopen) when only in an older part.
     const reopenAfter: Said[] = [
       reopenAsk,
       { ...said('ru-ans', 'user', 'Both are done', 1), runId: 'run:r1' },
@@ -990,6 +1001,15 @@ describe('The conversation of a thread on this computer', () => {
     const steerAsked = plan.asked[steerIdx].question;
     expect(steerAsked.sentences.some((s) => s.message.id === 'la1')).toBe(false);
     expect(steerAsked.sentences.find((s) => s.message.id === 'lu-note')?.message.at).toBe(nowMin(-2));
+    // Even if the plan cites the steered reply for both questions while the agent is writing, the card stays open.
+    plan.says((line) => ({
+      guesses: [
+        { guess: 1, is: 'settled', line: line('1. Blue.')[0] },
+        { guess: 2, is: 'settled', line: line('1. Blue.')[0] },
+      ],
+    }), steerIdx);
+    await later();
+    expect((await d.board())['Linked steer']?.status).toBe('open');
 
     const reopenIdx = plan.asked.findLastIndex((a) => a.question.sentences.some((s) => s.message.id === 'ru-ans'));
     const reopenAsked = plan.asked[reopenIdx].question;
@@ -997,6 +1017,97 @@ describe('The conversation of a thread on this computer', () => {
     plan.says((line) => ({ guesses: [{ guess: 1, is: 'settled', line: line('Both are done')[0] }] }), reopenIdx);
     await later();
     expect((await d.board())['Linked reopen']?.status).toBe('open');
+    await d.close();
+
+    // Repeat linked-reopen on a fresh reader with only the final agent line in newest (window = 1),
+    // so ru-ans comes only from an older part whose startedAt is near minute 3 (no proven written time).
+    const t3Older = await anotherMachine();
+    t3Older.state.runs.set('linked-reopen', [
+      { id: 'run:r0', status: 'completed', startedAt: at(0), completedAt: at(0.5), userMessageId: 'ru0' },
+    ]);
+    t3Older.hold(listed('linked-reopen', 'Linked reopen', { updatedAt: at(0.5) }), [reopenAsk]);
+    const dbOlder = database();
+    const dSeed = await dusk(t3Older, dbOlder);
+    await vi.waitFor(async () => expect((await dSeed.board())['Linked reopen']).toBeTruthy(), { timeout: 5000 });
+    const olderCard = (await dSeed.board())['Linked reopen']!;
+    dSeed.store.db.prepare('UPDATE cards SET status = ?, reopened_at = ? WHERE id = ?').run('open', at(2), olderCard.id);
+    dSeed.store.db.prepare('UPDATE environment_asks SET reopened_at = ? WHERE native_thread_id = ?').run(at(2), 'linked-reopen');
+    await dSeed.close();
+
+    t3Older.state.window = 1;
+    t3Older.state.runs.set('linked-reopen', [
+      { id: 'run:r0', status: 'completed', startedAt: at(0), completedAt: at(0.5), userMessageId: 'ru0' },
+      { id: 'run:r1', status: 'completed', startedAt: at(0.8), completedAt: at(4.5), userMessageId: 'ru1' },
+      { id: 'run:r-queued', status: 'cancelled', startedAt: null, completedAt: at(3), userMessageId: 'ru-ans' },
+    ]);
+    t3Older.hold(listed('linked-reopen', 'Linked reopen', {
+      latestUserMessageAt: at(1), latestUserAuthoredMessageAt: at(1), updatedAt: at(4.5),
+    }), reopenAfter);
+    const planOlder = askPlan();
+    const dFresh = await dusk(t3Older, dbOlder, undefined, undefined, { readAsk: planOlder.readAsk });
+    await dFresh.shows('Linked reopen');
+    await dFresh.sync.syncNow(true);
+    await vi.waitFor(() => {
+      const seen = planOlder.asked.map((a) => a.question.sentences.map((s) => s.message.id));
+      expect(seen).toEqual(expect.arrayContaining([expect.arrayContaining(['ru-ans'])]));
+    }, { timeout: 2500 });
+    const olderIdx = planOlder.asked.findLastIndex((a) => a.question.sentences.some((s) => s.message.id === 'ru-ans'));
+    expect(planOlder.asked[olderIdx].question.sentences.find((s) => s.message.id === 'ru-ans')?.message.at).toBeNull();
+    planOlder.says((line) => ({ guesses: [{ guess: 1, is: 'settled', line: line('Both are done')[0] }] }), olderIdx);
+    await later();
+    expect((await dFresh.board())['Linked reopen']?.status).toBe('open');
+  });
+
+  it('finds held notes whose run lacks userMessageId and retains earliest start when one note has 5 completed runs', async () => {
+    // Finding 3: older note with m.run_id whose run lacks userMessageId must appear in held on the first page.
+    const msgsNoUmid: Said[] = [
+      { ...said('u-no-umid', 'user', 'Run without userMessageId.', 0), runId: 'run:no-umid' },
+      ...Array.from({ length: 40 }, (_, k) => ({ ...said(part(0, k + 1), 'assistant', `Update ${k + 1}.`, k + 1), runId: 'run:main' })),
+    ];
+    const runsNoUmid: Record<string, unknown>[] = [
+      { id: 'run:main', status: 'completed', startedAt: at(0), completedAt: at(41), userMessageId: 'u0' },
+      { id: 'run:no-umid', status: 'completed', startedAt: at(39.5), completedAt: at(39.8) },
+    ];
+    const own = ownHistory();
+    own.hold(listed('no-umid', 'No userMessageId'), msgsNoUmid, runsNoUmid as unknown as Run[]);
+
+    // Finding 4: thread without turn_items where one older note has 5 completed runs sharing userMessageId
+    // and points at the newest run — first page and paged-back copy must both place it at the earliest start (39.1).
+    const msgsFive: Said[] = [
+      { ...said('u-five', 'user', 'Five retries.', 0), runId: 'run:five-5' },
+      ...Array.from({ length: 40 }, (_, k) => ({ ...said(part(1, k + 1), 'assistant', `Step ${k + 1}.`, k + 1), runId: 'run:other' })),
+    ];
+    const runsFive: Run[] = [
+      { id: 'run:other', status: 'completed', startedAt: at(0), completedAt: at(41), userMessageId: 'u-other' },
+      ...Array.from({ length: 5 }, (_, k) => ({
+        id: `run:five-${k + 1}`,
+        status: 'completed',
+        startedAt: at(39.1 + k * 0.1),
+        completedAt: at(39.15 + k * 0.1),
+        userMessageId: 'u-five',
+      })),
+    ];
+    own.hold(listed('five-runs', 'Five runs'), msgsFive, runsFive);
+    own.change("DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = 'five-runs';");
+
+    const d = await dusk(null, database(), own.config);
+    const { getThreadTimelineMessagesWithMeta } = await import('../collectors/t3.js');
+    const { loadConfig } = await import('../config.js');
+    const cfg = { ...loadConfig(), ...own.config };
+
+    const firstNoUmid = await read(d, 'no-umid', undefined, 16);
+    expect(firstNoUmid.held.map((m) => [m.id, m.begunAt])).toEqual([['u-no-umid', at(39.5)]]);
+    const shownNoUmid = asShown(firstNoUmid.messages, firstNoUmid.held).map((m) => m.id);
+    expect(shownNoUmid.slice(shownNoUmid.indexOf(part(0, 39)), shownNoUmid.indexOf(part(0, 40)) + 1)).toEqual([
+      part(0, 39), 'u-no-umid', part(0, 40),
+    ]);
+
+    const metaFive = await getThreadTimelineMessagesWithMeta(cfg, 'five-runs', 16, undefined, undefined, { includeHeld: true });
+    expect(metaFive?.partial).toBe(false);
+    expect(metaFive?.held?.map((m) => [m.id, m.begunAt])).toEqual([['u-five', at(39.1)]]);
+    const backFive = await readBack(d, 'five-runs');
+    const writtenFive = backFive.messages.find((m) => m.id === 'u-five');
+    expect(writtenFive?.begunAt).toBe(at(39.1));
   });
 
   it('keeps an earlier cancelled queued message hidden even with 1 working run and 119 queued runs ahead of it', async () => {
@@ -1049,13 +1160,14 @@ describe('The conversation of a thread on this computer', () => {
     expect(shown.slice(idx39 + 1, idx40)).toEqual(Array.from({ length: 251 }, (_, k) => `w${String(k + 1).padStart(3, '0')}`));
   });
 
-  it('merges overlapping legacy receipt windows across many held agent-authored echoes instead of reading per echo', async () => {
+  it('reuses history batches across 80 held CLI replies 3s apart with 1s receipts and copies dispatched IDs onto held echoes', async () => {
     const messages: Said[] = [];
     const runs: Run[] = [
       { id: 'run:main', status: 'completed', startedAt: at(0), completedAt: at(55), userMessageId: 'a0' },
     ];
     for (let i = 1; i <= 80; i++) {
       const id = `echo-${String(i).padStart(3, '0')}`;
+      // 3 seconds apart (0.05 min = 3s)
       messages.push({ ...said(id, 'user', `Reply ${i}`, 1 + i * 0.05), createdBy: 'agent', runId: `run:echo-${i}` });
       runs.push({ id: `run:echo-${i}`, status: 'completed', startedAt: at(60 + i * 0.05), completedAt: at(60.02 + i * 0.05), userMessageId: id });
     }
@@ -1068,15 +1180,41 @@ describe('The conversation of a thread on this computer', () => {
     const d = await dusk(null, database(), own.config);
     const { hashReplyText } = await import('../collectors/t3.js');
     for (let i = 1; i <= 80; i++) {
-      d.store.recordDispatchedReply('merged-held-receipts', `card-${i}`, hashReplyText(`Reply ${i}`), at(0.9 + i * 0.05), null);
+      // Receipt 1 second before each echo (1/60 min) — non-overlapping individual windows, plus request/card/ask IDs (Findings 5 & 6).
+      d.store.recordDispatchedReply(
+        'merged-held-receipts',
+        `card-${i}`,
+        hashReplyText(`Reply ${i}`),
+        at(1 + i * 0.05 - 1 / 60),
+        null,
+        `ask-${i}`,
+        `req-${i}`
+      );
     }
     const spy = vi.spyOn(history, 'runReader');
     try {
       const page = await read(d, 'merged-held-receipts', undefined, 16);
       expect(page.held).toHaveLength(80);
       expect(page.held.every((m) => m.sentByOperator === true)).toBe(true);
-      // Merged window walk reads the 80 echoes in ~2-3 batches of 40, not 80 separate per-echo history walks.
-      expect(spy.mock.calls.length).toBeLessThan(35);
+      // Finding 5: held matches must preserve begunAt AND copy matched card, ask, and clientRequest IDs.
+      const firstEcho = page.held.find((m) => m.id === 'echo-001');
+      expect(firstEcho).toMatchObject({
+        sentByOperator: true,
+        dispatchedCardId: 'card-1',
+        dispatchedAskMessageId: 'ask-1',
+        dispatchedRequestId: 'req-1',
+        begunAt: at(60.05),
+      });
+      const lastEcho = page.held.find((m) => m.id === 'echo-080');
+      expect(lastEcho).toMatchObject({
+        sentByOperator: true,
+        dispatchedCardId: 'card-80',
+        dispatchedAskMessageId: 'ask-80',
+        dispatchedRequestId: 'req-80',
+        begunAt: at(64),
+      });
+      // Finding 6: walking newest-first reuses 40-row batches across all 80 echoes (~2-3 batches, never 80 serial walks).
+      expect(spy.mock.calls.length).toBeLessThan(20);
     } finally {
       spy.mockRestore();
     }
