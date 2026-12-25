@@ -95,6 +95,9 @@ function asksIn(itemsJson: string | null): string[] {
 /** A card that opens, or that something else closes, is no longer closed by the person's words, or by what a plan read. */
 const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords', '$.closedByReading')";
 
+/** How a card closed that was a double, or that seemed to the rules to ask nothing. It does not say that its ask had an answer. */
+const SAYS_NOTHING_OF_ASK = ['superseded_duplicate', 'no_operator_action_needed'];
+
 /** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
 function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>) {
   const brought = extractDecisionProgress(input);
@@ -323,6 +326,9 @@ export interface DraftNote {
   change: string | null;
 }
 
+/** Names the drafts at hand, as in "Look at both drafts". "Shall I draft one for Kim too?" is another question. */
+const THE_DRAFTS = /\b(?:the|this|these|those|both|your|my|each|all|two|three)\s(?:[\w-]+\s){0,2}drafts?\b/i;
+
 /** Long enough to look at the thread and at the app the message goes out from. */
 const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
 /** Longer than a sync takes to read T3. */
@@ -361,6 +367,8 @@ export class Store {
   private readonly changedComms = new Set<string>();
   /** Counts what other processes wrote to the database file. */
   private commsDataVersion: number | null = null;
+  /** Hears of a card right before it gets other questions from the same text of the agent, as the rules read it now. */
+  whenReadAnew: ((before: InboxCard, now: Pick<InboxCard, 'askMessageId' | 'items' | 'summary' | 'recommendedDefault'>) => void) | null = null;
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -1592,10 +1600,13 @@ export class Store {
     snoozedUntil: string | null;
     /** The message of the person that closed it with their own words. */
     said: string | null;
+    /** Whether a plan closed it, which had read that nothing on it waits. */
+    isRead: boolean;
   }[] {
     const rows = this.db.prepare(
       `SELECT fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, updated_at,
-         CASE WHEN status = 'done' AND instr(metadata_json, '"closedByWords"') > 0 THEN json_extract(metadata_json, '$.closedByWords.said') END AS said
+         CASE WHEN status = 'done' AND instr(metadata_json, '"closedByWords"') > 0 THEN json_extract(metadata_json, '$.closedByWords.said') END AS said,
+         status = 'done' AND instr(metadata_json, '"closedByReading"') > 0 AS is_read
        FROM cards WHERE status IN ('done', 'hidden', 'snoozed') AND ${threadId ? 'thread_id = ?' : "COALESCE(thread_id, '') != ''"}
          AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 'capped_by_per_thread_limit'))
          AND (instr(metadata_json, '"t3RuntimeRequest"') = 0
@@ -1615,7 +1626,25 @@ export class Store {
       resolutionNote: text(r.resolution_note),
       snoozedUntil: text(r.snoozed_until),
       said: text(r.said),
+      isRead: Boolean(r.is_read),
     }));
+  }
+
+  /**
+   * The fingerprint of the card that an ask of a T3 thread has, or null without one. It is made of the words that the rules
+   * take from the message, and an older version may have taken others. The same message with the same text is the same ask
+   * all the same. A card that closed as a double, or because it seemed to the rules to ask nothing, says nothing of it.
+   */
+  filedAs({ fingerprint, threadId, askMessageId, body, metadata }: Pick<InboxCard, 'fingerprint' | 'threadId' | 'askMessageId' | 'body' | 'metadata'>): string | null {
+    if (this.db.prepare('SELECT 1 FROM cards WHERE fingerprint = ?').get(fingerprint)) return fingerprint;
+    if (!threadId || !askMessageId || metadata.t3RuntimeRequest) return null;
+    const row = this.db.prepare(
+      `SELECT fingerprint FROM cards WHERE thread_id = ? AND ask_message_id = ? AND body = ? AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
+         AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN (${SAYS_NOTHING_OF_ASK.map((note) => `'${note}'`).join(', ')})
+           AND instr(metadata_json, '"closedByReading"') = 0)
+       ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'hidden' THEN 2 ELSE 3 END, updated_at DESC LIMIT 1`
+    ).get(threadId, askMessageId, body) as { fingerprint: string } | undefined;
+    return row?.fingerprint ?? null;
   }
 
   /**
@@ -1629,15 +1658,20 @@ export class Store {
       if (ofThread) ofThread.push(mark);
       else marks.set(threadId, [mark]);
     };
-    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, said } of closed) {
+    for (const { threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, said, isRead } of closed) {
       if (status === 'snoozed') continue;
-      note(threadId, { fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', ...(said ? { said } : {}) });
+      note(threadId, {
+        fingerprint, askMessageId, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', ...(said ? { said } : {}),
+        // The texts of all closed cards are long, and few are asked for.
+        ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') && !isRead ? {}
+          : { shows: (text: string) => this.db.prepare('SELECT 1 FROM cards WHERE fingerprint = ? AND body = ?').get(fingerprint, text) !== undefined }),
+      });
     }
     for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
       if (!card.threadId || !card.reopenedAt) continue;
       note(card.threadId, {
         fingerprint: card.fingerprint, askMessageId: card.askMessageId ?? null, at: card.reopenedAt, open: true,
-        draftIds: draftIdsOf(card.metadata),
+        draftIds: draftIdsOf(card.metadata), shows: (text) => card.body === text,
       });
     }
     return marks;
@@ -1790,7 +1824,11 @@ export class Store {
    * account that lists the item, and is not stored.
    */
   upsertCard(
-    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string; linkedAccount?: string },
+    input: Omit<InboxCard, 'id' | 'updatedAt'> & {
+      id?: string;
+      linkedAccount?: string;
+      runMessages?: { same: readonly string[]; truncated: boolean; window: readonly string[] };
+    },
     link?: { card: InboxCard | null; askedAgain: boolean }
   ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
@@ -1804,6 +1842,10 @@ export class Store {
         if (filed && linkedSource(filed)) existing ??= filed;
       }
     }
+    if (!existing && !link) {
+      const filed = this.filedAs(input);
+      if (filed) existing = this.getCardByFingerprint(filed);
+    }
     if (!existing && !link && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
       // under an older kind fingerprint, update it in place instead of creating a duplicate card.
@@ -1814,10 +1856,11 @@ export class Store {
         )
         .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
       if (migratedRow) existing = this.rowToCard(migratedRow);
-      if (!existing && input.askMessageId && input.items.length > 0) {
+      if (!existing && input.askMessageId) {
         // Seamless item-list migration (e.g. removing an informational FYI row on upgrade):
         // match an existing card for the exact same (thread_id, ask_message_id) ONLY when
-        // at least one item has an identical (ask, defaultAction) hash.
+        // at least one item has an identical (ask, defaultAction) hash, or when neither lists any:
+        // such a card is named by the first words of its message, or by the state of its thread.
         const inputHashes = new Set(input.items.map((item) => hashDecisionItem(item)));
         const candidateRows = this.db
           .prepare(
@@ -1829,7 +1872,9 @@ export class Store {
           .all(input.threadId, input.askMessageId) as Record<string, unknown>[];
         for (const row of candidateRows) {
           const cand = this.rowToCard(row);
-          if (cand.items.some((item) => inputHashes.has(hashDecisionItem(item)))) {
+          const sameClosing = Boolean(input.metadata.closingState) && cand.metadata.closingState === input.metadata.closingState;
+          const listsNone = !input.items.length && !cand.items.length && !linkedSource(cand) && (cand.kind === input.kind || sameClosing);
+          if (listsNone || cand.items.some((item) => inputHashes.has(hashDecisionItem(item)))) {
             existing = cand;
             break;
           }
@@ -1887,7 +1932,21 @@ export class Store {
         : undefined;
       const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
         (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
-      const isFreshT3AskEpisode = link ? link.askedAgain :
+      // A later run that fails in the same words as an open card is news too, as it is over the link. Only a
+      // FAILED report names its run. When an older card carries no runId yet, runMessages tells whether its
+      // message belonged to this same run (or dropped out of a truncated scan window) so a repeat stays quiet
+      // while a proven newer run still alerts.
+      const nextRunId = input.metadata.runId;
+      const prevRunId = linkedSource(existing)?.runId ?? existing.metadata.runId;
+      const sameRun = typeof prevRunId === 'string'
+        ? nextRunId === prevRunId
+        : !existing.askMessageId || !input.runMessages
+          || input.runMessages.same.includes(existing.askMessageId)
+          || (input.runMessages.truncated && !input.runMessages.window.includes(existing.askMessageId));
+      const isFailedAnew = existing.status === 'open' && input.status === 'open' &&
+        typeof nextRunId === 'string' && !sameRun &&
+        input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs;
+      const isFreshT3AskEpisode = link ? link.askedAgain : isFailedAnew || (
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
         existing.status === 'done' &&
@@ -1898,21 +1957,25 @@ export class Store {
         (existing.resolutionNote === 'pr_closed' || (input.metadata.draftId && draftIdsOf(input.metadata).some((draft) => !this.isDraftClosed(draft)))
           ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
-            (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
+            (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs)));
 
       // A card of due tasks is only filed here to be open (or held by a rule of today). What the person closed stays out, see `due-cards.ts`.
       const isFreshTrackerEpisode = input.kind === 'tracker_triage' && input.status === 'open' && (existing.status === 'done' || isHeldByRule(existing));
 
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
+      /** Nothing in the message is new. Only the rules may take other words from it than those of an older version did. */
+      const isSameText = sameAskMessageEarly && Boolean(input.askMessageId) && existing.body === input.body;
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
+      const isReadAnew = isSameText && !isDeepStrictEqual(existingItemHashes, nextItemHashes);
+      if (isReadAnew) this.whenReadAnew?.(existing, input);
       const preservedForReopenCheck =
         sameAskMessageEarly
           ? extractDecisionProgress({
               askMessageId: input.askMessageId ?? null,
               items: input.items,
               metadata: existing.metadata,
-            }, existing.items)
+            }, existing.items, isSameText)
           : null;
       const terminalExternalClosures = new Set([
         'answered_in_t3',
@@ -1935,7 +1998,7 @@ export class Store {
         input.source !== 'health' &&
         input.status === 'open' &&
         existing.status === 'done' &&
-        sameAskMessageEarly &&
+        sameAskMessageEarly && !isSameText &&
         !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
         input.items.length > 0 &&
         (input.items.length > existing.items.length || agreedWithOtherWords ||
@@ -1961,7 +2024,7 @@ export class Store {
         !snoozeExpired &&
         (existing.status === 'done' || existing.status === 'hidden' || existing.status === 'snoozed');
 
-      if (!isReopenedEpisode) reopenedAt = existing.reopenedAt ?? null;
+      if (!isReopenedEpisode || isFailedAnew) reopenedAt = existing.reopenedAt ?? null;
       // A rule, a merged pull request or a newer card like it is nothing new about a card the person opened again.
       const nextStatus: CardStatus = keepStatus ? existing.status : reopenedAt ? 'open' : restored?.status ?? input.status;
 
@@ -2016,13 +2079,13 @@ export class Store {
       const finalSnoozedUntil = allPreservedAnswered ? null : nextSnoozedUntil;
 
       const prevChangedIndices =
-        sameAskMessage && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && Array.isArray(existing.metadata.changedItemIndices)
+        sameAskMessage && !isReadAnew && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && Array.isArray(existing.metadata.changedItemIndices)
           ? (existing.metadata.changedItemIndices as unknown[]).filter(
               (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
             )
           : [];
       const changedIndexSet = new Set<number>(prevChangedIndices);
-      if (sameAskMessage && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && existingItemHashes.length > 0) {
+      if (sameAskMessage && !isReadAnew && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && existingItemHashes.length > 0) {
         const maxLen = Math.max(existingItemHashes.length, nextItemHashes.length);
         for (let idx = 0; idx < maxLen; idx++) {
           if (existingItemHashes[idx] !== nextItemHashes[idx]) {
@@ -2536,7 +2599,7 @@ export class Store {
     const { items: answered } = extractDecisionProgress(card);
     const left = card.items.filter((_, i) => !answered[i]);
     const aboutDrafts = left.filter(({ ask }) =>
-      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+      THE_DRAFTS.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask.replace(/\bdrafts\b/gi, 'draft'), false).kind === 'outbound_draft');
     const { drafts, waiting } = this.db.prepare(
       `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
        WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
@@ -2562,6 +2625,12 @@ export class Store {
     // A card that shows a draft asks about it, also when no question says so.
     const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
     return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
+  }
+
+  /** Whether nothing else on a card waits once this draft of it is dealt with. With `onlyAsk` it has to ask for one thing alone. */
+  isLastOfCard(card: InboxCard, draftId: string | null, onlyAsk: boolean): boolean {
+    return !draftIdsOf(card.metadata).some((id) => id !== draftId && this.isDraftWaiting(id)) &&
+      !(card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
   }
 
   /**
@@ -2592,7 +2661,7 @@ export class Store {
       const cardChannelRaw =
         typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel.trim().toLowerCase() : null;
       if (draftIds.length) {
-        if (!draftIds.includes(item.id) || draftIds.some((id) => id !== item.id && this.isDraftWaiting(id))) continue;
+        if (!draftIds.includes(item.id)) continue;
         // The card keeps the words of the first. One of the two can have masked words, when the history reader and
         // the link both brought the draft, or only its beginning.
         const first = draftIds[0] === item.id;
@@ -2604,7 +2673,7 @@ export class Store {
         if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
         if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
       }
-      if (card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card))) continue;
+      if (!this.isLastOfCard(card, item.id, onlyAsk)) continue;
       this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt });
     }
     this.reconcileWorkstreamsFromOpenCards();
@@ -3442,12 +3511,12 @@ export class Store {
 
   // ---- Cards of due tasks. Which card a task is on, and what it says: `due-cards.ts` ----
 
-  /** All of them in any state, in the order they were made. Without their words, because nearly all are closed ones. */
-  listDueCards(): DueCard[] {
+  /** Those in this state, or all of them, in the order they were made. Without their words, because nearly all are closed ones. */
+  listDueCards(status: CardStatus | null = null): DueCard[] {
     const rows = this.db.prepare(
       `SELECT id, fingerprint, workspace, group_id, status, channel, ask_created_at, snoozed_until, resolved_at, resolution_note, metadata_json
-         FROM cards WHERE kind = 'tracker_triage' ORDER BY rowid`
-    ).all();
+         FROM cards WHERE kind = 'tracker_triage' AND (? IS NULL OR status = ?) ORDER BY rowid`
+    ).all(status, status);
     return rows.map((row) => ({
       kind: 'tracker_triage',
       id: String(row.id),

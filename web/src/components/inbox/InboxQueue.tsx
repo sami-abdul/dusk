@@ -1,6 +1,6 @@
 import { isHostAlert } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
-import { useMachineAway } from '@/components/environments/MachineAway';
+import { awayLabel, useMachineAway } from '@/components/environments/MachineAway';
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { Check, CheckCheck, Clock, RotateCcw, Search, X } from 'lucide-react';
@@ -231,7 +231,7 @@ function QueueRow({
             )}
             {remainingDecisions > 1 && (reading ? <ReadingBadge count={decisions} /> : <ToneBadge tone="brand" numeric>{decisions}</ToneBadge>)}
             {missed && (
-              <ToneBadge tone="neutral" data-queue-away className="max-w-full truncate">{machine ? 'Out of reach' : `${away.name} is out of reach`}</ToneBadge>
+              <ToneBadge tone="neutral" data-queue-away className="max-w-full truncate">{awayLabel(away, machine !== undefined)}</ToneBadge>
             )}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
           </span>

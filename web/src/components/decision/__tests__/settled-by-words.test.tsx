@@ -103,7 +103,7 @@ describe('what a person sees of it', () => {
   const row = (props: Partial<DecisionRowProps> = {}, model = buildRowModels(card())[0]) => renderToStaticMarkup(
     <FluidProvider>
       <DecisionRow row={model} draft={{ choice: null, text: '' }} pending={false} multi active={false} disabled={false}
-        onChoice={vi.fn()} onText={vi.fn()} onReopen={vi.fn()} onKeepAnswer={vi.fn()} onActivate={vi.fn()} registerInput={vi.fn()} {...props} />
+        onAnswer={vi.fn()} onText={vi.fn()} onChanged={vi.fn()} onReopen={vi.fn()} onKeepAnswer={vi.fn()} onReviewLatest={vi.fn()} onActivate={vi.fn()} registerInput={vi.fn()} {...props} />
     </FluidProvider>
   );
 
@@ -114,6 +114,18 @@ describe('what a person sees of it', () => {
     expect(page).toContain('Question 1 answered. You said: accept on all. Change the answer');
     expect(row({}, buildRowModels(card({ 0: { ...settled('words'), text: '**accept** on `all`' } }))[0])).toMatch(/data-answer-words[^>]*>“accept on all”</);
     expect(row({}, buildRowModels(card({ 0: settled() }))[0])).not.toContain('data-answer-words');
+  });
+
+  it('says that it was the agent who wrote them, and does not call that an answer', () => {
+    const [mine] = buildRowModels(card({ 0: { ...settled('words'), text: 'The **new** provider is in place.', whose: 'agent' } }));
+    const page = row({}, mine);
+    expect(page).toMatch(/data-answer-words[^>]*>The agent wrote “The new provider is in place.”</);
+    expect(page).toContain('Question 1 settled. The agent wrote: The new provider is in place. Answer it');
+    expect(page).toMatch(/>Answer</);
+    const open = row({ pending: true }, mine);
+    expect(open).toContain('The agent wrote “The new provider is in place.” later, so nothing waits here. You can still answer it.');
+    expect(open).toContain('Leave it settled');
+    expect(open).not.toMatch(/You settled this|Keep my answer/);
   });
 
   it('puts a tick in place of its number while somebody is at the panel, and changes nothing else', () => {
@@ -163,7 +175,7 @@ describe('an item that the person moved to another day', () => {
   const show = (model = models(tuesday)[0], props: Partial<DecisionRowProps> = {}) => renderToStaticMarkup(
     <FluidProvider>
       <DecisionRow row={model} draft={{ choice: null, text: '' }} pending multi active={false} disabled={false} onUndoMove={vi.fn()}
-        onChoice={vi.fn()} onText={vi.fn()} onReopen={vi.fn()} onKeepAnswer={vi.fn()} onActivate={vi.fn()} registerInput={vi.fn()} {...props} />
+        onAnswer={vi.fn()} onText={vi.fn()} onChanged={vi.fn()} onReopen={vi.fn()} onKeepAnswer={vi.fn()} onReviewLatest={vi.fn()} onActivate={vi.fn()} registerInput={vi.fn()} {...props} />
     </FluidProvider>
   );
 
@@ -185,7 +197,19 @@ describe('an item that the person moved to another day', () => {
     // The line says the day, so the chip has nothing to add until that day is near.
     expect(page).not.toContain('data-decision-deadline');
     vi.setSystemTime(Date.parse('2026-12-29T08:00:00.000Z'));
-    expect(show()).toMatch(/data-decision-deadline[^>]*>.*?Due Today/);
+    expect(show()).toMatch(/data-decision-deadline[^>]*>.*?Due <\/span>Today/);
+  });
+
+  it('has no words to show for a "Not now" from its button, and says after Undo that they said it', () => {
+    const put = (needed: NeedsOperatorItem['needed']) => {
+      const all = card({});
+      const answeredDecisions = { askMessageId: 'ask-1', items: {}, revisions: { 0: AT }, held: { 0: AT } };
+      return show(buildRowModels({ ...all, metadata: { answeredDecisions }, items: all.items.map((one, index) => (index === 0 ? { ...one, needed } : one)) } as InboxCard)[0]);
+    };
+    const page = put({ ...tuesday, is: 'from', quote: '', messageId: null });
+    expect(page).toContain('Moved to Tue 29 Dec<');
+    expect(page).not.toMatch(/data-answer-words|data-decision-put-off/);
+    expect(put(undefined)).toMatch(/data-decision-put-off[^>]*>You said “Not now” /);
   });
 
   it('counts as open, and no press on all defaults takes it along', () => {
@@ -231,6 +255,9 @@ describe('the head of the panel', () => {
     expect(reading).toMatch(/data-answer-reading[^>]*>.*?Reading your answer/);
     expect(reading).not.toContain('data-decision-count');
     expect(panel(false, card())).toMatch(/data-decision-count[^>]*>.*?2 open/);
+    const byAgent = { ...settled('words'), whose: 'agent' };
+    expect(panel(false, card({ 0: settled('words'), 1: settled(), 2: settled() }))).toMatch(/data-decision-count[^>]*>.*?All answered/);
+    expect(panel(false, card({ 0: byAgent, 1: settled(), 2: settled() }))).toMatch(/data-decision-count[^>]*>.*?All settled/);
   });
 
   it('says under it which words keep the card open, with Undo', () => {

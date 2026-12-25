@@ -12,7 +12,12 @@ export interface AwayMachine {
   machine?: MachineHealth;
   /** It has been away for longer than a T3 that starts again, so the list says it too. */
   missed: boolean;
+  /** Its T3 is there and takes no connection before the person connects it again. */
+  refused: boolean;
 }
+
+/** T3 on this computer lets the server in again by itself, so only one that stays out needs the person. */
+const isRefused = ({ state, refused, silent, thisDevice }: MachineHealth) => (state === 'refused' || refused === true) && (silent || !thisDevice);
 
 /** The machine of a card while it does not answer, else null. An alert about a machine says so itself. */
 export function useMachineAway(card: InboxCard): AwayMachine | null {
@@ -20,19 +25,23 @@ export function useMachineAway(card: InboxCard): AwayMachine | null {
   const { environmentId, environmentName, stale } = card as Partial<Source>;
   if (!stale || !environmentName || isHostAlert(card)) return null;
   const machine = t3?.machines.find(({ id }) => id === environmentId);
-  return { name: environmentName, machine, missed: machine?.silent ?? true };
+  return { name: environmentName, machine, missed: machine?.silent ?? true, refused: machine !== undefined && isRefused(machine) };
 }
 
+/** What the list says of it. `named`: its name stands there already. */
+export const awayLabel = ({ name, refused }: AwayMachine, named: boolean): string =>
+  refused ? (named ? 'Connect again' : `Connect ${name} again`) : named ? 'Out of reach' : `${name} is out of reach`;
+
 /** Under the head of a card whose machine does not answer: since when, and what becomes of an answer given now. */
-export function MachineAway({ away: { name, machine }, answers, nowMs }: {
+export function MachineAway({ away: { name, machine, refused }, answers, draft = false, nowMs }: {
   away: AwayMachine;
   /** The card takes an answer here, which waits in the browser for the machine. */
   answers: boolean;
+  /** Its answer is that a draft was sent, and that one does not wait anywhere. */
+  draft?: boolean;
   nowMs: number;
 }) {
   const since = sinceWords(machine?.lastSuccessAt, nowMs);
-  // T3 on this computer lets the server in again by itself, so only one that stays out needs the person.
-  const refused = machine?.state === 'refused' && (machine.silent || !machine.thisDevice);
   return (
     <p
       role="status"
@@ -51,7 +60,9 @@ export function MachineAway({ away: { name, machine }, answers, nowMs }: {
         ) : (
           <>
             {since ? `${name} has been out of reach ${since}.` : `${name} cannot be reached right now.`}
-            {answers && ' An answer waits here and goes out by itself once it is back.'}
+            {answers && (draft
+              ? ' Confirm a sent draft once it is back. What you write to the agent waits here and goes out by itself then.'
+              : ' An answer waits here and goes out by itself once it is back.')}
           </>
         )}
       </span>

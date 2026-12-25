@@ -71,6 +71,8 @@ export interface NeedsOperatorItem {
   itemNumber?: number;
   ask: string;
   context?: string | null;
+  /** What stands among the closing lines and belongs to none of the asks, such as a link to the work. It says nothing about this one. */
+  beside?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
   /** The agent's default line when it proposes no step, such as "wait". */
@@ -78,12 +80,22 @@ export interface NeedsOperatorItem {
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
   sensitive?: boolean;
+  /**
+   * Of an item that no plan has read: by its words, its default or a yes to it may reach somebody or cannot be taken
+   * back, so the page asks for a second press. One that was read says so for each answer, in `reading`.
+   */
+  onceMore?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
   /** When the person is needed for it, where somebody read that. It goes before `deadlineAt`, which the rules found. */
   needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
+  /**
+   * An earlier message of the same conversation asks for it, and the newest one does not say it again. Such items stand
+   * behind those of the newest message, and the card folds them into one line.
+   */
+  askedBefore?: { messageId: string; at: string | null };
 }
 
 export interface InboxCard {
@@ -664,6 +676,11 @@ export interface DashboardSnapshot {
   tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
+  /**
+   * How many workstreams stand as done, without those of hidden groups. The sidebar has a dot for them. Missing on servers
+   * older than this field.
+   */
+  workDone?: number;
   /**
    * The plan picked for tidying, by the machines where a thread can start with it now. The agent that a card goes to
    * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.

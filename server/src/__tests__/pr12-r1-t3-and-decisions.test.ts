@@ -3977,7 +3977,6 @@ if (args[0] === 'sql') {
       ];
       const hqEval = evaluateT3ThreadAsks({
         threadId: 'th-hq-rollup-test',
-        threadTitle: 'HQ Rollup Thread',
         messages: hqMessages,
         dispatches: new Map(),
       });
@@ -4006,7 +4005,6 @@ if (args[0] === 'sql') {
       ]) {
         const resDirect = evaluateT3ThreadAsks({
           threadId: 'th-scope-echo',
-          threadTitle: 'Scope Echo',
           messages: [
             mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${firstAsk}\nDefault: Wait.`),
             mkMsg('a2', 2, 'assistant', `NEEDS YOU\nNeeds operator: ${secondAsk}\nDefault: Wait.`),
@@ -4022,7 +4020,6 @@ if (args[0] === 'sql') {
       // 2. Single open Birch ask + unrelated [Re: Which test should I run?] MUST keep Birch open!
       const resSingleMismatch = evaluateT3ThreadAsks({
         threadId: 'th-scope-single-mismatch',
-        threadTitle: 'Scope Single Mismatch',
         messages: [
           mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
           mkMsg('u1', 2, 'user', '[Re: Which test should I run?]\n\nUse the quick smoke test.'),
@@ -4034,7 +4031,6 @@ if (args[0] === 'sql') {
       // 3. Positive controls: matching [Re: Birch...] and unscoped reply both close Birch cleanly
       const resMatching = evaluateT3ThreadAsks({
         threadId: 'th-scope-match',
-        threadTitle: 'Scope Match',
         messages: [
           mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
           mkMsg('u1', 2, 'user', `[Re: ${birchAsk}]\n\nUse Friday for this workspace.`),
@@ -4045,7 +4041,6 @@ if (args[0] === 'sql') {
 
       const resUnscoped = evaluateT3ThreadAsks({
         threadId: 'th-scope-unscoped',
-        threadTitle: 'Scope Unscoped',
         messages: [
           mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
           mkMsg('u1', 2, 'user', 'Use Friday for this workspace.'),
@@ -4092,7 +4087,6 @@ if (args[0] === 'sql') {
         messages.push(mkMsg(`${name}-C`, 30, role, replyText));
         const res = evaluateT3ThreadAsks({
           threadId: `th-profile-${name}`,
-          threadTitle: `Profile ${name}`,
           messages,
           dispatches: new Map(),
         });
@@ -4103,7 +4097,6 @@ if (args[0] === 'sql') {
       // Separate dated grants or different accounts stay independent, while "both grants used" closes open grants
       const distinctDates = evaluateT3ThreadAsks({
         threadId: 'th-distinct-dated-grants',
-        threadTitle: 'Distinct Dated Grants',
         messages: [
           {
             message_id: 'g-dec16',
@@ -4128,7 +4121,6 @@ if (args[0] === 'sql') {
 
       const closedBothUsed = evaluateT3ThreadAsks({
         threadId: 'th-grants-used',
-        threadTitle: 'Grants Used',
         messages: [
           {
             message_id: 'g-1',
@@ -4236,7 +4228,7 @@ if (args[0] === 'sql') {
         `NEEDS YOU\n${fyiLine}\n${choiceA}\n${choiceB}`,
         `NEEDS YOU\n${choiceA}\n${fyiLine}\n${choiceB}`,
         `NEEDS YOU\n${choiceA}\n${choiceB}\n${fyiLine}`,
-        `NEEDS YOU\n${choiceA}\n${askLine('No action needed for the billing changes.')}\n${choiceB}`,
+        `NEEDS YOU\n${choiceA}\n${askLine('No action needed.')}\n${choiceB}`,
       ]) {
         const p = parseClosingBlock(mixedText, '2026-12-20T06:00:00.000Z');
         expect(p?.items.map((i) => i.ask)).toEqual([
@@ -4244,6 +4236,9 @@ if (args[0] === 'sql') {
           'Choose a format for the export.',
         ]);
       }
+      // "For the billing changes" says more than "none", and no rule can tell what that leaves open.
+      const partOnly = `NEEDS YOU\n${choiceA}\n${askLine('No action needed for the billing changes.')}\n${choiceB}`;
+      expect(parseClosingBlock(partOnly, '2026-12-20T06:00:00.000Z')?.items).toHaveLength(3);
 
       for (const infoOnly of [
         `NEEDS YOU\n${fyiLine}`,
@@ -4251,7 +4246,6 @@ if (args[0] === 'sql') {
       ]) {
         const res = evaluateT3ThreadAsks({
           threadId: 'th-info-only',
-          threadTitle: 'Info Only',
           messages: [
             {
               message_id: 'info-1',
@@ -4269,7 +4263,6 @@ if (args[0] === 'sql') {
       // Control: sentence 1 says no decision needed, sentence 2 asks a real question -> MUST stay open!
       const realAndStatus = evaluateT3ThreadAsks({
         threadId: 'th-real-and-status',
-        threadTitle: 'Real And Status',
         messages: [
           {
             message_id: 'rs-1',
@@ -4305,7 +4298,6 @@ if (args[0] === 'sql') {
       const evalCase = (id: string, seq: Array<[string, number]>) =>
         evaluateT3ThreadAsks({
           threadId: id,
-          threadTitle: id,
           messages: seq.map(([text, daysAgo], idx) => ({
             message_id: `${id}-${idx}`,
             role: 'assistant' as const,
@@ -4584,7 +4576,6 @@ if (args[0] === 'sql') {
         });
         const res = evaluateT3ThreadAsks({
           threadId: `th-${name}`,
-          threadTitle: `Boundary ${name}`,
           messages,
           dispatches: new Map(),
         });
@@ -4873,7 +4864,6 @@ if (args[0] === 'sql') {
         // Sending Amber's scoped reply in T3 resolves ONLY Amber and leaves Birch open!
         const res = evaluateT3ThreadAsks({
           threadId: `th-dist-${key}`,
-          threadTitle: `Distinguish ${key}`,
           messages: [
             {
               message_id: `${key}-Amber`,
@@ -5083,16 +5073,16 @@ if (args[0] === 'sql') {
         metadata: {},
       };
 
+      /** The card as the agent's message asks it. Other questions stand in another text. */
+      const asking = (items: NeedsOperatorItem[]) => ({ ...baseCard, items, body: ['Pick formats', ...items.map((item) => item.ask)].join('\n') });
+
       // Step 1: initial 3 items
-      store.upsertCard(baseCard);
+      store.upsertCard(asking(baseCard.items));
       // Step 2: remove item 2 -> changedItemIndices records index 2
-      store.upsertCard({ ...baseCard, items: baseCard.items.slice(0, 2) });
+      store.upsertCard(asking(baseCard.items.slice(0, 2)));
       expect(store.getCardById('card-r7-h2')?.metadata.changedItemIndices).toContain(2);
       // Step 3: re-add unrelated item at index 2 -> index 2 stays recorded in changedItemIndices
-      store.upsertCard({
-        ...baseCard,
-        items: [baseCard.items[0], baseCard.items[1], baseItem('Q3 unrelated?', 'Immediate')],
-      });
+      store.upsertCard(asking([baseCard.items[0], baseCard.items[1], baseItem('Q3 unrelated?', 'Immediate')]));
       expect(store.getCardById('card-r7-h2')?.metadata.changedItemIndices).toContain(2);
 
       // Step 4 (R7 High #7): answer all 3 -> done, then append 4th question under same askMessageId -> reopens preserving 3 receipts!
@@ -5108,15 +5098,12 @@ if (args[0] === 'sql') {
           revisions: {},
         },
       });
-      store.upsertCard({
-        ...baseCard,
-        items: [
-          baseCard.items[0],
-          baseCard.items[1],
-          baseItem('Q3 unrelated?', 'Immediate'),
-          baseItem('Q4 new appended question?', 'Use blue'),
-        ],
-      });
+      store.upsertCard(asking([
+        baseCard.items[0],
+        baseCard.items[1],
+        baseItem('Q3 unrelated?', 'Immediate'),
+        baseItem('Q4 new appended question?', 'Use blue'),
+      ]));
       const reopened = store.getCardById('card-r7-h2');
       expect(reopened?.status).toBe('open');
       expect(reopened?.items.length).toBe(4);

@@ -2,7 +2,7 @@ import { askedWords, sentWords } from '@dusk/shared/decisions';
 import { withReplyContext } from '@dusk/shared/reply-context';
 import type { AskItem, AskReading, InboxCard, NeedsOperatorItem, OfferedAnswer } from '@dusk/shared/types';
 import { describe, expect, it } from 'vitest';
-import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
+import { validateAndComposeDecisions, withSecondPresses, type DecisionSelectionInput } from '../services/decisions.js';
 
 /** What the picked plan read of a message, and how an answer to it is checked and put into words. */
 
@@ -78,6 +78,12 @@ describe('an answer that was read in the message', () => {
     for (const offered of [2, 'default', 'missing', undefined] as const) expect(say(card([item(read())]), { offered })).toMatchObject(stale);
   });
 
+  it('is refused with the number that stands on its question', () => {
+    const on = card([{ ...item(read({ number: 4 })), itemNumber: 1 }, { ...item(read({ number: 5 })), itemNumber: 2 }]);
+    expect(say(on, {}, { offered: 0, reading: 'reading-0' })).toMatchObject({ status: 409, error: expect.stringContaining('Question 4 ') });
+    expect(say(on, { offered: 0 }, { offered: 7 })).toMatchObject({ status: 409, error: expect.stringContaining('Question 5 ') });
+  });
+
   it('is asked for once more when it reaches somebody or cannot be taken back', () => {
     const on = card([item(read({ answers: [answer('Yes', { says: 'Yes.', effect: 'outside', confirm: true })] }))]);
     expect(say(on, { offered: 0 })).toMatchObject({ ok: false, status: 400 });
@@ -116,6 +122,67 @@ describe('an answer that was read in the message', () => {
     const on = (quote: string) => card([{ ...item(read({ quote, default: { does, says: does, waits, effect: 'here', confirm: false } })), ask: 'Shall the new pages show?' }]);
     expect(say(on('Which plan shall I take?'), { offered: 'default' }).ok).toBe(once);
     expect(say(on('Publish the site?'), { offered: 'default' }).ok).toBe(waits && once);
+  });
+
+  it.each([
+    ['Merge the pull request that changes the production database?', 'merge it'],
+    ['Production gets this at once. Shall I merge it?', 'I merge it'],
+    ['Merge PR 41 into main? The site deploys from there by itself.', 'merge it'],
+    ['May I publish the page now?', 'go ahead'],
+    ['All is ready. Send it?', 'go ahead'],
+  ])('asks once more for a default and for a yes that the plan calls harmless and the rules do not: %s', (quote, does) => {
+    const one = item(read({
+      quote, answers: [answer('Yes', { says: 'Yes.' }), answer('No', { says: 'No.', effect: 'none' })],
+      default: { does, says: `Go with your default: ${does}`, waits: false, effect: 'here', confirm: false },
+    }));
+    const on = card([one]);
+    for (const offered of [0, 'default'] as const) {
+      expect(say(on, { offered })).toMatchObject({ ok: false, status: 400 });
+      expect(say(on, { offered, confirmed: true }).ok).toBe(true);
+    }
+    expect(say(on, { offered: 1 }).ok).toBe(true);
+    // The page is told of each of them, so it never sends one that comes back.
+    const { answers, default: agent } = withSecondPresses(on, { ...one, reading: one.reading! });
+    expect([...answers, agent!].map(({ confirm }) => confirm)).toEqual([true, false, true]);
+  });
+
+  const step = { kind: 'do' } as const;
+  it.each<[string, string, Partial<AskItem>?]>([
+    ['Shall I send the release notes to the customers?', 'No.'],
+    ['Shall I send the release notes to the customers?', 'No to all.'],
+    ['Publish the page in the store and tell me.', 'Done.', step],
+    ['I need you to delete the old backups. I cannot do that for you.', 'done', step],
+    ['Pay the invoice, then I file it. Then the folder is complete.', 'Done.', step],
+    ['Shall I merge both?', 'merge both'],
+    ['Which of the two shall I use? Option A: rename it. Option B: copy it.', 'use option B'],
+  ])('asks only once where an answer sets off nothing that the rules know: %s %s', (quote, says, more) => {
+    expect(say(card([item(read({ quote, answers: [answer(says, { effect: 'none' })], ...more }))]), { offered: 0 }).ok).toBe(true);
+  });
+
+  it.each<[string, string, Partial<AskItem>?]>([
+    // Words that only point at what they mean.
+    ['Option A: archive the old backups. Option B: delete the old backups. Reply "use option A" or "use option B".', 'use option B'],
+    ['Shall I archive the old backups and delete the new ones?', 'take both'],
+    // More than a no.
+    ['Shall I archive the old backups? Reply "yes" or "no, delete the backups".', 'no, delete the backups'],
+    ['Shall I send it to the customers? Reply "send" or "wait".', 'wait'],
+    // A no that lets it happen.
+    ['Any objection if I delete the old backups?', 'No.'],
+    // What the agent does once the person has done their part.
+    ['Read the page, then reply "ok" and I publish it.', 'ok', step],
+    ['Read the page and tell me. Then I publish it.', 'Done.', step],
+    ['Sign in to the shop so I can deploy it.', 'done', step],
+    ['Read the page. After that it goes live.', 'Done.', step],
+    ['Approve it, then I merge it. Customers get it at once.', 'Done.', step],
+  ])('asks once more where an answer stands for more than it says, though the plan calls it harmless: %s %s', (quote, says, more) => {
+    const on = card([item(read({ quote, answers: [answer(says, { effect: 'none' })], ...more }))]);
+    expect(say(on, { offered: 0 })).toMatchObject({ ok: false, status: 400 });
+    expect(say(on, { offered: 0, confirmed: true }).ok).toBe(true);
+  });
+
+  it('asks only once for the report that a text was sent, whatever is in it', () => {
+    const sent = answer('Done', { says: 'I sent it to Nora: "I deploy it tonight."', sent: true, effect: 'none' });
+    expect(say(card([item(read({ quote: 'Send this to all customers, then I publish it.', kind: 'do', answers: [sent] }))]), { offered: 0 }).ok).toBe(true);
   });
 
   it('can be the default, also one that only waits', () => {

@@ -119,6 +119,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     hidesThread: false,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, Run[]>(),
+    /** The folder of a thread as it was after each run, with the files that the run changed. */
+    checkpoints: new Map<string, { runId: string; status: string; files: object[] }[]>(),
     /** What went wrong in a thread, which T3 lists for who begins to follow it. */
     wentWrong: new Map<string, object[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
@@ -248,7 +250,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       ...(!state.hidesThread && { thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined } }),
       messages: (messages.get(threadId) ?? []).filter((m) => live.has(String(m.runId)) || !older.includes('turn-item:message:' + m.id))
         .sort((a, b) => (whole ? 0 : place(a) - place(b) || Date.parse(a.createdAt) - Date.parse(b.createdAt))),
-      runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId),
+      runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId), checkpoints: state.checkpoints.get(threadId) ?? [],
     };
   };
   /** A question is over. T3 says so of the request, then in the entry with the words, and then on its list. */
@@ -572,7 +574,7 @@ export function ownHistory(id = 'studio') {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
           .run(m.id, row.id, m.role, m.createdAt, m.updatedAt,
             JSON.stringify({ createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender, idleCompaction: m.idleCompaction,
-              text: m.text, updatedAt: m.updatedAt, streaming: m.streaming }));
+              text: m.text, updatedAt: m.updatedAt, streaming: m.streaming, runId: m.runId }));
       }
       db.exec('COMMIT');
     },
@@ -651,7 +653,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return Object.fromEntries(cards.sort((a, b) => waits(a) - waits(b)).map((card) => [card.threadTitle, card]));
   };
   const feed = async () => (await app.inject('/api/environments/feed')).json() as {
-    cards: InboxCard[]; threads: { threadId: string; title: string; status: string }[]; environments: { status: string }[];
+    cards: InboxCard[]; threads: { threadId: string; title: string; status: string; stale: boolean }[]; environments: { status: string }[];
     providers: { instanceId: string }[] };
   const threads = async () => (await feed()).threads.map((t) => t.threadId).sort();
   const cards = async () => (await feed()).cards.map((c) => c.id.split('/')[1]).sort();
@@ -660,8 +662,12 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     'SELECT native_thread_id AS thread, ask_id AS ask, status, resolution_note AS note FROM environment_asks ORDER BY ask_id'
   ).all() as { thread: string; ask: string; status: string; note: string | null }[])
     .map((row) => [row.thread + '/' + row.ask, row.note ?? row.status]));
-  /** Waits until Dusk shows this thread title: everything T3 sent before it has then been applied. */
-  const shows = (title: string) => vi.waitFor(async () => expect((await feed()).threads.map((t) => t.title)).toContain(title), { timeout: 5000 });
+  /**
+   * Waits until Dusk shows this thread title and its machine is connected: everything T3 sent before it has then been
+   * applied, and T3 takes what Dusk asks. The list comes first, and on a slow computer the connection takes a while longer.
+   */
+  const shows = (title: string) => vi.waitFor(async () =>
+    expect((await feed()).threads.filter((t) => !t.stale).map((t) => t.title)).toContain(title), { timeout: 5000 });
   /** Answers the ask a thread's card shows, as the page does. Returns the HTTP status and any refusal. */
   const answer = async (threadId: string, message: string) => {
     const card = (await feed()).cards.find((c) => linkedSource(c)?.threadId === threadId)!;

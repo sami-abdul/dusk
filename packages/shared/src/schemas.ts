@@ -76,15 +76,18 @@ export const needsOperatorItemSchema = z.object({
   itemNumber: z.number().optional(),
   ask: z.string(),
   context: nullableText.optional(),
+  beside: nullableText.optional(),
   defaultAction: z.string(),
   hasDefault: z.boolean().optional(),
   defaultNote: nullableText.optional(),
   reversible: z.boolean(),
   sensitive: z.boolean().optional(),
+  onceMore: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
+  askedBefore: z.object({ messageId: z.string(), at: nullableText }).optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
 const planChoiceSchema = z.object({
@@ -484,6 +487,7 @@ export const dashboardSnapshotSchema = z.object({
   tidyingFault: tidyingFaultSchema.optional(),
   tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
+  workDone: count.optional(),
   cardPlans: z.record(planChoiceSchema).optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
@@ -634,6 +638,11 @@ export const cardReplyRequestSchema = z.object({
   tasks: z.array(z.string().max(4096)).max(1000).optional(),
 });
 
+/** `POST /api/workstreams/finished/:id/reply`: what a reply to a card takes, without what is about its ask. */
+export const finishedReplyRequestSchema = cardReplyRequestSchema.pick({
+  message: true, clientRequestId: true, confirmNotDelivered: true, lane: true, attachments: true,
+});
+
 /** `POST /api/cards/:id/answer`: what a person chose in T3's own form, for the request and the words their page showed. */
 export const cardAnswerRequestSchema = z.object({
   requestId: z.string().min(1).max(500),
@@ -668,6 +677,7 @@ export const cardDecideRequestSchema = z.object({
         choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done', 'offered'])
           .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
         awaitOperator: z.boolean().optional(),
+        until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
         overrideText: z.string().max(LONGEST_BROUGHT + 2_000).optional(),
         offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
         reading: z.string().max(64).optional(),

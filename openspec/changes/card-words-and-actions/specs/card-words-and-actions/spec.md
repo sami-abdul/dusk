@@ -18,7 +18,7 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 
 #### Scenario: A default that reaches somebody or cannot be taken back
 - **WHEN** the default of a question sends something to a person, spends money, gives an access or deletes something, at once or later by itself
-- **THEN** the question offers "Approve default" as well, it is not among those that one button approves together, and the words that go out stand on the card before they are sent
+- **THEN** the question offers "Approve default" as well, it is not among those that one button approves together, and the words that go out stand on the card before they are sent with a second press
 
 #### Scenario: The agent changed its default
 - **WHEN** the person approves "Default: wait", and the agent has asked the same with another default meanwhile
@@ -57,6 +57,11 @@ While the server cannot reach the machine of an open card, the card SHALL say so
 #### Scenario: A machine that refused the server
 - **WHEN** T3 on Studio no longer lets the server in
 - **THEN** the card says that Studio has to be connected again before it takes an answer, with a link to Connections
+- **AND** its row in the list says "Connect again" and not "Out of reach", because Studio is there and only the person can let the server in
+
+#### Scenario: A draft on a computer that sleeps
+- **WHEN** Studio is out of reach and the person opens a draft of an agent there for somebody else
+- **THEN** the card says to confirm a sent draft once Studio is back, because that press does not wait, and that what the person writes to the agent waits here and goes out by itself
 
 ### Requirement: A Thread Opens Where The Person Can Read It
 A button that opens a thread in T3 SHALL lead to that thread on the device it is pressed on, or SHALL NOT be there. On the computer that runs the server it SHALL open T3's app when that is installed, and else T3's own page there. Beside the app the card SHALL offer the page of a machine that the T3 on this computer does not link to. On another computer it SHALL open T3's own page when T3 answers at the address that computer came to, or at another one on the same network, and else T3's page on the web. On a phone or a tablet it SHALL lead to T3's page on the web, from which T3's app takes the thread, and the card SHALL offer T3's own page beside it when T3 answers at such an address. The page of the T3 on this computer SHALL be used for the threads of a machine it links to and reaches, and the page of that machine for all others. A person SHALL be able to choose T3's page on the web for a machine. A page SHALL open in a tab of its own. Where nothing would open the thread, the card SHALL say which computer it is on.

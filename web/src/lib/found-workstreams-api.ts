@@ -1,4 +1,4 @@
-import { apiFetch } from './api';
+import { apiFetch, type CardReplyResult, type ReplyAttachment } from './api';
 import type {
   FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamMerge,
   WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
@@ -52,5 +52,19 @@ export const mergeWorkstream = (id: string, into: string) => send('POST', at(id,
 export const movePlace = (placeId: string, to: WorkPlaceMove) => send('PATCH', at('places', placeId), to);
 export const makeWorkGroup = (name: string) => send('POST', at('groups'), { name } satisfies WorkGroupMake);
 export const changeWorkGroup = (id: string, change: WorkGroupChange) => send('PATCH', at('groups', id), change);
+/** What an agent finished looks good to the person, so it leaves the list. Nobody is told. */
+export const seenFinished = (id: string) => send('POST', at('finished', id, 'seen'));
+
+export interface FinishedReplyOptions {
+  clientRequestId: string;
+  confirmNotDelivered?: boolean;
+  lane?: 'min' | 'max' | null;
+  attachments?: ReplyAttachment[];
+  signal?: AbortSignal;
+}
+/** Tells the agent about what it finished, the way a reply to a card goes. Once T3 has it, the piece is over. */
+export const replyToFinished = (id: string, message: string, { signal, ...options }: FinishedReplyOptions) =>
+  apiFetch<CardReplyResult>(at('finished', id, 'reply'), { method: 'POST', signal, body: JSON.stringify({ message, ...options }) });
+
 /** Takes the last change back, with the `undo` that it answered. */
 export const undoWorkstreams = (undo: string) => send('POST', at('undo'), { undo } satisfies WorkstreamsUndo);
