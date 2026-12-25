@@ -18,7 +18,7 @@ export function waitingOf(ids: readonly string[], cards: readonly InboxCard[]): 
 /**
  * What waits in a group: the asks of its workstreams, and those that belong to none of them. The server says where each of
  * them stands, and one that came in since stands in its own group until then. An alert is about what every group runs on,
- * and the card of the due tasks is about the tasks of all of them, unless its agent asks something.
+ * and the tasks on a card of due tasks have lines of their own there, unless its agent asks something.
  */
 export function waitingIn({ id }: Pick<WorkGroup, 'id'>, { groups, workstreams }: Pick<WorkstreamsAnswer, 'groups' | 'workstreams'>, cards: readonly InboxCard[]): InboxCard[] {
   const of = (group: string, askCards: readonly string[] = []) => askCards.map((card) => [card, group] as const);
@@ -49,9 +49,9 @@ export function needBeside(need: WorkstreamNeed | null, shown: readonly InboxCar
   return !card || card.status === 'snoozed' ? need : null;
 }
 
-/** What a row or a group needs them for first and next, as far as none of the questions `shown` says so. */
+/** What a row or a group needs them for first and next, and the questions that they put off, as far as none of the questions `shown` says so. */
 export const needsBeside = ({ nextNeeded, thenNeeded }: Pick<WorkGroup, 'nextNeeded' | 'thenNeeded'>, shown: readonly InboxCard[], cards: readonly InboxCard[]): WorkstreamNeed[] =>
-  [nextNeeded, thenNeeded?.[0]].flatMap((need) => needBeside(need ?? null, shown, cards) ?? []);
+  [nextNeeded, ...(thenNeeded ?? []).filter(({ card }, at) => at === 0 || card)].flatMap((need) => needBeside(need, shown, cards) ?? []);
 
 /** A question that the person had put off when they asked for it, and until when. */
 export interface PutOff {

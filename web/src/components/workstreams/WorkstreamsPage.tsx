@@ -525,7 +525,10 @@ export function WorkstreamsPage({
     }
     if (wentTo.current === wanted) return;
     const there = waiting.some(({ id }) => id === wanted) ? current : null;
-    const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
+    const card = held?.find(({ id }) => id === wanted);
+    const own = card ? waitsAs(card) : [wanted];
+    const isIn = ({ askCards }: Pick<FoundWorkstream, 'askCards'>) => own.some((id) => askCards.includes(id));
+    const holder = there ? undefined : shown.rows.find(isIn);
     const groupHolder = there || holder || !held ? undefined : shown.groups.find((g) => waitingIn(g, answer, held).some(({ id }) => id === wanted));
     if (there || holder || groupHolder) {
       wentTo.current = wanted;
@@ -534,7 +537,7 @@ export function WorkstreamsPage({
       return;
     }
     // Already known to live in a hidden or filtered-out workstream: drop it instead of jumping when the filter clears.
-    if (answer.workstreams.some(({ askCards }) => askCards.includes(wanted))) onWanted?.();
+    if (answer.workstreams.some(isIn)) onWanted?.();
   }, [choose, wanted, onWanted, waiting, current, shown, held, answer, scope, wide, side]);
 
   // ---- By keyboard ----

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, ORIGINAL_WORKSPACES, STARTING_WORKSPACES } from '../../config.js';
 import type { ContextService } from '../../contexts/service.js';
 import type { Store } from '../../db.js';
-import { personTimeZone, personToday } from '../../person-time.js';
+import { personTimeZone } from '../../person-time.js';
 import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
@@ -44,7 +44,7 @@ export interface WorkSource {
 
 interface Dependencies {
   config: RuntimeConfig;
-  store: Pick<Store, 'listTrackerItems' | 'listTriageCards'>;
+  store: Pick<Store, 'listTrackerItems' | 'listDueCards'>;
   contexts: Pick<ContextService, 'placeWorkstreams'>;
   tools: { held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[] };
   machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'threadNow' | 'openAsks' | 'putOffAsks'>;
@@ -121,8 +121,8 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       const { need, ...ask } = from(one);
       return until ? [{ ...ask, need: notBefore(need, until, zone()) }] : [];
     }),
-    tasksPutOff: () => new Map(store.listTriageCards(personToday()).filter(({ status, snoozedUntil }) => status === 'snoozed' && snoozedUntil).flatMap(({ metadata, snoozedUntil }) =>
-      (Array.isArray(metadata.trackerItemIds) ? metadata.trackerItemIds : []).map((id) => [taskId(String(id)), Date.parse(snoozedUntil!)] as const))),
+    tasksPutOff: () => new Map(store.listDueCards().flatMap(({ status, snoozedUntil, taskIds }) =>
+      (status === 'snoozed' && snoozedUntil ? taskIds.map((id) => [taskId(id), Date.parse(snoozedUntil)] as const) : []))),
     threadNow(environmentId, threadId) {
       const now = machines.threadNow(environmentId, threadId);
       return now && { title: now.title, place: now.project && projectPlace(environmentId, now.project) };
