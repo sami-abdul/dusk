@@ -70,6 +70,8 @@ export interface TrackerReading {
   unavailable: WorkstreamSource[];
   /** Those of `unavailable` that stay so until the person connects them again. Left out when there are none. */
   signedOut?: WorkstreamSource[];
+  /** Those that take longer than the others: at their first read, or when the person asked for one. Left out when there are none. */
+  reading?: WorkstreamSource[];
   /** How many open issues of a tracker came without something the tab needs and are missing here. Left out when there are none. */
   unreadable?: Partial<Record<Tracker, number>>;
 }

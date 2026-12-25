@@ -62,6 +62,7 @@ export const trackerReadingSchema = z.object({
   syncedAt: z.string().nullable(),
   unavailable: z.array(source),
   signedOut: z.array(source).optional(),
+  reading: z.array(source).optional(),
   unreadable: z.object({ plane: z.number().int(), linear: z.number().int() }).partial().optional(),
 }) satisfies z.ZodType<TrackerReading>;
 
