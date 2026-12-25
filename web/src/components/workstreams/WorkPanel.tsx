@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { AlarmClock, ArrowRight, CalendarClock, Check, ChevronDown, Ellipsis, GitPullRequest, MessageSquare, Plus, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
@@ -29,6 +29,9 @@ import { FirstFew, WorkItems } from './WorkItems';
 import type { MenuPage } from './WorkMenu';
 import { PlaceMark, WorkFace } from './WorkMarks';
 import { DotsButton } from './WorkRow';
+import { showLine } from './show-line';
+
+const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: GitPullRequest, late: AlarmClock, due: CalendarClock, answer: MessageSquare };
 /** How many places of one kind show before the rest has to be asked for. */
@@ -151,7 +154,7 @@ export interface NeedsPartProps extends Pick<WorkAsksProps, 'of' | 'cards' | 'na
   asks: AsksFromApp | null;
   /** Undefined until it is read. */
   detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined;
-  /** What the person is needed for next and no question says. */
+  /** What the person is needed for next and no question here says, such as one that they put off. */
   beside: readonly WorkstreamNeed[];
   /** The review or the task that the person asked for, marked among the others. */
   needed?: string | null;
@@ -172,11 +175,24 @@ export function NeedsPart({ asks, detail, beside, needed = null, onPutOff, faile
   const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you').sort((a, b) => place(a) - place(b));
   const all = inTheirOrder(needsAlone(beside, detail), mine, nowMs);
   const asked = all.findIndex(({ need, wait }) => isAsked(need ?? wait));
+  /** It stays as long as it got for that one, also once that is dealt with. */
+  const few = useRef(FEW_WAITS);
+  few.current = Math.max(few.current, asked + 1);
+  /** The one that was brought into sight. From then on the list stays where the person leaves it. */
+  const brought = useRef<string | null>(null);
+  useIsoLayoutEffect(() => {
+    if (needed !== null && asked < 0) return;
+    const isNew = brought.current !== needed;
+    brought.current = needed;
+    const line = isNew && ref.current?.querySelector('[data-work-asked]');
+    const list = line && line.closest('[data-work-ask-list], [data-work-scroll]');
+    if (line && list) showLine(list, line);
+  }, [asked, needed]);
   const rest = (all.length > 0 || failed) && (
     <>
       <div ref={ref} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        <FirstFew of={all} few={Math.max(FEW_WAITS, asked + 1)} className={MORE_IN_PANEL}>
+        <FirstFew of={all} few={few.current} className={MORE_IN_PANEL}>
           {(shown) => shown.map(({ need, wait }, at) => (need
             ? <NeedLine key={`need:${need.about ?? need.card}:${at}`} need={need} asked={at === asked} onOpen={asks && need.card && onPutOff ? () => onPutOff(need) : undefined} index={at} register={hover.registerItem} nowMs={nowMs} />
             : <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} asked={at === asked} index={at} register={hover.registerItem} nowMs={nowMs} />

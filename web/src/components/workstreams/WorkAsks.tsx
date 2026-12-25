@@ -20,6 +20,7 @@ import { isShortcutSuppressedAfterInvoluntaryBlur } from '@/lib/shortcut-guard';
 import type { InboxCard } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { asksInOrder, countWords } from './asks';
+import { showLine } from './show-line';
 import './asks.css';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
@@ -180,14 +181,9 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
     pick(id);
   }, [pick]);
   useIsoLayoutEffect(() => {
-    const line = list.current?.querySelector<HTMLElement>('[aria-current]');
-    const view = list.current;
-    if (line && view) {
-      const [one, room] = [line.getBoundingClientRect(), view.getBoundingClientRect()];
-      // With the ones before and after it, unless a press put it there: nothing moves under the hand
-      const beside = pressed.current ? 12 : Math.min(one.height, (room.height - one.height) / 2);
-      view.scrollTop += Math.min(0, one.top - room.top - beside) + Math.max(0, one.bottom - room.bottom + beside);
-    }
+    const line = list.current?.querySelector('[aria-current]');
+    // With the ones before and after it, unless a press put it there: nothing moves under the hand
+    if (list.current && line) showLine(list.current, line, pressed.current ? 12 : undefined);
     pressed.current = false;
     if (shownId.current === openId) return;
     shownId.current = openId;
