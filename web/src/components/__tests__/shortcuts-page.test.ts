@@ -60,7 +60,7 @@ it('the list leaves out the keys that do nothing on the open card', () => {
 it('the list fills both sides, whatever it leaves out', () => {
   const sides = (groups: typeof SHORTCUT_GROUPS) => inTwoStacks(groups).map((side) => side.map(({ title }) => title).join(', '));
   expect(sides(SHORTCUT_GROUPS)).toEqual(['Anywhere, Queue, Workstreams', 'Comms, Questions, Reply, Image viewer']);
-  expect(sides(listOn({ kind: 'outbound_draft' }))).toEqual(['Anywhere, Queue', 'Workstreams, Comms, Reply, Image viewer']);
+  expect(sides(listOn({ kind: 'outbound_draft' }))).toEqual(['Anywhere, Queue, Workstreams', 'Comms, Reply, Image viewer']);
   expect(sides(listOn({ source: 'health', metadata: { checkId: 'pick-tidying-plan' } }))).toEqual(['Anywhere, Queue', 'Workstreams, Comms, Image viewer']);
   expect(sides(listOn({ status: 'done' }))).toEqual(['Anywhere, Queue', 'Workstreams, Comms, Image viewer']);
 });

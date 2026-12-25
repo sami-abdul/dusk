@@ -5,7 +5,7 @@ When something in the list is wrong, such as two customers' work in one workstre
 ## What Changes
 
 - A chat with the maintenance agent, which is the plan picked for tidying. The person writes what is wrong or what should change, and the agent does it.
-- A button with a speech bubble stands in the row of "Tidy now", on every page, and among the icons at the top of a phone. The key A and an entry in Search open it too.
+- A button with a speech bubble stands in the row of "Tidy now", on every page, and among the icons at the top of a phone. The key T and an entry in Search open it too.
 - It opens at the right, over the page, and stays while the person goes from page to page. The page beside it can still be used. Escape closes it. On a phone it fills the screen.
 - The box says what the words are about: the card or the workstream that is open, or what the person pressed. A cross takes that away.
 - Each thing that was done is a line with "Undo", and the page behind the chat shows it at once. A question back has buttons. An agent that was started in T3 is a line that leads to its card.

@@ -754,7 +754,7 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, [uncover]);
 
-  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, A chat, and 1-5 view switching
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, T chat, and 1-5 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -795,7 +795,7 @@ export function App() {
         if (e.repeat || takeBackLast(withCards)) e.preventDefault();
         return;
       }
-      if (e.key.toLowerCase() === 'a') {
+      if (e.key.toLowerCase() === 't') {
         e.preventDefault();
         // Open already, it takes the caret back into its box
         if (!e.repeat) openChat();

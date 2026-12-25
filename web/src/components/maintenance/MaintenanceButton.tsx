@@ -12,7 +12,7 @@ export function MaintenanceButton(props: Omit<ComponentProps<typeof Button>, 'on
   const news = useMaintenanceChat((chat) => chat.news);
   const touch = useFinger();
   return (
-    <Tooltip content={AGENT} shortcut={touch ? undefined : 'A'}>
+    <Tooltip content={AGENT} shortcut={touch ? undefined : 'T'}>
       <Button
         {...props}
         type="button"

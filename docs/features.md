@@ -80,7 +80,7 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 ## Maintenance agent
 
-When something in your list is wrong, say so. Press the speech bubble next to **Tidy now**, or the key `A`, and write what is wrong or what you want changed, such as "Move Agents to Security". The plan you picked for tidying reads it, and Dusk does it.
+When something in your list is wrong, say so. Press the speech bubble next to **Tidy now**, or the key `T`, and write what is wrong or what you want changed, such as "Move Agents to Security". The plan you picked for tidying reads it, and Dusk does it.
 
 The field names the card or the workstream that is open, so "this" is enough. **Tell the maintenance agent** opens the chat with one thing named: with a card from its head or from **More**, and with a workstream, a group, a repository or a project from its menu.
 
