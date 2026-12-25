@@ -20,7 +20,7 @@ import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
-  type AutomationTaskConfig, type CardRequest, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
+  type AutomationTaskConfig, type CardRequest, type CommsItem, type CommsMessage, type CommsReaction, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
   type NeedsOperatorItem, type OpenPullRequest, type PlanChoice, type PreferenceRule, type SubscriptionStatus,
   type T3Coverage, type T3Project, type ThreadMessageItem, type TimelineUpdatedEvent, type TrackerItem,
@@ -245,6 +245,13 @@ export const t3CoverageSchema = z.object({
 
 // ---- Messages ----
 
+export const commsReactionSchema = z.object({
+  emoji: z.string().min(1),
+  by: z.enum(['you', 'other']),
+  name: z.string().optional(),
+  at: nullableText,
+}) satisfies z.ZodType<CommsReaction>;
+
 export const commsMessageSchema = z.object({
   id: z.string(),
   sender: z.string(),
@@ -259,6 +266,7 @@ export const commsMessageSchema = z.object({
   knownBy: z.enum(['name', 'address']).optional(),
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
+  reactions: z.array(commsReactionSchema).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -294,7 +302,7 @@ export const commsItemSchema = z.object({
   lastActivityAt: nullableText.optional(),
   keyAt: z.string().optional(),
   waitReason: z.enum([
-    'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
+    'operator_replied', 'operator_reacted', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler', 'for_someone_else',
     'dismissed',
   ]).nullable().optional(),

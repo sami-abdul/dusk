@@ -3,10 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp';
+import type { CommsReaction } from '../types.js';
 import { isoTime, latestTime } from '../person-time.js';
 import { isNumber, mentionsIn, speaksTo, whatsappName, withNames } from '../whatsapp/names.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
 import { fileOf, idOf, isBusy, NAMES_DB_NAMES, readUserIds, resultCode, WhatsAppPeople, type Ids } from './whatsapp-mac-names.js';
+import {
+  MAX_RECEIPT_INFO_BYTES, parseReceiptInfoReactions, type RawReceiptReaction,
+} from './whatsapp-mac-reactions.js';
 
 /**
  * Reads the WhatsApp desktop app's own database on the Mac, read-only.
@@ -68,6 +72,8 @@ export interface WhatsAppMessage {
   keyText?: string;
   /** Whom somebody else's message in a group speaks to by a mention. */
   speaksTo?: 'you' | 'others';
+  /** Active emoji reactions on this message, oldest first. */
+  reactions?: CommsReaction[];
   sentAt: string | null;
 }
 
@@ -82,8 +88,18 @@ export type WhatsAppReadFailure =
   | { ok: false; reason: 'schema_mismatch'; missing: string[] }
   | { ok: false; reason: 'unreadable'; error: string };
 
-/** `namesLocked`: WhatsApp has a file with names locked, so some may be missing. */
-export type WhatsAppRead<T> = { ok: true; value: T; namesLocked?: true } | WhatsAppReadFailure;
+/**
+ * `namesLocked`: WhatsApp has a file with names locked, so some may be missing.
+ * `reactionsUnreadable`: this version's reaction store is missing or has an unexpected shape, so no reactions were read.
+ */
+export type WhatsAppRead<T> = { ok: true; value: T; namesLocked?: true; reactionsUnreadable?: true } | WhatsAppReadFailure;
+
+export interface WhatsAppOlderChecks {
+  /** Older waiting chats: include in the result only when a reaction is now present on their messages. */
+  ifReacted?: readonly string[];
+  /** Older chats that already hold a stored reaction: always re-read so a retracted reaction is noticed. */
+  always?: readonly string[];
+}
 
 export interface WhatsAppMacAdapter {
   readonly platform: NodeJS.Platform;
@@ -95,11 +111,12 @@ export interface WhatsAppMacAdapter {
   check(now?: boolean): Promise<WhatsAppRead<true>>;
   listChats(now?: boolean): Promise<WhatsAppRead<WhatsAppChat[]>>;
   /**
-   * The newest `perChat` messages of each chosen chat with a message since `sinceMs`. `chatIds: null` means every chat.
-   * Reuses the last result while neither the database nor its write-ahead log changed.
+   * The newest `perChat` messages of each chosen chat with a message since `sinceMs`, plus any older
+   * chats named in `olderChecks` when reactions are readable (since a reaction does not move a chat's date).
+   * `chatIds: null` means every chat. Reuses the last result while neither the database nor its write-ahead log changed.
    */
   readConversations(
-    chatIds: readonly string[] | null, sinceMs: number, perChat: number
+    chatIds: readonly string[] | null, sinceMs: number, perChat: number, olderChecks?: WhatsAppOlderChecks
   ): Promise<WhatsAppRead<WhatsAppConversation[]>>;
 }
 
@@ -156,7 +173,7 @@ type Columns = Map<string, Set<string>>;
 
 function readColumns(db: DatabaseSync): Columns {
   const tables = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('ZWACHATSESSION', 'ZWAMESSAGE', 'ZWAGROUPMEMBER', 'ZWAPROFILEPUSHNAME')")
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('ZWACHATSESSION', 'ZWAMESSAGE', 'ZWAMESSAGEINFO', 'ZWAGROUPMEMBER', 'ZWAPROFILEPUSHNAME')")
     .all() as { name: string }[];
   const columns: Columns = new Map();
   for (const { name } of tables) {
@@ -233,34 +250,99 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   return chats;
 }
 
-/** A message as it is stored, with the ID of who wrote it in a group. */
-interface RawMessage extends Omit<WhatsAppMessage, 'sender'> {
+/** A message as it is stored, with the ID of who wrote it in a group and any raw reactions. */
+interface RawMessage extends Omit<WhatsAppMessage, 'sender' | 'reactions'> {
   memberJid: string;
+  rawReactions?: RawReceiptReaction[];
+}
+
+interface ReceiptJoin {
+  join: string;
+  innerCol: string | null;
+}
+
+/** How `ZWAMESSAGE` joins to `ZWAMESSAGEINFO.ZRECEIPTINFO`, or null when this version lacks the columns. */
+function receiptInfoJoin(columns: Columns): ReceiptJoin | null {
+  if (!has(columns, 'ZWAMESSAGEINFO', 'ZRECEIPTINFO')) return null;
+  if (has(columns, 'ZWAMESSAGE', 'ZMESSAGEINFO') && has(columns, 'ZWAMESSAGEINFO', 'Z_PK')) {
+    return { join: 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.Z_PK = m.messageInfo', innerCol: 'ZMESSAGEINFO AS messageInfo' };
+  }
+  if (has(columns, 'ZWAMESSAGEINFO', 'ZMESSAGE')) {
+    return { join: 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.ZMESSAGE = m.pk', innerCol: null };
+  }
+  return null;
 }
 
 /**
  * The newest `limit` messages of a chat, with no date bound: a window that slid past an old message
  * with nothing new in the chat would change the stored conversation and bring back one the user
- * archived. Which chats are read at all is decided by their recent activity.
+ * archived. The newest `limit` rows are selected from `ZWAMESSAGE` first, then joined to
+ * `ZWAMESSAGEINFO` and `ZWAGROUPMEMBER` so SQLite only joins at most `limit` rows per chat.
  */
-function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): RawMessage[] {
-  const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at', 'm.ZMESSAGEDATE > ? AS late'];
-  const joins: string[] = [];
-  if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) select.push('m.ZMESSAGETYPE AS type');
-  if (has(columns, 'ZWAMESSAGE', 'ZSTANZAID')) select.push('m.ZSTANZAID AS stanza');
+function readMessages(
+  db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number, receiptJoin: ReceiptJoin | null
+): { messages: RawMessage[]; rowsWithReactions: number; rowsFailed: number; infoTableFailed: boolean } {
+  const innerSelect = ['Z_PK AS pk', 'ZISFROMME AS fromMe', 'ZTEXT AS text', 'ZMESSAGEDATE AS at', 'ZMESSAGEDATE > ? AS late'];
+  const outerSelect = ['m.pk AS pk', 'm.fromMe AS fromMe', 'm.text AS text', 'm.at AS at', 'm.late AS late'];
+  if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) {
+    innerSelect.push('ZMESSAGETYPE AS type');
+    outerSelect.push('m.type AS type');
+  }
+  if (has(columns, 'ZWAMESSAGE', 'ZSTANZAID')) {
+    innerSelect.push('ZSTANZAID AS stanza');
+    outerSelect.push('m.stanza AS stanza');
+  }
   const members =
     chat.chat.kind === 'group' &&
     has(columns, 'ZWAMESSAGE', 'ZGROUPMEMBER') &&
     has(columns, 'ZWAGROUPMEMBER', 'Z_PK') &&
     has(columns, 'ZWAGROUPMEMBER', 'ZMEMBERJID');
   if (members) {
-    joins.push('LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER');
-    select.push('gm.ZMEMBERJID AS memberJid');
+    innerSelect.push('ZGROUPMEMBER AS groupMember');
   }
-  const newest = rowsOf(db,
-    `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
-     WHERE m.ZCHATSESSION = ?
-     ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`, latestTime() / 1000 - CORE_DATA_EPOCH_S, chat.pk, limit);
+
+  const runQuery = (withInfo: ReceiptJoin | null): Row[] => {
+    const inner = [...innerSelect];
+    const outer = [...outerSelect];
+    const joins: string[] = [];
+    if (withInfo) {
+      if (withInfo.innerCol) inner.push(withInfo.innerCol);
+      joins.push(withInfo.join);
+      outer.push(`CASE WHEN length(mi.ZRECEIPTINFO) <= ${MAX_RECEIPT_INFO_BYTES} THEN mi.ZRECEIPTINFO ELSE NULL END AS receiptInfo`);
+      outer.push('length(mi.ZRECEIPTINFO) AS receiptInfoLen');
+    }
+    if (members) {
+      joins.push('LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.groupMember');
+      outer.push('gm.ZMEMBERJID AS memberJid');
+    }
+    return rowsOf(
+      db,
+      `SELECT ${outer.join(', ')}
+       FROM (
+         SELECT ${inner.join(', ')} FROM ZWAMESSAGE
+         WHERE ZCHATSESSION = ?
+         ORDER BY ZMESSAGEDATE DESC, Z_PK DESC LIMIT ?
+       ) m
+       ${joins.join(' ')}
+       ORDER BY m.at DESC, m.pk DESC`,
+      latestTime() / 1000 - CORE_DATA_EPOCH_S, chat.pk, limit
+    );
+  };
+
+  let infoTableFailed = false;
+  let newest: Row[];
+  if (receiptJoin) {
+    try {
+      newest = runQuery(receiptJoin);
+    } catch (err) {
+      if (isBusy(err) || isRefusal(err) || resultCode(err) === SQLITE_AUTH) throw err;
+      infoTableFailed = true;
+      newest = runQuery(null);
+    }
+  } else {
+    newest = runQuery(null);
+  }
+
   const rows = newest.filter((row) => !num(row.late)).reverse();
   // SQLite counts a broken date as later than every other, for good. Its message goes behind the one that was there before
   // it, and is left out when that one is too old to be among these.
@@ -271,6 +353,8 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
     if (at >= 0 || !olderExist) rows.splice(at + 1, 0, odd);
   }
 
+  let rowsWithReactions = 0;
+  let rowsFailed = 0;
   const messages: RawMessage[] = [];
   for (const row of rows) {
     const type = num(row.type);
@@ -280,28 +364,49 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
     const label = WHATSAPP_MEDIA_LABELS[type];
     const text = label ? (caption ? `${label} ${caption}` : label) : caption;
     if (!text) continue;
+    let rawReactions: RawReceiptReaction[] | undefined;
+    if (receiptJoin && !infoTableFailed) {
+      const receiptLen = num(row.receiptInfoLen);
+      if (receiptLen > MAX_RECEIPT_INFO_BYTES) {
+        rowsFailed += 1;
+      } else if (row.receiptInfo instanceof Uint8Array && row.receiptInfo.length > 0) {
+        const parsed = parseReceiptInfoReactions(row.receiptInfo);
+        if (!parsed.ok) {
+          rowsFailed += 1;
+        } else if (parsed.reactions.length > 0) {
+          rawReactions = parsed.reactions;
+          rowsWithReactions += 1;
+        }
+      } else if (row.receiptInfo !== null && row.receiptInfo !== undefined && !(row.receiptInfo instanceof Uint8Array)) {
+        rowsFailed += 1;
+      }
+    }
     messages.push({
       id: `wa:${str(row.stanza) || String(row.pk)}`,
       fromMe: Boolean(num(row.fromMe)),
       memberJid: str(row.memberJid),
+      ...(rawReactions ? { rawReactions } : {}),
       text,
       sentAt: coreDataToIso(row.at),
     });
   }
-  return messages;
+  return { messages, rowsWithReactions, rowsFailed, infoTableFailed };
 }
 
 interface RawConversation extends ChatRow {
   messages: RawMessage[];
 }
 
-/** Everybody whose name these conversations need: who wrote in a group, who is mentioned there, and whose chat has no name. */
+/** Everybody whose name these conversations need: who wrote in a group, who reacted, who is mentioned there, and whose chat has no name. */
 function peopleOf(conversations: readonly RawConversation[], user: Ids): WhatsAppPeople {
   const people = new WhatsAppPeople(user);
   for (const { chat, isNamed, messages } of conversations) {
     if (!isNamed) people.ask(idOf(chat.id));
-    if (chat.kind !== 'group') continue;
-    for (const { fromMe, memberJid, text } of messages) {
+    for (const { fromMe, memberJid, text, rawReactions } of messages) {
+      if (rawReactions) {
+        for (const { senderJid } of rawReactions) if (senderJid) people.ask(idOf(senderJid));
+      }
+      if (chat.kind !== 'group') continue;
       if (!fromMe) people.ask(idOf(memberJid));
       for (const { digits } of mentionsIn(text)) people.ask(digits);
     }
@@ -309,21 +414,50 @@ function peopleOf(conversations: readonly RawConversation[], user: Ids): WhatsAp
   return people;
 }
 
-/** The conversation with the names of its people, also behind the sign of a mention. */
+function resolveReactions(
+  raw: readonly RawReceiptReaction[] | undefined,
+  people: WhatsAppPeople,
+  wrote: readonly unknown[],
+  otherName: string | null
+): CommsReaction[] | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  const resolved: CommsReaction[] = [];
+  let ownIndex = -1;
+  for (const entry of raw) {
+    const id = entry.senderJid ? idOf(entry.senderJid) : null;
+    const isOwn = entry.fromOwner || (id !== null && people.isUser(id.digits, wrote) === true);
+    if (isOwn) {
+      const next: CommsReaction = { emoji: entry.emoji, by: 'you', at: entry.at };
+      if (ownIndex >= 0) {
+        resolved.splice(ownIndex, 1);
+      }
+      ownIndex = resolved.length;
+      resolved.push(next);
+    } else if (id !== null) {
+      const name = otherName ?? people.memberName(entry.senderJid);
+      resolved.push({ emoji: entry.emoji, by: 'other', ...(name ? { name } : {}), at: entry.at });
+    }
+  }
+  return resolved.length > 0 ? resolved : undefined;
+}
+
+/** The conversation with the names of its people, also behind the sign of a mention and on reactions. */
 function withPeople({ chat, isNamed, messages }: RawConversation, people: WhatsAppPeople): WhatsAppConversation {
   if (chat.kind === 'group') {
     const wrote = messages.filter(({ fromMe }) => !fromMe).map(({ memberJid }) => memberJid);
     return {
       chat,
-      messages: messages.map(({ memberJid, ...message }) => {
+      messages: messages.map(({ memberJid, rawReactions, ...message }) => {
         const text = withNames(message.text, (digits) => people.mentionName(digits));
         const to = message.fromMe ? undefined : speaksTo(message.text, (digits) => people.isUser(digits, wrote));
+        const reactions = resolveReactions(rawReactions, people, wrote, null);
         return {
           ...message,
           sender: message.fromMe ? 'You' : people.memberName(memberJid),
           text,
           ...(text === message.text ? {} : { keyText: message.text }),
           ...(to ? { speaksTo: to } : {}),
+          ...(reactions ? { reactions } : {}),
         };
       }),
     };
@@ -333,7 +467,18 @@ function withPeople({ chat, isNamed, messages }: RawConversation, people: WhatsA
     const { saved, number, own } = people.chatName(chat.id);
     named = { ...chat, ...(saved ? { name: saved, alias: null } : unsavedName(chat.id, isNumber(chat.name) ? chat.name : number, own)) };
   }
-  return { chat: named, messages: messages.map(({ memberJid: _none, ...message }) => ({ ...message, sender: message.fromMe ? 'You' : named.name })) };
+  const wrote = [chat.id];
+  return {
+    chat: named,
+    messages: messages.map(({ memberJid: _none, rawReactions, ...message }) => {
+      const reactions = resolveReactions(rawReactions, people, wrote, named.name);
+      return {
+        ...message,
+        sender: message.fromMe ? 'You' : named.name,
+        ...(reactions ? { reactions } : {}),
+      };
+    }),
+  };
 }
 
 export interface WhatsAppMacOptions {
@@ -423,11 +568,16 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
     installed: () => paths.appPaths.some(exists) || exists(path.dirname(paths.dbPath)),
     check: (now) => withDatabase(() => true as const, now),
     listChats: (now) => withDatabase((db, columns) => readChats(db, columns).map((row) => row.chat), now),
-    async readConversations(chatIds, sinceMs, perChat) {
+    async readConversations(chatIds, sinceMs, perChat, olderChecks) {
+      const alwaysSet = olderChecks?.always?.length ? new Set(olderChecks.always) : null;
+      const ifReactedSet = olderChecks?.ifReacted?.length ? new Set(olderChecks.ifReacted) : null;
       // A day boundary moves `sinceMs` slowly, so it is rounded to the hour for the cache key.
       const keyNow = () => [
         ...[paths.dbPath, ...nextTo].flatMap((file) => [fileSignature(file), fileSignature(`${file}-wal`)]),
-        chatIds === null ? '*' : [...chatIds].sort().join(','), Math.floor(sinceMs / 3_600_000), perChat,
+        chatIds === null ? '*' : [...chatIds].sort().join(','),
+        alwaysSet ? [...alwaysSet].sort().join(',') : '',
+        ifReactedSet ? [...ifReactedSet].sort().join(',') : '',
+        Math.floor(sinceMs / 3_600_000), perChat,
       ].join('|');
       // Before the first read nothing here looks at the file: macOS may still have to ask about it.
       const last = cache;
@@ -435,36 +585,72 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       let key = '';
       let own: Ids = { linked: '', phone: '' };
       let isComplete = true;
+      let reactionsUnreadable = false;
       const result = await withDatabase((db, columns) => {
         key = keyNow();
         const wanted = chatIds === null ? null : new Set(chatIds);
-        const conversations: RawConversation[] = [];
+        let activeJoin = receiptInfoJoin(columns);
+        let schemaMissing = activeJoin === null;
+        let rowsWithReactions = 0;
+        let rowsFailed = 0;
+        const conversations: (RawConversation & { olderReason?: 'always' | 'ifReacted' })[] = [];
         const chats = readChats(db, columns);
         let undated = false;
         for (const chat of chats) {
           if (wanted && !wanted.has(chat.chat.id)) continue;
           const lastMs = chat.chat.lastMessageAt ? Date.parse(chat.chat.lastMessageAt) : NaN;
-          if (Number.isFinite(lastMs) && lastMs < sinceMs) continue;
-          const messages = readMessages(db, columns, chat, perChat);
+          const withinWindow = !Number.isFinite(lastMs) || lastMs >= sinceMs;
+          const olderReason: 'always' | 'ifReacted' | undefined = !withinWindow && !schemaMissing
+            ? (alwaysSet?.has(chat.chat.id) ? 'always' : ifReactedSet?.has(chat.chat.id) ? 'ifReacted' : undefined)
+            : undefined;
+          if (!withinWindow && !olderReason) continue;
+          const read = readMessages(db, columns, chat, perChat, activeJoin);
+          if (read.infoTableFailed) {
+            schemaMissing = true;
+            activeJoin = null;
+          }
+          rowsWithReactions += read.rowsWithReactions;
+          rowsFailed += read.rowsFailed;
+          const { messages } = read;
           const last = messages.at(-1);
           if (!last) continue;
+          if (olderReason === 'ifReacted' && (schemaMissing || !messages.some((m) => m.rawReactions && m.rawReactions.length > 0))) {
+            continue;
+          }
+          if (olderReason === 'always' && schemaMissing) continue;
           // A broken date does not make the newest message old, as long as its chat or another message has one that can be read.
-          const recent = last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt);
-          if (recent) conversations.push({ ...chat, messages });
+          const recent = Boolean(olderReason) || (last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt));
+          if (recent) conversations.push({ ...chat, messages, ...(olderReason ? { olderReason } : {}) });
           else undated ||= !last.sentAt;
         }
         // When nothing in the file has a date, WhatsApp writes them in another way now. That is no quiet week.
         if (undated && conversations.length === 0 && !chats.some(({ chat }) => chat.lastMessageAt)) {
           throw new Error('No message has a date that can be read');
         }
-        const people = peopleOf(conversations, own);
+        // Show reactionsUnreadable only when the info table/columns cannot be read or when zero rows with reactions succeeded.
+        reactionsUnreadable = schemaMissing || (rowsFailed > 0 && rowsWithReactions === 0);
+        const kept = schemaMissing
+          ? conversations.filter((conversation) => !conversation.olderReason)
+          : conversations;
+        const people = peopleOf(kept, own);
         isComplete = people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS);
         locked = isComplete ? 0 : locked + 1;
-        return conversations.map((conversation) => withPeople(conversation, people));
+        const resolved: WhatsAppConversation[] = [];
+        for (const conversation of kept) {
+          const withNames = withPeople(conversation, people);
+          // Older waiting chats are only emitted when an OWN reaction is now present on an inbound message.
+          if (conversation.olderReason === 'ifReacted') {
+            const hasOwn = withNames.messages.some((m) => !m.fromMe && m.reactions?.some((r) => r.by === 'you'));
+            if (!hasOwn) continue;
+          }
+          resolved.push(withNames);
+        }
+        return resolved;
       }, false, async () => { own = await userIds(); });
       // The names that are stored are better than none, so this read waits like one of the chats themselves.
       if (result.ok && !isComplete && locked < NAMES_WAIT_READS) return { ok: false, reason: 'busy' };
       if (result.ok && !isComplete) result.namesLocked = true;
+      if (result.ok && reactionsUnreadable) result.reactionsUnreadable = true;
       cache = result.ok ? { key, user: JSON.stringify(own), until: isComplete ? Infinity : Date.now() + INCOMPLETE_KEPT_MS, result } : null;
       return result;
     },

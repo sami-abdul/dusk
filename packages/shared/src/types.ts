@@ -263,6 +263,13 @@ export const THREAD_STATES: Readonly<Record<Workstream['status'], string>> = {
   needs_you: 'Needs you', running: 'Running', waiting_others: 'Waiting on others', failed: 'Failed', idle: 'Quiet',
 };
 
+export interface CommsReaction {
+  emoji: string;
+  by: 'you' | 'other';
+  name?: string;
+  at: string | null;
+}
+
 export interface CommsMessage {
   id: string;
   sender: string;
@@ -285,6 +292,8 @@ export interface CommsMessage {
   keyText?: string;
   /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
   speaksTo?: 'you' | 'others';
+  /** Standing emoji reactions on this message, oldest first. Taken-back reactions are omitted. */
+  reactions?: CommsReaction[];
 }
 
 /**
@@ -292,7 +301,7 @@ export interface CommsMessage {
  * outbound drafts. Stored so the UI can explain why something is not counted.
  */
 export type CommsWaitReason =
-  | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
+  | 'operator_replied' | 'operator_reacted' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
   | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else'
   | 'dismissed';
 
