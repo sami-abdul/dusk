@@ -16,7 +16,10 @@ export interface ReadingNote {
   by: string;
 }
 
-type Row = { thread_id: string; ask_message_id: string; asks: string; up_to: string; activity: string | null; read_at: string; by_plan: string };
+type Row = { thread_id: string; ask_message_id: string; asks: string; up_to: string; activity: string | null; read_at: string; by_plan: string; lost: number };
+/** A reading from before a card showed what was read has no marks. It left out the day of the plan where the rules had found an earlier time. */
+const LOST_A_DAY = `(json_extract(reading_json, '$.marks') IS NULL AND EXISTS (SELECT 1 FROM json_each(reading_json, '$.items') AS item
+  WHERE json_extract(item.value, '$.deadlineAt') IS NOT NULL AND json_extract(item.value, '$.needed') IS NULL))`;
 const nameOf = (threadId: string, askMessageId: string) => `${threadId}\n${askMessageId}`;
 
 /** The readings of asks. None is asked for twice while its conversation stands still, also after a restart. */
@@ -36,9 +39,11 @@ export class AskReadings {
       reading_json TEXT,
       PRIMARY KEY (thread_id, ask_message_id)
     )`);
-    for (const row of db.prepare('SELECT thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan FROM ask_readings').all() as Row[]) {
+    for (const row of db.prepare(`SELECT thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan, ${LOST_A_DAY} AS lost FROM ask_readings`).all() as Row[]) {
       this.notes.set(nameOf(row.thread_id, row.ask_message_id), {
-        threadId: row.thread_id, askMessageId: row.ask_message_id, asks: row.asks, upTo: row.up_to, activity: row.activity, readAt: row.read_at, by: row.by_plan,
+        threadId: row.thread_id, askMessageId: row.ask_message_id, asks: row.asks, readAt: row.read_at, by: row.by_plan,
+        // It shows until its ask is read once more, which nobody would do while the thread stands still.
+        ...(row.lost ? { upTo: '', activity: row.activity && '' } : { upTo: row.up_to, activity: row.activity }),
       });
     }
   }

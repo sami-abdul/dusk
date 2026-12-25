@@ -7,7 +7,8 @@ import {
 } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
-import { buildReconcileCommsEvidence, canLlmResolveComms } from '../services/automation.js';
+import { packTurnQuestions, prepareTurnChat } from '../comms/turn-question.js';
+import { checkTurnAnswer } from '../comms/turn-reading.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 
 const budget = '**Client A**: Can you approve the budget?';
@@ -1576,31 +1577,48 @@ describe('Sender-targeted identical asks & follow-up teammate messages (personal
       threadId: null, threadLink: null, createdAt: '2026-12-20T01:00:00Z', updatedAt: '2026-12-20T01:10:00Z',
       messages,
     });
+    const planCanClear = (item: CommsItem): boolean => {
+      const [batch] = packTurnQuestions([{
+        id: item.id, channel: item.channel, conversationKey: item.conversationKey, isGroup: false,
+        contact: item.contact, subject: item.subject, messages: item.messages ?? [], team: [],
+        operatorNames: ['Operator'], newestAtMs: Date.parse('2026-12-20T01:10:00Z'), firstLookWaits: true,
+      }], { now: Date.parse('2026-12-20T01:10:00Z'), deterministic: true });
+      const checked = checkTurnAnswer(batch, {
+        chats: [{ id: batch.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Cleared.', youAuthors: [] }],
+      }).get(item.id);
+      return Boolean(checked && !checked.waits);
+    };
+    const evidenceOf = (item: CommsItem) => prepareTurnChat({
+      id: item.id, channel: item.channel, conversationKey: item.conversationKey, isGroup: false,
+      contact: item.contact, subject: item.subject, messages: item.messages ?? [], team: [],
+      operatorNames: ['Operator'], newestAtMs: Date.parse('2026-12-20T01:10:00Z'), firstLookWaits: true,
+      firstLookOpenIds: (item.messages ?? []).filter((m) => !m.isOperator).map((m) => m.id),
+    }, 'c1', Date.parse('2026-12-20T01:10:00Z'))!;
     // Private operator comment after external client question -> MUST NOT allow LLM closure
-    expect(canLlmResolveComms(makeComms([
+    expect(planCanClear(makeComms([
       { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'When is the next demo?' },
       { id: '2', sender: 'Operator', isOperator: true, external: false, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
     ]))).toBe(false);
     // 'followup': external client ask answered externally, then internal team member asks operator a fresh question -> MUST NOT allow LLM closure!
-    expect(canLlmResolveComms(makeComms([
+    expect(planCanClear(makeComms([
       { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'When is the next demo?' },
       { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
       { id: '3', sender: 'Team West', isOperator: false, external: false, sentAt: '2026-12-20T01:02:00Z', text: 'Operator, can you approve the budget?' },
     ]))).toBe(false);
-    // reconcile-long: 22-message thread & >600-char message preserve full pending ask; >4000-char marks incomplete
+    // reconcile-long: >600-char message preserves full pending ask; >2,000-char marks openEvidenceCut (incomplete)
     const longBody = 'When is the next demo? ' + 'I put the slides in the shared folder. '.repeat(22) + 'Operator, will you approve the budget for Friday?';
-    const evLong = buildReconcileCommsEvidence(makeComms([
+    const evLong = evidenceOf(makeComms([
       { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: longBody },
       { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
     ]));
-    expect(evLong.complete).toBe(true);
-    expect(JSON.stringify(evLong.messages)).toContain('approve the budget');
+    expect(evLong.openEvidenceCut).toBe(false);
+    expect(evLong.payloadJson).toContain('approve the budget');
 
-    const evUltra = buildReconcileCommsEvidence(makeComms([
+    const evUltra = evidenceOf(makeComms([
       { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'Intro. ' + 'word '.repeat(1000) + 'Can you approve the budget?' },
       { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
     ]));
-    expect(evUltra.complete).toBe(false);
+    expect(evUltra.openEvidenceCut).toBe(true);
 
     // 6. Peer QA changed-inbound: material text edit at stable ID & timestamp reopens archived item; whitespace-only stays archived
     const store = new Store(path.join(tmpDir, 'changed-inbound.db'));
@@ -1651,11 +1669,11 @@ describe('Sender-targeted identical asks & follow-up teammate messages (personal
     );
     const res2 = collectVaultComms(cfg);
     const item2116 = res2.items.find((c) => c.sourceFile?.includes('missive-2116'))!;
-    expect(buildReconcileCommsEvidence(item2116).complete).toBe(true);
-    expect(JSON.stringify(buildReconcileCommsEvidence(item2116).messages)).toContain('approve the budget');
+    expect(item2116.messages?.[0]?.text).toContain('approve the budget');
+    expect(evidenceOf(item2116).openEvidenceCut).toBe(true);
     const item4500 = res2.items.find((c) => c.sourceFile?.includes('missive-4500'))!;
     expect(item4500.messages?.[0]?.truncated).toBe(true);
-    expect(buildReconcileCommsEvidence(item4500).complete).toBe(false);
+    expect(evidenceOf(item4500).openEvidenceCut).toBe(true);
     const hexWa = res2.items.find((c) => c.sourceFile?.includes('wa-hex-replay'))!;
     expect(hexWa.messages?.length).toBe(1);
     expect(hexWa.messages?.[0]?.id).toBe('wa_0123456789ab');

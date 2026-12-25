@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { emailAddressIn } from '@dusk/shared/comms-people';
+import { computeRecipientRole, type RecipientBox } from '../collectors/comms.js';
 import { slackProbeVerdict } from '../connectors/health-monitor.js';
 import { USUAL_WAIT_MS } from '../connectors/sign-in/http.js';
 import { LESS_OFTEN, missingWords } from '../connectors/sign-in/words.js';
@@ -31,6 +33,7 @@ interface Inbound {
   subject: string;
   text: string;
   at: string;
+  recipientRole?: 'to' | 'cc';
 }
 /** A message without a text, such as a picture or an answer to an invitation. It asks nothing, so what came before it decides. */
 const saysNothing = (text: string | null | undefined) => !text?.trim();
@@ -521,8 +524,14 @@ async function slack(
   return { items: ready, scanned: scanned.filter(id => !deferred.has(id)), failed: page.length > 0 && finished === 0 };
 }
 
-const mailbox = z.object({ address: z.string().nullish() }).nullish();
+const mailbox = z.object({ name: z.string().nullish(), address: z.string().nullish() }).nullish();
 type Mailbox = z.infer<typeof mailbox>;
+export interface MailOwnIdentity {
+  addresses: readonly string[];
+  names: readonly string[];
+}
+const boxesOf = (list: readonly Mailbox[] | null | undefined): RecipientBox[] =>
+  (list ?? []).filter((b): b is NonNullable<Mailbox> => Boolean(b)).map((b) => ({ name: b.name, address: b.address }));
 /**
  * The first of these that mail can go to. A strict pattern refuses addresses that work, such as
  * m&s@shop.example. A notice from a sender that is no address waits for no answer.
@@ -538,11 +547,12 @@ function answerTo(sender: string, named: Mailbox[]): string {
 
 const missiveConversation = z.object({ id: z.string().regex(/^[a-zA-Z0-9-]+$/), messages_count: z.number().nullish() });
 const missiveMessage = z.object({
-  id: z.string().min(1), from_field: mailbox, to_fields: z.array(mailbox).nullish(), reply_to_fields: z.array(mailbox).nullish(),
+  id: z.string().min(1), from_field: mailbox, to_fields: z.array(mailbox).nullish(), cc_fields: z.array(mailbox).nullish(),
+  reply_to_fields: z.array(mailbox).nullish(),
   subject: z.string().nullish(), preview: z.string().nullish(), delivered_at: z.number(),
 });
 /** What waits in one conversation: its newest message that says something, if that is an email somebody else sent. */
-async function missiveAsk(read: Read, thread: string, count: number | null | undefined): Promise<Inbound | null> {
+async function missiveAsk(read: Read, thread: string, count: number | null | undefined, own: MailOwnIdentity): Promise<Inbound | null> {
   // Ten is the most Missive sends. They are asked for only when the newest says nothing.
   for (const limit of count === 1 ? [1] : [1, 10]) {
     const { messages } = z.object({ messages: z.array(z.unknown()) }).parse(await read(`conversations/${thread}/messages?limit=${limit}`));
@@ -553,16 +563,22 @@ async function missiveAsk(read: Read, thread: string, count: number | null | und
       const m = missiveMessage.parse(message);
       if (saysNothing(m.preview)) continue;
       const sender = answerable([m.from_field]);
+      const toBoxes = boxesOf(m.to_fields);
+      const ccBoxes = boxesOf(m.cc_fields);
+      const recipientRole = toBoxes.length > 0 || ccBoxes.length > 0
+        ? computeRecipientRole(toBoxes, ccBoxes, own.addresses, own.names)
+        : undefined;
       return sender ? {
         thread, id: m.id, sender, recipient: answerTo(sender, m.reply_to_fields ?? []),
         from: m.to_fields?.length === 1 ? answerable(m.to_fields) : undefined,
         subject: m.subject ?? '', text: m.preview ?? '', at: new Date(m.delivered_at * 1000).toISOString(),
+        ...(recipientRole ? { recipientRole } : {}),
       } : null;
     }
   }
   return null;
 }
-async function missive(read: Read): Promise<Page> {
+async function missive(read: Read, own: MailOwnIdentity): Promise<Page> {
   const { conversations } = z.object({ conversations: z.array(z.unknown()) }).parse(await read('conversations?inbox=true&limit=10'));
   const newest = conversations.slice(0, 10);
   const items: Inbound[] = [];
@@ -582,7 +598,7 @@ async function missive(read: Read): Promise<Page> {
     if (failure instanceof RateLimited) return;
     try {
       const { id, messages_count: count } = missiveConversation.parse(raw);
-      const ask = count === 0 ? null : await missiveAsk(noted, id, count);
+      const ask = count === 0 ? null : await missiveAsk(noted, id, count, own);
       if (ask) items.push(ask);
       scanned.push(id);
     } catch {
@@ -597,22 +613,31 @@ async function missive(read: Read): Promise<Page> {
 const graphAddress = z.object({ emailAddress: mailbox }).nullish();
 const outlookMessage = z.object({
   id: z.string().min(1), conversationId: z.string(), from: graphAddress,
-  replyTo: z.array(graphAddress).nullish(), subject: z.string().nullish(), bodyPreview: z.string(),
+  replyTo: z.array(graphAddress).nullish(),
+  toRecipients: z.array(graphAddress).nullish(),
+  ccRecipients: z.array(graphAddress).nullish(),
+  subject: z.string().nullish(), bodyPreview: z.string(),
   receivedDateTime: z.string(), isRead: z.boolean(), isDraft: z.boolean(),
 });
 /** What waits in an unread mail, or null when nobody can answer its sender. */
-function outlookAsk(raw: unknown): Inbound | null {
+function outlookAsk(raw: unknown, own: MailOwnIdentity): Inbound | null {
   const m = outlookMessage.parse(raw);
   const sender = answerable([m.from?.emailAddress]);
+  const toBoxes = boxesOf((m.toRecipients ?? []).map((one) => one?.emailAddress));
+  const ccBoxes = boxesOf((m.ccRecipients ?? []).map((one) => one?.emailAddress));
+  const recipientRole = toBoxes.length > 0 || ccBoxes.length > 0
+    ? computeRecipientRole(toBoxes, ccBoxes, own.addresses, own.names)
+    : undefined;
   return sender ? {
     thread: m.conversationId, id: m.id, sender, recipient: answerTo(sender, (m.replyTo ?? []).map(one => one?.emailAddress)),
     subject: m.subject ?? '', text: m.bodyPreview, at: new Date(m.receivedDateTime).toISOString(),
+    ...(recipientRole ? { recipientRole } : {}),
   } : null;
 }
-async function outlook(read: Read): Promise<Page> {
+async function outlook(read: Read, own: MailOwnIdentity): Promise<Page> {
   const page = z.object({ '@odata.nextLink': z.string().optional(), value: z.array(z.unknown()) })
     .parse(await read('mailFolders/inbox/messages?$top=30&$orderby=receivedDateTime%20desc' +
-    '&$select=id,conversationId,from,replyTo,subject,bodyPreview,receivedDateTime,isRead,isDraft'));
+    '&$select=id,conversationId,from,replyTo,toRecipients,ccRecipients,subject,bodyPreview,receivedDateTime,isRead,isDraft'));
   /** Conversations by their newest mail that says something, and whether it could be read. An older one says nothing about what waits there. */
   const threads = new Map<string, boolean>();
   const items: Inbound[] = [];
@@ -624,7 +649,7 @@ async function outlook(read: Read): Promise<Page> {
     if (isDraft === true || (thread !== null && threads.has(thread))) continue;
     let clear = true;
     try {
-      const ask = isRead === true ? null : outlookAsk(raw);
+      const ask = isRead === true ? null : outlookAsk(raw, own);
       if (ask && saysNothing(ask.text)) continue;
       if (ask) items.push(ask);
     } catch {
@@ -658,6 +683,7 @@ function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem |
     preview: text.slice(0, 260), fullText: text,
     messages: [{
       id: m.id, isOperator: false, sender: m.sender, sentAt: m.at, text, external: id !== 'slack',
+      ...(m.recipientRole ? { recipientRole: m.recipientRole } : {}),
       ...(text === m.text ? {} : { truncated: true }),
     }],
     sourceFile: null, threadId: null, threadLink: null,
@@ -709,12 +735,13 @@ const ONE: Record<Provider, string> = { slack: 'message', missive: 'conversation
 
 export function messageReaders(
   generationOf: (id: string) => number,
-  openMessages: () => CommsItem[] = () => []
+  openMessages: () => CommsItem[] = () => [],
+  ownIdentity?: (id: Provider) => MailOwnIdentity
 ) {
   let slackPage: SlackPage | undefined;
   const offsets = { missive: 0, 'outlook-zoho': 0 };
   const reader = (id: Provider, collect: (
-    read: Read, signal: AbortSignal | undefined, limitedMethods: Set<string>
+    read: Read, signal: AbortSignal | undefined, limitedMethods: Set<string>, own: MailOwnIdentity
   ) => Promise<Page>): LinkedReader => async (cred, ctx) => {
     const generation = generationOf(id);
     let authFailed = false;
@@ -755,7 +782,13 @@ export function messageReaders(
         }
         return res.body;
       };
-      const { items, scanned, failed, missing = 0, commit } = await collect(read, ctx.signal, limitedMethods);
+      const extra = ownIdentity?.(id) ?? { addresses: [], names: [] };
+      const accountAddr = cred.account ? emailAddressIn(cred.account) : null;
+      const own: MailOwnIdentity = {
+        addresses: [...new Set([...(accountAddr ? [accountAddr] : []), ...extra.addresses])],
+        names: [...new Set(extra.names)],
+      };
+      const { items, scanned, failed, missing = 0, commit } = await collect(read, ctx.signal, limitedMethods, own);
       // A read whose time is up hands over what came until then. One that Dusk stopped is dropped.
       if (!timeIsUp(ctx.signal)) ctx.signal?.throwIfAborted();
       if (authFailed || generation !== generationOf(id)) throw new Error();
@@ -843,8 +876,8 @@ export function messageReaders(
         clearTimeout(profileTimer);
       }
     }),
-    missive: reader('missive', missive),
-    'outlook-zoho': reader('outlook-zoho', outlook),
+    missive: reader('missive', (read, _signal, _limited, own) => missive(read, own)),
+    'outlook-zoho': reader('outlook-zoho', (read, _signal, _limited, own) => outlook(read, own)),
   };
   return readers;
 }

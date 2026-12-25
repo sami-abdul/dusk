@@ -13,7 +13,7 @@ import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/l
 import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
-import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge, type OnCard } from '../useOutbox';
+import { badgesOf, buildExpectedReplyItems, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge, type OnCard } from '../useOutbox';
 import { useSendAtOnce } from '../useSendAtOnce';
 import { card } from './card-harness';
 
@@ -104,6 +104,15 @@ describe('Send', () => {
     expect(outgoing().map(({ text }) => text)).toEqual(['Red, and bold.', 'And in capitals.']);
   });
 
+  it('names each question that it showed in the words of a plan by its mark, and leaves out those that only the plan found', () => {
+    const [first, second] = items;
+    expect(buildExpectedReplyItems({ items: [{ ...first, mark: 'first' }, second, { ...second, mark: 'found', after: 0 }] })).toEqual([
+      { ask: 'Red or blue?', context: null, defaultAction: 'Blue', deadlinePkt: null, mark: 'first' },
+      { ask: 'Which day?', context: null, defaultAction: 'Monday', deadlinePkt: null },
+    ]);
+    expect(buildExpectedReplyItems({ items: [{ ...second, mark: 'found', after: -1 }] })).toBeUndefined();
+  });
+
   it('takes a card of this computer the same way, with its lane', async () => {
     await show(here());
     await on(() => pane.reply.setLane('max'));
@@ -124,7 +133,7 @@ describe('Send', () => {
       items: [{
         ask: 'Approve LFG-1?', defaultAction: 'Ship LFG-1', hasDefault: true, reversible: true,
         deadlinePkt: null, sourceHash: '0123456789abcdef',
-      }],
+      }, { ...item('Which day?'), sourceHash: 'in these words', mark: 'of the question' }, { ...item('Who made it?'), sourceHash: 'in these words', mark: 'found', after: 0 }],
       metadata: { sourceTextHash: rawHash },
     });
     await show(cleaned);
@@ -137,7 +146,7 @@ describe('Send', () => {
         options: {
           expectedAskMessageId: 'ask-1',
           expectedTextHash: rawHash,
-          expectedItemHashes: ['0123456789abcdef'],
+          expectedItemHashes: ['0123456789abcdef', 'of the question'],
           markDone: true,
         },
       },

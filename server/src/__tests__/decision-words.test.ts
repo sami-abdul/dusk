@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { putOffWords } from '@dusk/shared/decisions';
 import { numberedAnswers, withTypedAnswers } from '../answers/numbered.js';
-import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
+import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp, parseClosingBlock } from '../collectors/t3.js';
 import { personToday } from '../person-time.js';
 import { heldUntil, validateAndComposeDecisions, wordsAskOnceMore, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
@@ -19,6 +19,19 @@ const sent = (kind: InboxCard['kind'], asks: string[], decisions: DecisionSelect
   if (!composed.ok) throw new Error(composed.error);
   return composed.message;
 };
+
+it('names two questions with one number by their words, and gives a typed line with that number to neither', () => {
+  const block = ['NEEDS YOU', '', 'Needs operator:', '2. Which colour for the wall, red or blue?', '2. Which colour for the door, red or blue?', 'Default: none'];
+  const { items } = parseClosingBlock(block.join('\n'), '2026-12-25T08:00:00.000Z')!;
+  const card = { id: 'card', kind: 'decision', askMessageId: 'ask', items, metadata: {} } as unknown as InboxCard;
+  const payload = withTypedAnswers(card, { note: '2. blue', decisions: [{ index: 0, choice: 'override', overrideText: 'red' }] });
+  expect(payload).toMatchObject({ typed: [], toRead: [1] });
+  const pressed = '2, “Which colour for the wall, red or blue?”: Answer: red';
+  expect(validateAndComposeDecisions(card, payload, '')).toMatchObject({ ok: true, message: `${pressed}\n\n2. blue`, allResolved: false });
+  // Another computer knows the first of them from the words, and leaves the typed line to a plan.
+  expect(numberedAnswers(card, pressed)).toMatchObject({ settled: new Map([[0, 'Answer: red']]), isWhole: true });
+  expect(numberedAnswers(card, '2. blue')).toBeNull();
+});
 
 it('takes the default of a question that the agent changed only with all that the person saw of it', () => {
   const card = {

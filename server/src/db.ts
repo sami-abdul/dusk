@@ -16,6 +16,9 @@ import {
 } from './collectors/comms.js';
 import { passingFingerprint } from './collectors/closing-card.js';
 import { ASKED_AGAIN, shownEntry } from './activity.js';
+import { chatIdentityForRow, chatTurnStateForChat, isTurnEligibleRow, mergeChatMessages } from './comms/turn-question.js';
+import type { CheckedTurnReading } from './comms/turn-reading.js';
+import type { FirstLookMessage } from './comms/first-look.js';
 import { sameStart, sameWords } from './collectors/masked-words.js';
 import {
   classifyDefaultAction, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord, type LaterCard,
@@ -30,13 +33,15 @@ import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
+import { allItems } from './asks/laid.js';
+import { keptReading } from './asks/on-card.js';
 import { AskReadings } from './asks/readings.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
 import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
-import { extractDecisionProgress, hashDecisionItem, plain, remainingDecisionSummary, showedAll, withTheirDays } from './services/decisions.js';
+import { dueByReading, extractDecisionProgress, hashDecisionItem, plain, remainingDecisionSummary, showedAll, withTheirDays } from './services/decisions.js';
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
@@ -58,7 +63,7 @@ import type {
 } from './types.js';
 
 /** Where the data of a card says when it came back from Later. */
-const BACK_AT = 'backFromLaterAt';
+export const BACK_AT = 'backFromLaterAt';
 
 function normalizeContact(value: unknown): string {
   return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ') : '';
@@ -472,6 +477,29 @@ const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, group_id, ${COMMS
   WHERE (${COMMS_COLUMNS.map((column) => `comms_items.${column}`).join(', ')})
     IS NOT (${COMMS_COLUMNS.map((column) => `excluded.${column}`).join(', ')})`;
 
+export interface StoredTurnReading {
+  workspace: string;
+  chat: string;
+  state: string;
+  waits: boolean;
+  sinceId: string | null;
+  wants: string;
+  why: string;
+  undone: boolean;
+  readAt: string;
+}
+
+/** True when a linked-account row was closed at its source (no waitReason) and must not be reopened from old text. */
+export function isSettledAtLinkedSource(item: Pick<CommsItem, 'linkedReply' | 'state' | 'waitReason'>): boolean {
+  return Boolean(item.linkedReply && item.state === 'waiting' && !item.waitReason);
+}
+
+/** True when a linked-account row has an outgoing reply still in flight, unsure, or returned for editing. */
+export function hasPendingOutgoingReply(item: Pick<CommsItem, 'linkedReply'> | null | undefined): boolean {
+  const sent = item?.linkedReply?.outgoing;
+  return Boolean(sent && sent.state !== 'sent');
+}
+
 export class Store {
   private readonly heldDrafts = new Map<string, number>();
   /** Held drafts that a newer one replaced, with their thread. They close when their time is over, also if that one is finished by then. */
@@ -629,6 +657,19 @@ export class Store {
         thread_link TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS comms_turns (
+        workspace TEXT NOT NULL,
+        chat TEXT NOT NULL,
+        state TEXT NOT NULL,
+        waits INTEGER NOT NULL,
+        since_id TEXT,
+        wants TEXT NOT NULL,
+        why TEXT NOT NULL,
+        undone INTEGER NOT NULL DEFAULT 0,
+        read_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, chat)
       );
 
       -- Waiting drafts of machines that are turned off or not in Connections, as they were in comms_items.
@@ -982,6 +1023,7 @@ export class Store {
         ON cards(status, updated_at, resolved_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
       CREATE INDEX IF NOT EXISTS idx_workstreams_thread ON workstreams(thread_id);
       CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
+      CREATE INDEX IF NOT EXISTS idx_audit_log_action_created ON audit_log(action, target_type, created_at DESC);
     `);
 
     // Normalize legacy lowercase channel labels in comms_items
@@ -2355,8 +2397,8 @@ export class Store {
     if (!fields) return null;
     const evaluated = evaluateCardWithRules({ ...card, ...fields }, this.listRules());
     return {
-      title: fields.title, summary: fields.summary, due_at: fields.dueAt,
-      default_deadline_pkt: fields.defaultDeadlinePkt, recommended_default: fields.recommendedDefault,
+      ...(fields.summary !== undefined && { title: fields.title, summary: fields.summary, recommended_default: fields.recommendedDefault }),
+      due_at: fields.dueAt, default_deadline_pkt: fields.defaultDeadlinePkt,
       base_priority: fields.basePriority,
       priority: card.manualPriorityOverride ? card.priority : evaluated.priority,
       score: card.manualPriorityOverride ? card.score : evaluated.score,
@@ -2382,10 +2424,11 @@ export class Store {
     this.updateCardColumns(id, { ...next, updated_at: nextCardVersion(card.updatedAt) });
   }
 
-  /** The items of a card as its reader filed them, without the days that a plan or the person gave them. */
-  filedItems(id: string): InboxCard['items'] {
+  /** The items of a card and its time as its reader filed them, without the days that a plan or the person gave them. */
+  asFiled(id: string): Pick<InboxCard, 'items' | 'dueAt' | 'defaultDeadlinePkt'> {
     const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? this.rowToCard({ ...row, metadata_json: '{}' }).items : [];
+    const { items = [], dueAt = null, defaultDeadlinePkt = null } = row ? this.rowToCard({ ...row, metadata_json: '{}' }) : {};
+    return { items, dueAt, defaultDeadlinePkt };
   }
 
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
@@ -2572,6 +2615,10 @@ export class Store {
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
       /** Nothing in the message is new. Only the rules may take other words from it than those of an older version did. */
       const isSameText = sameAskMessageEarly && Boolean(input.askMessageId) && existing.body === input.body;
+      // The answers that this one brings for what only a plan found go by the same reading.
+      const { askReading: _, ...facts } = input.metadata;
+      const askReading = sameAskMessageEarly ? keptReading(existing, input) : undefined;
+      input = { ...input, metadata: { ...facts, ...(askReading && { askReading }) } };
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
       const isReadAnew = isSameText && !isDeepStrictEqual(existingItemHashes, nextItemHashes);
@@ -2581,7 +2628,7 @@ export class Store {
           ? extractDecisionProgress({
               askMessageId: input.askMessageId ?? null,
               items: input.items,
-              metadata: existing.metadata,
+              metadata: { ...existing.metadata, askReading },
             }, existing.items, isSameText)
           : null;
       const terminalExternalClosures = new Set([
@@ -2666,8 +2713,8 @@ export class Store {
           nextStatus !== 'done' &&
           nextStatus !== 'hidden' &&
           preserved &&
-          input.items.length > 0 &&
-          input.items.every((_, idx) => Boolean(preserved.items[String(idx)]))
+          allItems(input).length > 0 &&
+          allItems(input).every((_, idx) => Boolean(preserved.items[String(idx)]))
       );
       const finalStatus: CardStatus = allPreservedAnswered ? 'done' : nextStatus;
       const finalResolutionNote = allPreservedAnswered ? 'all_decisions_answered' : nextResolutionNote;
@@ -3208,16 +3255,17 @@ export class Store {
   }
 
   /** What nobody answered on a card: all of it, what says it is about a draft, and how the drafts of its message stand. */
-  private unanswered(card: InboxCard): { left: number; aboutDrafts: number; drafts: number; waiting: number } {
+  private unanswered(card: InboxCard): { all: number; left: number; aboutDrafts: number; drafts: number; waiting: number } {
     const { items: answered } = extractDecisionProgress(card);
-    const left = card.items.filter((_, i) => !answered[i]);
+    const items = allItems(card);
+    const left = items.filter((_, i) => !answered[i]);
     const aboutDrafts = left.filter(({ ask }) =>
       THE_DRAFTS.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask.replace(/\bdrafts\b/gi, 'draft'), false).kind === 'outbound_draft');
     const { drafts, waiting } = this.db.prepare(
       `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
        WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
     ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number; waiting: number };
-    return { left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
+    return { all: items.length, left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
   }
 
   /**
@@ -3234,16 +3282,16 @@ export class Store {
    * confirmed, sent back or put away in Comms.
    */
   asksSeveral(card: InboxCard): boolean {
-    const { left, aboutDrafts, drafts, waiting } = this.unanswered(card);
+    const { all, left, aboutDrafts, drafts, waiting } = this.unanswered(card);
     // A card that shows a draft asks about it, also when no question says so.
-    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
+    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === all ? 1 : 0);
     return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
   }
 
   /** Whether nothing else on a card waits once this draft of it is dealt with. With `onlyAsk` it has to ask for one thing alone. */
   isLastOfCard(card: InboxCard, draftId: string | null, onlyAsk: boolean): boolean {
     return !draftIdsOf(card.metadata).some((id) => id !== draftId && this.isDraftWaiting(id)) &&
-      !(card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
+      !(allItems(card).length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
   }
 
   /**
@@ -4227,7 +4275,7 @@ export class Store {
       (normalizedItems.length > 0
         ? normalizedItems.every((i) => i.hasDefault && i.reversible)
         : classifyDefaultAction(recommendedDefault).reversible);
-    return {
+    const card: InboxCard = {
       id: String(r.id),
       fingerprint: String(r.fingerprint),
       kind: r.kind as InboxCard['kind'],
@@ -4267,6 +4315,7 @@ export class Store {
       metadata,
       updatedAt: String(r.updated_at),
     };
+    return { ...card, ...dueByReading(card) };
   }
 
   // ---- Workstreams ----
@@ -4573,14 +4622,25 @@ export class Store {
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
 
     // A draft's ID is made of its words, so a new version is another draft and a closed one stays closed.
-    const state = existing && (existing.state === 'approved' ||
+    const rawState = existing && (existing.state === 'approved' ||
       (existing.state === 'archived' && !(inbound && changed)))
       ? existing.state
       : suppressed ? 'waiting' : item.state;
     const suppressedReason: SuppressedWaitReason | null = sameSettledReason
       ?? (suppressedByMeta ? storedSuppression!.reason : null);
-    const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
+    const rawWaitReason: CommsWaitReason | null = rawState !== 'waiting' ? null
       : suppressedReason ?? item.waitReason ?? null;
+    const turned = this.applyStoredTurn({
+      ...item,
+      channel: normalizedChannel,
+      conversationKey,
+      direction: item.direction,
+      state: rawState,
+      waitReason: rawWaitReason,
+    }, existing);
+    const direction = turned.direction;
+    const state = turned.state;
+    const waitReason = turned.waitReason;
     const effectiveUpdatedAt =
       existing &&
       (existing.state === 'approved' || existing.state === 'archived') &&
@@ -4604,7 +4664,7 @@ export class Store {
         item.groupId ?? null,
         item.workspace,
         normalizedChannel,
-        item.direction,
+        direction,
         state,
         item.contact,
         item.subject,
@@ -4635,14 +4695,37 @@ export class Store {
   /**
    * Deletes stored conversations whose key starts with `prefix`, except the keys in `keep`. Used
    * when the user takes a chat out of what a local reader may read, or withdraws their permission.
+   * Also deletes associated plan turn readings, suppression markers, and identifying activity entries.
    */
   deleteCommsByConversationPrefix(prefix: string, keep: ReadonlySet<string>): number {
     let removed = 0;
-    for (const { id, conversationKey } of this.commsByConversationPrefix(prefix)) {
-      if (keep.has(conversationKey!)) continue;
-      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(id);
-      removed++;
-    }
+    const toDelete = this.commsByConversationPrefix(prefix).filter(
+      (item) => typeof item.conversationKey === 'string' && !keep.has(item.conversationKey)
+    );
+    const affectedChats = new Map<string, { workspace: string; chatKey: string }>();
+    this.runInTransaction(() => {
+      for (const item of toDelete) {
+        const { chatKey } = chatIdentityForRow(item);
+        affectedChats.set(`${item.workspace}\n${chatKey}`, { workspace: item.workspace, chatKey });
+        this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(item.id);
+        this.db.prepare("DELETE FROM audit_log WHERE target_type = 'comms' AND target_id = ?").run(item.id);
+        this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppressionKey(item));
+        this.changedComms.add(item.id);
+        removed++;
+      }
+      for (const { workspace, chatKey } of affectedChats.values()) {
+        const stillExists = this.listCommsInWorkspace(workspace).some(
+          (row) => chatIdentityForRow(row).chatKey === chatKey
+        );
+        if (!stillExists) {
+          this.db.prepare('DELETE FROM comms_turns WHERE workspace = ? AND chat = ?').run(workspace, chatKey);
+        }
+      }
+      if (keep.size === 0) {
+        const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+        this.db.prepare(`DELETE FROM comms_turns WHERE chat LIKE ? ESCAPE '\\'`).run(`%${escaped}%`);
+      }
+    });
     return removed;
   }
 
@@ -4654,7 +4737,8 @@ export class Store {
 
   /**
    * Up to `limit` stored WhatsApp chats without a message since `before` that wait on the operator or carry
-   * an own reaction, newest first. Chats with a newer message are read anyway, so they take none of these places.
+   * an own reaction: chats that still wait come first (newest first), then older reacted ones. Chats with a
+   * newer message are read anyway, so they take none of these places.
    */
   listWhatsAppReactionWatch(
     prefix: string, before: string, limit = 30
@@ -4668,7 +4752,7 @@ export class Store {
          WHERE conversation_key LIKE ? ESCAPE '\\'
            AND COALESCE(last_activity_at, updated_at) < ?
            AND (state = 'needs_reply' OR wait_reason = 'operator_reacted' OR messages_json LIKE '%"by":"you"%')
-         ORDER BY updated_at DESC
+         ORDER BY (state = 'needs_reply') DESC, COALESCE(last_activity_at, updated_at) DESC, updated_at DESC
          LIMIT ?`
       )
       .all(`${escaped}%`, before, limit) as { conversation_key: string; state: string; wait_reason: string | null; has_own: number }[];
@@ -4765,35 +4849,223 @@ export class Store {
     return true;
   }
 
-  /** Puts a dismissed conversation back under "Waiting on you" when nothing newer has arrived. */
+  /** Puts a dismissed or plan-cleared conversation back under "Waiting on you" when nothing newer has arrived. */
   restoreDismissedCommsEvent(item: CommsItem): boolean {
     const current = this.getCommsById(item.id);
     if (!current || current.direction !== 'inbound' || current.state !== 'waiting' ||
-        current.waitReason !== 'dismissed' || current.workspace !== item.workspace ||
+        (current.waitReason !== 'dismissed' && current.waitReason !== 'resolved_by_reconciler') ||
+        current.workspace !== item.workspace ||
         commsEventKey(current) !== commsEventKey(item)) return false;
     const card = current.linkedReply ? this.getCardByFingerprint(item.id) : null;
     if (card?.kind === 'linked_item' && typeof card.metadata.linkedMissingSince === 'string' && card.metadata.linkedMissingSince.length > 0) {
       return false;
     }
-    this.runInTransaction(() => {
-      const suppression = suppressionKey(current);
-      if (decodeSuppression(this.getMeta(suppression))?.key === commsEventKey(current)) {
+    const wasPlanCleared = current.waitReason === 'resolved_by_reconciler';
+    const { chatKey } = chatIdentityForRow(current);
+    const restoreRow = (row: CommsItem) => {
+      const suppression = suppressionKey(row);
+      if (decodeSuppression(this.getMeta(suppression))?.key === commsEventKey(row)) {
         this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
       }
       this.db.prepare("UPDATE comms_items SET state = 'needs_reply', wait_reason = NULL WHERE id = ?")
-        .run(item.id);
-      if (card?.kind === 'linked_item' && card.status === 'done' && card.resolutionNote === 'comms_closed') {
-        const priorSnoozedUntil = typeof card.metadata.linkedSnoozedUntil === 'string' ? card.metadata.linkedSnoozedUntil : null;
+        .run(row.id);
+      const rowCard = row.linkedReply ? this.getCardByFingerprint(row.id) : null;
+      if (rowCard?.kind === 'linked_item' && rowCard.status === 'done' && rowCard.resolutionNote === 'comms_closed') {
+        const priorSnoozedUntil = typeof rowCard.metadata.linkedSnoozedUntil === 'string' ? rowCard.metadata.linkedSnoozedUntil : null;
         if (priorSnoozedUntil && Date.parse(priorSnoozedUntil) > Date.now()) {
-          this.updateCardStatus(card.id, 'snoozed', { snoozedUntil: priorSnoozedUntil });
+          this.updateCardStatus(rowCard.id, 'snoozed', { snoozedUntil: priorSnoozedUntil });
         } else {
-          this.updateCardStatus(card.id, 'open');
+          this.updateCardStatus(rowCard.id, 'open');
         }
         this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedSnoozedUntil') WHERE id = ?`)
-          .run(card.id);
+          .run(rowCard.id);
+      }
+      this.changedComms.add(row.id);
+    };
+    this.runInTransaction(() => {
+      restoreRow(current);
+      if (wasPlanCleared) {
+        for (const sibling of this.listCommsInWorkspace(current.workspace)) {
+          if (sibling.id === current.id || sibling.state !== 'waiting' || sibling.waitReason !== 'resolved_by_reconciler') continue;
+          if (chatIdentityForRow(sibling).chatKey !== chatKey) continue;
+          restoreRow(sibling);
+        }
+        this.markCommsTurnUndone(current.workspace, chatKey);
       }
     });
     return true;
+  }
+
+  getCommsTurn(workspace: string, chat: string): StoredTurnReading | null {
+    const row = this.db.prepare(
+      'SELECT workspace, chat, state, waits, since_id, wants, why, undone, read_at FROM comms_turns WHERE workspace = ? AND chat = ?'
+    ).get(workspace, chat) as {
+      workspace: string; chat: string; state: string; waits: number; since_id: string | null;
+      wants: string; why: string; undone: number; read_at: string;
+    } | undefined;
+    if (!row) return null;
+    return {
+      workspace: row.workspace,
+      chat: row.chat,
+      state: row.state,
+      waits: row.waits === 1,
+      sinceId: row.since_id,
+      wants: row.wants,
+      why: row.why,
+      undone: row.undone === 1,
+      readAt: row.read_at,
+    };
+  }
+
+  listCommsTurns(workspace?: string): StoredTurnReading[] {
+    const rows = (workspace
+      ? this.db.prepare('SELECT workspace, chat, state, waits, since_id, wants, why, undone, read_at FROM comms_turns WHERE workspace = ?').all(workspace)
+      : this.db.prepare('SELECT workspace, chat, state, waits, since_id, wants, why, undone, read_at FROM comms_turns').all()
+    ) as {
+      workspace: string; chat: string; state: string; waits: number; since_id: string | null;
+      wants: string; why: string; undone: number; read_at: string;
+    }[];
+    return rows.map((row) => ({
+      workspace: row.workspace,
+      chat: row.chat,
+      state: row.state,
+      waits: row.waits === 1,
+      sinceId: row.since_id,
+      wants: row.wants,
+      why: row.why,
+      undone: row.undone === 1,
+      readAt: row.read_at,
+    }));
+  }
+
+  saveCommsTurn(reading: {
+    workspace: string; chat: string; state: string; waits: boolean; sinceId: string | null;
+    wants: string; why: string; undone?: boolean; readAt?: string;
+  }): void {
+    this.db.prepare(`INSERT OR REPLACE INTO comms_turns (workspace, chat, state, waits, since_id, wants, why, undone, read_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      reading.workspace,
+      reading.chat,
+      reading.state,
+      reading.waits ? 1 : 0,
+      reading.sinceId,
+      reading.wants,
+      reading.why,
+      reading.undone ? 1 : 0,
+      reading.readAt ?? new Date().toISOString()
+    );
+  }
+
+  markCommsTurnUndone(workspace: string, chat: string): void {
+    this.db.prepare('UPDATE comms_turns SET undone = 1 WHERE workspace = ? AND chat = ?').run(workspace, chat);
+  }
+
+  /**
+   * Re-applies a matching stored clear reading so subsequent syncs, vault reclassifications, and
+   * own-message repairs keep a cleared chat resting for the exact same messages. Clear-only: never
+   * puts a non-waiting row back onto "Waiting on you". Dismissed, archived, approved, source-settled
+   * linked rows, and rows with an outgoing reply in flight/returned always win.
+   */
+  applyStoredTurn(
+    item: CommsItem,
+    existing?: CommsItem | null
+  ): { direction: CommsItem['direction']; state: CommsItem['state']; waitReason: CommsWaitReason | null } {
+    const base = { direction: item.direction, state: item.state, waitReason: item.waitReason ?? null };
+    if (
+      item.direction !== 'inbound' ||
+      item.state !== 'needs_reply' ||
+      item.channel === 'Calls' ||
+      isSettledAtLinkedSource(item) ||
+      hasPendingOutgoingReply(item) ||
+      hasPendingOutgoingReply(existing)
+    ) {
+      return base;
+    }
+    const { chatKey, isGroup, subject } = chatIdentityForRow(item);
+    const turn = this.getCommsTurn(item.workspace, chatKey);
+    if (!turn || turn.undone || turn.waits) return base;
+    const singleHash = chatTurnStateForChat((item.messages ?? []) as FirstLookMessage[], item.channel, subject, isGroup);
+    let matches = singleHash === turn.state;
+    if (!matches && item.linkedReply) {
+      const siblings = this.listCommsInWorkspace(item.workspace).filter((row) => {
+        if (row.id === item.id || !isTurnEligibleRow(row)) return false;
+        const identity = chatIdentityForRow(row);
+        return identity.kind === 'chat' && identity.chatKey === chatKey;
+      });
+      if (siblings.length > 0) {
+        const merged = mergeChatMessages([...siblings, item]);
+        matches = chatTurnStateForChat(merged, item.channel, subject, isGroup) === turn.state;
+      }
+    }
+    if (!matches) return base;
+    return { direction: 'inbound', state: 'waiting', waitReason: 'resolved_by_reconciler' };
+  }
+
+  /**
+   * Atomically persists a validated plan reading and clears waiting rows when the plan confirms
+   * nobody waits and the chat still holds the exact `state` hash that was read. Clear-only: never
+   * reopens non-waiting rows, never overrides dismissed/archived/source-settled rows, never saves
+   * or applies a clear while an outgoing reply is pending or returned, and never re-clears an
+   * undone reading for these exact messages.
+   */
+  applyCommsTurnReading(input: {
+    workspace: string;
+    chatKey: string;
+    rowIds: readonly string[];
+    contact: string;
+    channel: string;
+    reading: CheckedTurnReading;
+    verifyState: () => string | null;
+    nowIso?: string;
+  }): { applied: boolean; cleared: number } {
+    let outcome = { applied: false, cleared: 0 };
+    this.runInTransaction(() => {
+      const liveState = input.verifyState();
+      if (!liveState || liveState !== input.reading.state) return;
+      const prev = this.getCommsTurn(input.workspace, input.chatKey);
+      if (prev && prev.state === input.reading.state && prev.undone && !input.reading.waits) return;
+
+      const rows = input.rowIds.map((id) => this.getCommsById(id)).filter((r): r is CommsItem => r !== null);
+      // Do not save or apply a clear while a linked reply is on its way or returned for editing.
+      if (!input.reading.waits && rows.some((row) => hasPendingOutgoingReply(row))) return;
+
+      this.saveCommsTurn({
+        workspace: input.workspace,
+        chat: input.chatKey,
+        state: input.reading.state,
+        waits: input.reading.waits,
+        sinceId: input.reading.sinceId,
+        wants: input.reading.wants,
+        why: input.reading.why,
+        undone: false,
+        readAt: input.nowIso,
+      });
+      for (const id of input.rowIds) this.changedComms.add(id);
+
+      let cleared = 0;
+      if (!input.reading.waits) {
+        const clearedRows: CommsItem[] = [];
+        for (const row of rows) {
+          if (row.direction === 'inbound' && row.state === 'needs_reply') {
+            if (this.resolveCommsEvent(row, 'resolved_by_reconciler')) {
+              cleared += 1;
+              clearedRows.push(row);
+            }
+          }
+        }
+        if (clearedRows.length > 0) {
+          this.recordAudit({
+            action: 'comms_turn_cleared',
+            targetType: 'comms',
+            targetId: clearedRows[0].id,
+            summary: input.reading.why ? `${input.contact}: ${input.reading.why}` : `${input.contact}: Nobody waits for you.`,
+            detail: input.channel,
+          });
+        }
+      }
+      outcome = { applied: true, cleared };
+    });
+    return outcome;
   }
 
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
@@ -4916,10 +5188,11 @@ export class Store {
       const item = this.rowToComms(raw);
       if (refreshedIds.has(item.id)) continue;
       const verdict = classify(item);
-      if (verdict.state !== 'waiting') continue;
+      const effective = this.applyStoredTurn({ ...item, state: verdict.state, waitReason: verdict.waitReason });
+      if (effective.state !== 'waiting') continue;
       this.db
         .prepare(`UPDATE comms_items SET state = 'waiting', wait_reason = ? WHERE id = ?`)
-        .run(verdict.waitReason, item.id);
+        .run(effective.waitReason, item.id);
       changed++;
     }
     return changed;
@@ -4941,7 +5214,7 @@ export class Store {
       const settled = before.state === 'archived' || before.state === 'approved' ||
         before.waitReason === 'resolved_by_reconciler' || before.waitReason === 'dismissed' ||
         Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
-      const { direction, state, waitReason } = settled ? before : item;
+      const { direction, state, waitReason } = settled ? before : this.applyStoredTurn(item);
       // Without this the next read would take it for a new message, and bring back what was put away.
       const key = commsEventKey(item);
       const suppression = suppressionKey(before);
@@ -4956,6 +5229,15 @@ export class Store {
       if (state !== 'needs_reply') this.closeLinkedCommsCard(id);
       else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
     }
+  }
+
+  /** All conversations stored in one workspace, newest first. */
+  listCommsInWorkspace(workspace: string): CommsItem[] {
+    const rows = this.db
+      .prepare('SELECT id FROM comms_items WHERE workspace = ? ORDER BY updated_at DESC, rowid')
+      .all(workspace);
+    return this.keptComms.list(idsOf(rows))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /**
@@ -4982,8 +5264,33 @@ export class Store {
          ORDER BY updated_at DESC, rowid LIMIT 80`
       )
       .all(...hiddenGroups);
-    return this.keptComms.list([...idsOf(active), ...idsOf(others)])
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    // Keep recent undoable plan-cleared rows in the snapshot even when >80 newer resting rows exist,
+    // without adding a non-covering scan over comms_items.
+    const auditCleared = this.db
+      .prepare(
+        `SELECT target_id FROM audit_log
+         WHERE action = 'comms_turn_cleared' AND target_type = 'comms'
+         ORDER BY created_at DESC, rowid DESC LIMIT 30`
+      )
+      .all() as { target_id: string }[];
+    const baseIds = [...new Set([...idsOf(active), ...idsOf(others)])];
+    const baseSet = new Set(baseIds);
+    const extraUndoIds = [...new Set(auditCleared.map((r) => String(r.target_id)).filter((id) => !baseSet.has(id)))];
+    const items = [...this.keptComms.list(baseIds)];
+    if (extraUndoIds.length > 0) {
+      const hiddenSet = new Set(hiddenGroups);
+      for (const item of this.keptComms.list(extraUndoIds)) {
+        if (
+          item.direction === 'inbound' &&
+          item.state === 'waiting' &&
+          item.waitReason === 'resolved_by_reconciler' &&
+          !(item.groupId && hiddenSet.has(item.groupId))
+        ) {
+          items.push(item);
+        }
+      }
+    }
+    return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /**

@@ -125,6 +125,48 @@ describe('linked mail and chat', () => {
     expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).json()).toMatchObject({ draftSaved: true });
   });
 
+  it('requests Outlook recipient lists and computes local recipientRole (to vs cc) without storing addresses (#18)', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('outlook-zoho');
+    const [base] = (fakeRead('mailFolders/inbox/messages').body as { value: Record<string, unknown>[] }).value;
+    read.mockImplementation((url: string) => {
+      if (url.includes('mailFolders/inbox/messages')) {
+        expect(url).toContain('toRecipients');
+        expect(url).toContain('ccRecipients');
+        return {
+          status: 200,
+          body: {
+            value: [
+              {
+                ...base,
+                id: 'mail-direct',
+                conversationId: 'conv-direct',
+                bodyPreview: 'Could you upload the press proofs before 17:00?',
+                toRecipients: [{ emailAddress: { name: 'Avery', address: 'avery@company.test' } }],
+                ccRecipients: [],
+              },
+              {
+                ...base,
+                id: 'mail-cc',
+                conversationId: 'conv-cc',
+                bodyPreview: 'Hi Nora, could you upload the press proofs before 17:00?',
+                toRecipients: [{ emailAddress: { name: 'Nora Weber', address: 'nora@company.test' } }],
+                ccRecipients: [{ emailAddress: { name: 'Avery', address: 'avery@company.test' } }],
+              },
+            ],
+          },
+        };
+      }
+      return fakeRead(url);
+    });
+    await sync.syncNow(false);
+    const rows = store.listComms();
+    const direct = rows.find((r) => r.sourceMessageId === 'mail-direct');
+    const cc = rows.find((r) => r.sourceMessageId === 'mail-cc');
+    expect(direct?.messages?.[0]?.recipientRole).toBe('to');
+    expect(cc?.messages?.[0]?.recipientRole).toBe('cc');
+  });
+
   it('recovers automatically after an offline refresh and reports a broken feed without dropping its health', async () => {
     const { store, sync, connect, expire, postForm } = await fixture({ refreshable: true });
     await connect('outlook-zoho');
