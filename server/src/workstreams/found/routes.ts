@@ -34,6 +34,7 @@ export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: Foun
   app.post(`${url}/:id/restore`, async (req) => found.restore(idOf(req)));
   app.post(`${url}/:id/merge`, async (req) => found.merge(idOf(req), workstreamMergeSchema.parse(req.body).into));
   app.patch(`${url}/places/:id`, async (req) => found.move(idOf(req), workPlaceMoveSchema.parse(req.body)));
+  app.post(`${url}/finished/:id/seen`, async (req) => found.looksGood(idOf(req)));
   app.post(`${url}/undo`, async (req) => found.undo(workstreamsUndoSchema.parse(req.body).undo));
   app.post(`${url}/groups`, async (req) => found.makeGroup(workGroupMakeSchema.parse(req.body).name));
   app.patch(`${url}/groups/:id`, async (req) => found.changeGroup(idOf(req), workGroupChangeSchema.parse(req.body)));

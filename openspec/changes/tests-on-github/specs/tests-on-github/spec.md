@@ -35,6 +35,11 @@ While the repository is public, each push to a branch, except one that would onl
 - **WHEN** a machine is lost, a time limit is reached or a part writes no result
 - **THEN** the status is red and says which part did not finish
 
+#### Scenario: Only the failed job runs again
+- **WHEN** somebody runs only the failed job of a run again, and it passes
+- **THEN** the answer keeps the results of the other jobs from earlier attempts, uses only the newest attempt of the re-run job, and turns green
+- **AND** when a re-run job writes fewer results, fails before writing any, or is cancelled, older results of that job never make the answer green
+
 #### Scenario: A newer push
 - **WHEN** a branch gets another push while its tests run
 - **THEN** the older run is cancelled and publishes no pass

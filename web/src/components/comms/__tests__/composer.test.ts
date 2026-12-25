@@ -3,7 +3,7 @@ import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { choiceKey, Composer, firstChoice, heldChoice, readOnlyLine, type ComposerProps } from '@/components/comms/Composer';
 import { DraftComposer, type DraftComposerProps } from '@/components/comms/DraftComposer';
-import { LeftTextNotice, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
+import { LeftNotice, LeftTextNotice, type LeftNoticeProps, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
 import { ReplyComposer } from '@/components/comms/ReplyComposer';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-drafts';
@@ -118,7 +118,8 @@ describe('words whose field is gone', () => {
   const open = (...what: Parameters<typeof using>) => mount(using(...what));
   const noticeIn = (view: Awaited<ReturnType<typeof open>>) => {
     const props = find(view.now(), (_, kind) => kind === LeftTextNotice);
-    return props && LeftTextNotice(props as unknown as LeftTextNoticeProps);
+    const notice = props && find(LeftTextNotice(props as unknown as LeftTextNoticeProps), (_, kind) => kind === LeftNotice);
+    return notice && LeftNotice(notice as unknown as LeftNoticeProps);
   };
   /** The message the field below answers. */
   const answering = (view: Awaited<ReturnType<typeof open>>) =>
@@ -424,6 +425,35 @@ describe('words whose field is gone', () => {
     expect(withData(noticeIn(solo), 'data-use-left')).toBeNull();
     await press(withData(noticeIn(solo), 'data-drop-left'));
     expect(noticeIn(solo)).toBeNull();
+  });
+
+  it('shows an unsure reply on a closed message without Use it below, and drops it with didNotArrive', async () => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    const fetchMock = vi.fn(async () => json({ fate: 'undone', text: 'May have arrived' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const sentAt = ago(2);
+    const unsureItem: CommsItem = {
+      ...answered('closed-unsure'),
+      linkedReply: {
+        ...linkedReply,
+        outgoing: { id: 'unsure-closed-1', text: 'May have arrived', at: sentAt, goesAt: sentAt, state: 'unsure' },
+      },
+    };
+    const fresh = message('newer-after-unsure', 1);
+    const view = await open([unsureItem, fresh]);
+    const notice = noticeIn(view);
+    expect(withData(notice, 'data-left-status')!['data-left-status']).toBe('unsure');
+    expect(withData(notice, 'data-left-status')!['aria-label']).toBe('A reply that may have arrived');
+    expect(wordsOf(notice)).toContain('Your reply may have arrived already. Look in Slack before you use it again.');
+    expect(wordsOf(notice)).toContain('May have arrived');
+    expect(withData(notice, 'data-use-left')).toBeNull();
+    expect(withData(notice, 'data-copy-left')).not.toBeNull();
+
+    await press(withData(notice, 'data-drop-left'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ commsId: unsureItem.id, replyId: 'unsure-closed-1', didNotArrive: true });
+    expect(noticeIn(view)).toBeNull();
   });
 });
 

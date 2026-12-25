@@ -293,7 +293,7 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
       'access/request-access': 'open', 'backup/failed:run:backup:1': 'open', 'colour/ask-colour': 'open',
       'deploy/failed:run:deploy:0': 'run_recovered', 'footer/ask-footer': 'superseded_in_t3', 'gone/ask-gone': LOST,
       'import/failed:run:import:1': 'superseded_in_t3', 'import/report-import': 'open', 'invite/ask-invite': 'answered_in_dusk',
-      'labels/ask-labels': 'open', 'labels/ask-older': 'superseded_in_t3',
+      'labels/ask-labels': 'open', 'labels/ask-older': 'asked_again_later',
       'review/request-review': 't3_request_completed', 'sizes/ask-sizes': 'open', 'stock/ask-stock': 'open',
       'totals/ask-totals': 'answered_in_t3',
     };

@@ -17,12 +17,12 @@ import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.j
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import { clientName, computerName } from '../this-computer.js';
-import type { InboxCard, RuntimeConfig } from '../types.js';
+import type { InboxCard, RuntimeConfig, T3Project } from '../types.js';
 import { answerQuestion } from './answer-question.js';
 import { answerSignIn } from './answer-sign-in.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
-import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
+import { EnvironmentAskStore, markOf, oldAsksUntil, type MessageMark } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
 import { Connector, hasTailscale, onTailscale } from './connector.js';
 import type { Conversation } from './conversation.js';
@@ -42,8 +42,8 @@ import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode, TAILSCALE_OFF } from './address.js';
 import { CODE_REFUSED, describe, directTarget, exchange, verifySession, type Target } from './transport.js';
 import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, NoLongerAsked, UnknownOutcome, environment, environmentId,
-  pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
-  type StreamEvent } from './types.js';
+  pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Ending, type Environment, type PairRequest,
+  type Projection, type Route, type StreamEvent } from './types.js';
 
 type Dependencies = {
   config: RuntimeConfig;
@@ -62,6 +62,8 @@ type Dependencies = {
   /** Whether the first setup is over, finished or not. Until then it shows itself which machines are not connected. */
   setupOver?: () => boolean;
   pulls?: EnvironmentAggregator['pulls'];
+  /** The person disconnected a machine. */
+  disconnected?: (environmentId: string) => void;
 };
 
 /** Waits between automatic attempts to add this device while T3 is not ready. */
@@ -171,6 +173,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenGroups) => aggregate.merge(base, hiddenGroups);
   sync.environmentShows = (card) => aggregate.shows(card) && !aggregate.holds(card);
+  sync.environmentAwaits = (card) => aggregate.awaits(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
   const planChecks = new PlanChecks(deps.store, config);
@@ -623,6 +626,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       attach(host).manager.select(true);
     }
     bindLocal(id);
+  }
+
+  /** The same as `shutOff` for a machine that may be gone from Connections. */
+  function noWay(id: string, name: string): HostError | null {
+    const adapter = hosts.get(id);
+    return adapter ? shutOff(adapter) : new HostError(`${name} is no longer in Connections.`, 409);
   }
 
   /** Takes the placeholder out of Connections, and returns it. */
@@ -1197,6 +1206,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       adapter.stop();
       hosts.delete(id);
       aggregate.remove(id);
+      deps.disconnected?.(id);
       offerMachines();
       publish(id);
       if (!here) {
@@ -1243,8 +1253,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     workThread: (environmentId: string, thread: string) => aggregate.workThread(environmentId, thread),
     followsPull: (environmentId: string, id: string) => aggregate.followsPull(environmentId, id),
     openAsks: () => aggregate.openAsks(),
+    putOffAsks: () => aggregate.putOffAsks(),
+    /** How far each of the person's own threads is, and what T3 says just now of how one came to its newest message. */
+    lastWords: () => aggregate.lastWords(),
+    async ending(environmentId: string, thread: string): Promise<Ending> {
+      const adapter = hosts.get(environmentId);
+      if (!adapter) throw new HostError('This machine is not connected.', 404);
+      return adapter.ending(thread);
+    },
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
     liveThreads: (passes: (thread: { key: string; title: string }) => boolean) => aggregate.liveThreads(passes),
+    /** When something happened last in threads and whether their agents work now, by the name that a card has for each. */
+    activityOf: (names: Iterable<string>) => aggregate.activityOf(names),
     /** Waits up to `ms` while a machine is still connecting or sending its list, such as one paired a moment ago. */
     async settled(ms: number) {
       const until = Date.now() + ms;
@@ -1329,12 +1349,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * closed the card, and they go on.
      */
     keepsBack(source: LinkedSource, more = false): HostError | null {
-      const adapter = hosts.get(source.environmentId);
-      const name = adapter?.host.name ?? source.environmentName;
-      const closed = more ? null : aggregate.closedAsk(source);
-      if (!adapter) return new HostError(`${name} is no longer in Connections.`, 409);
-      return closed ? new NoLongerAsked(whyClosed(closed, name), 409) : shutOff(adapter);
+      const name = hosts.get(source.environmentId)?.host.name ?? source.environmentName;
+      const closed = !more && hosts.has(source.environmentId) ? aggregate.closedAsk(source) : null;
+      return closed ? new NoLongerAsked(whyClosed(closed, name), 409) : noWay(source.environmentId, name);
     },
+    /** Why nothing goes out to a machine, as far as this inbox knows, or null. It passes by itself only with a 503, such as while it sleeps. */
+    machineKeepsBack: noWay,
     /**
      * Sends an answer over the link to the machine of a linked card, under IDs of ours. It goes out only while
      * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
@@ -1365,6 +1385,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       }));
       return sent.messageId;
     },
+    /**
+     * Writes to a thread of a machine over the link, under IDs of ours, without an ask that it answers. It also goes into a
+     * settled thread, which T3 then opens again. `look` says what keeps it back once T3 says that it does not have it, by
+     * the messages that T3 has. It fails as an answer to a card does.
+     */
+    async write({ environmentId, threadId, machine }: { environmentId: string; threadId: string; machine: string }, text: string,
+      { commandId, messageId }: ReplyIds, look: (marks: readonly MessageMark[]) => HostError | null): Promise<string> {
+      const adapter = hosts.get(environmentId);
+      if (!adapter) throw unreachable(machine);
+      const lookAt = ({ messages }: Projection) => look(messages.map((message) => markOf(message, threadId)));
+      return (await sending(adapter, () => adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, lookAt, true))).messageId;
+    },
     /** Every plan of a machine as its T3 last named them, and whether it is there to say so now. Null for a machine that is not in Connections. */
     machinePlans(environmentId: string): { plans: readonly T3ProviderLimits[]; now: boolean } | null {
       const adapter = hosts.get(environmentId);
@@ -1387,6 +1419,36 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         return { machine: name, project: project.title, threadId: await adapter.whole(adapter.startThread(asked, ids, project, offers)) };
       } catch (error) {
         throw error instanceof HostError && !(error instanceof UnknownOutcome) && error.status === 503 ? unreachable(name) : error;
+      }
+    },
+    /** The machines where threads start over the connection: first those that are there, and of these this computer before all others. */
+    starters(): string[] {
+      const able = [...hosts.values()].filter((adapter) => adapter.startsThreads);
+      const rank = (adapter: T3HostAdapter) => (adapter.takesReplies ? 0 : 2) + (adapter === localAdapter() ? 0 : 1);
+      return able.sort((a, b) => rank(a) - rank(b)).map((adapter) => adapter.host.id);
+    },
+    /** A project where a thread can start, with the name of its machine. Null when there is none like it. */
+    startsIn(environmentId: string, projectId: string): { machine: string; project: T3Project } | null {
+      const project = aggregate.projects().find((one) => one.environmentId === environmentId && one.id === projectId);
+      return project ? { machine: hosts.get(environmentId)!.host.name, project } : null;
+    },
+    startedThread: (environmentId: string, thread: string) => aggregate.startedThread(environmentId, thread),
+    asShown: (card: InboxCard) => aggregate.asShown(card),
+    /**
+     * Sends more words to a thread that this app started, under IDs of ours, whatever the thread waits on. A settled one
+     * opens again. It fails with an `UnknownOutcome` when they may have arrived. After any other error nothing went out.
+     */
+    async tell(environmentId: string, thread: string, text: string, { commandId, messageId }: ReplyIds): Promise<string> {
+      const adapter = hosts.get(environmentId);
+      const name = adapter?.host.name ?? 'That machine';
+      const refused = noWay(environmentId, name);
+      if (refused) throw refused;
+      try {
+        return (await adapter!.dispatch({ environmentId, threadId: thread, text, requestId: commandId, confirmed: true }, messageId, undefined, true)).messageId;
+      } catch (error) {
+        if (error instanceof UnknownOutcome) throw error;
+        if (!(error instanceof HostError)) throw new HostError(`Could not send to ${name}.`, 502);
+        throw error.status === 503 ? unreachable(name) : error;
       }
     },
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */

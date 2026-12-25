@@ -285,7 +285,7 @@ export function AlertsSection({
           <>
             <Row
               title="Questions, approvals and sign-ins"
-              text="An agent waits for your answer, a message is ready for you to send, or you need to sign in again."
+              text="An agent waits for your answer, a message is ready for you to send, or you need to sign in again. What is for a later day alerts on that day, at 09:00 or at the time it names, or the evening before when it is due early."
               control={
                 <ToggleSwitch
                   checked={settings.alerts.humanBlockingAsks}

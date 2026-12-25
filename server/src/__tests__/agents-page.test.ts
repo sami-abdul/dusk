@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
 import { parseClosingBlock } from '../collectors/t3.js';
+import { isTier1PushWorthy } from '../services/push.js';
 import { closureOf, emptyEvidence, markOf, noteWindow } from '../t3-host/asks.js';
+import type { InboxCard } from '../types.js';
 
 const page = readFileSync(new URL('../../../docs/agents.md', import.meta.url), 'utf8');
 /** What a person puts into the instructions of their agents. */
@@ -44,8 +47,22 @@ describe('docs/agents.md', () => {
       return closureOf({ kind: 'plain', askId: 'ask', askAt: at(1) }, evidence) === null;
     };
     expect(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'].filter((word) => stays(lines(word), 'later'))).toHaveLength(4);
-    expect(stays(lines('NEEDS YOU', 'Which size?'), 'later')).toBe(false);
+    expect(['NEEDS YOU', 'RUNNING', 'FAILED'].filter((word) => stays(lines(word, 'Which size?'), 'later'))).toEqual([]);
     expect([stays(lines('DONE'), 'same'), stays(lines('RUNNING'), 'same')]).toEqual([false, true]);
+  });
+
+  it('is right that a `Needs operator:` line counts under every word, and which of these cards alert', () => {
+    const alerts = (word: string, needs: string) => {
+      const body = `It is built.\n\n${word}\nNeeds operator: ${needs}\nDefault: none`;
+      const said = readClosingAsk('thread', body, parseClosingBlock(body)!);
+      const card = closingCard(said, { threadId: 'thread', threadTitle: 'Leaflet', threadLink: null, workspace: 'other', text: body, messageId: 'ask',
+        createdAt: '2026-12-24T09:00:00.000Z', buriedTurns: 0 });
+      const { shouldSend } = isTier1PushWorthy({ ...card, id: 'card', updatedAt: card.askCreatedAt, metadata: { closingState: said.state } }, new Date(),
+        { enabled: false, start: '22:00', end: '08:00', timezone: null });
+      return said.items.length === 1 && shouldSend;
+    };
+    expect(['NEEDS YOU', 'RUNNING', 'DONE'].map((word) => [word, alerts(word, 'Which size?'), alerts(word, 'Sign in to the print shop')]))
+      .toEqual([['NEEDS YOU', true, true], ['RUNNING', false, true], ['DONE', false, false]]);
   });
 
   it('gives an example of a request and one of an offer', () => {

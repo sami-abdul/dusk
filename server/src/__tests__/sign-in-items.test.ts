@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorProbeResponse, ConnectorSetupResponse, DashboardSnapshot, TrackerSnapshot } from '@dusk/shared/types';
 import type { SignInServiceId } from '../connectors/sign-in/services.js';
 import type { WorkspaceDefinition } from '../types.js';
@@ -13,6 +13,10 @@ vi.mock('../collectors/comms.js', async (real) => ({ ...(await real<object>()), 
 
 let dusk: SignInApp;
 const start = async (options?: Parameters<typeof startSignInApp>[0]) => (dusk = await startSignInApp(options));
+// The clock stands at noon and moves only where a test moves it. Past midnight what is due today would be overdue.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date().setHours(12, 0, 0, 0) });
+});
 afterEach(async () => {
   vi.useRealTimers();
   await dusk.close();
@@ -25,7 +29,6 @@ const sync = async () => {
 };
 /** Syncs for 20 minutes. After 15 Dusk no longer waits for an answer that says which item is which. */
 const syncForLong = async () => {
-  vi.useFakeTimers({ toFake: ['Date'] });
   for (let round = 0; round < 5; round++) {
     vi.setSystemTime(Date.now() + 4 * 60_000);
     await sync();
@@ -326,8 +329,6 @@ describe('odd answers', () => {
     ['linear', 'hasNextPage', 'cursor', 'Linear', 'open issues', 250],
     ['plane', 'next_page_results', 'next_cursor', 'Plane', 'open work items', 100],
   ] as const)('%s: when a list is cut short, Workstreams keeps the last whole one for a while and says so', async (id, flag, cursor, name, what, came) => {
-    // Workstreams takes its clock when it starts.
-    vi.useFakeTimers({ toFake: ['Date'] });
     await start();
     dusk.companies.linear.linearStyle = 'old';
     const company = dusk.companies[id];
