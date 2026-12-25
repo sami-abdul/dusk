@@ -1237,12 +1237,11 @@ describe('An ask that was one question before an update and is a list since', ()
   });
 
   it('keeps the day that the person gave the one question, for all that it asks', async () => {
-    const day = TUESDAY;
-    const before = await typed('Move it to Tuesday, please.', (d) => d.says({}, { moved: { 1: { words: 'Move it to Tuesday', day } } }));
+    const before = await typed('Move it to Tuesday, please.', (d) => d.says({}, { moved: { 1: { words: 'Move it to Tuesday', day: TUESDAY } } }));
     expect(before.left).toEqual([['ask-1', [1]]]);
     const d = await after(before);
     expect(d.list()).toEqual([['ask-1', [1, 2]]]);
-    expect(d.card('ask-1')?.items.map(({ needed }) => needed?.day)).toEqual([day, day]);
+    expect(d.card('ask-1')?.items.map(({ needed }) => needed?.day)).toEqual([TUESDAY, TUESDAY]);
   });
 
   it('keeps the answer to one of two questions that have a default since', async () => {
