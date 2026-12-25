@@ -834,16 +834,15 @@ export class RpcClient {
 
   /**
    * What T3 has of its requests in a thread just now, and the entry with the words of one, as T3 keeps it. `itemId` names
-   * that entry. Without it only the requests are read.
+   * that entry. Without it only the requests are read. An agent goes on to its next step under the same IDs, so the words
+   * are read last: read first, they could be those of a step that is over, beside the next one that waits.
    */
   async request(id: string, itemId: string | null) {
     const thread = threadId.parse(id);
-    const [live, entry] = await Promise.all([
-      this.call('orchestration.getThreadProjection', {
-        threadId: thread, fields: ['runtimeRequests', 'runs', 'providerSessions'], omitCheckpointFiles: true,
-      }, { waits: SLOW_WAITS }),
-      itemId && this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS }),
-    ]);
+    const live = await this.call('orchestration.getThreadProjection', {
+      threadId: thread, fields: ['runtimeRequests', 'runs', 'providerSessions'], omitCheckpointFiles: true,
+    }, { waits: SLOW_WAITS });
+    const entry = itemId && await this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS });
     return { live: projection.parse(live), entry: itemId ? z.object({ item: z.unknown() }).parse(entry).item : null };
   }
 

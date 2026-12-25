@@ -449,13 +449,17 @@ export class EnvironmentAskStore {
 
   /**
    * When T3 had written down each thing that was said to the questions and approvals of a thread, as a message of the
-   * person. Null for one that is over while T3 has not said how. `waiting`: those that are not.
+   * person. Null for one that is over while T3 has not said how. `waiting`: those that are not. A request that was asked again
+   * under its ID can have both: what was said to the step before, and nothing yet of this one.
    */
   copiedAt(environmentId: string, nativeThreadId: string, waiting: ReadonlyMap<string, unknown>): (number | null)[] {
-    const rows = this.db.prepare(`SELECT ask_id, said_at FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'request'
-      AND (said_at IS NOT NULL OR status = 'open' OR resolution_note IN (?, 'answered_in_dusk'))`)
-      .all(environmentId, nativeThreadId, NOT_PENDING) as { ask_id: string; said_at: string | null }[];
-    return rows.flatMap(({ ask_id, said_at }) => (said_at ? [time(said_at) + SENT_ON_MS] : waiting.has(ask_id) ? [] : [null]));
+    const rows = this.db.prepare(`SELECT ask_id, ask_at, said_at, status = 'open' OR resolution_note IN (?, 'answered_in_dusk') AS is_open_end
+      FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'request' AND (said_at IS NOT NULL OR is_open_end)`)
+      .all(NOT_PENDING, environmentId, nativeThreadId) as { ask_id: string; ask_at: string; said_at: string | null; is_open_end: number }[];
+    return rows.flatMap(({ ask_id, ask_at, said_at, is_open_end }) => [
+      ...(said_at ? [time(said_at) + SENT_ON_MS] : []),
+      ...(is_open_end && !(time(said_at) >= time(ask_at)) && !waiting.has(ask_id) ? [null] : []),
+    ]);
   }
 
   /** What was taken for an answer to an ask is none, so it is open again as if nobody had written anything. */

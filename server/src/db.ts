@@ -2141,7 +2141,8 @@ export class Store {
             ? true
             : pruned.requestType === 'user_input_request'
               ? Boolean(req.questionsHash && pruned.questionsHash && req.questionsHash === pruned.questionsHash)
-              : sameBody;
+              // The body of an approval says only of which kind it is, and a version before had the command there.
+              : req.type === 'approval_request' || sameBody;
       const stayClosed = Boolean(
         !isNewerDoneRequest &&
         sameType &&
@@ -2551,7 +2552,9 @@ export class Store {
       const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const closedRequest = existing.status === 'done' && previousRequest && nextRequest;
       // T3 goes on to the next step of an approval under the same ID. The card has none of its words, and only names them.
-      const isNextStep = closedRequest && nextRequest.type === 'approval_request' && (changedWords(approvalOf(existing), approvalOf(input)) ||
+      // The link and the history reader each name the words in their own way, as the reader hides what looks like a key.
+      const isOneReader = Boolean(linkedSource(existing)) === Boolean(linkedSource(input));
+      const isNextStep = closedRequest && nextRequest.type === 'approval_request' && ((isOneReader && changedWords(approvalOf(existing), approvalOf(input))) ||
         // In the same words, T3 wrote down that it waits after somebody answered.
         (APPROVAL_ANSWERED.test(existing.resolutionNote ?? '') && inputAskMs > resolvedMs));
       const requestDiffers = closedRequest && (

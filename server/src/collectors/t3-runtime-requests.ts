@@ -365,7 +365,7 @@ export async function readT3Approval(config: RuntimeConfig, threadId: string, re
   if (!row || !eligibleThread(config, threadId, row.thread_title)) return { isOver: true, approval: null };
   // The reader can take T3's name of the request for a token.
   const said = { ...record(parsed(row.approval_json)), requestId };
-  return { isOver: row.status !== 'pending', approval: approvalNow({ id: requestId }, said, row.folder) };
+  return { isOver: row.status !== 'pending', approval: approvalNow({ id: requestId, createdAt: '' }, said, row.folder) };
 }
 
 function readAnswers(json: string | null | undefined): Record<string, unknown> | null {

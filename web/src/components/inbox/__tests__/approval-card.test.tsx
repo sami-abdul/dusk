@@ -308,6 +308,19 @@ describe('an approval that changes while a person looks', () => {
     expect(sent).toEqual([{ requestId: 'request-1', mark: 'mark-2', decision: 'decline', feedback: 'Not the red one.' }]);
   });
 
+  it('says that the agent asks the same again, once what the person saw is over', async () => {
+    await open(askCard('link'));
+    now = [says({ mark: 'mark-again' })];
+    // Somebody allowed it in T3 meanwhile, and then the agent asked for it once more.
+    await open(askCard('link', { status: 'done', resolutionNote: 'allowed_in_t3' }));
+    expect(words()).not.toContain('asks this again');
+    await open(askCard('link'));
+    expect(words()).toMatch(/^Wants to run a command The agent asks this again\. Read it again, then answer\. Command rm -r old-paint /);
+    answers = [ok()];
+    await press('data-approve', 'accept');
+    expect(sent).toEqual([{ requestId: 'request-1', mark: 'mark-again', decision: 'accept' }]);
+  });
+
   it('shows no words of before while the new ones are on their way', async () => {
     await open(askCard('link'));
     vi.stubGlobal('fetch', () => new Promise(() => undefined));

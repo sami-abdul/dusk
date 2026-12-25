@@ -19,7 +19,7 @@ export type KeptApproval = CardApproval & { itemId: string | null };
 const text = z.string().nullish();
 /** What T3's entry says of an approval. Every field that T3 has for it is here, so a card shows all of it or nothing. */
 const entry = z.object({
-  type: z.literal('approval_request'), requestId: z.string(), requestKind: z.string(), title: text, prompt: text, reason: text, appName: text,
+  type: z.literal('approval_request'), requestId: z.string(), requestKind: z.string(), status: text, title: text, prompt: text, reason: text, appName: text,
   fullAccessOverride: z.enum(['ask_rule', 'provider_check']).nullish(),
   pushHooks: z.object({
     branch: z.string(), files: z.array(z.string()), commands: z.array(z.object({ name: z.string(), command: z.string() })),
@@ -30,6 +30,8 @@ const entry = z.object({
 const MOST_LETTERS = 60_000;
 /** T3 cuts what some of the agent's tools are about to do at 400 letters, and says nothing of it. */
 const MAYBE_CUT = /^[^\s:]+: [^]{399,400}$/;
+/** How the entry of an approval stands while T3 waits for an answer to it. */
+const WAITS = new Set(['waiting', 'pending', 'in_progress']);
 /** What a choice is called where that says no more than the button here. */
 const PLAIN: Record<ApprovalDecision, RegExp> = {
   accept: /^(?:allow once|approve|allow|yes|accept|run once)$/i,
@@ -48,11 +50,22 @@ function choicesOf(options: z.infer<typeof entry>['options']): ApprovalChoice[] 
   });
 }
 
+/** Whether an entry is that of the step before: it is over, while T3 waits for an answer under the same ID already. */
+export const isStepBefore = ({ status }: Pick<RuntimeRequest, 'status'>, raw: unknown): boolean => {
+  const said = entry.safeParse(raw).data;
+  return status === 'pending' && Boolean(said?.status) && !WAITS.has(said!.status!);
+};
+
+/** Half of a mark names the words and the answers, and half when T3 asked, as an agent can ask for the same once more. */
+const HALF = 32;
+/** Whether a page showed the same words and answers, of an asking that is over by now. */
+export const isAskedAgain = (mark: string, now: string): boolean => mark !== now && mark.slice(0, HALF) === now.slice(0, HALF);
+
 /**
  * An approval for its card, or null when T3 does not have all of it or a card cannot show all of it. A person who saw only
  * a part would allow the rest unread. `folder`: where the agent's session works.
  */
-export function approvalNow(request: Pick<RuntimeRequest, 'id' | 'responseCapability'>, raw: unknown, folder: string | null): Approval | null {
+export function approvalNow(request: Pick<RuntimeRequest, 'id' | 'createdAt' | 'responseCapability'>, raw: unknown, folder: string | null): Approval | null {
   const said = entry.safeParse(raw).data;
   if (!said || said.requestId !== request.id || !isApprovalKind(said.requestKind) || !said.prompt?.trim() || MAYBE_CUT.test(said.prompt)) return null;
   const { prompt, title } = said;
@@ -65,7 +78,7 @@ export function approvalNow(request: Pick<RuntimeRequest, 'id' | 'responseCapabi
     app: said.appName?.trim() ? said.appName : null, hooks: said.pushHooks ?? null, despite: said.fullAccessOverride ?? null, folder, choices, takesReason,
   };
   const all = JSON.stringify(approval);
-  return all.length > MOST_LETTERS ? null : { ...approval, mark: sha256Hex(all) };
+  return all.length > MOST_LETTERS ? null : { ...approval, mark: sha256Hex(all).slice(0, HALF) + sha256Hex(request.createdAt).slice(0, HALF) };
 }
 
 /** Names an answer, so that it can be told from another one without being kept. */

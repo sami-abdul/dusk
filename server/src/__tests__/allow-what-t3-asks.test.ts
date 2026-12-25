@@ -1,10 +1,13 @@
 import type { ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import webpush from 'web-push';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
 import * as dispatch from '../actions/t3-dispatch.js';
 import { T3McpClient } from '../services/t3-mcp.js';
 import { T3_ASKS } from '../t3-host/adapter.js';
 import { approvalOf } from '../t3-host/approvals.js';
+import { EnvironmentAskStore } from '../t3-host/asks.js';
+import { linkedSource } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
 import { askPlan } from './fixtures/asks.js';
 import {
@@ -542,6 +545,86 @@ describe('The next step of an approval', () => {
       await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
     }, 20_000);
 
+  it('gets no answer that was meant for the one before, when the agent goes on to it at that very moment', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    let goOn!: () => void;
+    t3.state.holdReads = new Promise((resolve) => { goOn = resolve; });
+    const before = t3.state.reads.length;
+    const pressed = press(d, found, { decision: 'accept' }, mark);
+    await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(before));
+    // T3 has said that the first one waits, and not yet what that is.
+    t3.asksLeaveNext('header', { prompt: DEPLOY });
+    t3.state.holdReads = null;
+    goOn();
+    expect(await pressed).toMatchObject({ status: 409, error: 'The agent changed what it asks. Read it again, then answer.' });
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it('shows nothing and takes no answer while T3 has only the words of the one before', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    const request = t3.rows.get('header')!.pendingRuntimeRequest as Pending;
+    t3.closes('header', 'request-header', { status: 'resolved', decision: 'accept' });
+    const next = { ...request, createdAt: new Date().toISOString() };
+    t3.hold({ ...t3.rows.get('header')!, pendingRuntimeRequest: next }, undefined, [next]);
+    t3.send(t3.updated(t3.rows.get('header')!));
+    await vi.waitFor(async () => expect((await card(d)).askCreatedAt).toBe(next.createdAt), { timeout: 8000 });
+    const refused = { status: 409, error: 'T3 is still writing down what the agent asks now. Try again in a moment.' };
+    expect(await d.call('GET', url(found))).toMatchObject({ status: 409, body: { error: refused.error } });
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject(refused);
+    expect(t3.state.responds).toEqual([]);
+  });
+
+  it('gets no answer that was meant for the same words of an earlier asking', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const { mark } = (await read(d, found)).approval!;
+    // Somebody allows it in T3, and the agent asks for the very same once more.
+    t3.closes('header', 'request-header', { status: 'resolved', decision: 'accept' });
+    t3.asksLeaveNext('header', {});
+    await later();
+    const again = { status: 409, error: 'This was answered or withdrawn meanwhile, and the agent asks for the same again. Read it again, then answer.' };
+    for (const answer of [{ decision: 'accept' }, { decision: 'decline' }] as const) expect(await press(d, found, answer, mark)).toMatchObject(again);
+    expect(t3.state.responds).toEqual([]);
+    const open = await is(d, 'open');
+    const now = (await read(d, open)).approval!;
+    expect(now).toMatchObject({ words: COMMAND });
+    expect(await press(d, open, { decision: 'accept' }, now.mark)).toMatchObject({ status: 200 });
+    expect(told(t3)).toEqual([['header', 'request-header', { decision: 'accept' }]]);
+  });
+
+  it.each<[string, { prompt?: string }]>([['with other words', { prompt: DEPLOY }], ['in the same words', {}]])(
+    'keeps its card when T3 has it before the yes to the answer is here, %s', async (_how, change) => {
+      const t3 = await anotherMachine();
+      wants(t3);
+      const d = await dusk(t3);
+      const found = await shown(d);
+      const { mark } = (await read(d, found)).approval!;
+      let sayYes!: () => void;
+      t3.state.says = new Promise((resolve) => { sayYes = resolve; });
+      const pressed = press(d, found, { decision: 'accept' }, mark);
+      await vi.waitFor(() => expect(t3.state.responds).toHaveLength(1));
+      t3.asksLeaveNext('header', change);
+      await later();
+      sayYes();
+      expect(await pressed).toMatchObject({ status: 200 });
+      await later();
+      await d.sync.syncNow(true);
+      const open = await card(d);
+      expect(open).toMatchObject({ id: found.id, status: 'open' });
+      expect(await read(d, open)).toMatchObject({ approval: { words: change.prompt ?? COMMAND }, kept: null, tried: null });
+      expect(t3.state.responds).toHaveLength(1);
+    }, 20_000);
+
   it('changes what an open card shows without another alert', async () => {
     const t3 = await anotherMachine();
     wants(t3);
@@ -571,6 +654,43 @@ describe('The next step of an approval', () => {
     await d.sync.syncNow(true);
     expect(await card(d)).toMatchObject({ status: 'done', resolutionNote: 'allowed_in_dusk' });
   });
+});
+
+describe('What T3 writes down of an answer', () => {
+  /** When T3 wrote each thing that was said to an approval of the thread as a message of the person. Null for one that may still come. */
+  const written = (d: Dusk) => new EnvironmentAskStore(d.store.db).copiedAt('studio', 'header', new Map());
+
+  it('is a reason, and no plain yes or no', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    for (const decision of ['accept', 'decline'] as const) {
+      expect(await press(d, found, { decision })).toMatchObject({ status: 200 });
+      await later();
+      expect(written(d)).toEqual([]);
+      t3.asksLeaveNext('header', {});
+      await is(d, 'open');
+    }
+    expect(await press(d, found, NO)).toMatchObject({ status: 200 });
+    await vi.waitFor(() => expect(written(d)).toEqual([expect.any(Number)]));
+  }, 20_000);
+
+  it('may still come for the next step, although the reason that was given to the one before is there', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(await press(d, found, NO)).toMatchObject({ status: 200 });
+    await vi.waitFor(() => expect(written(d)).toEqual([expect.any(Number)]));
+    t3.asksLeaveNext('header', {});
+    await is(d, 'open');
+    // The list of T3 says that this one is over too, and nobody hears how it ended.
+    t3.state.failReads = Infinity;
+    t3.hold({ ...t3.rows.get('header')!, pendingRuntimeRequest: null });
+    t3.send(t3.updated(t3.rows.get('header')!));
+    await vi.waitFor(() => expect(written(d)).toEqual([expect.any(Number), null]));
+  }, 20_000);
 });
 
 describe('An approval on this computer', () => {
@@ -703,6 +823,63 @@ describe('An approval on this computer', () => {
     await later();
     expect(next.alerts).toEqual([]);
   });
+
+  it('stays closed after the update when its card was tidied away long ago', async () => {
+    const dbPath = signUp(database());
+    const { history, d, found } = await asked({}, dbPath);
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    await closeByHand(d, found);
+    // The version before had the command on the card, and kept only a hash of it once it tidied that away.
+    d.store.db.prepare(`UPDATE cards SET title = ?, summary = ?, body = ?, updated_at = ?,
+      metadata_json = json_set(json_remove(metadata_json, '$.t3Approval'), '$.t3RuntimeRequest.prompt', ?)`)
+      .run(`Website header: ${COMMAND}`, COMMAND, COMMAND, new Date(Date.now() - 31 * 86_400_000).toISOString(), COMMAND);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+    expect(await card(d)).toBeUndefined();
+    await d.close();
+    const next = await dusk(null, dbPath, history.config);
+    await next.sync.syncNow();
+    await later();
+    expect((await card(next))?.status).not.toBe('open');
+    expect(next.alerts).toEqual([]);
+  }, 20_000);
+
+  it('stays closed when the history can be read again, whose reader names the words in another way, until the agent wants something else', async () => {
+    const history = ownHistory('studio');
+    history.hold(listed('header', 'Website header'), START);
+    // The history reader hides what looks like a key.
+    history.asksLeave('header', 'request-1', { ...WISH, prompt: `${COMMAND} --key [masked:high-entropy]` });
+    const t3 = await anotherMachine('studio', 'Studio');
+    wants(t3, { prompt: `${COMMAND} --key made-up-key` }, { id: 'request-1', createdAt: at(1) });
+    const d = await dusk(t3, database(), history.config);
+    await online(d);
+    await d.sync.syncNow(true);
+    const found = await shown(d);
+    expect(linkedSource(found)).toBeNull();
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    // Once the history could not be read for a while, the link takes the card over.
+    const usual = { ...READER_BOUNDS };
+    onTestFinished(() => { Object.assign(READER_BOUNDS, usual); });
+    READER_BOUNDS.handOverMs = 0;
+    history.breaks();
+    const isLinked = (wanted: boolean) => vi.waitFor(async () => {
+      await d.environments.checkLocal();
+      await d.sync.syncNow(true);
+      expect(linkedSource(await card(d)) !== null).toBe(wanted);
+    }, { timeout: 8000, interval: 200 });
+    await isLinked(true);
+    await closeByHand(d, found);
+    history.works();
+    // The reader has the card again, with its own name for the words.
+    await isLinked(false);
+    expect(await card(d)).toMatchObject({ id: found.id, status: 'done' });
+    const next = { prompt: 'pnpm --filter website deploy' };
+    history.asksLeave('header', 'request-1', { ...WISH, ...next }, 3);
+    t3.asksLeaveNext('header', next);
+    await d.sync.syncNow(true);
+    expect((await read(d, await is(d, 'open'))).approval).toMatchObject({ words: next.prompt });
+    // A history that cannot be read has an alert of its own.
+    await vi.waitFor(() => expect(d.alerts.filter((id) => !id.startsWith('auto-health:'))).toEqual([found.id, found.id]));
+  }, 30_000);
 
   /** This computer is connected with itself, and its history reader works too. */
   async function connected(scopes = ['orchestration:read', 'orchestration:operate']) {

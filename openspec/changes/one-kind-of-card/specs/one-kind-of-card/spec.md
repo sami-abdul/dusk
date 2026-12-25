@@ -234,7 +234,7 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 - **THEN** the alert names the thread and the question, and it goes out once its words are known
 
 ### Requirement: An Approval Is Shown Whole and Given by a Press Alone
-When an agent waits for leave to do something, the card SHALL show all that T3 says of it, letter by letter: what the agent wants to do, why, in which folder and on which machine. It SHALL offer those of these three that T3 offers: to allow it once, to allow it for the rest of the agent's session, and to decline it. Only a press on the open card SHALL give one of these answers, and only after the start and the end of the words were in sight. The answer SHALL go only to the request and the words that this very page showed. Dusk SHALL store none of these words, and the list, the title and the alert SHALL name only the thread and the kind of thing the agent wants.
+When an agent waits for leave to do something, the card SHALL show all that T3 says of it, letter by letter: what the agent wants to do, why, in which folder and on which machine. It SHALL offer those of these three that T3 offers: to allow it once, to allow it for the rest of the agent's session, and to decline it. Only a press on the open card SHALL give one of these answers, and only after the start and the end of the words were in sight. The answer SHALL go only to the request that this very page showed, to its words and to that time of asking. Dusk SHALL store none of these words, and the list, the title and the alert SHALL name only the thread and the kind of thing the agent wants.
 
 #### Scenario: Allowed once
 - **WHEN** a person presses "Allow once" on the approval of an agent on this computer or a linked machine
@@ -271,6 +271,14 @@ When an agent waits for leave to do something, the card SHALL show all that T3 s
 #### Scenario: Changed meanwhile
 - **WHEN** the agent wants something else by now than the page showed when the person pressed
 - **THEN** nothing is sent, and the card shows the new words, says that they changed, and takes a press once they were read
+
+#### Scenario: Asked again meanwhile in the same words
+- **WHEN** somebody answered what the page shows, and the agent asks for the very same again before the person presses
+- **THEN** nothing is sent, and the card says that the agent asks this again and takes a press for that
+
+#### Scenario: Between two steps
+- **WHEN** T3 already waits for the next step of an approval and still has the words of the one before
+- **THEN** the card shows no words and offers no answer, and says to try again in a moment
 
 #### Scenario: Next step under the same request
 - **WHEN** an agent asks for leave again under the request that was just answered, in other words or the same

@@ -13,7 +13,7 @@ import { isExcludedThreadTitle, t3ProfileProblem, t3ProfileState, threadOwner, t
 import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
-import { approvalNow } from './approvals.js';
+import { approvalNow, isStepBefore } from './approvals.js';
 import { inOrder } from './asks.js';
 import { Conversation } from './conversation.js';
 import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
@@ -935,6 +935,8 @@ export class T3HostAdapter {
     this.checkThread(live, threadId);
     const request = live.runtimeRequests.find(({ id }) => id === requestId);
     if (!request) return null;
+    // An agent goes on to its next step under the same ID, and T3 can have the request of that before its words.
+    if (isStepBefore(request, entry)) throw new HostError('T3 is still writing down what the agent asks now. Try again in a moment.', 409);
     const item = askedItem(entry);
     const folder = live.providerSessions?.find(({ id }) => id === request.responseCapability?.providerSessionId)?.cwd ?? null;
     return {

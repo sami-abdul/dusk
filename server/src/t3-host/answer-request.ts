@@ -1,7 +1,7 @@
 import type { ApprovalAnswer } from '@dusk/shared/t3-approvals';
 import { answersFor, answersMark, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import type { RequestNow, T3HostAdapter } from './adapter.js';
-import { approvalAnswerMark, howApprovalEnded, type KeptApproval } from './approvals.js';
+import { approvalAnswerMark, howApprovalEnded, isAskedAgain, type KeptApproval } from './approvals.js';
 import { NOT_PENDING, REWORDED } from './asks.js';
 import { whyClosed } from './linked-cards.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, told, type KeptQuestion } from './questions.js';
@@ -14,6 +14,8 @@ export const ANOTHER_ON_ITS_WAY = 'Another answer to this may have arrived alrea
 export const NO_WORD = 'T3 did not answer, so it is not known whether your answer arrived.';
 /** What a person reads when T3 took their answer before and waits for one to the same words again. */
 const ASKED_AGAIN = 'T3 took this answer before and now asks the same again. Send it once more to answer that.';
+/** What a person reads when what their page shows is over, and the agent asks for the very same once more. */
+const ASKED_ONCE_MORE = 'This was answered or withdrawn meanwhile, and the agent asks for the same again. Read it again, then answer.';
 /** What a person reads when T3 takes no answer to a question that still waits. */
 export const notTaken = (machine: string) => `T3 on ${machine} did not take this answer. Open the thread in T3 and answer there.`;
 
@@ -156,6 +158,7 @@ export function answerApproval(way: AnswerWay, { requestId, itemId }: Pick<KeptA
     compose(now) {
       const { approval } = now;
       const version = versionOf(now);
+      if (approval && isAskedAgain(mark, approval.mark)) throw new HostError(ASKED_ONCE_MORE, 409);
       if (approval?.mark !== mark || version === null) return null;
       if (!approval.choices.some(({ decision }) => decision === answer.decision) || (answer.feedback && !approval.takesReason)) {
         throw new HostError('T3 does not offer this answer.', 400);

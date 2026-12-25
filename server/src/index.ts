@@ -5440,13 +5440,16 @@ export async function createApp(opts?: {
     return await over() ?? { status, payload: isLeftToT3 ? { ...payload, error: onlyInT3(environments.onlyReads()) } : payload };
   }
 
+  /** What T3 took. `isWritten`: T3 also writes it down as a message of the person, as it does with all but a plain yes or no. */
+  interface Taken { note: string; shows?: Record<string, unknown>; isWritten?: boolean }
+
   /** What T3 waits on and a person answers with a card, in one of its two kinds. */
   interface Answering<Asked extends { requestId: string }> {
     asked(card: InboxCard): Asked | null;
     /** What keeps this answer back, as far as the card tells. */
     refuse(asked: Asked, machine: string): { status: number; error: string } | null;
     /** Brings it to T3, and says how the card closes, and with what on it. Null while T3 took it and is not done with it yet. */
-    send(card: InboxCard, asked: Asked, isLinked: boolean): Promise<{ note: string; shows?: Record<string, unknown> } | HereResult | null>;
+    send(card: InboxCard, asked: Asked, isLinked: boolean): Promise<Taken | HereResult | null>;
     /** Whether the card still shows what this answer was for. */
     isSame(card: InboxCard, asked: Asked): boolean;
     /** What Recent activity files it under. It says nothing of what was answered. */
@@ -5478,7 +5481,7 @@ export async function createApp(opts?: {
       if (kept) return refuse(kept.status, kept.message);
       // The agent can ask again before T3 has said yes to this. What it asks from here on is another ask.
       const resolvedAt = new Date().toISOString();
-      let sent: { note: string; shows?: Record<string, unknown> } | null;
+      let sent: Taken | null;
       try {
         const result = await answering.send(card, asked, source !== null || environments.namesReplies());
         if (result && 'status' in result) {
@@ -5504,13 +5507,14 @@ export async function createApp(opts?: {
         noted('T3 still shows the question.');
         return { ok: true, snapshot: sync.emitSnapshot() };
       }
-      const { note, shows } = sent;
+      const { note, shows, isWritten = true } = sent;
       const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId };
       store.answers.settle(card.threadId, requestId);
       const fresh = store.getCardById(id);
-      // The agent can change its words right before T3 takes the answer. The card has the new ones by now, and closes by
-      // what T3 says of them.
-      const isSame = !fresh || answering.isSame(fresh, asked);
+      // The agent can change its words right before T3 takes the answer, and it can ask again before the yes of T3 is here,
+      // also in the same words. The card is that one's by now, and closes by what T3 says of it.
+      const [then, since] = [source?.askAt, fresh && linkedSource(fresh)?.askAt];
+      const isSame = !fresh || (answering.isSame(fresh, asked) && !(then && since && then !== since));
       if (fresh && isSame) {
         store.transaction(() => {
           if (shows) store.updateCardMetadata(id, { ...fresh.metadata, ...shows });
@@ -5518,7 +5522,7 @@ export async function createApp(opts?: {
           store.reconcileWorkstreamsFromOpenCards();
         });
       }
-      if (isSame) environments.answered({ environmentId, threadId, askId: requestId });
+      if (isSame) environments.answered({ environmentId, threadId, askId: requestId }, isWritten ? undefined : note);
       noted(null);
       sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return { ok: true, snapshot: sync.emitSnapshot() };
@@ -5576,7 +5580,7 @@ export async function createApp(opts?: {
       asked: approvalOf,
       refuse: (approval, machine) => (approval.requestId === requestId ? null : { status: 409, error: whyClosed(REWORDED, machine) }),
       send: async (card, approval) => (linkedSource(card) || environments.mayAnswer()
-        ? { note: await environments.answerApproval(card, approval, mark, answer) }
+        ? { note: await environments.answerApproval(card, approval, mark, answer), isWritten: answer.feedback !== undefined }
         : { status: 409, payload: { error: onlyInT3(environments.onlyReads()), dispatchFailedBeforeDelivery: true } }),
       isSame: (card, approval) => !changedWords(approvalOf(card), approval),
       action: 't3_approval_answered',

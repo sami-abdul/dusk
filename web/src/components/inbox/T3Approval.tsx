@@ -104,9 +104,10 @@ function useApproval(card: InboxCard, { requestId, version, isUnsure }: CardAppr
   return {
     now,
     error: isCurrent ? read.error : null,
-    /** The person can answer it, and saw something else before. */
-    isNew: approval !== undefined && approval !== null && approval.choices.length > 0
-      && (saidIn(approval) !== read.first?.said || approval.mark !== read.first.mark),
+    /** The person can answer it, and saw something else before, or the same of a request that is over. */
+    news: !approval?.choices.length ? null
+      : saidIn(approval) !== read.first?.said ? 'The agent changed what it asks. Read it again, then answer.'
+        : approval.mark !== read.first.mark ? 'The agent asks this again. Read it again, then answer.' : null,
     /** Reads it again. `tried`: an answer that may have arrived. Only that one can go out again, until T3 says more. */
     again(tried?: ApprovalAnswer) {
       if (tried) setRead((before) => (before.now ? { ...before, now: { ...before.now, tried } } : before));
@@ -244,7 +245,7 @@ export function T3Approval({ card, asked, online, onSnapshot }: {
   const away = useOutOfReach(card, online);
   // The history of T3 on this computer says it also while that T3 is closed.
   const isShut = away !== null && (!online || source !== undefined);
-  const { now, error, isNew, again } = useApproval(card, asked, isShut, away);
+  const { now, error, news, again } = useApproval(card, asked, isShut, away);
   const approval = now?.approval;
   const answer = (said: ApprovalAnswer) => answerT3(card, api.answerApproval(card.id, approval!, said),
     `${namesOf(said.decision, approval!)[1]}${source ? ` on ${source.environmentName}` : ''}`, onSnapshot)
@@ -256,9 +257,7 @@ export function T3Approval({ card, asked, online, onSnapshot }: {
   // The conversation around it is read out as it grows, and a command can be long.
   return <div data-approval={asked.kind} aria-live="off" className="space-y-3 text-[13px] leading-[19px] text-[var(--ink)]">
     <p className="text-[14px] leading-[20px]" style={{ fontVariationSettings: '"wght" 600' }}>{approvalLine(asked.kind)}</p>
-    {isOpen && isNew && <p role="alert" className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">
-      The agent changed what it asks. Read it again, then answer.
-    </p>}
+    {isOpen && news && <p role="alert" className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">{news}</p>}
     {now && approval ? <Whole key={approval.mark} card={card} approval={approval} now={now} away={away} again={again} onAnswer={answer} />
       : now ? isOpen && <Kept card={card} now={now} again={again} />
         : isShut ? <Unread>{away} cannot be reached right now. The rest shows here once it is back.</Unread>
