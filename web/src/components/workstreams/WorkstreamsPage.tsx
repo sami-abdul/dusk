@@ -171,7 +171,9 @@ export function WorkstreamsPage({
   const [chosen, setChosen] = useState(left.chosen);
   const [asked, setAsked] = useState(left.part);
   /** What the person pressed "Needs you" for, until the panel has opened it. A question that they had put off shows with the others from then on. */
-  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> & { putOff: PutOff | null } | null>(null);
+  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> & { putOff: PutOff | null; press: number } | null>(null);
+  /** How often they did, so that a second press on the same place counts as one. */
+  const pressed = useRef(0);
   /** The one whose tasks show under its row. */
   const [open, setOpen] = useState(left.open);
   /** Every way to another one goes through here, so that none of them hides what was typed and is not saved. */
@@ -768,7 +770,8 @@ export function WorkstreamsPage({
     choose(one, { of: one.id, part: need ? 'needs' : 'done' });
     const its = need?.card && held ? linkedCard(held, need.card) : undefined;
     const later = its?.status === 'snoozed' ? its : null;
-    setNeeded(need && { ...need, putOff: later ? { id: later.id, until: later.snoozedUntil } : null });
+    pressed.current += 1;
+    setNeeded(need && { ...need, putOff: later ? { id: later.id, until: later.snoozedUntil } : null, press: pressed.current });
   };
   const openNeed = (one: Chosen, need?: WorkstreamNeed) => {
     chooseNeed(one, need);
@@ -891,6 +894,7 @@ export function WorkstreamsPage({
   const questions = {
     cards: waiting,
     needed: needed?.about,
+    press: needed?.press,
     onPutOff: current ? (need: WorkstreamNeed) => openNeed(current, need) : undefined,
     asks: asks && { ...asks, ...(needed?.card && { wanted: linkedCard(waiting, needed.card)?.id ?? needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
     onLeave: backToLine,

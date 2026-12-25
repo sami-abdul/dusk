@@ -16,7 +16,7 @@ describe('what the server knows of the work', () => {
   function from({ machines = [list('Studio', 'read', true)], tools = [], asked = {}, rows = [], items = [], logins = ['dana-at-work'], putOff = [], dueCards = [] }: Known = {}) {
     return workSource({
       config: { workspaces: STARTING_WORKSPACES, operatorNames: ['Dana Reyes', '@danareyes', 'me'], excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig,
-      store: { listTrackerItems: () => items as never, listDueCards: () => dueCards as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
+      store: { listTrackerItems: () => items as never, listDueCards: (status) => dueCards.filter((one) => (one as { status: string }).status === status) as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
       tools: {
         held: () => ({ configured: tools, unavailable: [], workstreams: rows, syncedAt: null }), logins: () => logins,
         asked: () => new Map(Object.entries(asked).map(([tool, hasAnswered]) => [tool, { account: `${tool}:1`, hasAnswered }])) as AskedSources,

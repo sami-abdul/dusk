@@ -169,7 +169,10 @@ it('leads from the line over the list to what is overdue, and to just what that 
   const list = () => find(view.now(), (_, type) => type === WorkList) as { sections: WorkSection[] };
   expect(line().line).toMatchObject({ overdue: 1, next: { of: { kind: 'work', id: 'booked' }, need: grant } });
   await act(async () => line().onNext({ kind: 'work', id: 'booked' }, grant));
-  expect(panel()).toMatchObject({ row: { id: 'booked' }, part: 'needs', needed: 'task:nw-9' });
+  expect(panel()).toMatchObject({ row: { id: 'booked' }, part: 'needs', needed: 'task:nw-9', press: 1 });
+  // Whoever scrolled away from it presses once more
+  await act(async () => line().onNext({ kind: 'work', id: 'booked' }, grant));
+  expect(panel()).toMatchObject({ needed: 'task:nw-9', press: 2 });
   await act(async () => line().onOverdue());
   expect(list().sections.map(({ id, count }) => [id, count])).toEqual([['overdue', 1]]);
 });

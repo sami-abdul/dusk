@@ -158,6 +158,8 @@ export interface NeedsPartProps extends Pick<WorkAsksProps, 'of' | 'cards' | 'na
   beside: readonly WorkstreamNeed[];
   /** The review or the task that the person asked for, marked among the others. */
   needed?: string | null;
+  /** With which of their presses. Each one brings it into sight. */
+  press?: number;
   /** Shows a question that the person put off. */
   onPutOff?: (need: WorkstreamNeed) => void;
   failed: boolean;
@@ -165,7 +167,7 @@ export interface NeedsPartProps extends Pick<WorkAsksProps, 'of' | 'cards' | 'na
 }
 
 /** What needs the person there: the questions, answered right here as in Needs you, and the reviews and the late and due tasks. */
-export function NeedsPart({ asks, detail, beside, needed = null, onPutOff, failed, onRetry, ...questions }: NeedsPartProps) {
+export function NeedsPart({ asks, detail, beside, needed = null, press = 0, onPutOff, failed, onRetry, ...questions }: NeedsPartProps) {
   const { cards, nowMs } = questions;
   const ref = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(ref, { axis: 'y' });
@@ -178,16 +180,17 @@ export function NeedsPart({ asks, detail, beside, needed = null, onPutOff, faile
   /** It stays as long as it got for that one, also once that is dealt with. */
   const few = useRef(FEW_WAITS);
   few.current = Math.max(few.current, asked + 1);
-  /** The one that was brought into sight. From then on the list stays where the person leaves it. */
+  /** The press whose line was brought into sight. From then on the list stays where the person leaves it. */
   const brought = useRef<string | null>(null);
+  const wish = needed && `${press}:${needed}`;
   useIsoLayoutEffect(() => {
-    if (needed !== null && asked < 0) return;
-    const isNew = brought.current !== needed;
-    brought.current = needed;
+    if (wish && asked < 0) return;
+    const isNew = brought.current !== wish;
+    brought.current = wish;
     const line = isNew && ref.current?.querySelector('[data-work-asked]');
     const list = line && line.closest('[data-work-ask-list], [data-work-scroll]');
     if (line && list) showLine(list, line);
-  }, [asked, needed]);
+  }, [asked, wish]);
   const rest = (all.length > 0 || failed) && (
     <>
       <div ref={ref} {...hover.handlers} className="relative">
@@ -326,7 +329,8 @@ export interface WorkPanelProps {
   /** The questions of its threads that wait on the person. */
   cards?: readonly InboxCard[];
   /** The review or the task that the person asked for with "Needs you" in the row. */
-  needed?: string | null;
+  needed?: NeedsPartProps['needed'];
+  press?: NeedsPartProps['press'];
   /** Shows the question that the person put off among the ones that wait. */
   onPutOff?: NeedsPartProps['onPutOff'];
   /** What a card takes from the app. Null where none can be answered. */
@@ -350,7 +354,7 @@ export interface WorkPanelProps {
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one workstream: what needs the person, its pull requests, and what it is about. */
-export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: askedFor, onPutOff, asks = null, onLeave, onGood, left, ...about }: WorkPanelProps) {
+export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: askedFor, press, onPutOff, asks = null, onLeave, onGood, left, ...about }: WorkPanelProps) {
   const { row, detail, failed, onRetry, nowMs, page = false } = about;
   // From the cards that the app holds, so one that was answered is gone at once
   const own = { ...row, asks: cards.length, beside: needsBeside(row, cards, asks?.snapshot.cards ?? NO_CARDS) };
@@ -399,7 +403,7 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: asked
       )}
     >
       {needed && !parts.includes('needs') && !parts.includes('done') && part !== 'pulls' && part !== 'about' && <NoneLeft />}
-      {shown === 'needs' && <NeedsPart of={row.id} cards={cards} asks={asks} onLeave={onLeave} detail={detail} beside={own.beside} needed={askedFor} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />}
+      {shown === 'needs' && <NeedsPart of={row.id} cards={cards} asks={asks} onLeave={onLeave} detail={detail} beside={own.beside} needed={askedFor} press={press} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />}
       {piece && (
         <WorkDone
           row={row}

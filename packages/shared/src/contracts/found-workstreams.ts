@@ -193,7 +193,8 @@ export interface FoundWorkstream {
   /**
    * The next few after that one that are not overdue, one for each time, so that what is long overdue does not hide what is
    * still ahead. An hour can pass before the next look, and a page can live by another clock. So it is the page that says
-   * which of them is next.
+   * which of them is next. Every question that has its time ahead is among them, since the panel has a line for each one that
+   * the person put off.
    */
   thenNeeded: WorkstreamNeed[];
   /** Where it stands, in one line. What needs the person on a later day is in `nextNeeded` alone. Null when there is nothing to say. */
