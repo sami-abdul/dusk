@@ -152,8 +152,10 @@ describe('A card of due tasks', () => {
     const page = await open(card, { snapshot: snapshotOf([card], { readsCardWords: true }) });
     await write(page, 'make this urgent');
     await press(page);
-    // While message 1 is in flight on readsCardWords, the agent target bar stays visible.
-    expect(page.markup()).toContain('data-agent-start');
+    // While message 1 is in flight on readsCardWords, the agent target bar stays visible and the bubble says Reading.
+    const readingHtml = page.markup();
+    expect(readingHtml).toContain('data-agent-start');
+    expect(bubbles(readingHtml).slice(1)).toEqual([['on its way', 'out', expect.stringMatching(/^make this urgent .*Reading\b/)]]);
     await write(page, 'fix NOR-1');
     await press(page);
     const queued = outgoing();

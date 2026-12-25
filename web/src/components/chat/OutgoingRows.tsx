@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { useMessageScroller } from '@/components/ui/message-scroller';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
-  askOf, isHeld, isUnstored, noteShown, putBack, sendAgain, take, underWay, useArrived, useOutgoing, type Arrived, type Outgoing,
+  askOf, isHeld, isUnstored, NO_ASK, noteShown, putBack, sendAgain, take, underWay, useArrived, useOutgoing, type Arrived, type Outgoing,
 } from '@/lib/outgoing';
 import { unreachable, useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
@@ -17,6 +17,8 @@ import { cn } from '@/lib/utils';
 
 /** After this long, a message that is still on its way says whom it waits for. */
 const SLOW_MS = 12_000;
+/** Past the 15-second card-box read limit, any remaining wait is for T3 rather than the tidying plan. */
+const READ_SLOW_MS = 16_000;
 
 /** How far a message is, in the words of its row. */
 export interface Delivery {
@@ -28,9 +30,10 @@ export interface Delivery {
   busy?: boolean;
 }
 
-/** `before` is the message of the same conversation that has to go first. */
+/** `before` is the message of the same conversation that has to go first. `readsFirst`: the tidying plan reads the words before any agent. */
 export function deliveryOf(
   message: Pick<Outgoing, 'stopped' | 'mayHaveArrived' | 'reason' | 'since' | 'machine'>, before: Pick<Outgoing, 'stopped'> | undefined, now: number, online: boolean,
+  readsFirst = false,
 ): Delivery {
   const { stopped, mayHaveArrived, reason, since, machine } = message;
   if (stopped) {
@@ -44,7 +47,11 @@ export function deliveryOf(
   const busy = underWay(message, now);
   const why = online ? reason : unreachable();
   if (!why) {
-    const slow = since !== undefined && now - since >= SLOW_MS;
+    const waited = since !== undefined ? now - since : 0;
+    if (readsFirst && waited < READ_SLOW_MS) {
+      return { state: 'sending', label: waited >= SLOW_MS ? 'Still reading' : 'Reading', busy: true };
+    }
+    const slow = since !== undefined && waited >= SLOW_MS;
     return { state: 'sending', label: slow ? `Sending, still waiting for ${machine ?? 'T3'}` : 'Sending', busy: true };
   }
   const next = mayHaveArrived ? 'It goes out again by itself, and arrives only once.' : 'It goes out by itself.';
@@ -156,13 +163,15 @@ export interface OutgoingRowsProps {
   onSent?: (row: Element) => boolean;
   /** Puts a message back into the reply box. A card without a box has none, and its messages can be copied. */
   onEdit?: (id: string) => void;
+  /** The tidying plan reads card-box words first (up to 15 seconds) before any agent starts. */
+  readsFirst?: boolean;
 }
 
 /**
  * The messages of a card that are on their way to T3, under its conversation, until the conversation shows them.
  * A message needs a decision from the person only once it stopped.
  */
-export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps) {
+export function OutgoingRows({ card, shown, onSent, onEdit, readsFirst = false }: OutgoingRowsProps) {
   const messages = useOutgoing();
   const through = useArrived();
   const online = useCanReach();
@@ -195,7 +204,8 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
     const { id, at, text, stopped, needsEdit, later, ask: answers } = message;
     // One that is held back itself keeps nobody waiting who answers another ask.
     const before = mine.findLast((one) => one.at < at && (one.ask === answers || !isHeld(one, mine)));
-    const delivery = deliveryOf(message, before, now, online);
+    const hasFiles = message.request.to === 'reply' && Boolean(message.request.options.attachments?.length);
+    const delivery = deliveryOf(message, before, now, online, readsFirst && answers === NO_ASK && !hasFiles);
     // The browser had no room for it, and most phones let a page go without a question.
     if (isUnstored(id)) delivery.why = [delivery.why, 'Keep this page open until it is sent.'].filter(Boolean).join(' ');
     const off = delivery.busy;

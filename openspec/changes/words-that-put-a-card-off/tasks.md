@@ -3,7 +3,7 @@
 
 ## 2. Single-reader server path and hidden-group retry guard
 - [x] 2.1 Add `cardBoxCan`, `oneShown`, and `cardOrderFromMeant` to `server/src/maintenance/cards.ts`
-- [x] 2.2 Add `server/src/requests/orders.ts` reusing `maintenancePrompt` and `meantBy` with an 8s timeout and `card_orders` idempotency
+- [x] 2.2 Add `server/src/requests/orders.ts` reusing `maintenancePrompt` and `meantBy` with a 15s timeout and `card_orders` idempotency
 - [x] 2.3 Add `keepTasks` in `server/src/due-cards.ts`, `appDoes`/`NO_HOLD` notes in `server/src/requests/words.ts`, and `readsWords`/`areGone`/`outOfSight` in `server/src/requests/service.ts`
 - [x] 2.4 Wire `cardOrders`, hidden-group guards, `outOfSight`, and `readsCardWords` into `replyWithoutThread` in `server/src/index.ts`
 

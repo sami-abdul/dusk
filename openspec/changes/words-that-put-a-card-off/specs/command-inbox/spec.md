@@ -5,7 +5,7 @@ Before words on a card that no thread waits behind start an agent or go to the o
 
 The app SHALL do nothing with the card unless the answer names the part of the person's words that asks for it, letter by letter, targets only that open card, and for a time names one that lies ahead. A time SHALL count from when the person sent the words, by their own clock. When it is over by the time the words go out, or the card changed or was hidden since, the card SHALL stay and the notice SHALL say so. On a card of tasks the words SHALL be for those that the person saw. A task that came later SHALL get a card of its own, and when none of those they saw is left, nothing SHALL be done and the words SHALL come back to be edited. One press SHALL move a card once, also when the page sends it again after a lost answer, a reload or a restart, and also when the person took it back since. When the words need an agent too and none can start, nothing SHALL be done with the card, and the words SHALL stay in the box. A card in a hidden group SHALL never be read by the plan or mutated through the card box.
 
-Without a picked plan, without room on it, without an answer within eight seconds, for words longer than 1,000 characters, and for words that go with a file, the words SHALL fall back to an agent as before without losing the typed text. Where no plan reads them, the line over the box SHALL say that an agent cannot put the card off, close it or hide it, and SHALL lead to the choice of a plan. Where one does, that line SHALL say that an agent starts only if the words need one, and the box SHALL take words also while no computer can start one.
+Without a picked plan, without room on it, without an answer within fifteen seconds, for words longer than 1,000 characters, and for words that go with a file, the words SHALL fall back to an agent as before without losing the typed text. Where no plan reads them, the line over the box SHALL say that an agent cannot put the card off, close it or hide it, and SHALL lead to the choice of a plan. Where one does, that line SHALL say that an agent starts only if the words need one, and the box SHALL take words also while no computer can start one.
 
 #### Scenario: Until Monday
 - **WHEN** a person types "defer these until Monday" on a card of three due tasks
@@ -24,7 +24,7 @@ Without a picked plan, without room on it, without an answer within eight second
 - **THEN** the card stays where the person put it
 
 #### Scenario: Nobody can read the words
-- **WHEN** no plan is picked for tidying, or the plan times out after eight seconds
+- **WHEN** no plan is picked for tidying, or the plan times out after fifteen seconds
 - **THEN** the words fall back to an agent without losing what was typed, and when no plan is picked the line over the box says it cannot put the card off and links to picking a plan
 
 #### Scenario: A title that gives orders

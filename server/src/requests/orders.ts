@@ -8,7 +8,7 @@ import type { CardMoved, InboxCard, TrackerItem } from '../types.js';
 /** Longer words are work for an agent, and no plan has to tell that. */
 export const ORDER_CHARS = 1_000;
 /** The person waits for this. Without an answer by then the words go to an agent. */
-const READ_MS = 8_000;
+export const READ_MS = 15_000;
 /** No page tries a press again that is older. */
 const KEPT_MS = 30 * 86_400_000;
 

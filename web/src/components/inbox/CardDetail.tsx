@@ -1442,6 +1442,7 @@ export function CardDetail({
             card={asked}
             shown={shownMessages}
             onSent={onSent}
+            readsFirst={snapshot.readsCardWords === true}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
             onEdit={open && !answeredElsewhere(asked, true) ? edit : undefined}
           />
