@@ -275,8 +275,58 @@ export function findDraftForMessage(
 }
 
 /**
+ * Resolves the `(contact, subject, channel)` stored in SQLite for a `draft_read_*` row.
+ * Copies contact details from a Comms chat ONLY when that chat belongs to the card's exact same group
+ * (and reads directly from the stored same-group row when present, so cross-group merged person names
+ * or another group's email/channel are never persisted under this card's group).
+ */
+function resolveReadDraftContact(
+  store: Store,
+  card: Pick<InboxCard, 'workspace' | 'groupId'>,
+  brought: Pick<Brought, 'to' | 'via'>,
+  people: readonly CommsPerson[],
+  contactEmailOf?: (itemId: string) => string | null
+): { contact: string; subject: string; channel: string } {
+  const cardGroup = card.groupId ?? null;
+  const chat = findCommsForMessage(brought.to, brought.via, people, {
+    workspace: card.workspace,
+    groupId: cardGroup,
+    contactEmailOf,
+  });
+  const sameGroupChat = chat && (chat.conversation.groupId ?? null) === cardGroup ? chat : null;
+  let contact: string;
+  let channel: string;
+  if (sameGroupChat) {
+    const matchedRow = store.getCommsById(sameGroupChat.commsId);
+    if (matchedRow) {
+      if ((matchedRow.groupId ?? null) === cardGroup) {
+        const display = commsDisplayName(matchedRow.contact);
+        const email = contactEmailOfItem(matchedRow);
+        contact = !commsFullName(display) && email && !emailAddressIn(display) ? `${display} <${email}>` : display;
+        channel = normalizeCommsChannel(brought.via?.trim() || matchedRow.channel || 'Other');
+      } else {
+        contact = brought.to?.trim() || 'Recipient';
+        channel = normalizeCommsChannel(brought.via?.trim() || 'Other');
+      }
+    } else {
+      const chatEmail = contactEmailOf?.(sameGroupChat.commsId) ?? null;
+      contact =
+        !commsFullName(sameGroupChat.person.name) && chatEmail && !emailAddressIn(sameGroupChat.person.name)
+          ? `${sameGroupChat.person.name} <${chatEmail}>`
+          : sameGroupChat.person.name;
+      channel = normalizeCommsChannel(brought.via?.trim() || sameGroupChat.conversation.channel || 'Other');
+    }
+  } else {
+    contact = brought.to?.trim() || 'Recipient';
+    channel = normalizeCommsChannel(brought.via?.trim() || 'Other');
+  }
+  return { contact, subject: `Draft reply for ${contact}`, channel };
+}
+
+/**
  * Ensures every unanswered plan-read message to a person on open/snoozed cards has one shared `outbound_draft`
  * row in Comms (reusing an existing `DRAFT_BLOCK` draft when present, otherwise filing one `draft_read_` row),
+ * refreshes stored `(contact, subject, channel)` on `draft_read_` rows when group membership or visibility changes,
  * and archives any `draft_read_` row no longer referenced by an open/snoozed card item.
  */
 export function syncBroughtDrafts(
@@ -300,6 +350,7 @@ export function syncBroughtDrafts(
   };
 
   let created = 0;
+  let updated = 0;
   for (const card of cards) {
     if ((card.status !== 'open' && card.status !== 'snoozed') || !card.threadId) continue;
     const items = allItems(card);
@@ -316,24 +367,25 @@ export function syncBroughtDrafts(
         if (existing) {
           if (existing.id.startsWith(READ_DRAFT_PREFIX) && existing.state === 'pending_review' && !store.isDraftAway(existing.id)) {
             activeReadDraftIds.add(existing.id);
+            const resolved = resolveReadDraftContact(store, card, brought, getPeople(card), contactEmailOf);
+            if (
+              existing.contact !== resolved.contact ||
+              existing.subject !== resolved.subject ||
+              existing.channel !== resolved.channel
+            ) {
+              store.updateReadDraftContact(existing.id, resolved.contact, resolved.subject, resolved.channel);
+              existing.contact = resolved.contact;
+              existing.subject = resolved.subject;
+              existing.channel = resolved.channel;
+              updated += 1;
+            }
           }
           continue;
         }
         if (!mayCreate) continue;
         const id = readDraftId(card.threadId, card.askMessageId ?? null, brought);
         if (store.isDraftAway(id)) continue;
-        const chat = findCommsForMessage(brought.to, brought.via, getPeople(card), {
-          workspace: card.workspace,
-          groupId: card.groupId ?? null,
-          contactEmailOf,
-        });
-        const chatEmail = chat ? contactEmailOf?.(chat.commsId) ?? null : null;
-        const contact = chat
-          ? !commsFullName(chat.person.name) && chatEmail && !emailAddressIn(chat.person.name)
-            ? `${chat.person.name} <${chatEmail}>`
-            : chat.person.name
-          : brought.to?.trim() || 'Recipient';
-        const channel = normalizeCommsChannel(brought.via?.trim() || chat?.conversation.channel || 'Other');
+        const { contact, subject, channel } = resolveReadDraftContact(store, card, brought, getPeople(card), contactEmailOf);
         const createdAt = brought.writtenAt ?? card.askCreatedAt;
         const draft: CommsItem = {
           id,
@@ -344,7 +396,7 @@ export function syncBroughtDrafts(
           state: 'pending_review',
           sourceMessageId: brought.messageId,
           contact,
-          subject: `Draft reply for ${contact}`,
+          subject,
           preview: brought.text.trim().slice(0, 220),
           fullText: brought.text,
           sourceFile: null,
@@ -362,7 +414,48 @@ export function syncBroughtDrafts(
   }
 
   const archived = store.retireUnreferencedReadDrafts(activeReadDraftIds);
-  return created > 0 || archived > 0;
+
+  // Refresh settled (approved/archived) draft_read_ rows as well so a thread moved out of a hidden group
+  // never leaves another group's contact name, email, or channel visible in Comms or People.
+  const settledReadDrafts = store.listSettledReadDrafts();
+  if (settledReadDrafts.length > 0) {
+    const cardsByThread = new Map<string, InboxCard[]>();
+    for (const draft of settledReadDrafts) {
+      if (!draft.threadId) continue;
+      let threadCards = cardsByThread.get(draft.threadId);
+      if (!threadCards) {
+        threadCards = store.listCardsByThread(draft.threadId);
+        cardsByThread.set(draft.threadId, threadCards);
+      }
+      let matched: { card: InboxCard; brought: Brought } | null = null;
+      for (const card of threadCards) {
+        for (const item of allItems(card)) {
+          for (const brought of item.reading?.brings ?? []) {
+            if (brought.what !== 'message' || !brought.text.trim()) continue;
+            if (readDraftId(draft.threadId, card.askMessageId ?? null, brought) === draft.id) {
+              matched = { card, brought };
+              break;
+            }
+          }
+          if (matched) break;
+        }
+        if (matched) break;
+      }
+      if (!matched) continue;
+      const scopedCard: InboxCard = { ...matched.card, groupId: draft.groupId ?? null };
+      const resolved = resolveReadDraftContact(store, scopedCard, matched.brought, getPeople(scopedCard), contactEmailOf);
+      if (
+        draft.contact !== resolved.contact ||
+        draft.subject !== resolved.subject ||
+        draft.channel !== resolved.channel
+      ) {
+        store.updateReadDraftContact(draft.id, resolved.contact, resolved.subject, resolved.channel);
+        updated += 1;
+      }
+    }
+  }
+
+  return created > 0 || updated > 0 || archived > 0;
 }
 
 /**

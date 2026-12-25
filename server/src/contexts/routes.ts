@@ -8,7 +8,7 @@ export const BACKGROUND_SYNC_NOTE = 'Hidden groups stay up to date.';
 export interface ContextRouteDeps {
   contexts: ContextService;
   /** Its snapshot carries the state, with the counts of paired machines added. */
-  sync: Pick<SyncEngine, 'buildSnapshot' | 'emitSnapshot'>;
+  sync: Pick<SyncEngine, 'buildSnapshot' | 'emitSnapshot'> & { reconcileBroughtDrafts?: () => unknown };
   /** The list of workstreams shows which groups are hidden too. */
   changed?: () => void;
 }
@@ -21,6 +21,7 @@ export function registerContextRoutes(app: FastifyInstance, { contexts, sync, ch
 
   app.patch('/api/settings/contexts', async (req) => {
     contexts.update(contextVisibilityUpdateSchema.parse(req.body));
+    sync.reconcileBroughtDrafts?.();
     // Every open tab gets it, so they all change at once.
     const snapshot = sync.emitSnapshot();
     changed?.();

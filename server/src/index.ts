@@ -2665,9 +2665,15 @@ export async function createApp(opts?: {
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
     announce: (event) => pages.send('workstreams_found', event),
-    refiled: () => sync.announce(),
+    refiled: () => {
+      sync.reconcileBroughtDrafts();
+      sync.announce();
+    },
     counted: () => sync.announce(),
-    visibilityChanged: () => sync.emitSnapshot(),
+    visibilityChanged: () => {
+      sync.reconcileBroughtDrafts();
+      sync.emitSnapshot();
+    },
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);

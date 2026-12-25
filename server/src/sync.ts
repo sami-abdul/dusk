@@ -440,8 +440,9 @@ export class SyncEngine {
   /** Keeps plan-read message drafts in Comms in sync with open and snoozed cards. */
   reconcileBroughtDrafts(): boolean {
     try {
-      const cards = [...this.store.listCards('open'), ...this.store.listCards('snoozed')];
+      // Read hidden groups first so Grouping.current() refiles cards and comms_items into their latest groups before reading.
       const hidden = this.contexts.hiddenGroups();
+      const cards = [...this.store.listCards('open'), ...this.store.listCards('snoozed')];
       const peopleByScope = new Map<string, readonly CommsPerson[]>();
       const peopleFor = (card: InboxCard): readonly CommsPerson[] => {
         const ownHidden = card.groupId && hidden.has(card.groupId) ? card.groupId : '';

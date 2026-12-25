@@ -4140,6 +4140,31 @@ export class Store {
     return archived;
   }
 
+  /** Updates the resolved contact, subject, and channel on an existing `draft_read_*` row in place. */
+  updateReadDraftContact(id: string, contact: string, subject: string, channel: string): void {
+    this.db
+      .prepare('UPDATE comms_items SET contact = ?, subject = ?, channel = ? WHERE id = ?')
+      .run(contact, subject, normalizeCommsChannel(channel), id);
+  }
+
+  /** Lists non-pending (`approved` or `archived`) `draft_read_*` rows so refiling can refresh their contacts. */
+  listSettledReadDrafts(): CommsItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM comms_items WHERE direction = 'outbound_draft' AND state != 'pending_review' AND id LIKE ?`
+      )
+      .all(`${READ_DRAFT_PREFIX}%`) as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
+  }
+
+  /** Lists all stored cards (any status) belonging to `threadId`, newest first. */
+  listCardsByThread(threadId: string): InboxCard[] {
+    const rows = this.db
+      .prepare('SELECT * FROM cards WHERE thread_id = ? ORDER BY updated_at DESC, id')
+      .all(threadId) as Record<string, unknown>[];
+    return rows.map((row) => this.rowToCard(row));
+  }
+
   /**
    * Moves cards kept under an id an earlier version gave a linked item to the id it has now, so a
    * card the user closed stays closed after the upgrade. A card moves only when its link is the
