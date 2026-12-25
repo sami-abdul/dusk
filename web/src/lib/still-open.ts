@@ -135,8 +135,11 @@ export function answeredSince(before: DashboardSnapshot, now: DashboardSnapshot,
   const showing = ({ cards }: DashboardSnapshot, id: string) => cards.find((card) => card.status === 'open' && waitsAs(card).includes(id));
   return now.cards.flatMap((one) => {
     const closed = closedBy(one);
-    const card = closed && !showing(now, one.id) ? showing(before, one.id) : undefined;
-    if (!closed || !card || !(held.has(card.id) || Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS)) return [];
+    const isNews = closed !== undefined && Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS;
+    // Most cards that words closed did so long ago, and nobody looks for those.
+    if (!closed || !(isNews || held.size) || showing(now, one.id)) return [];
+    const card = showing(before, one.id);
+    if (!card || !(isNews || held.has(card.id))) return [];
     return [{ card: card.id === one.id ? card : askedOn(card), now: one, words: closed.words }];
   });
 }

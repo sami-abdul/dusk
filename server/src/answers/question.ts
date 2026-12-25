@@ -166,8 +166,8 @@ export const safeWords = (text: string, isPasswordAsked = false) => withoutPassw
 /** Whether nothing that may be a password has to be left out of these words. */
 export const saysAll = (text: string) => !safeWords(text).includes(LEFT_OUT);
 
-/** Where one part of a sentence ends and the next begins. */
-const BETWEEN = /(\s*[,()]\s*|\s-\s)/;
+/** Where one part of what somebody says ends and the next begins. */
+const BETWEEN = /(\s*[,()]\s*|\s-\s|[.!;]+\s)/;
 const OTHER_SECRETS = wordsOf('pin otp code token secret key');
 /** Plain words that are an answer by themselves. A bare yes is none here: it may be about the password. */
 const ANSWERS = wordsOf('skip stop done fertig');
@@ -327,8 +327,9 @@ const NUMBER_ALONE = /^\W{0,3}(\d{1,3})[*_]{0,3} ?[.):]?[*_]{0,3}$/;
  * word that was left out, only what stands apart from it counts. A line under the number of another open item is about that one.
  */
 function settledBy(quote: string, words: string, number: number, numbers: ReadonlySet<number>): string | null {
-  const part = besidePassword(even(quote).toLowerCase());
-  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(part) || part.includes(LEFT_OUT)) return null;
+  const whole = even(quote).toLowerCase();
+  const part = besidePassword(whole);
+  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(part) || part.includes(LEFT_OUT) || (part !== whole && !saysMore(part))) return null;
   const text = withoutQuotes(words).split('\n').map(even).filter(Boolean).join('\n');
   const all = text.toLowerCase().replace(/\n/g, ' ');
   // Few letters have a small form of another length, and then the places in the two texts differ.
