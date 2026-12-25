@@ -198,7 +198,7 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     expect(d.asked.at(-1)!.question.messages.at(-1)).toMatchObject({ id: 'fine' });
     d.says((say) => ({ guesses: [{ guess: 1, is: 'settled', line: say('Fine, nothing')[0] }] }));
     await d.passes();
-    expect(await d.card()).toMatchObject({ status: 'open', items: [{ ask: ASK }] });
+    expect(await d.card()).toMatchObject({ status: 'open', items: [{ ask: ASK }], keptBy: { quote: later } });
     await d.writes(said('go', 'user', 'Merge it now.', 10));
     answers.says({ 1: 'Merge it now.' });
     await vi.waitFor(async () => expect(await d.card()).toMatchObject({ status: 'done', resolutionNote: 'Merge it now.' }));

@@ -42,7 +42,7 @@ export interface AskReaderDeps {
   /** Whether this message of the person is the answer to another ask. It settles nothing of this card, and gives it no day. */
   isForOther: (card: InboxCard, messageId: string) => boolean;
   /** What the reader of the person's answers knows. A message that it has read for a card did all it does there. */
-  answers: Pick<AnswerReader, 'hasRead' | 'isPutOff' | 'tookBack'>;
+  answers: Pick<AnswerReader, 'hasRead' | 'isPutOff' | 'keptBy' | 'tookBack'>;
   /** The first reading of a card is over, or the card has changed. `closed`: it is done. */
   changed: (card: InboxCard, closed: boolean) => void;
   /** Tests make these short. */
@@ -306,6 +306,7 @@ export class AskReader {
     const outcome = outcomeOf(card, reading, {
       counts: ({ messageId }) => !isForOther(card, messageId) && !answers.hasRead(card, messageId),
       isPutOff: (mark) => answers.isPutOff(card, mark),
+      isKept: answers.keptBy(card) !== undefined,
       givesDay: (mark, messageId) => !isForOther(card, messageId) && !answers.tookBack(card, mark, messageId),
       cardOf: (messageId) => store.getCardByAsk(card.threadId, messageId),
     });

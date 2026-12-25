@@ -60,12 +60,13 @@ import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { GroupOf } from './contexts/grouping.js';
 import type { Store } from './db.js';
+import { sortDueCards } from './due-cards.js';
 import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
-import { evaluateCardWithRules } from './services/preferences.js';
+import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
@@ -89,7 +90,6 @@ import type {
 import {
   cardsForView,
   ContextService,
-  dueCardForView,
   isHidden,
   outsideHidden,
 } from './contexts/service.js';
@@ -533,7 +533,10 @@ export class SyncEngine {
   /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
-    const shown = { ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}) };
+    const keptBy = this.answers?.keptBy(card);
+    const shown = {
+      ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
+    };
     return shown.items.length === 0 ? shown : { ...shown, items: shown.items.map((item) => ({ ...item, sensitive: isDecisionItemSensitive(item) })) };
   }
 
@@ -1590,19 +1593,7 @@ export class SyncEngine {
         this.retireDrafts(t3Res, initialDispatchIds);
       }
 
-      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation. Due tasks wait for the
-      // full pass, which puts them on the card of today.
-      const nowMs = Date.now();
-      for (const snoozed of this.store.listCards('snoozed')) {
-        if (
-          snoozed.kind !== 'tracker_triage' &&
-          snoozed.snoozedUntil &&
-          Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
-          Date.parse(snoozed.snoozedUntil) <= nowMs
-        ) {
-          this.store.updateCardStatus(snoozed.id, 'open');
-        }
-      }
+      this.wakeSnoozed();
 
       const rules = this.store.listRules();
       this.reconcileSettlements(t3Res, runtime.cards);
@@ -1960,6 +1951,13 @@ export class SyncEngine {
     this.t3Kept.reset();
   }
 
+  /** Opens the cards whose time is over, before the rules are looked at again. Due tasks wait for `alignDueCards`. */
+  private wakeSnoozed(): void {
+    const over = this.store.listCards('snoozed').filter(({ kind, snoozedUntil }) =>
+      kind !== 'tracker_triage' && Date.parse(snoozedUntil ?? '') <= Date.now());
+    for (const { id } of over) this.store.updateCardStatus(id, 'open');
+  }
+
   /**
    * The rest of a full pass, with its T3 reads answered from what is kept where that holds. `preReadDbSig` names
    * T3's files as they were before the fingerprint, so what T3 stores after it is read next time.
@@ -1974,7 +1972,7 @@ export class SyncEngine {
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
     // state, still shows it under the old one.
     this.store.transaction(() => {
-      this.store.remapRetiredWorkspaces(this.config, todayPkt);
+      this.store.remapRetiredWorkspaces(this.config);
       this.accountReads.alignTriageCards(alignedAt.toISOString(), todayPkt);
     });
     this.settledDuringSync.clear();
@@ -2392,18 +2390,7 @@ export class SyncEngine {
       );
     }
 
-    // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation. Due tasks whose time came
-    // during this pass wait for the next one, which puts them on the card of today.
-    const nowMs = Date.now();
-    for (const snoozed of this.store.listCards('snoozed')) {
-      if (
-        snoozed.snoozedUntil &&
-        Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
-        Date.parse(snoozed.snoozedUntil) <= (snoozed.kind === 'tracker_triage' ? alignedAt.getTime() : nowMs)
-      ) {
-        this.store.updateCardStatus(snoozed.id, 'open');
-      }
-    }
+    this.wakeSnoozed();
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
@@ -2504,10 +2491,7 @@ export class SyncEngine {
         {
           ...card,
           priority: card.basePriority,
-          status:
-            isCapped || (card.status === 'hidden' && card.resolutionNote === 'suppressed_by_rule')
-              ? 'open'
-              : card.status,
+          status: isCapped || isHeldByRule(card) ? 'open' : card.status,
         },
         rules
       );
@@ -2529,6 +2513,7 @@ export class SyncEngine {
         if (card.status === 'hidden') this.store.moveDraftsWithCards([card.id]);
       }
     }
+    sortDueCards(this.store);
     this.store.reconcileWorkstreamsFromOpenCards();
     this.announce();
   }
@@ -2552,10 +2537,8 @@ export class SyncEngine {
     const hiddenWorkspaces = new Set(includeHidden ? [] : contextVisibility.hiddenWorkspaceIds);
     const workspaces = this.config.workspaces.filter((ws) => !hiddenWorkspaces.has(ws.id));
     const allTrackers = this.store.listTrackerItems();
-    const tasks = new Map(allTrackers.map((item) => [item.id, item]));
     const allRules = this.store.listRules();
-    const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden).flatMap((card) =>
-      card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
+    const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden);
     const cards = shownCards.map((card) => this.asShown(card));
     const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
     // The page starts a new thread in one of these, and only T3's history reader can check a project for

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReadingBadge } from '@/components/inbox/ReadingBadge';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
-import { DecisionPanel } from '../DecisionPanel';
+import { DecisionPanel, type DecisionPanelProps } from '../DecisionPanel';
 import { DecisionRow, type DecisionRowProps } from '../DecisionRow';
 import {
   buildRowModels, buildSelections, canTakeAllDefaults, dayWords, emptyDraft, openedByWords, pendingRows, reconcileDecisionDraftAfterConflict,
@@ -213,14 +213,14 @@ describe('the head of the panel', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const panel = (reading: boolean, answered: InboxCard) => {
+  const panel = (reading: boolean, answered: InboxCard, more: Partial<DecisionPanelProps> = {}) => {
     const rows = buildRowModels(answered);
     const draft = emptyDraft('ask-1');
     const state = { rows, draft, pending: pendingRows(rows, draft), staleRows: [], selections: [], problems: [] } as unknown as DecisionDraftState;
     return renderToStaticMarkup(
       <FluidProvider>
         <DecisionPanel cardId="card-1" state={state} reading={reading} disabled={false} hasNote={false} fileCount={0}
-          previewText="" onSend={vi.fn()} onSendSelections={vi.fn()} keysEnabled={false} />
+          previewText="" onSend={vi.fn()} onSendSelections={vi.fn()} onUndoMove={vi.fn()} keysEnabled={false} {...more} />
       </FluidProvider>
     );
   };
@@ -231,6 +231,17 @@ describe('the head of the panel', () => {
     expect(reading).toMatch(/data-answer-reading[^>]*>.*?Reading your answer/);
     expect(reading).not.toContain('data-decision-count');
     expect(panel(false, card())).toMatch(/data-decision-count[^>]*>.*?2 open/);
+  });
+
+  it('says under it which words keep the card open, with Undo', () => {
+    const kept = (quote: string) => panel(false, card(), { kept: { messageId: 'message-1', quote } });
+    const page = kept('Move the **standup** to Friday too.');
+    expect(page).toMatch(/data-kept-open.*?Kept open, because you moved something<.*?aria-label="Undo, these words move nothing".*?data-answer-words[^>]*>“Move the standup to Friday too.”</);
+    expect(page.indexOf('data-kept-open')).toBeLessThan(page.indexOf('data-decision-rows'));
+    expect(kept('Please move it to Tuesday next week.')).toContain('Kept open, because you moved it<');
+    expect(kept('Not now, I will come back to it.')).toMatch(/Kept open, because you put it off<.*?aria-label="Undo, these words put nothing off"/);
+    expect(panel(false, card(), { kept: { messageId: 'message-1', quote: 'Move it to Tuesday.' }, movingBack: (index) => index === null })).toMatch(/<button[^>]*disabled=""[^>]*data-undo-move|<button[^>]*data-undo-move[^>]*disabled=""/);
+    expect(panel(false, card())).not.toContain('data-kept-open');
   });
 
   it('is as wide in the list as the count it stands for', () => {

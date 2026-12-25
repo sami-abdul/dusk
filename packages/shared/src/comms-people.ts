@@ -16,6 +16,13 @@ import { isOnItsWay, isPendingDraft, isWaitingOnOperator } from './sorting.js';
 import type { CommsItem, CommsMessage } from './types.js';
 import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
 
+const LINK_RE = /\b(?:https?:\/\/|www\.)\S*/gi;
+
+/** Whether a message holds a question mark. Inside a link, a "?" with a letter or a digit behind it is none: "/doc?id=7". */
+export function hasQuestionMark(text: string): boolean {
+  return /[?？؟]/.test(text.replace(LINK_RE, (link) => link.replace(/\?(?=[\p{L}\p{N}])/gu, '')));
+}
+
 export function normalizeChannelGroup(channel: string): CommsChannelGroup {
   const low = channel.toLowerCase();
   if (low === 'slack') return 'Slack';

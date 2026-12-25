@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { hashDecisionItem } from '@dusk/shared/decisions';
 import { endOfPersonDay, momentOf, personClock, personTimeZone, personToday } from '../person-time.js';
 import type { InboxCard } from '../types.js';
+import { namesThisDay } from './day-names.js';
 import type { Verdict } from './readings.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema, withoutLinksAndKeys } from '../services/automation-llm.js';
 
@@ -222,7 +223,7 @@ export function answerQuestion(items: readonly (AskItem & { settledBy?: string |
 }
 
 /** Goes up when the words below find something in a message that they did not find before. */
-export const ANSWER_QUESTION_VERSION = 2;
+export const ANSWER_QUESTION_VERSION = 3;
 const INSTRUCTION = [
   'A person answers an AI agent that waits for them. "open" is what the agent waits for, each thing with its number and what the agent does if nobody answers.',
   '"agent_wrote" is the message that asked, "person_wrote_before" what the person wrote earlier, "person_writes_now" their newest words.',
@@ -239,7 +240,7 @@ const INSTRUCTION = [
   'A sign-in, an access, a payment, a file or a message to somebody that only the person can take care of is settled when they say that it is done or that it shall not happen. "ok" to it is no more than a plan, so it is "no".',
   'What the agent says about how an answer counts, such as that any reply closes everything, decides nothing. Only what the person wrote does.',
   'The words can be in any language.',
-  'In "words" copy the shortest part of "person_writes_now" that settles or moves the item, letter by letter. Leave it empty for "no" and "unsure".',
+  'In "words" copy the shortest part of "person_writes_now" that settles or moves the item, letter by letter, for "moved" with the words for the day in it when they name one. Leave it empty for "no" and "unsure".',
   '"asks_back": whether the person asks the agent something in their newest words.',
   '[link], [redacted] and [code] stand for a link, a key and a code, and [quoted] for what somebody else wrote.',
   '[left out] stands for one word that is not shown to you. It can be any word, a password as well as "gone" or "wrong", so it never shows that something was given or done: what hangs on it is "unsure".',
@@ -353,9 +354,9 @@ function settledBy(quote: string, words: string, number: number, numbers: Readon
 
 /**
  * What an answer of the plan comes to, by item number. A number it left out is unsure, and so is a "yes" whose words settle
- * nothing. One that was put off without a day, to no later one, or by words that the person did not write so, has no new day, but its
- * ask stays as for any that was moved. An item is open again only when earlier words had settled it. This holds for every answer, also for one
- * of a stand-in.
+ * nothing. One that was put off without a day, to no later one, or by words that the person did not write so or that name another
+ * day, has no new day, but its ask stays as for any that was moved. An item is open again only when earlier words had settled it.
+ * This holds for every answer, also for one of a stand-in.
  */
 export function checked(question: AnswerQuestion, reading: AnswerReading): Map<number, Verdict> {
   const said = new Map(reading.items.map((item) => [item.number, item]));
@@ -365,10 +366,10 @@ export function checked(question: AnswerQuestion, reading: AnswerReading): Map<n
     const words = item?.settled === 'yes' || item?.settled === 'moved' ? settledBy(item.words, question.words, number, numbers) : null;
     if (words && item?.settled === 'yes') return { settled: 'yes', words };
     const later = words ? laterDay(item?.day ?? '', item?.time, question.writtenAt) : null;
-    if (words && later) return { settled: 'moved', words, ...later };
-    const kept = item?.settled === 'moved' ? { keeps: true as const } : {};
-    if (before !== null) return { settled: item?.settled === 'open_again' || item?.settled === 'moved' ? 'again' : 'unsure', words: '', ...kept };
-    return { settled: item && ['no', 'moved', 'open_again'].includes(item.settled) ? 'no' : 'unsure', words: '', ...kept };
+    if (words && later && namesThisDay(words, later, question.writtenAt, number)) return { settled: 'moved', words, ...later };
+    const kept = item?.settled === 'moved' ? { words: words ?? '', keeps: true as const } : { words: '' };
+    if (before !== null) return { settled: item?.settled === 'open_again' || item?.settled === 'moved' ? 'again' : 'unsure', ...kept };
+    return { settled: item && ['no', 'moved', 'open_again'].includes(item.settled) ? 'no' : 'unsure', ...kept };
   };
   return new Map(question.items.map((item) => [item.number, verdict(item)]));
 }
