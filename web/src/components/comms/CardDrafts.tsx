@@ -12,7 +12,7 @@ const NOBODY: readonly CommsPerson[] = [];
 const nothing = () => {};
 
 /** The drafts that a card asks about, each in a composer of its own, as Comms has them. */
-export function CardDrafts({ card, comms = NO_DRAFTS, people = NOBODY, offline, replying, stamp, onSnapshot }: {
+export function CardDrafts({ card, comms = NO_DRAFTS, people = NOBODY, offline, replying, stamp, onSnapshot, excludeBrought = true }: {
   card: InboxCard;
   /** Every conversation of the snapshot. The drafts are some of them. */
   comms?: readonly CommsItem[];
@@ -24,8 +24,10 @@ export function CardDrafts({ card, comms = NO_DRAFTS, people = NOBODY, offline, 
   /** Changes with every sync. */
   stamp: string;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
+  /** Exclude drafts already shown inside a reading's BroughtBox. False when DecisionPanel is not rendered. */
+  excludeBrought?: boolean;
 }) {
-  const drafts = useMemo(() => draftsOfCard(card, comms), [card, comms]);
+  const drafts = useMemo(() => draftsOfCard(card, comms, { excludeBrought }), [card, comms, excludeBrought]);
   const waiting = useMemo(() => new Set(comms.filter(isPendingDraft).map(({ id }) => id)), [comms]);
   // The card goes when its drafts close. One that was copied here goes on in Comms, which asks whether it was sent.
   useEffect(() => {

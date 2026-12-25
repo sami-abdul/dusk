@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ASK_READ_WAIT_MS, type AskRead, type InboxCard, type NeedsOperatorItem } from '@dusk/shared/types';
 import { hashDecisionItem } from '@dusk/shared/decisions';
+import { draftIdsOf } from '@dusk/shared/drafts';
 import { itemsOf } from '../answers/question.js';
 import type { AnswerReader } from '../answers/reader.js';
 import { BACK_AT, type Store } from '../db.js';
@@ -75,8 +76,12 @@ const nameOf = ({ threadId, askMessageId }: AskCard) => `${threadId}\n${askMessa
  * Whether the message behind a card can be read. A question of T3 itself has a form of its own, a draft of a message to somebody
  * has the button that says it went out, and a run that failed without a word to the person asks nothing.
  */
+const hasOwnDraft = (card: InboxCard): boolean =>
+  card.kind === 'outbound_draft' &&
+  (draftIdsOf(card.metadata).length > 0 || (typeof card.metadata.draftBody === 'string' && card.metadata.draftBody.trim().length > 0));
+
 const isReadable = (card: InboxCard): card is AskCard => Boolean(card.threadId && card.askMessageId) && card.status === 'open' &&
-  card.kind !== 'outbound_draft' && !card.metadata.t3RuntimeRequest && (card.kind !== 'failed_run' || card.items.length > 0);
+  !hasOwnDraft(card) && !card.metadata.t3RuntimeRequest && (card.kind !== 'failed_run' || card.items.length > 0);
 
 const known = new WeakMap<InboxCard, string>();
 /** Names the asks that the rules found on a card, together with the words of the question. */

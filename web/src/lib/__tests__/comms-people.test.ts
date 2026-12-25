@@ -2,6 +2,7 @@ import { groupCommsRows, readCommsRow } from '@dusk/shared';
 import { describe, expect, it } from 'vitest';
 import {
   answeredFromHereAt,
+  broughtDraftIdsOf,
   buildCommsChat,
   buildThreads,
   composerChoices,
@@ -130,6 +131,61 @@ describe('who is listed', () => {
     const card = draftCard(first!, { draftId: 'z', draftIds: ['z', 'a'] });
     expect(draftsOfCard(card, [second!, first!]).map(({ id }) => id)).toEqual(['z', 'a']);
     expect(draftsOfCard(card, [second!, { ...first!, state: 'approved' }]).map(({ id }) => id)).toEqual(['a']);
+  });
+
+  it('counts a plan-read message draft on a decision card in Needs you, and drops it once answered or shown in a reading', () => {
+    const readDraft = draft({ id: 'draft_read_nora123', contact: 'Nora Stein', threadId: 'thread-nora', text: 'Hi Nora, quotes ready.' });
+    const otherDraft = draft({ id: 'draft_other', contact: 'Ben Park', threadId: 'thread-ben', text: 'Hi Ben.' });
+    const brought = {
+      what: 'message' as const,
+      to: 'Nora Stein',
+      via: 'WhatsApp',
+      text: 'Hi Nora, quotes ready.',
+      messageId: 'm-1',
+      writtenAt: null,
+      draftId: readDraft.id,
+      commsId: null,
+    };
+    const reading = {
+      kind: 'do' as const,
+      number: null,
+      oneOfSeveral: false,
+      about: '',
+      quote: 'Send quotes to Nora.',
+      open: false,
+      answers: [{ label: 'I sent it', says: 'I sent Nora your text.', effect: 'none' as const, confirm: false, sent: true as const }],
+      default: null,
+      brings: [brought],
+      missing: null,
+      priority: 'normal' as const,
+    };
+    const decisionCard = {
+      ...draftCard(readDraft, {}),
+      kind: 'decision' as const,
+      askMessageId: 'm-ask',
+      items: [{ ask: 'Send quotes to Nora.', defaultAction: '', hasDefault: false, reversible: true, deadlinePkt: null, reading }],
+    };
+
+    expect(broughtDraftIdsOf(decisionCard)).toEqual([readDraft.id]);
+    const dir = directoryOf([readDraft, otherDraft], [decisionCard]);
+    expect([...dir.inNeedsYou]).toEqual([readDraft.id]);
+    expect(names(listPeople(dir, { ...ALL, tab: 'drafts' }))).toEqual(['Ben Park']);
+
+    // Once that item is answered, its draft is no longer counted as waiting in Needs you.
+    const answeredCard = {
+      ...decisionCard,
+      metadata: { answeredDecisions: { askMessageId: 'm-ask', items: { 0: { choice: 'offered', answeredAt: ago(1) } }, revisions: {} } },
+    };
+    expect(broughtDraftIdsOf(answeredCard)).toEqual([]);
+    expect([...directoryOf([readDraft, otherDraft], [answeredCard]).inNeedsYou]).toEqual([]);
+
+    // On an outbound_draft card whose reading brings the same draft, draftsOfCard excludes it so it never renders twice.
+    const outboundWithReading = { ...decisionCard, kind: 'outbound_draft' as const, metadata: { draftId: readDraft.id, draftIds: [readDraft.id] } };
+    expect(draftsOfCard(outboundWithReading, [readDraft])).toEqual([]);
+
+    // An approved draft edited before confirming shows the confirmed words in Comms sent history.
+    const editedSent = { ...readDraft, state: 'approved' as const, fullText: 'See you Friday.', sentText: 'See you Monday.' };
+    expect(buildCommsChat(editedSent)).toMatchObject([{ side: 'out', text: 'See you Monday.', delivery: 'sent' }]);
   });
 });
 
