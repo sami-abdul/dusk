@@ -108,7 +108,7 @@ describe('the default in the closing block', () => {
     'Needs operator:\nnone\nDefault:\nnone', `**Needs operator:**\n- none\n**Default:**\n\n${PULL}`, 'Needs operator: none\nDefault: none\nbecause it is live already',
     `Needs operator: none\nPR: ${PULL}`, `Needs operator: none\nDefault: none\nLanding page: ${PULL}`, `Needs operator: none\n\n[Preview](${PULL})\nBranch: feat/faster-start`,
     'Needs operator: No further action needed.\nDefault: none', 'Needs operator: nothing right now\nDefault: none', 'Needs operator: none (merged as #7)\nDefault: none',
-    'Needs operator: Nothing needs your approval or input.\nDefault: none', 'Needs operator: none\nReport: docs/1.2/1.3.md\nDefault: none', 'Needs operator: none\nBuild: 1.2/1.3/report.html\nDefault: none',
+    'Needs operator: Nothing needs your approval or input.\nDefault: none', 'Needs operator: none\nReport: notes/1.2/1.3.md\nDefault: none', 'Needs operator: none\nBuild: 1.2/1.3/report.html\nDefault: none',
     `Needs operator: none\nDefault: none\n\nPR ${PULL}, head 1a2b3c4, checks and reviews green`, 'Needs operator: none\nReport: /shop/report.md\nBranch: fix/header\nDefault: none',
   ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
     expect(block(lines)).toMatchObject({ messageId: 'report' });

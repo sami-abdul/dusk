@@ -71,7 +71,7 @@ function sayStopped(message: Outgoing, status: number): void {
 
 /** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
 async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
-  const { id, cardId, askCardId = cardId, ask, at, againAt = at, request, sentAnyway, knows } = message;
+  const { id, cardId, askCardId = cardId, ask, at, pressedAt = at, againAt = pressedAt, request, sentAnyway, knows } = message;
   const any = { clientRequestId: id, signal: AbortSignal.timeout(LIMIT_MS), ...(sentAnyway && { confirmNotDelivered: true }) };
   if (request.to === 'finished') {
     const { lane, attachments } = request.options;
