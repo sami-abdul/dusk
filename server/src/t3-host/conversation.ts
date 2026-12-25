@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { asWholeText } from '@dusk/shared/long-text';
+import { isScheduledPrompt } from '../collectors/t3.js';
 import { readableText } from '../long-texts.js';
 import type { ActiveRunInfo, ThreadMessageItem } from '../types.js';
 import { HostError, notGiven, textHash, type Projection, type ThreadPart } from './types.js';
@@ -43,6 +44,12 @@ const size = (lines: ThreadMessageItem[]) => JSON.stringify(lines).length;
 /** What was taken back or rolled back in T3 is not part of the conversation. */
 const gone = (status: string | null | undefined) => ['rolled_back', 'cancelled', 'canceled', 'deleted'].includes(status ?? '');
 
+/** What T3 marks a message with that it files under the person, though they did not write it. */
+type Sender = { createdBy?: string | null; scheduledTaskId?: string | null; senderThreadId?: string | null; linkedSender?: unknown; idleCompaction?: unknown };
+const writer = (id: string, { createdBy = null, scheduledTaskId, senderThreadId, linkedSender, idleCompaction }: Sender) => ({
+  createdBy, ...(createdBy === 'user' && (scheduledTaskId || senderThreadId || linkedSender || idleCompaction || isScheduledPrompt(id)) ? { byProgram: true as const } : {}),
+});
+
 /**
  * What was said in the newest messages of a thread, with no gap in it, and what the person wrote that no run has
  * begun with. T3 names the latter each time, also when it was written long before the newest part.
@@ -63,7 +70,8 @@ function newestLines({ messages, runs }: Projection): { said: ThreadMessageItem[
       added: message.delegatedCompletion !== undefined || message.workflowScript !== undefined,
       line: {
         // A message that waited for its turn stands where the agent began with it, as in T3.
-        id, runId, role, createdBy: message.createdBy ?? null, text, createdAt: begun && begun > written ? begun : written,
+        id, runId, role, ...writer(id, message), text, ...(begun && begun > written ? { createdAt: begun, writtenAt: written } : { createdAt: written }),
+        ...(role === 'assistant' ? { finishedAt: message.updatedAt } : {}),
         ...(role === 'user' ? { deliveryState: run?.status === 'queued' ? 'queued' as const : 'sent' as const } : {}),
       } satisfies ThreadMessageItem,
     }];
@@ -79,13 +87,15 @@ function newestLines({ messages, runs }: Projection): { said: ThreadMessageItem[
 
 /** What was said in one part of a thread. */
 function partLines({ entries }: ThreadPart): ThreadMessageItem[] {
-  return entries.flatMap(({ type, status, messageId, runId, createdBy, text, startedAt, completedAt, updatedAt }) => {
+  return entries.flatMap((entry) => {
+    const { type, status, messageId, runId, text, startedAt, completedAt, updatedAt } = entry;
     const person = type === 'user_message';
     if ((!person && type !== 'assistant_message') || !messageId || !text?.trim() || gone(status)) return [];
     const at = startedAt ?? completedAt;
     return [{
-      id: messageId, runId, role: person ? 'user' as const : 'assistant' as const, createdBy: createdBy ?? (person ? null : 'agent'),
-      text: text.trim(), createdAt: at ?? updatedAt, ...(person ? { deliveryState: at ? 'sent' as const : 'queued' as const } : {}),
+      id: messageId, runId, role: person ? 'user' as const : 'assistant' as const,
+      ...(person ? writer(messageId, entry) : { createdBy: entry.createdBy ?? 'agent' }),
+      text: text.trim(), createdAt: at ?? updatedAt, ...(person ? {} : { finishedAt: completedAt ?? updatedAt }), ...(person ? { deliveryState: at ? 'sent' as const : 'queued' as const } : {}),
     }];
   });
 }

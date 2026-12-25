@@ -189,6 +189,7 @@ describe('The conversation of a thread on another machine', () => {
     Object.assign(runs[3], { status: 'running', startedAt: at(7.2) });
     says('look', 'I look at the footer.', 7.3, 4);
     await shows(['sent', 'queued'], { footer: at(7.2) });
+    expect((await readBack(d, '@studio/launch')).messages.find(({ id }) => id === 'footer')).toMatchObject({ createdAt: at(7.2), writtenAt: at(4.55) });
   });
 
   it('shows a message that was sent into a run that worked, also when it had waited first or began the run anew', async () => {
@@ -591,18 +592,22 @@ describe('The conversation of a thread on this computer', () => {
     runs[2].userMessageId = 'green';
     const long = 'All of it. '.repeat(3000).trim();
     messages.find((m) => m.id === part(7, 2))!.text = long;
+    // T3 names the person for these too, and a program, another agent or T3 itself wrote them.
+    const marks = { u2: { scheduledTaskId: 'daily' }, u3: { senderThreadId: 'lead' }, u5: { idleCompaction: 'onReturn' }, u6: { linkedSender: { environmentId: 'laptop', threadId: 'lead' } } };
+    for (const [id, mark] of Object.entries(marks)) Object.assign(messages.find((m) => m.id === id)!, mark);
     const own = ownHistory();
     own.hold(t3.rows.get('launch')!, messages, runs);
     const d = await dusk(t3, database(), { ...own.config, excludeThreadTitlePatterns });
     await d.shows('Launch the site');
     // Each page begins with a message of the agent, whose ID the next page is asked by.
-    const whole = async () => (await readBack(d, 'launch')).messages.map(({ id, role, createdBy, createdAt, text, deliveryState }) =>
-      ({ id, role, createdBy, createdAt, text, deliveryState }));
+    const whole = async () => (await readBack(d, 'launch')).messages.map(({ id, role, createdBy, byProgram, createdAt, text, deliveryState }) =>
+      ({ id, role, createdBy, byProgram, createdAt, text, deliveryState }));
 
     const full = async () => (await d.call('GET', `/threads/launch/messages/${encodeURIComponent(part(7, 2))}`)).body.message?.text === long;
 
     const read = await whole();
     expect(texts(read.filter((m) => m.id !== part(7, 2)))).toEqual(texts(messages.filter((m) => m.text !== long)));
+    expect(read.filter((m) => m.byProgram).map((m) => m.id)).toEqual(Object.keys(marks));
     expect(await full()).toBe(true);
     expect(t3.state.talk).toEqual([]);
     own.breaks();

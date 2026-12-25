@@ -8,11 +8,13 @@ import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linke
 import { canStart, refusalOf, type NewThread } from './t3-host/new-thread.js';
 import { unread, type T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
-import { forAsk, isSameReply, replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
+import { askOfReply, forAsk, isSameReply, replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, NoLongerAsked, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
 import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
+import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
+import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import { SIGN_IN_ANSWERS } from './t3-host/sign-ins.js';
@@ -551,6 +553,10 @@ function cardDraft({ metadata }: InboxCard) {
 }
 
 const isClosed = (status: InboxCard['status']) => status === 'done' || status === 'hidden';
+/** Whether a plan closed the card because nothing on it waits any more, after all that was written since. */
+const isClosedByReading = (card: InboxCard) => card.status === 'done' && card.metadata.closedByReading !== undefined;
+/** Whether a plan closed the card, by the person's own words or by all that was written since. Who is at it can go on all the same. */
+const isClosedByPlan = (card: InboxCard) => isClosedByWords(card) || isClosedByReading(card);
 /** The tab that lists a card, as the page names it. */
 const CARD_TAB: Record<InboxCard['status'], string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 
@@ -668,6 +674,10 @@ function buildCommsConfirmReceiptKeys(
 
 /** The longest a setup preview waits for a machine paired a moment ago to send its first thread list. */
 const MACHINE_SETTLE_MS = 4_000;
+/** How many messages of a thread are looked at for what its agent asks. */
+const MOST_TO_READ = 24;
+/** T3 can hold on to a run that is long over. An agent that has written nothing for so long is done with its newest message. */
+const STANDS_STILL_MS = 10 * 60_000;
 /** How long after startup an install with no tidying plan waits before picking one. */
 const UPGRADE_PICK_DELAY_MS = 30_000;
 
@@ -704,6 +714,8 @@ export async function createApp(opts?: {
   linkedAccounts?: LinkedAccountsOptions;
   /** Reads what the person writes to an agent, in place of the picked plan. */
   readAnswer?: ReadAnswer;
+  /** Reads what an agent asks, in place of the picked plan. */
+  readAsk?: ReadAskWithPlan;
 }) {
   const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
@@ -772,6 +784,29 @@ export async function createApp(opts?: {
     },
   });
   sync.answers = answers;
+  const asks = new AskReader({
+    store,
+    canRead: () => Boolean(opts?.readAsk) || (planAtOnce !== null && automation.mayAskAtOnce),
+    mayRead: () => (planAtOnce ? automation.mayRead() : () => false),
+    read: (question, about) => (opts?.readAsk ? opts.readAsk(question, about)
+      : planAtOnce!.ask({ ...about, prompt: question.prompt, schema: ANSWER_SCHEMA, validator: askValidator, quick: true })),
+    conversation: (threadId, askMessageId) => conversationToRead(threadId, askMessageId),
+    // The link says at once what the history reader finds with its next pass.
+    activity: (threadIds) => new Map([...store.threadActivity(threadIds), ...environments.activityOf(threadIds)]),
+    isBusy: (card) => inFlightCardMutations.has(card.id) || answers.readingOf(card) !== undefined,
+    answers,
+    isForOther: (card, messageId) => {
+      const answered = store.replyByMessage(card.threadId ?? '', messageId)?.askMessageId ?? askOfReply(messageId, [card.askMessageId]);
+      // Null is an ask that nobody here can name, and of most messages nobody can say which one they answer.
+      return answered !== undefined && answered !== card.askMessageId;
+    },
+    changed: (card, closed) => {
+      if (closed) environments.cardsMoved();
+      sync.askRead(card);
+    },
+  });
+  sync.asks = asks;
+  sync.subscribe(() => asks.noticed());
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
@@ -1181,8 +1216,8 @@ export async function createApp(opts?: {
       });
       return true;
     }
-    // The person's own words closed the card, and they go on.
-    if (live.status === 'closed' && isClosedByWords(card)) return false;
+    // A plan closed the card, and the person goes on with it.
+    if (live.status === 'closed' && isClosedByPlan(card)) return false;
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -1298,7 +1333,7 @@ export async function createApp(opts?: {
     const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
     const quoted = withReplyContext(ask, message, true, siblings);
     // The history here is this computer's. The link counts what the agent wrote after the ask.
-    const words = isClosedByWords(card) || needsReplyContext(card, otherOpen, undefined) ? quoted : message;
+    const words = isClosedByPlan(card) || needsReplyContext(card, otherOpen, undefined) ? quoted : message;
     return { words, bare: !namesItsAsk(ask, words, siblings), alike: [message, quoted] };
   }
 
@@ -1768,10 +1803,10 @@ export async function createApp(opts?: {
     card.items.length ? card.items.map((item) => hashDecisionItem(item)) : card.recommendedDefault, cardDraft(card).body,
     store.repliesInOwnWords(card.id, seen)]);
 
-  /** Whether a plan read that the person's own words settled the last of this card. They can go on all the same. */
-  const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByWords(card);
+  const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByPlan(card);
   const closedMeanwhile = (card: InboxCard) => ({
-    error: `This card closed with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”. Look at it again before you send this.`,
+    error: `This card closed ${isClosedByWords(card) ? `with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”`
+      : 'because nothing on it waits for you any more'}. Look at it again before you send this.`,
     dispatchFailedBeforeDelivery: true,
   });
   /**
@@ -1898,7 +1933,7 @@ export async function createApp(opts?: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
     earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[]; late?: () => string | null;
   }): Promise<{ sentAt: string; messageId: string } | null> {
-    const more = isClosedByWords(sending.card);
+    const more = isClosedByPlan(sending.card);
     const refused = environments.keepsBack(source, more);
     if (refused) {
       reply.code(refused.status).send({ error: refused.message, dispatchFailedBeforeDelivery: true });
@@ -2546,6 +2581,7 @@ export async function createApp(opts?: {
     }
     try {
       const settings = automation.update(patch, { profile, sorting });
+      if (!settings.enabled || !automation.planInUse()) asks.forget();
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
         onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
@@ -2785,7 +2821,7 @@ export async function createApp(opts?: {
         // What a plan has read has settled what it settles.
         const isRead = card !== null && answers.hasRead(card, name);
         // A reply that T3 has closes its card, whichever try brought it there, for what it answered alone.
-        const closes = card !== null && !isClosedByWords(card) && !itemsChanged && !isRead && !leavesOpen(card, body);
+        const closes = card !== null && !isClosedByPlan(card) && !itemsChanged && !isRead && !leavesOpen(card, body);
         if (card?.status === 'open' && sent && !itemsChanged && !isRead && (card.askMessageId ?? null) === sent.askMessageId) {
           words = readWords(card, body, pressMs, closes, body.message);
         }
@@ -2851,7 +2887,7 @@ export async function createApp(opts?: {
         return refusal !== null;
       };
       if (isOvertaken(card)) return reply;
-      const isMore = isClosedByWords(card);
+      const isMore = isClosedByPlan(card);
       if (
         body.expectedAskMessageId !== undefined &&
         (card.askMessageId ?? null) !== (body.expectedAskMessageId ?? null)
@@ -3373,6 +3409,10 @@ export async function createApp(opts?: {
       if (!takesAnswer(card)) {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
+      // What somebody typed there goes out. A button is for what the card showed before.
+      if (!arrived && isClosedByReading(card) && pressed.decisions.some(({ choice }) => choice !== 'override')) {
+        return reply.code(409).send(closedMeanwhile(card));
+      }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
       const defaultsTaken = body.decisions
@@ -3640,7 +3680,7 @@ export async function createApp(opts?: {
       const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
       if (card.status !== 'open') {
-        return reply.code(409).send(isClosedByWords(card) ? closedMeanwhile(card) : { error: `Card is already ${card.status}` });
+        return reply.code(409).send(isClosedByPlan(card) ? closedMeanwhile(card) : { error: `Card is already ${card.status}` });
       }
       if (
         body?.expectedAskMessageId !== undefined &&
@@ -3961,6 +4001,7 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'This item changed. Refresh before you take the day off it.' });
     }
     answers.undoMove(card, index);
+    asks.takeDayOff(id, index, day);
     store.reconcileWorkstreamsFromOpenCards();
     store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `Back to its own date: ${card.title}`, detail: null });
     return { ok: true, snapshot: sync.emitSnapshot() };
@@ -4500,6 +4541,31 @@ export async function createApp(opts?: {
       // The CLI does not redact credentials. Never use its full text as a timeline fallback.
       ? new HostError('Failed to load thread messages', 502)
       : new HostError('Could not verify thread policy right now because T3 history is unavailable. Retry shortly.', 503);
+  };
+
+  /** The newest messages of a thread with the one that asks, for the plan that reads it. What waits in T3's queue has not reached the agent. */
+  const conversationToRead = async (threadId: string, askMessageId: string) => {
+    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
+    const read = () => getThreadTimelineMessagesWithMeta(config, threadId, MOST_TO_READ);
+    const local = await fromHistory(threadId, () => ifAllowed(threadId, read));
+    const linked = local ? null : environments.conversation(threadId);
+    const page = local ?? await linked!.page(MOST_TO_READ);
+    const named = local ? await attributeTimelinePage(config, threadId, page.messages, MOST_TO_READ, receipts, () => {})
+      : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
+    const asked = named.some(({ id }) => id === askMessageId) ? null
+      : linked ? await linked.message(askMessageId) : await getThreadSingleMessage(config, threadId, askMessageId);
+    const messages = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const newest = messages.at(-1);
+    const isRunning = Boolean(page.activeRun) && Date.now() - Date.parse(newest?.createdAt ?? '') < STANDS_STILL_MS;
+    // The agent may still be writing its newest one, and a message that was read is not read again.
+    const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
+    if (isCut) messages.pop();
+    return {
+      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
+        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: createdAt,
+      })),
+      isRunning, isCut,
+    };
   };
 
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
@@ -6140,6 +6206,7 @@ export async function createApp(opts?: {
   app.addHook('preClose', async () => {
     outgoing.stop();
     answers.close();
+    asks.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     foundWorkstreams.stop();
