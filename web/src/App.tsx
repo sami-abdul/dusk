@@ -60,7 +60,7 @@ import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { useT3Arrival } from '@/hooks/useT3Arrival';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
-import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { noticesWithRoom, openAgain, openCardsWith, takeBackLast } from '@/lib/card-moves';
 import { linkedCard } from '@/lib/card-request';
 import { cardOfThread } from '@/lib/card-search';
 import { followGroups, forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
@@ -181,6 +181,7 @@ function NavItem({
   shortLabel,
   badge,
   tone,
+  dot,
   stale,
   icon: Icon,
   registerItem,
@@ -194,6 +195,8 @@ function NavItem({
   shortLabel: string;
   badge: number;
   tone: BadgeTone;
+  /** What a green dot stands for there. Left out while there is none. */
+  dot?: string;
   stale: boolean;
   icon: typeof Inbox;
   registerItem: (index: number, el: HTMLElement | null) => void;
@@ -220,6 +223,19 @@ function NavItem({
         >
           <GlassCounter value={badge} follow />
         </motion.span>
+      )}
+      {dot && (
+        <motion.span
+          key="dot"
+          initial={{ opacity: 0, scale: 0.4 }}
+          animate={{ opacity: stale ? 0.5 : 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.4 }}
+          transition={spring.fast}
+          role="img"
+          aria-label={dot}
+          data-nav-dot
+          className={`z-10 size-2 shrink-0 rounded-full bg-[var(--done)] ring-1 ring-[var(--ok)] ${row ? 'relative mr-[5px]' : 'absolute top-1.5 left-1/2 ml-2'}`}
+        />
       )}
     </AnimatePresence>
   );
@@ -971,6 +987,7 @@ export function App() {
         shortLabel={item.shortLabel}
         badge={item.badge ? railBadges[item.badge].count : 0}
         tone={item.badge ? railBadges[item.badge].tone : 'cobalt'}
+        dot={item.id === 'workstreams' && snapshot?.workDone ? 'Something is done' : undefined}
         stale={badgesStale}
         icon={item.icon}
         registerItem={navHover.registerItem}
@@ -1468,6 +1485,7 @@ export function App() {
                     onSelectCard={handleJumpToCard}
                     // Most entries are of a conversation that was archived just then. With its list named, it opens to be read.
                     onSelectComms={(commsId) => handleJumpToComms(commsId, 'all')}
+                    onUndo={(closed) => void openAgain(closed, snapshot.cards, setSnapshot)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

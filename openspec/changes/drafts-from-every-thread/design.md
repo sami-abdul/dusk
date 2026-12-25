@@ -24,7 +24,7 @@ Neither way reads the whole of a long thread, so a draft can wait in a message f
 
 When the note itself lies before that part, a DONE finishes every draft of the thread, as on `main`. Rejected: keeping the drafts the note was not about, because the person may have asked for something else in between, and then they would stay for good.
 
-One difference stays, and it is not about drafts: a thread on a linked machine has one open question at a time, its newest, while the reader keeps older ones too (`one-kind-of-card`). When an agent writes two drafts and asks about each, the linked thread has a card for the second one, and the first waits under "Drafts" in Comms.
+One difference stays. The newest question of a thread takes the place of the older ones, and on this computer a draft that waits keeps its card all the same (`asks-under-running-and-done`). When an agent writes two drafts and asks about each, a linked thread has a card for the second one, and the first waits under "Drafts" in Comms.
 
 ## Reading drafts over the link
 

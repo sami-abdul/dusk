@@ -9,6 +9,37 @@ import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { avatarHue, bubbleRadius, initialsOf, localClock, type ChatDelivery, type ChatMessage } from './grouping';
+import type { CommsReaction } from '@dusk/shared/types';
+
+interface GroupedReaction {
+  emoji: string;
+  count: number;
+  hasOwn: boolean;
+  label: string;
+}
+
+/** Groups standing reactions by emoji in order of first appearance, naming who reacted for tooltips and screen readers. */
+function groupReactions(reactions: readonly CommsReaction[]): GroupedReaction[] {
+  const byEmoji = new Map<string, { count: number; hasOwn: boolean; names: string[] }>();
+  for (const reaction of reactions) {
+    const entry = byEmoji.get(reaction.emoji) ?? { count: 0, hasOwn: false, names: [] };
+    entry.count += 1;
+    if (reaction.by === 'you') {
+      entry.hasOwn = true;
+      if (!entry.names.includes('You')) entry.names.unshift('You');
+    } else {
+      const who = reaction.name?.trim() || 'Someone';
+      if (!entry.names.includes(who)) entry.names.push(who);
+    }
+    byEmoji.set(reaction.emoji, entry);
+  }
+  return [...byEmoji.entries()].map(([emoji, { count, hasOwn, names }]) => ({
+    emoji,
+    count,
+    hasOwn,
+    label: `${names.join(', ')} reacted with ${emoji}`,
+  }));
+}
 
 /** Lines a past message shows before it folds behind "Show more". */
 export const CLAMP_LINES = 14;
@@ -138,6 +169,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
 
   const [tl, tr, br, bl] = bubbleRadius(message.side, first);
   const clock = localClock(message.sentAt);
+  const reactions = message.reactions?.length ? groupReactions(message.reactions) : [];
 
   return (
     <div
@@ -148,9 +180,15 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
       data-delivery-state={isOut && !isDraft && !isNote ? (isQueued ? 'queued' : 'sent') : undefined}
       data-message-id={message.id}
       data-marked={marked || undefined}
-      className={cn('flex items-end gap-2', isOut ? 'justify-end pl-8' : 'justify-start', first ? 'mt-2.5' : 'mt-0.5')}
+      className={cn(
+        'flex items-end gap-2',
+        isOut ? 'justify-end pl-8' : 'justify-start',
+        first ? 'mt-2.5' : 'mt-0.5',
+        reactions.length > 0 && 'mb-2.5'
+      )}
     >
       {!isOut && (last ? <ChatAvatar name={message.sender} icon={channelIcon} /> : <span className="w-6 shrink-0" aria-hidden />)}
+      <div className={cn('flex min-w-0 flex-col', isAsk ? 'flex-1' : isOut ? 'max-w-[min(100%,640px)] items-end' : 'max-w-[min(calc(100%-32px),680px)] items-start')}>
       <motion.div
         data-chat-bubble
         initial={animateIn ? { opacity: 0, y: 8, scale: 0.97 } : false}
@@ -164,16 +202,16 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
         className={cn(
           'relative min-w-0 px-3.5 py-2.5',
           isAsk
-            ? 'flex-1 border border-[var(--ask-edge)] bg-[var(--surface-raised)] shadow-[0_1px_2px_rgb(17_25_48/0.04)] dark:shadow-none'
+            ? 'w-full border border-[var(--ask-edge)] bg-[var(--surface-raised)] shadow-[0_1px_2px_rgb(17_25_48/0.04)] dark:shadow-none'
             : isDraft
-              ? 'max-w-[min(100%,640px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface)]'
+              ? 'max-w-full border border-dashed border-[var(--hairline-strong)] bg-[var(--surface)]'
               : isNote
-                ? 'max-w-[min(calc(100%-32px),660px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
+                ? 'max-w-full border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
                 : isQueued
-                  ? 'max-w-[min(100%,640px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
+                  ? 'max-w-full border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
                   : isOut
-                    ? 'max-w-[min(100%,640px)] border border-[var(--bubble-out-edge)] bg-[var(--bubble-out)]'
-                    : 'max-w-[min(calc(100%-32px),680px)] bg-[var(--bubble-in)]',
+                    ? 'max-w-full border border-[var(--bubble-out-edge)] bg-[var(--bubble-out)]'
+                    : 'max-w-full bg-[var(--bubble-in)]',
           isAsk && tone === 'urgent' && 'bg-[image:linear-gradient(var(--u-urgent-wash),var(--u-urgent-wash))]'
         )}
       >
@@ -247,6 +285,32 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
           </div>
         )}
       </motion.div>
+      {reactions.length > 0 && (
+        <div
+          data-message-reactions
+          className={cn('relative z-10 -mt-2 flex flex-wrap items-center gap-1', isOut ? 'mr-2 justify-end' : 'ml-2 justify-start')}
+        >
+          {reactions.map((reaction) => (
+            <span
+              key={reaction.emoji}
+              data-reaction-emoji={reaction.emoji}
+              data-reaction-own={reaction.hasOwn || undefined}
+              title={reaction.label}
+              aria-label={reaction.label}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[12px] leading-none shadow-[0_1px_2px_rgb(17_25_48/0.08)] dark:shadow-none',
+                reaction.hasOwn
+                  ? 'border-[var(--brand)]/40 bg-[var(--surface-raised)] text-[var(--brand-ink)]'
+                  : 'border-[var(--hairline-strong)] bg-[var(--surface-raised)] text-[var(--ink-secondary)]'
+              )}
+            >
+              <span aria-hidden>{reaction.emoji}</span>
+              {reaction.count > 1 && <span className="font-mono text-[10.5px] tabular-nums">{reaction.count}</span>}
+            </span>
+          ))}
+        </div>
+      )}
+      </div>
     </div>
   );
 });

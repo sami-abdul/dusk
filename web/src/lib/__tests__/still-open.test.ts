@@ -11,6 +11,8 @@ const AT = '2026-12-24T10:00:05.000Z';
 const open = { id: 'card-1', status: 'open', resolvedAt: null, resolutionNote: null, metadata: {} } as unknown as InboxCard;
 const closed = { ...open, status: 'done', resolvedAt: AT, resolutionNote: 'accept on all', metadata: { closedByWords: { at: AT, words: 'accept on all' } } } as InboxCard;
 const pressed = { ...closed, resolutionNote: 'answered_in_dusk', metadata: {} } as InboxCard;
+/** A plan read that nothing on it waits any more. */
+const settled = { ...closed, resolutionNote: 'agent_wrote: The branch is merged.', metadata: { closedByReading: { at: AT } } } as InboxCard;
 const state = (card: InboxCard, syncedAt = AT) => ({ syncedAt, cards: [card, { ...open, id: 'card-2' }] }) as unknown as DashboardSnapshot;
 
 describe('a card that the words of the person closed', () => {
@@ -46,6 +48,16 @@ describe('a card that the words of the person closed', () => {
     expect(withOpenOnes(state(closed), state(closed)).cards[0].status).toBe('done');
     expect(withOpenOnes(state(open), state(pressed)).cards[0].status).toBe('done');
     expect(withOpenOnes(null, state(closed)).cards[0].status).toBe('done');
+  });
+});
+
+describe('a card that closed because nothing on it waits any more', () => {
+  it('stays open for who is at it, and leaves without a notice', () => {
+    const stop = watchCard('card-1', () => true);
+    expect(withOpenOnes(state(open), state(settled)).cards[0].status).toBe('open');
+    stop();
+    expect(withOpenOnes(state(open), state(settled)).cards[0].status).toBe('done');
+    expect(answeredSince(state(open), state(settled), new Set(['card-1']))).toEqual([]);
   });
 });
 
@@ -101,6 +113,17 @@ describe('what an agent asks in the card that it works on', () => {
     expect(asks(withOpenOnes(page(ask), page(undefined, { ...pressed, id: 'card-ask' } as InboxCard)))).toBeUndefined();
     expect(asks(withOpenOnes(page(), page(undefined, answered)))).toBeUndefined();
   });
+
+  it('stays open when nothing waits any more, and leaves without a notice', () => {
+    const readClosed = { ...settled, id: 'card-ask', askCreatedAt: ask.askCreatedAt } as InboxCard;
+    stop = watchCard('card-due', () => true);
+    const now = page(undefined, readClosed);
+    const shown = withOpenOnes(page(ask), now);
+    expect(asks(shown)).toBe('card-ask');
+    stop();
+    expect(withOpenOnes(shown, now)).toBe(now);
+    expect(answeredSince(shown, now, new Set(['card-due']))).toEqual([]);
+  });
 });
 
 describe('a page with that card open', () => {
@@ -141,6 +164,15 @@ describe('a page with that card open', () => {
     expect(press).toHaveBeenCalledTimes(1);
     // Words closed it on the server, which would refuse a press that takes it for open.
     await receive({ ...closed, ...reading });
+    expect(now!.status).toBe('open');
+    await act(async () => unlessKept('card-1', press));
+    expect(press).toHaveBeenCalledTimes(1);
+    expect(now!.status).toBe('done');
+    expect(sayAnswered).toHaveBeenCalledTimes(1);
+
+    // The same when a plan read that nothing on the card waits any more.
+    await receive({ ...open, ...reading });
+    await receive({ ...settled, ...reading });
     expect(now!.status).toBe('open');
     await act(async () => unlessKept('card-1', press));
     expect(press).toHaveBeenCalledTimes(1);

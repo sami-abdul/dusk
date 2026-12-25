@@ -731,26 +731,27 @@ describe('A card with an agent', () => {
     await dusk([studio], 1, [workspace('work', { trackerSources: ['linear', 'plane'] })]);
     bench.services.plane.projects.push(make.planeProject(1, [make.planeIssue(1)]));
     await bench.connect('plane');
+    const lists = () => cards().filter(({ kind }) => kind === 'tracker_triage');
     await vi.waitFor(async () => {
       await bench.tick();
-      expect(card().metadata.trackerItemIds).toHaveLength(2);
+      expect(lists().map(({ sender }) => sender).sort()).toEqual(['Linear', 'Plane']);
     }, PATIENT);
-    await send();
-    await stands('working');
-    const before = card();
+    const before = lists().find(({ sender }) => sender === 'Linear')!;
+    await send(ORDER, { on: before });
+    await vi.waitFor(() => expect(lists().find(({ id }) => id === before.id)?.request?.state).toBe('working'), PATIENT);
     vi.setSystemTime(new Date(2026, 11, 24, 0, 0, 30));
     const plane = Promise.withResolvers<undefined>();
     bench.services.services.plane.instead = () => plane.promise;
     const read = bench.tick();
-    const lists = () => cards().filter(({ kind }) => kind === 'tracker_triage');
-    await vi.waitFor(() => expect(lists()).toHaveLength(2), PATIENT);
-    expect(lists().map(({ request }) => request?.words)).toEqual([ORDER, ORDER]);
-    const today = lists().find(({ id }) => id !== before.id)!;
+    await vi.waitFor(() => expect(lists().find(({ sender }) => sender === 'Linear')?.id).not.toBe(before.id), PATIENT);
+    const today = lists().find(({ sender }) => sender === 'Linear')!;
     expect(today.metadata.trackerItemIds).toEqual(['linear:linear-issue-1']);
+    expect(today.request?.words).toBe(ORDER);
+    expect(lists().find(({ sender }) => sender === 'Plane')?.request).toBeUndefined();
     expect((await send('And tell me when.', { on: today })).status).toBe(200);
     plane.resolve(undefined);
     await read;
-    await vi.waitFor(() => expect(lists().map(({ id, request }) => [id, request?.words])).toEqual([[today.id, ORDER]]), PATIENT);
+    await vi.waitFor(() => expect(lists().map(({ sender, request }) => [sender, request?.words ?? null]).sort()).toEqual([['Linear', ORDER], ['Plane', null]]), PATIENT);
     expect([studio.state.started.length, said(studio)]).toEqual([1, ['And tell me when.']]);
   });
 
@@ -799,10 +800,13 @@ describe('A card with an agent', () => {
     await dusk([]);
     const requests = requestsWith({ hiddenGroups: () => new Set(['home']) });
     const ids = ['linear:linear-issue-1', 'linear:linear-issue-2'];
-    const one = { ...bench.store.getCardById(card().id)!, taskGroups: { [ids[0]]: 'northwind', [ids[1]]: 'home' } };
+    bench.store.db.prepare('UPDATE tracker_items SET group_id = ? WHERE id = ?').run('northwind', ids[0]);
+    bench.store.db.prepare('UPDATE tracker_items SET group_id = ? WHERE id = ?').run('home', ids[1]);
+    const one = bench.store.getCardById(card().id)!;
     expect(requests.tasksOn(one).map(({ id }) => id)).toEqual([ids[0]]);
     // Also when the person saw both, in a window that was open before they hid that group.
     expect(requests.tasksOn(one, [...ids, 'linear:of-another-card']).map(({ id }) => id)).toEqual([ids[0]]);
+    expect(requests.tasksOn({ ...one, groupId: 'home' })).toEqual([]);
   });
 
   it('gets the data without what nobody can see in it, and no long field in place of other tasks', async () => {

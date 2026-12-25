@@ -364,6 +364,8 @@ describe('cardToast jump metadata builder and extractor', () => {
     expect(extractCardToastData(undefined)).toBeNull();
     expect(extractCardToastData({})).toBeNull();
     expect(extractCardToastData({ cardId: '   ' })).toBeNull();
+    // Nothing opens under the ID of the card that stands for finished work
+    expect(extractCardToastData(buildCardToastOptions({ cardId: 'finished:thread-1', cardTitle: 'The booking flow' }).data)).toBeNull();
     expect(cardToastRef({ id: 'c-9', title: '', summary: 'Follow up with team' })).toEqual({
       cardId: 'c-9',
       cardTitle: 'Follow up with team',

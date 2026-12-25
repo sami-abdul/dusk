@@ -43,14 +43,28 @@ export interface Writing {
 }
 
 const writings = new Map<string, Writing>();
+/** The recordings that run right now, each with the place that somebody speaks at. */
+const running = new Set<{ place: string }>();
 const readers = new Set<() => void>();
+const tell = () => { for (const reader of readers) reader(); };
 // They are nowhere else, and a page that loads itself anew would lose them.
 registerUnsentWorkGuard(() => writings.size > 0);
 
 function put(place: string, writing: Writing | null): void {
   if (writing) writings.set(place, writing);
   else writings.delete(place);
-  for (const reader of readers) reader();
+  tell();
+}
+
+/** Says that somebody speaks at a place. What it returns says that the recording has stopped. */
+export function speaksAt(place: string): () => void {
+  const one = { place };
+  running.add(one);
+  tell();
+  return () => {
+    running.delete(one);
+    tell();
+  };
 }
 
 const subscribe = (reader: () => void) => {
@@ -61,6 +75,12 @@ const subscribe = (reader: () => void) => {
 /** What is being written down for a place, such as a card. */
 export function useWriting(place: string): Writing | null {
   const read = () => writings.get(place) ?? null;
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/** Whether words that somebody speaks at a place are still to come: they are being recorded or written down. */
+export function useWordsToCome(place: string): boolean {
+  const read = () => writings.has(place) || [...running].some((one) => one.place === place);
   return useSyncExternalStore(subscribe, read, read);
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { groupsOf } from '@dusk/shared/groups';
+import { groupOf } from '@dusk/shared/groups';
 import { AnimatePresence, motion } from 'motion/react';
 import { AboutLayer } from '@/components/comms/AboutLayer';
 import { AboutPanel } from '@/components/comms/AboutPanel';
@@ -142,7 +142,7 @@ export function CommsView({
   const holds = useSyncExternalStore(subscribeHolds, readHolds, readHolds);
   const hidden = snapshot.contextVisibility?.hiddenContextIds;
   const directory = useMemo(
-    () => withHeldDrafts(known, heldDrafts(holds).filter(({ item }) => !groupsOf(item).some((id) => hidden?.includes(id)))),
+    () => withHeldDrafts(known, heldDrafts(holds).filter(({ item }) => !hidden?.includes(groupOf(item) ?? ''))),
     [known, holds, hidden]
   );
   // Confirmed on another device, so nobody has to say it here

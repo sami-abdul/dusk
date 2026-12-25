@@ -759,7 +759,7 @@ async function main() {
         ['Approve default', 'Something else', 'Not now'],
         ['Answer', 'Not now'],
       ], 'and says what each does');
-      for (const r of rows) equal(r.notNow, 'Tells the agent to wait. The card stays open.', '"Not now" says what it leads to');
+      for (const r of rows) equal(r.notNow, 'Asks until when. It stays open here, and the agent is told not to act on it yet.', '"Not now" says what it leads to');
       equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'no decisions sent on open');
 
       check((await text('[data-safe-defaults]')).includes('Approve all defaults'), 'safe defaults are offered together');
@@ -1010,14 +1010,16 @@ async function main() {
       check(await js(ONE_LINE_WORK_NAMES), 'each name sits on one line');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-work-title] [data-tab]')).map((tab) => tab.dataset.tab + ' ' + tab.dataset.count)`),
-        ['all 2', 'needs_you 1', 'moving 1', 'waiting 0'],
-        'the tabs count them by how they stand'
+        ['all 2', 'needs_you 2', 'done 0', 'moving 2', 'waiting 0'],
+        'the tabs count them by how they stand, and a review without a day is nothing for today. The two questions that are in none of them are'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
-      for (const words of ['Needs you', 'One review waits for you.']) check(row.includes(words), `a row says "${words}"`);
+      for (const words of ['Needs you, no date', 'Review “PAY-42 Show invoice total”']) check(row.includes(words), `a row says "${words}"`);
+      check((await text('[data-work-row][aria-label="Accessibility"]')).includes('Nothing for you'), 'and one that needs nothing says so at the same place');
+      equal((await text('[data-work-nextup]')).trim(), 'Next: now, Alpha: Save the weekly report to the shared folder?', 'the line over the list says it for all of them, and names the question that waits now');
       check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
-      equal(await navBadge('workstreams'), 0, 'no count on Workstreams');
+      equal([await navBadge('workstreams'), await count('[data-nav-dot]')], [0, 0], 'no count on Workstreams, and no dot while nothing is done');
 
       // A press shows what needs the person there, beside a list that stays as it is
       const places = `[...document.querySelectorAll('[data-work-row]')].map((one) => Math.round(one.getBoundingClientRect().top))`;
@@ -1026,6 +1028,10 @@ async function main() {
       await until(`${CHOSEN_WORK} === 'Payments' && ${WORK_PART} === 'needs'`, 'a press shows what needs the person there');
       await until(`document.querySelector('[data-work-panel] [data-work-wait="you"]')?.innerText.includes('PAY-42 Show invoice total')`, 'the review that waits for them stands in the panel');
       equal([await count('[data-work-open]'), await js(places)], [0, still], 'nothing unfolds, and no line moves');
+      await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
+      await until(`${WORK_PART} === 'about'`, 'another part of the panel');
+      await cdp.pointerClick(`${PAYMENTS} [data-work-need]`, 'when it needs the person');
+      await until(`document.querySelector('[data-work-panel] [data-work-asked]')?.innerText.includes('PAY-42 Show invoice total')`, 'a press on that opens the review that it means');
 
       await cdp.click(`${PAYMENTS} .work-arrow`, 'the arrow of Payments');
       await until(`Boolean(document.querySelector('${PAYMENTS}[data-work-open] [data-work-items="ready"]'))`, 'the arrow unfolds its tasks');
@@ -1047,14 +1053,16 @@ async function main() {
       await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
       await until(`${WORK_PART} === 'about'`, 'the switch of the panel shows About');
       const about = await text('[data-work-panel]');
-      for (const words of ['You wait for', 'Review: PAY-42 Show invoice total', 'Where it lives', 'studio/core']) check(about.includes(words), `About shows "${words}"`);
+      for (const words of ['You wait for', 'Where it lives', 'studio/core']) check(about.includes(words), `About shows "${words}"`);
+      check(!about.includes('Review: PAY-42'), 'and a review that holds nobody up is no next step');
       equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
 
       const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);
       await showWork('needs_you');
-      await untilWork('Payments', 'only what needs the person');
-      await showWork('moving');
-      await untilWork('Accessibility', 'only what moves without them');
+      await untilWork('Payments', 'only what needs the person, on whatever day');
+      equal(await js(`[...document.querySelectorAll('[data-work-day]')].map((day) => day.dataset.workDay)`), ['today', 'no_date'], 'each day has its heading, and the last one is for what has none');
+      await showWork('waiting');
+      await untilWork('', 'nothing waits for others');
       await showWork('all');
       check(await focusOn('[aria-label="Search workstreams, tasks and people"]'), 'the search takes focus');
       await cdp.type('PAY-44');
@@ -1138,6 +1146,86 @@ async function main() {
       await until(`${PAYMENTS_GROUP} === 'ws-beta'`, 'a drag takes it to another group');
       await cdp.press('z', { ctrl: true });
       await until(`${PAYMENTS_GROUP} === 'ws-alpha'`, 'Undo puts it back');
+    });
+
+    // No agent has finished anything in this run, so the page is told of something. The way of the server has tests of its own, with two machines.
+    await section('workstreams: what an agent finished', async () => {
+      await goTo('inbox');
+      await js(`(() => {
+        const real = window.fetch;
+        const piece = {
+          id: 'piece-e2e', threadId: 'thread-e2e', thread: 'Readable buttons', link: null, machine: 'Studio', what: 'Every button can be read', look: 'Open the page with all buttons.',
+          url: 'https://example.com/studio/site/pull/91', at: new Date(Date.now() - 480000).toISOString(), by: 'plan',
+        };
+        const calls = window.finishedCalls = [];
+        let over = false;
+        const isIt = ({ name }) => name === 'Accessibility' && !over;
+        const tomorrow = new Date(Date.now() + 86400000);
+        const grant = { what: 'File the grant', now: false, day: tomorrow.toLocaleDateString('sv'), at: tomorrow.toISOString(), is: 'by', card: null, about: null, url: null };
+        const row = (one) => (isIt(one) ? { ...one, standing: 'done', apart: 'done', finished: [piece] } : one.name === 'Payments' ? { ...one, nextNeeded: grant, thenNeeded: [] } : one);
+        // Nothing else needs the person, so the line over the list has a later day to name
+        const calm = (group) => ({ ...group, askCards: [], nextNeeded: null, thenNeeded: [] });
+        const all = (list, more) => ({ ...list, groups: list.groups.map(calm), workstreams: list.workstreams.map(row), ...more });
+        const inside = (one) => (isIt(one) ? { ...row(one), finished: [{ ...piece, report: 'All 24 buttons are dark on light now.' }] } : one);
+        const read = (path) => real(path).then((answer) => answer.json());
+        const json = (body) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+        window.fetch = async (to, init = {}) => {
+          const { pathname } = new URL(to?.url ?? to, location.href);
+          const own = pathname.split('/api/workstreams')[1];
+          const call = { '/finished/piece-e2e/seen': 'seen', '/finished/piece-e2e/reply': 'reply', '/undo': 'undo' }[own];
+          if (call) {
+            calls.push(call === 'reply' ? JSON.parse(init.body).message : call);
+            over = call !== 'undo';
+            if (call === 'reply') return json({ ok: true, keptOpen: false, askSuperseded: false, dispatchedMessage: 'sent', messageId: 'message-e2e', snapshot: await read('/api/snapshot') });
+            return json(all(await read('/api/workstreams'), call === 'seen' && { undo: 'undo-e2e' }));
+          }
+          if (own === '' && (init.method ?? 'GET') === 'GET') return json(all(await read(to)));
+          return /^\\/[^/]+$/.test(own ?? '') && (init.method ?? 'GET') === 'GET' ? json(inside(await read(to))) : real(to, init);
+        };
+        return true;
+      })()`);
+      const DONE_ROW = '[data-work-row][aria-label="Accessibility"]';
+      const standing = `document.querySelector('${DONE_ROW}')?.dataset.standing`;
+      const calls = () => js('window.finishedCalls');
+      const place = () => js(`Math.round(document.querySelector('${DONE_ROW}').getBoundingClientRect().top)`);
+      await goTo('workstreams');
+      await until(`${standing} === 'done'`, 'the row is done');
+      equal(await js(`[...document.querySelectorAll('[data-work-title] [data-tab]')].map((tab) => tab.getAttribute('aria-label') ?? tab.innerText.trim())[2]`), 'Done 1', 'the tab after "Needs you" counts it');
+      const row = (await text(DONE_ROW)).replace(/\s+/g, ' ');
+      for (const words of ['Done', 'Every button can be read']) check(row.includes(words), `its row says "${words}"`);
+      const line = await text('[data-work-nextup]');
+      check(/^Nothing needs you today\. Next: tomorrow, \d\d:\d\d, Payments: File the grant$/.test(line), `the line over the list says when they are needed next in all of it, and where: ${line}`);
+      await cdp.pointerClick('[data-work-nextup] .work-nextup-next', 'the line over the list');
+      await until(`${CHOSEN_WORK} === 'Payments' && document.querySelector('[data-work-part="needs"] [data-work-wait="you"]')?.innerText.includes('File the grant')`, 'a press on it opens what it names');
+      const look = `document.querySelector('${DONE_ROW} [data-work-need="look"]')`;
+      const saysHow = `${look}?.offsetParent && ${look}.textContent === 'Ready for you: Open the page with all buttons.'`;
+      await until(saysHow, 'at the place where the other rows say when they need the person, this one says how to look at it');
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await until(saysHow, 'on a phone, too');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await cdp.pointerClick(`${DONE_ROW} .work-name`, 'Accessibility');
+      await until(`${CHOSEN_WORK} === 'Accessibility' && ${WORK_PART} === 'done'`, 'the panel opens on what is finished');
+      await until(`document.querySelector('[data-work-report]')?.innerText.includes('All 24 buttons')`, 'with what the agent wrote');
+      equal(await js(`document.querySelector('[data-work-look]')?.innerText.trim()`), 'Open pull request #91', 'and the way to look at it');
+
+      const stood = await place();
+      await cdp.pointerClick('[data-work-good]', 'Looks good');
+      await until(`${standing} === 'moving'`, 'it is off the list of what is done at once');
+      equal(await place(), stood, 'and its line keeps its place');
+      await waitText('Undo', 'the way back');
+      await cdp.clickText('Undo');
+      await until(`${standing} === 'done'`, 'Undo brings it back');
+      equal(await calls(), ['seen', 'undo'], 'nothing went to the agent');
+
+      await cdp.pointerClick(`${DONE_ROW} .work-name`, 'its line again');
+      await cdp.press('a');
+      await until(`document.activeElement?.closest('[data-work-done-foot]') && document.activeElement.matches('textarea')`, 'A goes into the field for what to change');
+      await cdp.type('The one in the footer, too.');
+      await cdp.press('Enter');
+      await until(`document.querySelector('${DONE_ROW} .work-status')?.innerText === 'The agent has it.'`, 'one press sends it, and the row says that the agent has it');
+      equal((await calls()).slice(2), ['The one in the footer, too.'], 'it went out once');
+      await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+      await untilWork('Payments,Accessibility', 'the list as the server has it');
     });
 
     // ── 12. Health ──
@@ -1405,7 +1493,8 @@ async function main() {
       await goTo('workstreams');
       await until(`document.querySelector('[data-work-away="hidden"]')?.dataset.count === '1'`, 'the foot of Workstreams has the way back to the hidden group');
       await untilWork('', 'its own workstream leaves with it, and so does the one that was moved there');
-      check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
+      if (alpha > 0) check((await text('[data-work-group="ws-alpha"]')).includes('Not in a workstream'), 'and only what waits in Alpha itself is listed');
+      else check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
 
       // What a collector stores when the hidden group gets a new ask
       synthetic.store.upsertCard({
@@ -1695,6 +1784,15 @@ async function main() {
         await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, `the card says that "${words}" is read`);
       };
       const hasLeft = `!(${inList}) && !(${isOpen}) && Boolean(document.querySelector('[data-card-detail]'))`;
+      /** Puts an item off, and picks a line of the menu that asks until when. */
+      const notNow = async (number, line) => {
+        await cdp.pointerClick(`${row(number)} [data-choice-button="hold"]`, `Not now for item ${number}`);
+        await cdp.waitFor(`Boolean(document.querySelector('[role="menu"] ${line}'))`, 'it asks until when');
+        const day = await js(`document.querySelector('[role="menu"] ${line}').dataset.notNow`);
+        await cdp.click(`[role="menu"] ${line}`, `until: ${day}`);
+        await cdp.waitFor(`!document.querySelector('[role="menu"]')`, 'and the menu is gone');
+        return day;
+      };
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await browser.navigate(synthetic.baseUrl);
@@ -1825,7 +1923,7 @@ async function main() {
       if (!(await js(isOpen))) await openCard(card.id);
       await openItems(2, 'the same card on a wide window');
       await write('the last two as you said');
-      for (const number of [4, 5]) await cdp.click(`${row(number)} [data-choice-button="hold"]`, `Not now for item ${number}`);
+      for (const number of [4, 5]) await notNow(number, '[data-not-now="none"]');
       await settle([4, 5], 'the last two as you said');
       await openItems(2, 'the items with a choice in them stay open');
       /** How the card is filed, and the numbers of the items that have an answer. */
@@ -1899,6 +1997,15 @@ async function main() {
       await until(`${isMoved(2)} && ${isMoved(3)}`, 'a move typed there moves it too');
       await openTasks(2, 'and is no answer to it');
       equal([(await stateOf(2))[0], synthetic.store.getCardById(tasks.id).status], ['pending', 'open'], 'so it stays, and its card too');
+      // "Not now" asks until when. A day from there stands on the item like one that words gave it, with Undo.
+      const tomorrow = await notNow(2, '[data-not-now]');
+      await until(`document.querySelector(${q(`${row(2)} [data-choice-button="hold"]`)}).innerText.startsWith('Not now · ')`, 'the day stands on the button until it is sent');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      for (let i = 0; i < 160 && synthetic.store.getCardById(tasks.id).items[1].needed?.day !== tomorrow; i += 1) await sleep(50);
+      await until(`/^Moved to \\w+ \\d+ \\w+\\s+Undo$/.test(document.querySelector(${q(`${row(2)} [data-decision-moved]`)})?.innerText ?? '')`, 'the item stands under that day, with Undo and without words that nobody wrote');
+      equal([(await stateOf(2))[0], synthetic.store.getCardById(tasks.id).status], ['pending', 'open'], 'and stays open');
+      await cdp.click(`${row(2)} [data-undo-move]`, 'Undo');
+      await until(`!(${isMoved(2)})`, 'Undo gives it its old day back here too');
 
       // The last buttons with words beside them: they move an item that was answered before, and then something that is not on the card.
       for (const number of [2, 3]) await cdp.click(`${row(number)} [data-choice-button="done"]`, `Done for item ${number}`);
@@ -1909,9 +2016,10 @@ async function main() {
       await settle([], 'Move the first one to Tuesday after all.', [], { 1: TUESDAY });
       await until(isMoved(1), 'the item that was answered before is open again under its new day');
       await openTasks(1, 'and the buttons answer the other two');
-      await cdp.click(`${row(1)} [data-choice-button="done"]`, 'Done');
+      // Beside words in the reply box a button of the only open item waits for Send.
       await cdp.pointerClick(FIELD, 'the reply field');
       await cdp.type('Move the standup to Tuesday too.');
+      await cdp.click(`${row(1)} [data-choice-button="done"]`, 'Done');
       await cdp.click('[data-send-decisions]', 'Send answers');
       await settle(null, 'Move the standup to Tuesday too.');
       const KEPT = '[data-card-detail] [data-kept-open]';
@@ -1922,9 +2030,11 @@ async function main() {
       await until(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') !== ${q(tasks.id)}`, 'with Undo the card goes');
       await waitText('Your answer closed this card', 'and the notice says why');
       equal(synthetic.store.getCardById(tasks.id).status, 'done', 'it is closed');
-      equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-hall').map((one) => one.text.split('\n').filter((line) => line && !line.startsWith('[Re: '))),
+      const said = synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-hall').map((one) => one.text.split('\n').filter((line) => line && !line.startsWith('[Re: ')));
+      check(/^2\. Not now, I come back to this on \w+ \d+ \w+\. Do not act on this yet\.$/.test(said[2]?.join('\n')), `the agent got the day in words: ${said[2]}`);
+      equal(said.toSpliced(2, 1),
         [['1. Done.', 'Move the others to Tuesday next week.'], ['2. Move to Tuesday next week'], ['2. Done.', '3. Done.', 'Move the first one to Tuesday after all.'],
-          ['1. Done.', 'Move the standup to Tuesday too.']], 'the agent got all of them, word for word');
+          ['1. Done.', 'Move the standup to Tuesday too.']], 'and all of the others, word for word');
 
       // An agent works on a card of due tasks, and what it asks stands in that card.
       const { sync, environments, store } = synthetic;

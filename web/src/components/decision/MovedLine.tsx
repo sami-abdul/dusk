@@ -1,5 +1,5 @@
 import { CalendarClock } from 'lucide-react';
-import { lineThatMovesIt } from '@dusk/shared';
+import { lineThatMovesIt, speaksOfMove } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
 import { Button } from '@/components/ui/button';
 import type { InboxCard } from '@/lib/types';
@@ -48,9 +48,10 @@ export function MovedLine({ says, quote, undo, roomy, disabled, onUndo }: MovedL
 }
 
 type Kept = NonNullable<InboxCard['keptBy']>;
-export const keptWords = ({ quote }: Kept): string => `Kept open, because you moved ${lineThatMovesIt(quote) === null ? 'something' : 'it'}`;
+export const keptWords = ({ quote }: Kept): string =>
+  `Kept open, because you ${!speaksOfMove(quote) ? 'put it off' : lineThatMovesIt(quote) === null ? 'moved something' : 'moved it'}`;
 
-/** Why a card is still open when nobody could read what the person's words move, or to which day. Undo says that they move nothing. */
+/** Why a card is still open when the person's words put something off without a day, or nobody could read what they move. Undo says that they do neither. */
 export function KeptLine({ kept, ...line }: { kept: Kept } & Pick<MovedLineProps, 'roomy' | 'disabled' | 'onUndo'>) {
-  return <MovedLine says={keptWords(kept)} quote={kept.quote} undo="Undo, these words move nothing" {...line} />;
+  return <MovedLine says={keptWords(kept)} quote={kept.quote} undo={`Undo, these words ${speaksOfMove(kept.quote) ? 'move nothing' : 'put nothing off'}`} {...line} />;
 }

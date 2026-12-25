@@ -1,7 +1,8 @@
-import type { StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
+import { putOffWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, expect, it, vi } from 'vitest';
 import { askCard, item, plan, THREE, TUESDAY } from '../__tests__/fixtures/answers.js';
 import { Store } from '../db.js';
+import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf } from './question.js';
 import { AnswerReader, type AboutReading, type PersonsWords } from './reader.js';
@@ -113,6 +114,19 @@ it('counts what was written while the agent still wrote its question for an earl
   expect(how(answers, alone, wrote('yes to 1'))).toEqual(['wait']);
   says({ 1: 'yes to 1' });
   await soon(() => expect(folded(alone)).toEqual(['yes to 1']));
+});
+
+it('counts the note that a draft went out for the ask in its ID alone, also when the next one has the same row', async () => {
+  const { answers, file, now } = reader({ canRead: () => false });
+  const draft = { kind: 'outbound_draft' as const, items: [item('Send it')] };
+  const first = file('ask-1', draft);
+  const note = wrote('Sent message to Dana Reyes. This is about your Mail draft that reads "Hi Dana.".', { messageId: forAsk(replyIds('note', 'draft-1'), 'ask-1').messageId });
+  answers.look(first, [{ ...note, isForIt: true }]);
+  await soon(() => expect(now(first).status).toBe('done'));
+  const second = file('ask-2', { ...draft, askCreatedAt: soonAfter() });
+  for (const seen of [{ ...note, to: first, isForAnother: true as const }, { ...note, at: soonAfter(), isForIt: true as const }]) {
+    expect(answers.look(second, [seen])).toMatchObject({ closed: null, words: new Map([[note.messageId, 'read']]) });
+  }
 });
 
 it('takes words for older than a question when the clock of either computer says so', async () => {
@@ -629,7 +643,7 @@ it('leaves to the rules what is no answer to read, and what is too much for one 
   open.push(later);
   expect(how(answers, card, wrote('yes', { at: hoursAgo(1) }))).toEqual(['rules']);
   expect(how(later, card, wrote('yes', { at: hoursAgo(13) }))).toEqual(['rules']);
-  expect(how(answers, file('ask-2', { threadId: 'thread-2', kind: 'outbound_draft' }), wrote('yes'))).toEqual(['rules']);
+  expect(how(answers, file('ask-2', { threadId: 'thread-2', kind: 'outbound_draft', items: [item('Send it to Dana Reyes?')] }), wrote('yes'))).toEqual(['rules']);
   expect(how(answers, file('ask-3', { threadId: 'thread-3', metadata: { t3RuntimeRequest: { requestId: 'r', type: 'user_input_request' } } }), wrote('yes'))).toEqual(['rules']);
   expect(asked).toHaveLength(0);
   const many = Array.from({ length: 31 }, (_, i) => wrote(`and number ${i}`));
@@ -666,6 +680,13 @@ it('takes nothing from words that are for another ask, and leaves those from bef
   const failed = file('ask-2', { kind: 'failed_run', items: [] });
   expect(how(answers, failed, wrote('Try it again.', { isElsewhere: true }), wrote('1. Done.', { isElsewhere: true, to: card }))).toEqual(['rules', 'read']);
   expect(asked).toEqual([]);
+});
+
+it('takes no answer for the ask before when no plan can read, and leaves a run that failed after it to the word rules', () => {
+  const { answers, file } = reader({ canRead: () => false });
+  const card = file('ask-1');
+  expect(how(answers, card, wrote('Yes', { isForAnother: true }), wrote('Yes'))).toEqual(['read', 'rules']);
+  expect(how(answers, file('ask-2', { kind: 'failed_run', items: [] }), wrote('Yes', { isForAnother: true, to: card }))).toEqual(['rules']);
 });
 
 it('keeps an ask put off when the words begin with a move and the plan finds none in them', async () => {
@@ -708,6 +729,53 @@ it('keeps an ask put off once something of it was moved, until the words turn ou
   expect(isPutOff()).toBe(true);
   answers.gone(card.threadId!, words.messageId);
   expect(isPutOff()).toBe(false);
+});
+
+it('keeps an ask put off that a button gave a day, and finds the day in the words of another computer', () => {
+  const day = `${new Date().getFullYear() + 1}-01-31`;
+  const [pressed, linked] = [reader(), reader()];
+  const [card, copy] = [pressed.file('ask-1'), linked.file('ask-1')];
+  const isPutOff = () => pressed.answers.isPutOff(card);
+  const words = wrote(`1. ${putOffWords(day)}\n2. Default: I keep it.`);
+  pressed.store.recordDispatchedReply(card.threadId!, card.id, 'hash', words.at, words.messageId, card.askMessageId);
+  pressed.press(card, 2, words.at, 'I keep it.');
+  pressed.answers.notePress(card, words.messageId, words.text, words.at, [0, 1], new Map([[0, day]]));
+  expect(isPutOff()).toBe(true);
+  // T3 shows the message a moment later, and it says what was pressed.
+  const needed = { day, at: null, is: 'from', quote: '', messageId: null, saidBy: 'person' };
+  for (const [{ answers, asked }, ask] of [[pressed, card], [linked, copy]] as const) {
+    expect(answers.look(ask, [words])).toMatchObject({ keepsOpen: true, closed: null, answered: { moved: { 0: needed } }, words: new Map([[words.messageId, 'read']]) });
+    expect(asked).toHaveLength(0);
+  }
+  expect(linked.now(copy).items[0].needed).toEqual(needed);
+  // It is no words of theirs, which would refuse a press from before it, also after a start.
+  const later = new AnswerReader({ store: pressed.store, canRead: () => true, read: async () => null, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
+  open.push(later);
+  for (const answers of [pressed.answers, later]) expect(answers.writtenSince(card, Date.parse(words.at) - 60_000, false)).toBeNull();
+  pressed.answers.undoMove(pressed.now(card), 0);
+  expect([isPutOff(), pressed.answers.look(card, [words]).answered?.moved]).toEqual([true, undefined]);
+});
+
+it('has words read anew in which an earlier question to the plan found nothing, and keeps what it settled', async () => {
+  const { answers, asked, says, file, folded, store } = reader();
+  const card = file('ask-1');
+  const words = [wrote('Accept A, B and C.'), wrote('Not now for the rest, I will come back to it.')];
+  answers.look(card, words);
+  says({ 1: 'Accept A, B and C.' });
+  await soon(() => expect(asked).toHaveLength(2));
+  says({});
+  await soon(() => expect(answers.hasRead(card, words[1].messageId)).toBe(true));
+  store.db.exec('UPDATE answer_readings SET question = 1');
+  answers.close();
+
+  const reads = plan();
+  const later = new AnswerReader({ store, canRead: () => true, read: reads.readAnswer, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
+  open.push(later);
+  later.look(card, words);
+  expect(reads.asked.map(({ question }) => question.words)).toEqual([words[1].text]);
+  reads.says({}, { moved: { 2: { words: 'Not now for the rest', day: '' } } });
+  await soon(() => expect([later.isPutOff(card, itemsOf(card)[1].mark), later.isPutOff(card, itemsOf(card)[0].mark)]).toEqual([true, false]));
+  expect(folded(card)).toEqual(['Accept A, B and C.']);
 });
 
 it('keeps an ask put off when this stops while a plan reads the words of its card, and has them read once more', async () => {
@@ -793,6 +861,19 @@ it('holds nothing for words beside a button once the person has opened the card 
   asked[0].answer(null);
   await pause();
   expect([now(card).status, answers.keptBy(now(card)), answers.isPutOff(card)]).toEqual(['open', undefined, false]);
+});
+
+it('leaves the item of a "Not now" put off when the person says that the line below it moves nothing', async () => {
+  const { answers, says, file, now } = reader();
+  const card = file('ask-1');
+  const words = wrote('1. Not now. Do not act on this yet.\n2. Move it to Friday.');
+  answers.look(card, [words]);
+  says({});
+  await soon(() => expect(answers.keptBy(now(card))).toEqual({ messageId: words.messageId, quote: 'Move it to Friday.' }));
+  const isPutOff = () => itemsOf(card).map(({ mark }) => answers.isPutOff(card, mark));
+  expect(isPutOff()).toEqual([true, true, false]);
+  expect(answers.movedNothing(now(card), words.messageId)).toBe(true);
+  expect(isPutOff()).toEqual([true, false, false]);
 });
 
 it('opens a card that its button had closed when the plan finds late that the words move it, and leaves the answer of the button', async () => {

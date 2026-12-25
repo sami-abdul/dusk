@@ -20,7 +20,8 @@ import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
-  type AutomationTaskConfig, type CardRequest, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
+  type AutomationTaskConfig, type CardRequest, type CardStateSnapshot, type CommsItem, type CommsMessage, type CommsReaction, type DashboardSnapshot,
+  type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
   type NeedsOperatorItem, type OpenPullRequest, type PlanChoice, type PreferenceRule, type SubscriptionStatus,
   type T3Coverage, type T3Project, type ThreadMessageItem, type TimelineUpdatedEvent, type TrackerItem,
@@ -76,15 +77,19 @@ export const needsOperatorItemSchema = z.object({
   itemNumber: z.number().optional(),
   ask: z.string(),
   context: nullableText.optional(),
+  beside: nullableText.optional(),
   defaultAction: z.string(),
   hasDefault: z.boolean().optional(),
   defaultNote: nullableText.optional(),
   reversible: z.boolean(),
   sensitive: z.boolean().optional(),
+  onceMore: z.boolean().optional(),
+  confirmDone: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
+  askedBefore: z.object({ messageId: z.string(), at: nullableText }).optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
 const planChoiceSchema = z.object({
@@ -108,7 +113,6 @@ export const inboxCardSchema = z.object({
   kind: cardKind,
   workspace: z.string(),
   groupId: nullableText.optional(),
-  taskGroups: z.record(z.string(), nullableText).optional(),
   priority,
   basePriority: priority,
   manualPriorityOverride: z.boolean().optional(),
@@ -210,11 +214,14 @@ export const threadMessageItemSchema = z.object({
   runId: nullableText.optional(),
   role: z.enum(['user', 'assistant', 'system']),
   createdBy: nullableText,
+  byProgram: z.literal(true).optional(),
   sentByOperator: z.boolean().optional(),
   dispatchedCardId: nullableText.optional(),
   dispatchedAskMessageId: nullableText.optional(),
   dispatchedRequestId: nullableText.optional(),
   createdAt: z.string(),
+  writtenAt: z.string().optional(),
+  finishedAt: z.string().optional(),
   text: z.string(),
   truncated: z.boolean().optional(),
   textHash: z.string().optional(),
@@ -238,12 +245,18 @@ export const t3CoverageSchema = z.object({
   threadsScanned: count,
   threadsOmitted: count,
   messageWindowsTruncated: count,
-  asksOmitted: count,
   draftsUnread: count.optional(),
   threadsUnread: count.optional(),
 }) satisfies z.ZodType<T3Coverage>;
 
 // ---- Messages ----
+
+export const commsReactionSchema = z.object({
+  emoji: z.string().min(1),
+  by: z.enum(['you', 'other']),
+  name: z.string().optional(),
+  at: nullableText,
+}) satisfies z.ZodType<CommsReaction>;
 
 export const commsMessageSchema = z.object({
   id: z.string(),
@@ -259,6 +272,7 @@ export const commsMessageSchema = z.object({
   knownBy: z.enum(['name', 'address']).optional(),
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
+  reactions: z.array(commsReactionSchema).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -294,7 +308,7 @@ export const commsItemSchema = z.object({
   lastActivityAt: nullableText.optional(),
   keyAt: z.string().optional(),
   waitReason: z.enum([
-    'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
+    'operator_replied', 'operator_reacted', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler', 'for_someone_else',
     'dismissed',
   ]).nullable().optional(),
@@ -369,7 +383,7 @@ export const preferenceRuleSchema = z.object({
   workspace: nullableText.optional(),
   groupId: nullableText.optional(),
   ruleType: z.enum(['boost', 'demote', 'suppress']),
-  matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
+  matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind', 'due_tasks']),
   matchValue: z.string(),
   matchName: nullableText.optional(),
   priorityOverride: priority.nullable(),
@@ -377,6 +391,18 @@ export const preferenceRuleSchema = z.object({
   active: z.boolean(),
   createdAt: z.string(),
 }) satisfies z.ZodType<PreferenceRule>;
+
+const cardStateSnapshotSchema = z.object({
+  id: z.string(),
+  status: cardStatus,
+  snoozedUntil: nullableText,
+  resolvedAt: nullableText,
+  resolutionNote: nullableText,
+  expectedStatus: cardStatus.optional(),
+  expectedSnoozedUntil: nullableText.optional(),
+  expectedResolutionNote: nullableText.optional(),
+  expectedAskMessageId: nullableText.optional(),
+}) satisfies z.ZodType<CardStateSnapshot>;
 
 export const auditEntrySchema = z.object({
   id: z.string(),
@@ -386,6 +412,7 @@ export const auditEntrySchema = z.object({
   summary: z.string(),
   detail: nullableText,
   createdAt: z.string(),
+  closed: z.array(cardStateSnapshotSchema).optional(),
 }) satisfies z.ZodType<AuditEntry>;
 
 // ---- Automation ----
@@ -474,6 +501,7 @@ export const dashboardSnapshotSchema = z.object({
   tidyingFault: tidyingFaultSchema.optional(),
   tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
+  workDone: count.optional(),
   cardPlans: z.record(planChoiceSchema).optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
@@ -624,6 +652,11 @@ export const cardReplyRequestSchema = z.object({
   tasks: z.array(z.string().max(4096)).max(1000).optional(),
 });
 
+/** `POST /api/workstreams/finished/:id/reply`: what a reply to a card takes, without what is about its ask. */
+export const finishedReplyRequestSchema = cardReplyRequestSchema.pick({
+  message: true, clientRequestId: true, confirmNotDelivered: true, lane: true, attachments: true,
+});
+
 /** `POST /api/cards/:id/answer`: what a person chose in T3's own form, for the request and the words their page showed. */
 export const cardAnswerRequestSchema = z.object({
   requestId: z.string().min(1).max(500),
@@ -658,6 +691,7 @@ export const cardDecideRequestSchema = z.object({
         choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done', 'offered'])
           .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
         awaitOperator: z.boolean().optional(),
+        until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
         overrideText: z.string().max(LONGEST_BROUGHT + 2_000).optional(),
         offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
         reading: z.string().max(64).optional(),

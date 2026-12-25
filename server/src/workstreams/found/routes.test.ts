@@ -14,7 +14,7 @@ import { FoundWorkstreams } from './service.js';
 const machine = (label: string, state: MachineThreadList['state'], arrived = false): MachineThreadList =>
   ({ environmentId: `env-${label.toLowerCase()}`, label, state, arrived, threads: [] });
 /** What a group has besides its name when nobody changed it and nothing is in it. */
-const plain = { hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
+const plain = { hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, askCards: [], nextNeeded: null, thenNeeded: [] };
 const noTools: SourceSnapshot = { configured: [], unavailable: [], workstreams: [], syncedAt: null };
 const without = { held: () => noTools, read: async () => noTools };
 
@@ -60,7 +60,7 @@ describe('the calls for found workstreams', () => {
       groups: [{ id: 'work', name: 'Work', ...plain }, { id: 'personal', name: 'Personal', ...plain }],
       workstreams: [],
       dismissed: [],
-      finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: ['Studio', 'Desk'] },
+      finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, unread: true, missing: ['Studio', 'Desk'] },
       tools: { configured: [], unavailable: [], syncedAt: null },
       unsorted: 0,
     });

@@ -107,10 +107,13 @@ export function useStaysFor(cardId: string, busy: boolean, detail: RefObject<HTM
 
 const closedBy = ({ status, metadata }: InboxCard) => (status === 'done' ? (metadata.closedByWords as ClosedByWords | undefined) : undefined);
 
+/** Whether a card is done because a plan read what was written, and nobody pressed anything on it. */
+const closedByRead = (card: InboxCard) => closedBy(card) !== undefined || (card.status === 'done' && card.metadata.closedByReading !== undefined);
+
 const asOpen = (card: InboxCard): InboxCard => ({ ...card, status: 'open', resolvedAt: null, resolutionNote: null });
 
 /**
- * The state as this window shows it. A card that words closed is still open there while somebody is at it. So is what the agent
+ * The state as this window shows it. A card that a plan closed is still open there while somebody is at it. So is what the agent
  * of a card asked in it, unless that agent asks something newer.
  */
 export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSnapshot, atIt = isAtIt): DashboardSnapshot {
@@ -118,9 +121,9 @@ export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSna
     const { request } = card;
     const was = atIt(card.id) && before?.cards.find(({ id, status }) => id === card.id && status === 'open');
     if (!was) return card;
-    if (closedBy(card)) return asOpen(card);
+    if (closedByRead(card)) return asOpen(card);
     const ask = now.cards.find(({ id }) => id === was.request?.ask?.id);
-    if (!ask || !closedBy(ask) || card.status !== 'open' || !request || (request.ask && request.ask.askCreatedAt > ask.askCreatedAt)) return card;
+    if (!ask || !closedByRead(ask) || card.status !== 'open' || !request || (request.ask && request.ask.askCreatedAt > ask.askCreatedAt)) return card;
     return { ...card, request: { ...request, state: 'asks', ask: asOpen(ask) } };
   };
   const cards = now.cards.map(keep);
@@ -162,7 +165,7 @@ export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot
     before.current = shown;
     const changed = snapshot?.cards.filter((card, index) => card !== shown?.cards[index]) ?? [];
     kept = new Set(changed.map(({ id }) => id));
-    closedOnes = new Set(changed.filter(closedBy).map(({ id }) => id));
+    closedOnes = new Set(changed.filter(closedByRead).map(({ id }) => id));
     // The open card was drawn with this state first, and what it stayed for may have ended with it.
     if (isOver()) lookAgain();
     if (!was || !shown) return;

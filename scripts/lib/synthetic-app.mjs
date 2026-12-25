@@ -815,8 +815,15 @@ function threadRows(nowMs, mediaPath) {
     '4. Run `pnpm migrate` on production',
     '',
     'NEEDS YOU',
-    'Needs operator: four decisions on `prod-db-cutover`, listed on the card.',
-    'Default: I hold the cutover until you answer.',
+    'Needs operator:',
+    '1. Approve `prod-db-cutover` before 18:00 PKT',
+    '2. Pick the maintenance banner wording',
+    '3. Keep the old replica after the cutover?',
+    '4. Who is on call during the window?',
+    'Default:',
+    '1. Run the production cutover at 22:00 PKT',
+    '2. Show "Scheduled maintenance, back by 22:30 PKT"',
+    '3. Keep it for 7 days, then review retention',
   ].join('\n');
 
   const reportAsk = [

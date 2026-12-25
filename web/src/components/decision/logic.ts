@@ -1,4 +1,5 @@
-import type { DecisionChoice, DecisionSelection } from '@/lib/api';
+import { localClock } from '@/components/chat/grouping';
+import { tomorrowLocalDate, type DecisionChoice, type DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency';
 import {
@@ -11,12 +12,18 @@ import {
   lineThatMovesIt,
   movesAway,
   movesItem,
+  numberedAnswer,
+  offeredPress,
   offeredWords,
   ownDefault,
   proposedDefaultAction,
+  putOffWords,
   readDefaultNote,
   requiresExplicitAnswer,
+  shownNumber,
   stepAsksForWords,
+  BROUGHT_NAMES,
+  type AskItem,
   type DefaultNote,
   type Needed,
   type OwnDefault,
@@ -30,6 +37,8 @@ export interface StoredAnswer {
   answeredAt: string;
   /** No button was pressed: something the person wrote to the agent settled it, and `text` holds those words. */
   by?: 'words';
+  /** Those words are the agent's: it wrote later that nothing waits there any more. */
+  whose?: 'agent';
   /** Sent, but not known to have arrived. Until then it cannot be changed here. */
   onItsWay?: boolean;
 }
@@ -37,12 +46,35 @@ export interface StoredAnswer {
 /** What the agent says it will do with an item, and under which condition. */
 export type ProposalKind = 'will' | 'needs_approval' | 'none';
 
+/** Why an answer asks for a second press: it reaches somebody else, it cannot be taken back, or nobody can rule that out. */
+export type Once = 'outside' | 'final' | 'unsure';
+
+/** An answer that one press gives. */
+export interface Press {
+  choice: 'default' | 'approve' | 'done' | 'offered';
+  /** With `offered`: which answer of the reading it is. `missing` asks for what the agent did not give. */
+  offered?: DecisionSelection['offered'];
+  label: string;
+  /** What the agent gets for it, without the name of its question. */
+  says: string;
+  /** Set when it asks for a second press, with these reasons and its words on the card. */
+  once?: Once;
+  /** An ask that no plan has read, and the answer can count as a yes to it. The rules miss what some of those set off, so it is chosen first, and Send sends it. */
+  unread?: true;
+  /** It says that the person sent the text that the question brings, so that text can be changed first. */
+  sent?: true;
+}
+
 export interface RowModel {
   index: number;
   /** The number the agent gave the item, used in the reply ("2. Answer: ..."). */
   number: number;
+  /** False when the agent gave it none. Then the card shows none either, because the agent would not know it. */
+  numbered: boolean;
   ask: string;
   context: string | null;
+  /** What the agent wrote near it that belongs to no ask. */
+  beside?: string;
   defaultAction: string;
   hasDefault: boolean;
   reversible: boolean;
@@ -53,10 +85,11 @@ export interface RowModel {
   /** With nothing to agree with: why the agent waits, or what it does by itself. */
   note: DefaultNote | null;
   /**
-   * What one press can answer, the first one first: the default, whatever it does, then "Done" where the ask names
-   * something to do, then a yes to the ask. Empty where only words fit.
+   * What one press can answer, the first one first: the default, whatever it does, then the answers that the plan read
+   * in the message. Without a reading "Done", where the ask names something to do, and then a yes to the ask. Empty
+   * where only words fit.
    */
-  presses: ('default' | 'approve' | 'done')[];
+  presses: Press[];
   /**
    * One press can take its default together with the others: it can be undone, or nothing happens by it. Not for an ask
    * that only points at an earlier message, which the card does not show.
@@ -69,15 +102,25 @@ export interface RowModel {
   revision: string | null;
   /** When the person said "Not now" to it, or told the agent to wait, unless something else has happened to it since. */
   heldAt?: string;
-  /** The person moved it to another day in their own words. It is still open, and stands under that day. */
+  /** The person moved it to another day, in their own words or with "Not now". It is still open, and stands under that day. */
   moved?: Needed;
-  /** What the picked plan read of this item. */
-  reading?: NeedsOperatorItem['reading'];
+  /** What the picked plan read of this item, and the name of that reading. */
+  reading?: AskItem;
+  readingId?: string;
+  /** An earlier message of the conversation asks for it, and the newest one does not. */
+  askedBefore?: NeedsOperatorItem['askedBefore'];
 }
 
 export interface RowDraft {
   choice: DecisionChoice | null;
   text: string;
+  /** With `offered`: which answer was chosen, and what it said then. One that says something else by now goes nowhere. */
+  offered?: DecisionSelection['offered'];
+  says?: string;
+  /** With `hold`: the day on which the person comes back to it, or null for none. */
+  until?: string | null;
+  /** The agent's text for somebody, as the person changed it. */
+  changed?: string;
   /**
    * Server `answeredAt` observed when this row was first staged or reopened (`null` if unanswered).
    * Preserved across live SSE refreshes and reloads so stale drafts never silently overwrite a
@@ -100,7 +143,7 @@ export interface RowDraft {
   baseContext?: string;
 }
 
-export type RowStaleReason = 'revision' | 'default_changed' | 'ask_changed' | null;
+export type RowStaleReason = 'revision' | 'default_changed' | 'ask_changed' | 'answers_changed' | null;
 
 export interface DecisionDraft {
   /** The ask this draft was written against. Choices for an older ask are thrown away; everything typed is kept, as the note. */
@@ -149,19 +192,37 @@ export function withoutAgain(draft: DecisionDraft): DecisionDraft {
   return rest;
 }
 
-/** Whether an answer in the person's own words is being written for an item, and no other choice took its place. */
-const isWritten = (row: RowDraft) => (row.choice === 'override' || row.choice === null) && row.text.trim() !== '';
+/** What the person wrote for an item: an answer in their own words, when no other choice took its place, and a text of the agent as they changed it. */
+const written = ({ choice, text, changed }: RowDraft): string[] =>
+  [choice === 'override' || choice === null ? text : '', changed ?? ''].filter((words) => words.trim() !== '');
 
-/** Everything typed for a card, piece by piece: each answer in the person's own words, with the number of its item when there are several, and then the note. */
-const typedPieces = ({ rows, note }: Pick<DecisionDraft, 'rows' | 'note'>, items: readonly Pick<NeedsOperatorItem, 'itemNumber'>[]): string[] => [
-  ...Object.entries(rows).filter(([, row]) => isWritten(row))
-    .map(([index, { text }]) => (items.length > 1 ? `${items[Number(index)]?.itemNumber ?? Number(index) + 1}. ${text}` : text)),
+/** The number that each question of a card shows, or null where it shows none. */
+type Numbers = readonly (number | null)[];
+/** Everything typed for a card, piece by piece: what was written for each item, with its number when there are several, and then the note. */
+const typedPieces = ({ rows, note }: Pick<DecisionDraft, 'rows' | 'note'>, numbers: Numbers): string[] => [
+  ...Object.entries(rows).flatMap(([index, row]) => {
+    const number = numbers[Number(index)];
+    return written(row).map((words) => (numbers.length > 1 && number !== null ? `${number ?? Number(index) + 1}. ${words}` : words));
+  }),
   note,
 ].filter(Boolean);
 /** The same as one text. */
 const typedText = (...typed: Parameters<typeof typedPieces>): string => typedPieces(...typed).join('\n');
 
 export const EMPTY_ROW: RowDraft = { choice: null, text: '' };
+
+/** Whether anything is chosen or typed for an item. */
+export const holdsWork = (row: RowDraft | undefined): boolean =>
+  Boolean(row && (row.choice !== null || row.text.trim() !== '' || row.changed !== undefined));
+
+/** Whether all there is of an item is a text for somebody, as the person changed it. Nothing is chosen for that yet. */
+const holdsOnlyAText = ({ changed, choice, text }: RowDraft = EMPTY_ROW): boolean => changed !== undefined && choice === null && text.trim() === '';
+
+/** What a notice calls one question among several: by its number, or by its first words when the agent gave it none. */
+function rowName({ number, numbered, ask }: Pick<RowModel, 'number' | 'numbered' | 'ask'>): string {
+  if (numbered) return `Question ${number}`;
+  return `“${ask.length > 48 ? `${ask.slice(0, 47).replace(/\s+\S*$/, '')}…` : ask}”`;
+}
 
 export function emptyDraft(askMessageId: string | null): DecisionDraft {
   return { askMessageId, rows: {}, reopened: [], note: '' };
@@ -189,6 +250,7 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
       text: typeof entry.text === 'string' ? entry.text : '',
       answeredAt: typeof entry.answeredAt === 'string' ? entry.answeredAt : '',
       ...(entry.by === 'words' && { by: 'words' as const }),
+      ...(entry.whose === 'agent' && { whose: 'agent' as const }),
       ...(entry.onItsWay && { onItsWay: entry.onItsWay }),
     };
   }
@@ -229,8 +291,11 @@ export function rowRevision(
   return row.revision !== undefined ? row.revision : (row.answered?.answeredAt ?? null);
 }
 
-/** Whether the person's own words settled it. What they choose or type for it here counts more, so the two are no conflict. */
+/** Whether words settled it that somebody wrote. What the person chooses or types for it here counts more, so the two are no conflict. */
 export const settledByWords = (row: Pick<RowModel, 'answered'>): boolean => row.answered?.by === 'words';
+
+/** Whether the agent settled it, with something it wrote later. The person has not answered it then. */
+export const settledByAgent = (row: Pick<RowModel, 'answered'>): boolean => settledByWords(row) && row.answered?.whose === 'agent';
 
 /** What an answer says about the default of its row. */
 type RowDefault = Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own' | 'sensitive'>>;
@@ -251,36 +316,63 @@ export function rowContextText(row: Partial<Pick<RowModel, 'context'>>): string 
   return (row.context ?? '').trim();
 }
 
+/** The words of an answer as far as they count: `"Yes."` and `yes` are the same. */
+const bare = (words: string): string => words.toLowerCase().replace(/["'\u2018-\u201f\u00ab\u00bb]/g, '').replace(/\s+/g, ' ').replace(/[\s.,;:!]+$/, '').trim();
+
+/** Whether "Not now" stands on a question. Nothing waits for an offer, so there is nothing to put off. */
+const putsOff = (reading: AskItem | undefined): boolean => reading?.kind !== 'offer';
+/** Whether an answer of the agent is what that button does. */
+const saysNotNow = ({ says }: AskItem['answers'][number]): boolean => bare(says) === 'not now';
+
+/** The answers that the plan read in the message, the default first. One that says the same as the default or as "Not now" has no button of its own. */
+function readPresses(reading: AskItem): Press[] {
+  const { answers, brings, missing } = reading;
+  const byDefault = reading.default;
+  const press = (offered: Press['offered'], label: string, sent?: true): Press => {
+    const { says, effect, confirm } = offeredPress(reading, offered)!;
+    return {
+      choice: 'offered', offered, label, says,
+      // The rules can know of one that the plan calls harmless. Then nobody can say which of the two it is.
+      ...(confirm && { once: effect === 'outside' || effect === 'final' ? effect : 'unsure' }),
+      ...(sent && { sent }),
+    };
+  };
+  const again = ({ asDefault, says, confirm }: AskItem['answers'][number]) =>
+    byDefault !== null && confirm === byDefault.confirm && (asDefault === true || bare(says) === bare(byDefault.does));
+  return [
+    ...(byDefault ? [press('default', APPROVE_DEFAULT)] : []),
+    ...answers.flatMap((answer, place) => (again(answer) || (putsOff(reading) && saysNotNow(answer)) ? [] : [press(place, answer.label, brings.some(({ what }) => what === 'message') ? answer.sent : undefined)])),
+    ...(missing ? [press('missing', `Ask for the ${BROUGHT_NAMES[missing.what]}`)] : []),
+  ];
+}
+
 function describeItem(
-  card: Pick<InboxCard, 'kind' | 'items' | 'metadata'>,
+  card: Pick<InboxCard, 'kind' | 'items' | 'metadata' | 'askReading'>,
   item: NeedsOperatorItem,
   index: number,
   answered: StoredAnswer | null,
   revision: string | null
 ): RowModel {
+  const { reading } = item;
   const defaultAction = item.hasDefault ? proposedDefaultAction(item.defaultAction) : '';
   const hasDefault = Boolean(defaultAction);
   const reversible = hasDefault && item.reversible;
-  const own = item.reading ? null : ownDefault(item);
+  const own = reading ? null : ownDefault(item);
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const pointsBack = isImplicitReferenceApproval(item.ask);
   const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
   const canDo = !pointsBack && !isPlainQuestion(item.ask) && (!sensitive || !stepAsksForWords(item.ask));
   const wantsWords = !yesNo && !canDo;
-  const undoable = (reversible || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
-  const presses: RowModel['presses'] = [];
-  if (own && !isOwnPlan({ own, sensitive })) presses.push('default');
-  else if (hasDefault || own) presses.push(undoable ? 'default' : 'approve');
-  // Every ask that names something to do gets "Done", first before a bare "Approve" (or "Go ahead") without a concrete default.
-  if (canDo) presses.push('done');
-  if (yesNo && !hasDefault) presses.push('approve');
+  const undoable = ((reversible && !item.onceMore) || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
   const moved = item.needed?.saidBy === 'person' ? item.needed : null;
-  return {
+  const row: RowModel = {
     index,
-    number: item.itemNumber ?? index + 1,
+    number: shownNumber(item, index) ?? index + 1,
+    numbered: shownNumber(item, index) !== null,
     ask: item.ask,
     context: item.context?.trim() ? item.context.trim() : null,
+    ...(item.beside?.trim() && { beside: item.beside.trim() }),
     defaultAction,
     hasDefault,
     reversible,
@@ -288,19 +380,34 @@ function describeItem(
     proposal: !hasDefault ? 'none' : undoable ? 'will' : 'needs_approval',
     own,
     note: hasDefault || own ? null : readDefaultNote(item.defaultNote),
-    presses: item.reading ? [] : presses,
-    safe: undoable && !item.reading && !moved,
+    presses: reading ? readPresses(reading) : [],
+    safe: (reading ? reading.default !== null && !reading.default.confirm : undoable) && !moved,
     sensitive,
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null, needed: item.needed ?? null },
     answered,
     revision,
     ...(moved && { moved }),
-    ...(item.reading && { reading: item.reading }),
+    ...(reading && { reading, readingId: card.askReading?.id }),
+    ...(item.askedBefore && { askedBefore: item.askedBefore }),
   };
+  if (reading) return row;
+  const press = (choice: 'default' | 'approve' | 'done', unsure: boolean, unread = false) => {
+    const says = choiceWords(row, { choice, awaitOperator: choice === 'approve' && sensitive });
+    row.presses.push({ choice, label: choiceLabel(choice, row), says, ...(unsure ? { once: 'unsure' as const } : unread && { unread }) });
+  };
+  // Nobody can tell what an earlier message holds that the ask only points at.
+  const unsure = !sensitive && (pointsBack || (item.onceMore ?? (hasDefault && !reversible)));
+  if (own && !isOwnPlan(row)) press('default', !own.rests);
+  else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
+  // Whatever names something to do has "Done". Where a yes would fit too, nobody knows whose step it is, and the agent may
+  // take it for that yes, so there it is chosen first as well.
+  if (canDo) press('done', Boolean(item.confirmDone), yesNo);
+  if (yesNo && !hasDefault) press('approve', unsure, true);
+  return row;
 }
 
 /** One model per item of the card: what it asks, what the agent proposes, what can be chosen. */
-export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'metadata'>): RowModel[] {
+export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'metadata' | 'askReading'>): RowModel[] {
   const answered = readAnswered(card);
   const revisions = readRevisions(card);
   const held = readRevisions(card, 'held');
@@ -313,22 +420,86 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
 }
 
 /** The choices a row offers, in display order. Only what the server will accept. */
-export const choicesFor = ({ presses }: Pick<RowModel, 'presses'>): DecisionChoice[] => [...presses, 'override', 'hold'];
+export const choicesFor = ({ presses, reading }: Pick<RowModel, 'presses' | 'reading'>): DecisionChoice[] =>
+  [...presses.map(({ choice }) => choice), 'override', ...(putsOff(reading) ? ['hold' as const] : [])];
+
+/** Not now. The person comes back to it on this day, such as "2026-12-29", or says none. */
+export interface NotNow {
+  choice: 'hold';
+  until: string | null;
+}
+
+/** All that a row can be answered with: a press, words of one's own, or not now. */
+export type Answer = Press | NotNow | 'override';
+
+export const isNotNow = (answer: Answer): answer is NotNow => answer !== 'override' && answer.choice === 'hold';
+
+/** Names an answer among those of its row. */
+export const answerKey = (answer: Answer): string =>
+  answer === 'override' ? answer : isNotNow(answer) || answer.offered === undefined ? answer.choice : `${answer.choice}:${answer.offered}`;
+
+/** Whether one press can send it, where the question is the only one. Everything else is chosen first, and sent with a second press. */
+export const goesAtOnce = (answer: Answer): boolean => answer !== 'override' && (isNotNow(answer) || (!answer.once && !answer.unread));
+
+/**
+ * Whether the words on its button leave out some of what the agent gets. Then those stand below it. "Done" says all there is,
+ * unless the agent asked for a word of its own.
+ */
+export const saysMore = ({ choice, label, says, offered, sent }: Press): boolean =>
+  choice === 'done' ? says.includes('"') : typeof offered === 'number' && !sent && bare(label) !== bare(says);
+
+/** The press that takes the default of a row. */
+export const defaultPress = ({ presses }: Pick<RowModel, 'presses'>): Press | undefined =>
+  presses.find(({ choice, offered }) => choice === 'default' || offered === 'default');
+
+/** The press that a draft chose, as long as the row still has it and it still says the same. */
+export const chosenPress = ({ presses }: Partial<Pick<RowModel, 'presses'>>, entry: RowDraft | undefined): Press | undefined =>
+  presses?.find(({ choice, offered, says }) => choice === entry?.choice && offered === entry.offered && (choice !== 'offered' || says === entry.says));
+
+/** Whether a chosen answer is no longer there, because the agent or the plan offers others by now. */
+const isPressGone = (row: Partial<Pick<RowModel, 'presses'>>, entry: RowDraft | undefined): boolean =>
+  Boolean(row.presses && entry?.choice && entry.choice !== 'override' && entry.choice !== 'hold' && !chosenPress(row, entry));
+
+/** What a draft keeps of a chosen answer. */
+export const chosenAs = (answer: Press | NotNow): Pick<RowDraft, 'choice' | 'offered' | 'says' | 'until'> => {
+  if (isNotNow(answer)) return { choice: 'hold', until: answer.until };
+  const { choice, offered, says } = answer;
+  return choice === 'offered' ? { choice, offered, says } : { choice };
+};
+
+/** The day of a "Not now", as far as a draft or a message has one. */
+const untilOf = ({ choice, until }: Pick<RowDraft, 'choice' | 'until'>): Pick<RowDraft, 'until'> =>
+  choice === 'hold' && until !== undefined ? { until } : {};
 
 /** A step of the person whose default does something later by itself. Agreeing with it leaves the step open, as with every plan for one. */
 const isOwnPlan = ({ own, sensitive }: RowDefault): boolean => Boolean(sensitive && own && !own.rests);
 
-/** What a choice is called on its row. Every default is approved by the same words. */
-export function choiceLabel(choice: DecisionChoice, row: Pick<RowModel, 'hasDefault' | 'own' | 'sensitive' | 'requiresAnswer'>): string {
-  if (choice === 'default' || (choice === 'approve' && (row.hasDefault || isOwnPlan(row)))) return 'Approve default';
+/** Every default is approved by the same words. */
+const APPROVE_DEFAULT = 'Approve default';
+
+/** What a choice is called on its row. An answer that was read has the agent's own words, on its press. */
+export function choiceLabel(
+  choice: DecisionChoice,
+  row: Pick<RowModel, 'hasDefault' | 'own' | 'sensitive' | 'requiresAnswer' | 'presses' | 'reading'>
+): string {
+  if (choice === 'default' || (choice === 'approve' && (row.hasDefault || isOwnPlan(row)))) return APPROVE_DEFAULT;
   // Beside "Approve default" a bare "Approve" could be read as the same thing.
   if (choice === 'approve') return row.own ? 'Go ahead' : 'Approve';
-  if (choice === 'override') return row.hasDefault || (row.own && !row.requiresAnswer) ? 'Something else' : 'Answer';
+  if (choice === 'override') {
+    const { reading } = row;
+    // With an answer to choose, one's own words are something else than that.
+    const other = !reading ? row.hasDefault || (row.own && !row.requiresAnswer)
+      : reading.open ? reading.default !== null && !reading.default.waits
+        : row.presses.some(({ offered }) => offered !== 'missing');
+    return other ? 'Something else' : 'Answer';
+  }
   return { done: 'Done', hold: 'Not now', offered: 'Answer' }[choice];
 }
 
 /** What the person told the agent, on the line of an answered item. */
-export function answerWords({ choice, text }: Pick<StoredAnswer, 'choice' | 'text'>): string {
+export function answerWords({ choice, text, whose }: Pick<StoredAnswer, 'choice' | 'text' | 'whose'>, reading?: AskItem): string {
+  if (whose === 'agent') return `The agent wrote: ${plainWords(text)}`;
+  if (choice === 'offered' && text && text === reading?.default?.says) return 'You approved the default';
   if (choice === 'override' || choice === 'offered') return text ? `You said: ${plainWords(text)}` : 'You answered';
   return { default: 'You approved the default', approve: 'You approved', done: 'You did it', hold: 'You said not now' }[choice];
 }
@@ -338,6 +509,11 @@ const ONLY_ANSWERS = /^(?:yes|yep|no|nope|ok(?:ay)?|sure|both|neither|either|opt
 
 /** The line under an ask that says what the agent does next: a lead, and its own words after it. */
 export function proposalLine(row: RowModel): { lead: string; text: string | null } {
+  if (row.reading) {
+    const { kind, default: byDefault } = row.reading;
+    if (byDefault) return { lead: 'Default:', text: byDefault.does };
+    return { lead: kind === 'offer' ? 'An offer of the agent. Nothing waits for it.' : 'Nothing happens until you answer.', text: null };
+  }
   if (row.own) return { lead: 'Default:', text: row.own.text };
   if (row.proposal === 'none') {
     const waits = row.sensitive ? 'The agent waits for you' : 'The agent waits for your answer';
@@ -365,6 +541,21 @@ export function rowDue(row: Pick<RowModel, 'deadline'>, nowMs = Date.now(), time
   if (!when) return null;
   const due = formatWhenChip(when, nowMs, timeZone);
   return due.ms === null ? null : due;
+}
+
+/** The same moment as the agent wrote it, "18:30 in Istanbul", when that clock shows another time than the viewer's. */
+export function agentsTime({ deadline: { deadlineAt, deadlinePkt, needed } }: Pick<RowModel, 'deadline'>): string | null {
+  // Another moment counts by now, and those words name the old one.
+  if (needed && Date.parse(needed.at ?? '') !== Date.parse(deadlineAt ?? '')) return null;
+  // Dusk writes a day and a clock itself where it cannot use the words of the agent.
+  if (/^\d{4}-\d{2}-\d{2}\b/.test(deadlinePkt ?? '')) return null;
+  const clock = deadlinePkt?.match(/\b(\d{1,2}):(\d{2})(?:\s*([ap])\.?m\b)?|\b(\d{1,2})\s*([ap])\.?m\b/i);
+  if (!clock || !deadlineAt) return null;
+  const half = (clock[3] ?? clock[5])?.toLowerCase();
+  const said = Number(clock[1] ?? clock[4]);
+  const hour = half ? (said % 12) + (half === 'p' ? 12 : 0) : said;
+  if (localClock(deadlineAt) === `${String(hour).padStart(2, '0')}:${clock[2] ?? '00'}`) return null;
+  return deadlinePkt!.replace(/^today\s+/i, '').replace(/(\d(?:\s*[aApP]\.?[mM]\.?)?)\s+(\p{Lu}\p{Ll}[\p{L} ]*?)(?:\s+time)?$/u, '$1 in $2');
 }
 
 /** "Tue 29 Dec", or "Tue 29 Dec, 09:30" where they named a time. A day alone is a date on a calendar, the same in every zone. */
@@ -405,9 +596,7 @@ export function isRowAskStale(
   entry: RowDraft | undefined,
   isReopened = false
 ): boolean {
-  const hasEdits =
-    isReopened || Boolean(entry && (entry.choice !== null || entry.text.trim().length > 0));
-  if (!hasEdits) return false;
+  if (!isReopened && !holdsWork(entry)) return false;
   const currentAsk = rowAskText(row);
   if (!currentAsk) return false;
   if (entry?.baseAsk === undefined) return true;
@@ -424,16 +613,17 @@ export function isRowAskStale(
  * - `'revision'`: server answer/deferral revision changed since staging/reopening (or legacy draft).
  * - `'default_changed'`: proposed default changed since `'approve'`/`'default'` was staged.
  * - `'ask_changed'`: question text changed or shifted since staging/reopening (or legacy draft lacking `baseAsk`).
+ * - `'answers_changed'`: the question no longer has the answer that was chosen, in the words it had then.
  */
 export function rowDraftStaleReason(
   row: Pick<RowModel, 'answered'> &
-    RowDefault & Partial<Pick<RowModel, 'ask' | 'context'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): RowStaleReason {
-  const hasEdits =
-    isReopened || Boolean(entry && (entry.choice !== null || entry.text.trim().length > 0));
-  if (!hasEdits) return null;
+  if (!isReopened && !holdsWork(entry)) return null;
+  // Their own answer is on its way, and the text stays with the question.
+  if (row.answered?.onItsWay && holdsOnlyAText(entry)) return null;
   const currentRevision = rowRevision(row);
   // Legacy drafts (saved before `baseAnsweredAt` existed) have unknown provenance (`null`),
   // so any server answer or revision triggers a conflict instead of silently adopting it.
@@ -441,7 +631,7 @@ export function rowDraftStaleReason(
   if (currentRevision !== baseRevision && !settledByWords(row)) return 'revision';
   if (isRowDefaultStale(row, entry)) return 'default_changed';
   if (isRowAskStale(row, entry, isReopened)) return 'ask_changed';
-  return null;
+  return isPressGone(row, entry) ? 'answers_changed' : null;
 }
 
 /**
@@ -451,7 +641,7 @@ export function rowDraftStaleReason(
  */
 export function isRowDraftStale(
   row: Pick<RowModel, 'answered'> &
-    RowDefault & Partial<Pick<RowModel, 'ask' | 'context'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): boolean {
@@ -465,7 +655,7 @@ export function isPending(row: RowModel, draft: DecisionDraft): boolean {
   return (
     row.answered === null ||
     reopened ||
-    (settledByWords(row) && Boolean(entry && (entry.choice !== null || entry.text.trim()))) ||
+    (settledByWords(row) && holdsWork(entry)) ||
     isRowDraftStale(row, entry, reopened)
   );
 }
@@ -482,14 +672,60 @@ export function openedByWords(draft: DecisionDraft, before: RowModel[], now: Row
   const rows = { ...draft.rows };
   for (const row of opened) {
     const entry = rows[row.index];
-    if (entry?.choice || entry?.text.trim()) rows[row.index] = { ...entry, baseAnsweredAt: rowRevision(row) };
+    if (entry && holdsWork(entry)) rows[row.index] = { ...entry, baseAnsweredAt: rowRevision(row) };
     else delete rows[row.index];
   }
   return { ...draft, rows, reopened: draft.reopened.filter((index) => !opened.some((row) => row.index === index)) };
 }
 
+/**
+ * The draft where a text for somebody goes along with its open question, as the person changed it. A "Not now" to that, here or in
+ * another window, is no reason to look at the text again.
+ */
+export function withOpenTexts(draft: DecisionDraft, rows: RowModel[]): DecisionDraft {
+  const behind = rows.filter((row) => {
+    const entry = draft.rows[row.index];
+    return holdsOnlyAText(entry) && row.answered === null && (entry.baseAnsweredAt ?? null) !== rowRevision(row);
+  });
+  if (behind.length === 0) return draft;
+  return { ...draft, rows: { ...draft.rows, ...Object.fromEntries(behind.map((row) => [row.index, { ...draft.rows[row.index], baseAnsweredAt: rowRevision(row) }])) } };
+}
+
 export function pendingRows(rows: RowModel[], draft: DecisionDraft): RowModel[] {
   return rows.filter((row) => isPending(row, draft));
+}
+
+/** The questions that count as open: those of the newest message, and what an earlier one asked for only once nothing else is left. */
+export function askedNow<Row extends Pick<RowModel, 'askedBefore'>>(pending: Row[]): Row[] {
+  const newest = pending.filter(({ askedBefore }) => !askedBefore);
+  return newest.length > 0 ? newest : pending;
+}
+
+/**
+ * What stands in the reply box for the open questions of a card with several: a line that begins with the number of one is for
+ * that one, as the server takes it. Where two questions have the same number, it says too little.
+ */
+export function linesFor(rows: RowModel[], draft: DecisionDraft): ReadonlyMap<number, string> {
+  const lines = new Map<number, string>();
+  const shown = rows.map((row) => row.numbered ? row.number : null);
+  for (const line of draft.note.split('\n')) {
+    const answer = numberedAnswer(line, shown, 'note');
+    if (answer && isPending(rows[answer.index], draft)) lines.set(rows[answer.index].index, answer.words);
+  }
+  return lines;
+}
+
+/** The draft where a button lets go of each question that has a line in the reply box. Without the line it stays that way. */
+export function withLinesFirst(rows: RowModel[], draft: DecisionDraft): DecisionDraft {
+  const chosen = [...linesFor(rows, draft).keys()].filter((index) => draft.rows[index]?.choice);
+  if (chosen.length === 0) return draft;
+  const next = { ...draft.rows };
+  for (const index of chosen) {
+    const { offered: _, says: __, until: ___, ...rest } = next[index];
+    if (holdsWork({ ...rest, choice: null })) next[index] = { ...rest, choice: null };
+    else delete next[index];
+  }
+  return { ...draft, rows: next };
 }
 
 /** Pending rows whose default is safe to accept in one click. */
@@ -507,35 +743,32 @@ export function canTakeAllDefaults(rows: RowModel[], draft: DecisionDraft): bool
  * Resolves a stale per-row conflict when the operator clicks "Review latest":
  * - When another tab saved a confirmed answer (`row.answered !== null`), drops the stale draft
  *   for that row and collapses it back to the confirmed answer.
- * - When the staged `'approve'`/`'default'` proposal changed (`isRowDefaultStale`), clears the
- *   stale choice (and drops the row if no override text was typed) so the operator consciously
- *   re-selects against the latest proposal.
+ * - When the staged proposal, the question or the chosen answer changed, clears the stale choice
+ *   (and drops the row if nothing was typed) so the operator consciously chooses again.
  * - When another tab deferred the item (`row.answered === null`) without changing the proposal,
  *   clears the reopened/stale flag and syncs `baseAnsweredAt` to `row.revision` so Send re-enables.
  */
 export function applyReviewLatestToDraft(
   row: Pick<RowModel, 'index' | 'answered'> &
-    RowDefault & Partial<Pick<RowModel, 'ask' | 'context'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses'>> & { revision?: string | null },
   draft: DecisionDraft
 ): DecisionDraft {
   const index = row.index;
   const wasReopened = draft.reopened.includes(index);
   const nextReopened = draft.reopened.filter((n) => n !== index);
   const existing = draft.rows[String(index)];
-  const defaultStale = isRowDefaultStale(row, existing);
-  const askStale = isRowAskStale(row, existing, wasReopened);
+  const chooseAgain = isRowDefaultStale(row, existing) || isRowAskStale(row, existing, wasReopened) || isPressGone(row, existing);
   const currentAsk = rowAskText(row);
   if (
     row.answered !== null ||
     !existing ||
-    (existing.choice === null && existing.text.trim() === '') ||
-    ((defaultStale || askStale) && existing.text.trim() === '')
+    ((chooseAgain || existing.choice === null) && !holdsWork({ ...existing, choice: null }))
   ) {
     const rest = { ...draft.rows };
     delete rest[String(index)];
     return { ...draft, rows: rest, reopened: nextReopened };
   }
-  if (defaultStale || askStale) {
+  if (chooseAgain) {
     const currentContext = rowContextText(row);
     return {
       ...draft,
@@ -544,6 +777,7 @@ export function applyReviewLatestToDraft(
         [String(index)]: {
           choice: null,
           text: existing.text,
+          ...(existing.changed !== undefined && { changed: existing.changed }),
           baseAnsweredAt: rowRevision(row),
           ...(currentAsk ? { baseAsk: currentAsk } : {}),
           baseContext: currentContext,
@@ -574,9 +808,7 @@ export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): Deci
   for (const row of safeDefaultRows(rows, draft)) {
     const current = next[String(row.index)];
     if (current?.choice) continue;
-    const isReopened = draft.reopened.includes(row.index);
-    const hasLegacyDraft =
-      isReopened || Boolean(current && (current.choice !== null || current.text.trim().length > 0));
+    const hasLegacyDraft = draft.reopened.includes(row.index) || holdsWork(current);
     const baseAnsweredAt =
       current?.baseAnsweredAt !== undefined
         ? current.baseAnsweredAt
@@ -587,11 +819,13 @@ export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): Deci
       current?.baseAsk !== undefined ? current.baseAsk : hasLegacyDraft ? undefined : rowAskText(row);
     const baseContext =
       current?.baseContext !== undefined ? current.baseContext : hasLegacyDraft ? undefined : rowContextText(row);
+    const press = defaultPress(row)!;
     next[String(row.index)] = {
-      choice: 'default',
+      ...chosenAs(press),
       text: current?.text ?? '',
+      ...(current?.changed !== undefined && { changed: current.changed }),
       baseAnsweredAt,
-      baseDefaultAction: rowDefaultAction(row),
+      ...(press.choice === 'default' && { baseDefaultAction: rowDefaultAction(row) }),
       ...(baseAsk !== undefined ? { baseAsk } : {}),
       ...(baseContext !== undefined ? { baseContext } : {}),
     };
@@ -606,62 +840,49 @@ export interface BuiltSelections {
 }
 
 /**
- * The decisions to send, from the draft. A `default` or an `approve` always carries the exact
- * proposal the operator saw, so the server can refuse it if the agent changed its mind since.
- * A choice the row does not offer is dropped: it can only come from a stale stored draft.
+ * One answer to send, with all that the person saw of its question, so the server can refuse it if that changed since.
+ * A `default` or an `approve` always carries the exact proposal. An answer that asks for a second press got one: the
+ * card shows what it does, and sends only what stood there then.
  */
+export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft): DecisionSelection {
+  const { index } = row;
+  const entry = draft.rows[String(index)];
+  const seen = {
+    expectedAsk: entry?.baseAsk ?? rowAskText(row),
+    expectedContext: entry?.baseContext ?? rowContextText(row),
+    // What the person says here counts more than their earlier words that settled it.
+    expectedPriorAnsweredAt: settledByWords(row) ? rowRevision(row)
+      : entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt
+        : draft.reopened.includes(index) || holdsWork(entry) ? null : rowRevision(row),
+  };
+  if (answer === 'override') return { index, choice: answer, overrideText: entry?.text.trim(), ...seen };
+  if (isNotNow(answer)) return { index, choice: 'hold', until: answer.until, ...seen };
+  const { choice, offered, once, sent } = answer;
+  if (choice === 'offered') {
+    const changed = sent && entry?.changed?.trim();
+    return { index, choice, offered, reading: row.readingId, ...(once && { confirmed: true }), ...(changed && { overrideText: changed }), ...seen };
+  }
+  if (choice === 'done') return { index, choice, ...(once && { confirmed: true }), ...seen };
+  const proposal = (entry?.choice === choice ? entry.baseDefaultAction : undefined) ?? rowDefaultAction(row, choice);
+  return { index, choice, ...(choice === 'approve' && row.sensitive && { awaitOperator: true }), expectedDefaultAction: proposal, ...seen };
+}
+
+/** The decisions to send, from the draft. A choice the row does not offer is dropped: it can only come from a stale draft. */
 export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSelections {
-  const multi = rows.length > 1;
   const selections: DecisionSelection[] = [];
   const problems: BuiltSelections['problems'] = [];
   for (const row of rows) {
     if (!isPending(row, draft)) continue;
     const entry = draft.rows[String(row.index)];
-    if (!entry?.choice) continue;
-    if (!choicesFor(row).includes(entry.choice)) continue;
-    const expectedPriorAnsweredAt = settledByWords(row) ? rowRevision(row) : (entry.baseAnsweredAt ?? null);
-    const expectedAsk = entry.baseAsk !== undefined ? entry.baseAsk : rowAskText(row);
-    const expectedContext =
-      entry.baseContext !== undefined ? entry.baseContext : rowContextText(row);
-    if (entry.choice === 'override') {
-      const text = entry.text.trim();
-      if (!text) {
-        problems.push({ index: row.index, number: row.number, message: multi ? `Question ${row.number} needs your answer` : 'Write your answer first' });
-        continue;
-      }
-      selections.push({
-        index: row.index,
-        choice: 'override',
-        overrideText: text,
-        expectedAsk,
-        expectedContext,
-        expectedPriorAnsweredAt,
-      });
-    } else if (entry.choice === 'approve' && row.sensitive) {
-      selections.push({
-        index: row.index,
-        choice: 'approve',
-        awaitOperator: true,
-        expectedDefaultAction: isOwnPlan(row) ? (entry.baseDefaultAction ?? rowDefaultAction(row, 'approve')) : '',
-        expectedAsk,
-        expectedContext,
-        expectedPriorAnsweredAt,
-      });
-    } else if (entry.choice === 'default' || entry.choice === 'approve') {
-      selections.push({
-        index: row.index,
-        choice: entry.choice,
-        expectedDefaultAction:
-          entry.baseDefaultAction !== undefined
-            ? entry.baseDefaultAction
-            : rowDefaultAction(row, entry.choice),
-        expectedAsk,
-        expectedContext,
-        expectedPriorAnsweredAt,
-      });
-    } else {
-      selections.push({ index: row.index, choice: entry.choice, expectedAsk, expectedContext, expectedPriorAnsweredAt });
-    }
+    const answer: Answer | undefined = entry?.choice === 'override' ? 'override'
+      : entry?.choice === 'hold' && choicesFor(row).includes('hold') ? { choice: 'hold', until: entry.until ?? null } : chosenPress(row, entry);
+    if (!answer) continue;
+    const lacks = answer === 'override' ? !entry.text.trim() && ['your answer', 'Write your answer first']
+      // It was chosen some days ago.
+      : isNotNow(answer) ? answer.until !== null && answer.until < tomorrowLocalDate() && ['a later day', 'Pick a later day first']
+        : answer.sent && entry.changed?.trim() === '' && ['the text that you sent', 'Write the text that you sent first'];
+    if (lacks) problems.push({ index: row.index, number: row.number, message: rows.length > 1 ? `${rowName(row)} needs ${lacks[0]}` : lacks[1] });
+    else selections.push(selectionFor(row, answer, draft));
   }
   return { selections, problems };
 }
@@ -670,9 +891,9 @@ interface ConflictedDraft {
   currentDraft: DecisionDraft;
   previousDraft?: DecisionDraft | null;
   submittedDecisions?: DecisionSelection[];
-  /** The items it answers, for their numbers. */
-  submittedItems?: readonly Pick<NeedsOperatorItem, 'itemNumber'>[];
-  refreshedCard: Pick<InboxCard, 'kind' | 'status' | 'askMessageId' | 'items' | 'metadata'>;
+  /** The numbers of the questions it answers. */
+  submittedNumbers?: Numbers;
+  refreshedCard: Pick<InboxCard, 'kind' | 'status' | 'askMessageId' | 'items' | 'metadata' | 'askReading'>;
 }
 
 /**
@@ -685,18 +906,24 @@ interface ConflictedDraft {
  *   the ask changed, the card closed, or another window answered that item.
  */
 export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): DecisionDraft {
-  const { currentDraft, previousDraft, submittedDecisions = [], submittedItems, refreshedCard } = args;
+  const { currentDraft, previousDraft, submittedDecisions = [], submittedNumbers, refreshedCard } = args;
   const askMessageId = refreshedCard.askMessageId ?? null;
   const sameAsk = !previousDraft || (previousDraft.askMessageId ?? null) === askMessageId;
   const rows = rowsThatStillFit({ ...args, submittedDecisions: sameAsk ? submittedDecisions : [] });
-  const placeless = (typed: DecisionDraft['rows']) =>
-    Object.fromEntries(Object.entries(typed).filter(([index, { text }]) => rows[index]?.text.trim() !== text.trim()));
+  /** What was typed, without what its row still holds. */
+  const placeless = (typed: DecisionDraft['rows']): DecisionDraft['rows'] => Object.fromEntries(Object.entries(typed).map(([index, row]) => {
+    const kept = rows[index];
+    const text = kept?.text.trim() === row.text.trim() ? '' : row.text;
+    return [index, { ...row, text, changed: kept?.changed?.trim() === row.changed?.trim() ? undefined : row.changed }];
+  }));
 
-  const refused = Object.fromEntries(submittedDecisions.map(({ index, choice, overrideText = '' }) => [index, { choice, text: overrideText }]));
-  const itemsThen = submittedItems ?? refreshedCard.items;
+  const refused = Object.fromEntries(submittedDecisions.map(({ index, choice, overrideText = '' }) =>
+    [index, { ...previousDraft?.rows[index], choice, ...(choice !== 'offered' ? { text: overrideText } : { text: '', ...(overrideText && { changed: overrideText }) }) }]));
+  const numbers = refreshedCard.items.map(shownNumber);
+  const numbersThen = submittedNumbers ?? numbers;
   const since = typedText({ ...currentDraft, rows: placeless(currentDraft.rows) },
-    (currentDraft.askMessageId ?? null) === askMessageId ? refreshedCard.items : itemsThen);
-  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: previousDraft?.note ?? '' }, itemsThen)
+    (currentDraft.askMessageId ?? null) === askMessageId ? numbers : numbersThen);
+  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: previousDraft?.note ?? '' }, numbersThen)
     .filter((piece) => !`\n${since}\n`.includes(`\n${piece.trim()}\n`));
   const note = [back.join('\n'), since].filter(Boolean).join('\n\n');
 
@@ -783,6 +1010,9 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
     if (prior !== undefined) return prior !== latest;
     return Boolean(latest);
   };
+  /** The text that the person changed, for an item that still has one to change. */
+  const changedFor = (idx: number, changed: string | undefined): Pick<RowDraft, 'changed'> =>
+    changed !== undefined && latestRows[idx].presses.some(({ sent }) => sent) ? { changed } : {};
   const nextRows: Record<string, RowDraft> = {};
 
   // 1. Seed from the pre-submit draft (if it belonged to this same ask).
@@ -791,10 +1021,16 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
       const idx = Number(key);
       if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
       if (latestAnswered(idx) || revisionChanged(idx) || askChanged(idx) || defaultChanged(idx, row.choice)) continue;
-      if (row.choice === null && row.text.trim() === '') continue;
-      const entry: RowDraft = {
-        choice: row.choice,
+      const press = row.choice === 'offered' ? chosenPress(latestRows[idx], row) : undefined;
+      const kept: RowDraft = {
+        ...(press ? chosenAs(press) : { choice: row.choice === 'offered' ? null : row.choice }),
+        ...untilOf(row),
         text: row.text,
+        ...changedFor(idx, row.changed),
+      };
+      if (!holdsWork(kept)) continue;
+      const entry: RowDraft = {
+        ...kept,
         baseAnsweredAt: latestRevisions[idx] ?? null,
         baseAsk: latestAskFor(idx),
         baseContext: latestContextFor(idx),
@@ -808,15 +1044,22 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
 
   // 2. Include any still-unanswered items from the rejected payload (covers Approve all defaults too).
   for (const sel of submittedDecisions) {
-    // It belongs to a reading that the card may have no more, so it is chosen anew.
-    if (sel.choice === 'offered') continue;
     if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= refreshedCard.items.length) continue;
     if (latestAnswered(sel.index) || revisionChanged(sel.index) || askChanged(sel.index) || defaultChanged(sel.index, sel.choice)) continue;
     const key = String(sel.index);
     if (nextRows[key]?.choice) continue;
-    const entry: RowDraft = {
-      choice: sel.choice,
+    const row = latestRows[sel.index];
+    // An answer of another reading is chosen anew. The text that the person changed for it stays.
+    const press = sel.choice === 'offered' && sel.reading === row.readingId ? row.presses.find(({ offered }) => offered === sel.offered) : undefined;
+    const kept: RowDraft = {
+      ...(press ? chosenAs(press) : { choice: sel.choice === 'offered' ? null : sel.choice }),
+      ...untilOf(sel),
       text: sel.choice === 'override' ? (sel.overrideText ?? '') : (nextRows[key]?.text ?? ''),
+      ...changedFor(sel.index, sel.choice === 'offered' ? sel.overrideText : nextRows[key]?.changed),
+    };
+    if (!holdsWork(kept)) continue;
+    const entry: RowDraft = {
+      ...kept,
       baseAnsweredAt: latestRevisions[sel.index] ?? null,
       baseAsk: latestAskFor(sel.index),
       baseContext: latestContextFor(sel.index),
@@ -836,10 +1079,13 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
       const idx = Number(key);
       if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
       if (latestAnswered(idx)) continue;
-      if (row.choice === null && row.text.trim() === '') continue;
+      if (!holdsWork(row)) continue;
       const entry: RowDraft = {
         choice: row.choice,
         text: row.text,
+        ...(row.choice === 'offered' && { offered: row.offered, says: row.says }),
+        ...untilOf(row),
+        ...changedFor(idx, row.changed),
         baseAnsweredAt:
           row.baseAnsweredAt !== undefined ? row.baseAnsweredAt : (latestRevisions[idx] ?? null),
       };
@@ -912,9 +1158,10 @@ export function decisionContextCard<
   return ask ? { ...card, summary: ask } : card;
 }
 
-const typedOn = (s: DecisionSelection): string => (s.choice === 'override' ? s.overrideText ?? '' : '');
+type Typed = Pick<DecisionSelection, 'choice' | 'overrideText'>;
+const typedOn = (s: Typed): string => (s.choice === 'override' ? s.overrideText ?? '' : '');
 /** Whether these words, typed on an item, move it to another day. That is no answer to it. */
-const isMove = (s: DecisionSelection): boolean => movesItem(typedOn(s));
+const isMove = (s: Typed): boolean => movesItem(typedOn(s));
 
 /** Whether an item stays open after this answer: it is deferred, moved to another day, waits for the person, or asks for what is missing. */
 const leavesItOpen = (s: DecisionSelection): boolean =>
@@ -935,7 +1182,7 @@ export function remainingAfter(rows: RowModel[], selections: DecisionSelection[]
   return rows.filter((row) => holding.has(row.index) || (!closing.has(row.index) && row.answered === null)).length;
 }
 
-/** What Send does to the card, or what has to be done before it. */
+/** What Send does to the card, or what has to be done before it. What the lines in the reply box settle, nobody knows before they are read. */
 export function outcomeWords(
   rows: RowModel[],
   draft: DecisionDraft,
@@ -950,11 +1197,13 @@ export function outcomeWords(
     if (staleRows.length > 1) {
       return newDefaults ? `${staleRows.length} defaults changed. Review them first.` : `${staleRows.length} questions changed meanwhile. Review them first.`;
     }
-    if (newDefaults) return `${multi ? `The default of question ${staleRows[0].number}` : 'The default'} changed. Review it first.`;
-    return `${multi ? `Question ${staleRows[0].number}` : 'This question'} changed meanwhile. Review it first.`;
+    const name = rowName(staleRows[0]);
+    if (newDefaults) return `The default${multi ? ` of ${name.replace(/^Q/, 'q')}` : ''} changed. Review it first.`;
+    return `${multi ? name : 'This question'} changed meanwhile. Review it first.`;
   }
   if (problems.length > 0) return problems[0].message;
-  if (willResolve(rows, selections, draft.note)) {
+  if (linesFor(rows, draft).size > 0) return '';
+  if (willResolve(rows, selections, multi ? '' : draft.note)) {
     // Only a reader can tell what "Move the standup too" is about, and an item that it moves is open again.
     const mayMove = [draft.note, ...selections.map(typedOn)].some(movesAway);
     return mayMove ? 'Closes the card, unless your words move something' : 'Closes the card';
@@ -964,8 +1213,15 @@ export function outcomeWords(
   return left === 1 ? '1 question stays open' : `${left} questions stay open`;
 }
 
-function decisionLine(row: RowModel, selection: DecisionSelection, several: boolean): string {
-  const prefix = itemPrefix({ itemNumber: row.number, reading: row.reading }, row.index, several);
+/** What "Not now" does, before anything goes out. */
+export const NOT_NOW_DOES = 'It stays open here, and the agent is told not to act on it yet.';
+
+/** What the agent gets for a press. With a text that the person changed it tells that one. */
+export const pressWords = (row: RowModel, { choice, offered, sent, says }: Press, changed?: string): string =>
+  sent && changed?.trim() ? choiceWords(row, { choice, offered, overrideText: changed.trim() }) : says;
+
+/** What the agent gets for a choice. With a `prefix` it says which question that is for. */
+function choiceWords(row: RowModel, selection: Omit<DecisionSelection, 'index'>, prefix = ''): string {
   if (selection.awaitOperator) return `${prefix}I approve the plan. Wait for me to complete this step.`;
   switch (selection.choice) {
     case 'default': {
@@ -980,7 +1236,7 @@ function decisionLine(row: RowModel, selection: DecisionSelection, several: bool
     case 'done':
       return doneAnswerText(row.ask, prefix);
     case 'hold':
-      return `${prefix}Not now. Do not act on this yet.`;
+      return `${prefix}${putOffWords(selection.until)}`;
     case 'offered':
       return `${prefix}${offeredWords(row, selection) ?? ''}`;
   }
@@ -1002,7 +1258,7 @@ export function previewReply(
     .sort((a, b) => a.index - b.index)
     .map((selection) => {
       const row = byIndex.get(selection.index);
-      return row ? decisionLine(row, selection, rows.length > 1) : '';
+      return row ? choiceWords(row, selection, itemPrefix({ itemNumber: row.number, reading: row.reading }, row.index, rows.length > 1)) : '';
     })
     .filter(Boolean);
 
@@ -1026,23 +1282,30 @@ export function sendSummary(answers: number, hasNote: boolean, files: number): s
   return parts.length === 0 ? 'Send' : `Send ${parts.join(' + ')}`;
 }
 
+/** What stands in the reply box and goes out with an answer. */
+export interface Rides {
+  hasNote: boolean;
+  files: number;
+  lane: 'min' | 'max' | null;
+}
+
+/** All that goes with an answer: "your note, 2 files, max lane". */
+export const ridesWords = ({ hasNote, files, lane }: Rides): string =>
+  [hasNote && 'your note', files > 0 && `${files} ${files === 1 ? 'file' : 'files'}`, lane && `${lane} lane`].filter(Boolean).join(', ');
+
 /** The line beside Send: with one answer the very words that go out, else how many do, and all that goes with them. */
-export function sendsWords(
-  rows: RowModel[],
-  selections: DecisionSelection[],
-  { hasNote, files, lane }: { hasNote: boolean; files: number; lane: 'min' | 'max' | null }
-): string {
+export function sendsWords(rows: RowModel[], selections: DecisionSelection[], { hasNote, files, lane }: Rides): string {
   const words = `${sendSummary(selections.length, hasNote, files).replace('Send', 'Sends')}${lane ? ` + ${lane} lane` : ''}`;
   return selections.length === 1 ? words.replace('1 answer', () => `“${previewReply(rows, selections)}”`) : words;
 }
 
 /** A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. */
 export const storedDraft = (draft: DecisionDraft, items: InboxCard['items']): string =>
-  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map((item, index) => item.itemNumber ?? index + 1) }) });
+  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map(shownNumber) }) });
 
-/** The questions a stored draft was written for, as far as `typedText` needs them. */
-export const questionsOf = ({ numbers }: { numbers?: unknown }): { itemNumber?: number }[] =>
-  (Array.isArray(numbers) ? numbers : []).map((number) => (Number.isInteger(number) ? { itemNumber: number } : {}));
+/** The numbers of the questions that a stored draft was written for. */
+export const numbersOf = ({ numbers }: { numbers?: unknown }): Numbers =>
+  (Array.isArray(numbers) ? numbers : []).map((number: unknown, index) => (number === null || Number.isInteger(number) ? number as number | null : index + 1));
 
 /** A stored draft, read back defensively: storage can hold anything. `question` is the hash of the words the card has now. */
 export function parseStoredDraft(raw: string | null, askMessageId: string | null, question: string | null = null): DecisionDraft {
@@ -1054,7 +1317,9 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     const valid: DecisionChoice[] = ['default', 'approve', 'override', 'hold', 'done'];
     for (const [key, value] of Object.entries(parsed.rows ?? {})) {
       if (!/^\d+$/.test(key) || !value || typeof value !== 'object') continue;
-      const choice = valid.includes(value.choice as DecisionChoice) ? (value.choice as DecisionChoice) : null;
+      const { offered, says } = value;
+      const read = value.choice === 'offered' && typeof says === 'string' && (offered === 'default' || offered === 'missing' || Number.isInteger(offered));
+      const choice = read || valid.includes(value.choice as DecisionChoice) ? (value.choice as DecisionChoice) : null;
       const baseAnsweredAt =
         typeof value.baseAnsweredAt === 'string'
           ? value.baseAnsweredAt
@@ -1066,6 +1331,9 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       const baseAsk = typeof value.baseAsk === 'string' ? value.baseAsk : undefined;
       const baseContext = typeof value.baseContext === 'string' ? value.baseContext : undefined;
       const rowDraft: RowDraft = { choice, text: typeof value.text === 'string' ? value.text : '' };
+      if (read) Object.assign(rowDraft, { offered, says });
+      if (choice === 'hold' && (value.until === null || /^\d{4}-\d{2}-\d{2}$/.test(value.until ?? ''))) rowDraft.until = value.until;
+      if (typeof value.changed === 'string') rowDraft.changed = value.changed;
       if (baseAnsweredAt !== undefined) rowDraft.baseAnsweredAt = baseAnsweredAt;
       if (baseDefaultAction !== undefined) rowDraft.baseDefaultAction = baseDefaultAction;
       if (baseAsk !== undefined) rowDraft.baseAsk = baseAsk;
@@ -1078,7 +1346,7 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     // A draft written against an older ask answers questions that are no longer on the card, so its choices
     // go. Everything typed stays as the note, marked, each answer with the number of its question.
     if ((parsed.askMessageId ?? null) !== askMessageId || (question && answers && answers !== question)) {
-      const kept = typedText({ rows, note }, questionsOf(parsed));
+      const kept = typedText({ rows, note }, numbersOf(parsed));
       const askChanged = mark === 'reply' || mark === 'again' ? 'reply' : 'text';
       return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged } : emptyDraft(askMessageId);
     }
@@ -1099,12 +1367,26 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
   }
 }
 
+/**
+ * What stays of a draft once a message set out. A text for somebody that the person changed, and that did not go along, is still
+ * theirs while its question is open, such as after "Not now". Without it "Done" would name the agent's text.
+ */
+export function withoutSent(draft: DecisionDraft, sent: readonly DecisionSelection[], askMessageId: string | null): DecisionDraft {
+  const rows = Object.fromEntries(Object.entries(draft.rows).flatMap(([index, row]) => {
+    const answer = sent.find((one) => String(one.index) === index);
+    if (row.changed === undefined || (answer && !leavesItOpen(answer))) return [];
+    const { changed, baseAnsweredAt, baseAsk, baseContext } = row;
+    return [[index, answer ? { ...EMPTY_ROW, changed, baseAnsweredAt, baseAsk, baseContext } : row]];
+  }));
+  return { ...emptyDraft(askMessageId), rows };
+}
+
 /** Nothing chosen, nothing typed, nothing reopened: not worth keeping in storage. */
 export function isDraftEmpty(draft: DecisionDraft): boolean {
   return (
     draft.note.trim() === '' &&
     draft.reopened.length === 0 &&
-    Object.values(draft.rows).every((row) => row.choice === null && row.text.trim() === '')
+    !Object.values(draft.rows).some(holdsWork)
   );
 }
 
