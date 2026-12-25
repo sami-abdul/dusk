@@ -398,6 +398,18 @@ describe('what the rules found in the message', () => {
       .toMatchObject([{ hasDefault: true, defaultAction: 'I pay it back at 18:00.' }, { hasDefault: false }]);
   });
 
+  it('drops a bare Default: none whether the plan points at it or an older rule item carried it', () => {
+    const thread = conversation('NEEDS YOU\nNeeds operator: Which topic for the January newsletter?\nDefault: none\nNeeds operator: Keep the new gallery?\nDefault: none');
+    const rules = [
+      rule('Which topic for the January newsletter?', { defaultNote: 'none' }),
+      rule('Keep the new gallery?', { defaultNote: 'None.' }),
+    ];
+    const items = read(thread, (at) => [
+      item(at('Which topic'), { guesses: [1], default: [{ lines: at('Default: none'), effect: 'none' }] }),
+    ], { rules }).items;
+    expect(items.map(({ reading }) => reading!.default)).toEqual([null, null]);
+  });
+
   it('gives its moment to the item that was read from it', () => {
     const until = { deadlinePkt: 'Today 18:00', deadlineAt: '2026-12-24T13:00:00.000Z' };
     const { items } = read(conversation('Shall I renew it by today 18:00? Shall I tell Lena?'), (at) => [item(at('renew it'), { guesses: [1] }), item(at('tell Lena'), { guesses: [1] })],

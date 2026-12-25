@@ -32,15 +32,16 @@ type Arrival =
 /** The same after a list that shows this computer as `here`. */
 function after(arrival: Arrival, here: SetupMapMachine | undefined): Arrival {
   if (arrival === 'over') return arrival;
+  if (here?.disconnected) return 'over';
   if (!here || isAbsent(here)) return 'waits';
-  const { paired, connection: { state, fix } } = here;
+  const { paired, connection: { state } } = here;
   const early = arrival === 'waits' || arrival === 'opens';
   // After it has come once, a connection that runs is one the person has pressed for.
   if (state === 'connecting') return early ? 'connects' : arrival;
   if (paired) return 'over';
   if (state === 'ready') return early || arrival === 'stands' ? 'connects' : 'offered';
   // T3 puts down its files some seconds before it answers, and its command can come later still.
-  return early && fix === 'press' ? 'opens' : 'stands';
+  return early && here.opening ? 'opens' : 'stands';
 }
 
 /**
@@ -77,7 +78,7 @@ export function useMissingT3({ machines, t3, open, live }: {
   const comes = arrival === 'connects' && here?.connection.state === 'ready' ? here.environmentId : null;
   useEffect(() => {
     setKnown(arrival);
-    if (comes !== null) connect([comes]);
+    if (comes !== null) connect([comes], { automatic: true });
   }, [arrival, comes, connect, known]);
 
   const opening = arrival === 'opens';
