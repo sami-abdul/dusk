@@ -320,13 +320,15 @@ class Asking {
   private readonly numbered: ReadonlySet<string>;
   /** Lowercased numbered accounts and full owner paths, for case-insensitive path scrubbing. */
   private readonly numberedOwnerLowers: ReadonlySet<string>;
-  /** Matches whole bare numbered account or owner names inside titles before serialization. */
+  /** Matches whole bare numbered account or owner names (3+ chars or multi-word) inside titles before serialization. */
   private readonly numberedPattern: RegExp | null;
+  /** Matches two-letter numbered accounts only as a leading colon prefix (`UI: ...`). */
+  private readonly numberedPrefixPattern: RegExp | null;
   /** The accounts of which the person hid all that stands somewhere. */
   private readonly hiddenAccounts: ReadonlySet<string>;
   private readonly placeNames = new Map<string, string>();
 
-  constructor({ now, me }: Pick<WorkFacts, 'now' | 'me'>, private readonly work: Work, private readonly asked: Asked) {
+  constructor({ now, me, ownWorkspaces }: Pick<WorkFacts, 'now' | 'me'> & Partial<Pick<WorkFacts, 'ownWorkspaces'>>, private readonly work: Work, private readonly asked: Asked) {
     this.now = now;
     const places = [...work.places.values()];
     this.codes = new Set(places.flatMap(({ codes }) => [...codes]));
@@ -362,17 +364,35 @@ class Asking {
     }))];
     this.numbered = new Set(numberedOwners.flatMap((owner) => [slugWords(owner).join(' '), nameKey(owner)]).filter(Boolean));
     this.numberedOwnerLowers = new Set(numberedOwners.map((owner) => owner.toLowerCase()));
+    const configuredVisible = ownWorkspaces
+      ? new Set(
+        asked.sorted.groups
+          .filter(({ key, configured }) => configured && !hidden.has(key))
+          .flatMap(({ name }) => [slugWords(name).join(' '), nameKey(name)])
+          .filter(Boolean),
+      )
+      : new Set<string>();
+    const scrubbableOwners = numberedOwners.filter((owner) => {
+      const words = slugWords(owner).join(' ');
+      const key = nameKey(owner);
+      return !(words && configuredVisible.has(words)) && !(key && configuredVisible.has(key));
+    });
     const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    const slugPatterns = numberedOwners
+    const slugPatterns = scrubbableOwners
       .map((owner) => slugWords(owner))
-      .filter((words) => words.length >= 2)
+      .filter((words) => words.length >= 2 && words.join('').length >= 3)
       .map((words) => words.map(escapeRe).join('[-_\\s/]+'));
-    const literalPatterns = [...this.numberedOwnerLowers]
-      .filter((owner) => owner.length >= 2)
+    const scrubbableLowers = [...new Set(scrubbableOwners.map((owner) => owner.toLowerCase()))];
+    const literalPatterns = scrubbableLowers
+      .filter((owner) => owner.length >= 3)
       .sort((a, b) => b.length - a.length)
       .map(escapeRe);
+    const shortPatterns = scrubbableLowers
+      .filter((owner) => owner.length === 2)
+      .map(escapeRe);
     const patterns = [...new Set([...slugPatterns.sort((a, b) => b.length - a.length), ...literalPatterns])];
-    this.numberedPattern = patterns.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${patterns.join('|')})(?![\\p{L}\\p{N}])[:\\s]*`, 'giu') : null;
+    this.numberedPattern = patterns.length ? new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${patterns.join('|')})(?![\\p{L}\\p{N}_-])[:\\s]*`, 'giu') : null;
+    this.numberedPrefixPattern = shortPatterns.length ? new RegExp(`^\\s*(?:${shortPatterns.join('|')}):\\s*`, 'giu') : null;
   }
 
   /** Whether a place is one of a group that the person hid. No row speaks of it then, although its agents were there too. */
@@ -384,14 +404,25 @@ class Asking {
   }
 
   /**
-   * A title as it may go out: without links, addresses, sign-in names, numbered accounts, folders, long numbers, and
-   * the numbers of its tracker. Empty when nothing is left that says anything.
+   * A title as it may go out: without links, addresses, sign-in names, folders, long numbers, tracker keys, and
+   * bare numbered accounts. Empty when nothing is left that says anything.
    */
-  private say(title: string): string {
-    const text = [sendable, this.withoutOwners, this.withoutNumbered, ...[ADDRESS, LOGIN, ...FOLDERS, PHONE, UNSEEN].map((pattern) => (one: string) => one.replace(pattern, ' ')), this.withoutKeys]
-      .reduce((left, clean) => clean(left), title.normalize('NFC')).replace(/\[(?:link|redacted)\]/g, ' ').replace(/\s+/gu, ' ').trim();
+  private cleanTitle(title: string, scrubNumbered: boolean): string {
+    const cleaners = [
+      sendable,
+      ...[ADDRESS, LOGIN, FOLDERS[0], FOLDERS[1]].map((pattern) => (one: string) => one.replace(pattern, ' ')),
+      this.withoutOwners,
+      ...[FOLDERS[2], PHONE, UNSEEN].map((pattern) => (one: string) => one.replace(pattern, ' ')),
+      this.withoutKeys,
+      ...(scrubNumbered ? [this.withoutNumbered] : []),
+    ];
+    const text = cleaners.reduce((left, clean) => clean(left), title.normalize('NFC')).replace(/\[(?:link|redacted)\]/g, ' ').replace(/\s+/gu, ' ').trim();
     if (NO_WORDS.test(text)) return '';
     return text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS).trimEnd()}…` : text;
+  }
+
+  private say(title: string): string {
+    return this.cleanTitle(title, true);
   }
 
   /**
@@ -414,7 +445,10 @@ class Asking {
     return parts.join('/');
   });
 
-  private readonly withoutNumbered = (text: string) => (this.numberedPattern ? text.replace(this.numberedPattern, ' ') : text);
+  private readonly withoutNumbered = (text: string) => {
+    const withoutBare = this.numberedPattern ? text.replace(this.numberedPattern, ' ') : text;
+    return this.numberedPrefixPattern ? withoutBare.replace(this.numberedPrefixPattern, '') : withoutBare;
+  };
 
   private readonly withoutKeys = (text: string) => text.replace(/[[(]?(?<![\p{L}\p{N}])(\p{L}[\p{L}\p{N}]*)-\d+(?![\p{L}\p{N}])[\])]?[:\s]*/gu, (all, code: string) => (this.codes.has(code.toLowerCase()) ? ' ' : all));
 
@@ -549,7 +583,7 @@ class Asking {
     const unnamed = new Set<string>();
     const shown = sorted.groups.filter(({ key }) => !hidden.has(key)).map(({ key, name: called, configured }) => {
       const isNumbered = [slugWords(called).join(' '), nameKey(called)].some((one) => one && this.numbered.has(one));
-      const groupName = !configured && isNumbered ? '' : this.say(called);
+      const groupName = configured ? this.cleanTitle(called, false) : isNumbered ? '' : this.say(called);
       if (!configured && !groupName) unnamed.add(key);
       return {
         id: ids.get(key), ...(groupName ? { name: groupName } : {}), ...(configured ? { fixed: true } : {}), ...(this.work.apart.has(key) ? { apart: true } : {}), ...(loose.has(key) ? { loose: loose.get(key) } : {}),
@@ -647,4 +681,4 @@ class Asking {
   }
 }
 
-export const asking = (facts: Pick<WorkFacts, 'now' | 'me'>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);
+export const asking = (facts: Pick<WorkFacts, 'now' | 'me'> & Partial<Pick<WorkFacts, 'ownWorkspaces'>>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);

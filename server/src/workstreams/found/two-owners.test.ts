@@ -423,6 +423,91 @@ describe('the question about two clients who call their things alike', () => {
     expect(asked.data).toContain('Review contoso invoices and sky-foxes');
   });
 
+  it('redacts emails, handles, local paths, and tracker keys completely before scrubbing numbered accounts', () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository.toLowerCase()}` } });
+    const given = facts({
+      machines: [machine('Studio', [
+        elsewhere('inv', 'sky-fox/invoices'),
+        elsewhere('ops', 'sky/ops'),
+      ], [
+        thread('inv', 'Email dana@sky-fox.example', { made: 20 }),
+        thread('inv', 'Ping @sky-fox.dana', { made: 19 }),
+        thread('inv', 'Check /dana/sky-fox', { made: 18 }),
+        thread('inv', 'Check /Sky-Fox/secret.txt', { made: 17 }),
+        thread('inv', 'Clean C:\\sky-fox\\payroll', { made: 16 }),
+        thread('ops', 'Fix SKY-142', { made: 20 }),
+      ])],
+      board: [row('linear:linearProjects', 'Ops queue', 'Team', [['SKY-142', 'Restart worker']])],
+    });
+    const asked = ask(given);
+    const titles = asked.sent.list.flatMap(({ threads = {} }) => (Array.isArray(threads) ? threads : Object.values(threads)));
+    expect(titles).toEqual(expect.arrayContaining(['Email', 'Ping', 'Check', 'Clean', 'Fix']));
+    expect(asked.data).not.toMatch(/dana@|@sky-fox|\.example|\.dana|\/dana|secret\.txt|payroll|C:\\|-142|sky-fox/i);
+  });
+
+  it('keeps configured visible workspace names when they match a numbered account', () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository.toLowerCase()}` } });
+
+    // (a) Explicit configured workspaces (`ownWorkspaces: true`) keep both group labels and thread prefixes.
+    const explicit = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('northwind', 'Northwind', ['northwind']),
+        workspace('oak-lane', 'Oak Lane', ['oak-lane']),
+      ],
+      machines: [machine('Studio', [
+        elsewhere('shop', 'northwind/shop'),
+        elsewhere('web', 'oak-lane/web'),
+        elsewhere('inv', 'sky-fox/invoices'),
+      ], [
+        thread('shop', 'Northwind: Checkout', { made: 20 }),
+        thread('web', 'Oak Lane: Landing page', { made: 20 }),
+        thread('inv', 'Review sky-fox invoices', { made: 20 }),
+      ])],
+    });
+    const explicitAsked = ask(explicit);
+    expect(explicitAsked.sent.groups.filter(({ fixed }) => fixed).map(({ name }) => name)).toEqual(['Northwind', 'Oak Lane']);
+    expect(explicitAsked.data).toContain('Northwind: Checkout');
+    expect(explicitAsked.data).toContain('Oak Lane: Landing page');
+    expect(explicitAsked.data).not.toMatch(/sky-fox/i);
+    expect(explicitAsked.data).toContain('Review invoices');
+
+    // (b) Default configured group "Work" (`ownWorkspaces: false`) keeps its group label beside gitlab.com/work/tools.
+    const fallback = facts({
+      ownWorkspaces: false,
+      workspaces: [workspace('work', 'Work', ['work'])],
+      machines: [machine('Studio', [
+        elsewhere('tools', 'work/tools'),
+      ], [
+        thread('tools', 'Build runner', { made: 20 }),
+      ])],
+    });
+    const fallbackAsked = ask(fallback);
+    expect(fallbackAsked.sent.groups.find(({ fixed }) => fixed)?.name).toBe('Work');
+  });
+
+  it('does not mangle hyphenated words or drop titles for two-letter numbered accounts', () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository.toLowerCase()}` } });
+    const given = facts({
+      machines: [machine('Studio', [
+        project('shop', 'shop', 'contoso/shop'),
+        elsewhere('portal', 'in/portal'),
+        elsewhere('kit', 'ui/kit'),
+      ], [
+        thread('shop', 'Sign-in flow', { made: 20 }),
+        thread('shop', 'Built-in search', { made: 19 }),
+        thread('shop', 'UI', { made: 18 }),
+        thread('shop', 'Fix UI spacing', { made: 17 }),
+        thread('portal', 'in/portal deployment', { made: 20 }),
+        thread('kit', 'UI: Checkout', { made: 20 }),
+      ])],
+    });
+    const asked = ask(given);
+    const titles = asked.sent.list.flatMap(({ threads = {} }) => (Array.isArray(threads) ? threads : Object.values(threads)));
+    expect(titles).toEqual(expect.arrayContaining(['Sign-in flow', 'Built-in search', 'UI', 'Fix UI spacing', 'portal deployment', 'Checkout']));
+    expect(asked.data).not.toMatch(/Sign- flow|Built- search|in\/portal/i);
+  });
+
   it('yields while building row sides and stops on the first failed pair in canTie', () => {
     // 1) Even with zero cross-owner outbound ties, building multi-owner row sides yields more than single-owner rows.
     const multiOwner = facts({
