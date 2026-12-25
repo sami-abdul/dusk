@@ -488,8 +488,9 @@ export interface ThreadMessageItem {
   dispatchedCardId?: string | null;
   dispatchedAskMessageId?: string | null;
   dispatchedRequestId?: string | null;
-  /** Its place in the conversation. For what a person wrote that is when the agent began with it. */
   createdAt: string;
+  /** When the agent began with a message the person wrote earlier, where the page shows it. */
+  begunAt?: string;
   /** When the person wrote it, where the agent began with it only later, at `createdAt`. */
   writtenAt?: string;
   /** When the agent had written it to its end, as far as T3 says so. */

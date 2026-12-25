@@ -860,10 +860,6 @@ describe('dispatch receipts', () => {
     ];
     expect(markOperatorMessages(rows, [receipt]).filter((m) => m.sentByOperator).map((m) => m.id)).toEqual(['mine']);
     expect(markOperatorMessages([turn('late', 700)], [receipt])[0].sentByOperator).toBeUndefined();
-    // One that waited for its turn counts from when it was written, even when placed after another message written later.
-    expect(markOperatorMessages([{ ...turn('waited', 700), writtenAt: turn('waited', 6).createdAt }], [receipt])[0].sentByOperator).toBe(true);
-    expect(markOperatorMessages([turn('later', 10), { ...turn('earlier', 20), writtenAt: turn('earlier', 6).createdAt }], [receipt])
-      .filter((m) => m.sentByOperator).map((m) => m.id)).toEqual(['earlier']);
     expect(markOperatorMessages([turn('ambiguous', 6)], [receipt, { ...receipt, cardId: 'card-b' }])[0]
       .sentByOperator).toBeUndefined();
   });

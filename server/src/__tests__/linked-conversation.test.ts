@@ -42,14 +42,36 @@ const texts = (messages: { text: string }[]) => messages.map((m) => m.text);
 async function read(d: Dusk, name: string, before?: ThreadMessageItem, limit = 16) {
   const at = before ? `&${new URLSearchParams({ before: before.createdAt, beforeId: before.id })}` : '';
   const { status, body } = await d.call('GET', `/threads/${encodeURIComponent(name)}/messages?limit=${limit}${at}`);
-  return { status, error: body.error as string | undefined, messages: (body.messages ?? []) as ThreadMessageItem[], activeRun: body.activeRun, more: body.more };
+  return {
+    status,
+    error: body.error as string | undefined,
+    messages: (body.messages ?? []) as ThreadMessageItem[],
+    held: (body.held ?? []) as ThreadMessageItem[],
+    activeRun: body.activeRun,
+    more: body.more,
+  };
+}
+const shownAt = (m: ThreadMessageItem) => m.begunAt ?? m.createdAt;
+/** Orders a thread as the web app shows it: by begun time, with doubles dropped by ID. */
+function asShown(written: readonly ThreadMessageItem[], held: readonly ThreadMessageItem[] = []): ThreadMessageItem[] {
+  const byId = new Map<string, ThreadMessageItem>();
+  for (const m of held) byId.set(m.id, m);
+  for (const m of written) byId.set(m.id, m);
+  return [...byId.values()].sort((a, b) =>
+    shownAt(a) < shownAt(b) ? -1 : shownAt(a) > shownAt(b) ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  );
 }
 /** Every page back to the beginning, as "Load earlier messages" reads them: a page that is not full is the last. */
 async function readBack(d: Dusk, name: string) {
-  let page = (await read(d, name)).messages;
-  const pages = [page];
-  while (page.length === 16) pages.unshift(page = (await read(d, name, page[0])).messages);
-  return { pages: pages.map((p) => p.length).reverse(), messages: pages.flat() };
+  let res = await read(d, name);
+  const pages = [res.messages];
+  const held = [...res.held];
+  while (res.messages.length === 16) {
+    res = await read(d, name, res.messages[0]);
+    pages.unshift(res.messages);
+    held.unshift(...res.held);
+  }
+  return { pages: pages.map((p) => p.length).reverse(), messages: pages.flat(), held };
 }
 /** Opens a page, and collects what it hears of conversations that changed. */
 async function openPage(d: Dusk) {
@@ -610,8 +632,12 @@ describe('The conversation of a thread on this computer', () => {
     const d = await dusk(t3, database(), { ...own.config, excludeThreadTitlePatterns });
     await d.shows('Launch the site');
     // Each page begins with a message of the agent, whose ID the next page is asked by.
-    const whole = async () => (await readBack(d, 'launch')).messages.map(({ id, role, createdBy, byProgram, createdAt, text, deliveryState }) =>
-      ({ id, role, createdBy, byProgram, createdAt, text, deliveryState }));
+    // As the web app shows it: sorted by begunAt ?? createdAt, with doubles dropped by ID.
+    const whole = async () => {
+      const { messages: written, held } = await readBack(d, 'launch');
+      return asShown(written, held).map(({ id, role, createdBy, byProgram, createdAt, begunAt, text, deliveryState }) =>
+        ({ id, role, createdBy, byProgram, at: begunAt ?? createdAt, text, deliveryState }));
+    };
 
     const full = async () => (await d.call('GET', `/threads/launch/messages/${encodeURIComponent(part(7, 2))}`)).body.message?.text === long;
 
@@ -652,12 +678,16 @@ describe('The conversation of a thread on this computer', () => {
     own.hold(t3.rows.get('launch')!, messages, runs);
     const d = await dusk(t3, database(), own.config);
     await d.shows('Launch the site');
-    const { messages: shown } = await readBack(d, 'launch');
+    // Page 1 brings along the held wishes whose runs began inside its window even though they were written earlier.
+    const first = await read(d, 'launch');
+    expect(first.held.some((m) => m.id === 'u20' && m.begunAt === at(80))).toBe(true);
+    const { messages: written, held } = await readBack(d, 'launch');
+    const shown = asShown(written, held);
     expect(texts(shown)).toEqual(texts(messages.filter((m) => m.id !== 'u9')));
     expect(t3.state.talk).toEqual([]);
   });
 
-  it('places a waited message by workStartedAt, loads legacy runs schemas, refuses run-less earlier pages, and attributes legacy receipts by written time', async () => {
+  it('carries begunAt from workStartedAt, brings held rows, keeps written cursors without runs, and attributes legacy receipts by written time', async () => {
     const messages: Said[] = [
       { ...said('u0', 'user', 'Start.', 0), runId: 'run:0' },
       { ...said('u-early', 'user', 'resume', 1), createdBy: 'agent', runId: 'run:1' },
@@ -680,25 +710,38 @@ describe('The conversation of a thread on this computer', () => {
     d.store.recordDispatchedReply(
       'launch', 'card-legacy', (await import('../collectors/t3.js')).hashReplyText('resume'), at(0.8), null
     );
-    // First page of 4 holds a-3, a-4, u-wait (at workStartedAt=20, before a-5 at 22), and a-5.
+    // Page 1 keeps main's exact written cut (a-2..a-5) and brings u-wait in held with begunAt = workStartedAt (20).
     const page1 = await read(d, 'launch', undefined, 4);
-    expect(page1.messages.map((m) => [m.id, m.createdAt, m.writtenAt ?? null, m.sentByOperator ?? false])).toEqual([
-      ['a-3', at(4), null, false],
-      ['a-4', at(5), null, false],
-      ['u-wait', at(20), at(1.5), false],
-      ['a-5', at(22), null, false],
+    expect(page1.messages.map((m) => [m.id, m.createdAt, m.begunAt ?? null])).toEqual([
+      ['a-2', at(3), null],
+      ['a-3', at(4), null],
+      ['a-4', at(5), null],
+      ['a-5', at(22), null],
     ]);
+    expect(page1.held.map((m) => [m.id, m.createdAt, m.begunAt ?? null, m.sentByOperator ?? false])).toEqual([
+      ['u-wait', at(1.5), at(20), false],
+    ]);
+    expect(asShown(page1.messages, page1.held).map((m) => m.id)).toEqual(['a-2', 'a-3', 'a-4', 'u-wait', 'a-5']);
     const page2 = await read(d, 'launch', page1.messages[0], 4);
     expect(page2.messages.find((m) => m.id === 'u-early')?.sentByOperator).toBe(true);
-    // If the runs query fails on an earlier cursor page, refuse the split read instead of duplicating or skipping waited rows.
+    expect(page2.messages.find((m) => m.id === 'u-wait')?.begunAt).toBe(at(20));
+    expect(asShown([...page2.messages, ...page1.messages], [...page2.held, ...page1.held]).map((m) => m.id)).toEqual([
+      'u0', 'u-early', 'a-1', 'a-2', 'a-3', 'a-4', 'u-wait', 'a-5',
+    ]);
+    // When runs fail on an earlier page, written cursors still work and messages stand at written time.
     own.breaks(' AS queue_held');
-    const brokenPage2 = await d.call('GET', `/threads/launch/messages?limit=4&before=${encodeURIComponent(page1.messages[0].createdAt)}&beforeId=${encodeURIComponent(page1.messages[0].id)}`);
-    expect(brokenPage2.status).toBe(502);
+    const brokenPage2 = await read(d, 'launch', page1.messages[0], 4);
+    expect(brokenPage2.status).toBe(200);
+    expect(brokenPage2.messages.map((m) => [m.id, m.begunAt ?? null])).toEqual([
+      ['u0', null], ['u-early', null], ['u-wait', null], ['a-1', null],
+    ]);
+    expect(brokenPage2.held).toEqual([]);
     own.works();
     // On a legacy runs schema (without run_id/payload_json), the timeline still loads cleanly instead of failing.
     own.change('DROP TABLE orchestration_v2_projection_runs; CREATE TABLE orchestration_v2_projection_runs (provider_instance_id TEXT, provider TEXT, status TEXT, requested_at TEXT, thread_id TEXT, completed_at TEXT);');
     const legacy = await read(d, 'launch', undefined, 4);
     expect(legacy.messages).toHaveLength(4);
+    expect(legacy.held).toEqual([]);
   });
 
   it('keeps the active run and recent messages even behind hundreds of queued wishes', async () => {
@@ -730,7 +773,8 @@ describe('The conversation of a thread on this computer', () => {
     const own = ownHistory();
     own.hold(listed('burst', 'Many waited wishes'), messages, runs);
     const d = await dusk(null, database(), own.config);
-    const { messages: shown } = await readBack(d, 'burst');
+    const { messages: written, held } = await readBack(d, 'burst');
+    const shown = asShown(written, held);
     expect(shown).toHaveLength(messages.length);
     expect(new Set(shown.map((m) => m.id)).size).toBe(messages.length);
     const expectedOrder = [
@@ -742,7 +786,7 @@ describe('The conversation of a thread on this computer', () => {
     expect(shown.map((m) => m.id)).toEqual(expectedOrder);
   });
 
-  it('loads threads with malformed run JSON as partial across pages, and keeps earlier pages consistent after runs-timeout fallback', async () => {
+  it('loads threads with malformed run JSON, and recovers across runs timeouts and two tabs without cursor conflicts', async () => {
     const messages: Said[] = [
       { ...said('u0', 'user', 'Start.', 0), runId: 'run:0' },
       { ...said('u-wait', 'user', 'Waited note.', 0.5), runId: 'run:wait' },
@@ -763,12 +807,13 @@ describe('The conversation of a thread on this computer', () => {
     const first = await read(d, 'corrupt', undefined, 4);
     expect(first.status).toBe(200);
     expect(first.messages.map((m) => m.id)).toEqual(['a-2', 'a-3', 'a-4', 'a-5']);
+    expect(first.held).toEqual([]);
     const second = await read(d, 'corrupt', first.messages[0], 4);
     expect(second.status).toBe(200);
     expect(second.messages.map((m) => m.id)).toEqual(['u0', 'u-wait', 'a-1']);
 
-    // Runs timeout twice on page 1 -> falls back to written order -> runs recover -> another tab makes a fresh read with runs ->
-    // tab 1's page 2 STILL keeps written order via its cursor so u-wait never vanishes.
+    // Runs timeout twice on page 1 -> written order without runs -> runs recover -> second tab opens page 1 WITH runs
+    // (same cursor a-2!) -> tab 1 loads page 2 with cursor a-2: succeeds with 200 and brings u-wait with begunAt.
     const own2 = ownHistory();
     own2.hold(listed('timeout-fallback', 'Slow runs'), messages, runs);
     const d2 = await dusk(null, database(), own2.config);
@@ -783,21 +828,27 @@ describe('The conversation of a thread on this computer', () => {
       for (let i = 0; i < 3 && p1.status !== 200; i++) p1 = await read(d2, 'timeout-fallback', undefined, 4);
       expect(p1.status).toBe(200);
       expect(p1.messages.map((m) => m.id)).toEqual(['a-2', 'a-3', 'a-4', 'a-5']);
-      // Runs recover and another tab loads a fresh page 1 WITH runs BEFORE tab 1 requests page 2.
+      expect(p1.held).toEqual([]);
+      // Runs recover and another tab loads a fresh page 1 WITH runs on the identical cursor a-2.
       spy.mockRestore();
       const fresh = await read(d2, 'timeout-fallback', undefined, 4);
       expect(fresh.status).toBe(200);
-      expect(fresh.messages.map((m) => m.id)).toEqual(['a-3', 'a-4', 'u-wait', 'a-5']);
-      // Tab 1 now asks for page 2 with its runs-less cursor (a-2): u-wait (written at 0.5, begun at 4.5) must still appear.
+      expect(fresh.messages.map((m) => m.id)).toEqual(['a-2', 'a-3', 'a-4', 'a-5']);
+      expect(fresh.held.map((m) => [m.id, m.begunAt])).toEqual([['u-wait', at(4.5)]]);
+      // Tab 1 asks for page 2 with cursor a-2: 200 OK (no cursor conflict), and u-wait arrives with begunAt.
       const p2 = await read(d2, 'timeout-fallback', p1.messages[0], 4);
       expect(p2.status).toBe(200);
       expect(p2.messages.map((m) => m.id)).toEqual(['u0', 'u-wait', 'a-1']);
+      expect(p2.messages.find((m) => m.id === 'u-wait')?.begunAt).toBe(at(4.5));
+      expect(asShown([...p2.messages, ...p1.messages], [...p2.held, ...p1.held]).map((m) => m.id)).toEqual([
+        'u0', 'a-1', 'a-2', 'a-3', 'a-4', 'u-wait', 'a-5',
+      ]);
     } finally {
       spy.mockRestore();
     }
   });
 
-  it('gives the ask reader writtenAt so a waited reply from before reopen cannot close a reopened card', async () => {
+  it('keeps judging on main written order and times: reopened cards stay open and unfinished lines stay withheld when a queued note is steered', async () => {
     const plan = askPlan();
     const askOnly: Said[] = [{ ...said('a0', 'assistant', NEEDS('Pick a colour'), 0), runId: 'run:0' }];
     const own = ownHistory();
@@ -822,11 +873,40 @@ describe('The conversation of a thread on this computer', () => {
     d.sync.announce();
     await vi.waitFor(() => expect(plan.asked.some((a) => a.question.sentences.some((s) => s.message.id === 'u-ans'))).toBe(true), { timeout: 5000 });
     const asked = plan.asked.findLast((a) => a.question.sentences.some((s) => s.message.id === 'u-ans'))!.question;
-    const userSentence = asked.sentences.find((s) => s.message.id === 'u-ans');
-    expect(userSentence?.message.at).toBe(at(1));
+    expect(asked.sentences.find((s) => s.message.id === 'u-ans')?.message.at).toBe(at(1));
     plan.says((line) => ({ guesses: [{ guess: 1, is: 'settled', line: line('Both are done')[0] }] }));
     await later();
     expect(d.store.getCardById(card.id)?.status).toBe('open');
+
+    // Steered queued note during a running turn: the unfinished assistant line stays newest in written order, so isCut withholds it.
+    const base = Date.now();
+    const nowMin = (deltaMin: number) => new Date(base + deltaMin * 60_000).toISOString();
+    const steerAskOnly: Said[] = [
+      { ...said('sa0', 'assistant', NEEDS('Pick a size'), 0), createdAt: nowMin(-3), updatedAt: nowMin(-3), runId: 'run:s0' },
+    ];
+    own.hold(listed('steer-cut', 'Size choice', { updatedAt: nowMin(-3) }), steerAskOnly, [
+      { id: 'run:s0', status: 'completed', startedAt: nowMin(-3), completedAt: nowMin(-2.5), userMessageId: 'su0' },
+    ]);
+    await d.sync.syncNow();
+    expect(d.store.getCardByAsk('steer-cut', 'sa0')).toBeTruthy();
+    const steerMsgs: Said[] = [
+      ...steerAskOnly,
+      { ...said('su-note', 'user', 'Also check the margin.', 1), createdAt: nowMin(-2), updatedAt: nowMin(-2), runId: 'run:s1' },
+      { ...said('sa1', 'assistant', 'Both are done.', 2), createdAt: nowMin(-1), updatedAt: nowMin(-1), streaming: true, runId: 'run:s1' },
+    ];
+    const steerRuns: Run[] = [
+      { id: 'run:s0', status: 'completed', startedAt: nowMin(-3), completedAt: nowMin(-2.5), userMessageId: 'su0' },
+      { id: 'run:s1', status: 'running', startedAt: nowMin(-1.5), completedAt: null, userMessageId: 'su1' },
+      { id: 'run:s-queued', status: 'cancelled', startedAt: null, completedAt: nowMin(-0.1), userMessageId: 'su-note' },
+    ];
+    own.hold(listed('steer-cut', 'Size choice', { updatedAt: nowMin(-0.1) }), steerMsgs, steerRuns);
+    d.sync.announce();
+    await vi.waitFor(() => expect(plan.asked.some((a) => a.question.sentences.some((s) => s.message.id === 'su-note'))).toBe(true), { timeout: 5000 });
+    const steerAsk = plan.asked.findLast((a) => a.question.sentences.some((s) => s.message.id === 'su-note'))!.question;
+    expect(steerAsk.sentences.some((s) => s.message.id === 'sa1')).toBe(false);
+    // Meanwhile the page endpoint still places the steered note at its steer time.
+    const steerPage = await read(d, 'steer-cut');
+    expect(steerPage.messages.find((m) => m.id === 'su-note')?.begunAt).toBe(nowMin(-0.1));
   });
 
   it('advances past a raw batch containing deleted turns and a newline-only row to find an earlier echo', async () => {
@@ -846,7 +926,7 @@ describe('The conversation of a thread on this computer', () => {
     expect(page.messages).toHaveLength(39);
   });
 
-  it('never spends one legacy receipt twice when the first echo waited onto page 1 and a second sits on a short older page', async () => {
+  it('never spends one legacy receipt twice, and attributes a waited echo behind 200 unrelated agent-authored turns', async () => {
     const messages: Said[] = [
       { ...said('u-first', 'user', 'resume', 1), createdBy: 'agent', runId: 'run:1' },
       { ...said('u-second', 'user', 'resume', 1.5), createdBy: 'agent', runId: 'run:2' },
@@ -859,42 +939,65 @@ describe('The conversation of a thread on this computer', () => {
     const own = ownHistory();
     own.hold(listed('short-page', 'Legacy split'), messages, runs);
     const d = await dusk(null, database(), own.config);
-    d.store.recordDispatchedReply(
-      'short-page', 'card-1', (await import('../collectors/t3.js')).hashReplyText('resume'), at(0.8), null
-    );
+    const hash = (await import('../collectors/t3.js')).hashReplyText('resume');
+    d.store.recordDispatchedReply('short-page', 'card-1', hash, at(0.8), null);
     const page1 = await read(d, 'short-page', undefined, 16);
-    expect(page1.messages.find((m) => m.id === 'u-first')?.sentByOperator).toBe(true);
+    expect(page1.held.find((m) => m.id === 'u-first')?.sentByOperator).toBe(true);
+    const secondOnPage1 = page1.messages.find((m) => m.id === 'u-second');
+    expect(secondOnPage1).toBeTruthy();
+    expect(secondOnPage1?.sentByOperator).toBeUndefined();
     const page2 = await read(d, 'short-page', page1.messages[0], 16);
     expect(page2.messages.length).toBeLessThan(16);
-    expect(page2.messages.find((m) => m.id === 'u-second')?.sentByOperator).toBeUndefined();
+    expect(page2.messages.find((m) => m.id === 'u-first')?.sentByOperator).toBe(true);
+
+    // One waited legacy CLI echo written before 205 unrelated agent-authored user messages still gets attributed as "You".
+    const many: Said[] = [{ ...said('u-echo', 'user', 'resume', 1), createdBy: 'agent', runId: 'run:echo' }];
+    const manyRuns: Run[] = [
+      { id: 'run:bg', status: 'completed', startedAt: at(20), completedAt: at(290), userMessageId: 'bg-001' },
+      { id: 'run:echo', status: 'completed', startedAt: at(300), completedAt: at(302), userMessageId: 'u-echo' },
+    ];
+    for (let i = 1; i <= 205; i++) {
+      many.push({ ...said(`bg-${String(i).padStart(3, '0')}`, 'user', `Note ${i}`, 20 + i), createdBy: 'agent', runId: 'run:bg' });
+    }
+    many.push({ ...said('a-done', 'assistant', 'Handled.', 301), runId: 'run:echo' });
+    own.hold(listed('many-agent-turns', 'Long wait'), many, manyRuns);
+    d.store.recordDispatchedReply('many-agent-turns', 'card-many', hash, at(0.8), null);
+    const newest = await read(d, 'many-agent-turns', undefined, 16);
+    expect(newest.held.find((m) => m.id === 'u-echo')).toMatchObject({
+      createdAt: at(1),
+      begunAt: at(300),
+      sentByOperator: true,
+    });
   });
 
-  it('leaves an unstarted failed or interrupted queued message at its written time on both local and linked threads', async () => {
+  it.each(['failed', 'interrupted'] as const)('leaves an unstarted %s queued message at its written time on both local and linked threads', async (status) => {
+    const id = `unstarted-${status}`;
     const messages: Said[] = [
       { ...said('u0', 'user', 'Start.', 0), runId: 'run:0' },
-      { ...said('u-fail', 'user', 'Queued then failed.', 1), runId: 'run:fail' },
+      { ...said('u-fail', 'user', 'Queued then stopped.', 1), runId: 'run:fail' },
       { ...said('a-1', 'assistant', 'Agent reply.', 2), runId: 'run:0' },
     ];
     const runs: Run[] = [
       { id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(2.5), userMessageId: 'u0' },
-      { id: 'run:fail', status: 'failed', startedAt: null, completedAt: at(3), userMessageId: 'u-fail' },
+      { id: 'run:fail', status, startedAt: null, completedAt: at(3), userMessageId: 'u-fail' },
     ];
     const own = ownHistory();
-    own.hold(listed('unstarted-fail', 'Failed queue'), messages, runs);
-    // Thread without turn items: unstarted failed run must not shift u-fail past a-1 to minute 3.
-    own.change("DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = 'unstarted-fail';");
+    own.hold(listed(id, 'Stopped queue'), messages, runs);
+    // Thread without turn items: unstarted failed/interrupted run must not shift u-fail past a-1 to minute 3.
+    own.change(`DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = '${id}';`);
     const t3 = await anotherMachine();
-    t3.state.runs.set('unstarted-fail', runs);
-    t3.hold(listed('unstarted-fail', 'Failed queue'), messages);
+    t3.state.runs.set(id, runs);
+    t3.hold(listed(id, 'Stopped queue'), messages);
     const d = await dusk(t3, database(), own.config);
-    await d.shows('Failed queue');
-    const localPage = await read(d, 'unstarted-fail', undefined, 10);
-    expect(localPage.messages.map((m) => [m.id, m.createdAt])).toEqual([
-      ['u0', at(0)],
-      ['u-fail', at(1)],
-      ['a-1', at(2)],
+    await d.shows('Stopped queue');
+    const localPage = await read(d, id, undefined, 10);
+    expect(localPage.messages.map((m) => [m.id, m.createdAt, m.begunAt ?? null])).toEqual([
+      ['u0', at(0), null],
+      ['u-fail', at(1), null],
+      ['a-1', at(2), null],
     ]);
-    const linkedPage = await read(d, '@studio/unstarted-fail', undefined, 10);
+    expect(localPage.held).toEqual([]);
+    const linkedPage = await read(d, `@studio/${id}`, undefined, 10);
     expect(linkedPage.messages.map((m) => [m.id, m.createdAt])).toEqual([
       ['u0', at(0)],
       ['u-fail', at(1)],

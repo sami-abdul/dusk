@@ -2248,7 +2248,7 @@ describe('durable client request IDs', () => {
     const begun = new Date(Date.now() + 1000).toISOString();
     db.prepare("INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, status, requested_at, payload_json) VALUES ('run', ?, 'running', ?, ?)")
       .run(threadId, new Date(now).toISOString(), JSON.stringify({ userMessageId: 'before', startedAt: begun }));
-    expect(await timeline()).toMatchObject([{ id: 'before', createdAt: begun, writtenAt: new Date(now).toISOString() }]);
+    expect(await timeline()).toMatchObject([{ id: 'before', createdAt: new Date(now).toISOString(), begunAt: begun }]);
     expect((await submit(retryOf(action))).json()).toMatchObject({ ok: true, messageId: 'retry' });
     expect(send).toHaveBeenCalledTimes(2);
   });

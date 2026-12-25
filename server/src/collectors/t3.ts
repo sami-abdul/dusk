@@ -35,7 +35,7 @@ import {
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
-import { inOrder, type Place } from '../t3-host/conversation.js';
+import { inOrder } from '../t3-host/conversation.js';
 import { asCut, beforeCut, CUT_MARK, isCut } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
@@ -3330,10 +3330,6 @@ function isLegacyRunsSchemaError(stderr: string): boolean {
   return /no such column:\s*(?:run_id|payload_json)\b/i.test(stderr);
 }
 
-function isLegacyRunsError(stderr: string): boolean {
-  return isLegacyRunsSchemaError(stderr) || /no such table:\s*orchestration_v2_projection_runs\b/i.test(stderr);
-}
-
 function isMissingTurnItemsTableError(stderr: string): boolean {
   return /no such table:\s*orchestration_v2_projection_turn_items\b/i.test(stderr);
 }
@@ -3746,7 +3742,6 @@ interface RawTimelineMsgRow extends RawMsgRow {
   is_truncated?: number;
   is_streaming?: number;
   is_by_program?: number;
-  in_written?: number;
   msg_started_at?: string | null;
   msg_queue_position?: number | string | null;
   msg_input_intent?: string | null;
@@ -3754,7 +3749,7 @@ interface RawTimelineMsgRow extends RawMsgRow {
 
 const TIMELINE_COLUMNS = [
   'message_id', 'thread_id', 'run_id', 'role', 'created_by', 'created_at', 'msg_started_at', 'msg_queue_position',
-  'msg_input_intent', 'msg_updated_at', 'is_streaming', 'is_by_program', 'is_truncated', 'in_written', 'text',
+  'msg_input_intent', 'msg_updated_at', 'is_streaming', 'is_by_program', 'is_truncated', 'text',
 ] as const satisfies readonly (keyof RawTimelineMsgRow)[];
 
 export async function latestAssistantAt(config: RuntimeConfig, threadId: string): Promise<string | undefined> {
@@ -3817,6 +3812,8 @@ function neverBegan(run: { run_id: string; status: string; started_at: string | 
 
 export interface ThreadTimelineResult {
   messages: ThreadMessageItem[];
+  /** Waited user messages written before this page whose run began inside it, for display only. */
+  held?: ThreadMessageItem[];
   activeRun: ActiveRunInfo | null;
   /** T3's runs or steps could not be read, so it may not say that an agent works, or that a message was deleted. */
   partial?: boolean;
@@ -3893,32 +3890,49 @@ export async function collectActiveRunsByThread(config: RuntimeConfig): Promise<
   return { activeRunsByThread, queuedRunsByThread, runsMetadataError: null };
 }
 
+/** Run statuses whose completion time does not mean an agent started a queued message. */
+const UNSTARTED_END_STATUSES = new Set(['failed', 'interrupted', 'rolled_back', 'deleted']);
+const runBegunOf = (
+  r: Pick<RawRunMetaRow, 'status' | 'started_at' | 'work_started_at' | 'completed_at' | 'payload_completed_at'>
+): string | null =>
+  nonEmptyString(r.started_at) ??
+  nonEmptyString(r.work_started_at) ??
+  (UNSTARTED_END_STATUSES.has((r.status ?? '').trim().toLowerCase())
+    ? null
+    : nonEmptyString(r.completed_at ?? r.payload_completed_at));
+
 export async function getThreadTimelineMessagesWithMeta(
   config: RuntimeConfig,
   threadId: string,
   limit = 20,
   beforeIso?: string,
-  beforeId?: string
+  beforeId?: string,
+  opts?: { includeHeld?: boolean }
 ): Promise<ThreadTimelineResult | null> {
   if (!isValidThreadId(threadId) || (beforeId !== undefined && !isMessageId(beforeId))) return null;
   const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
-  const runsKey = `${config.t3DataDir ?? ''}\0${config.t3HistoryBin ?? ''}\0${threadId}`;
-  const startKey = beforeIso ? cursorKey(runsKey, beforeIso, beforeId ?? '') : null;
-  const savedOrder = startKey ? cursorOrder.get(startKey) : undefined;
-  if (savedOrder === 'conflict') return null;
-  let forceWithoutRuns = savedOrder === 'written';
+  const includeHeld = Boolean(opts?.includeHeld);
+  const originalBeforeIso = beforeIso && Number.isFinite(Date.parse(beforeIso)) ? beforeIso : undefined;
+  const originalBeforeId = originalBeforeIso ? beforeId : undefined;
   const messages: ThreadMessageItem[] = [];
+  const heldCandidates: ThreadMessageItem[] = [];
   let activeRun: ActiveRunInfo | null | undefined;
   let partial = false;
   // Filtered projection rows do not consume a place on the page. Advance by the
   // last raw row even when an entire batch consists of deleted turns.
   while (messages.length < safeLimit) {
-    const batch = await readTimelineBatch(config, threadId, safeLimit, beforeIso, beforeId, forceWithoutRuns);
+    const batch = await readTimelineBatch(config, threadId, safeLimit, beforeIso, beforeId, includeHeld);
     if (!batch) return null;
-    if (batch.usedWithoutRuns) forceWithoutRuns = true;
     if (activeRun === undefined) activeRun = batch.activeRun;
     partial ||= batch.partial;
-    messages.push(...batch.messages.slice(0, safeLimit - messages.length));
+    const take = safeLimit - messages.length;
+    messages.push(...batch.messages.slice(0, take));
+    if (includeHeld) {
+      for (const m of batch.messages.slice(take)) {
+        if (m.begunAt) heldCandidates.push(m);
+      }
+      if (batch.held?.length) heldCandidates.push(...batch.held);
+    }
     if (messages.length === safeLimit || !batch.next) break;
     const next = batch.next;
     if (!Number.isFinite(Date.parse(next.created_at)) || !next.message_id ||
@@ -3927,46 +3941,31 @@ export async function getThreadTimelineMessagesWithMeta(
     beforeId = next.message_id;
   }
   const ordered = messages.reverse();
-  if (ordered.length > 0) {
-    const oldest = ordered[0];
-    const nextKey = cursorKey(runsKey, oldest.createdAt, oldest.id);
-    if (forceWithoutRuns) {
-      rememberCursor(nextKey, 'written');
-    } else if (cursorOrder.get(nextKey) === 'written') {
-      rememberCursor(nextKey, 'conflict');
-    }
+  if (!includeHeld || ordered.length === 0 || heldCandidates.length === 0) {
+    return { messages: ordered, activeRun: activeRun ?? null, partial };
   }
-  return { messages: ordered, activeRun: activeRun ?? null, partial };
+  const oldest = ordered[0];
+  const inPage = new Set(ordered.map((m) => m.id));
+  const upper = originalBeforeIso ? { createdAt: originalBeforeIso, id: originalBeforeId ?? '' } : null;
+  const heldById = new Map<string, ThreadMessageItem>();
+  for (const h of heldCandidates) {
+    if (inPage.has(h.id) || !h.begunAt) continue;
+    if (inOrder({ createdAt: h.createdAt, id: h.id }, oldest) >= 0) continue;
+    const begunPlace = { createdAt: h.begunAt, id: h.id };
+    if (inOrder(begunPlace, oldest) < 0) continue;
+    if (upper && (originalBeforeId ? inOrder(begunPlace, upper) >= 0 : h.begunAt >= originalBeforeIso!)) continue;
+    heldById.set(h.id, h);
+  }
+  const held = [...heldById.values()].sort(inOrder);
+  return { messages: ordered, ...(held.length ? { held } : {}), activeRun: activeRun ?? null, partial };
 }
 
 /** The threads whose runs the reader had no time for when they were read last. */
 const withoutRuns = new Set<string>();
-/**
- * Remembers cursors produced by runs-less pages so concurrent tabs can paginate their own page in written
- * order even after another tab refreshes with runs. A cursor produced both ways is marked conflict and refused.
- */
-const cursorOrder = new Map<string, 'written' | 'conflict'>();
-const cursorKey = (runsKey: string, createdAt: string, id: string) => `${runsKey}\0${createdAt}\0${id}`;
-function rememberCursor(key: string, mode: 'written' | 'conflict'): void {
-  cursorOrder.delete(key);
-  if (cursorOrder.size >= 500) {
-    const oldest = cursorOrder.keys().next().value;
-    if (oldest !== undefined) cursorOrder.delete(oldest);
-  }
-  cursorOrder.set(key, mode);
-}
-
-/** Run statuses whose completion time does not mean an agent started the queued message. */
-const UNSTARTED_END_STATUSES = new Set(['failed', 'interrupted', 'rolled_back', 'deleted']);
-const runBegunOf = (r: Pick<RawRunMetaRow, 'status' | 'started_at' | 'work_started_at' | 'completed_at' | 'payload_completed_at'>): string | null =>
-  nonEmptyString(r.started_at) ??
-  nonEmptyString(r.work_started_at) ??
-  (UNSTARTED_END_STATUSES.has((r.status ?? '').trim().toLowerCase())
-    ? null
-    : nonEmptyString(r.completed_at ?? r.payload_completed_at));
+const HELD_BATCH_LIMIT = 250;
 
 async function readTimelineBatch(
-  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, forceWithoutRuns = false
+  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false
 ) {
   const fetchLimit = safeLimit + 16;
   const escaped = threadId.replace(/'/g, "''");
@@ -3975,40 +3974,13 @@ async function readTimelineBatch(
   const beforeClause = !time ? '' : escapedBeforeId
     ? `AND (created_at < '${time}' OR (created_at = '${time}' AND message_id < '${escapedBeforeId}'))`
     : `AND created_at < '${time}'`;
-  const written = `FROM orchestration_v2_projection_messages
+  const rows = `FROM orchestration_v2_projection_messages
       WHERE thread_id = '${escaped}'
         AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
         ${beforeClause}
       ORDER BY created_at DESC, message_id DESC
       LIMIT ${fetchLimit}`;
-  // One that waited for the agent is older than its place, so the runs that began in this window name theirs too.
-  // Bounding the waited-run union to fetchLimit in conversation order keeps every batch strictly within the joined-start row cap.
-  const writtenIds = `SELECT message_id FROM (SELECT message_id ${written})`;
-  const runBegun = `COALESCE(
-        NULLIF(TRIM(json_extract(payload_json, '$.startedAt')), ''),
-        NULLIF(TRIM(json_extract(payload_json, '$.workStartedAt')), ''),
-        CASE WHEN LOWER(COALESCE(status, '')) NOT IN ('failed', 'interrupted', 'rolled_back', 'deleted')
-          THEN COALESCE(NULLIF(TRIM(completed_at), ''), NULLIF(TRIM(json_extract(payload_json, '$.completedAt')), ''))
-          ELSE NULL END
-      )`;
-  const runBeforeClause = !time ? '' : escapedBeforeId
-    ? `AND (${runBegun} < '${time}' OR (${runBegun} = '${time}' AND json_extract(payload_json, '$.userMessageId') < '${escapedBeforeId}'))`
-    : `AND ${runBegun} < '${time}'`;
-  const waitedRuns = `SELECT json_extract(payload_json, '$.userMessageId') AS message_id
-      FROM orchestration_v2_projection_runs
-      WHERE thread_id = '${escaped}'
-        AND json_extract(payload_json, '$.userMessageId') IS NOT NULL
-        AND ${runBegun} >= (SELECT MIN(created_at) FROM (SELECT created_at ${written}))
-        ${runBeforeClause}
-      ORDER BY ${runBegun} DESC, json_extract(payload_json, '$.userMessageId') DESC
-      LIMIT ${fetchLimit}`;
-  const ids = `${writtenIds} UNION SELECT message_id FROM (${waitedRuns})`;
-  // Keep the four reads' row caps within a single joined reader start (<= 1000 rows).
-  const msgCap = fetchLimit * 2 + 20;
-  const metaCap = 360;
-  const runsKey = `${config.t3DataDir ?? ''}\0${config.t3HistoryBin ?? ''}\0${threadId}`;
-  const stayWithoutRuns = forceWithoutRuns;
-  const messagesQuery = (whichIds: string, allWritten = false) => `SELECT
+  const selectMsgColumns = `SELECT
         message_id,
         thread_id,
         json_extract(payload_json, '$.runId') AS run_id,
@@ -4026,16 +3998,56 @@ async function readTimelineBatch(
           WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
           ELSE 0
         END AS is_truncated,
-        ${allWritten ? '1' : `CASE WHEN message_id IN (${writtenIds}) THEN 1 ELSE 0 END`} AS in_written,
         CASE
           WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
           THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
           ELSE COALESCE(json_extract(payload_json, '$.text'), '')
-        END AS text
-      FROM orchestration_v2_projection_messages
-      WHERE message_id IN (${whichIds})
-      ORDER BY created_at DESC, message_id DESC`;
-  const turnItemsQuery = (whichIds: string) => `SELECT
+        END AS text`;
+  const runBegunSql = `COALESCE(
+        NULLIF(TRIM(json_extract(payload_json, '$.startedAt')), ''),
+        NULLIF(TRIM(json_extract(payload_json, '$.workStartedAt')), ''),
+        CASE WHEN LOWER(COALESCE(status, '')) NOT IN ('failed', 'interrupted', 'rolled_back', 'deleted')
+          THEN COALESCE(NULLIF(TRIM(completed_at), ''), NULLIF(TRIM(json_extract(payload_json, '$.completedAt')), ''))
+          ELSE NULL END
+      )`;
+  const runBeforeClause = !time ? '' : escapedBeforeId
+    ? `AND (${runBegunSql} < '${time}' OR (${runBegunSql} = '${time}' AND json_extract(payload_json, '$.userMessageId') < '${escapedBeforeId}'))`
+    : `AND ${runBegunSql} < '${time}'`;
+  // The runs and steps are looked up by the same rows, so all of it goes to the reader in one start.
+  const [res, runsRes, turnItemsRes, presenceRes, heldRes] = await Promise.all([
+    runT3Sql<RawTimelineMsgRow>(
+      config,
+      `${selectMsgColumns}
+      ${rows}`,
+      fetchLimit, TIMELINE_COLUMNS
+    ),
+    runT3Sql<RawRunMetaRow>(
+      config,
+      `SELECT
+        run_id,
+        thread_id,
+        status,
+        requested_at,
+        completed_at,
+        provider,
+        json_extract(payload_json, '$.userMessageId') AS user_message_id,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.workStartedAt') AS work_started_at,
+        json_extract(payload_json, '$.completedAt') AS payload_completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.queueHeld') AS queue_held
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id = '${escaped}'
+        AND (completed_at IS NULL
+          OR run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
+          OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
+      ORDER BY CASE WHEN completed_at IS NULL AND status IN ('running', 'starting') THEN 0 ELSE 1 END, requested_at DESC
+      LIMIT 120`,
+      120, RUN_COLUMNS
+    ),
+    runT3Sql<RawTurnItemMetaRow>(
+      config,
+      `SELECT
         turn_item_id,
         thread_id,
         type,
@@ -4053,99 +4065,75 @@ async function readTimelineBatch(
       FROM orchestration_v2_projection_turn_items
       WHERE thread_id = '${escaped}'
         AND type IN ('user_message', 'assistant_message')
-        AND (json_extract(payload_json, '$.messageId') IN (${whichIds}) OR turn_item_id IN (${whichIds}))
-      ORDER BY updated_at DESC, turn_item_id DESC
-      LIMIT ${metaCap}`;
-  // The runs and steps are looked up by the same rows, so all of it goes to the reader in one start.
-  const presenceQuery = `SELECT 1 AS present
+        AND (json_extract(payload_json, '$.messageId') IN (SELECT message_id ${rows})
+          OR turn_item_id IN (SELECT message_id ${rows}))
+      LIMIT 120`,
+      120, STEP_COLUMNS
+    ),
+    runT3Sql<{ present?: number }>(
+      config,
+      `SELECT 1 AS present
       FROM orchestration_v2_projection_turn_items
       WHERE thread_id = '${escaped}'
         AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
-      LIMIT 1`;
-  let res: T3Answer<RawTimelineMsgRow>;
-  let runsRes: T3Answer<RawRunMetaRow>;
-  let turnItemsRes: T3Answer<RawTurnItemMetaRow>;
-  let presenceRes: Omit<T3Answer<{ present?: number }>, 'stderr'>;
-  if (stayWithoutRuns) {
-    [res, turnItemsRes, presenceRes] = await Promise.all([
-      runT3SqlDetailed<RawTimelineMsgRow>(config, messagesQuery(writtenIds, true), msgCap, { columns: TIMELINE_COLUMNS }),
-      runT3SqlDetailed<RawTurnItemMetaRow>(config, turnItemsQuery(writtenIds), metaCap, { columns: STEP_COLUMNS }),
-      runT3Sql<{ present?: number }>(config, presenceQuery, 1, ['present']),
-    ]);
-    runsRes = { rows: [], error: 'Runs skipped to keep cursor order consistent with first page', stderr: '' };
-  } else {
-    [res, runsRes, turnItemsRes, presenceRes] = await Promise.all([
-      runT3SqlDetailed<RawTimelineMsgRow>(config, messagesQuery(ids), msgCap, { columns: TIMELINE_COLUMNS }),
-      runT3SqlDetailed<RawRunMetaRow>(
-        config,
-        `SELECT
-          run_id,
-          thread_id,
-          status,
-          requested_at,
-          completed_at,
-          provider,
-          json_extract(payload_json, '$.userMessageId') AS user_message_id,
-          json_extract(payload_json, '$.startedAt') AS started_at,
-          json_extract(payload_json, '$.workStartedAt') AS work_started_at,
-          json_extract(payload_json, '$.completedAt') AS payload_completed_at,
-          json_extract(payload_json, '$.queuePosition') AS queue_position,
-          json_extract(payload_json, '$.queueHeld') AS queue_held
-        FROM orchestration_v2_projection_runs
-        WHERE thread_id = '${escaped}'
-          AND ((completed_at IS NULL AND LOWER(status) IN ('running', 'starting', 'preparing'))
-            OR run_id IN (SELECT json_extract(payload_json, '$.runId') FROM orchestration_v2_projection_messages WHERE message_id IN (${ids}))
-            OR json_extract(payload_json, '$.userMessageId') IN (${ids}))
-        ORDER BY requested_at DESC
-        LIMIT ${metaCap}`,
-        metaCap, { columns: RUN_COLUMNS }
-      ),
-      runT3SqlDetailed<RawTurnItemMetaRow>(config, turnItemsQuery(ids), metaCap, { columns: STEP_COLUMNS }),
-      runT3Sql<{ present?: number }>(config, presenceQuery, 1, ['present']),
-    ]);
-  }
-  const legacyRuns = Boolean((res.error && isLegacyRunsError(res.stderr)) || (runsRes.error && isLegacyRunsError(runsRes.stderr)));
-  const runsBroken = Boolean(!stayWithoutRuns && runsRes.error && !runsRes.late);
-  const canFallBackWithoutRuns = runsBroken && (!time || legacyRuns);
-  if (canFallBackWithoutRuns && ((res.error && !res.late) || (turnItemsRes.error && !turnItemsRes.late))) {
-    [res, turnItemsRes] = await Promise.all([
-      runT3SqlDetailed<RawTimelineMsgRow>(config, messagesQuery(writtenIds, true), msgCap, { columns: TIMELINE_COLUMNS }),
-      runT3SqlDetailed<RawTurnItemMetaRow>(config, turnItemsQuery(writtenIds), metaCap, { columns: STEP_COLUMNS }),
-    ]);
-  }
+      LIMIT 1`,
+      1, ['present']
+    ),
+    includeHeld
+      ? runT3Sql<RawTimelineMsgRow>(
+          config,
+          `${selectMsgColumns}
+          FROM orchestration_v2_projection_messages
+          WHERE thread_id = '${escaped}'
+            AND role = 'user'
+            AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
+            ${beforeClause}
+            AND message_id NOT IN (SELECT message_id FROM (SELECT message_id ${rows}))
+            AND message_id IN (
+              SELECT json_extract(payload_json, '$.userMessageId')
+              FROM orchestration_v2_projection_runs
+              WHERE thread_id = '${escaped}'
+                AND json_extract(payload_json, '$.userMessageId') IS NOT NULL
+                AND ${runBegunSql} >= (SELECT MIN(created_at) FROM (SELECT created_at ${rows}))
+                ${runBeforeClause}
+              ORDER BY ${runBegunSql} DESC, json_extract(payload_json, '$.userMessageId') DESC
+              LIMIT ${HELD_BATCH_LIMIT}
+            )
+          ORDER BY created_at DESC, message_id DESC
+          LIMIT ${HELD_BATCH_LIMIT}`,
+          HELD_BATCH_LIMIT, TIMELINE_COLUMNS
+        )
+      : Promise.resolve(null),
+  ]);
   // Without its steps a message that was taken back would show again.
   if (res.error || turnItemsRes.late || presenceRes.late) return null;
-  // Without its runs an earlier page cannot be split consistently with pages read with runs, and on the first page
-  // an agent at work would show at rest until a second consecutive timeout confirms runs are unavailable.
-  if (!stayWithoutRuns) {
-    if (!runsRes.late) withoutRuns.delete(runsKey);
-    if (runsRes.error) {
-      if (runsRes.late) {
-        if (time) return null;
-        if (!withoutRuns.has(runsKey)) {
-          withoutRuns.add(runsKey);
-          return null;
-        }
-      } else if (!canFallBackWithoutRuns) {
-        return null;
-      }
-    }
+  // Without its runs an agent at work would show at rest, so the thread is read again first.
+  if (!runsRes.late) withoutRuns.delete(threadId);
+  else if (!withoutRuns.has(threadId)) {
+    withoutRuns.add(threadId);
+    return null;
   }
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
+  const addRun = (r: RawRunMetaRow) => {
+    if (!r || typeof r.run_id !== 'string' || typeof r.status !== 'string') return;
+    if (!runsByRunId.has(r.run_id)) runsByRunId.set(r.run_id, r);
+    const uMsgId = nonEmptyString(r.user_message_id);
+    if (uMsgId) {
+      const list = runsByUserMsgId.get(uMsgId) ?? [];
+      if (!list.some((existing) => existing.run_id === r.run_id)) {
+        list.push(r);
+        runsByUserMsgId.set(uMsgId, list);
+      }
+    }
+  };
   let activeRun: ActiveRunInfo | null = null;
   if (!runsRes.error) {
     const activeCandidates: RawRunMetaRow[] = [];
     for (const r of runsRes.rows) {
       if (!r || typeof r.run_id !== 'string' || typeof r.status !== 'string') continue;
-      runsByRunId.set(r.run_id, r);
-      const uMsgId = nonEmptyString(r.user_message_id);
-      if (uMsgId) {
-        const list = runsByUserMsgId.get(uMsgId) ?? [];
-        list.push(r);
-        runsByUserMsgId.set(uMsgId, list);
-      }
+      addRun(r);
       if (r.completed_at == null && (r.status === 'running' || r.status === 'starting')) {
         activeCandidates.push(r);
       }
@@ -4172,23 +4160,24 @@ async function readTimelineBatch(
   }
 
   const turnItemByMsgId = new Map<string, RawTurnItemMetaRow>();
-  if (!turnItemsRes.error) {
-    for (const ti of turnItemsRes.rows) {
-      if (
-        !ti ||
-        typeof ti.turn_item_id !== 'string' ||
-        (ti.type !== 'user_message' && ti.type !== 'assistant_message')
-      ) {
-        continue;
-      }
-      const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
-      if (!turnItemByMsgId.has(msgKey)) {
-        turnItemByMsgId.set(msgKey, ti);
-      }
-      if (!turnItemByMsgId.has(ti.turn_item_id)) {
-        turnItemByMsgId.set(ti.turn_item_id, ti);
-      }
+  const addTurnItem = (ti: RawTurnItemMetaRow) => {
+    if (
+      !ti ||
+      typeof ti.turn_item_id !== 'string' ||
+      (ti.type !== 'user_message' && ti.type !== 'assistant_message')
+    ) {
+      return;
     }
+    const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
+    if (!turnItemByMsgId.has(msgKey)) {
+      turnItemByMsgId.set(msgKey, ti);
+    }
+    if (!turnItemByMsgId.has(ti.turn_item_id)) {
+      turnItemByMsgId.set(ti.turn_item_id, ti);
+    }
+  };
+  if (!turnItemsRes.error) {
+    for (const ti of turnItemsRes.rows) addTurnItem(ti);
   }
 
   const threadUsesTurnItems =
@@ -4216,49 +4205,11 @@ async function readTimelineBatch(
     return null;
   };
 
-  // Refuse truncated batches instead of silently dropping waited messages or resurrecting deleted turns.
-  if (
-    res.rows.length >= msgCap ||
-    (!runsRes.error && runsRes.rows.length >= metaCap) ||
-    (threadUsesTurnItems && !turnItemsRes.error && turnItemsRes.rows.length >= metaCap)
-  ) {
-    return null;
-  }
-
-  // The rows come from the exact written SQL query and the newest runs that began in their window.
-  // Whichever cut is newer becomes this batch's floor, so earlier batches pick up everything below it without gaps or overlaps.
-  const writtenRows = res.rows.filter((r) => Boolean(r.in_written));
-  const minWrittenAt = writtenRows.at(-1)?.created_at ?? null;
-  const inWindowRuns = !runsRes.error && minWrittenAt !== null
-    ? runsRes.rows
-        .flatMap((r) => {
-          const id = nonEmptyString(r?.user_message_id);
-          const createdAt = r ? runBegunOf(r) : null;
-          if (!id || !createdAt || createdAt < minWrittenAt) return [];
-          if (time && inOrder({ createdAt, id }, { createdAt: time, id: beforeId ?? '' }) >= 0) return [];
-          return [{ createdAt, id }];
-        })
-        .sort((a, b) => inOrder(b, a))
-    : [];
-  const writtenLast = writtenRows[fetchLimit - 1];
-  const writtenFloor: Place | null = writtenLast ? { createdAt: writtenLast.created_at, id: writtenLast.message_id } : null;
-  const waitedFloor: Place | null = inWindowRuns.length >= fetchLimit ? inWindowRuns[fetchLimit - 1] : null;
-  const floor: Place | null =
-    writtenFloor && waitedFloor ? (inOrder(writtenFloor, waitedFloor) >= 0 ? writtenFloor : waitedFloor) : writtenFloor;
-  const isHere = (place: Place) =>
-    (!time || inOrder(place, { createdAt: time, id: beforeId ?? '' }) < 0) &&
-    (!floor || inOrder(place, floor) >= 0);
-  const kept: ThreadMessageItem[] = [];
-  for (const m of res.rows) {
+  const buildItem = (m: RawTimelineMsgRow, withBegun: boolean): ThreadMessageItem | null => {
     const text = (m.text ?? '').trim();
+    if (!text) return null;
     const role: ThreadMessageItem['role'] =
       m.role === 'user' || m.role === 'assistant' ? m.role : 'system';
-    // What a person wrote stands where the agent began with it, as in T3. It may have waited for that for a long time.
-    const begunAt = (runsByUserMsgId.get(m.message_id) ?? [])
-      .flatMap((r) => runBegunOf(r) ?? []).sort()[0];
-    // One that began a run anew was written after the start of that run.
-    const createdAt = begunAt && begunAt > m.created_at ? begunAt : m.created_at;
-    if (!text || !isHere({ createdAt, id: m.message_id })) continue;
     const ti = turnItemByMsgId.get(m.message_id);
     const run = pickRunForMessage(m, ti);
     const runStatus = (run?.status ?? '').trim().toLowerCase();
@@ -4267,8 +4218,8 @@ async function readTimelineBatch(
     const tiStartedAt = nonEmptyString(ti?.started_at) ?? nonEmptyString(ti?.completed_at);
 
     // Exclude rolled-back runs, deleted/cancelled retained turn items, and cancelled unstarted queued messages.
-    if (run && runStatus === 'rolled_back') continue;
-    if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
+    if (run && runStatus === 'rolled_back') return null;
+    if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) return null;
     if (
       role === 'user' &&
       run &&
@@ -4276,7 +4227,7 @@ async function readTimelineBatch(
       runStartedAt === null &&
       tiStartedAt === null
     ) {
-      continue;
+      return null;
     }
 
     const deliveryState: UserMessageDeliveryState | undefined =
@@ -4323,224 +4274,128 @@ async function readTimelineBatch(
           (runStatus === 'starting' || runStatus === 'preparing');
         const isInternalAgentMsg = m.created_by === 'agent';
         if (deliveryState !== 'queued' && !isStartingUnprojected && !isInternalAgentMsg) {
-          continue;
+          return null;
         }
       } else if (role === 'assistant') {
         if (!Boolean(m.is_streaming)) {
-          continue;
+          return null;
         }
       }
     }
 
-    kept.push({
+    let begunAt: string | undefined;
+    if (withBegun && !runsRes.error && role === 'user' && deliveryState !== 'queued') {
+      const ownBegun = (runsByUserMsgId.get(m.message_id) ?? [])
+        .flatMap((r) => runBegunOf(r) ?? [])
+        .sort()[0] ?? null;
+      const fallbackBegun = run && runStatus !== 'queued' ? runBegunOf(run) : null;
+      const begun = ownBegun ?? fallbackBegun;
+      if (begun && begun > m.created_at) begunAt = begun;
+    }
+
+    return {
       id: m.message_id,
       runId: m.run_id,
       role,
       createdBy: m.created_by,
       ...(m.created_by === 'user' && (m.is_by_program || isScheduledPrompt(m.message_id)) ? { byProgram: true as const } : {}),
-      createdAt,
-      ...(createdAt !== m.created_at && { writtenAt: m.created_at }),
+      createdAt: m.created_at,
+      ...(begunAt ? { begunAt } : {}),
       ...(role === 'assistant' && m.msg_updated_at ? { finishedAt: m.msg_updated_at } : {}),
       text,
       truncated: Boolean(m.is_truncated),
       ...(deliveryState ? { deliveryState } : {}),
-    });
-  }
-
-  return {
-    messages: kept.sort((a, b) => inOrder(b, a)).slice(0, safeLimit),
-    activeRun,
-    partial: Boolean(runsRes.error || turnItemsRes.error || presenceRes.error),
-    usedWithoutRuns: Boolean(runsRes.error),
-    next: floor ? { created_at: floor.createdAt, message_id: floor.id } : undefined,
+    };
   };
-}
 
-/**
- * Active agent-authored user messages written inside `[fromMs, toMs]` in chronological written order,
- * including waited messages displayed on newer pages. Returns null when the window cannot be read completely.
- */
-export async function getThreadWrittenWindow(
-  config: RuntimeConfig,
-  threadId: string,
-  fromMs: number,
-  toMs: number
-): Promise<ThreadMessageItem[] | null> {
-  if (!isValidThreadId(threadId) || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > toMs) return null;
-  const escaped = threadId.replace(/'/g, "''");
-  // Pad by 1 second in SQL so timestamps without fractional seconds compare safely, then filter exact ms in JS.
-  const sqlFrom = new Date(fromMs - 1000).toISOString();
-  const sqlTo = new Date(toMs + 1000).toISOString();
-  const msgCap = 201;
-  const metaCap = 300;
-  const ids = `SELECT message_id FROM (
-      SELECT message_id
-      FROM orchestration_v2_projection_messages
-      WHERE thread_id = '${escaped}'
-        AND role = 'user'
-        AND json_extract(payload_json, '$.createdBy') = 'agent'
-        AND created_at >= '${sqlFrom}'
-        AND created_at <= '${sqlTo}'
-      ORDER BY created_at ASC, message_id ASC
-      LIMIT ${msgCap}
-    )`;
-  const [res, runsRes, turnItemsRes, presenceRes] = await Promise.all([
-    runT3SqlDetailed<RawTimelineMsgRow>(
-      config,
-      `SELECT
-        message_id,
-        thread_id,
-        json_extract(payload_json, '$.runId') AS run_id,
-        role,
-        json_extract(payload_json, '$.createdBy') AS created_by,
-        created_at,
-        json_extract(payload_json, '$.startedAt') AS msg_started_at,
-        json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
-        json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
-        json_extract(payload_json, '$.updatedAt') AS msg_updated_at,
-        COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
-        COALESCE(json_extract(payload_json, '$.scheduledTaskId'), json_extract(payload_json, '$.senderThreadId'),
-          json_extract(payload_json, '$.linkedSender'), json_extract(payload_json, '$.idleCompaction')) IS NOT NULL AS is_by_program,
-        CASE WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1 ELSE 0 END AS is_truncated,
-        1 AS in_written,
-        CASE
-          WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
-          THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
-          ELSE COALESCE(json_extract(payload_json, '$.text'), '')
-        END AS text
-      FROM orchestration_v2_projection_messages
-      WHERE message_id IN (${ids})
-      ORDER BY created_at ASC, message_id ASC`,
-      msgCap, { columns: TIMELINE_COLUMNS }
-    ),
-    runT3SqlDetailed<RawRunMetaRow>(
-      config,
-      `SELECT
-        run_id,
-        thread_id,
-        status,
-        requested_at,
-        completed_at,
-        provider,
-        json_extract(payload_json, '$.userMessageId') AS user_message_id,
-        json_extract(payload_json, '$.startedAt') AS started_at,
-        json_extract(payload_json, '$.workStartedAt') AS work_started_at,
-        json_extract(payload_json, '$.completedAt') AS payload_completed_at,
-        json_extract(payload_json, '$.queuePosition') AS queue_position,
-        json_extract(payload_json, '$.queueHeld') AS queue_held
-      FROM orchestration_v2_projection_runs
-      WHERE thread_id = '${escaped}'
-        AND (run_id IN (SELECT json_extract(payload_json, '$.runId') FROM orchestration_v2_projection_messages WHERE message_id IN (${ids}))
-          OR json_extract(payload_json, '$.userMessageId') IN (${ids}))
-      ORDER BY requested_at DESC
-      LIMIT ${metaCap}`,
-      metaCap, { columns: RUN_COLUMNS }
-    ),
-    runT3SqlDetailed<RawTurnItemMetaRow>(
-      config,
-      `SELECT
-        turn_item_id,
-        thread_id,
-        type,
-        status,
-        updated_at,
-        json_extract(payload_json, '$.runId') AS run_id,
-        json_extract(payload_json, '$.turnId') AS turn_id,
-        json_extract(payload_json, '$.messageId') AS message_id,
-        json_extract(payload_json, '$.inputIntent') AS input_intent,
-        json_extract(payload_json, '$.startedAt') AS started_at,
-        json_extract(payload_json, '$.completedAt') AS completed_at,
-        json_extract(payload_json, '$.queuePosition') AS queue_position,
-        json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
-        json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
-      FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = '${escaped}'
-        AND type = 'user_message'
-        AND (json_extract(payload_json, '$.messageId') IN (${ids}) OR turn_item_id IN (${ids}))
-      ORDER BY updated_at DESC, turn_item_id DESC
-      LIMIT ${metaCap}`,
-      metaCap, { columns: STEP_COLUMNS }
-    ),
-    runT3Sql<{ present?: number }>(
-      config,
-      `SELECT 1 AS present
-      FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = '${escaped}'
-        AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
-      LIMIT 1`,
-      1, ['present']
-    ),
-  ]);
-  const legacyRuns = Boolean(runsRes.error && isLegacyRunsError(runsRes.stderr));
-  const threadUsesTurnItems = !presenceRes.error && presenceRes.rows.some((r) => Number(r?.present) === 1);
-  if (
-    res.error ||
-    res.rows.length >= msgCap ||
-    turnItemsRes.late ||
-    presenceRes.late ||
-    (runsRes.error && !legacyRuns) ||
-    (!runsRes.error && runsRes.rows.length >= metaCap) ||
-    (threadUsesTurnItems && (turnItemsRes.error || turnItemsRes.rows.length >= metaCap))
-  ) {
-    return null;
+  const kept: ThreadMessageItem[] = [];
+  for (const m of res.rows) {
+    const item = buildItem(m, includeHeld);
+    if (!item) continue;
+    kept.push(item);
+    if (!includeHeld && kept.length >= safeLimit) break;
   }
-  const runsByRunId = new Map<string, RawRunMetaRow>();
-  const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
-  if (!runsRes.error) {
-    for (const r of runsRes.rows) {
-      if (!r || typeof r.run_id !== 'string' || typeof r.status !== 'string') continue;
-      runsByRunId.set(r.run_id, r);
-      const uMsgId = nonEmptyString(r.user_message_id);
-      if (uMsgId) {
-        const list = runsByUserMsgId.get(uMsgId) ?? [];
-        list.push(r);
-        runsByUserMsgId.set(uMsgId, list);
+
+  let held: ThreadMessageItem[] | undefined;
+  let heldPartial = Boolean(heldRes?.error);
+  if (includeHeld && !runsRes.error && heldRes && !heldRes.error && heldRes.rows.length > 0) {
+    const heldIdsSql = heldRes.rows.map((r) => `'${r.message_id.replaceAll("'", "''")}'`).join(', ');
+    const heldRunIds = [...new Set(heldRes.rows.map((r) => nonEmptyString(r.run_id)).filter((id): id is string => Boolean(id)))];
+    const heldRunIdsSql = heldRunIds.map((id) => `'${id.replaceAll("'", "''")}'`).join(', ');
+    const heldMetaCap = Math.min(450, Math.max(60, heldRes.rows.length * 3));
+    const [heldRunsRes, heldTurnItemsRes] = await Promise.all([
+      runT3Sql<RawRunMetaRow>(
+        config,
+        `SELECT
+          run_id,
+          thread_id,
+          status,
+          requested_at,
+          completed_at,
+          provider,
+          json_extract(payload_json, '$.userMessageId') AS user_message_id,
+          json_extract(payload_json, '$.startedAt') AS started_at,
+          json_extract(payload_json, '$.workStartedAt') AS work_started_at,
+          json_extract(payload_json, '$.completedAt') AS payload_completed_at,
+          json_extract(payload_json, '$.queuePosition') AS queue_position,
+          json_extract(payload_json, '$.queueHeld') AS queue_held
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = '${escaped}'
+          AND (json_extract(payload_json, '$.userMessageId') IN (${heldIdsSql})${heldRunIdsSql ? ` OR run_id IN (${heldRunIdsSql})` : ''})
+        ORDER BY requested_at DESC
+        LIMIT ${heldMetaCap}`,
+        heldMetaCap, RUN_COLUMNS
+      ),
+      threadUsesTurnItems
+        ? runT3Sql<RawTurnItemMetaRow>(
+            config,
+            `SELECT
+              turn_item_id,
+              thread_id,
+              type,
+              status,
+              updated_at,
+              json_extract(payload_json, '$.runId') AS run_id,
+              json_extract(payload_json, '$.turnId') AS turn_id,
+              json_extract(payload_json, '$.messageId') AS message_id,
+              json_extract(payload_json, '$.inputIntent') AS input_intent,
+              json_extract(payload_json, '$.startedAt') AS started_at,
+              json_extract(payload_json, '$.completedAt') AS completed_at,
+              json_extract(payload_json, '$.queuePosition') AS queue_position,
+              json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+              json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = '${escaped}'
+              AND type = 'user_message'
+              AND (json_extract(payload_json, '$.messageId') IN (${heldIdsSql})
+                OR turn_item_id IN (${heldIdsSql}))
+            LIMIT ${heldMetaCap}`,
+            heldMetaCap, STEP_COLUMNS
+          )
+        : Promise.resolve(null),
+    ]);
+    if (heldRunsRes.error || (threadUsesTurnItems && heldTurnItemsRes?.error)) {
+      heldPartial = true;
+    } else {
+      for (const r of heldRunsRes.rows) addRun(r);
+      if (heldTurnItemsRes) {
+        for (const ti of heldTurnItemsRes.rows) addTurnItem(ti);
+      }
+      held = [];
+      for (const m of heldRes.rows) {
+        const item = buildItem(m, true);
+        if (item?.begunAt) held.push(item);
       }
     }
   }
-  const turnItemByMsgId = new Map<string, RawTurnItemMetaRow>();
-  if (!turnItemsRes.error) {
-    for (const ti of turnItemsRes.rows) {
-      if (!ti || typeof ti.turn_item_id !== 'string' || ti.type !== 'user_message') continue;
-      const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
-      if (!turnItemByMsgId.has(msgKey)) turnItemByMsgId.set(msgKey, ti);
-      if (!turnItemByMsgId.has(ti.turn_item_id)) turnItemByMsgId.set(ti.turn_item_id, ti);
-    }
-  }
-  const out: ThreadMessageItem[] = [];
-  for (const m of res.rows) {
-    const ms = Date.parse(m.created_at);
-    const text = (m.text ?? '').trim();
-    if (!text || !Number.isFinite(ms) || ms < fromMs || ms > toMs) continue;
-    const ti = turnItemByMsgId.get(m.message_id);
-    const directId = nonEmptyString(m.run_id);
-    const tiRunId = nonEmptyString(ti?.run_id);
-    const tiTurnId = nonEmptyString(ti?.turn_id);
-    const byMsg = runsByUserMsgId.get(m.message_id);
-    const run =
-      (directId && runsByRunId.get(directId)) ||
-      (tiRunId && runsByRunId.get(tiRunId)) ||
-      (tiTurnId && runsByRunId.get(tiTurnId)) ||
-      (byMsg && (byMsg.find((r) => r.status !== 'cancelled' && r.status !== 'canceled' && r.status !== 'rolled_back') ?? byMsg[0])) ||
-      null;
-    const runStatus = (run?.status ?? '').trim().toLowerCase();
-    const runStartedAt = nonEmptyString(run?.started_at) ?? nonEmptyString(run?.work_started_at);
-    const tiStatus = (ti?.status ?? '').trim().toLowerCase();
-    const tiStartedAt = nonEmptyString(ti?.started_at) ?? nonEmptyString(ti?.completed_at);
-    if (run && runStatus === 'rolled_back') continue;
-    if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
-    if (run && (runStatus === 'cancelled' || runStatus === 'canceled') && runStartedAt === null && tiStartedAt === null) continue;
-    out.push({
-      id: m.message_id,
-      runId: m.run_id,
-      role: 'user',
-      createdBy: m.created_by,
-      createdAt: m.created_at,
-      text,
-      truncated: Boolean(m.is_truncated),
-    });
-  }
-  return out;
+
+  return {
+    messages: kept,
+    ...(held?.length ? { held } : {}),
+    activeRun,
+    partial: Boolean(runsRes.error || turnItemsRes.error || presenceRes.error || heldPartial),
+    next: res.rows.length === fetchLimit ? res.rows.at(-1) : undefined,
+  };
 }
 
 export async function getThreadTimelineMessages(
@@ -7648,17 +7503,11 @@ export function markOperatorMessages(
   dispatched: DispatchedReplyRecord[] | undefined,
   windowFull = false
 ): ThreadMessageItem[] {
-  const ordered = messages
-    .map((m, index) => ({
-      index,
-      row: { message_id: m.id, role: m.role, created_by: m.createdBy, created_at: m.writtenAt ?? m.createdAt, text: m.text },
-    }))
-    .sort((a, b) => (a.row.created_at < b.row.created_at ? -1 : a.row.created_at > b.row.created_at ? 1 : a.index - b.index));
-  const matches = matchDispatchedReplies(ordered.map(({ row }) => row), dispatched, windowFull);
-  const byOriginal = new Map<number, DispatchedReplyRecord>();
-  for (const [sortedIndex, receipt] of matches) byOriginal.set(ordered[sortedIndex].index, receipt);
+  const matches = matchDispatchedReplies(messages.map((m) => ({
+    message_id: m.id, role: m.role, created_by: m.createdBy, created_at: m.createdAt, text: m.text,
+  })), dispatched, windowFull);
   return messages.map((message, index) => {
-    const receipt = byOriginal.get(index);
+    const receipt = matches.get(index);
     return receipt ? {
       ...message,
       sentByOperator: true,

@@ -89,7 +89,6 @@ import {
   getThreadSingleMessage,
   getThreadTimelineMessages,
   getThreadTimelineMessagesWithMeta,
-  getThreadWrittenWindow,
   hashReplyText,
   isAuthFollowUp,
   isExplicitAuthCompletion,
@@ -496,25 +495,21 @@ function extractDispatchedMessageId(stdout: string): string | null {
   return null;
 }
 
-/** When a message was written, which for one that waited is before its place in the conversation. */
-const writtenMs = (m: ThreadMessageItem) => Date.parse(m.writtenAt ?? m.createdAt);
-
 /** Says which messages on a page the person sent from here. Calls `missing` when earlier ones it needs cannot be read. */
 async function attributeTimelinePage(
-  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], _limit: number, receipts: DispatchedReplyRecord[],
+  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[],
   missing: () => void
 ): Promise<ThreadMessageItem[]> {
-  if (!receipts.length || !page.length) return markOperatorMessages(page, receipts);
+  if (!receipts.length || page.length < limit) return markOperatorMessages(page, receipts);
   const exactIds = new Set(receipts.map((r) => r.messageId).filter(Boolean));
   const hashes = new Set(page.filter((m) => m.role === 'user' && m.createdBy === 'agent' && !exactIds.has(m.id))
     .map((m) => hashReplyText(m.text)));
-  if (!hashes.size) return markOperatorMessages(page, receipts);
-  const writtenTimes = page.map(writtenMs).filter(Number.isFinite);
-  const firstMs = writtenTimes.length ? Math.min(...writtenTimes) : NaN;
-  const lastMs = writtenTimes.length ? Math.max(...writtenTimes) : NaN;
+  const firstMs = Date.parse(page[0].createdAt);
+  const lastMs = Date.parse(page.at(-1)!.createdAt);
 
-  // Include every active echo written in the overlapping receipt windows (whether on an earlier page
-  // or waited onto a newer one), so one legacy receipt is spent once and attaches to the right message by ID.
+  // Include earlier messages from every overlapping match window, so a legacy
+  // receipt spent on a preceding page cannot claim the first echo on this one.
+  // These bounds mirror matchDispatchedReplies. The store orders receipts oldest first.
   let floor = Infinity;
   for (let i = receipts.length - 1; i >= 0; i--) {
     const r = receipts[i];
@@ -523,27 +518,51 @@ async function attributeTimelinePage(
     const to = r.draftId ? Infinity : r.createdAtMs + DISPATCH_MATCH_MS;
     if (from <= lastMs && to >= Math.min(firstMs, floor)) floor = Math.min(floor, from);
   }
-  if (!Number.isFinite(floor) || !Number.isFinite(lastMs)) return markOperatorMessages(page, receipts);
 
-  const window = await getThreadWrittenWindow(config, threadId, floor, lastMs);
-  if (!window) {
-    missing();
-    // An incomplete window still permits exact-ID attribution.
-    return markOperatorMessages(page, receipts.filter((r) => r.messageId));
+  const history = [...page];
+  while (Date.parse(history[0].createdAt) >= floor) {
+    const { createdAt, id } = history[0];
+    const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
+    if (!batch || batch.partial) missing();
+    if (!batch || batch.messages.some((m) => m.id === id)) {
+      // An incomplete window still permits exact-ID attribution.
+      return markOperatorMessages(page, receipts.filter((r) => r.messageId));
+    }
+    history.unshift(...batch.messages);
+    if (batch.messages.length < 40) break;
   }
-  const windowIds = new Set(window.map((m) => m.id));
-  const combined = [...window, ...page.filter((m) => !windowIds.has(m.id))];
-  const byId = new Map(markOperatorMessages(combined, receipts).map((m) => [m.id, m]));
-  return page.map((m) => {
-    const hit = byId.get(m.id);
-    return hit?.sentByOperator ? {
-      ...m,
-      sentByOperator: true,
-      dispatchedCardId: hit.dispatchedCardId,
-      dispatchedAskMessageId: hit.dispatchedAskMessageId,
-      dispatchedRequestId: hit.dispatchedRequestId,
-    } : m;
-  });
+  return markOperatorMessages(history, receipts).slice(-page.length);
+}
+
+/** Labels held messages that waited before this page by their written time, using main's exact window walk. */
+async function attributeHeldMessages(
+  config: RuntimeConfig, threadId: string, held: ThreadMessageItem[], receipts: DispatchedReplyRecord[],
+  missing: () => void
+): Promise<ThreadMessageItem[]> {
+  if (!receipts.length || !held.length) return held;
+  const exactReceipts = receipts.filter((r) => r.messageId);
+  const exactIds = new Set(exactReceipts.map((r) => r.messageId!));
+  const legacyReceipts = receipts.filter((r) => !r.messageId);
+  const out: ThreadMessageItem[] = [];
+  for (const item of held) {
+    if (item.role !== 'user' || item.createdBy !== 'agent' || exactIds.has(item.id) || !legacyReceipts.length) {
+      out.push(markOperatorMessages([item], exactReceipts)[0]);
+      continue;
+    }
+    const itemMs = Date.parse(item.createdAt);
+    const hash = hashReplyText(item.text);
+    const overlaps = Number.isFinite(itemMs) && legacyReceipts.some((r) => {
+      if (r.messageHash !== hash) return false;
+      const to = r.draftId ? Infinity : r.createdAtMs + DISPATCH_MATCH_MS;
+      return r.createdAtMs <= itemMs && itemMs <= to;
+    });
+    if (!overlaps) {
+      out.push(item);
+      continue;
+    }
+    out.push((await attributeTimelinePage(config, threadId, [item], 1, receipts, missing))[0]);
+  }
+  return out;
 }
 
 class ClientRequestStorageError extends Error {}
@@ -2091,7 +2110,7 @@ export async function createApp(opts?: {
       if (!page || page.some((m) => m.id === before?.id || !Number.isFinite(Date.parse(m.createdAt)))) return block();
       const turns = page.filter((m) => m.role === 'user');
       for (const turn of turns) {
-        if (!turn.truncated || writtenMs(turn) < prior.createdAtMs) continue;
+        if (!turn.truncated || Date.parse(turn.createdAt) < prior.createdAtMs) continue;
         const full = await getThreadSingleMessage(config, threadId, turn.id);
         if (!full || full.truncated || full.id !== turn.id || full.role !== 'user') return block();
         turn.text = full.text;
@@ -2105,7 +2124,7 @@ export async function createApp(opts?: {
     const current = receipts();
     const foreignIds = new Set(current.filter((r) => r.id !== prior.id && r.messageId).map((r) => r.messageId));
     const echoes = markOperatorMessages(history, current).filter((m) =>
-      !foreignIds.has(m.id) && writtenMs(m) >= prior.createdAtMs &&
+      !foreignIds.has(m.id) && Date.parse(m.createdAt) >= prior.createdAtMs &&
       hashReplyText(m.text) === prior.messageHash
     );
     // An ID of ours was written down before the send, so it says nothing about whether T3 has the message.
@@ -2341,7 +2360,7 @@ export async function createApp(opts?: {
       // Detect any unsynced sibling draft ask directly in the live T3 timeline so a draft created
       // and confirmed in T3 before sync runs can never falsely approve an earlier timed-out draft.
       const ordered = timeline
-        .map((msg, idx) => ({ msg, idx, ms: writtenMs(msg) }))
+        .map((msg, idx) => ({ msg, idx, ms: Date.parse(msg.createdAt) }))
         .sort((a, b) => {
           const aOk = Number.isFinite(a.ms);
           const bOk = Number.isFinite(b.ms);
@@ -2355,7 +2374,7 @@ export async function createApp(opts?: {
       // If the 20-message page was truncated after the reservation (or after the original ask
       // without including the ask itself), earlier intervening drafts could have been dropped.
       if (timeline.length >= TIMELINE_LIMIT) {
-        const oldestMs = Date.parse(timeline[0].createdAt);
+        const oldestMs = ordered[0]?.ms ?? NaN;
         if (!Number.isFinite(oldestMs) || oldestMs >= minTimestampMs) return false;
         if (
           scope.sourceMessageId &&
@@ -4677,8 +4696,8 @@ export async function createApp(opts?: {
     const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
     if (isCut) messages.pop();
     return {
-      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
-        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: writtenAt ?? createdAt,
+      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
+        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: createdAt,
       })),
       isRunning, isCut,
     };
@@ -4704,12 +4723,18 @@ export async function createApp(opts?: {
     const receipts = store.getRecentDispatchedReplies(null, stored).get(stored) ?? [];
     const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
     const conversation = await fromHistory(threadId, () => sync.conversations.get(threadId, which, async (missing) => {
-      const timeline = await ifAllowed(threadId, () => getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId));
+      const timeline = await ifAllowed(threadId, () =>
+        getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId, { includeHeld: true })
+      );
       if (typeof timeline === 'string') return timeline;
-      const { activeRun, partial, messages } = timeline;
+      const { activeRun, partial, messages, held } = timeline;
       if (partial) missing();
       const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
-      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
+      const restored = await restoreTimelineLinks(config, threadId, attributed, missing);
+      if (!held?.length) return { messages: restored, activeRun };
+      const attributedHeld = await attributeHeldMessages(config, threadId, held, receipts, missing);
+      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missing);
+      return { messages: restored, held: restoredHeld, activeRun };
     }));
     reply.header('Cache-Control', 'private, no-store');
     if (conversation) return { ok: true, threadId, ...conversation };
