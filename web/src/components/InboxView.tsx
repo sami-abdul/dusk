@@ -20,7 +20,7 @@ import {
   rememberList,
   revealQueueRow,
 } from '@/components/inbox/queue-place';
-import { leftBehind, resolveUnsentGroup, unsentOn, useFollowAsks, type NotSentCard } from '@/components/inbox/unsent';
+import { hasHiddenGroups, leftBehind, resolveUnsentGroup, unsentOn, useFollowAsks, type NotSentCard } from '@/components/inbox/unsent';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
@@ -446,6 +446,7 @@ export function InboxView({
   /** The same filters, for what was written on cards that closed. One that is gone goes by the group it was saved under. */
   const showsUnsent = (card: InboxCard | undefined, { title, text, group }: NotSentCard) => {
     const q = queueQuery.trim().toLowerCase();
+    if (!card && hasHiddenGroups(groupScope)) return false;
     const resolved = card ? { group: groupOf(card), hidden: false } : resolveUnsentGroup(group, groupScope);
     if (resolved.hidden) return false;
     if (workspaceFilter !== 'all' && resolved.group !== workspaceFilter) return false;

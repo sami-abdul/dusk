@@ -8,6 +8,7 @@ import { cardToastRef } from '@/lib/cardToast';
 import { putAwayByPerson } from '@/lib/closed-reason';
 import { awaitsWords, subscribeDictation } from '@/lib/dictation';
 import {
+  cardsWithDrafts,
   cardsWithInput,
   draftStorageKey,
   fileKey,
@@ -16,6 +17,7 @@ import {
   setStagedCardAttachments,
   subscribeCardDrafts,
   subscribeStagedCards,
+  syncCardGroupMetadata,
   writeCardDraft,
   type UploadState,
 } from '@/lib/draft-store';
@@ -198,11 +200,42 @@ const subscribeUnsent = (reader: () => void): (() => void) => {
 };
 
 /** Whether any group is hidden in this snapshot. */
-const hasHiddenGroups = (scope?: GroupScope): boolean =>
+export const hasHiddenGroups = (scope?: GroupScope): boolean =>
   Boolean(
     scope?.contextVisibility &&
       (scope.contextVisibility.hiddenContextIds.length > 0 || scope.contextVisibility.contexts.some(({ hidden }) => hidden))
   );
+
+/**
+ * Syncs stored group metadata (`ci.draft.*`, `ci.staged.*`, `ci.message.*`) to `groupOf(card)` for every card present in
+ * `cards`, so a card moved to another group (including while on Workstreams or Settings) does not carry a stale group.
+ */
+export function syncUnsentGroups(cards: readonly InboxCard[]): void {
+  if (cards.length === 0) return;
+  const held = new Set([
+    ...cardsWithDrafts(''),
+    ...outgoing().map(({ cardId }) => cardId),
+  ]);
+  if (held.size === 0) return;
+  const byId = new Map(cards.map((card) => [card.id, card]));
+  asOne(() => {
+    for (const id of held) {
+      if (isFinishedCard(id)) continue;
+      const card = byId.get(id);
+      if (!card) continue;
+      syncCardGroupMetadata(id, groupOf(card));
+    }
+    for (const message of outgoing()) {
+      if (isFinishedCard(message.cardId)) continue;
+      const card = byId.get(message.cardId);
+      if (!card) continue;
+      const group = groupOf(card);
+      if ((message.group ?? null) !== (group ?? null)) {
+        change(message.id, (one) => ({ ...one, group: group ?? undefined }));
+      }
+    }
+  });
+}
 
 /**
  * Resolves a stored group against the snapshot's groups: its current group ID (following moved groups and
@@ -261,6 +294,7 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now(), s
     return subscribeUnsent(look);
   }, [cards]);
   useLayoutEffect(() => {
+    syncUnsentGroups(cards);
     // What nobody wrote or attached has no use on a closed card. A lane and the names of lost files would hold back a
     // new version of the page, and the browser would keep a choice for good.
     const known = new Map(cards.map((card) => [card.id, card]));
@@ -273,9 +307,10 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now(), s
       const draft = draftOf(card.id);
       if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(card.id), null);
     }
-    if (cards.length === 0) return;
+    // While any group is hidden, any card absent from snapshot.cards may live in (or have moved to) a hidden group, so
+    // never delete missing-from-snapshot choice-only drafts until every group is visible again.
+    if (cards.length === 0 || hasHiddenGroups(scope)) return;
     // Choice-only drafts whose cards have already left the snapshot can never be undone and would otherwise stay forever.
-    // Cards in hidden groups are omitted from snapshot.cards, so skip hidden groups and legacy groupless drafts while any group is hidden.
     for (const id of cardsWithInput()) {
       if (isFinishedCard(id) || known.has(id) || awaitsWords(id)) continue;
       if (storedGroupState(id, scope).hidden) continue;
@@ -297,10 +332,14 @@ export interface NotSentCard extends Unsent {
 export function notSentOn(cards: readonly InboxCard[], scope?: GroupScope): NotSentCard[] {
   const known = new Map(cards.map((card) => [card.id, card]));
   const closedAt = ({ id }: NotSentCard) => known.get(id)?.resolvedAt ?? '';
+  const someHidden = hasHiddenGroups(scope);
   return [...holding()].flatMap((id) => {
     const card = known.get(id);
     // An open card shows it in its box, and a snoozed one will. What has a newer ask goes there right now.
     if (card && (card.status === 'open' || card.status === 'snoozed' || nextAskOf(card, cards))) return [];
+    // While any group is hidden, a card absent from snapshot.cards is unverified (it may belong to, or have moved into,
+    // a hidden group), so never display missing-from-snapshot entries under "Not sent".
+    if (!card && someHidden) return [];
     const state = card ? { group: groupOf(card), hidden: false } : storedGroupState(id, scope);
     if (state.hidden) return [];
     const unsent = unsentOn(id);

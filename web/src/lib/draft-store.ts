@@ -470,6 +470,34 @@ export function appendVoiceTranscriptToStoredCardDraft(
   }
 }
 
+/** Keeps stored draft and staged attachment group metadata in step with the card's current group, without promoting legacy drafts. */
+export function syncCardGroupMetadata(cardId: string, group: string | null): void {
+  const next = group || null;
+  const key = draftStorageKey(cardId);
+  const updateRaw = (raw: string | null, save: (updated: string) => void) => {
+    if (raw === null) return;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const current = typeof parsed.group === 'string' && parsed.group ? parsed.group : null;
+      if (current === next) return;
+      if (next) parsed.group = next;
+      else delete parsed.group;
+      save(JSON.stringify(parsed));
+    } catch {
+      // ignore malformed draft
+    }
+  };
+  updateRaw(readShared(key), (updated) => share(key, updated));
+  updateRaw(earlierDraft(key), (updated) => {
+    try { window.sessionStorage.setItem(key, updated); } catch { /* ignore storage errors */ }
+  });
+  const staged = getStagedCardAttachments(cardId);
+  if (staged && (staged.group ?? null) !== next) {
+    setStagedCardAttachments(cardId, { ...staged, group: next });
+  }
+}
+
 export function clearAllScopedDrafts(): void {
   memoryDrafts.clear();
   stagedAttachmentsByCard.clear();

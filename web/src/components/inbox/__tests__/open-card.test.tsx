@@ -753,14 +753,15 @@ describe('a card that closes with something written for it', () => {
       shows(undefined, 'Blue, please', WS.shop),
       shows(undefined, 'Blue, please', null),
     ]).toEqual([true, false, true, false, false]);
-    // Under "All visible" when a group is hidden, hidden-group and legacy groupless gone cards stay hidden.
+    // While any group is hidden, closed cards present in snapshot.cards still show, while all missing-from-snapshot entries stay hidden.
     await act(async () => page.setWorkspace('all'));
     await act(async () => page.receive(closed('c'), Object.values(WS), [WS.shop]));
     expect([
+      shows(c),
       shows(undefined, 'Blue, please', WS.studio),
       shows(undefined, 'Blue, please', WS.shop),
       shows(undefined, 'Blue, please', null),
-    ]).toEqual([true, false, false]);
+    ]).toEqual([true, false, false, false]);
     await act(async () => queue().onToggleSelectMode());
     expect(notSent()).toBeNull();
     await act(async () => queue().onToggleSelectMode());

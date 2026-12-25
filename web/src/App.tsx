@@ -37,6 +37,7 @@ import { FluidLabel } from '@/components/FluidLabel';
 import { nextAskOf } from '@/components/inbox/card-actions';
 import { InboxView } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
+import { syncUnsentGroups } from '@/components/inbox/unsent';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
@@ -412,6 +413,9 @@ export function App() {
     // A window that is open goes on writing where it began. Its text follows once it is closed.
     if (snapshot && !newWorkstreamOpen) followGroups(snapshot);
   }, [snapshot, newWorkstreamOpen]);
+  useLayoutEffect(() => {
+    if (snapshot) syncUnsentGroups(snapshot.cards);
+  }, [snapshot]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [inboxBusy, setInboxBusy] = useState(false);
   const [commsBusy, setCommsBusy] = useState(false);
