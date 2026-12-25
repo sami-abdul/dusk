@@ -400,6 +400,8 @@ export interface CommsItem {
   subject: string;
   preview: string;
   fullText: string;
+  /** Words the person actually sent when they edited a draft before confirming. */
+  sentText?: string | null;
   /** Hash of the raw stored fullText when display text was cleaned of masked links. */
   sourceBodyHash?: string;
   /** True when at least one masked link in this draft could not be safely restored here. */

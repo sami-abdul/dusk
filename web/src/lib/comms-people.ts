@@ -74,10 +74,37 @@ function isAbout(card: InboxCard, item: CommsItem): boolean {
   return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
 }
 
+/** The Comms draft IDs carried by a card's unanswered plan-read brought messages. */
+export function broughtDraftIdsOf(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): string[] {
+  if (!card.items?.length) return [];
+  const raw = card.metadata?.answeredDecisions;
+  const state = raw && typeof raw === 'object' && 'items' in raw && raw.items && typeof raw.items === 'object'
+    ? (raw as { askMessageId?: string | null; items: Record<string, unknown> })
+    : null;
+  const answered = state && (state.askMessageId ?? null) === (card.askMessageId ?? null) ? state.items : {};
+  const ids = new Set<string>();
+  for (let i = 0; i < card.items.length; i += 1) {
+    if (answered[i]) continue;
+    for (const brought of card.items[i]?.reading?.brings ?? []) {
+      if (brought.what === 'message' && typeof brought.draftId === 'string' && brought.draftId) {
+        ids.add(brought.draftId);
+      }
+    }
+  }
+  return [...ids];
+}
+
 /** The drafts in Comms that a card asks a person to send, while they wait, in the order they were written. */
-export function draftsOfCard(card: InboxCard, comms: readonly CommsItem[]): CommsItem[] {
+export function draftsOfCard(
+  card: InboxCard,
+  comms: readonly CommsItem[],
+  { excludeBrought = true }: { excludeBrought?: boolean } = {}
+): CommsItem[] {
   if (card.kind !== 'outbound_draft' || !card.threadId) return [];
-  const waiting = comms.filter((item) => isPendingDraft(item) && item.threadId && isAbout(card, item));
+  const shownInReading = excludeBrought ? new Set(broughtDraftIdsOf(card)) : null;
+  const waiting = comms.filter(
+    (item) => isPendingDraft(item) && item.threadId && (!shownInReading || !shownInReading.has(item.id)) && isAbout(card, item)
+  );
   const named = draftIdsOf(card.metadata);
   // Without an ID the first one that fits is meant
   return named.length > 0 ? waiting.sort((a, b) => named.indexOf(a.id) - named.indexOf(b.id)) : waiting.slice(0, 1);
@@ -85,10 +112,15 @@ export function draftsOfCard(card: InboxCard, comms: readonly CommsItem[]): Comm
 
 /** Drafts with an open card in Needs you. */
 export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'comms'>): ReadonlySet<string> {
-  const cards = snapshot.cards.filter((card) => card.status === 'open' && card.kind === 'outbound_draft' && card.threadId);
-  if (cards.length === 0) return new Set();
+  const openCards = snapshot.cards
+    .filter((card) => card.status === 'open')
+    .flatMap((card) => (card.request?.ask ? [card, card.request.ask] : [card]))
+    .filter((card) => card.threadId);
+  if (openCards.length === 0) return new Set();
+  const outboundCards = openCards.filter((card) => card.kind === 'outbound_draft');
+  const broughtIds = new Set(openCards.flatMap((card) => broughtDraftIdsOf(card)));
   return new Set(snapshot.comms
-    .filter((item) => isPendingDraft(item) && item.threadId && cards.some((card) => isAbout(card, item)))
+    .filter((item) => isPendingDraft(item) && item.threadId && (broughtIds.has(item.id) || outboundCards.some((card) => isAbout(card, item))))
     .map((item) => item.id));
 }
 
@@ -218,7 +250,12 @@ const foldedMessages = new WeakMap<CommsItem, string>();
 function foldedMessagesOf(item: CommsItem): string {
   let folded = foldedMessages.get(item);
   if (folded === undefined) {
-    const raw = [item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText];
+    const raw = [
+      item.subject,
+      ...(item.messages ?? []).map((m) => m.text),
+      item.fullText,
+      item.state === 'approved' ? (item.sentText ?? '') : '',
+    ];
     folded = foldText([...raw, ...raw.map((text) => plainWords(text))].join('\n'));
     foldedMessages.set(item, folded);
   }
@@ -268,7 +305,7 @@ export function searchPeople(
           itemId: item.id,
           messageId: message?.id ?? null,
           fromYou: message ? message.isOperator : item.direction === 'outbound_draft',
-          text: around(message?.text ?? item.fullText, missing),
+          text: around(message?.text ?? (item.state === 'approved' && item.sentText?.trim() ? item.sentText : item.fullText), missing),
         },
       });
       break;
@@ -550,14 +587,17 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
     };
   });
   if (isPendingDraft(item)) return [];
-  if (out.length === 0 && item.fullText.trim()) {
+  const bodyText = item.direction === 'outbound_draft' && item.state === 'approved' && item.sentText?.trim()
+    ? item.sentText
+    : item.fullText;
+  if (out.length === 0 && bodyText.trim()) {
     const outbound = item.direction === 'outbound_draft' || item.direction === 'waiting_external';
     out.push({
       id: `body:${item.id}`,
       side: outbound ? 'out' : 'in',
       sender: outbound ? 'You' : item.contact,
       sentAt: item.direction === 'outbound_draft' ? item.updatedAt : item.lastActivityAt ?? item.updatedAt,
-      text: item.fullText,
+      text: bodyText,
       delivery: outbound ? 'sent' : undefined,
     });
   }

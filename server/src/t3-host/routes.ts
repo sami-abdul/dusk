@@ -172,6 +172,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenGroups) => aggregate.merge(base, hiddenGroups);
   sync.environmentShows = (card) => aggregate.shows(card) && !aggregate.holds(card);
+  sync.environmentCardShown = (card) => aggregate.shows(card);
   sync.environmentAwaits = (card) => aggregate.awaits(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
@@ -317,6 +318,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const before = threadId && aggregate.lookup(id, threadId)?.news;
     const forCards = event ? aggregate.update(id, event) : null;
     if (forCards && id === config.t3EnvironmentId) sync.environmentChanged(forCards === 'certain');
+    if (event?.type !== 'conversation.updated') sync.reconcileBroughtDrafts();
     if (deps.listening && !deps.listening()) return;
     const unnamed = event?.type === 'snapshot' || (event?.type === 'conversation.updated' && !threadId);
     if (unnamed || (id === config.t3EnvironmentId && threadId && aggregate.lookup(id, threadId)?.news !== before)) {
@@ -1149,7 +1151,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const readLately = !force && !aggregate.isWaitingForReader && historyReadWithin(config, READER_TRUSTED_MS);
       await Promise.all([refresh(), readerMatters && !readLately && checkReader()]);
       if (closing.signal.aborted) return;
-      if (!readerMatters || readLately) aggregate.check();
+      if (!readerMatters || readLately) {
+        aggregate.check();
+        if (sync.reconcileBroughtDrafts()) sync.announce();
+      }
       if (!force) void refreshLinks();
       await registerLocal(force);
       if (closing.signal.aborted) return;

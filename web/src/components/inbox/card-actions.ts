@@ -35,12 +35,24 @@ export function answeredElsewhere({ metadata }: InboxCard, typed: boolean): Sour
   return source && (source.request || (source.readOnly && !typed)) ? source : null;
 }
 
+/** Whether a card's plan reading already shows a message to a person inside its decision items. */
+export const hasBroughtMessage = (card: Pick<InboxCard, 'askReading' | 'items'>): boolean =>
+  Boolean(card.askReading) && Boolean(card.items?.some((item) => item.reading?.brings.some((b) => b.what === 'message')));
+
+/** Whether a card's plan reading handles an outbound ask inside its decision items. */
+export const hasReadOutbound = (card: Pick<InboxCard, 'askReading' | 'items' | 'metadata'>): boolean =>
+  Boolean(card.askReading) &&
+  (hasBroughtMessage(card) ||
+    Boolean(card.items?.some((item) => Boolean(item.reading?.missing))) ||
+    (draftIdsOf(card.metadata).length === 0 && !(typeof card.metadata.draftBody === 'string' && card.metadata.draftBody.trim())));
+
 /**
  * Whether a card that is answered here has its questions below it, each to decide by itself. A draft has a bar of
- * its own, and what T3 itself asks has its form.
+ * its own unless the reading shows the message or missing-text prompt inside its questions, and what T3 itself asks has its form.
  */
 export const listsDecisions = (card: InboxCard): boolean =>
-  card.status === 'open' && card.items.length > 0 && cardFace(card).agent && card.kind !== 'outbound_draft' && !asksInT3(card);
+  card.status === 'open' && card.items.length > 0 && cardFace(card).agent &&
+  (card.kind !== 'outbound_draft' || hasReadOutbound(card)) && !asksInT3(card);
 
 /** How a card came on the screen that nobody opened: as the next ask of the one before it, or in the place of one that closed. */
 export type CameAs = 'along' | 'instead';

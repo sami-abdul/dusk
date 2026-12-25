@@ -325,6 +325,7 @@ export const commsItemSchema = z.object({
   subject: z.string(),
   preview: z.string(),
   fullText: z.string(),
+  sentText: z.string().nullable().optional(),
   sourceBodyHash: z.string().optional(),
   missingLinks: z.boolean().optional(),
   messages: z.array(commsMessageSchema).optional(),
