@@ -74,8 +74,9 @@ const momentOf = ({ now, day, at, is }: WorkstreamNeed) => [now, day, at, is].jo
 
 /**
  * What a row or a group says of these, which have in front what needs the person first: that one, and the next few after it
- * that are not overdue. Of what is for the same time the first is enough. A day that is over here can still be today where the
- * page lives, so the last one counts too. An hour that has passed has passed everywhere.
+ * that are not overdue. Of what is for the same time the first is enough, but for a question: one that the person put off has
+ * a line of its own in the panel. A day that is over here can still be today where the page lives, so the last one counts
+ * too. An hour that has passed has passed everywhere.
  */
 export function nextOf(needs: readonly WorkstreamNeed[], { now, zone }: Pick<Now, 'now' | 'zone'>): Pick<FoundWorkstream, 'nextNeeded' | 'thenNeeded'> {
   const [nextNeeded = null, ...rest] = needs;
@@ -85,8 +86,8 @@ export function nextOf(needs: readonly WorkstreamNeed[], { now, zone }: Pick<Now
     return heading.standing === 'overdue' && (need.at !== null || (item?.day.ordinal ?? 0) < yesterday);
   };
   const said = new Set(nextNeeded ? [momentOf(nextNeeded)] : []);
-  const thenNeeded = rest.filter((need) => !said.has(momentOf(need)) && !isOver(need) && said.add(momentOf(need)));
-  return { nextNeeded, thenNeeded: thenNeeded.slice(0, TIMES_AHEAD) };
+  const times = rest.filter((need) => !said.has(momentOf(need)) && !isOver(need) && said.add(momentOf(need))).slice(0, TIMES_AHEAD);
+  return { nextNeeded, thenNeeded: rest.filter((need) => times.includes(need) || (need.card !== null && !need.now && !isOver(need))) };
 }
 
 /**

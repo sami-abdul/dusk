@@ -121,8 +121,8 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       const { need, ...ask } = from(one);
       return until ? [{ ...ask, need: notBefore(need, until, zone()) }] : [];
     }),
-    tasksPutOff: () => new Map(store.listDueCards().flatMap(({ status, snoozedUntil, taskIds }) =>
-      (status === 'snoozed' && snoozedUntil ? taskIds.map((id) => [taskId(id), Date.parse(snoozedUntil)] as const) : []))),
+    tasksPutOff: () => new Map(store.listDueCards('snoozed').flatMap(({ snoozedUntil, taskIds }) =>
+      (snoozedUntil ? taskIds.map((id) => [taskId(id), Date.parse(snoozedUntil)] as const) : []))),
     threadNow(environmentId, threadId) {
       const now = machines.threadNow(environmentId, threadId);
       return now && { title: now.title, place: now.project && projectPlace(environmentId, now.project) };

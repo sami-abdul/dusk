@@ -148,6 +148,17 @@ describe('how a workstream stands', () => {
       .toEqual(['Day 1', 'Day 2', 'Day 3', 'Day 4', 'Day 5']);
   });
 
+  it('names every question whose time is ahead, since the panel has a line for each that the person put off', () => {
+    const due = Array.from({ length: 7 }, (_, at): Issues[number] => [`NW-${at}`, `Day ${at}`, { ...own, due: `2027-01-0${at + 1}` }]);
+    const until = (what: string, day: string) => ask(what, 'Studio:app', what, { day, at: `${day}T06:00:00.000Z`, is: 'from' });
+    const says = (asks: OpenAsk[]) => stand(due, { asks }).thenNeeded.map(({ what }) => what);
+    // Two that were put off until the same hour, and one until after all of the five times
+    expect(says([until('Pick a day', '2026-12-28'), until('Pick a room', '2026-12-28'), until('Pick a song', '2027-02-01')]))
+      .toEqual(['Pick a room', 'Day 0', 'Day 1', 'Day 2', 'Day 3', 'Day 4', 'Pick a song']);
+    // What waits now stands there as its card
+    expect(says([colour, { ...colour, card: 'card-3' }])).toEqual(['Day 0', 'Day 1', 'Day 2', 'Day 3', 'Day 4']);
+  });
+
   it('does not need the person for a review that has no day, and still names it', () => {
     expect(stand([], { pulls: [pull('northwind/app', 3, 'Correct the footer', true)] })).toMatchObject({
       standing: 'quiet', status: 'One pull request is open.', next: null, nextNeeded: { what: 'Review “Correct the footer”', now: false, day: null, url: 'https://github.com/northwind/app/pull/3' },
