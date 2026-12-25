@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { askedWords, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
+import { groupOf } from '@dusk/shared/groups';
 import {
   decisionContextCard,
   hasMultipleDecisionAsksInPlay,
@@ -7,6 +8,7 @@ import {
   rowDraftStaleReason,
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import type { CameAs } from '@/components/inbox/card-actions';
 import { api, type DecisionSelection } from '@/lib/api';
 import { asksNothing } from '@/lib/card-request';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
@@ -93,6 +95,8 @@ interface UseCardReplyArgs {
   siblingAskSummaries?: readonly string[];
   /** The agents know lanes. Where they do not, a lane kept from before stays behind. */
   lanes?: boolean;
+  /** Set when the card came on the screen by itself. Read once, when the box is first drawn. */
+  came?: CameAs | null;
   /** What keeps words from going out, on a card that no thread waits behind. */
   problem?: SendProblem | null;
   /** Whether the place or the plan of the agent that the words start changed by itself just now. */
@@ -112,11 +116,13 @@ export function useCardReply({
   includeAskContext = false,
   siblingAskSummaries = [],
   lanes = false,
+  came = null,
   problem = card.threadId ? null : NO_THREAD,
   startIsNews,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
   const ask = useMemo(() => askOf(card), [card]);
+  const cardGroup = groupOf(card);
   const readStaged = useCallback(() => getStagedCardAttachments(card.id), [card.id]);
   // Uploads can finish while another card is open or after this one has remounted.
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
@@ -125,26 +131,27 @@ export function useCardReply({
   const historyScopeKey = sentHistoryScopeKey(card);
   const [history, setHistory] = useState<string[]>(() => getScopedSentHistory(historyScopeKey));
   const toastLink = useMemo(() => cardToastRef(card), [card]);
-  /** What the last press took out of the box. */
-  const sentDraft = useRef<DecisionDraftState['draft'] | null>(null);
+  /** Whether something went out that this drawing of the box does not know of yet. */
+  const pressed = useRef(false);
+  useLayoutEffect(() => { pressed.current = false; });
   const controllers = useRef(new Map<string, AbortController>());
 
   const setLane = useCallback(
     (next: 'min' | 'max' | null) => {
       const kept = readStaged();
       setStagedCardAttachments(card.id, {
-        files: [], uploads: {}, ...kept, lane: next,
+        files: [], uploads: {}, ...kept, lane: next, group: cardGroup,
         // Files for an earlier ask are still to be looked at.
         ask: kept?.files.length ? kept.ask : ask,
       });
     },
-    [card.id, ask, readStaged]
+    [card.id, ask, cardGroup, readStaged]
   );
 
   const dismissMissingFiles = useCallback(() => {
     const current = readStaged();
-    if (current) setStagedCardAttachments(card.id, { ...current, missing: [] });
-  }, [card.id, readStaged]);
+    if (current) setStagedCardAttachments(card.id, { ...current, missing: [], group: cardGroup ?? current.group });
+  }, [card.id, cardGroup, readStaged]);
 
   // An upload goes on while another card is open, so its file is there when the person comes back.
   const upload = useCallback(
@@ -154,7 +161,7 @@ export function useCardReply({
       controllers.current.get(key)?.abort();
       controllers.current.set(key, controller);
       const update = (state: UploadState) => {
-        if (!controller.signal.aborted) updateStagedUpload(card.id, file, state);
+        if (!controller.signal.aborted) updateStagedUpload(file, state);
       };
       update({ status: 'uploading' });
       api.uploadFile(file, controller.signal)
@@ -167,7 +174,7 @@ export function useCardReply({
           if (controllers.current.get(key) === controller) controllers.current.delete(key);
         });
     },
-    [card.id]
+    []
   );
 
   /**
@@ -241,12 +248,13 @@ export function useCardReply({
         uploads: keptUploads,
         lane: previous?.lane ?? null,
         missing: remainingReminders(previous?.missing ?? [], added),
+        group: cardGroup,
       });
       for (const file of accepted) {
         if (!keptUploads[fileKey(file)]) upload(file);
       }
     },
-    [upload, readStaged, card.id, ask, toastLink]
+    [upload, readStaged, card.id, ask, cardGroup, toastLink]
   );
 
   const addFiles = useCallback(
@@ -288,12 +296,13 @@ export function useCardReply({
     () => JSON.stringify([shown.askMessageId ?? null, words, shown.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
     [shown.askMessageId, words, shown.items]
   );
-  // A closed card has its text cut short, so only an open one is compared.
-  const onScreen = useRef({ cardId: open ? card.id : null, asks, since: -Infinity });
+  // A closed card has its text cut short, so only an open one is compared. A card that came by itself stands where
+  // another one stood until now.
+  const onScreen = useRef({ cardId: open ? card.id : null, asks, since: came ? performance.now() : -Infinity, isOther: came === 'instead' });
   useLayoutEffect(() => {
     const before = onScreen.current;
     if (!open || (before.cardId === card.id && before.asks === asks)) return;
-    onScreen.current = { cardId: card.id, asks, since: before.cardId === card.id ? performance.now() : -Infinity };
+    onScreen.current = { cardId: card.id, asks, since: before.cardId === card.id ? performance.now() : -Infinity, isOther: false };
   }, [open, card.id, asks]);
 
   /** The message as the agent gets it. */
@@ -331,9 +340,15 @@ export function useCardReply({
   const submit = (only?: DecisionSelection[]): boolean => {
     if (!open) return false;
     if (performance.now() - onScreen.current.since < LOOK_MS) {
-      const finished = isFinishedCard(card.id);
-      const [title, look] = asksNothing(card) ? ['The card changed', 'what it shows now'] : [whatChanged(finished), finished ? 'that first' : 'what it asks now'];
-      cardToast.warning(title, { ...toastLink, description: `Nothing was sent. Look at ${look}.` });
+      if (onScreen.current.isOther) {
+        cardToast.warning('This is another card now', {
+          ...toastLink, description: 'Nothing was sent. Look at what it asks now.',
+        });
+      } else {
+        const finished = isFinishedCard(card.id);
+        const [title, look] = asksNothing(card) ? ['The card changed', 'what it shows now'] : [whatChanged(finished), finished ? 'that first' : 'what it asks now'];
+        cardToast.warning(title, { ...toastLink, description: `Nothing was sent. Look at ${look}.` });
+      }
       return false;
     }
     const selections = only ?? decision.selections;
@@ -381,6 +396,11 @@ export function useCardReply({
       cardToast.warning('Reattach or remove the missing files before sending.', toastLink);
       return false;
     }
+    // Those of an earlier ask can have joined the ones that were here.
+    if (files.length > MAX_UPLOAD_FILES) {
+      cardToast.warning('Too many files for one reply', { ...toastLink, description: `Up to ${MAX_UPLOAD_FILES} go out at once. Remove some first.` });
+      return false;
+    }
     if (uploadingCount > 0) {
       cardToast.warning('Files are still uploading', { ...toastLink, description: 'Send again in a moment.' });
       return false;
@@ -403,8 +423,8 @@ export function useCardReply({
     if (selections.length === 0 && !text && readyPaths.length === 0) return false;
 
     // A second press before the box is empty again is no second message.
-    if (sentDraft.current === decision.draft) return true;
-    sentDraft.current = decision.draft;
+    if (pressed.current) return true;
+    pressed.current = true;
     send({
       text,
       outgoingText: messageWith(selections, text || (selections.length === 0 ? FILES_ONLY_MESSAGE : ''), readyPaths),

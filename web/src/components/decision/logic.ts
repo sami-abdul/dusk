@@ -1348,9 +1348,26 @@ export function sendsWords(rows: RowModel[], selections: DecisionSelection[], { 
   return selections.length === 1 ? words.replace('1 answer', () => `“${previewReply(rows, selections)}”`) : words;
 }
 
-/** A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. */
-export const storedDraft = (draft: DecisionDraft, items: InboxCard['items']): string =>
-  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map(shownNumber) }) });
+export { draftStorageKey } from '@/lib/draft-store';
+
+/**
+ * A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. With
+ * a `title` too, for the day when the card itself is gone.
+ */
+export const storedDraft = (
+  draft: DecisionDraft,
+  items: InboxCard['items'],
+  title?: string,
+  carried?: Record<string, string>,
+  group?: string | null
+): string =>
+  JSON.stringify({
+    ...draft,
+    ...(items.length > 1 && { numbers: items.map(shownNumber) }),
+    title,
+    ...(group ? { group } : {}),
+    ...(carried && Object.keys(carried).length > 0 && { carried }),
+  });
 
 /** The numbers of the questions that a stored draft was written for. */
 export const numbersOf = ({ numbers }: { numbers?: unknown }): Numbers =>
@@ -1418,6 +1435,45 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
   }
 }
 
+/** An ID that no ask has. */
+const NO_ASK = '';
+/** Everything typed in a stored box as one text, whatever its card asks now. */
+export const typedIn = (raw: string | null): Pick<DecisionDraft, 'note' | 'askChanged'> => {
+  const { note, askChanged } = parseStoredDraft(raw, NO_ASK);
+  return { note, askChanged };
+};
+
+/** What the card of a stored box was called. */
+export const titleIn = (raw: string | null): string | null => {
+  try {
+    const title = (JSON.parse(raw ?? 'null') as { title?: unknown } | null)?.title;
+    return typeof title === 'string' ? title : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The group the card of a stored box stood in, when saved. */
+export const groupIn = (raw: string | null): string | null => {
+  try {
+    const group = (JSON.parse(raw ?? 'null') as { group?: unknown } | null)?.group;
+    return typeof group === 'string' && group ? group : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Text already moved into a stored box from earlier cards, by their ID, so a slower window updates it instead of doubling it. */
+export const carriedIn = (raw: string | null): Record<string, string> => {
+  try {
+    const value = (JSON.parse(raw ?? 'null') as { carried?: unknown } | null)?.carried;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  } catch {
+    return {};
+  }
+};
+
 /**
  * What stays of a draft once a message set out. A text for somebody that the person changed, and that did not go along, is still
  * theirs while its question is open, such as after "Not now". Without it "Done" would name the agent's text.
@@ -1440,5 +1496,3 @@ export function isDraftEmpty(draft: DecisionDraft): boolean {
     !Object.values(draft.rows).some(holdsWork)
   );
 }
-
-export const draftStorageKey = (cardId: string): string => `ci.draft.${cardId}`;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { groupOf } from '@dusk/shared/groups';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { agentState, askedOn, asksNothing, linkedCard } from '@/lib/card-request';
 import type { InboxCard } from '@/lib/types';
@@ -24,6 +25,17 @@ describe('What words on a card are for', () => {
 
   it('is asked under the ID of the card on the page, with nothing to pick while nothing is asked', () => {
     expect(askedOn(cardAtWork({ state: 'asks', ask: ownAsk() }))).toEqual({ ...ownAsk(), id: 'card-due' });
+    // Keeps the outer card's group even when the embedded ask came from a project in another group.
+    const acmeDue = cardAtWork(
+      { state: 'asks', ask: ownAsk({ workspace: 'ws-nw', groupId: 'northwind' }) },
+      { workspace: 'ws-acme', groupId: 'acme' }
+    );
+    expect(groupOf(askedOn(acmeDue))).toBe('acme');
+    const acmeByWorkspace = cardAtWork(
+      { state: 'asks', ask: ownAsk({ workspace: 'ws-nw', groupId: 'northwind' }) },
+      { workspace: 'ws-acme', groupId: undefined }
+    );
+    expect(groupOf(askedOn(acmeByWorkspace))).toBe('ws-acme');
     const listed = dueCard({ items: ownAsk().items });
     expect(askedOn(listed)).toEqual({ ...listed, items: [] });
     expect(askedOn(ownAsk())).toEqual(ownAsk());

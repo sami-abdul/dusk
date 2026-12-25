@@ -179,7 +179,7 @@ describe('what a person types for a sign-in', () => {
   });
 
   it('is in no field from the press on, and in nothing else of the page', async () => {
-    const kept = installSessionStorage();
+    const { own, shared } = installSessionStorage();
     Object.assign(window, { localStorage: window.sessionStorage });
     vi.stubGlobal('localStorage', window.sessionStorage);
     vi.stubGlobal('sessionStorage', window.sessionStorage);
@@ -199,7 +199,7 @@ describe('what a person types for a sign-in', () => {
     expect(given).toHaveLength(1);
     await act(async () => end(refusal(true)));
     expect(looks()).not.toContain(TYPED);
-    expect([...kept]).toEqual([]);
+    expect([...own, ...shared]).toEqual([]);
   });
 
   it('comes back only when none of it went out', async () => {
