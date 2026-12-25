@@ -734,4 +734,19 @@ describe('Vault message repeats, headers, Missive contacts, and durability', () 
     });
     expect(store.getCommsById('ci-m4')?.state).toBe('needs_reply');
   });
+
+  it('keeps an earlier budget approval question open when a later withdrawal scopes to another topic', () => {
+    for (const author of ['Client A', 'Teammate']) {
+      const ask = `**${author}**: Operator, will you approve the budget today?`;
+      expect(
+        classify(ask, `**${author}**: When is the next demo?`, `**${author}**: No reply needed on the demo.`)
+      ).toEqual(needsReply);
+      expect(
+        classify(ask, `**${author}**: No response needed on the travel itinerary.`)
+      ).toEqual(needsReply);
+      expect(
+        classify(ask, `**${author}**: Never mind, no response needed.`)
+      ).toEqual(acknowledged);
+    }
+  });
 });

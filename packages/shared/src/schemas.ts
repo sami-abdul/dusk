@@ -273,6 +273,7 @@ export const commsMessageSchema = z.object({
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
   reactions: z.array(commsReactionSchema).optional(),
+  recipientRole: z.enum(['to', 'cc']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -463,7 +464,6 @@ export const automationSettingsStateSchema = z.object({
   }).nullable(),
   profile: z.string(),
   sorting: z.boolean(),
-  commsTurns: z.boolean().optional(),
 }) satisfies z.ZodType<AutomationSettingsState>;
 
 // ---- Snapshot and live events ----

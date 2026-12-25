@@ -145,36 +145,53 @@ export type SettledBy = 'operator' | 'reaction' | 'team' | null;
 export function firstLookSettled(
   messages: readonly FirstLookMessage[],
   isTeam: (sender: string) => boolean,
-  isSharedInbox: boolean
+  isSharedInbox: boolean,
+  mentionsOperator: (text: string) => boolean = () => false,
+  senderKey: (sender: string) => string = (s) => s.trim().toLowerCase()
 ): { index: number; by: SettledBy } {
   const hasExternal = messages.some((m) => m.external === true);
   let lastNonReactionSettled = -1;
   let settled = -1;
   let by: SettledBy = null;
   let hasUnsettledExternal = false;
+  const unsettledExternalSenders = new Set<string>();
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
     const isReact = hasOwnReaction(m);
-    const isTeamPublicReply = isSharedInbox && !m.isOperator && m.external === true && isTeam(m.sender);
+    const key = senderKey(m.sender);
+    const hasPriorOtherExternal = [...unsettledExternalSenders].some((prior) => prior !== key);
+    const isTeamPublicReply =
+      isSharedInbox &&
+      hasUnsettledExternal &&
+      hasPriorOtherExternal &&
+      !m.isOperator &&
+      m.external === true &&
+      isTeam(m.sender) &&
+      !hasQuestionMark(m.text) &&
+      !mentionsOperator(m.text);
     if (!hasExternal || m.external !== false) {
       if (m.isOperator) {
         lastNonReactionSettled = i;
         settled = i;
         by = 'operator';
         hasUnsettledExternal = false;
+        unsettledExternalSenders.clear();
       } else if (isTeamPublicReply) {
         lastNonReactionSettled = i;
         settled = i;
         by = 'team';
         hasUnsettledExternal = false;
+        unsettledExternalSenders.clear();
       } else if (isReact) {
         if (!unsettledByOwnReaction(messages, i, lastNonReactionSettled)) {
           settled = i;
           by = 'reaction';
           hasUnsettledExternal = false;
+          unsettledExternalSenders.clear();
         }
       } else if (hasExternal && m.external === true) {
         hasUnsettledExternal = true;
+        unsettledExternalSenders.add(key);
       }
     } else if (!hasUnsettledExternal) {
       if (m.isOperator) {
@@ -217,7 +234,10 @@ export interface FirstLookHelpers {
   isForOthers: (message: CommsMessage, operatorNames?: string[]) => boolean;
   mentionsOperatorDirectly: (text: string, operatorNames?: string[]) => boolean;
   isClosingAcknowledgment: (text: string, extraFillers?: string[], inAnyLanguage?: boolean) => boolean;
-  isWithdrawal: (text: string) => boolean;
+  withdrawalOf: (text: string) => { singular: boolean; topic: string | null } | null;
+  isSameMessageSelfWithdrawal: (text: string) => boolean;
+  matchesTopic: (askText: string, topic: string) => boolean;
+  isDecisionAsk: (text: string) => boolean;
   isTeammate: (sender: string, team: string[]) => boolean;
   senderIdentity: (sender: string) => string;
   stripForwardedAndQuoted: (text: string) => string;
@@ -284,7 +304,11 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
     }
     const cleaned = cleanTextForRule(channel, newest, helpers);
     const fillers = [...operatorNames, input.lastSender.replace(/<[^>]*>/g, ' ')];
-    if (helpers.isWithdrawal(cleaned) || helpers.isClosingAcknowledgment(cleaned, fillers, true)) {
+    if (
+      helpers.withdrawalOf(cleaned) !== null ||
+      helpers.isSameMessageSelfWithdrawal(cleaned) ||
+      helpers.isClosingAcknowledgment(cleaned, fillers, true)
+    ) {
       return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged', settledBy: null, open: [] };
     }
     return { direction: 'inbound', state: 'needs_reply', waitReason: null, settledBy: null, open: [] };
@@ -292,7 +316,14 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
 
   const isSharedInbox = channel === 'Missive' || input.messages.some((m) => m.external === true);
   const isTeam = (sender: string) => team.length > 0 && helpers.isTeammate(sender, team);
-  const { index: settledAt, by: settledBy } = firstLookSettled(input.messages, isTeam, isSharedInbox);
+  const mentionsOp = (text: string) => helpers.mentionsOperatorDirectly(text, operatorNames);
+  const { index: settledAt, by: settledBy } = firstLookSettled(
+    input.messages,
+    isTeam,
+    isSharedInbox,
+    mentionsOp,
+    helpers.senderIdentity
+  );
   const indexedTail = input.messages
     .map((message, index) => ({ message, index }))
     .slice(settledAt + 1)
@@ -314,12 +345,12 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
   }
 
   const candidates = substantive.length > 0 ? substantive : indexedTail;
-  const lastOfTail = candidates[candidates.length - 1].message;
-  const isAutomatedMessage = (m: FirstLookMessage): boolean => {
+  const lastOriginalIndex = input.messages.length - 1;
+  const isAutomatedMessage = (m: FirstLookMessage, index: number): boolean => {
     if (helpers.isAutomatedSender(m.sender) || m.automatedEvidence) return true;
     const isExternalScope = channel === 'Email' || (channel === 'Missive' && m.external === true);
-    if (m === lastOfTail && helpers.isAutomatedSender(input.lastSenderAddress ?? '')) return true;
-    if (m === lastOfTail && input.bodyLooksAutomated === true && (!isSharedInbox || m.external !== false)) return true;
+    if (index === lastOriginalIndex && helpers.isAutomatedSender(input.lastSenderAddress ?? '')) return true;
+    if (index === lastOriginalIndex && input.bodyLooksAutomated === true && (!isSharedInbox || m.external !== false)) return true;
     if (isExternalScope && helpers.isAutomatedContent({
       subject: input.subjectOverride,
       text: channel === 'Email' ? helpers.stripLeadingEmailHeaders(m.text) : undefined,
@@ -328,7 +359,7 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
     }
     return false;
   };
-  const nonAuto = candidates.filter(({ message }) => !isAutomatedMessage(message));
+  const nonAuto = candidates.filter(({ message, index }) => !isAutomatedMessage(message, index));
   if (nonAuto.length === 0) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'automated', settledBy: null, open: [] };
   }
@@ -339,7 +370,8 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
   }
 
   if (settledAt < 0 && parsedSenders.length === 1) {
-    const onlyText = (input.attentionText || parsedSenders[0].message.text).trim();
+    const only = parsedSenders[0];
+    const onlyText = (only.index === lastOriginalIndex && input.attentionText ? input.attentionText : only.message.text).trim();
     if (ALREADY_REPLIED_RE.test(onlyText) && !/[?？]/.test(onlyText)) {
       return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied', settledBy: 'operator', open: [] };
     }
@@ -356,15 +388,35 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
     return { direction: 'inbound', state: 'waiting', waitReason: 'for_someone_else', settledBy: null, open: [] };
   }
 
-  // Apply self-withdrawals within the open tail: a sender can withdraw only their own earlier messages.
+  // Apply self-withdrawals within the open tail: a sender can withdraw only their own earlier
+  // messages, scoped to the named topic when the withdrawal names one.
   const active: { message: FirstLookMessage; index: number }[] = [];
   for (const entry of forUs) {
     const cleaned = cleanTextForRule(channel, entry.message.text, helpers);
-    if (helpers.isWithdrawal(cleaned)) {
+    const withdrawal = helpers.withdrawalOf(cleaned);
+    if (withdrawal) {
       const who = helpers.senderIdentity(entry.message.sender);
-      for (let i = active.length - 1; i >= 0; i -= 1) {
-        if (helpers.senderIdentity(active[i].message.sender) === who) active.splice(i, 1);
+      const ownedIdx: number[] = [];
+      for (let i = 0; i < active.length; i += 1) {
+        if (helpers.senderIdentity(active[i].message.sender) === who) ownedIdx.push(i);
       }
+      const matchingIdx = withdrawal.topic
+        ? ownedIdx.filter((i) => helpers.matchesTopic(cleanTextForRule(channel, active[i].message.text, helpers), withdrawal.topic!))
+        : ownedIdx;
+      if (withdrawal.singular) {
+        const target =
+          withdrawal.topic || ownedIdx.length === 1
+            ? matchingIdx.at(-1)
+            : matchingIdx.findLast((i) => !helpers.isDecisionAsk(active[i].message.text));
+        if (target !== undefined) active.splice(target, 1);
+      } else {
+        for (let k = matchingIdx.length - 1; k >= 0; k -= 1) {
+          active.splice(matchingIdx[k], 1);
+        }
+      }
+      continue;
+    }
+    if (helpers.isSameMessageSelfWithdrawal(cleaned)) {
       continue;
     }
     active.push(entry);
@@ -373,13 +425,15 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged', settledBy: null, open: [] };
   }
 
-  const isAck = (m: FirstLookMessage, idx: number): boolean => {
-    const raw = idx === active.length - 1 && input.attentionText && active.length === 1 ? input.attentionText : m.text;
+  const isAck = (entry: { message: FirstLookMessage; index: number }): boolean => {
+    const raw = entry.index === lastOriginalIndex && input.attentionText && active.length === 1
+      ? input.attentionText
+      : entry.message.text;
     const cleaned = cleanTextForRule(channel, raw, helpers);
-    const fillers = [...operatorNames, m.sender.replace(/<[^>]*>/g, ' ')];
+    const fillers = [...operatorNames, entry.message.sender.replace(/<[^>]*>/g, ' ')];
     return helpers.isClosingAcknowledgment(cleaned, fillers, true);
   };
-  const nonAck = active.filter((entry, idx) => !isAck(entry.message, idx));
+  const nonAck = active.filter((entry) => !isAck(entry));
   if (nonAck.length === 0) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged', settledBy: null, open: [] };
   }

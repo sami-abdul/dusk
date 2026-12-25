@@ -41,8 +41,6 @@ const CHOSEN_KEY = 'automation_plan_chosen';
 const PICKS_KEY = 'automation_plan_picks';
 /** The plan the person let sort their work, by T3 profile. It is a record of its own, since an earlier build rewrites the picks. */
 const SORTING_KEY = 'automation_plan_sorting';
-/** The plan the person let read conversations with new messages (not only waiting ones), by T3 profile. */
-const COMMS_TURNS_KEY = 'automation_plan_comms_turns';
 
 const profileOnDisk = t3ProfileOnDisk;
 
@@ -228,8 +226,6 @@ interface Picks {
   byProfile: Map<string, Plan>;
   /** The ID of the plan that may sort the work, by profile. It counts only while it is the plan picked there. */
   sorting: Map<string, string>;
-  /** The ID of the plan that may read conversations with new messages, by profile. */
-  commsTurns: Map<string, string>;
   /** The profile of the newest pick, or null when that pick was cleared. */
   newest: string | null;
 }
@@ -300,7 +296,6 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   const picks: Picks = {
     byProfile: storedPicks(store),
     sorting: storedConsentMap(store, SORTING_KEY),
-    commsTurns: storedConsentMap(store, COMMS_TURNS_KEY),
     newest: null,
   };
   if (typeof chosen.profile === 'string') {
@@ -315,10 +310,8 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     }
   }
   // An earlier build changes a pick and knows nothing of its marks, which end with the pick all the same.
-  for (const map of [picks.sorting, picks.commsTurns]) {
-    for (const [profile, p] of map) {
-      if (picks.byProfile.get(profile)?.provider !== p) map.delete(profile);
-    }
+  for (const [profile, p] of picks.sorting) {
+    if (picks.byProfile.get(profile)?.provider !== p) picks.sorting.delete(profile);
   }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
@@ -332,7 +325,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     providerNote: autoPicked ? WAITING_NOTE : storedWords(saved.providerNote)?.slice(0, 400) ?? null,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
     // Filled in each time the settings are read.
-    profile: '', sorting: false, commsTurns: false,
+    profile: '', sorting: false,
   };
   return { state, picks };
 }
@@ -379,7 +372,6 @@ export class AutomationService {
         askAtOnce: planAtOnce.ask,
         mayRead: (row) => this.mayRead()(row),
         isEnabled: () => this.state.enabled && this.state.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
-        canReadAllChats: () => this.settings.commsTurns === true,
         onChanged: () => this.announce(),
       });
     }
@@ -415,7 +407,7 @@ export class AutomationService {
 
   private stored(): string {
     // Read anew each time the settings are read, so none of these is stored here.
-    const { profile: _profile, sorting: _sorting, commsTurns: _commsTurns, ...stored } = this.state;
+    const { profile: _profile, sorting: _sorting, ...stored } = this.state;
     return JSON.stringify(stored);
   }
 
@@ -427,7 +419,6 @@ export class AutomationService {
 
   private saveSorting() {
     this.store.setMeta(SORTING_KEY, JSON.stringify(Object.fromEntries(this.picks.sorting)));
-    this.store.setMeta(COMMS_TURNS_KEY, JSON.stringify(Object.fromEntries(this.picks.commsTurns)));
   }
 
   private savePicks() {
@@ -453,7 +444,6 @@ export class AutomationService {
     const pick = this.currentPick();
     Object.assign(settings, pick ?? NO_PLAN);
     settings.sorting = pick !== null && this.picks.sorting.get(settings.profile) === pick.provider;
-    settings.commsTurns = pick !== null && this.picks.commsTurns.get(settings.profile) === pick.provider;
     // The note that tidying waits for a pick was written under a profile that had none.
     if (pick && settings.providerNote === WAITING_NOTE) settings.providerNote = null;
     // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
@@ -534,7 +524,7 @@ export class AutomationService {
    */
   update(
     patch: z.infer<typeof automationSettingsPatch>,
-    opts: { profile?: string; sorting?: boolean; commsTurns?: boolean } = {}
+    opts: { profile?: string; sorting?: boolean } = {}
   ) {
     const { tasks: enabled, provider, model, effort, ...options } = patch;
     let plan: Plan | null = null;
@@ -560,11 +550,9 @@ export class AutomationService {
     if (plan?.provider && plan.model) {
       this.picks.byProfile.set(opts.profile!, plan);
       this.picks.newest = opts.profile!;
-      // A plan that takes another one's place on a page without those words may not sort or read non-waiting chats.
+      // A plan that takes another one's place on a page without those words may not sort the work.
       if (opts.sorting) this.picks.sorting.set(opts.profile!, plan.provider);
       else if (this.picks.sorting.get(opts.profile!) !== plan.provider) this.picks.sorting.delete(opts.profile!);
-      if (opts.commsTurns) this.picks.commsTurns.set(opts.profile!, plan.provider);
-      else if (this.picks.commsTurns.get(opts.profile!) !== plan.provider) this.picks.commsTurns.delete(opts.profile!);
       if (provider !== undefined || model !== undefined) {
         this.state.suggestedPlan = null;
         this.closeCard(PICK_CARD_ID);
@@ -575,7 +563,6 @@ export class AutomationService {
       // Cleared, or only half a plan, which is none.
       this.picks.byProfile.delete(opts.profile!);
       this.picks.sorting.delete(opts.profile!);
-      this.picks.commsTurns.delete(opts.profile!);
       if (this.picks.newest === opts.profile) this.picks.newest = null;
     }
     for (const task of this.state.tasks) {
@@ -592,7 +579,7 @@ export class AutomationService {
 
   /** The person's current pick: the plan they picked under the T3 profile on disk now. */
   private currentPick(): Plan | null {
-    const { byProfile, sorting, commsTurns, newest } = this.picks;
+    const { byProfile, sorting, newest } = this.picks;
     const disk = profileOnDisk(this.config);
     // A pick made before T3 first named its profile, such as at the end of a first setup while T3
     // was still starting, belongs to the first profile the folder names, unless this inbox is
@@ -602,13 +589,11 @@ export class AutomationService {
     if (unnamed && disk !== 'local' && (!bound || bound === disk)) {
       byProfile.delete('local');
       byProfile.set(disk, unnamed);
-      // The marks move along, and so does their absence: the pick that was here before is gone.
-      for (const map of [sorting, commsTurns]) {
-        const mark = map.get('local');
-        map.delete('local');
-        if (mark) map.set(disk, mark);
-        else map.delete(disk);
-      }
+      // The sorting mark moves along, and so does its absence: the pick that was here before is gone.
+      const mark = sorting.get('local');
+      sorting.delete('local');
+      if (mark) sorting.set(disk, mark);
+      else sorting.delete(disk);
       if (newest === 'local') this.picks.newest = disk;
       this.savePicks();
     }
@@ -1017,8 +1002,9 @@ async function reconcileComms({ store, config, settings, signal, permit, byHand,
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
     const team = config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames;
     const attention = classifyStoredCommsItem(item, namesOf(config), team);
-    if (attention.state === 'waiting' && attention.waitReason) {
-      if (store.resolveCommsEvent(item, attention.waitReason)) count++;
+    const effective = store.applyStoredTurn({ ...item, state: attention.state, waitReason: attention.waitReason }, item);
+    if (effective.state === 'waiting' && effective.waitReason) {
+      if (store.resolveCommsEvent(item, effective.waitReason)) count++;
     }
   }
   const soFar = () => (count ? conversationsCleared(count) : '');

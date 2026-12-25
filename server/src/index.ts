@@ -202,6 +202,7 @@ import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { WhoIsMe } from './comms/me.js';
+import { namesOf } from './comms/own-messages.js';
 import { registerCommsPeopleRoutes, registerMyNamesRoute } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
 import { CommsTurns } from './comms/turns.js';
@@ -2563,7 +2564,6 @@ export async function createApp(opts?: {
     askAtOnce: planAtOnce.ask,
     mayRead: (row) => config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, contexts.hiddenGroups()),
     isEnabled: () => automation.settings.enabled && automation.settings.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
-    canReadAllChats: () => automation.settings.commsTurns === true,
     onChanged: () => sync.announce(),
   });
   automation.setCommsTurns(commsTurns);
@@ -2628,28 +2628,22 @@ export async function createApp(opts?: {
   app.patch('/api/automation/settings', async (req, reply) => {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
     // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
-    const { profile, sorting, commsTurns: agreedTurns, ...patch } = automationSettingsPatch
+    const { profile, sorting, ...patch } = automationSettingsPatch
       .extend({
         profile: z.string().min(1).max(200).optional(),
         sorting: z.literal(true).optional(),
-        commsTurns: z.literal(true).optional(),
       }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
     try {
-      const settings = automation.update(patch, { profile, sorting, commsTurns: agreedTurns });
+      const settings = automation.update(patch, { profile, sorting });
       if (!settings.enabled || !automation.planInUse()) asks.forget();
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
-        onboarding.planPicked(plan && {
-          plan,
-          profile: settings.profile,
-          ...(settings.sorting && { sorting: true }),
-          ...(settings.commsTurns && { commsTurns: true }),
-        });
+        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
+        if (plan) commsTurns.look();
       }
-      if (settings.commsTurns) commsTurns.look();
       configureAutomationTimer();
       planSaved();
       sync.announce();
@@ -2707,11 +2701,7 @@ export async function createApp(opts?: {
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         // Recorded under the profile just checked, not one read from disk a moment later.
-        automation.update(automationSettingsPatch.parse(maintenance), {
-          profile: consent!.profile,
-          sorting: consent!.sorting,
-          commsTurns: consent!.commsTurns,
-        });
+        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
         commsTurns.look();
       } else {
@@ -6274,7 +6264,16 @@ export async function createApp(opts?: {
   };
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
-    ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
+    ...opts?.linkedAccounts,
+    openMessages: () => store.listComms(),
+    now: opts?.connectors?.now,
+    ownIdentity: () => ({
+      addresses: [
+        ...(config.operatorEmail ? [config.operatorEmail] : []),
+        ...(config.me?.addresses ?? []),
+      ],
+      names: namesOf(config),
+    }),
   });
 
   // Serve built frontend when web/dist exists

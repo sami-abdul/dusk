@@ -91,8 +91,8 @@ export function planOnScreen(
 ): { plan: MaintenanceModelCandidate; consent: MaintenanceConsent } | null {
   const plan = pick && plans?.candidates.find((c) => c.providerInstanceId === pick.providerInstanceId);
   if (!plans || !plan || !samePlan(fitPick(plan, pick), pick)) return null;
-  // Every page that offers a plan has the disclosure on sorting and Comms beside the button.
-  return { plan, consent: { plan: pick, profile: plans.profile, sorting: true, commsTurns: true } };
+  // Every page that offers a plan has the sentence on what sorting sends beside the button.
+  return { plan, consent: { plan: pick, profile: plans.profile, sorting: true } };
 }
 
 /** The plan these choices agree to, or null while none is agreed to. */

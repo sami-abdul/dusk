@@ -6,7 +6,7 @@ import { momentOf } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
 import type { FirstLookMessage } from './first-look.js';
 import { namesOf } from './own-messages.js';
-import { chatIdentityForRow, chatTurnStateForChat } from './turn-question.js';
+import { chatIdentityForRow, chatTurnStateForChat, mergeChatMessages } from './turn-question.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
 const LISTED_PEOPLE = 500;
@@ -136,12 +136,24 @@ export class CommsPeople {
     const item = withoutSlackMarks(stored);
     const team = this.teamOf(item.workspace);
     const isSomeoneElse = teamOrMachine(teamBesides(team, [item.contact]));
-    const { chatKey, isGroup, subject } = chatIdentityForRow(item);
-    const storedTurn = this.store.getCommsTurn(item.workspace, chatKey);
-    const turnReading = storedTurn && !storedTurn.undone &&
-      storedTurn.state === chatTurnStateForChat((item.messages ?? []) as FirstLookMessage[], item.channel, subject, isGroup)
-      ? storedTurn
-      : null;
+    const { chatKey, isGroup, subject } = chatIdentityForRow(stored);
+    const storedTurn = this.store.getCommsTurn(stored.workspace, chatKey);
+    // Hash the original stored row BEFORE stripping Slack marks (`external: false`), matching CommsTurns.
+    let turnReading: StoredTurnReading | null = null;
+    if (storedTurn && !storedTurn.undone) {
+      const singleHash = chatTurnStateForChat((stored.messages ?? []) as FirstLookMessage[], stored.channel, subject, isGroup);
+      if (storedTurn.state === singleHash) {
+        turnReading = storedTurn;
+      } else if (stored.linkedReply) {
+        const siblings = this.store
+          .listCommsInWorkspace(stored.workspace)
+          .filter((row) => row.id !== stored.id && chatIdentityForRow(row).chatKey === chatKey);
+        const merged = mergeChatMessages([...siblings, stored]);
+        if (storedTurn.state === chatTurnStateForChat(merged, stored.channel, subject, isGroup)) {
+          turnReading = storedTurn;
+        }
+      }
+    }
     const sinceMsg = turnReading?.waits && turnReading.sinceId
       ? (item.messages ?? []).find((m) => m.id === turnReading.sinceId)
       : undefined;

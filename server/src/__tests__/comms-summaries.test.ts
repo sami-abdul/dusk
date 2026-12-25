@@ -83,7 +83,6 @@ beforeEach(() => {
     askAtOnce: planAtOnce.ask,
     mayRead: (row) => config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, new Set(hidden)),
     isEnabled: () => tidying.settings.enabled && tidying.settings.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
-    canReadAllChats: () => tidying.settings.commsTurns === true,
     onChanged: () => {},
     cooldownMs: 0,
   }));

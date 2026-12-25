@@ -81,7 +81,7 @@ if (args[0] === '--version') {
         const m = /"id":"(k_[0-9a-f]+)"/.exec(body);
         if (!m) continue;
         const clear = body.includes(says.clearMatch);
-        chats.push({ id: m[1], waits: clear ? 'no' : 'yes', since: clear ? 0 : 1, until: '', wants: clear ? '' : 'Dana wants an update.', why: clear ? 'Status update only.' : '', youAuthors: [] });
+        chats.push({ id: m[1], waits: clear ? 'no' : 'yes', since: clear ? 0 : 1, wants: clear ? '' : 'Dana wants an update.', why: clear ? 'Status update only.' : '', youAuthors: [] });
       }
       structured_output = { chats };
     }
@@ -535,7 +535,7 @@ describe('What is too long for one question', () => {
     const planAtOnce = new PlanAtOnce({ config: settings, store, automation });
     const turns = new CommsTurns({
       store, config: settings, askAtOnce: planAtOnce.ask,
-      mayRead: () => true, isEnabled: () => true, canReadAllChats: () => false, onChanged: () => {},
+      mayRead: () => true, isEnabled: () => true, onChanged: () => {},
     });
     automation.setCommsTurns(turns);
     return { store, automation };

@@ -21,10 +21,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { normalizeChannelGroup, readCommsRow } from '@dusk/shared/comms-people';
+import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { firstLookOfStoredItem } from '../collectors/comms.js';
+import { t3ProfileOnDisk } from '../config.js';
+import { hasPendingOutgoingReply, isSettledAtLinkedSource } from '../db.js';
 import { runStructuredLlm } from '../services/automation-llm.js';
 import type { CommsItem, CommsWaitReason, RuntimeConfig } from '../types.js';
-import type { FirstLookMessage, FirstLookResult } from './first-look.js';
+import { hasOwnReaction, type FirstLookMessage, type FirstLookResult } from './first-look.js';
 import { MAX_AGE_DAYS, packTurnQuestions, type TurnChatInput, type TurnInputMessage, type TurnQuestionBatch } from './turn-question.js';
 import { checkTurnAnswer, type CheckedTurnReading } from './turn-reading.js';
 
@@ -43,8 +46,6 @@ export interface MadeUpCase {
     waits: boolean;
     since: number | number[] | null;
     allowUnsure?: boolean;
-    /** When true, expects a valid future YYYY-MM-DD `until` date; when string, expects that exact date. */
-    until?: boolean | string;
     /** Author name(s) that the plan should recognize as the person under another spelling. */
     youAuthors?: string[];
   };
@@ -124,24 +125,180 @@ function rowToCommsReadOnly(r: Record<string, unknown>): CommsItem {
   };
 }
 
-/** Reads known operator names saved in `kv_meta` by `comms/me.ts`, if present. */
-function readKnownOwnNames(db: DatabaseSync): string[] {
-  const names = new Set<string>();
+const SKIP_FIRST_LOOK_REASONS = new Set(['call', 'archive_backfill', 'automated', 'unparsed', 'bridge_stub']);
+
+export interface DbPermissionStatus {
+  hasVisibilityTable: boolean;
+  hasKvMeta: boolean;
+  hiddenGroups: ReadonlySet<string>;
+  enabled: boolean;
+  reconcileCommsEnabled: boolean;
+  profile: string;
+  pickedProvider: string | null;
+  pickedModel: string | null;
+  refusalReason: string | null;
+}
+
+function tableExists(db: DatabaseSync, name: string): boolean {
+  try {
+    return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+  } catch {
+    return false;
+  }
+}
+
+function metaValue(db: DatabaseSync, key: string): string | null {
+  try {
+    const row = db.prepare('SELECT value FROM kv_meta WHERE key = ?').get(key) as { value?: string } | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Establishes visibility (hidden groups) and saved tidying permission directly from a read-only
+ * database copy, matching live `AutomationService` + `ContextService` rules.
+ */
+export function readDbPermissionFromHandle(
+  db: DatabaseSync,
+  opts: { t3DataDir?: string; plan?: string } = {}
+): DbPermissionStatus {
+  const hasVisibilityTable = tableExists(db, 'context_visibility');
+  const hasKvMeta = tableExists(db, 'kv_meta');
+  const hiddenGroups = new Set<string>();
+  if (hasVisibilityTable) {
+    try {
+      const rows = db.prepare('SELECT context_id FROM context_visibility WHERE hidden = 1').all() as { context_id?: string }[];
+      for (const r of rows) {
+        if (typeof r.context_id === 'string' && r.context_id) hiddenGroups.add(r.context_id);
+      }
+    } catch {
+      // Handled below if unreadable.
+    }
+  }
+
+  const t3DataDir = opts.t3DataDir ?? process.env.T3_DATA_DIR ?? path.join(homedir(), '.t3', 'userdata');
+  const profile = t3ProfileOnDisk({ t3DataDir });
+
+  let hasSettingsRow = false;
+  let enabled = false;
+  let reconcileCommsEnabled = false;
+  let pickedProvider: string | null = null;
+  let pickedModel: string | null = null;
+
+  if (hasKvMeta) {
+    const rawSettings = metaValue(db, 'automation_settings');
+    if (rawSettings !== null) {
+      try {
+        const saved = JSON.parse(rawSettings) as {
+          enabled?: unknown;
+          provider?: unknown;
+          model?: unknown;
+          tasks?: unknown[];
+        };
+        if (saved && typeof saved === 'object') {
+          hasSettingsRow = true;
+          enabled = saved.enabled !== false;
+          const tasks = Array.isArray(saved.tasks) ? saved.tasks : [];
+          const reconcileTask = tasks.find((t) => t && typeof t === 'object' && (t as { id?: unknown }).id === 'reconcile_comms') as
+            | { enabled?: unknown }
+            | undefined;
+          reconcileCommsEnabled = reconcileTask ? reconcileTask.enabled !== false : true;
+
+          const byProfile = new Map<string, { provider: string; model: string }>();
+          try {
+            const rawPicks = JSON.parse(metaValue(db, 'automation_plan_picks') ?? '{}') as Record<string, unknown>;
+            if (rawPicks && typeof rawPicks === 'object') {
+              for (const [prof, val] of Object.entries(rawPicks)) {
+                const entry = val as { provider?: unknown; model?: unknown } | null;
+                if (typeof entry?.provider === 'string' && entry.provider && typeof entry?.model === 'string' && entry.model) {
+                  byProfile.set(prof, { provider: entry.provider, model: entry.model });
+                }
+              }
+            }
+          } catch {
+            // Unreadable picks prove no pick.
+          }
+
+          let chosen: { provider?: unknown; model?: unknown; profile?: unknown } = {};
+          try {
+            chosen = JSON.parse(metaValue(db, 'automation_plan_chosen') ?? '{}') ?? {};
+          } catch {
+            // Unreadable chosen record proves no pick.
+          }
+          const savedProvider = typeof saved.provider === 'string' ? saved.provider : '';
+          const savedModel = typeof saved.model === 'string' ? saved.model : '';
+          const autoPicked = Boolean(savedProvider || savedModel) &&
+            (chosen.provider !== savedProvider || chosen.model !== savedModel);
+          const effectiveProvider = autoPicked ? '' : savedProvider;
+          const effectiveModel = autoPicked ? '' : savedModel;
+          if (typeof chosen.profile === 'string') {
+            if (chosen.profile !== 'local') byProfile.delete('local');
+            if (effectiveProvider && effectiveModel) {
+              byProfile.set(chosen.profile, { provider: effectiveProvider, model: effectiveModel });
+            } else {
+              byProfile.delete(chosen.profile);
+            }
+          }
+
+          const picked = byProfile.get(profile) ?? null;
+          pickedProvider = picked?.provider ?? null;
+          pickedModel = picked?.model ?? null;
+        }
+      } catch {
+        // Unreadable settings prove no permission.
+      }
+    }
+  }
+
+  let refusalReason: string | null = null;
+  if (!hasVisibilityTable) {
+    refusalReason = 'Database copy is missing context_visibility; cannot verify hidden groups before sending to a plan.';
+  } else if (!hasKvMeta || !hasSettingsRow) {
+    refusalReason = 'Database copy cannot establish saved tidying permission; refusing plan run.';
+  } else if (!enabled || !reconcileCommsEnabled) {
+    refusalReason = 'Tidying or Clear answered conversations is disabled in this database copy; refusing plan run.';
+  } else if (!pickedProvider || !pickedModel) {
+    refusalReason = `No consented tidying plan is saved for T3 profile "${profile}" in this database copy; refusing plan run.`;
+  } else if (opts.plan && pickedProvider !== opts.plan) {
+    refusalReason = `Requested plan "${opts.plan}" does not match the consented plan "${pickedProvider}" for T3 profile "${profile}".`;
+  }
+
+  return {
+    hasVisibilityTable,
+    hasKvMeta,
+    hiddenGroups,
+    enabled,
+    reconcileCommsEnabled,
+    profile,
+    pickedProvider,
+    pickedModel,
+    refusalReason,
+  };
+}
+
+/** Reads known and denied operator names saved in `kv_meta` by `comms/me.ts`, if present. */
+function readOwnNameLists(db: DatabaseSync): { ownNames: string[]; deniedOwnNames: string[] } {
+  const ownNames = new Set<string>();
+  const deniedOwnNames = new Set<string>();
   try {
     const marked = db.prepare("SELECT value FROM kv_meta WHERE key = 'comms_marked_for'").get() as { value?: string } | undefined;
     if (marked?.value) {
       const parsed = JSON.parse(marked.value) as unknown[];
       if (Array.isArray(parsed)) {
         if (Array.isArray(parsed[1])) {
-          for (const n of parsed[1]) if (typeof n === 'string' && n.trim()) names.add(n.trim());
+          for (const n of parsed[1]) if (typeof n === 'string' && n.trim()) ownNames.add(n.trim());
         }
         const me = parsed[3] as { names?: unknown[]; said?: Record<string, { name?: string; mine?: boolean }> } | undefined;
         if (Array.isArray(me?.names)) {
-          for (const n of me.names) if (typeof n === 'string' && n.trim()) names.add(n.trim());
+          for (const n of me.names) if (typeof n === 'string' && n.trim()) ownNames.add(n.trim());
         }
         if (me?.said && typeof me.said === 'object') {
           for (const entry of Object.values(me.said)) {
-            if (entry?.mine === true && typeof entry.name === 'string' && entry.name.trim()) names.add(entry.name.trim());
+            if (typeof entry?.name !== 'string' || !entry.name.trim()) continue;
+            if (entry.mine === true) ownNames.add(entry.name.trim());
+            else if (entry.mine === false) deniedOwnNames.add(entry.name.trim());
           }
         }
       }
@@ -150,19 +307,31 @@ function readKnownOwnNames(db: DatabaseSync): string[] {
     if (saidRow?.value) {
       const said = JSON.parse(saidRow.value) as Record<string, { name?: string; mine?: boolean }>;
       for (const entry of Object.values(said ?? {})) {
-        if (entry?.mine === true && typeof entry.name === 'string' && entry.name.trim()) names.add(entry.name.trim());
+        if (typeof entry?.name !== 'string' || !entry.name.trim()) continue;
+        if (entry.mine === true) ownNames.add(entry.name.trim());
+        else if (entry.mine === false) deniedOwnNames.add(entry.name.trim());
       }
     }
   } catch {
     // Older DB without kv_meta or unreadable entry: fall back to CLI flags.
   }
-  return [...names];
+  return { ownNames: [...ownNames], deniedOwnNames: [...deniedOwnNames] };
 }
 
-/** Loads chats from the last 30 days out of a read-only SQLite database copy. */
+/**
+ * Loads eligible chats from the last 30 days out of a read-only SQLite database copy, applying
+ * live visibility (hidden groups), eligibility, and disclosure/consent checks before packing.
+ */
 export function loadChatsFromDb(
   dbPath: string,
-  opts: { now?: number; operatorNames?: string[]; teamMemberNames?: string[] } = {}
+  opts: {
+    now?: number;
+    operatorNames?: string[];
+    teamMemberNames?: string[];
+    t3DataDir?: string;
+    plan?: string;
+    requirePermission?: boolean;
+  } = {}
 ): CompareChat[] {
   const now = opts.now ?? Date.now();
   const cutoff = now - AGE_CUTOFF_MS;
@@ -170,39 +339,54 @@ export function loadChatsFromDb(
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   let items: CommsItem[];
-  let dbOperatorNames: string[];
+  let dbOwnNames: string[];
+  let dbDeniedNames: string[];
+  let permission: DbPermissionStatus;
   try {
+    permission = readDbPermissionFromHandle(db, { t3DataDir: opts.t3DataDir, plan: opts.plan });
+    if ((opts.requirePermission || opts.plan) && permission.refusalReason) {
+      throw new Error(permission.refusalReason);
+    }
     const rows = db.prepare('SELECT * FROM comms_items').all() as Record<string, unknown>[];
     items = rows.map(rowToCommsReadOnly);
-    dbOperatorNames = readKnownOwnNames(db);
+    ({ ownNames: dbOwnNames, deniedOwnNames: dbDeniedNames } = readOwnNameLists(db));
   } finally {
     db.close();
   }
-  const operatorNames = [...new Set([...dbOperatorNames, ...(opts.operatorNames ?? [])])];
+  const operatorNames = [...new Set([...dbOwnNames, ...(opts.operatorNames ?? [])])];
+  const hiddenGroups = permission.hiddenGroups;
 
-  // Group eligible chat rows by (workspace, chatKey), matching `readCommsRow`.
+  // Group eligible chat rows by (workspace, chatKey), matching `CommsTurns.groupWorkspaceChats`.
+  const hiddenChatKeys = new Set<string>();
   const groups = new Map<string, { workspace: string; chatKey: string; isGroup: boolean; rows: { item: CommsItem; time: number; subject: string | null }[] }>();
   for (const item of items) {
     if (item.direction === 'outbound_draft') continue;
-    if (item.state === 'archived') continue;
+    if (item.state === 'archived' || item.state === 'approved') continue;
+    if (isSettledAtLinkedSource(item)) continue;
     const row = readCommsRow(item);
     if (row.kind !== 'chat') continue;
-    if (item.waitReason === 'automated' || item.waitReason === 'call' || item.waitReason === 'archive_backfill') continue;
+    const key = `${item.workspace}\n${row.chatKey}`;
+    if (item.groupId && hiddenGroups.has(item.groupId)) {
+      hiddenChatKeys.add(key);
+      continue;
+    }
     const time = Math.max(
       parseTime(item.lastActivityAt),
       parseTime(item.lastInboundAt),
       parseTime(item.messages?.at(-1)?.sentAt),
       parseTime(item.updatedAt)
     );
-    if (time < cutoff) continue;
-    const key = `${item.workspace}\n${row.chatKey}`;
     const entry = groups.get(key) ?? { workspace: item.workspace, chatKey: row.chatKey, isGroup: row.group !== null, rows: [] };
     entry.rows.push({ item, time, subject: row.conversation?.subject ?? null });
     groups.set(key, entry);
   }
 
   const chats: CompareChat[] = [];
-  for (const { workspace, chatKey, isGroup, rows } of groups.values()) {
+  for (const [groupKey, { workspace, chatKey, isGroup, rows }] of groups) {
+    if (hiddenChatKeys.has(groupKey)) continue;
+    if (rows.every(({ item }) => item.state === 'waiting' && item.waitReason === 'dismissed')) continue;
+    if (rows.some(({ item }) => hasPendingOutgoingReply(item))) continue;
+
     rows.sort((a, b) => a.time - b.time);
     const newest = rows[rows.length - 1];
     const seenMsg = new Set<string>();
@@ -227,14 +411,31 @@ export function loadChatsFromDb(
     }
     messages.sort((a, b) => parseTime(a.sentAt) - parseTime(b.sentAt));
     if (messages.length === 0) continue;
+    if (!messages.some((m) => !m.isOperator)) continue;
+
+    const newestAtMs = Math.max(
+      ...rows.map((r) => r.time),
+      ...messages.map((m) => parseTime(m.sentAt))
+    );
+    if (newestAtMs < cutoff) continue;
 
     const mergedItem: CommsItem = { ...newest.item, messages };
     const firstLook = firstLookOfStoredItem(mergedItem, operatorNames, team);
-    const anyWaiting = rows.some(({ item }) => item.state === 'needs_reply');
+    if (firstLook.waitReason && SKIP_FIRST_LOOK_REASONS.has(firstLook.waitReason)) continue;
+    if (firstLook.settledBy === 'reaction' && !messages.some((m) => !m.isOperator && !hasOwnReaction(m))) continue;
+
+    const anyWaiting = rows.some(({ item }) => item.direction === 'inbound' && item.state === 'needs_reply');
+    const firstLookWaits = firstLook.state === 'needs_reply';
+    // Clear-only: only currently waiting chats (both stored and by first look) are eligible.
+    if (!firstLookWaits || !anyWaiting) continue;
+
     const storedState = anyWaiting ? 'needs_reply' : newest.item.state;
     const storedReason = anyWaiting ? null : (newest.item.waitReason ?? null);
     const channelGroup = normalizeChannelGroup(newest.item.channel);
     const subject = channelGroup === 'Email' || channelGroup === 'Missive' ? (newest.subject ?? newest.item.subject) : null;
+    const toolAuthoritative =
+      isWhatsAppMacConversation(newest.item.conversationKey) ||
+      rows.some(({ item }) => Boolean(item.linkedReply));
 
     chats.push({
       id: `${workspace}:${chatKey}`,
@@ -249,15 +450,18 @@ export function loadChatsFromDb(
       turnInput: {
         id: `${workspace}:${chatKey}`,
         channel: newest.item.channel,
+        conversationKey: newest.item.conversationKey,
         isGroup,
         contact: newest.item.contact,
         subject,
         messages,
         team,
         operatorNames,
-        newestAtMs: newest.time,
+        deniedOwnNames: dbDeniedNames,
+        toolAuthoritative,
+        newestAtMs,
         firstLookOpenIds: firstLook.open.map((m) => m.id).filter(Boolean),
-        firstLookWaits: firstLook.state === 'needs_reply',
+        firstLookWaits,
         firstLookReason: firstLook.waitReason,
       },
     });
@@ -309,6 +513,7 @@ export async function loadMadeUpCases(filePath = DEFAULT_CASES_PATH, filters: st
       turnInput: {
         id: c.id,
         channel: c.channel,
+        conversationKey: c.conversationKey ?? `${c.channel.toLowerCase()}:${c.id}`,
         isGroup: c.isGroup,
         contact: c.contact,
         subject: c.subject,
@@ -333,6 +538,7 @@ export interface CaseJudgement {
   missedWait: boolean;
   falseWait: boolean;
   wrongSince: boolean;
+  missedYouAuthor: number;
   notRead: boolean;
   reasons: string[];
 }
@@ -340,7 +546,15 @@ export interface CaseJudgement {
 export function judgeCase(chat: CompareChat, reading: CheckedTurnReading | undefined): CaseJudgement {
   const expect = chat.expected!;
   if (!reading) {
-    return { ok: false, missedWait: expect.waits, falseWait: false, wrongSince: false, notRead: true, reasons: ['NOT READ'] };
+    return {
+      ok: false,
+      missedWait: expect.waits,
+      falseWait: false,
+      wrongSince: false,
+      missedYouAuthor: 0,
+      notRead: true,
+      reasons: ['NOT READ'],
+    };
   }
   const reasons: string[] = [];
   const missedWait = expect.waits && !reading.waits;
@@ -355,21 +569,16 @@ export function judgeCase(chat: CompareChat, reading: CheckedTurnReading | undef
       reasons.push(`wrong since: got #${reading.sinceNumber ?? 'none'}, expected #${allowed.join('/')}`);
     }
   }
-  if (expect.until !== undefined && !reading.waits) {
-    if (expect.until === true && !reading.untilDay) {
-      reasons.push('missing until date');
-    } else if (typeof expect.until === 'string' && reading.untilDay !== expect.until) {
-      reasons.push(`wrong until: got ${reading.untilDay ?? 'none'}, expected ${expect.until}`);
-    }
-  }
+  let missedYouAuthor = 0;
   if (expect.youAuthors && expect.youAuthors.length > 0) {
     for (const expectedName of expect.youAuthors) {
       if (!reading.youAuthors.includes(expectedName)) {
+        missedYouAuthor += 1;
         reasons.push(`missed youAuthor: ${expectedName}`);
       }
     }
   }
-  return { ok: reasons.length === 0, missedWait, falseWait, wrongSince, notRead: false, reasons };
+  return { ok: reasons.length === 0, missedWait, falseWait, wrongSince, missedYouAuthor, notRead: false, reasons };
 }
 
 function firstLookLabel(fl: FirstLookResult): string {
@@ -405,6 +614,7 @@ export function formatReport(
   let missedWaits = 0;
   let falseWaits = 0;
   let wrongSince = 0;
+  let missedYouAuthors = 0;
 
   for (let idx = 0; idx < chats.length; idx += 1) {
     const chat = chats[idx];
@@ -422,7 +632,7 @@ export function formatReport(
     if (opts.hasPlan) {
       if (!reading) {
         notRead += 1;
-        mark = timing?.error ? `NO ANSWER (${timing.error})` : 'NOT READ';
+        mark = timing?.error ? (opts.numbers ? 'NO ANSWER' : `NO ANSWER (${timing.error})`) : 'NOT READ';
       } else {
         if (reading.waits) planWaits += 1;
         else planNo += 1;
@@ -437,7 +647,14 @@ export function formatReport(
           if (j.missedWait) missedWaits += 1;
           if (j.falseWait) falseWaits += 1;
           if (j.wrongSince) wrongSince += 1;
-          mark = j.ok ? 'RIGHT' : `WRONG: ${j.reasons.join('; ')}`;
+          missedYouAuthors += j.missedYouAuthor;
+          if (j.ok) {
+            mark = 'RIGHT';
+          } else if (opts.numbers) {
+            mark = `WRONG (${j.reasons.length} ${j.reasons.length === 1 ? 'error' : 'errors'})`;
+          } else {
+            mark = `WRONG: ${j.reasons.join('; ')}`;
+          }
         } else {
           const storedWait = chat.storedState === 'needs_reply';
           if (flIsWait && !reading.waits) mark = 'CLEARED';
@@ -462,7 +679,7 @@ export function formatReport(
       ? ''
       : !reading
         ? ` | plan: none`
-        : ` | plan: ${reading.waits ? 'waits' : 'no'} (raw=${reading.rawWaits}${reading.override ? `, guard=${reading.override}` : ''}${reading.sinceNumber ? `, since=#${reading.sinceNumber}` : ''}${reading.untilDay ? `, until=${reading.untilDay}` : ''}${reading.youAuthors.length ? `, youAuthors=${opts.numbers ? reading.youAuthors.length : reading.youAuthors.join(',')}` : ''}${reading.droppedSentence ? ', dropped-text' : ''})`;
+        : ` | plan: ${reading.waits ? 'waits' : 'no'} (raw=${reading.rawWaits}${reading.override ? `, guard=${reading.override}` : ''}${reading.sinceNumber ? `, since=#${reading.sinceNumber}` : ''}${reading.youAuthors.length ? `, youAuthors=${opts.numbers ? reading.youAuthors.length : reading.youAuthors.join(',')}` : ''}${reading.droppedSentence ? ', dropped-text' : ''})`;
 
     lines.push(`${head}${sec} | ${mark}`);
     lines.push(`  stored: ${storedDesc} | first-look: ${flDesc}${planSummary}`);
@@ -485,7 +702,7 @@ export function formatReport(
       lines.push(`Plan right: ${casesRight} of ${chats.length}`);
       lines.push(`MISSED WAITS (should wait, plan said no): ${missedWaits}`);
       lines.push(`False waits (should not wait, plan said waits): ${falseWaits}`);
-      lines.push(`Wrong since: ${wrongSince}`);
+      lines.push(`Wrong since: ${wrongSince} | Missed youAuthor: ${missedYouAuthors}`);
       lines.push(`Dropped sentences: ${droppedSentences} | Not read: ${notRead} | Guarded/unsure: ${planUnsureOrGuarded}`);
     }
   } else {
@@ -499,6 +716,33 @@ export function formatReport(
     lines.push(`Batch seconds: median ${percentile(uniqueTimings, 0.5).toFixed(1)}s, p90 ${percentile(uniqueTimings, 0.9).toFixed(1)}s, slowest ${uniqueTimings[uniqueTimings.length - 1].toFixed(1)}s`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+/** Validates CLI flags and returns an error string when modes conflict or required pairs are missing. */
+export function validateCompareCliFlags(given: {
+  db?: string;
+  cases?: boolean;
+  file?: string;
+  plan?: string;
+  model?: string;
+  numbers?: boolean;
+  words?: boolean;
+  answers?: boolean;
+}): string | null {
+  if (!given.db && !given.cases && !given.file) {
+    return (
+      'Usage:\n' +
+      '  npx tsx src/comms/turns-compare.ts --db <copy> [--plan <id> --model <model>] [--effort low] [--most 40] [--out <file>] [--numbers]\n' +
+      '  npx tsx src/comms/turns-compare.ts --cases [filter ...] [--plan <id> --model <model>] [--effort low] [--most 60] [--out <file>] [--numbers]'
+    );
+  }
+  if ((given.plan && !given.model) || (!given.plan && given.model)) {
+    return 'Pass both --plan <id> and --model <model>, or neither.';
+  }
+  if (given.numbers && (given.words || given.answers)) {
+    return 'Cannot combine --numbers with --words or --answers.';
+  }
+  return null;
 }
 
 async function runCli() {
@@ -523,29 +767,33 @@ async function runCli() {
     },
   });
 
-  if (!given.db && !given.cases && !given.file) {
-    console.error(
-      'Usage:\n' +
-      '  npx tsx src/comms/turns-compare.ts --db <copy> [--plan <id> --model <model>] [--effort low] [--most 40] [--out <file>] [--numbers]\n' +
-      '  npx tsx src/comms/turns-compare.ts --cases [filter ...] [--plan <id> --model <model>] [--effort low] [--most 60] [--out <file>] [--numbers]'
-    );
-    process.exit(2);
-  }
-  if ((given.plan && !given.model) || (!given.plan && given.model)) {
-    console.error('Pass both --plan <id> and --model <model>, or neither.');
+  const flagError = validateCompareCliFlags(given);
+  if (flagError) {
+    console.error(flagError);
     process.exit(2);
   }
 
   const isCases = Boolean(given.cases || given.file);
   const operatorNames = given.operator ? given.operator.split(',').map((s) => s.trim()).filter(Boolean) : [];
   const teamMemberNames = given.team ? given.team.split(',').map((s) => s.trim()).filter(Boolean) : [];
+  const t3DataDir = given.t3 ?? process.env.T3_DATA_DIR ?? path.join(homedir(), '.t3', 'userdata');
 
   const loaded = isCases
     ? await loadMadeUpCases(given.file ?? DEFAULT_CASES_PATH, positionals)
-    : { now: Date.now(), chats: loadChatsFromDb(given.db!, { operatorNames, teamMemberNames }) };
+    : {
+        now: Date.now(),
+        chats: loadChatsFromDb(given.db!, {
+          operatorNames,
+          teamMemberNames,
+          t3DataDir,
+          plan: given.plan,
+          requirePermission: Boolean(given.plan && given.model),
+        }),
+      };
 
   const most = given.most ? Math.max(1, Number(given.most)) : loaded.chats.length;
   const chats = loaded.chats.slice(0, most);
+  const chatById = new Map(chats.map((c) => [c.id, c]));
 
   // Pack per workspace (newest first) using the exact production packer.
   const byWorkspace = new Map<string, CompareChat[]>();
@@ -571,9 +819,7 @@ async function runCli() {
   const rawAnswers = new Map<string, unknown>();
 
   if (given.plan && given.model) {
-    const config = {
-      t3DataDir: given.t3 ?? process.env.T3_DATA_DIR ?? path.join(homedir(), '.t3', 'userdata'),
-    } as RuntimeConfig;
+    const config = { t3DataDir } as RuntimeConfig;
     const plan = { provider: given.plan, model: given.model, effort: given.effort || null };
     const queue = [...batches.entries()];
     const workers = Math.max(1, Number(given.together));
@@ -589,7 +835,26 @@ async function runCli() {
         }
         if (res.ok) {
           const checked = checkTurnAnswer(batch, res.data);
-          for (const [id, reading] of checked) readings.set(id, reading);
+          for (const [id, reading] of checked) {
+            if (reading.needsRecheck) {
+              const target = chatById.get(id);
+              const [soloBatch] = target ? packTurnQuestions([target.turnInput], { now: loaded.now }) : [];
+              if (soloBatch) {
+                const soloFrom = performance.now();
+                const soloRes = await runStructuredLlm(config, plan, soloBatch.prompt, soloBatch.schema, soloBatch.validator);
+                const soloSec = (performance.now() - soloFrom) / 1000;
+                if (soloRes.ok) {
+                  const soloReading = checkTurnAnswer(soloBatch, soloRes.data).get(id);
+                  if (soloReading) {
+                    readings.set(id, soloReading);
+                    batchTiming.set(id, { seconds: seconds + soloSec, promptChars: soloBatch.prompt.length });
+                    continue;
+                  }
+                }
+              }
+            }
+            readings.set(id, reading);
+          }
           if (given.answers) {
             for (const entry of res.data.chats) {
               const target = batch.byPromptId.get(entry.id);

@@ -1,7 +1,7 @@
 import { normalizeChannelGroup, readCommsRow } from '@dusk/shared/comms-people';
+import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { firstLookOfStoredItem } from '../collectors/comms.js';
-import type { Store, StoredTurnReading } from '../db.js';
-import { personToday } from '../person-time.js';
+import { hasPendingOutgoingReply, isSettledAtLinkedSource, type Store, type StoredTurnReading } from '../db.js';
 import type { AskAtOnce } from '../services/ask-at-once.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import { hasOwnReaction } from './first-look.js';
@@ -42,7 +42,6 @@ interface GroupedChat {
 
 export interface TurnsRunResult {
   cleared: number;
-  restored: number;
   read: number;
   stopped?: string;
 }
@@ -54,8 +53,6 @@ export interface CommsTurnsDeps {
   mayRead: (row: { workspace: string; groupId?: string | null }) => boolean;
   /** Whether the `reconcile_comms` task and tidying are enabled. */
   isEnabled: () => boolean;
-  /** Whether the person agreed to the updated disclosure covering chats with new messages (not only waiting ones). */
-  canReadAllChats: () => boolean;
   /** Called once one or more rows changed so open browsers learn of it. */
   onChanged: () => void;
   debounceMs?: number;
@@ -64,9 +61,10 @@ export interface CommsTurnsDeps {
 }
 
 /**
- * Reads Comms conversations shortly after messages arrive and updates `comms_turns` + `comms_items`
- * through `PlanAtOnce`. Never sends external messages, never overrides dismissed/archived chats or
- * own reactions, and limits non-waiting chats to installs that agreed to the updated disclosure.
+ * Reads waiting Comms conversations shortly after messages arrive and clears those that are surely
+ * answered or only a note, via `PlanAtOnce`. Never puts non-waiting chats back onto "Waiting on
+ * you", never sends external messages, and never overrides dismissed/archived chats, own reactions,
+ * or pending outgoing replies.
  */
 export class CommsTurns {
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -99,9 +97,9 @@ export class CommsTurns {
     }
   }
 
-  /** Groups eligible chats in the store right now and reads any that need a turn reading. */
+  /** Groups eligible waiting chats in the store right now and reads any that need a turn reading. */
   async runNow(opts: { signal?: AbortSignal; force?: boolean; permit?: () => string | null } = {}): Promise<TurnsRunResult> {
-    const totals: TurnsRunResult = { cleared: 0, restored: 0, read: 0 };
+    const totals: TurnsRunResult = { cleared: 0, read: 0 };
     if (this.stopped || opts.signal?.aborted) return totals;
     if (!this.deps.isEnabled()) return totals;
     const refusedBefore = opts.permit?.();
@@ -126,7 +124,6 @@ export class CommsTurns {
       try {
         const res = await this.readWorkspace(workspace, chats, now, opts.signal, opts.permit);
         totals.cleared += res.cleared;
-        totals.restored += res.restored;
         totals.read += res.read;
         if (res.stopped) totals.stopped = res.stopped;
       } finally {
@@ -148,7 +145,7 @@ export class CommsTurns {
     signal?: AbortSignal,
     permit?: () => string | null
   ): Promise<TurnsRunResult> {
-    const result: TurnsRunResult = { cleared: 0, restored: 0, read: 0 };
+    const result: TurnsRunResult = { cleared: 0, read: 0 };
     const batches = packTurnQuestions(chats.map((c) => c.turnInput), { now });
     const byChatId = new Map(chats.map((c) => [c.chatKey, c]));
 
@@ -197,11 +194,56 @@ export class CommsTurns {
 
       const checked = checkTurnAnswer(batch, answer.data);
       let anyMutated = false;
-      const nowIso = new Date((this.deps.now ?? Date.now)()).toISOString();
 
-      for (const [chatKey, reading] of checked) {
+      for (const [chatKey, initialReading] of checked) {
+        if (this.stopped || signal?.aborted || !this.deps.isEnabled()) break;
         const chat = byChatId.get(chatKey);
         if (!chat) continue;
+
+        let reading = initialReading;
+        if (reading.needsRecheck) {
+          const beforeSolo = permit?.();
+          if (beforeSolo) {
+            result.stopped = beforeSolo;
+            break;
+          }
+          const [soloBatch] = packTurnQuestions([chat.turnInput], { now: (this.deps.now ?? Date.now)() });
+          if (!soloBatch) continue;
+          const soloAnswer = await this.deps.askAtOnce({
+            key: `comms-turns:${workspace}`,
+            workspace,
+            prompt: soloBatch.prompt,
+            schema: soloBatch.schema,
+            validator: soloBatch.validator,
+            quick: true,
+            signal,
+            stillWanted: () => !permit?.() && this.isBatchStillWanted(workspace, [{ chatKey: chat.chatKey, state: chat.state }]),
+          });
+          if ('none' in soloAnswer) {
+            const afterSoloRefused = permit?.();
+            if (afterSoloRefused) {
+              result.stopped = afterSoloRefused;
+              break;
+            }
+            if (soloAnswer.none === 'no-plan' || soloAnswer.none === 'no-room' || soloAnswer.none === 'stopped') {
+              result.stopped = soloAnswer.why;
+              break;
+            }
+            // Solo recheck failed or unusable: keep waiting rather than clearing from a shared batch.
+            continue;
+          }
+          if (this.stopped || signal?.aborted || !this.deps.isEnabled()) break;
+          const afterSoloPermit = permit?.();
+          if (afterSoloPermit) {
+            result.stopped = afterSoloPermit;
+            break;
+          }
+          const soloReading = checkTurnAnswer(soloBatch, soloAnswer.data).get(chatKey);
+          if (!soloReading) continue;
+          reading = soloReading;
+        }
+
+        const nowIso = new Date((this.deps.now ?? Date.now)()).toISOString();
         const applied = this.deps.store.applyCommsTurnReading({
           workspace,
           chatKey,
@@ -215,26 +257,24 @@ export class CommsTurns {
         if (applied.applied) {
           result.read += 1;
           result.cleared += applied.cleared;
-          result.restored += applied.restored;
           anyMutated = true;
         }
       }
 
       if (anyMutated) this.deps.onChanged();
+      if (result.stopped) break;
     }
     return result;
   }
 
-  /** Re-checks right before sending that every chat in the batch is still allowed, active, and unchanged. */
+  /** Re-checks right before sending that every chat in the batch is still allowed, waiting, and unchanged. */
   private isBatchStillWanted(workspace: string, expected: readonly { chatKey: string; state: string }[]): boolean {
     if (this.stopped || !this.deps.isEnabled()) return false;
-    const allowAll = this.deps.canReadAllChats();
     const groups = this.groupWorkspaceChats(workspace);
     for (const { chatKey, state } of expected) {
       const chat = groups.get(chatKey);
       if (!chat) return false;
       if (chat.state !== state) return false;
-      if (!allowAll && !chat.firstLookWaits) return false;
     }
     return true;
   }
@@ -247,16 +287,14 @@ export class CommsTurns {
 
   private eligibleByWorkspace(now: number, force: boolean): Map<string, GroupedChat[]> {
     const cutoff = now - AGE_CUTOFF_MS;
-    const todayYmd = personToday(new Date(now));
     const cooldown = this.deps.cooldownMs ?? CHAT_COOLDOWN_MS;
-    const allowAll = this.deps.canReadAllChats();
     const storedTurns = new Map<string, StoredTurnReading>(
       this.deps.store.listCommsTurns().map((t) => [`${t.workspace}\n${t.chat}`, t])
     );
 
     const byWorkspace = new Map<string, GroupedChat[]>();
     const workspaces = new Set(
-      (this.deps.store.db.prepare("SELECT DISTINCT workspace FROM comms_items WHERE state NOT IN ('archived', 'approved') AND direction != 'outbound_draft'").all() as { workspace: string }[])
+      (this.deps.store.db.prepare("SELECT DISTINCT workspace FROM comms_items WHERE state = 'needs_reply' AND direction = 'inbound'").all() as { workspace: string }[])
         .map((r) => r.workspace)
     );
 
@@ -267,23 +305,10 @@ export class CommsTurns {
         if (chat.newestAtMs < cutoff) continue;
         const compositeKey = `${workspace}\n${chat.chatKey}`;
         const prev = storedTurns.get(compositeKey) ?? null;
-        const untilDue = Boolean(prev && !prev.waits && prev.untilDay && todayYmd >= prev.untilDay);
-        if (prev && prev.state === chat.state && !untilDue) continue;
+        if (prev && prev.state === chat.state) continue;
         if (!force) {
           const last = this.lastAttempted.get(compositeKey);
           if (last !== undefined && now - last < cooldown) continue;
-        }
-        if (!allowAll) {
-          if (!chat.firstLookWaits) continue;
-        } else {
-          // With consent: read when first look says "Your turn", or first time ever, or a promised
-          // `until` day has arrived, or something new arrived from others since the last reading, or
-          // the last reading said "waits" and the person wrote/reacted since.
-          const isFirstRead = prev === null;
-          const prevReadAt = prev ? parseTime(prev.readAt) : 0;
-          const newFromOthers = prev !== null && (chat.newestInboundAtMs === 0 || chat.newestInboundAtMs > prevReadAt);
-          const settledSinceWaits = prev !== null && prev.waits;
-          if (!chat.firstLookWaits && !isFirstRead && !untilDue && !newFromOthers && !settledSinceWaits) continue;
         }
         list.push(chat);
       }
@@ -298,6 +323,9 @@ export class CommsTurns {
   private groupWorkspaceChats(workspace: string): Map<string, GroupedChat> {
     const items = this.deps.store.listCommsInWorkspace(workspace);
     const operatorNames = namesOf(this.deps.config);
+    const deniedOwnNames = Object.values(this.deps.config.me?.said ?? {})
+      .filter((entry) => entry.mine === false)
+      .map((entry) => entry.name);
     const team = this.deps.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
 
     const buckets = new Map<string, { rows: CommsItem[]; isGroup: boolean; subject: string | null }>();
@@ -306,6 +334,7 @@ export class CommsTurns {
     for (const item of items) {
       if (item.direction === 'outbound_draft') continue;
       if (item.state === 'archived' || item.state === 'approved') continue;
+      if (isSettledAtLinkedSource(item)) continue;
       const row = readCommsRow(item);
       if (row.kind !== 'chat') continue;
       if (!this.deps.mayRead({ workspace: item.workspace, groupId: item.groupId })) {
@@ -325,8 +354,9 @@ export class CommsTurns {
     const result = new Map<string, GroupedChat>();
     for (const [chatKey, { rows, isGroup, subject }] of buckets) {
       if (hiddenChatKeys.has(chatKey)) continue;
-      // Dismissed chats without anything new stay dismissed and are not sent.
-      if (rows.every((r) => r.state === 'waiting' && r.waitReason === 'dismissed')) continue;
+      // Clear-only: only currently waiting chats (stored `needs_reply`, no pending outgoing reply) are eligible.
+      if (!rows.some((r) => r.direction === 'inbound' && r.state === 'needs_reply')) continue;
+      if (rows.some((r) => hasPendingOutgoingReply(r))) continue;
 
       rows.sort((a, b) => {
         const ta = Math.max(parseTime(a.lastActivityAt), parseTime(a.lastInboundAt), parseTime(a.updatedAt));
@@ -342,6 +372,7 @@ export class CommsTurns {
 
       const mergedItem: CommsItem = { ...newest, messages };
       const firstLook = firstLookOfStoredItem(mergedItem, operatorNames, team);
+      if (firstLook.state !== 'needs_reply') continue;
       if (firstLook.waitReason && SKIP_FIRST_LOOK_REASONS.has(firstLook.waitReason)) continue;
       // If every inbound message in the chat is already answered by an own reaction, skip: the plan never takes an own reaction back.
       if (firstLook.settledBy === 'reaction' && !messages.some((m) => !m.isOperator && !hasOwnReaction(m))) continue;
@@ -357,6 +388,10 @@ export class CommsTurns {
       const firstLookWaits = firstLook.state === 'needs_reply';
       const firstLookOpenIds = firstLook.open.map((m) => m.id).filter(Boolean);
       const state = chatTurnStateForChat(messages, newest.channel, subject, isGroup);
+
+      const toolAuthoritative =
+        isWhatsAppMacConversation(newest.conversationKey) ||
+        rows.some((r) => Boolean(r.linkedReply));
 
       result.set(chatKey, {
         workspace,
@@ -375,12 +410,15 @@ export class CommsTurns {
         turnInput: {
           id: chatKey,
           channel: newest.channel,
+          conversationKey: newest.conversationKey,
           isGroup,
           contact: newest.contact,
           subject,
           messages,
           team,
           operatorNames,
+          deniedOwnNames,
+          toolAuthoritative,
           newestAtMs,
           firstLookOpenIds,
           firstLookWaits,

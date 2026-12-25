@@ -918,7 +918,7 @@ describe('WhatsApp routes', () => {
       subject: null, messages: voiceMsgs, team: [], operatorNames: ['You'], newestAtMs: NOW, firstLookWaits: true,
     }], { now: NOW, deterministic: true });
     const checked = checkTurnAnswer(batch, {
-      chats: [{ id: batch.chats[0].promptId, waits: 'no', since: 0, until: '', wants: '', why: 'done', youAuthors: [] }],
+      chats: [{ id: batch.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'done', youAuthors: [] }],
     });
     expect(checked.get(`whatsapp-mac:${PERSON}`)).toMatchObject({ waits: true, override: 'voice_note' });
 
@@ -965,7 +965,7 @@ describe('WhatsApp routes', () => {
       const ids = [...promptText.matchAll(/"id":"(k_[0-9a-f]+)"/g)].map((m) => m[1]);
       return {
         ok: true,
-        data: { chats: ids.map((id) => ({ id, waits: 'no', since: 0, until: '', wants: '', why: 'Cleared.', youAuthors: [] })) },
+        data: { chats: ids.map((id) => ({ id, waits: 'no', since: 0, wants: '', why: 'Cleared.', youAuthors: [] })) },
       };
     });
     try {

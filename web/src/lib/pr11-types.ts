@@ -92,8 +92,6 @@ export interface AutomationSettingsPatch {
   profile?: string;
   /** The page also said what sorting the work sends to that plan. */
   sorting?: true;
-  /** The page also said that conversations with new messages go to that plan. */
-  commsTurns?: true;
   provider?: string;
   model?: string;
   effort?: string | null;

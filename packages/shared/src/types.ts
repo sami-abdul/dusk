@@ -303,6 +303,8 @@ export interface CommsMessage {
   speaksTo?: 'you' | 'others';
   /** Standing emoji reactions on this message, oldest first. Taken-back reactions are omitted. */
   reactions?: CommsReaction[];
+  /** For email messages: whether the person is a direct recipient (`to`) or only in copy (`cc`), computed locally without storing addresses. */
+  recipientRole?: 'to' | 'cc';
 }
 
 /**
@@ -611,8 +613,6 @@ export interface AutomationSettingsState {
   profile: string;
   /** The person agreed that the plan in use also sorts their work: see `MaintenanceConsent.sorting`. */
   sorting: boolean;
-  /** The person agreed that the plan in use may also read conversations with new messages: see `MaintenanceConsent.commsTurns`. */
-  commsTurns?: boolean;
 }
 
 export interface AutomationSuggestedPlan {

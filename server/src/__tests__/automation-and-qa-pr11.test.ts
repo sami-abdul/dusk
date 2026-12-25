@@ -148,7 +148,7 @@ describe('Automation API and schedule', () => {
     // may sort is kept beside it, for each profile. What a task waits for is made of all that.
     const tasks = saved.tasks.map((task: { id: string }) =>
       (task.id === 'summarize_comms' ? { ...task, waitsFor: 'This starts once T3 runs on this computer and you pick one of its plans.' } : task));
-    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false, commsTurns: false });
+    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
   });
 
   it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {
@@ -229,7 +229,7 @@ describe('Automation API and schedule', () => {
     });
     server.store.upsertCommsItem(multi);
     await patch(model);
-    const pending = Promise.withResolvers<llm.LlmResult<{ chats: { id: string; waits: 'no'; since: number; until: string; wants: string; why: string; youAuthors: string[] }[] }>>();
+    const pending = Promise.withResolvers<llm.LlmResult<{ chats: { id: string; waits: 'no'; since: number; wants: string; why: string; youAuthors: string[] }[] }>>();
     const assist = vi.spyOn(llm, 'runStructuredLlm').mockReturnValue(pending.promise);
     const active = run('reconcile_comms');
     await vi.waitFor(() => expect(assist).toHaveBeenCalledOnce());
@@ -239,7 +239,7 @@ describe('Automation API and schedule', () => {
     expect(duplicate.settings.tasks[1].lastStatus).toBe('running');
     await patch({ intervalMinutes: 30 });
     server.store.upsertCommsItem(comm({ sourceMessageId: 'event-3', lastInboundAt: second }));
-    pending.resolve({ ok: true, data: { chats: [{ id: promptId, waits: 'no', since: 0, until: '', wants: '', why: 'Sent already.', youAuthors: [] }] } });
+    pending.resolve({ ok: true, data: { chats: [{ id: promptId, waits: 'no', since: 0, wants: '', why: 'Sent already.', youAuthors: [] }] } });
     expect((await active).settings.intervalMinutes).toBe(30);
     expect(assist).toHaveBeenCalledOnce();
     expect(server.store.getCommsById('conversation')?.state).toBe('needs_reply');
@@ -861,7 +861,7 @@ describe('Structured provider checks', () => {
     store.upsertCommsItem(original);
     fixture('claudeAgent', {
       structured_output: {
-        chats: [{ id: '__CHAT_ID__', waits: 'no', since: 0, until: '', wants: '', why: 'Helper sent the report.', youAuthors: [] }],
+        chats: [{ id: '__CHAT_ID__', waits: 'no', since: 0, wants: '', why: 'Helper sent the report.', youAuthors: [] }],
       },
     });
     await patch(model);
@@ -885,7 +885,7 @@ describe('Structured provider checks', () => {
     server.store.upsertCommsItem(voice);
     fixture('claudeAgent', {
       structured_output: {
-        chats: [{ id: '__CHAT_ID__', waits: 'no', since: 0, until: '', wants: '', why: 'Done.', youAuthors: [] }],
+        chats: [{ id: '__CHAT_ID__', waits: 'no', since: 0, wants: '', why: 'Done.', youAuthors: [] }],
       },
     });
     await patch(model);
@@ -901,14 +901,14 @@ describe('Structured provider checks', () => {
       ],
     }));
     await patch(model);
-    const pending = Promise.withResolvers<llm.LlmResult<{ chats: { id: string; waits: 'no'; since: number; until: string; wants: string; why: string; youAuthors: string[] }[] }>>();
+    const pending = Promise.withResolvers<llm.LlmResult<{ chats: { id: string; waits: 'no'; since: number; wants: string; why: string; youAuthors: string[] }[] }>>();
     const assist = vi.spyOn(llm, 'runStructuredLlm').mockReturnValue(pending.promise);
     const active = run('reconcile_comms');
     await vi.waitFor(() => expect(assist).toHaveBeenCalledOnce());
     const promptId = /"id":"(k_[0-9a-f]+)"/.exec(assist.mock.calls[0][2])![1];
     await patch({ enabled: false });
     expect(assist.mock.calls[0][5]?.aborted).toBe(true);
-    pending.resolve({ ok: true, data: { chats: [{ id: promptId, waits: 'no', since: 0, until: '', wants: '', why: 'Sent.', youAuthors: [] }] } });
+    pending.resolve({ ok: true, data: { chats: [{ id: promptId, waits: 'no', since: 0, wants: '', why: 'Sent.', youAuthors: [] }] } });
     expect((await active).run.status).toBe('error');
     expect(server.store.getCommsById('conversation')?.state).toBe('needs_reply');
   });

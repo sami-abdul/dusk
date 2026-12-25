@@ -30,7 +30,6 @@ export interface PlanChange {
   effort: string | null;
   profile: string;
   sorting?: true;
-  commsTurns?: true;
 }
 
 function planOf(settings: AutomationSettingsState): MaintenanceModelConfig | null {
@@ -148,11 +147,9 @@ export function TidyingPlanSection({
   const shown = planOnScreen(list, pick) ? pick : inUse;
   useUnsentWork(pick !== null && shown === pick);
   const picked = planOnScreen(list, shown);
-  // The plan in use tidies already. Earlier builds had not asked about sorting or reading chats with new messages.
-  const needSort = !settings.sorting;
-  const needCommsTurns = !settings.commsTurns;
-  const agreeMore = picked !== null && samePlan(picked.consent.plan, inUse) && (needSort || needCommsTurns);
-  const change = picked && (agreeMore || !samePlan(picked.consent.plan, inUse)) ? picked : null;
+  // The plan in use tidies already. Whether it may sort too was never asked by an earlier build.
+  const sortToo = picked !== null && samePlan(picked.consent.plan, inUse) && !settings.sorting;
+  const change = picked && (sortToo || !samePlan(picked.consent.plan, inUse)) ? picked : null;
   // While tidying is paused the server gives the reason here and in place of the cards. Once is enough.
   const why = offer?.kind === 'unread' ? offer.why : null;
   const ran = why ? settings.providerNote?.replace(why, '').trim() : settings.providerNote;
@@ -181,8 +178,8 @@ export function TidyingPlanSection({
   );
   const save = () => {
     if (!change) return;
-    const { plan, profile, sorting, commsTurns } = change.consent;
-    onSave({ provider: plan.providerInstanceId, model: plan.model, effort: plan.effort, profile, sorting, commsTurns });
+    const { plan, profile, sorting } = change.consent;
+    onSave({ provider: plan.providerInstanceId, model: plan.model, effort: plan.effort, profile, sorting });
     // The button goes away once the plan is in use, so the keyboard moves to its card.
     section.current?.querySelector<HTMLElement>('[data-plan][aria-checked="true"]')?.focus();
   };
@@ -239,15 +236,7 @@ export function TidyingPlanSection({
         </span>
         {list && (change || !inUse) && (
           <Button type="button" size="default" variant="primary" className={SAVE_BUTTON} data-save-plan disabled={!change} loading={saving} onClick={save}>
-            {!change
-              ? 'Pick a plan first'
-              : agreeMore
-                ? needSort && !needCommsTurns
-                  ? `Let ${change.plan.displayName} sort your work too`
-                  : !needSort && needCommsTurns
-                    ? `Let ${change.plan.displayName} check who waits too`
-                    : `Let ${change.plan.displayName} sort and check who waits`
-                : `Tidy with ${change.plan.displayName}`}
+            {!change ? 'Pick a plan first' : sortToo ? `Let ${change.plan.displayName} sort your work too` : `Tidy with ${change.plan.displayName}`}
           </Button>
         )}
       </div>
