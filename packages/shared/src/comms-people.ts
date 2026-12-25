@@ -382,7 +382,8 @@ function lastLineOf(
   item: CommsItem, name: string, isGroup: boolean, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean
 ): CommsLastLine | null {
   if (item.direction === 'outbound_draft') {
-    return { fromYou: true, text: plainClip(draftWords(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
+    const words = item.state === 'approved' && item.sentText?.trim() ? item.sentText : item.fullText || item.preview;
+    return { fromYou: true, text: plainClip(draftWords(words), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
   }
   const answer = answerFromHere(item)?.text;
   if (answer?.trim()) return { fromYou: true, text: plainClip(answer, LAST_LINE_CHARS), sender: null, unsent: false };

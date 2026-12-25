@@ -199,6 +199,11 @@ export class CommsPeople {
       .map(listed);
   }
 
+  /** Every person in the groups that are shown, without the snapshot's cap. */
+  all(hiddenGroups = NOTHING_HIDDEN): readonly CommsPerson[] {
+    return this.current(hiddenGroups).people;
+  }
+
   /**
    * The person of a stored conversation, also when the list leaves them out. Takes a person's ID too,
    * also one from before two rows became one.

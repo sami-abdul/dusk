@@ -30,7 +30,7 @@ import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/ale
 import { BRAND } from '@dusk/shared/brand';
 import { isMessageCard, takesRequest } from '@dusk/shared/card-requests';
 import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash, shownNumber } from '@dusk/shared/decisions';
-import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
+import { DRAFT_BLOCK, draftIdsOf, READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { groupOf } from '@dusk/shared/groups';
 import { isCut } from '@dusk/shared/long-text';
@@ -220,6 +220,7 @@ import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { WhoIsMe } from './comms/me.js';
+import { findDraftForMessage } from './comms/message-for-person.js';
 import { namesOf } from './comms/own-messages.js';
 import { registerCommsPeopleRoutes, registerMyNamesRoute } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
@@ -905,6 +906,7 @@ export async function createApp(opts?: {
       if (source) environments.answered(source);
     },
     changed: (threadId) => {
+      sync.reconcileBroughtDrafts();
       sync.announce();
       // On this computer the link files what the history reader leaves out.
       environments.heard(threadId);
@@ -2120,6 +2122,10 @@ export async function createApp(opts?: {
     return sendNamed(req, reply, { ...sending, openAsk: leavesOpen ? source.askId : null }, () => environments.answer(source, words, ids, { bare, alike, more, late }));
   }
 
+  /** Whether a card carries at least one plan-read brought message. */
+  const hasBroughtMessage = (card: InboxCard): boolean =>
+    allItems(card).some((item) => item.reading?.brings.some((b) => b.what === 'message'));
+
   /** Closes a card with what a person answered. Returns whether it still showed that ask. */
   function finish(asked: InboxCard, note: string, resolvedAt: string): boolean {
     const fresh = store.getCardById(asked.id);
@@ -2131,6 +2137,7 @@ export async function createApp(opts?: {
         });
         store.reconcileWorkstreamsFromOpenCards();
       });
+      if (hasBroughtMessage(asked)) sync.reconcileBroughtDrafts();
     }
     // The card says it in the person's words, so it closes before its ask on the link does.
     const source = linkedSource(asked);
@@ -3556,6 +3563,7 @@ export async function createApp(opts?: {
       }
       const name = messageId ?? dispatchId;
       if (name) words?.sent(name, sentAt!);
+      if (!keptOpen && !isMore && hasBroughtMessage(card)) sync.reconcileBroughtDrafts();
       const snapshot = sync.emitSnapshot();
       if (card.threadId) {
         sync.emitTimelineUpdated({
@@ -3657,6 +3665,7 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card', repeat: true });
     }
     inFlightCardMutations.add(id);
+    const heldDraftConfirmKeys: string[] = [];
     let words: ReturnType<typeof answers.begin> | null = null;
     try {
       const ids = namingAsk(replyIds('decide', id, pressed.clientRequestId ?? crypto.randomUUID(),
@@ -3712,6 +3721,51 @@ export async function createApp(opts?: {
       const composed = validateAndComposeDecisions(shown, body, uploadsDir, known);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
+      }
+
+      // Resolve any shared Comms drafts for "I sent it" offered answers lazily so plain questions
+      // never scan thread draft history, and lock pending drafts against concurrent Comms confirmation.
+      const sentBroughtDrafts: CommsItem[] = [];
+      const sentDraftOverrides = new Map<string, string>();
+      const seenSentDraftIds = new Set<string>();
+      let threadDraftsForCard: CommsItem[] | null = null;
+      for (const decision of body.decisions) {
+        if (decision.choice !== 'offered' || typeof decision.offered !== 'number') continue;
+        const cardItem = all[decision.index];
+        if (!cardItem?.reading?.answers[decision.offered]?.sent) continue;
+        const messageBrings = cardItem.reading.brings.filter((b) => b.what === 'message');
+        const override = decision.overrideText?.trim() ?? '';
+        for (const brought of messageBrings) {
+          let draft = brought.draftId ? store.getCommsById(brought.draftId) : null;
+          if (!draft && card.threadId) {
+            threadDraftsForCard ??= store.threadDrafts(card.threadId);
+            draft = findDraftForMessage(card, brought, threadDraftsForCard);
+          }
+          if (draft && draft.direction === 'outbound_draft') {
+            if (!seenSentDraftIds.has(draft.id)) {
+              seenSentDraftIds.add(draft.id);
+              sentBroughtDrafts.push(draft);
+            }
+            if (override && messageBrings.length === 1 && override !== draft.fullText.trim()) {
+              sentDraftOverrides.set(draft.id, override);
+            }
+          }
+        }
+      }
+      const pendingSentDrafts = sentBroughtDrafts.filter((draft) => draft.state !== 'approved');
+      if (!arrived && pendingSentDrafts.length > 0) {
+        const keysToAcquire = pendingSentDrafts.map((draft) => `draft:${draft.id}`);
+        if (keysToAcquire.some((k) => inFlightDraftConfirmKeys.has(k))) {
+          return reply.code(409).send({
+            error: 'Confirmation for this draft is already in progress',
+            repeat: true,
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
+        for (const k of keysToAcquire) {
+          inFlightDraftConfirmKeys.add(k);
+          heldDraftConfirmKeys.push(k);
+        }
       }
 
       // The card closes with these words, without the quote that the agent may need before them.
@@ -3880,22 +3934,50 @@ export async function createApp(opts?: {
       const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card) &&
         sameOwnDefaults(freshCard.items, card.items, defaultsTaken) ? progressFor(freshCard) : null;
       const stillSameAsk = progress?.ok === true;
+      const closedBySharedDraft = new Set<string>();
+      const approveSentBroughtDrafts = () => {
+        for (const draft of sentBroughtDrafts) {
+          const latest = store.getCommsById(draft.id);
+          if (latest && latest.direction === 'outbound_draft' && latest.state !== 'approved') {
+            store.releaseDraft(latest.id);
+            const sentText = sentDraftOverrides.get(latest.id);
+            store.updateCommsState(latest.id, 'approved', sentText ? { sentText } : undefined);
+            for (const pairedId of store.findPairedOutboundDraftCardIds(latest)) closedBySharedDraft.add(pairedId);
+            store.closeDraftCards(latest, note, { resolvedAt: sentAt });
+            for (const otherId of store.settleBroughtDraftOnCards(latest, 'approved_sent', note, { resolvedAt: sentAt })) {
+              closedBySharedDraft.add(otherId);
+            }
+          }
+        }
+      };
       let resolvedNow = false;
       if (freshCard && stillSameAsk) {
-        store.updateCardMetadata(card.id, {
-          ...freshCard.metadata,
-          answeredDecisions: progress.nextAnsweredDecisions,
-        });
-        if (progress.allResolved) {
-          store.updateCardStatus(card.id, 'done', {
-            resolutionNote: note,
-            resolvedAt: sentAt,
+        store.transaction(() => {
+          store.updateCardMetadata(card.id, {
+            ...freshCard.metadata,
+            answeredDecisions: progress.nextAnsweredDecisions,
           });
-          resolvedNow = true;
-        }
-        store.reconcileWorkstreamsFromOpenCards();
-      } else if (composed.allResolved) {
-        draftAnswered(card, sentAt);
+          if (progress.allResolved) {
+            store.updateCardStatus(card.id, 'done', {
+              resolutionNote: note,
+              resolvedAt: sentAt,
+            });
+            resolvedNow = true;
+          }
+          approveSentBroughtDrafts();
+          store.reconcileWorkstreamsFromOpenCards();
+        });
+      } else {
+        store.transaction(() => {
+          if (composed.allResolved) draftAnswered(card, sentAt);
+          approveSentBroughtDrafts();
+        });
+      }
+      for (const otherId of closedBySharedDraft) {
+        if (otherId === card.id) continue;
+        const other = store.getCardById(otherId);
+        const otherSource = other?.status === 'done' ? linkedSource(other) : null;
+        if (otherSource) environments.answered(otherSource);
       }
       answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index),
         new Map(body.decisions.flatMap(({ index, choice, until }) => (choice === 'hold' && until ? [[index, until] as const] : []))));
@@ -3910,6 +3992,9 @@ export async function createApp(opts?: {
         detail: composed.message.slice(0, 280),
       });
 
+      if (all.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) {
+        sync.reconcileBroughtDrafts();
+      }
       const snapshot = sync.emitSnapshot();
       if (card.threadId) {
         sync.emitTimelineUpdated({
@@ -3928,6 +4013,7 @@ export async function createApp(opts?: {
       };
     } finally {
       words?.over();
+      for (const k of heldDraftConfirmKeys) inFlightDraftConfirmKeys.delete(k);
       inFlightCardMutations.delete(id);
     }
   });
@@ -4205,6 +4291,7 @@ export async function createApp(opts?: {
           resolvedAt: sentAt,
         });
         store.reconcileWorkstreamsFromOpenCards();
+        if (hasBroughtMessage(card)) sync.reconcileBroughtDrafts();
       }
       if (source) environments.answered(source);
       store.recordAudit({
@@ -5893,13 +5980,16 @@ export async function createApp(opts?: {
         recordOutcome(commsRequestKey, 'confirmed');
         store.releaseDraft(item.id);
         try {
-          store.recordAudit({
-            action: 'draft_revision',
-            targetType: 'comms',
-            targetId: item.id,
-            summary: `Asked for changes to the draft for ${item.contact}`,
-            detail: note,
-          });
+          store.recordAudit(
+            {
+              action: 'draft_revision',
+              targetType: 'comms',
+              targetId: item.id,
+              summary: `Asked for changes to the draft for ${item.contact}`,
+              detail: note,
+            },
+            item.id.startsWith(READ_DRAFT_PREFIX) && item.groupId ? [`group:${item.groupId}`] : undefined
+          );
         } catch (err) {
           console.warn('[comms/confirm] recordAudit failed after revision dispatch:', err);
         }
@@ -5989,6 +6079,7 @@ export async function createApp(opts?: {
 
       const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
       const arrived = body.action === 'archive' && item.linkedReply ? body.arrivedReply : undefined;
+      let settledBroughtCardIds: string[] = [];
       try {
         store.transaction(() => {
           if (arrived) {
@@ -5998,9 +6089,16 @@ export async function createApp(opts?: {
             else if (item.linkedReply?.outgoing?.state === 'unsure') {
               store.replaceOutgoingReply(item.id, item.linkedReply.outgoing, { ...item.linkedReply.outgoing, text: '', state: 'sent' });
             }
-          } else store.updateCommsState(item.id, nextState);
-          if (body.action === 'approved_sent') store.closeDraftCards(item, confirmedNote, { resolvedAt: sentAt });
-          else store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });
+          } else {
+            store.updateCommsState(item.id, nextState);
+          }
+          if (body.action === 'approved_sent') {
+            store.closeDraftCards(item, confirmedNote, { resolvedAt: sentAt });
+            settledBroughtCardIds = store.settleBroughtDraftOnCards(item, 'approved_sent', confirmedNote, { resolvedAt: sentAt });
+          } else {
+            store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });
+            settledBroughtCardIds = store.settleBroughtDraftOnCards(item, 'archive', 'draft_archived_in_comms', { onlyAsk: true });
+          }
           if (confirmReceiptKeys.length > 0) {
             store.clearT3ConfirmReceipts(confirmReceiptKeys);
           }
@@ -6023,18 +6121,22 @@ export async function createApp(opts?: {
         clearInMemoryConfirmReceipts(confirmReceiptKeys);
       }
       // A linked thread waits on the ask of its card no longer.
-      for (const card of pairedCardIds.map((cardId) => store.getCardById(cardId))) {
+      const doneCardIds = new Set([...pairedCardIds, ...settledBroughtCardIds]);
+      for (const card of [...doneCardIds].map((cardId) => store.getCardById(cardId))) {
         const source = card?.status === 'done' ? linkedSource(card) : null;
         if (source) environments.answered(source);
       }
       try {
-        store.recordAudit({
-          action: `comms_${body.action}`,
-          targetType: 'comms',
-          targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Marked sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
-          detail: item.channel,
-        });
+        store.recordAudit(
+          {
+            action: `comms_${body.action}`,
+            targetType: 'comms',
+            targetId: item.id,
+            summary: `${body.action === 'approved_sent' ? 'Marked sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
+            detail: item.channel,
+          },
+          item.id.startsWith(READ_DRAFT_PREFIX) && item.groupId ? [`group:${item.groupId}`] : undefined
+        );
       } catch (err) {
         console.warn('[comms/confirm] recordAudit warning:', err);
       }

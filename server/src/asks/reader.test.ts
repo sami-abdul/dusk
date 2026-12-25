@@ -547,7 +547,7 @@ it('asks nothing while the person answers, and nothing of what has a form of its
   const box = inbox({ isBusy: () => isBusy });
   await shop(box);
   isBusy = false;
-  box.file({ threadId: 'draft', kind: 'outbound_draft' });
+  box.file({ threadId: 'draft', kind: 'outbound_draft', metadata: { draftId: 'draft-1' } });
   box.file({ threadId: 'question', metadata: { t3RuntimeRequest: { requestId: 'request-1' } } });
   box.file({ threadId: 'failed', kind: 'failed_run', items: [] });
   box.store.updateCardStatus(box.file({ threadId: 'later' }).id, 'snoozed', { snoozedUntil: new Date(Date.now() + 60_000).toISOString() });
