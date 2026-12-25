@@ -6,6 +6,10 @@ const LIFTS = ['touchend', 'touchcancel'] as const;
 const POINTS = ['pointermove', 'pointerdown', 'wheel'] as const;
 const passive = { passive: true } as const;
 
+/** Whether a menu of this part of the page is open. It hangs outside of the part, so the pointer and the focus are not in there then. */
+export const hasOpenMenu = (part: Element | null | undefined): boolean =>
+  part?.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') != null;
+
 export interface Hand {
   /** Whether a finger or the pointer is there right now. */
   here: () => boolean;

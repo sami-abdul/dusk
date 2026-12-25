@@ -1,4 +1,9 @@
-import type { Mark, Named } from './hand.js';
+import { withoutLinksAndKeys } from '../services/automation-llm.js';
+import type { Mark, Named, Thing } from './hand.js';
+
+/** A longer name is known by how it begins, because a plan may cut it. */
+const NAME_CHARS = 60;
+const plain = (text: string) => withoutLinksAndKeys(text).replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** Text that others wrote cannot make up an ID, because each question counts anew and the server knows what it gave out. */
 export class Marks {
@@ -24,7 +29,16 @@ export class Marks {
   }
 
   /** The short ID of a thing that the question showed already. Null for one that is gone, or that no plan may read. */
-  has({ kind, id, within }: Pick<Named, 'kind' | 'id' | 'within'>): string | null {
+  has({ kind, id, within }: Thing): string | null {
     return this.byThing.get(JSON.stringify([kind, within ?? null, id])) ?? null;
+  }
+
+  /** The things of the question whose names stand in a text. */
+  named(text: string): Named[] {
+    const all = plain(text);
+    return [...this.byId.values()].flatMap(({ kind, id, within, name }) => {
+      const start = plain(name).slice(0, NAME_CHARS).trim();
+      return start && all.includes(start) ? [{ kind, id, ...(within && { within }), name }] : [];
+    });
   }
 }

@@ -24,7 +24,7 @@
 - [x] 3.12 Lines with the numbers of the items settle them without a plan, and count more than a button for the same item
 - [x] 3.13 An item that the person moves to another day stays, whatever the agent does, until it asks for the same anew
 - [x] 3.14 Words count for the ask whose card or name they come with, and otherwise for what the agent asked last
-- [x] 3.15 The line above an answer names its ask word for word, and none when several that differ have it
+- [x] 3.15 The ID of an answer in T3 names its ask, so Dusk on another computer counts it for that ask alone. The line above the words names none
 
 ## 4. The page
 
@@ -39,4 +39,4 @@
 
 - [x] 5.1 Tests for each rule that fail without it, with a made-up plan and a clock that a test moves
 - [x] 5.2 A script with made-up answers and the right reading beside each, for a real plan
-- [ ] 5.3 Two real T3 servers and an agent that repeats its closing lines while the answer waits in the queue
+- [x] 5.3 Two real T3 servers and an agent that repeats its closing lines while the answer waits in the queue. One gap is known: an item that the agent asks again alone, while the answer is on its way, stands on two cards

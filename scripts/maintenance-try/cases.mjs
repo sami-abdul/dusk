@@ -286,6 +286,18 @@ export const CASES = {
     want: [['move_into_workstream', ['parcels'], { to: 'payments' }]],
     or: [[['move_into_workstream', ['tParcels'], { to: 'payments' }]]],
   },
+  // It stands under another client, and nothing else of that workstream moves with it.
+  'ws-card-of-another-client': {
+    open: 'parcels',
+    words: 'this belongs to Fjord',
+    want: [['new_workstream', ['parcels'], { text: /./, to: 'fjord' }]],
+    or: [[['move_into_workstream', ['parcels'], { to: 'bookingApp' }]]],
+  },
+  'ws-card-of-another-client-named': {
+    words: 'the question about free days is not Fjord, it belongs to my website',
+    want: [['move_into_workstream', ['freeDays'], { to: 'website' }]],
+    or: [[['move_into_workstream', ['tFreeDays'], { to: 'website' }]]],
+  },
   'ws-move-thread': {
     open: { kind: 'workstream', id: 'shop' },
     words: 'move the Parcel labels thread into Payments',

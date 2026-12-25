@@ -45,3 +45,9 @@ export function standsIn(part: string, words: string): boolean {
   const found = even(part);
   return /[\p{L}\p{N}]/u.test(found) && even(words).includes(found);
 }
+
+/** Whether a text has this name in it, as words of their own and not inside a longer one. */
+export function isNamedIn(name: string, text: string): boolean {
+  const found = even(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return /[\p{L}\p{N}]/u.test(found) && new RegExp(`(?<![\\p{L}\\p{N}])${found}(?![\\p{L}\\p{N}])`, 'u').test(even(text));
+}

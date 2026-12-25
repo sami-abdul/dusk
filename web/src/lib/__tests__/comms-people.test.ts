@@ -169,6 +169,24 @@ describe('search', () => {
     expect(find('jose export')[0]!.found!.text).toContain('export button');
     expect(find('jose holiday')).toEqual([]);
   });
+
+  it('finds words inside Markdown marks and link addresses, and shows the matching line without marks', () => {
+    const omar = chat({
+      id: 'omar',
+      contact: 'Omar Lindqvist',
+      lines: [
+        [DAY, 'them', 'Can you approve **the** *new* `price` list in [the PR](https://github.com/northwind/web/pull/42) today?'],
+        [5, 'them', 'Ok'],
+      ],
+    });
+    const directory = directoryOf([omar]);
+    const hits = searchPeople(directory.people, 'new price list', directory.items);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]!.found!.text).toBe('Can you approve the new price list in the PR today?');
+    const byUrl = searchPeople(directory.people, 'pull/42', directory.items);
+    expect(byUrl).toHaveLength(1);
+    expect(byUrl[0]!.found!.text).toBe('Can you approve the new price list in the PR today?');
+  });
 });
 
 describe('the conversations of a person', () => {
@@ -195,6 +213,21 @@ describe('the conversations of a person', () => {
     };
     expect(threadsOf(named).find(({ drafts }) => drafts.length)!.subject).toBe('Invoice 42');
     expect(threadsOf(unnamed).find(({ drafts }) => drafts.length)!.entries).toEqual([]);
+
+    const markedMails = ['Launch timeline', 'Re: *Q4* numbers', 'Use `*code*`'].map((subject, i) =>
+      chat({ id: `marked-${i}`, contact: 'Dana Reyes', channel: 'Outlook', subject, lines: [[(i + 1) * HOUR, 'them', subject]] }));
+    const replyToMarked = draft({ id: 'marked-draft', contact: 'Dana Reyes', channel: 'Outlook', text: 'Subject: Re: *Q4* numbers\n\nLooks right.' });
+    const replyToCode = draft({ id: 'code-draft', contact: 'Dana Reyes', channel: 'Outlook', text: 'Subject: Re: Use `*code*`\n\nConfirmed.' });
+    const markedThreadsOf = (item: ReturnType<typeof draft>) => {
+      const directory = directoryOf([...markedMails, item]);
+      return buildThreads(only(directory.people), directory.items);
+    };
+    const q4Thread = markedThreadsOf(replyToMarked).find(({ drafts }) => drafts.length)!;
+    expect(q4Thread.subject).toBe('Re: Q4 numbers');
+    expect(q4Thread.entries).toHaveLength(1);
+    const codeThread = markedThreadsOf(replyToCode).find(({ drafts }) => drafts.length)!;
+    expect(codeThread.subject).toBe('Use *code*');
+    expect(codeThread.entries).toHaveLength(1);
   });
 
   it('opens the one that waits, then a draft, and never the calls first', () => {
@@ -458,6 +491,22 @@ describe('a reply that went out from here', () => {
     const wordless = slack('a', HOUR, { text: '', at: ago(5) });
     expect([threadMessages(threadOf(wordless)).map(({ text }) => text), firstShown(wordless)]).toEqual([['Question a'], 'a-m1']);
     expect(answeredFromHereAt(threadOf(wordless), [])).toBe(ago(5));
+  });
+
+  it('stands there with the press, and the way to answer stays until it is out', () => {
+    const outgoing = { id: 'reply-1', text: 'Yes, today.', at: ago(0), goesAt: ago(0) };
+    const having = (state: 'waiting' | 'going' | 'unsure' | 'back') =>
+      ({ ...slack('a', HOUR), linkedReply: { ...linkedReply, outgoing: { ...outgoing, state } } });
+    const seen = (item: ReturnType<typeof having>) => {
+      const thread = threadOf(item);
+      return [threadMessages(thread).map(({ text, delivery }) => [text, delivery]), thread.next, composerChoices(thread).length, answeredFromHereAt(thread, [])];
+    };
+    const asked = ['Question a', undefined];
+    for (const state of ['waiting', 'going'] as const) {
+      expect(seen(having(state)), state).toEqual([[asked, ['Yes, today.', 'pending']], 'them', 1, ago(0)]);
+    }
+    for (const state of ['unsure', 'back'] as const) expect(seen(having(state)), state).toEqual([[asked], 'you', 1, null]);
+    expect(countTabs(directoryOf([having('waiting')]))).toEqual({ waiting_on_you: 0, drafts: 0, all: 1 });
   });
 
   it('leaves the person on the list, and out of who waits', () => {

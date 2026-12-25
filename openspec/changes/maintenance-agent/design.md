@@ -14,11 +14,19 @@ A name that a hand knows, things that this question showed, a time that lies ahe
 
 What an answer comes to is stored first, and then done change by change. Each change and its line are stored in one step, so a stop of the server in the middle goes on with the next one and does none twice. A message has the ID that the page gave it. The IDs stay when a conversation is emptied, because a page can send words again much later.
 
-More than 25 changes are stored and not done. The yes of the person releases exactly those, without another question to the plan.
+More than 25 changes are stored and not done. The yes of the person releases exactly those, without another question to the plan. So each change is taken apart into its single things right when the answer comes, before any of it is done: a card with twelve tasks is twelve, and something new is one more. From then on nothing grows.
+
+Rejected: a limit that each change gets when it is its turn. The first ones would be done by the time that a later one is too much.
 
 ## Hands
 
 Each part of the app has a hand: what it shows, what it can do, and how that is taken back. A hand does everything through the functions that the person's own press calls, so what it does holds against later sorting. Its lines are its own words. The plan never says what was done.
+
+## What is hidden
+
+What was said stays as it is stored. Each look at the conversation asks what may be read now, so everything is back when a group shows again. Each message keeps what it is about: the things that its words and its answer name, those that its changes were done to, and which groups were hidden when a plan wrote the answer. When one of these things stands in a hidden group now, or a group is hidden that the plan could still see, the words give way to one sentence. The lines are the server's own words, so each is looked at by itself, and keeps its Undo. For the plan the whole message stays out.
+
+Rejected: to look for hidden names in the text. "The boxes can wait" names nothing and tells of a hidden client. And to drop such messages: a change would be there that the person cannot find or take back.
 
 ## What the person said once
 

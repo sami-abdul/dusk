@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerQuestion, AnswerReading } from '../answers/question.js';
 import { hashReplyText } from '../collectors/t3.js';
 import { createApp } from '../index.js';
-import { personToday } from '../person-time.js';
 import { extractDecisionProgress } from '../services/decisions.js';
+import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
+import { dayIn, LAST, TUESDAY } from './fixtures/answers.js';
 import { createHarness } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -33,6 +34,18 @@ vi.mock('../services/push.js', () => ({
     }
   },
 }));
+
+/** Dusk as it was when it showed a list below "Needs operator:" as one question. */
+const older = vi.hoisted(() => ({ is: false, stops: false }));
+vi.mock('../collectors/closing-lines.js', async (original) => {
+  const now = await original<typeof import('../collectors/closing-lines.js')>();
+  const { asBefore, untilTheGap } = await import('./fixtures/older-lists.js');
+  return {
+    ...now,
+    readClosingPairs: (...args: Parameters<typeof now.readClosingPairs>) =>
+      (older.stops ? untilTheGap(now) : older.is ? asBefore(now) : now.readClosingPairs)(...args),
+  };
+});
 
 const PARTS = 'Reply "accept A, B and C", or "no" to any one of them.';
 const VENUE = 'Which venue for Friday, the mill or the barn?';
@@ -81,10 +94,16 @@ function setRun(id: string, to: Partial<Run>, completedAt: string | null = null)
   changed();
 }
 
+/** What T3 calls an answer from a card of the inbox on another computer. One from before this version does not name its ask. */
+const fromThere = (askMessageId?: string | null) => {
+  const ids = replyIds('reply', next('press'));
+  return (askMessageId ? forAsk(ids, askMessageId) : ids).messageId;
+};
+
 /** A run of the agent that goes on, or one that waits. Returns the names of the run and of the message that began it. */
-async function sends(text: string, { by = 'user', waits = false } = {}) {
+async function sends(text: string, { by = 'user', waits = false, id = next('m') } = {}) {
   const at = await now();
-  const [run, message] = [next('run'), next('m')];
+  const [run, message] = [next('run'), id];
   t3.seedMessage(message, 'th-1', 'user', text, at, { createdBy: by, runId: run });
   setRun(run, { status: waits ? 'queued' : 'running', at, startedAt: waits ? null : at, message });
   return { run, message, text, at };
@@ -163,20 +182,19 @@ async function sync() {
   await server.sync.syncNow(true);
 }
 /** The person closes a card by hand, or opens it again. */
-async function sets(card: InboxCard, status: 'open' | 'done') {
+async function sets(card: InboxCard, status: 'open' | 'done' | 'hidden') {
   const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`, payload: { status } });
   expect(res.statusCode, res.body).toBe(200);
 }
 /** The person opens the card again that their words had closed. */
 const undo = () => sets(server.store.listCards('done').find((one) => one.metadata.closedByWords)!, 'open');
-/** What the person sends from the only card. T3 has it wait while the agent is at work. */
-async function fromCard(way: 'reply' | 'decide', payload: object, { waits = true } = {}): Promise<Sent> {
+/** What the person sends from the only card, or from this one. T3 has it wait while the agent is at work. */
+async function fromCard(way: 'reply' | 'decide', payload: object, { waits = true, card = open()[0] } = {}): Promise<Sent> {
   let sent: Sent | null = null;
   vi.spyOn(server.environments, 'localReply').mockImplementationOnce(async (_threadId, text) => {
     sent = await sends(text, { waits });
     return { ok: true, stdout: JSON.stringify({ messageId: sent.message, runId: sent.run }), stderr: '' };
   });
-  const [card] = open();
   const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/${way}`, payload });
   expect(res.statusCode, res.body).toBe(200);
   return sent!;
@@ -485,6 +503,7 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
     let go = () => {};
     hold = new Promise((resolve) => { go = resolve; });
     await sends('The mill, please.', { waits: true });
+    await server.sync.syncNow(true);
     await agent.asks(run, [VENUE, MENU]);
     await server.sync.syncNow(true);
     expect(open().filter((card) => server.sync.answers!.readingOf(card))).toHaveLength(1);
@@ -601,10 +620,80 @@ async function olderSends(words: string, { from = open()[0], waits = true } = {}
   return sent;
 }
 
+/** The last lines of an agent that asks these and does not wait for them. */
+const passing = (state: string, items: string[]) => `Here is where it stands.\n\n${block(items).replace('NEEDS YOU', state)}`;
+/** An inbox that was there before the agent asked these. */
+async function startsWith(state: string, items: string[]) {
+  const { run } = await sends('Plan the Friday evening.');
+  await opens();
+  await agent.ends(run, passing(state, items));
+  await sync();
+}
+
+describe('what the agent asks in passing, while it goes on or once it is done', { timeout: 60_000 }, () => {
+  const QUESTION = [PARTS, VENUE, BAND];
+  const REPORT = [MENU, LABEL];
+  /** The agent has stopped for a question, went on after that, and ended with a report that asks for more. */
+  async function besideReport(question = QUESTION, given: { reads?: boolean } = {}) {
+    await start(question, given);
+    await agent.ends((await sends('Look at the lights too.', { by: 'agent' })).run, passing('RUNNING', REPORT));
+    await sync();
+    expect(shown().map((card) => card.open)).toEqual(expect.arrayContaining([question, REPORT]));
+  }
+  const waits = (items: string[]) => [{ open: items, settled: {} }];
+
+  it.each(['RUNNING', 'DONE'].flatMap((state) => WAYS.map(([where, write]) => [state, where, write] as const)))(
+    'asked under %s is settled by the words, written %s, also when the agent asks it once more before it had them', async (state, _where, write) => {
+      await startsWith(state, FIVE);
+      const { run } = await sends('Look at the lights too.', { by: 'agent' });
+      await sync();
+      const waiting = await write('accept on all');
+      await sync();
+      expect(shown()).toEqual(SETTLED);
+      const [{ id }] = open();
+      await agent.ends(run, passing(state, FIVE));
+      await sync();
+      expect([shown(), open()[0].id]).toEqual([SETTLED, id]);
+      await queue.begins(waiting);
+      await agent.ends(waiting.run, passing(state, FOUR));
+      await sync();
+      expect([shown(), open()[0].id]).toEqual([waits(FOUR), id]);
+      expect(read.map(({ words }) => words)).toEqual(['accept on all']);
+    });
+
+  it.each([true, false])('gets the lines with its numbers, and the question that the agent stopped for waits, where a plan can read: %s', async (reads) => {
+    await besideReport(QUESTION, { reads });
+    await sends('1. fish\n2. red');
+    await sync();
+    expect(shown()).toEqual(waits(QUESTION));
+    // Lines with a number that it lacks are for the question, although the report came later.
+    await sends('1. accept A, B and C\n2. the mill\n3. jazz');
+    await sync();
+    expect(shown()).toEqual([]);
+    expect(read).toEqual([]);
+  });
+
+  it.each([true, false])('gets no bare yes beside a question that the agent stopped for, where a plan can read: %s', async (reads) => {
+    settles.set('yes', [HALL]);
+    await besideReport([HALL], { reads });
+    await sends('yes');
+    await sync();
+    expect(shown()).toEqual(waits(REPORT));
+    // The plan hears of the question that waited beside the report.
+    if (reads) expect(read.find(({ items }) => items.length === 2)?.later.join()).toContain(HALL);
+  });
+
+  it('is settled by words that are about it, and the question waits', async () => {
+    settles.set('Fish for the dinner, and the red label.', REPORT);
+    await besideReport();
+    await sends('Fish for the dinner, and the red label.');
+    await sync();
+    expect(shown()).toEqual(waits(QUESTION));
+  });
+});
+
 describe('an item that the person moves to another day', { timeout: 60_000 }, () => {
   const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
-  const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
-  const [TUESDAY, LAST] = [dayIn(5), dayIn(7)];
   const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', `3. Move to ${LAST}.`];
   /** The day of each item on the only card, as its row says it. */
   const days = () => open().map((card) => Object.fromEntries(card.items.map((item) => [item.ask, item.needed?.saidBy === 'person' ? item.needed.day : null])));
@@ -648,6 +737,23 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
       await sync();
       expect(days()).toEqual([Object.fromEntries(TASKS.map((ask) => [ask, null]))]);
       expect(read.map(({ words }) => words)).toEqual([MOVED.join('\n'), 'How do things stand?']);
+    });
+
+  it.each(['NEEDS YOU', 'RUNNING', 'DONE'].flatMap((first) => ['RUNNING', 'DONE'].map((next) => [first, next])))(
+    'stays when it was asked under %s and the agent asks something else in passing after it, under %s', async (first, next) => {
+      await startsWith(first, TASKS);
+      const { run } = await sends(MOVED.join('\n'));
+      await sync();
+      await agent.ends(run, 'I look at it again on Tuesday.\n\nDONE\nNeeds operator: nothing until Tuesday\nDefault: none');
+      await sync();
+      expect(days()).toEqual(ALL);
+      // Each report names what is open. The hall is another question, although the words are alike, and the others wait for their day.
+      for (const items of [[HALL], [HALL, ...TASKS]]) {
+        await agent.ends((await sends('Look at the lights too.', { by: 'agent' })).run, passing(next, items));
+        await sync();
+        expect(shown().map((card) => card.open).sort()).toEqual([[HALL], TASKS].sort());
+        expect(days()).toContainEqual(ALL[0]);
+      }
     });
 
   it.each([true, false])('is found after an update, on a card that the version before it left open, where a plan can read: %s', async (reads) => {
@@ -721,6 +827,23 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     await agent.asks((await sends('What about the hall?', { by: 'agent' })).run, [HALL]);
     await sync();
   }
+  /**
+   * One item waits for its day. So many messages later, which end with a DONE, the agent asks something else, and the first item once
+   * more. Without a plan. Returns the message that asked first.
+   */
+  async function farApart(messages: number) {
+    await start(TASKS, { reads: false });
+    const older = open()[0].askMessageId!;
+    const { run } = await sends(MOVED[2]);
+    await sync();
+    for (let i = 0; i < messages; i++) t3.seedMessage(next('m'), 'th-1', 'assistant', `Still at it, step ${i}.`, await now(), { runId: run });
+    await agent.done(run);
+    await agent.asks((await sends('What about the label?', { by: 'agent' })).run, [TASKS[0], LABEL, BAND]);
+    await sync();
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([{ open: TASKS, settled: {} }, { open: [TASKS[0], LABEL, BAND], settled: {} }]));
+    return { older };
+  }
   const NONE = Object.fromEntries(TASKS.map((ask) => [ask, null]));
   /** The days on the card of the tasks, which stands next to another one or alone. */
   const daysOfTasks = () => days().filter((card) => TASKS[0] in card);
@@ -792,28 +915,101 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(shown()).toContainEqual({ open: TASKS.slice(1), settled: { [TASKS[0]]: 'It is called.' } });
   });
 
-  it.each([true, false])('gets the answer that the inbox on another computer sent for it, and a newer ask does not, where a plan can read: %s', async (reads) => {
-    await start(TASKS, { reads });
-    const { run } = await sends('Look at the lights too.', { by: 'agent' });
-    const waiting = await sends(MOVED.join('\n'), { waits: true });
+  it.each([true, false].flatMap((reads) => [[reads, 'first'], [reads, 'second']] as const))(
+    'gets the answer that the inbox on another computer sent for it, and a newer ask with the same items does not, where a plan can read: %s, for the %s time that it was asked',
+    async (reads, time) => {
+      await start(TASKS, { reads });
+      const first = open()[0].askMessageId!;
+      const { run } = await sends('Look at the lights too.', { by: 'agent' });
+      const waiting = await sends(MOVED.join('\n'), { waits: true });
+      await sync();
+      const second = await agent.asks(run, TASKS);
+      await queue.begins(waiting);
+      // Nothing is in it that is not in the older one too. The line above the words would do for both.
+      const newer = await agent.asks(waiting.run, [TASKS[0], TASKS[2]]);
+      await sync();
+      const left = { open: [TASKS[0], TASKS[2]], settled: {} };
+      expect(shown()).toHaveLength(2);
+      expect(shown()).toEqual(expect.arrayContaining([{ open: TASKS, settled: {} }, left]));
+      await sends(`[Re: ${TASKS[0]}]\n\n1. Done.\n3. Done.`, { id: fromThere({ first, second }[time]) });
+      await sync();
+      const answered = { open: [TASKS[1]], settled: { [TASKS[0]]: 'Done.', [TASKS[2]]: 'Done.' } };
+      expect(shown()).toHaveLength(2);
+      expect(shown()).toEqual(expect.arrayContaining([answered, left]));
+      // One that names its question itself has no line above it.
+      await sends('1. Done.\n2. Done.', { id: fromThere(newer) });
+      await sync();
+      expect(shown()).toEqual([answered]);
+    });
+
+  it('is closed by an answer in free words from there also when no plan can read them, and a newer ask is not', async () => {
+    await start(TASKS, { reads: false });
+    const older = open()[0].askMessageId;
+    await agent.asks((await sends(MOVED[2])).run, [TASKS[0], HALL]);
     await sync();
-    await agent.asks(run, TASKS);
-    await queue.begins(waiting);
-    // The newer one has an item of the older one too.
-    await agent.asks(waiting.run, [HALL, MENU, TASKS[2]]);
+    expect(shown()).toHaveLength(2);
+    await sends(`[Re: ${TASKS[0]}]\n\nYes, all of it is done.`, { id: fromThere(open().find((card) => card.items.length === 2)!.askMessageId) });
     await sync();
-    expect(shown().map((card) => card.open).sort()).toEqual([[HALL, MENU, TASKS[2]], TASKS].sort());
-    // Each inbox puts the same line above the words. Which card they were sent from, only the other one knows.
-    await sends(`[Re: ${TASKS[0]}]\n\n1. Done.\n3. Done.`);
-    await sync();
-    expect(shown()).toContainEqual({ open: [HALL, MENU], settled: { [TASKS[2]]: 'Done.' } });
-    expect(shown()).toContainEqual({ open: [TASKS[1]], settled: { [TASKS[0]]: 'Done.', [TASKS[2]]: 'Done.' } });
-    await sends(`[Re: ${HALL}]\n\n1. Yes, cancel it.\n2. Fish.`);
-    await sync();
-    expect(shown()).toEqual([{ open: [TASKS[1]], settled: { [TASKS[0]]: 'Done.', [TASKS[2]]: 'Done.' } }]);
+    expect(shown()).toEqual([{ open: TASKS, settled: {} }]);
+    expect(open()[0].askMessageId).toBe(older);
   });
 
-  it.each([true, false])('gets no answer from there when a newer ask has the item in the line too, and neither does that one, where a plan can read: %s', async (reads) => {
+  it('is closed by an answer to its only item from there without a plan too, and by no words in T3', async () => {
+    await start([HALL], { reads: false });
+    const asked = open()[0].askMessageId;
+    await sends('Move it to Tuesday next week.');
+    for (const words of ['Great, thanks.', 'Yes, cancel it.']) await sends(words);
+    for (const words of ['Not yet', 'Move it to Friday next week.']) await sends(`[Re: ${HALL}]\n\n${words}`, { id: fromThere(asked) });
+    await sync();
+    expect(shown()).toEqual([{ open: [HALL], settled: {} }]);
+    await sends(`[Re: ${HALL}]\n\nYes, cancel it.`, { id: fromThere(asked) });
+    await sync();
+    expect(shown()).toEqual([]);
+  });
+
+  it('is closed at once by a button from there, and by other words only when a plan that can read finds an answer in them', async () => {
+    moves = { [HALL]: { words: 'Move it to Tuesday next week.', day: TUESDAY } };
+    await start([HALL]);
+    const asked = open()[0].askMessageId;
+    await sends('Move it to Tuesday next week.');
+    await sync();
+    moves = {};
+    await sends(`[Re: ${HALL}]\n\nApproved. But only the small one.`, { id: fromThere(asked) });
+    await sync();
+    expect([shown(), read.map(({ words }) => words)]).toEqual([[{ open: [HALL], settled: {} }], ['Move it to Tuesday next week.', 'Approved. But only the small one.']]);
+    await sends(`[Re: ${HALL}]\n\nApproved. Please proceed.`, { id: fromThere(asked) });
+    await sync();
+    expect([shown(), read]).toEqual([[], expect.objectContaining({ length: 2 })]);
+  });
+
+  it('is closed by the note from there that its draft went out, and by no wish for another text', async () => {
+    const LETTER = 'Reply to Dana Reyes about the offer';
+    const about = (starts: string) => `${starts}\n\nThis is about your Mail draft that reads "Hi Dana, it is ready.".`;
+    await start([LETTER], { reads: false });
+    const id = open()[0].askMessageId;
+    await sends(about('Revise the draft for Dana Reyes: Make it shorter'), { id: fromThere(id) });
+    await sync();
+    expect(shown()).toEqual([{ open: [LETTER], settled: {} }]);
+    await sends(about('Sent message to Dana Reyes.').replace('\n\n', ' '), { id: fromThere(id) });
+    await sync();
+    expect(shown()).toEqual([]);
+  });
+
+  it('stays when it is nothing but a message to somebody, where a plan can read, and only words that move it are read', async () => {
+    const LETTER = 'Reply to Dana Reyes about the offer';
+    moves = { [LETTER]: { words: 'Move it to Tuesday next week.', day: TUESDAY } };
+    await start([LETTER]);
+    expect(open()[0].kind).toBe('outbound_draft');
+    const { run } = await sends('Move it to Tuesday next week.');
+    await sync();
+    expect(days()).toEqual([{ [LETTER]: TUESDAY }]);
+    await agent.done(run);
+    await sync();
+    expect(days()).toEqual([{ [LETTER]: TUESDAY }]);
+    expect(read.map(({ words }) => words)).toEqual(['Move it to Tuesday next week.']);
+  });
+
+  it.each([true, false])('gets no answer that does not name it in its ID, such as from an inbox that is not updated, and neither does a newer ask, where a plan can read: %s', async (reads) => {
     await start(TASKS, { reads });
     const { run } = await sends('Look at the lights too.', { by: 'agent' });
     const waiting = await sends(MOVED[2], { waits: true });
@@ -824,31 +1020,81 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     await agent.asks(waiting.run, newer);
     await sync();
     read = [];
-    // Pressed on the second item of the older one, typed on its card with a number, for all of it, and for a card that nobody knows here.
-    for (const words of [`[Re: ${TASKS[1]}]\n\n2. Done.`, `[Re: ${TASKS[0]}]\n\n2. Done.`, `[Re: ${TASKS[0]}]\n\nYes, all of it is done.`, '[Re: Water the plants]\n\n1. Done.']) {
-      await sends(words);
+    // Pressed on the second item of the older one, typed on its card with a number, for all of it, for the newer one alone, and for a
+    // card that nobody knows here. Whoever sends it with the `t3` command puts any line above it.
+    for (const words of [`[Re: ${TASKS[1]}]\n\n2. Done.`, `[Re: ${TASKS[0]}]\n\n2. Done.`, `[Re: ${TASKS[0]}]\n\nYes, all of it is done.`,
+      `[Re: ${HALL}]\n\n2. Done.`, '[Re: Water the plants]\n\n1. Done.']) {
+      for (const id of [fromThere(), next('m')]) await sends(words, { id });
       await sync();
       expect(shown()).toHaveLength(2);
       expect(shown()).toEqual(expect.arrayContaining([{ open: TASKS, settled: {} }, { open: newer, settled: {} }]));
     }
-    // Closed by hand here, the older one is still open there.
-    await sets(open().find((card) => card.items[0].ask === TASKS[0])!, 'done');
-    await sends(`[Re: ${TASKS[0]}]\n\n1. Done.\n2. Done.\n3. Done.`);
-    await sync();
-    expect(shown()).toEqual([{ open: newer, settled: {} }]);
     expect(read).toEqual([]);
   });
 
-  it('stays when words from there move something, and a newer ask that they can be meant for stays too', async () => {
+  it.each([['a press on the newer one', 125], ['the next look at the thread', 505]])('gives nothing of its answer to a newer ask when it is far back by then, with %s', async (what, apart) => {
+    const { older } = await farApart(apart);
+    // The line alone would do for the newer one. The last one names its question itself, so it has no line.
+    await sends(`[Re: ${TASKS[0]}]\n\n1. Done.\n2. Done.`, { id: fromThere(older) });
+    await sends(`[Re: ${TASKS[0]}]\n\n1. Done.\n2. Done.`, { id: fromThere() });
+    await sends(`1. ${TASKS[0]}: done.\n2. Done.`, { id: fromThere(older) });
+    const isPress = what.startsWith('a press');
+    if (isPress) {
+      await fromCard('decide', { decisions: [{ index: 2, choice: 'override', overrideText: 'jazz', expectedAsk: BAND }] },
+        { card: open().find((card) => card.items[2].ask === BAND) });
+    }
+    await sync();
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toEqual(expect.arrayContaining([{ open: [TASKS[2]], settled: { [TASKS[0]]: 'Done.', [TASKS[1]]: 'Done.' } },
+      isPress ? { open: [TASKS[0], LABEL], settled: { [BAND]: 'jazz' } } : { open: [TASKS[0], LABEL, BAND], settled: {} }]));
+  });
+
+  it('gives nothing of its answer to a newer ask after a start either, when it was closed by hand here', async () => {
+    const { older } = await farApart(70);
+    await sets(open().find((card) => card.items[2].ask === TASKS[2])!, 'done');
+    await server.app.close();
+    await opens({ reads: false });
+    const left = [{ open: [TASKS[0], LABEL, BAND], settled: {} }];
+    expect(shown()).toEqual(left);
+    for (const id of [fromThere(older), fromThere()]) {
+      for (const words of [`[Re: ${TASKS[0]}]\n\n1. Done.\n2. Done.\n3. Done.`, `[Re: ${TASKS[0]}]\n\nYes, all of it is done.`]) {
+        await sends(words, { id });
+        await sync();
+        expect(shown()).toEqual(left);
+      }
+    }
+  });
+
+  it.each([true, false])('stays when words from there move something, and a newer ask stays too where nobody knows which one they are for: %s', async (names) => {
     await start(TASKS, { reads: false });
+    const older = open()[0].askMessageId;
+    await sends(MOVED[2]);
+    await sync();
     const newer = [TASKS[0], HALL];
     await agent.asks((await sends('Look at the hall too.', { by: 'agent' })).run, newer);
     await sync();
-    const { run } = await sends(`[Re: ${TASKS[0]}]\n\n2. Move to Tuesday next week.`);
+    const { run } = await sends(`[Re: ${TASKS[0]}]\n\n2. Move to Tuesday next week.`, { id: fromThere(names ? older : null) });
     await agent.ends(run, 'The previous question is no longer needed.\n\nDONE\nNeeds operator: none\nDefault: none');
     await sync();
-    expect(shown()).toHaveLength(2);
-    expect(shown().map((card) => card.open)).toEqual(expect.arrayContaining([TASKS, newer]));
+    expect(shown().map((card) => card.open).sort()).toEqual((names ? [TASKS] : [TASKS, newer]).sort());
+  });
+
+  it('stays without a new day when an inbox that is not updated had sent the words from there before this one was', async () => {
+    await start(TASKS);
+    await server.app.close();
+    const db = new DatabaseSync(t3.file('dusk.sqlite'));
+    db.exec("DELETE FROM kv_meta WHERE key = 'answers_read_since'");
+    db.close();
+    const sent = await sends(`[Re: ${TASKS[0]}]\n\n${MOVED.join('\n')}`, { id: fromThere() });
+    await agent.done(sent.run);
+    await opens();
+    expect(days()).toEqual([NONE]);
+    await agent.asks((await sends('What about the hall?', { by: 'agent' })).run, [HALL]);
+    await sync();
+    expect(daysOfTasks()).toEqual([NONE]);
+    await agent.done((await sends('Go on.', { by: 'agent' })).run);
+    await sync();
+    expect(shown()).toContainEqual({ open: TASKS, settled: {} });
   });
 
   it.each([true, false])('stays when this was off while the agent asked something in plain words and had its answer by number, where a plan can read: %s', async (reads) => {
@@ -1028,6 +1274,25 @@ describe('an ask with one item that the agent repeats before it has the answer',
     expect(open()).toHaveLength(1);
   });
 
+  it.each(['is still open here', 'was closed by hand here'])('leaves the next one open that it was writing when an answer for this one went out on another computer, which %s, also without a plan', async (how) => {
+    await start(['Send the invitations now?'], { reads: false });
+    const first = open()[0];
+    if (how === 'was closed by hand here') await sets(first, 'done');
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const began = await now();
+    // No line stands above it, so its ID alone tells which one it is for.
+    const yes = await sends('Yes', { waits: true, id: fromThere(first.askMessageId) });
+    t3.seedMessage(next('m'), 'th-1', 'assistant', `Here is where it stands.\n\n${block([HALL])}`, began, { runId: run, updatedAt: await now() });
+    setRun(run, { status: 'completed' }, await now());
+    await sync();
+    await queue.begins(yes);
+    await sync();
+    expect(shown().map((card) => card.open)).toContainEqual([HALL]);
+    await agent.done(yes.run);
+    await sync();
+    expect(shown().map((card) => card.open)).toContainEqual([HALL]);
+  });
+
   it('closes with the second message in T3 while the plan still reads that the first one leaves it open', async () => {
     settles.set('Dim the lights in the hall.', []).set('The mill, please.', [VENUE]);
     await start([VENUE]);
@@ -1042,4 +1307,219 @@ describe('an ask with one item that the agent repeats before it has the answer',
     await sync();
     expect(open()).toEqual([]);
   });
+});
+
+describe('an ask that was one question before an update and is a list since', { timeout: 60_000 }, () => {
+  const LIST = ['Call the bank about the new card', 'Sign the lease of the hall'];
+  const ONE = `Two things: ${LIST.map((ask) => `- ${ask}`).join(' ')}`;
+  const TEXT = `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: Two things:\n${LIST.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`;
+  /** The version before the update shows it as one question. Then `meanwhile` happens, and the update. */
+  async function updated(meanwhile: (askId: string) => Promise<unknown> = async () => {}, { text = TEXT, was = [ONE], reads = false } = {}) {
+    older.is = true;
+    const askId = await agent.ends((await sends('Plan the Friday evening.')).run, text);
+    await opens({ reads });
+    expect(shown()).toEqual([{ open: was, settled: {} }]);
+    await meanwhile(askId);
+    await sync();
+    const left = shown();
+    await server.app.close();
+    older.is = false;
+    await opens({ reads: false });
+    return { askId, left };
+  }
+  afterEach(() => { older.is = false; });
+  const fromTheOther = (askId: string, words: string) => sends(`[Re: ${ONE}]\n\n${words}`, { id: fromThere(askId) });
+  /** What the person does with the card itself. */
+  const puts = async (status: 'snoozed' | 'hidden' | 'done', more = {}) => {
+    const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(open()[0].id)}/status`, payload: { status, ...more } });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+
+  it('is closed by the answer to that one question from the inbox on another computer', async () => {
+    const { askId } = await updated();
+    expect(shown()).toEqual([{ open: LIST, settled: {} }]);
+    await fromTheOther(askId, 'Yes, do both.');
+    await sync();
+    expect([shown(), server.store.listCards('done').map((card) => card.askMessageId)]).toEqual([[], [askId]]);
+  });
+
+  it.each<[string, (askId: string) => Promise<unknown>]>([
+    ['from another computer', (askId) => fromTheOther(askId, 'Yes, do both.')],
+    ['from another computer, with a number', (askId) => fromTheOther(askId, '1. Done.')],
+    ['on its card', () => answers('Yes, do both.')],
+    ['on its card, with a number', () => answers('1. Done.')],
+    ['in T3', () => sends('Yes, do both.')],
+  ])('stays closed when that one question had its answer before: %s', async (_where, write) => {
+    const { left } = await updated(write);
+    expect(left).toEqual([]);
+    await sync();
+    expect(shown()).toEqual([]);
+    // Nor does it come back once the agent is done.
+    await agent.done((await sends('Thanks.')).run);
+    await sync();
+    expect([shown(), all()]).toEqual([[], [expect.objectContaining({ status: 'done' })]]);
+  });
+
+  it.each([['snoozed', { snoozedUntil: inHours(20) }], ['hidden', {}], ['done', {}]] as const)('stays %s when the person had put it there', async (status, more) => {
+    await updated(() => puts(status, more));
+    await sync();
+    expect([shown(), all().map((card) => [card.status, card.snoozedUntil])]).toEqual([[], [[status, status === 'snoozed' ? more.snoozedUntil : null]]]);
+  });
+
+  it('comes back as a list on the same card when its snooze ends', async () => {
+    let id = '';
+    await updated(async () => { id = open()[0].id; await puts('snoozed', { snoozedUntil: inHours(20) }); });
+    server.store.updateCardStatus(id, 'snoozed', { snoozedUntil: inHours(-1) });
+    await sync();
+    expect([shown(), all().map((card) => card.id)]).toEqual([[{ open: LIST, settled: {} }], [id]]);
+  });
+
+  it('stays on its card while it is open, with the place that the person gave it', async () => {
+    let before!: InboxCard;
+    await updated(async () => { before = server.store.updateCardPriorityAndScore(open()[0].id, 'urgent', 110, [], true)!; });
+    expect(shown()).toEqual([{ open: LIST, settled: {} }]);
+    expect(all()).toMatchObject([{ id: before.id, priority: 'urgent', manualPriorityOverride: true, score: before.score, askCreatedAt: before.askCreatedAt }]);
+    // It has no question that is new or was changed.
+    expect(all()[0].metadata.changedItemIndices).toBeUndefined();
+  });
+
+  it.each<[string, () => Promise<Sent>]>([['on its card', () => answers('1. Move to Tuesday next week.')], ['in T3', () => sends('Move it to Tuesday, please.')]])(
+    'keeps the day that the person gave the one question %s, for all that it asks', async (_where, write) => {
+      moves = { [ONE]: { words: 'Tuesday', day: TUESDAY } };
+      const { left } = await updated(write, { reads: true });
+      expect(left).toEqual([{ open: [ONE], settled: {} }]);
+      const days = () => open().map((card) => card.items.map((item) => [item.ask, item.needed?.day]));
+      expect(days()).toEqual([LIST.map((ask) => [ask, TUESDAY])]);
+      // A DONE of the agent takes it off the list no more than before the update.
+      await agent.done((await sends('Thanks.')).run);
+      await sync();
+      expect(days()).toEqual([LIST.map((ask) => [ask, TUESDAY])]);
+    });
+
+  it('keeps the answer to one of two questions that have a default since', async () => {
+    const TWO = ['Paint the door?', 'Order the lamp?'];
+    await updated(() => presses(TWO[0], 'yes, in blue'), { text: `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: (1) ${TWO[0]} (2) ${TWO[1]}\nDefault: I leave both for now`, was: TWO });
+    expect(shown()).toEqual([{ open: [TWO[1]], settled: { [TWO[0]]: 'yes, in blue' } }]);
+    expect(open()[0].items.map((item) => item.defaultAction)).toEqual(TWO.map(() => 'I leave both for now'));
+  });
+
+  it('is open again when the person opens the card once more after the update', async () => {
+    await updated(() => answers('Yes, do both.'));
+    await sets(all()[0], 'open');
+    await sync();
+    expect([shown().map((card) => card.open), all()]).toEqual([[LIST], [expect.objectContaining({ status: 'open' })]]);
+  });
+
+  it('is asked anew when the agent changed the message since the answer', async () => {
+    const { askId } = await updated(() => answers('Yes, do both.'));
+    const at = all()[0].askCreatedAt;
+    t3.seedMessage(askId, 'th-1', 'assistant', TEXT.replace('Default', '- Pay the printer\nDefault'), at, { runId: 'run-2' });
+    changed();
+    await sync();
+    expect(shown()).toEqual([{ open: [...LIST, 'Pay the printer'], settled: {} }]);
+  });
+
+  it('stays closed when a plan had read that nothing on it waits', async () => {
+    await updated(async () => {
+      const [{ id, metadata }] = open();
+      server.store.updateCardStatus(id, 'done', { resolutionNote: 'no_operator_action_needed' });
+      server.store.updateCardMetadata(id, { ...metadata, closedByReading: { at: new Date().toISOString() } });
+    });
+    await sync();
+    expect([shown(), all()]).toEqual([[], [expect.objectContaining({ status: 'done' })]]);
+  });
+
+  it('is asked when its card had only closed as a double, or because it seemed to ask nothing', async () => {
+    for (const resolutionNote of ['superseded_duplicate', 'no_operator_action_needed']) {
+      await updated(async () => { server.store.updateCardStatus(open()[0].id, 'done', { resolutionNote }); });
+      expect(shown(), resolutionNote).toEqual([{ open: LIST, settled: {} }]);
+      await server.app.close();
+      fs.rmSync(t3.file('dusk.sqlite'));
+      t3.cleanup();
+      runs.clear();
+      t3 = createHarness();
+      t3.seedThread('th-1');
+    }
+    await opens({ reads: false });
+  });
+});
+
+describe('an ask of which the version before an update left a question out', { timeout: 60_000 }, () => {
+  const [PRICE, HEADLINE] = ['Approve the new price', 'Say which headline you like'];
+  const textOf = (first: string) => `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: ${first}\nDefault: the old one\n\nNeeds operator: ${HEADLINE}\nDefault: the first one`;
+  /** That version stopped at the blank line, so its card shows the first question alone. */
+  async function updated(meanwhile: () => Promise<unknown>, { first = PRICE, reads = false } = {}) {
+    older.stops = true;
+    await agent.ends((await sends('Plan the Friday evening.')).run, textOf(first));
+    await opens({ reads });
+    expect(shown()).toEqual([{ open: [first], settled: {} }]);
+    await meanwhile();
+    await sync();
+    const left = shown();
+    await server.app.close();
+    older.stops = false;
+    await opens({ reads: false });
+    return left;
+  }
+  afterEach(() => { older.stops = false; });
+
+  const YES = 'Yes, take it.';
+  it.each<[string, () => Promise<unknown>, string, boolean]>([
+    ['with a press', () => presses(PRICE, 'take it'), 'take it', false],
+    ['in T3, where a plan can read it', () => sends(YES), YES, true],
+  ])('asks the other one once the first had its answer %s, which stands', async (_where, write, words, reads) => {
+    settles = new Map([[YES, [PRICE]]]);
+    expect(await updated(write, { reads })).toEqual([]);
+    expect(shown()).toEqual([{ open: [HEADLINE], settled: { [PRICE]: words } }]);
+    await sync();
+    expect([shown(), all()]).toEqual([[{ open: [HEADLINE], settled: { [PRICE]: words } }], [expect.objectContaining({ status: 'open' })]]);
+  });
+
+  it.each([true, false])('asks both when an answer had closed its card as a whole, where a plan can read: %s', async (reads) => {
+    expect(await updated(() => answers(YES), { reads })).toEqual([]);
+    expect(shown()).toEqual([{ open: [PRICE, HEADLINE], settled: {} }]);
+  });
+
+  it('asks the other one when its card had closed by itself', async () => {
+    const first = 'Merge example/shop#7';
+    await updated(async () => { server.store.updateCardStatus(open()[0].id, 'done', { resolutionNote: 'pr_merged' }); }, { first });
+    expect(shown().map((card) => card.open)).toEqual([[first, HEADLINE]]);
+  });
+
+  it('stays away when the person had dismissed it', async () => {
+    await updated(() => sets(open()[0], 'hidden'));
+    expect([shown(), all().map((card) => card.status)]).toEqual([[], ['hidden']]);
+  });
+
+  it.each<[string, () => Promise<Sent>]>([['on its card', () => answers('1. Move to Tuesday next week.')], ['in T3', () => sends('Move it to Tuesday, please.')]])(
+    'leaves the day that the person gave the first one %s with that one', async (_where, write) => {
+      moves = { [PRICE]: { words: 'Tuesday', day: TUESDAY } };
+      expect(await updated(write, { reads: true })).toEqual([{ open: [PRICE], settled: {} }]);
+      expect(open().map((card) => card.items.map((item) => [item.ask, item.needed?.day]))).toEqual([[[PRICE, TUESDAY], [HEADLINE, undefined]]]);
+    });
+});
+
+describe('an ask that an update words like an older one', { timeout: 60_000 }, () => {
+  const LIST = ['Call the bank about the new card', 'Sign the lease of the hall'];
+  afterEach(() => { older.is = false; });
+
+  it.each([['hidden', {}], ['snoozed', { snoozedUntil: new Date(Date.now() + 20 * 3_600_000).toISOString() }], ['done', {}]] as const)(
+    'keeps its card when the person had put the older one to %s', async (status, more) => {
+      older.is = true;
+      await agent.asks((await sends('Plan the Friday evening.')).run, LIST);
+      await opens({ reads: false });
+      expect(shown()).toEqual([{ open: LIST, settled: {} }]);
+      const [first] = open();
+      server.store.updateCardStatus(first.id, status, more);
+      await agent.ends((await sends('And now?')).run, `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: Two things:\n${LIST.map((ask) => `- ${ask}`).join('\n')}\nDefault: wait`);
+      await sync();
+      const [second] = open();
+      expect([open().length, second.id === first.id]).toEqual([1, false]);
+      await server.app.close();
+      older.is = false;
+      await opens({ reads: false });
+      await sync();
+      expect([shown(), open().map(({ id }) => id), server.store.getCardById(first.id)?.status]).toEqual([[{ open: LIST, settled: {} }], [second.id], status]);
+    });
 });

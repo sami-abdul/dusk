@@ -127,6 +127,13 @@ async function main() {
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
         await cdp.waitFor(`Boolean(document.querySelector('${size.mobile ? '[data-work-side="page"] ' : ''}[data-work-panel="shop"] [data-work-wait="you"]'))`, 'what needs the person there');
         await shot(`${name}-${theme}`);
+        if (name === 'workstreams-folded') continue;
+        if (size.mobile) await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+        await cdp.waitFor(`Boolean(document.querySelector('[data-work-row="subscriptions"]'))`, 'the workstream with something finished');
+        await cdp.pointerClick('[data-work-row="subscriptions"] .work-name', 'the one with something finished');
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+        await cdp.waitFor(`Boolean(document.querySelector('[data-work-panel="subscriptions"] [data-work-report]'))`, 'what is finished there');
+        await shot(`${name}-done-${theme}`);
       }
     }
     await cdp.setViewport({ width: 1440, height: 900, scale: 2 });

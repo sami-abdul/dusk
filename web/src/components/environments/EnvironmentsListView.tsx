@@ -71,7 +71,7 @@ function MachineSettings({ machine, view, controls }: { machine: SetupMapMachine
     <div className="flex flex-wrap items-center gap-2">
       {routes.map((route) => <span key={route.kind} data-active={route.kind === inUse} className="env-route-badge"
         title={route.origin ?? 'Reads the T3 history on this device'}>
-        {label(route.kind)} · {route.kind === inUse ? 'in use · ' : reserve?.includes(route.kind) && 'in reserve · '}{routeText(route)}
+        {label(route.kind)} · {route.kind === inUse ? 'in use · ' : reserve?.includes(route.kind) && 'in reserve · '}{route.unencrypted && 'not encrypted · '}{routeText(route)}
       </span>)}
       {!thisDevice && <button className="env-link" type="button" onClick={() => controls.add({ machine })}>
         <Plus size={14} />Add another address</button>}

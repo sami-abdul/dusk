@@ -710,7 +710,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
     const snapshot = sync.buildSnapshot();
     // The history reader is away, so the link itself closes the card of the ask that the newer one replaced.
     expect(shown(snapshot)).toEqual([older.id, askCardId('q2')].sort());
-    expect(store.getCardById(older.id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
+    expect(store.getCardById(older.id)).toMatchObject({ status: 'done', resolutionNote: 'asked_again_later' });
     expect(snapshot.counts.needsYou).toBe(1);
     host.state.messages = [ask, q2];
     expect((await reply(askCardId('ask-id'))).status).toBe(409);
@@ -2404,7 +2404,7 @@ describe('A fresh machine', () => {
     expect(health.capabilities).toMatchObject({ quota: false, watch: false, vault: false });
 
     // A partial-coverage record left from a reader that is gone is cleared, so no banner shows.
-    store.setMeta('t3_coverage', JSON.stringify({ threadsOmitted: 3, messageWindowsTruncated: 0, asksOmitted: 0, incomplete: true }));
+    store.setMeta('t3_coverage', JSON.stringify({ threadsOmitted: 3, messageWindowsTruncated: 0, incomplete: true }));
     const synced = await sync.syncNow(false);
     expect(synced.t3Coverage).toBeUndefined();
     expect(store.getMeta('t3_coverage')).toBeNull();
@@ -3147,14 +3147,15 @@ describe('How T3 stands, for Health', () => {
     expect(sync.buildSnapshot().counts.healthIssues).toBe(1);
   });
 
-  it('is missing on a computer without T3', async () => {
+  it('is absent on a computer that never had one, which is no fault', async () => {
     const { app, sync } = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: {
       t3EnvironmentId: 'local', t3DataDir: temporary(), t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     } });
     cleanup.push(async () => { await app.close(); });
     await vi.waitFor(() => expect(sync.buildSnapshot().t3).toMatchObject({
-      state: 'missing', otherProfile: false, machines: [], openIn: { here: 'local', machines: { local: { pages: [], linked: false } } },
+      state: 'absent', otherProfile: false, machines: [], openIn: { here: 'local', machines: { local: { pages: [], linked: false } } },
     }));
+    expect(sync.buildSnapshot().counts.healthIssues).toBe(0);
   });
 
   it('names a machine with its state, and calls this computer\'s T3 a fault once it was gone for a minute', async () => {

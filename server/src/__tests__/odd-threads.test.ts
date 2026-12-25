@@ -212,17 +212,17 @@ describe('a thread on a linked machine', () => {
     await says(1, [first]);
     await shows({ 'odd/ask-1': 'open' });
     await says(5, [first, second]);
-    await shows({ 'odd/ask-1': 'superseded_in_t3', 'odd/ask-2': 'open' });
+    await shows({ 'odd/ask-1': 'asked_again_later', 'odd/ask-2': 'open' });
 
     // The second question comes again, in words on which a rule fails.
     const odd = { ...second, text: asks(`Pick a font ${UNREADABLE}`), updatedAt: at(6) };
     await says(6, [first, odd]);
-    await shows({ 'odd/ask-1': 'superseded_in_t3', 'odd/ask-2': 'open' }, 1);
+    await shows({ 'odd/ask-1': 'asked_again_later', 'odd/ask-2': 'open' }, 1);
     const { t3Coverage: _, ...base } = inbox.sync.buildSnapshot();
     expect(inbox.sync.environmentFeed!(base, new Set([base.workstreams[0].groupId!])).t3Coverage).toBeUndefined();
     // The person writes, which T3's list alone says at first. Then the agent asks once more, and they write again.
     await says(7, [first, odd], { latestUserAuthoredMessageAt: at(7) });
-    const answered = { 'odd/ask-1': 'superseded_in_t3', 'odd/ask-2': 'answered_in_t3' };
+    const answered = { 'odd/ask-1': 'asked_again_later', 'odd/ask-2': 'answered_in_t3' };
     await shows(answered);
     const again = { ...odd, id: 'ask-3', createdAt: at(8), updatedAt: at(8) };
     await says(8, [first, odd, again], { latestUserAuthoredMessageAt: at(7) });

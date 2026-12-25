@@ -32,7 +32,7 @@ import { timedRead } from './timed-read.js';
 
 export const MAX_ITEMS_PER_ACCOUNT = 30;
 /** The longest one request may take, and the longest every request of one account together. */
-const REQUEST_TIMEOUT_MS = 20_000;
+export const REQUEST_TIMEOUT_MS = 20_000;
 const ACCOUNT_TIMEOUT_MS = 60_000;
 const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };
@@ -111,6 +111,8 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   try {
     body = await res.json();
   } catch {
+    if (limit.aborted) throw limit.reason;
+    if (req.signal?.aborted) throw req.signal.reason;
     body = null;
   }
   const total = res.headers.get('x-total');

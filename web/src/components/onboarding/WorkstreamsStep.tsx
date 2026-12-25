@@ -19,7 +19,9 @@ import { FOUND_NAME } from '../workstreams/WorkRow';
 import { WORK_STEP } from './flow-state';
 import { StepLayout } from './StepLayout';
 import { useFootHeight } from './useFootHeight';
-import { arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, whyNoPlan, wordsFor, type WorkView } from './work-step';
+import {
+  arrangeWork, awayText, countsText, missingText, noteText, reasonText, threadsText, toolTexts, whyNoPlan, wordsFor, type WhereT3, type WorkView,
+} from './work-step';
 
 /** A workstream or a group on this screen, by its kind and its ID. */
 type Key = `${OpenMenu['kind']}:${string}`;
@@ -33,7 +35,7 @@ const isUnsaved = (one: One) => unsavedIn(one) !== null;
 
 const NO_WORK: WorkstreamsAnswer = {
   groups: [], workstreams: [], dismissed: [], unsorted: 0,
-  finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: [] },
+  finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, unread: true, missing: [] },
   tools: { configured: [], syncedAt: null, unavailable: [] },
 };
 
@@ -49,9 +51,10 @@ const pressed = (event: Event, which = 'button') => Boolean((event.target as Par
  * What the person works on, as Dusk found it: groups with their workstreams, and what each has. They put
  * it right here: a name, the group, two that are one, what one is about, and what does not belong there.
  */
-export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onContinue, onBack }: {
+export function WorkstreamsStep({ live, t3, planName, touch, saver, onPickPlan, onContinue, onBack }: {
   /** False in a replay of setup, which shows the list and changes nothing. */
   live: boolean;
+  t3: WhereT3;
   /** The plan that the person agreed to in setup, by its name on screen. Null without one. */
   planName: string | null;
   touch: boolean;
@@ -154,7 +157,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
           : state === 'failed' || state === 'never' ? 'unfound' : 'empty';
   const sorting = state === 'asking' ? finding?.plan ?? 'Your plan' : null;
   const sorted = view === 'list' && state === 'done' && finding?.by === 'plan' ? finding.plan : null;
-  const { title, copy } = wordsFor(view, live, sorting);
+  const { title, copy } = wordsFor(view, live, sorting, t3);
   // The next look drops the note and keeps the reason, so both are read as the last look of this visit left them. One that
   // nobody asked for says no more why the plan could not sort. The list is still the one from then.
   const ended = useRef<WorkstreamsAnswer['finding'] | null>(null);
@@ -162,7 +165,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     const goesOn = finding.by === 'plan' && finding.reason === null && finding.foundAt === ended.current?.foundAt;
     if (!goesOn) ended.current = finding;
   }
-  const why = finding ? whyNoPlan(finding, ended.current, live && !planName) : null;
+  const why = finding && t3 === 'here' ? whyNoPlan(finding, ended.current, live && !planName) : null;
   const reason = finding ? reasonText(why, ended.current ?? finding, planName) : null;
   const notes = answer ? [
     ...(work.failed ? ['The newest list could not be read, so this one may be old.'] : []),
@@ -488,7 +491,9 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
             <p className="onb-status onb-work-none" data-tone="warn" role="alert"><CircleAlert aria-hidden="true" /> {finding?.note ?? 'The look did not work.'}</p>
           )}
           {view === 'empty' && (
-            <p className="onb-work-none">Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.</p>
+            <p className="onb-work-none">
+              {t3 === 'none' ? 'Connect' : 'Start a thread in T3, or connect'} GitHub, Linear or Plane, and your work comes up here.
+            </p>
           )}
 
           {shown.map(({ group, rows }, i) => {

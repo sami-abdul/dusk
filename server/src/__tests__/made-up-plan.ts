@@ -26,7 +26,7 @@ interface SentRow {
   agents?: string[];
 }
 export interface Sent {
-  groups: { id: string; name: string; fixed?: true; apart?: true; loose?: Named }[];
+  groups: { id: string; name?: string; fixed?: true; apart?: true; loose?: Named }[];
   list: SentRow[];
 }
 /** The data of a question, without the words before it. */

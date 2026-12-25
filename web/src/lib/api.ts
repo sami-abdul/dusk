@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardMoved, CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, T3Drafts } from '@dusk/shared';
+import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
@@ -39,6 +39,11 @@ export class ApiError extends Error {
   laterActivity?: DraftLaterActivity;
   /** What the server says of a reply or a decision that did not go through. Missing when the answer was not its own. */
   outcome?: Omit<ReplyFailure, 'error'>;
+  /**
+   * Set when a pairing link leads over a home network that is not encrypted. Nothing was sent there.
+   * Repeating the request with `unencrypted: true` sends it.
+   */
+  unencrypted?: boolean;
   /** Set for a 401. */
   refusal?: Refusal;
   constructor(
@@ -332,6 +337,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
     let messageId: string | undefined;
     let laterActivity: DraftLaterActivity | undefined;
     let outcome: ApiError['outcome'];
+    let unencrypted = false;
     if (contentType.includes('application/json')) {
       try {
         const err = (await res.json()) as {
@@ -342,6 +348,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           messageId?: string;
           code?: string;
           laterActivity?: unknown;
+          unencrypted?: boolean;
         } & Partial<ReplyFailure>;
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
@@ -352,8 +359,9 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
           outcome = {
             repeat: err.repeat === true, mayHaveArrived: typeof err.mayHaveArrived === 'boolean' ? err.mayHaveArrived : undefined,
-            ...(err.needsEdit === true && { needsEdit: true }),
+            isOver: err.isOver === true, ...(err.needsEdit === true && { needsEdit: true }),
           };
+          unencrypted = err.unencrypted === true;
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
           }
@@ -365,6 +373,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
     const error = new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
     if (laterActivity) error.laterActivity = laterActivity;
     error.outcome = outcome;
+    error.unencrypted = unencrypted;
     if (res.status === 401) error.refusal = refusalOf(res);
     throw error;
   }
@@ -397,8 +406,6 @@ export interface CardReplyResult {
   keptOpen?: boolean;
   dispatchedMessage: string;
   messageId?: string | null;
-  /** What the app did with the card itself, because the words asked for that. `messageId` is null when that was all of it. */
-  moved?: CardMoved;
   snapshot: DashboardSnapshot;
 }
 
@@ -457,6 +464,13 @@ export const api = {
     apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/answer`, {
       method: 'POST',
       body: JSON.stringify({ requestId, mark, answers }),
+    }).then(assertMutationResult),
+
+  /** What a person gives for a sign-in that T3 asks for. The server hands it to that T3 alone, and nobody here keeps it. */
+  answerSignIn: (id: string, { id: signInId, mark }: { id: string; mark: string }, answer: SignInAnswer) =>
+    apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/sign-in`, {
+      method: 'POST',
+      body: JSON.stringify({ signInId, mark, answer }),
     }).then(assertMutationResult),
 
   /**
@@ -628,11 +642,14 @@ export const api = {
       }),
     }).then(assertMutationResult),
 
-  /** Gives an item its old day back. Takes the move that the person sees, so another one stays. */
-  undoMove: (id: string, index: number, { day, messageId }: Pick<Needed, 'day' | 'messageId'>) =>
+  /**
+   * Gives an item its old day back, or with the message alone says that its words move nothing. Takes what the person sees, so that
+   * another move stays.
+   */
+  undoMove: (id: string, seen: { messageId: string | null } & Partial<{ index: number } & Pick<Needed, 'day'>>) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/undo-move`, {
       method: 'POST',
-      body: JSON.stringify({ index, day, messageId }),
+      body: JSON.stringify(seen),
     }).then(assertMutationResult),
 
   batchSetCardStatus: (
@@ -713,7 +730,7 @@ export const api = {
 
   confirmComms: (
     id: string,
-    action: 'approved_sent' | 'archive' | 'request_revision',
+    action: 'approved_sent' | 'archive' | 'request_revision' | 'dismiss' | 'undismiss',
     revisionNote?: string,
     opts?: {
       expectedBodyHash?: string;
@@ -859,3 +876,6 @@ export function safeHttpUrl(raw: string | null | undefined): string | null {
   }
   return null;
 }
+
+/** Whose page an address opens, as a person reads it. One that is not encrypted says so in front. */
+export const siteOf = ({ protocol, host }: URL): string => (protocol === 'http:' ? `http://${host}` : host);

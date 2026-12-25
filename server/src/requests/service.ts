@@ -34,9 +34,6 @@ interface Agent { request: KeptRequest; now: StartedThread }
 /** Why nothing goes out. With `needsEdit` the same words would be refused again. */
 export interface Refused { refused: string; needsEdit?: true }
 
-/** Words about tasks that are gone are no order for those that came later. */
-export const TASKS_CHANGED = 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.';
-
 export interface RequestDeps {
   store: Store;
   config: Pick<RuntimeConfig, 't3EnvironmentId'>;
@@ -53,8 +50,6 @@ export interface RequestDeps {
   plansFor: (environmentIds: readonly string[]) => Record<string, PlanChoice>;
   /** Whether the history of this computer's T3 is read here, which lists its threads by their own IDs. */
   readsHistory: () => boolean;
-  /** Whether the picked plan reads what a person types on a card before an agent gets it. */
-  readsWords: () => boolean;
   /** Reads a tool again. */
   readAgain: (connectorId: string) => Promise<void>;
   /** A stored card as a page gets it. */
@@ -72,32 +67,29 @@ export class CardRequests {
   /** The tasks on a card without those of a hidden group, in the order of the app. With `seen`, only those that the person saw. */
   tasksOn(card: InboxCard, seen?: readonly string[]): TrackerItem[] {
     const hidden = this.deps.hiddenGroups();
-    const shown = new Set(idsOn(card).filter((id) => (!seen || seen.includes(id)) && !isHidden({ groupId: card.taskGroups?.[id] }, hidden)));
-    return this.deps.store.listTrackerItems().filter(({ id }) => shown.has(id));
-  }
-
-  /** Whether nothing is left on a card of tasks of what the person saw there. */
-  areGone(card: InboxCard, seen?: readonly string[]): boolean {
-    return card.kind === 'tracker_triage' && this.tasksOn(card, seen).length === 0;
+    if (isHidden(card, hidden)) return [];
+    const shown = new Set(idsOn(card).filter((id) => !seen || seen.includes(id)));
+    return this.deps.store.listTrackerItems().filter((item) => shown.has(item.id) && !isHidden(item, hidden));
   }
 
   /**
    * Keeps what a press asks for, before anything goes out. Every further try of it sends the same, so T3 has one thread,
-   * whatever becomes of the tasks meanwhile. `all` holds the files too that go with the words. `appDoes`: a part of them is
-   * about the card itself, and the app does that. Or it says why nothing starts: words about tasks that are gone are no
-   * order for those that came later, and no agent works out of sight.
+   * whatever becomes of the tasks meanwhile. `all` holds the files too that go with the words. Or it says why nothing
+   * starts: words about tasks that are gone are no order for those that came later, and no agent works out of sight.
    */
-  begin(card: InboxCard, press: string, { words, all, appDoes }: { words: string; all: string; appDoes?: boolean },
+  begin(card: InboxCard, press: string, { words, all }: { words: string; all: string },
     { environmentId, projectId, plan }: { environmentId: string; projectId: string; plan?: NewThread['plan'] }, seen?: readonly string[]): KeptRequest | Refused {
     const hidden = this.deps.hiddenGroups();
     if (isHidden(card, hidden)) return { refused: 'This card is in a hidden group now. Show that group first.' };
     const place = this.deps.machines.startsIn(environmentId, projectId);
     if (!place || isHidden(place.project, hidden)) return { refused: 'That project is no longer there. Edit your words and pick another one.', needsEdit: true };
-    if (this.areGone(card, seen)) return { refused: TASKS_CHANGED, needsEdit: true };
     const tasks = this.tasksOn(card, seen);
+    if (card.kind === 'tracker_triage' && !tasks.length) {
+      return { refused: 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.', needsEdit: true };
+    }
     const { threadId, messageId } = startIds(environmentId, projectId, press, words);
     const request: KeptRequest = {
-      cardIds: [card.id], press, words, text: requestWords(all, card, tasks, undefined, appDoes), environmentId, machine: place.machine, projectId, project: place.project.title,
+      cardIds: [card.id], press, words, text: requestWords(all, card, tasks), environmentId, machine: place.machine, projectId, project: place.project.title,
       plan: plan ?? null, worktree: card.kind !== 'tracker_triage' && this.givesWorktree(environmentId, place.project), threadId, messageId,
       told: tasks.map(({ id }) => id), askedAt: new Date().toISOString(), startedAt: null, run: null, runId: null, runAt: null,
     };
@@ -111,11 +103,10 @@ export class CardRequests {
     return Boolean(machine && machine.projects.find((project) => project.id === id)?.repository);
   }
 
-  /** What the agent gets of later words, with the tasks when some have come to the card since, and what the app does itself. */
-  more({ told }: KeptRequest, card: InboxCard, { words, appDoes }: { words: string; appDoes?: boolean }, seen?: readonly string[]): string {
+  /** What the agent gets of later words, with the tasks when some have come to the card since. */
+  more({ told }: KeptRequest, card: InboxCard, words: string, seen?: readonly string[]): string {
     const tasks = this.tasksOn(card, seen);
-    const news = tasks.some(({ id }) => !told.includes(id)) ? tasks : [];
-    return news.length || appDoes ? moreWords(words, card, news, appDoes) : words;
+    return tasks.some(({ id }) => !told.includes(id)) ? moreWords(words, card, tasks) : words;
   }
 
   /** Notes that the agent in a thread, as `keyOf` names it, got words with these tasks of a card. */
@@ -210,7 +201,7 @@ export class CardRequests {
    */
   show<T extends DashboardSnapshot>(base: T): T {
     if (!base.cards.some(takesRequest)) return base;
-    const state = { ...base, cardPlans: this.deps.plansFor(this.deps.machines.starters()), ...(this.deps.readsWords() && { readsCardWords: true as const }) };
+    const state = { ...base, cardPlans: this.deps.plansFor(this.deps.machines.starters()) };
     const stored = this.kept.all().length ? this.deps.store.listCards('open') : [];
     const agentOf = this.agents(() => stored);
     const folded = new Set<string>();

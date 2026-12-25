@@ -51,7 +51,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['J', '↓'], label: 'Next workstream' },
       { keys: ['K', '↑'], label: 'Previous workstream' },
       { keys: ['↵'], label: 'Show what needs you there' },
-      { keys: ['A'], label: 'Answer it, with the keys of a card' },
+      { keys: ['A'], label: 'Answer it, or say what to change' },
       { keys: ['Esc'], label: 'Go back from a question to its row' },
       { keys: ['→', '←'], label: 'Show its tasks, or fold them' },
       { keys: ['C'], label: 'Write what it is about' },
@@ -69,6 +69,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next person' },
       { keys: ['K', '↑'], label: 'Previous person' },
+      { keys: ['E'], label: 'Dismiss from Waiting on you' },
     ],
   },
   {
@@ -77,7 +78,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['1', '…', '9'], label: 'Pick a question, on a card with two or more', needs: 'decide' },
       { keys: ['D'], label: 'Choose the first answer, such as the default', needs: 'decide' },
       { keys: ['O'], label: 'Write your own answer', needs: 'decide' },
-      { keys: ['H'], label: 'Choose Not now', needs: 'decide' },
+      { keys: ['H'], label: 'Not now, and until when', needs: 'decide' },
       { keys: ['⇧D'], label: 'Choose every safe default', needs: 'decide' },
       { keys: ['⌘↵'], label: 'Send the answers', needs: 'decide' },
     ],

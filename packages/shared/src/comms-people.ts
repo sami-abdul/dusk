@@ -12,9 +12,17 @@ import type {
 } from './contracts/comms.js';
 import { inGroup } from './groups.js';
 import { beforeCut } from './long-text.js';
-import { isPendingDraft, isWaitingOnOperator } from './sorting.js';
+import { plainWords } from './markdown.js';
+import { isOnItsWay, isPendingDraft, isWaitingOnOperator } from './sorting.js';
 import type { CommsItem, CommsMessage } from './types.js';
 import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
+
+const LINK_RE = /\b(?:https?:\/\/|www\.)\S*/gi;
+
+/** Whether a message holds a question mark. Inside a link, a "?" with a letter or a digit behind it is none: "/doc?id=7". */
+export function hasQuestionMark(text: string): boolean {
+  return /[?？؟]/.test(text.replace(LINK_RE, (link) => link.replace(/\?(?=[\p{L}\p{N}])/gu, '')));
+}
 
 export function normalizeChannelGroup(channel: string): CommsChannelGroup {
   const low = channel.toLowerCase();
@@ -128,6 +136,11 @@ export function clipLine(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
 }
 
+/** Only the start of a longer message is read for one line. */
+const plainText = (text: string): string =>
+  plainWords(text.length <= 2_000 ? text : `${text.slice(0, 1_999).replace(/[\ud800-\udbff]$/, '')}…`);
+const plainClip = (text: string, max: number): string => clipLine(plainText(text), max);
+
 /** The words of a draft: all that is known of them, without the marks of the code block an agent put it in. */
 export const draftWords = (draft: string): string => (beforeCut(draft) ?? draft).replace(/^[ \t]*(?:```|~~~).*$/gm, '');
 
@@ -157,6 +170,13 @@ function phoneNumberIn(name: string): string | null {
 }
 
 /** `Dana Reyes <dana@northwind.example>` without the address, and without the labels Dusk adds. */
+/** A call title can carry Markdown marks, email quotes or a long participant list, and keeps the safeguards of `commsDisplayName`. */
+function callDisplayName(from: string): string {
+  const cleaned = plainText(from.replace(/<[^<>]*>/g, ' ').replace(/\s+\((?:Missive|group)\)$/i, ''));
+  const name = flat(cleaned.replace(/"/g, ''));
+  return name ? clipLine(name, NAME_CHARS) : commsDisplayName(from);
+}
+
 export function commsDisplayName(from: string): string {
   const contact = from.length > NAME_CHARS ? clipLine(from, NAME_CHARS) : from;
   const name = flat(contact.replace(/<[^<>]*>/g, ' ').replace(/\s+\((?:Missive|group)\)$/i, '').replace(/["*`]/g, ''));
@@ -275,13 +295,21 @@ function tellsTwoPeople(names: readonly (readonly string[])[]): boolean {
 export const isSlackChannel = (item: Pick<CommsItem, 'channel' | 'contact' | 'conversationKey' | 'direction'>) => normalizeChannelGroup(item.channel) === 'Slack' &&
   (item.direction === 'outbound_draft' ? item.contact.trim().startsWith('#') : !item.conversationKey?.startsWith('D'));
 
+/** How long a reply that is sent from here waits before it goes out, so that it can be taken back. */
+export const REPLY_UNDO_MS = 5_000;
+
+/** What the operator answered from here, also while it is on its way. */
+export function answerFromHere({ linkedReply }: Pick<CommsItem, 'linkedReply'>): { text: string; at: string } | undefined {
+  return isOnItsWay(linkedReply?.outgoing) ? linkedReply.outgoing : linkedReply?.answer;
+}
+
 export function commsNextMove(
   item: Pick<CommsItem, 'channel' | 'contact' | 'conversationKey' | 'direction' | 'state' | 'waitReason' | 'linkedReply'>
 ): CommsNextMove {
   if (isWaitingOnOperator(item)) return 'you';
   if (isPendingDraft(item)) return 'draft';
   // Sent from here, or a draft the operator confirmed as sent.
-  const sent = item.linkedReply?.answer || (item.direction === 'outbound_draft' && item.state === 'approved');
+  const sent = answerFromHere(item) || (item.direction === 'outbound_draft' && item.state === 'approved');
   if (sent) return isSlackChannel(item) ? 'none' : 'them';
   if (item.direction === 'outbound_draft') return 'none';
   const wroteLast = item.direction === 'waiting_external' || item.waitReason === 'operator_replied';
@@ -354,21 +382,21 @@ function lastLineOf(
   item: CommsItem, name: string, isGroup: boolean, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean
 ): CommsLastLine | null {
   if (item.direction === 'outbound_draft') {
-    return { fromYou: true, text: clipLine(draftWords(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
+    return { fromYou: true, text: plainClip(draftWords(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
   }
-  const answer = item.linkedReply?.answer?.text;
-  if (answer?.trim()) return { fromYou: true, text: clipLine(answer, LAST_LINE_CHARS), sender: null, unsent: false };
+  const answer = answerFromHere(item)?.text;
+  if (answer?.trim()) return { fromYou: true, text: plainClip(answer, LAST_LINE_CHARS), sender: null, unsent: false };
   // A teammate's comment in Missive was never said to them.
   const last = item.messages?.findLast((message) => message.external !== false) ?? item.messages?.at(-1);
   if (!last || channelGroup === 'Calls') {
-    const text = clipLine(item.preview, LAST_LINE_CHARS);
+    const text = plainClip(item.preview, LAST_LINE_CHARS);
     return text ? { fromYou: false, text, sender: null, unsent: false } : null;
   }
   const sender = commsDisplayName(last.sender);
   const named = isGroup || last.external === false || isSomeoneElse(last.sender);
   return {
     fromYou: last.isOperator,
-    text: clipLine(last.text, LAST_LINE_CHARS),
+    text: plainClip(last.text, LAST_LINE_CHARS),
     sender: named && !last.isOperator && sender !== name ? sender : null,
     unsent: false,
   };
@@ -391,7 +419,7 @@ export function commsCallDay(item: Pick<CommsItem, 'sourceFile'>): string | null
 /** When something last happened in a conversation, sent from here or read from the channel. */
 function lastActivityOf(item: CommsItem, isCall: boolean): string {
   if (item.direction === 'outbound_draft') return item.updatedAt;
-  const at = item.linkedReply?.answer?.at ?? item.lastActivityAt ?? item.updatedAt;
+  const at = answerFromHere(item)?.at ?? item.lastActivityAt ?? item.updatedAt;
   // For a call this is when its file was last written: today, after a copy of the folder. The day in its
   // name can be ahead of that, because it is the day where the call was.
   const day = isCall ? commsCallDay(item) : null;
@@ -410,9 +438,12 @@ export function readCommsRow(
   const at = lastActivityOf(item, channelGroup === 'Calls');
   const waits = next === 'you' ? waitingSince ?? item.lastInboundAt ?? at : null;
   const account = item.linkedReply?.from ?? /^email:([^:]+@[^:]+)/.exec(item.conversationKey ?? '')?.[1] ?? null;
-  const name = group?.startsWith('Slack:') ? flat(item.subject) || commsDisplayName(item.contact) : commsDisplayName(item.contact);
+  const plainSubject = plainText(item.subject);
+  const name = group?.startsWith('Slack:') ? clipLine(plainSubject, NAME_CHARS) || commsDisplayName(item.contact)
+    : channelGroup === 'Calls' ? callDisplayName(item.contact)
+    : commsDisplayName(item.contact);
   const directChat = !group && !isDraft && channelGroup === 'Slack' && item.conversationKey ? item.conversationKey : null;
-  const subject = flat(item.subject).replace(/ · \d{4}-\d{2}-\d{2}$/, '').replace(/ \(group\)$/, '');
+  const subject = plainSubject.replace(/ · \d{4}-\d{2}-\d{2}$/, '').replace(/ \(group\)$/, '');
   // A mail whose sender could not be read is filed under the title of its log, which names nobody.
   const isMail = item.conversationKey?.startsWith('email:');
   const sender = isMail ? mailSender(item.conversationKey!) : null;

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { lastMoveAt, moveCards, noticesWithRoom, openCardsWith, prioritizeCard, sayAnswered, sayMoved, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { lastMoveAt, moveCards, noticesWithRoom, openAgain, openCardsWith, prioritizeCard, sayAnswered, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -56,7 +56,8 @@ function serve(...cards: InboxCard[]) {
       for (const entry of body.entries ?? []) {
         const now = kept.get(entry.id);
         const { status, snoozedUntil, resolvedAt, resolutionNote } = entry;
-        const same = now?.status === entry.expectedStatus && now?.snoozedUntil === entry.expectedSnoozedUntil &&
+        const same = now?.status === entry.expectedStatus &&
+          (entry.expectedSnoozedUntil === undefined || now?.snoozedUntil === entry.expectedSnoozedUntil) &&
           (entry.expectedResolutionNote === undefined || now?.resolutionNote === entry.expectedResolutionNote) &&
           (entry.expectedAskMessageId === undefined || now?.askMessageId === entry.expectedAskMessageId);
         if (same) change(entry.id, { status, snoozedUntil, resolvedAt, resolutionNote });
@@ -485,6 +486,50 @@ describe('several cards', () => {
   });
 });
 
+describe('cards that closed by themselves', () => {
+  const REPLACED = { status: 'done', resolutionNote: 'asked_again_later', resolvedAt: '2026-12-24T04:00:00.000Z' } as const;
+  /** What an entry of Recent activity keeps about a card. */
+  const kept = (id: string, before: Partial<CardStateSnapshot> = {}): CardStateSnapshot => ({
+    id, status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: 'done', expectedResolutionNote: 'asked_again_later', ...before,
+  });
+
+  it('come back from Recent activity, and a single one opens', async () => {
+    const cards = [card('a', REPLACED), card('b', REPLACED), card('c', REPLACED)];
+    const dusk = serve(...cards);
+    await openAgain([kept('a')], cards, show);
+    expect(dusk.card('a')).toMatchObject({ status: 'open', resolvedAt: null, resolutionNote: null });
+    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
+    expect(opened.mock.calls).toEqual([['a']]);
+
+    await openAgain([kept('b'), kept('c')], cards, show);
+    expect([dusk.card('b').status, dusk.card('c').status]).toEqual(['open', 'open']);
+    expect(notices()[0]).toBe('2 cards back in Open');
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it('stay when something else happened to them since', async () => {
+    const cards = [card('a', REPLACED), card('b', { ...REPLACED, resolutionNote: 'answered_in_t3' })];
+    const dusk = serve(...cards);
+    await openAgain([kept('a'), kept('b')], cards, show);
+    expect(notices()).toEqual(['1 of 2 cards back in Open | The others have changed since, so they stay as they are.']);
+    await openAgain([kept('b')], cards, show);
+    expect(notices()[0]).toBe('Not taken back | Pick a colour for b | This card has changed since, so it stays as it is.');
+    expect(dusk.card('b').status).toBe('done');
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it('are asked for again when nothing answers', async () => {
+    const cards = [card('a', REPLACED)];
+    const dusk = serve(...cards);
+    dusk.trouble.push('down');
+    await openAgain([kept('a')], cards, show);
+    expect(notices()).toEqual(['Not taken back | Pick a colour for a | Dusk does not answer. | Try again']);
+    await press();
+    expect(dusk.card('a').status).toBe('open');
+    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
+  });
+});
+
 describe('a card that a reply is on its way to', () => {
   it('stays open until that is through, alone and among others', async () => {
     const dusk = serve(card('a'), card('b'), card('c'));
@@ -528,7 +573,9 @@ describe('a card that the words of the person closed', () => {
   it('is told with those words also when the card keeps something else, as one about a sign-in does, and with the first of many', () => {
     sayAnswered([closed('a', 'I am **signed in**', 'operator_confirmed')], show);
     sayAnswered([closed('b', 'ja '.repeat(80))], show);
+    sayAnswered([closed('c', 'Move the standup to Tuesday too.')], show);
     expect(notices()).toEqual([
+      'Your answer closed this card | Pick a colour for c | You wrote “Move the standup to Tuesday too.” | Undo',
       `Your answer closed this card | Pick a colour for b | You wrote “${'ja '.repeat(46)}j…”. | Undo`,
       'Your answer closed this card | Pick a colour for a | You wrote “I am signed in”. | Undo',
     ]);
@@ -546,48 +593,6 @@ describe('a card that the words of the person closed', () => {
     expect(notices()).toEqual(['Your answers closed 2 cards | Undo']);
     await pressZ();
     expect([dusk.card('a').status, dusk.card('b').status]).toEqual(['open', 'open']);
-  });
-});
-
-describe('a card that moved because the words on it asked for that', () => {
-  const MONDAY = new Date(2026, 11, 28, 9, 0).toISOString();
-  const LEFT = 'The tasks stay as they are in Linear.';
-  const back = (to: CardStatus, until: string | null = null): CardStateSnapshot => ({
-    id: 'a', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: to, expectedSnoozedUntil: until, expectedResolutionNote: 'asked',
-  });
-  const page = () => ({ cards: [card('a')], workspaces: [], rules: [] }) as unknown as DashboardSnapshot;
-
-  it('is told like one that a press moved, with what became of the rest, and Undo brings it back', async () => {
-    const dusk = serve(card('a', { status: 'snoozed', snoozedUntil: MONDAY, resolutionNote: 'asked' }));
-    sayMoved(card('a'), { back: back('snoozed', MONDAY), priority: null }, page(), show, LEFT);
-    expect(notices()).toEqual([`Snoozed until Monday at 09:00 | Pick a colour for a | ${LEFT} | Undo`]);
-    await press();
-    expect(dusk.card('a')).toMatchObject({ status: 'open', snoozedUntil: null });
-    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
-  });
-
-  it('comes back with the key Z too, and offers what a hidden card offers', async () => {
-    const dusk = serve(card('a', { status: 'hidden', resolutionNote: 'asked' }));
-    sayMoved(card('a'), { back: back('hidden'), priority: null }, page(), show);
-    expect(notices()).toEqual(['Hidden | Pick a colour for a | Always hide this thread | Undo']);
-    await pressZ();
-    expect(dusk.card('a').status).toBe('open');
-  });
-
-  it('has its new priority in the same notice, and none to take back when that was all', () => {
-    serve(card('a'));
-    sayMoved(card('a'), { back: back('snoozed', MONDAY), priority: 'high' }, page(), show, LEFT);
-    sayMoved(card('a'), { back: null, priority: 'low' }, page(), show, 'An agent works on the rest.');
-    expect(notices()).toEqual([
-      'Priority is now low | Pick a colour for a | An agent works on the rest.',
-      `Snoozed until Monday at 09:00 | Pick a colour for a | Priority is now high. ${LEFT} | Undo`,
-    ]);
-  });
-
-  it('says so when nothing moved, because it had changed or the time was over', () => {
-    serve(card('a'));
-    sayMoved(card('a'), { back: null, priority: null }, page(), show, LEFT);
-    expect(notices()).toEqual(['This card stays here | Pick a colour for a | It has changed since, or the time you named is over.']);
   });
 });
 
@@ -728,6 +733,18 @@ describe('the notices', () => {
     dusk.change('a', { priority: 'urgent' });
     await prioritizeCard(stale, 'urgent', show);
     expect(notices()[0]).toBe('Priority is now urgent | Pick a colour for a');
+  });
+
+  it('name the tracker and the group when a choice holds for later cards of due tasks', async () => {
+    const due = card('d', { kind: 'tracker_triage', title: '25 tracker items due (19 overdue)', summary: 'OPS-1: Renew the certificate', threadId: null, sender: 'Plane', workspace: 'work', groupId: 'northwind' });
+    const dusk = serve(due);
+    await prioritizeCard(due, 'low', show);
+    expect(notices()[0]).toBe('Priority is now low | OPS-1: Renew the certificate | Remembered for cards from Plane in Northwind.');
+    await moveCards([dusk.card('d')], 'hidden', { show });
+    expect(notices()[0]).toBe('Hidden | OPS-1: Renew the certificate | Always hide cards from Plane in Northwind | Undo');
+    await accept();
+    expect(dusk.asked.at(-1)).toMatchObject({ path: '/api/rules', ruleType: 'suppress', matchField: 'due_tasks', matchValue: 'Plane', workspace: null, groupId: 'northwind' });
+    expect(notices()[0]).toBe('Hidden from now on | OPS-1: Renew the certificate | Later cards from Plane in Northwind go to Closed. The rule is in Settings. | Undo');
   });
 });
 

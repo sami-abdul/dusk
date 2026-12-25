@@ -5,9 +5,10 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 /* What scripts/mac-check can get wrong without a Mac: the README it follows, its parts and its answer. */
 
@@ -18,8 +19,10 @@ const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
 const { download, insist, installWith, typeLines } = await load('outside.mjs');
-const { openPage, realFaults } = await load('browsers.mjs');
+const { goToStep, openPage, realFaults, walkSetup } = await load('browsers.mjs');
 const { allBack, closes, Report } = await load('report.mjs');
+const { lookAtScreen } = await load('screen.mjs');
+const { chatsFile, writeChats } = await load('whatsapp-file.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
@@ -296,6 +299,41 @@ describe('the parts of the Mac check', () => {
     fs.rmSync(folder, { recursive: true });
   });
 
+  it('look at the screen once more when it gave no picture', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-screen-'));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      fs.rmSync(folder, { recursive: true });
+    });
+    const program = (name: string, lines: string) => fs.writeFileSync(path.join(folder, name), `#!/bin/sh\n${lines}\n`, { mode: 0o755 });
+    // The command of macOS fails the first time, and the program that reads the words is there already.
+    program('screencapture', `[ -e '${folder}/tried' ] && echo 'a picture' > "$4" && exit\ntouch '${folder}/tried'\necho 'could not create image from display' >&2\nexit 1`);
+    program('screen', `echo '{"codes":0,"words":[{"text":"Allow"},{"text":"downloads?"}]}' > "$2"`);
+    vi.stubEnv('PATH', `${folder}:${process.env.PATH}`);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const kept = path.join(folder, 'kept.jpg');
+    expect(lookAtScreen(kept, { temp: folder, pauseMs: 1 }).text).toBe('Allow\ndownloads?');
+    expect(fs.readFileSync(kept, 'utf8')).toBe('a picture\n');
+    expect(log.mock.calls).toEqual([[expect.stringContaining('could not create image from display')]]);
+  });
+
+  it('never leave the chats of WhatsApp open for a moment when nobody may read them yet', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-chats-'));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true });
+    });
+    // Both programs of macOS take their time. Each notes whether the file is there while it works.
+    const note = `[ ! -e '${chatsFile(home)}' ] || touch '${home}/seen'`;
+    fs.writeFileSync(path.join(home, 'sqlite3'), `#!/bin/sh\n${note}\necho made-up >> "$1"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(home, 'plutil'), `#!/bin/sh\n${note}\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${home}:${process.env.PATH}`);
+    expect(writeChats(home, { locked: true })).toBe(false);
+    expect(fs.statSync(chatsFile(home)).mode & 0o777).toBe(0);
+    expect(fs.existsSync(path.join(home, 'seen'))).toBe(false);
+  });
+
   it('go on when a program they ask goes away at that moment', () => {
     // Node.js 24 before 24.23 ends with an error then, because on a Mac this throws in the middle of `fetch`.
     // Later ones take it from there themselves, so the script also calls it by hand.
@@ -322,5 +360,250 @@ describe('the parts of the Mac check', () => {
     expect(JSON.parse(/^machines=(.*)$/m.exec(plan('readme', 'macos-26'))![1])).toEqual([{ name: 'readme', mac: 'macos-26', parts: 'readme' }]);
     const wrong = spawnSync(process.execPath, [path.join(folder, 'plan.mjs'), 'toaster'], { encoding: 'utf8', env: {} });
     expect(wrong).toMatchObject({ status: 2, stderr: expect.stringContaining('no part named toaster') });
+  });
+
+  it('walks past step 2 without T3 via Go on without T3, and picks a signed-out plan after step 2 moves on by itself', async () => {
+    /** Minimal Playwright page stand-in backed by a live screen state. */
+    type Screen = {
+      onboarding: boolean;
+      step: string | null;
+      title: string;
+      missing?: 'get' | 'open' | 'opening';
+      without?: string;
+      main: { text: string; disabled?: boolean; busy?: boolean };
+      looking?: boolean;
+      tidying?: { busy: boolean; picked: boolean; signedOutOnly?: boolean };
+      service?: boolean;
+      onClick: (which: 'main' | 'without' | 'anyway') => void;
+    };
+    const makePage = (get: () => Screen) => {
+      const fakeDoc = () => {
+        const s = get();
+        const attrs = (map: Record<string, string | null | undefined>) => ({
+          getAttribute: (name: string) => map[name] ?? null,
+        });
+        const stepEl = s.step ? {
+          ...attrs({ 'data-onb-step': s.step }),
+          querySelector: (sel: string) => {
+            if (sel === '[data-onb-missing]') return s.missing ? attrs({ 'data-onb-missing': s.missing }) : null;
+            if (sel === ':is([aria-busy="true"], [data-onb-looking])') {
+              return s.main.busy || s.looking || s.tidying?.busy ? {} : null;
+            }
+            return null;
+          },
+        } : null;
+        return {
+          querySelector: (sel: string) => {
+            if (sel === '[data-onboarding]') return s.onboarding ? {} : null;
+            if (sel === '[data-onb-step]') return stepEl;
+            if (sel === '[data-onb-step] :is([data-onb-continue], [data-onb-finish])') {
+              return s.step ? {
+                innerText: s.main.text,
+                disabled: Boolean(s.main.disabled),
+                getAttribute: (name: string) => (name === 'aria-disabled' && s.main.disabled ? 'true' : null),
+              } : null;
+            }
+            return null;
+          },
+        };
+      };
+      const countOf = (sel: string) => {
+        const s = get();
+        if (sel === '[data-onboarding]') return s.onboarding ? 1 : 0;
+        if (sel === '[data-onb-step]') return s.step ? 1 : 0;
+        if (sel === '[data-onb-step] [data-onb-without]') return s.step && s.without ? 1 : 0;
+        if (sel === '[data-onb-step] [data-onb-missing]') return s.step && s.missing ? 1 : 0;
+        if (sel === '[data-onb-tidying]') return s.tidying ? 1 : 0;
+        if (sel === '[data-onb-tidying][aria-busy="false"]') return s.tidying && !s.tidying.busy ? 1 : 0;
+        if (sel === '[data-plan][aria-checked="true"]') return s.tidying?.picked ? 1 : 0;
+        if (sel === '[data-plan]:not([aria-disabled="true"])') return s.tidying && !s.tidying.signedOutOnly ? 1 : 0;
+        if (sel === '[data-plan-anyway]') return s.tidying?.signedOutOnly && !s.tidying.picked ? 1 : 0;
+        if (sel === '[data-onb-service]') return s.service ? 1 : 0;
+        return 0;
+      };
+      const loc = (sel: string) => ({
+        count: async () => countOf(sel),
+        first: () => loc(sel),
+        getAttribute: async (attr: string) => (sel === '[data-onb-step]' && attr === 'data-onb-step' ? get().step : null),
+        innerText: async () => {
+          const s = get();
+          if (sel === '[data-onb-step] [data-onb-without]') return s.without ?? '';
+          if (sel === '[data-onb-step] :is([data-onb-continue], [data-onb-finish])') return s.main.text;
+          if (sel.startsWith('#onb-title-')) return s.title;
+          return `${s.title}\n${s.main.text}`;
+        },
+        waitFor: async () => {
+          const deadline = Date.now() + 200;
+          while (countOf(sel) === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2));
+          if (countOf(sel) === 0) throw new Error(`timeout waiting for ${sel}`);
+        },
+        click: async () => {
+          const s = get();
+          if (sel === '[data-onb-step] [data-onb-without]') return s.onClick('without');
+          if (sel === '[data-plan-anyway]') return s.onClick('anyway');
+          if (s.main.disabled) throw new Error(`disabled button: ${s.main.text}`);
+          s.onClick('main');
+        },
+      });
+      return {
+        goto: async () => {},
+        locator: loc,
+        waitForTimeout: async (ms: number) => { await new Promise((r) => setTimeout(r, ms)); },
+        evaluate: async <T,>(fn: () => T) => {
+          const prev = (globalThis as { document?: unknown }).document;
+          (globalThis as { document?: unknown }).document = fakeDoc();
+          try { return fn(); } finally { (globalThis as { document?: unknown }).document = prev; }
+        },
+        waitForFunction: async <T, A>(fn: (arg: A) => T, arg: A, { timeout = 200 } = {}) => {
+          const deadline = Date.now() + Math.min(timeout, 250);
+          for (;;) {
+            const prev = (globalThis as { document?: unknown }).document;
+            (globalThis as { document?: unknown }).document = fakeDoc();
+            let value: T;
+            try { value = fn(arg); } finally { (globalThis as { document?: unknown }).document = prev; }
+            if (value) return { jsonValue: async () => value };
+            if (Date.now() >= deadline) throw new Error('waitForFunction timeout');
+            await new Promise((r) => setTimeout(r, 2));
+          }
+        },
+      };
+    };
+
+    // 1. Without T3 (both `get` and `open` with aria-busy), walkSetup and goToStep use "Go on without T3".
+    for (const missing of ['get', 'open'] as const) {
+      const clicked: string[] = [];
+      let screen: Screen = {
+        onboarding: true, step: '2', title: missing === 'get' ? 'Get T3 Code first' : 'Open T3 Code once',
+        missing, without: 'Go on without T3',
+        main: { text: missing === 'get' ? 'Get T3 Code' : 'Waiting for T3 Code…', disabled: missing === 'open', busy: missing === 'open' },
+        onClick(which) {
+          clicked.push(which);
+          if (which === 'without') {
+            screen = {
+              onboarding: true, step: '4', title: 'Connect your tools', service: true, main: { text: 'Finish' },
+              onClick() { screen = { ...screen, onboarding: false, step: null }; },
+            };
+          } else {
+            screen = { ...screen, main: { text: 'Waiting for T3 Code…', disabled: true, busy: true } };
+          }
+        },
+      };
+      const seen = await walkSetup(makePage(() => screen), { shot: async () => {}, settleMs: 1, autoAdvanceMs: 20 });
+      expect(clicked).toEqual(['without']);
+      expect(seen.map((one: { step: string; button: string }) => [one.step, one.button])).toEqual([['2', 'Go on without T3'], ['4', 'Finish']]);
+
+      // goToStep reaches [data-onb-service] without hanging on Get T3 Code or Waiting for T3 Code.
+      let toolsScreen: Screen = {
+        onboarding: true, step: '2', title: 'Get T3 Code first', missing, without: 'Go on without T3',
+        main: { text: missing === 'get' ? 'Get T3 Code' : 'Waiting for T3 Code…', disabled: missing === 'open', busy: missing === 'open' },
+        onClick(which) {
+          if (which === 'without') toolsScreen = { onboarding: true, step: '4', title: 'Tools', service: true, main: { text: 'Continue' }, onClick() {} };
+        },
+      };
+      await goToStep(makePage(() => toolsScreen), 'http://127.0.0.1:8470', '[data-onb-service]', { settleMs: 1 });
+      expect(toolsScreen.step).toBe('4');
+    }
+
+    // 2. Step 2 pairs and changes to "Continue" before auto-advancing to step 3 (signed-out plan with "Pick it anyway").
+    const picked: string[] = [];
+    let autoScreen: Screen = {
+      onboarding: true, step: '2', title: 'Connect your T3', main: { text: 'Connect this device' },
+      onClick() {
+        // Button updates to Continue while step 2 is still mounted; auto-advance moves to step 3 a moment later.
+        autoScreen = { ...autoScreen, main: { text: 'Continue' } };
+        setTimeout(() => {
+          autoScreen = {
+            onboarding: true, step: '3', title: 'Let Dusk tidy up',
+            tidying: { busy: false, picked: false, signedOutOnly: true },
+            main: { text: 'Pick a plan first', disabled: true },
+            onClick(which) {
+              if (which === 'anyway') {
+                picked.push('anyway');
+                autoScreen = {
+                  ...autoScreen,
+                  tidying: { busy: false, picked: true, signedOutOnly: true },
+                  main: { text: 'Tidy with Claude', disabled: false },
+                };
+              } else {
+                picked.push(autoScreen.main.text);
+                autoScreen = { ...autoScreen, onboarding: false, step: null };
+              }
+            },
+          };
+        }, 15);
+      },
+    };
+    const seen = await walkSetup(makePage(() => autoScreen), { shot: async () => {}, settleMs: 1, autoAdvanceMs: 80 });
+    expect(picked).toEqual(['anyway', 'Tidy with Claude']);
+    expect(seen.map((one: { step: string; button: string }) => [one.step, one.button])).toEqual([
+      ['2', 'Connect this device'],
+      ['3', 'Tidy with Claude'],
+    ]);
+  });
+
+  it('whatsapp-reactions-shape prints schema shapes and counts only, collapses fields >15, and never prints paths on error', async () => {
+    const { inspectWhatsAppReactions } = await import(new URL('../../../scripts/mac-check/whatsapp-reactions-shape.mjs', import.meta.url).href);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-wa-reactions-'));
+    try {
+      const dbPath = path.join(tmp, 'ChatStorage.sqlite');
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZTEXT TEXT, ZMESSAGEINFO INTEGER);
+        CREATE TABLE ZWAMESSAGEINFO (Z_PK INTEGER PRIMARY KEY, ZRECEIPTINFO BLOB);
+      `);
+      const utf8 = new TextEncoder();
+      const field = (num: number, bytes: Uint8Array) => Uint8Array.from([(num << 3) | 2, bytes.length, ...bytes]);
+      const lid = '123450000000099@lid';
+      const phone = '15550001111@s.whatsapp.net';
+      // 7.1 (other reaction: 1=key, 2=senderJid, 3=emoji) + 7.2 (own reaction: 1=key, 2=emoji)
+      const otherEntry = Uint8Array.from([...field(1, utf8.encode('3EB0A1')), ...field(2, utf8.encode(lid)), ...field(3, utf8.encode('🔥'))]);
+      const ownEntry = Uint8Array.from([...field(1, utf8.encode('3EB0A2')), ...field(2, utf8.encode('👍'))]);
+      // Extra outer field 20 must collapse to "other:w2" (never spelling out ASCII bytes)
+      const varintTag20 = Uint8Array.from([((20 << 3) | 2) & 0x7f | 0x80, (20 << 3) >> 7, 4, 0x30, 0x61, 0x30, 0x62]);
+      const blob1 = Uint8Array.from([...field(7, Uint8Array.from([...field(1, otherEntry), ...field(2, ownEntry)])), ...varintTag20]);
+      // Field 7.2 holding arbitrary ASCII text "0a0b" must NOT leak decoded inner bytes
+      const badOwn = field(7, field(2, Uint8Array.from([...field(2, utf8.encode('0a0b'))])));
+      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (1, ?)').run(blob1);
+      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(badOwn);
+      db.prepare('INSERT INTO ZWAMESSAGE VALUES (1, ?, 1)').run('Secret project note');
+      db.prepare('INSERT INTO ZWAMESSAGE VALUES (2, ?, 2)').run(`Dana Reyes ${phone}`);
+      db.close();
+
+      const report = inspectWhatsAppReactions(dbPath, 100);
+      const serialized = JSON.stringify(report);
+      expect(report.ok).toBe(true);
+      expect(report.schema.joinMode).toBe('ZWAMESSAGE.ZMESSAGEINFO=ZWAMESSAGEINFO.Z_PK');
+      expect(report.counts).toMatchObject({
+        messagesScanned: 2,
+        nonEmptyBlobs: 2,
+        validProtobufBlobs: 2,
+        blobsWithField7Bytes: 2,
+        field7EntriesTotal: 3,
+      });
+      expect(report.outerFieldWireTypes['other:w2']).toBe(1);
+      expect(report.outerFieldWireTypes['20:w2']).toBeUndefined();
+      expect(report.field7EntryKinds).toEqual({ '7.1_other_emoji': 1, '7.2_own_emoji': 1, unexpected: 1 });
+      expect(report.field7SenderKinds).toEqual({ lid: 1 });
+      expect(serialized).not.toContain('Secret');
+      expect(serialized).not.toContain('Dana Reyes');
+      expect(serialized).not.toContain('123450000000099');
+      expect(serialized).not.toContain('15550001111');
+      expect(serialized).not.toContain('🔥');
+      expect(serialized).not.toContain('👍');
+      expect(serialized).not.toContain('0a0b');
+      expect(serialized).not.toContain('6:w0');
+
+      // On a corrupt/unreadable file, returns fixed { ok: false, reason: 'cannot_read' } with zero paths
+      const badFile = path.join(tmp, 'DanaPrivateFolder', 'broken.sqlite');
+      fs.mkdirSync(path.dirname(badFile), { recursive: true });
+      fs.writeFileSync(badFile, 'not a sqlite file');
+      const errOut = spawnSync(process.execPath, [path.join(folder, 'whatsapp-reactions-shape.mjs'), badFile], { encoding: 'utf8' });
+      expect(errOut.status).toBe(1);
+      expect(JSON.parse(errOut.stdout)).toEqual({ ok: false, reason: 'cannot_read' });
+      expect(errOut.stdout + errOut.stderr).not.toContain('DanaPrivateFolder');
+      expect(errOut.stdout + errOut.stderr).not.toContain(tmp);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

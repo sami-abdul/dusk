@@ -137,6 +137,16 @@ add('High pill on active surface row', '--u-high-ink', ['--surface', '--active',
 add('Normal pill on active surface row', '--u-normal-ink', ['--surface', '--active', '--u-normal-soft']);
 add('Low pill on active surface row', '--u-low-ink', ['--surface', '--active', '--u-low-soft']);
 
+// What an agent finished, on the Workstreams page. The highlight of the mouse lies under its row, and a chosen one has the wash twice
+for (const layers of [['--done-soft'], ['--hover', '--done-soft'], ['--done-soft', '--done-soft']]) {
+  for (const ink of ['--ink', '--ink-secondary']) add(`${ink} of finished work`, ink, ['--surface', ...layers]);
+}
+add('Done, its number and Looks good', '--on-done', ['--done']);
+
+// When the person is needed next: in a row under the mouse, and in the line over the list, which has the wash of the brand
+for (const ink of ['--brand-ink', '--u-urgent-ink']) add(`${ink} of a day in a row under the mouse`, ink, ['--surface', '--hover']);
+for (const ink of ['--ink', '--ink-secondary', '--u-urgent-ink']) add(`${ink} in the line over the list`, ink, ['--surface', '--brand-soft']);
+
 // Buttons
 add('primary button label', '--primary-foreground', ['--primary']);
 add('brand button label', '--on-brand', ['--brand']);

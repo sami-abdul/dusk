@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
 import {
-  CLIENTS, COMMAND, ENTRY, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
+  CLIENTS, COMMAND, ENTRY, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SECRET, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
   messageStep, settingsItem, threadItem, threadRead, type AgentStep,
 } from './t3-contract.js';
 
@@ -473,7 +473,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     held.told = { ...fields, latestVisibleMessage: null };
     held.place = 'list';
     if (fields.latestVisibleMessage) putMessage(held, fields.latestVisibleMessage);
-    if (fields.pendingRuntimeRequest) held.requests = put(held.requests, { status: 'pending', ...fields.pendingRuntimeRequest });
+    // What T3's own card asks for is an entry of the thread and no request, though the list names it as one.
+    const asks = fields.pendingRuntimeRequest;
+    if (asks && !asks.userOnly) held.requests = put(held.requests, { status: 'pending', ...asks });
     const id = latestTurn(held);
     if (id) {
       const { status = 'completed', updatedAt, latestRunStartedAt, latestRunCompletedAt } = fields;
@@ -650,6 +652,13 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         whole(before);
         happened(held, 'message.updated', { id: messages.at(-1), role: 'assistant', text: step.say, streaming: true, createdAt: at, updatedAt: at });
         whole(before);
+      } else if ('tool' in step) {
+        const at = next(held);
+        const entry = { ...step.input, id: `card:${id}:${steps.length}`, type: 'secret_request', runId: id, title: step.input.label, status: 'waiting',
+          secretStatus: 'pending', startedAt: at, completedAt: null, updatedAt: at };
+        happened(held, 'turn-item.updated', entry);
+        inList(held, at, { pendingRuntimeRequest: { id: entry.id, kind: 'user_input', createdAt: at, blocking: true, userOnly: true } });
+        await new Promise<void>((resolve) => { goesOn.set(entry.id, resolve); });
       } else {
         const { question, options, then } = step.ask;
         const request = { id: `question:${id}`, kind: 'user_input', createdAt: next(held) };
@@ -687,6 +696,29 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (form) happened(held, 'turn-item.updated', { id: form.id, status: 'completed', questionAnswer: { requestId, answers } });
     inList(held, resolvedAt, { pendingRuntimeRequest: null, ...(form && { latestUserMessageAt: resolvedAt, latestUserAuthoredMessageAt: resolvedAt }) });
     goesOn.get(requestId)?.();
+  }
+
+  /** A person gives what an agent asks for on T3's own card, or declines. T3 says which of the two it was, and nothing of what they gave. */
+  function save({ threadId, turnItemId, answer }: Fields): object {
+    // This refusal has a name and no words.
+    const refused = (reason: string) => fail('SecretRequestError', { reason, message: undefined });
+    const held = threads.get(threadId);
+    if (!held) return refused('load_failed');
+    const entry = held.entries.find(({ id, type }) => id === turnItemId && type === 'secret_request');
+    if (!entry) return refused('not_found');
+    if (entry.secretStatus !== 'pending') return refused('already_answered');
+    const saved = answer.type === 'save';
+    if (saved) {
+      const { fields } = entry;
+      const names = Object.keys(answer.values ?? {});
+      const all = fields?.every(({ name, optional }: Fields) => optional || names.includes(name)) && names.every((name) => fields.some((one: Fields) => one.name === name));
+      if (fields ? !names.length || !all : answer.secret === undefined) return refused('fields_mismatch');
+    }
+    const at = next(held);
+    happened(held, 'turn-item.updated', { id: turnItemId, status: saved ? 'completed' : 'cancelled', secretStatus: saved ? 'saved' : 'declined', completedAt: at, updatedAt: at });
+    inList(held, at, { pendingRuntimeRequest: null });
+    goesOn.get(turnItemId)?.();
+    return { _tag: 'Success' };
   }
 
   /** T3's answer to a request about its links, as the asking session may see them. */
@@ -854,7 +886,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       state.calls.push(tag);
       if (!knows(tag)) return exit(die('Unknown request tag: ' + tag));
       for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [ENTRY]: ['threadId', 'itemId'], [FOLDER]: ['cwd'],
-        [COMMAND]: ['commandId', 'threadId', ...(payload.type === RESPOND ? ['requestId'] : ['messageId', 'text'])],
+        [COMMAND]: ['commandId', 'threadId', ...(payload.type === RESPOND ? ['requestId'] : ['messageId', 'text'])], [SECRET]: ['threadId', 'turnItemId'],
         [LAUNCH]: ['commandId', 'projectId', 'title', 'runtimeMode', 'interactionMode'], 'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
         if (typeof payload[field] === 'string') continue;
         return exit(die(`${field in payload ? `Expected string, got ${payload[field]}` : 'Missing key'}\n  at ["${field}"]`));
@@ -906,6 +938,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         if (loses === 'reason' || loses === 'words') return exit(fail('OrchestrationV2ThreadLaunchError', { message: 'Failed to launch thread' }));
         return answer && !loses ? exit(answer) : client.terminate();
       }
+      if (tag === SECRET) return exit(save(payload));
       const { threadId } = payload;
       if (threadId && !['list', 'archived'].includes(threads.get(threadId)?.place ?? '')) {
         return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId }));

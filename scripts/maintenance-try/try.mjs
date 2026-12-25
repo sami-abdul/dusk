@@ -68,7 +68,7 @@ function handsFor(but) {
   return [
     new CardsHand({ cards: () => cards, places: () => ({ place }) => place }),
     new WorkstreamsHand({ found: { inspect: () => state } }),
-    new ItselfHand({ remembered: { all: () => Object.entries(REMEMBERED).map(([id, text]) => ({ id, text })) } }),
+    new ItselfHand({ remembered: { all: () => Object.entries(REMEMBERED).map(([id, text]) => ({ id, text })) }, namesHidden: () => () => false }),
   ];
 }
 

@@ -5,7 +5,7 @@ import { cardToastRef, type ToastOffer } from './cardToast';
 import { capital, excerptOf, plannedWords } from './comms-words';
 import { nextOf } from './outgoing';
 import { cameFrom, fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
-import type { CardMoved, CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
+import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
 
 /**
  * What a person does with cards apart from answering them: Done, Snooze, Hide, Reopen and Priority, for one
@@ -128,10 +128,6 @@ const wayBack = (card: InboxCard, now: Standing): CardStateSnapshot => ({
 /** "Marked done", "2 cards marked done", "200 of 300 cards marked done". */
 const said = (words: string, total: number, some = total) =>
   total === 1 ? capital(words) : `${some === total ? '' : `${some} of `}${total} cards ${words}`;
-
-const movedWords = (to: CardStatus, until?: string | null) =>
-  MOVED[to] + (until ? ` until ${plannedWords(until, Date.now()).replace('today at ', '')}` : '');
-const rankedWords = (priority: Priority) => `Priority is now ${priority}`;
 
 interface Notice {
   card?: InboxCard;
@@ -274,7 +270,8 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
     sayFailed(id, said(`not ${MOVED[to]}`, cards.length), failed, () => moveCards(cards, to, move, id), card);
     return;
   }
-  say(id, said(movedWords(to, snoozedUntil), cards.length + staying, step.total), {
+  const until = snoozedUntil ? ` until ${plannedWords(snoozedUntil, Date.now()).replace('today at ', '')}` : '';
+  say(id, said(MOVED[to] + until, cards.length + staying, step.total), {
     card,
     type: failed ? 'warning' : undefined,
     line: isConflict(failed) ? 'Some of the others have just changed. You see them as they are now.'
@@ -366,28 +363,13 @@ export function sayAnswered(closed: Answered[], show: Show, unsent = false): voi
   const said = excerptOf(plainWords(words), 140);
   const line = unsent ? 'What you had begun to write is still there.' : undefined;
   if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line });
-  else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”.`) });
+  else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”${/[.!?]$/.test(said) ? '' : '.'}`) });
 }
 
-/**
- * Says what the app did with a card because the person's words on it asked for that. The card comes back like one that a
- * press moved. `line` says what became of the rest of the words.
- */
-export function sayMoved(card: InboxCard, { back, priority }: CardMoved, page: DashboardSnapshot, show: Show, line?: string): void {
-  const id = newId();
-  if (!back) {
-    say(id, priority ? rankedWords(priority) : 'This card stays here', {
-      card, line: priority ? line : 'It has changed since, or the time you named is over.',
-    });
-    return;
-  }
-  const step: Step = { id, at: Date.now(), card, from: back.status, staying: 0, left: [back], total: 1, back: 0, show };
-  steps = [...steps, step].slice(-KEPT);
-  const to = back.expectedStatus ?? card.status;
-  say(id, said(movedWords(to, back.expectedSnoozedUntil), 1), {
-    card, action: undo(step), offer: to === 'hidden' ? hideLater(step, card, page) : undefined,
-    line: [priority && `${rankedWords(priority)}.`, line].filter(Boolean).join(' ') || undefined,
-  });
+/** Opens again what closed by itself, and says so. `left` says how each card was and how it stands now, `cards` are those of the page. */
+export function openAgain(left: CardStateSnapshot[], cards: readonly InboxCard[], show: Show): Promise<void> {
+  const card = left.length === 1 ? cards.find(({ id }) => id === left[0].id) : undefined;
+  return takeBack({ id: newId(), at: Date.now(), card, from: left[0].status, staying: 0, left: [...left], total: left.length, back: 0, show });
 }
 
 /** Gives a card another priority and says so. */
@@ -400,12 +382,14 @@ export async function prioritizeCard(card: InboxCard, priority: Priority, show: 
 }
 
 async function rank(card: InboxCard, priority: Priority, show: Show, id: string): Promise<InboxCard> {
-  let whose = cameFrom(card) ? 'thread' : card.sender ? 'sender' : null;
+  let whose = cameFrom(card) ? 'this thread' : card.sender ? 'this sender' : null;
   let now = card;
   try {
     const { snapshot } = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
     show(snapshot);
     now = cardIn(snapshot, card.id) ?? card;
+    const target = hideTarget(card);
+    if (target?.matchField === 'due_tasks') whose = `cards ${fromWhom(target, snapshot)}`;
   } catch (err) {
     const { snapshot, trouble } = await lookAgain(err, show);
     if (!snapshot || cardIn(snapshot, card.id)?.priority !== priority) {
@@ -415,7 +399,7 @@ async function rank(card: InboxCard, priority: Priority, show: Show, id: string)
     // It may have got this priority in another way, and then nothing is remembered.
     whose = null;
   }
-  say(id, rankedWords(priority), { card, line: whose ? `Remembered for this ${whose}.` : undefined });
+  say(id, `Priority is now ${priority}`, { card, line: whose ? `Remembered for ${whose}.` : undefined });
   return now;
 }
 

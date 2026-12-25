@@ -1,20 +1,20 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CircleAlert, Moon, Sun, X } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
+import { BRAND, T3_DOWNLOAD } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-import { useMachines } from '@/hooks/use-machines';
+import { CONNECTING, useMachines } from '@/hooks/use-machines';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { useAgainWhenBack } from '@/lib/away';
-import { isConnecting, isRead } from '@/lib/machines';
+import { isAbsent, isConnecting, isRead } from '@/lib/machines';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
 import { agreedPlan } from '../tidying/plans';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
-import { connectPlan, REPLAY_PLAN } from './connect-step';
+import { connectPlan, REPLAY_PLAN, waitPlan } from './connect-step';
 import { ConnectorsStep } from './ConnectorsStep';
 import { ConnectT3Step } from './ConnectT3Step';
 import {
@@ -25,10 +25,13 @@ import {
   flowKeyIntent,
   flowReducer,
   initialFlowState,
+  isSetUp,
   newerChoices,
   preferencesPatch,
   rebasePatch,
   savedPlace,
+  screenBeside,
+  screensOf,
   startStep,
   takeNewer,
   tidyingAnswer,
@@ -60,6 +63,7 @@ import { SampleInboxStep } from './SampleInboxStep';
 import { SCENIC_SKY_STYLE } from './scenic';
 import { tidyingFootInView } from './tidying-foot';
 import { TidyingStep } from './TidyingStep';
+import { useMissingT3 } from './use-missing-t3';
 import { describeTarget, useSampleInbox } from './useSampleInbox';
 import { WorkstreamsStep } from './WorkstreamsStep';
 import './onboarding.css';
@@ -120,9 +124,9 @@ function ScreenInHistory({ onBack }: { onBack: () => unknown }) {
 }
 
 /**
- * Dusk's six-screen setup over a twilight backdrop. In a first run every choice saves as a draft
- * and "Open Dusk" commits them; Skip or Escape ends setup without changing anything. A preview
- * replays the same screens and saves nothing.
+ * Dusk's setup over a twilight backdrop: six screens, or five without a T3 on this computer. In a first run
+ * every choice saves as a draft and "Open Dusk" commits them; Skip or Escape ends setup without changing
+ * anything. A preview replays the same screens and saves nothing.
  */
 export function OnboardingFlow({
   mode,
@@ -138,7 +142,10 @@ export function OnboardingFlow({
   const touch = useTouchPrimary();
   const timeZone = useMemo(() => browserTimeZone(), []);
   const [flow, dispatch] = useReducer(flowReducer, null, () =>
-    initialFlowState(state?.preferences ?? defaultOnboardingPreferences(), startStep(state, firstRun), firstRun && state?.status === 'in_progress')
+    initialFlowState(
+      state?.preferences ?? defaultOnboardingPreferences(), startStep(state, firstRun), firstRun && state?.status === 'in_progress',
+      isSetUp(state?.environment.t3)
+    )
   );
   const demo = useSampleInbox();
 
@@ -262,8 +269,8 @@ export function OnboardingFlow({
   );
   // A screen moves on or back from itself only. While it animates out it still takes clicks, and the
   // second click of a double-click there must not skip the screen that is on its way in.
-  const next = useCallback((from: number) => void (flowRef.current.step === from && go(from + 1)), [go]);
-  const back = useCallback((from: number) => void (flowRef.current.step === from && go(from - 1)), [go]);
+  const next = useCallback((from: number) => void (flowRef.current.step === from && go(screenBeside(flowRef.current, from, 1))), [go]);
+  const back = useCallback((from: number) => void (flowRef.current.step === from && go(screenBeside(flowRef.current, from, -1))), [go]);
   // Leaving the tidying step by its button or Enter is the person's answer: the plan the button names,
   // or going on without one where there is none to pick. `tidyingAnswer` decides which, from the plans
   // on screen, for the button and for this. The consent names that plan and the T3 profile it was
@@ -389,23 +396,53 @@ export function OnboardingFlow({
   // machine it can, and setup moves on by itself once they are all connected. Nothing but the button
   // that says so goes on without one. The later screens look too, for a machine that wakes up by then.
   const machines = useMachines(flow.step >= 2);
-  const plan = firstRun ? connectPlan(machines) : REPLAY_PLAN;
-  const connectRef = useRef({ machines, plan });
-  connectRef.current = { machines, plan };
-  /** The step to open once the machines are connected that the main button is connecting, or null. */
-  const opensNext = useRef<number | null>(null);
+  const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
+  const { missing, beside, ask } = useMissingT3({ machines, t3: machines.t3 ?? state?.environment.t3, open: flow.step === 2, live: firstRun });
+  // Going on without T3 while it is still opening keeps setup on its five-step path until the person returns or connects it.
+  const [leftOpening, setLeftOpening] = useState(false);
+  useEffect(() => {
+    if (leftOpening && (flow.step <= 2 || Boolean(thisDevice?.paired))) setLeftOpening(false);
+  }, [flow.step, leftOpening, thisDevice?.paired]);
+  // The list of machines has the newest word on T3 here, and knows one that was here before and is gone from one that never
+  // was. Whatever goes on in this very moment goes by it too.
+  const hasT3 = !(missing || leftOpening) && (thisDevice ? !isAbsent(thisDevice) : isSetUp(machines.t3 ?? state?.environment.t3));
+  useEffect(() => {
+    flowRef.current = { ...flowRef.current, hasT3 };
+    dispatch({ type: 't3', hasT3 });
+  }, [hasT3]);
+  // Whoever comes back to its screen gets a list from now, because that screen goes by what it has said since.
+  const { reload: lookAgain } = machines;
+  const stepBefore = useRef(flow.step);
+  useEffect(() => {
+    if (flow.step === 2 && stepBefore.current > 2) lookAgain(true);
+    stepBefore.current = flow.step;
+  }, [flow.step, lookAgain]);
+  const plan = !firstRun ? REPLAY_PLAN : missing ? waitPlan(missing)
+    : connectPlan(beside ? { ...machines, machines: machines.machines!.filter((m) => m !== thisDevice), looking: false } : machines);
+  const connectRef = useRef({ machines, plan, missing });
+  connectRef.current = { machines, plan, missing };
+  /** Set while the main button connects machines: setup goes on once they are, to the next step or to the one that was pressed. */
+  const opensNext = useRef<{ step?: number } | null>(null);
   /** The main button, and the marker of any later step, which opens that step in place of the next one. */
-  const leaveConnect = useCallback((to = TIDYING_STEP) => {
+  const leaveConnect = useCallback((step?: number) => {
     if (flowRef.current.step !== 2) return;
-    const { machines: now, plan: { main } } = connectRef.current;
-    if (main.kind === 'connect') {
-      opensNext.current = to;
+    const { machines: now, plan: { main }, missing: noT3 } = connectRef.current;
+    // Whoever has no T3 here was on that later step without it, and is not asked for one again.
+    if (step && (noT3 || !flowRef.current.hasT3)) {
+      if (noT3?.state === 'opening') setLeftOpening(true);
+      go(step);
+    } else if (main.kind === 'get') {
+      window.open(T3_DOWNLOAD, '_blank', 'noopener,noreferrer');
+      ask();
+    } else if (main.kind === 'connect') {
+      opensNext.current = { step };
       now.connect(main.ids);
     } else if (main.kind === 'reload') now.reload();
-    else if (main.kind !== 'wait') go(to);
-  }, [go]);
-  // It runs for as long as a machine connects, also while the button already offers another one.
-  const pressEnded = plan.main.kind !== 'wait' && !machines.machines?.some(isConnecting);
+    else if (main.kind !== 'wait') go(step ?? screenBeside(flowRef.current, 2, 1));
+  }, [ask, go]);
+  // It runs for as long as a machine connects, also while the button already offers another one, or goes on without the
+  // machines that T3 here has yet to name.
+  const pressEnded = plan.main.kind !== 'wait' && !(beside && machines.looking) && !machines.machines?.some(isConnecting);
   const allConnected = plan.main.kind === 'continue';
   useEffect(() => {
     // Leaving the screen while machines connect is a choice of its own, and nothing moves after it.
@@ -413,13 +450,12 @@ export function OnboardingFlow({
     const to = opensNext.current;
     if (to === null || !pressEnded) return;
     opensNext.current = null;
-    if (allConnected) go(to);
+    if (allConnected) go(to.step ?? screenBeside(flowRef.current, 2, 1));
   }, [allConnected, flow.step, go, pressEnded]);
 
   // Start reading T3 on the connect screen, so the plans are there when the next one opens. A first run
   // whose own device is not connected waits, because its T3 has the plans. When it connects later, or
-  // again after it was away, they are read again, on whatever screen.
-  const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
+  // again after it was away, they are read again, on whatever screen. Without a T3 there are none to read.
   const connected = machines.machines ? Boolean(thisDevice && thisDevice.connection.route !== null) : null;
   const waitsForDevice = firstRun && flow.step === 2 && !(thisDevice && isRead(thisDevice));
   /** Whether this device was connected as the plans were last read. At first whether it was as setup opened. */
@@ -428,10 +464,10 @@ export function OnboardingFlow({
     const before = readWith.current ?? connected;
     const came = connected === true && !before;
     const first = flow.scan.status === 'idle';
-    const read = flow.step >= 2 && (first ? !waitsForDevice : came);
+    const read = flow.hasT3 && flow.step >= 2 && (first ? !waitsForDevice : came);
     if (connected !== null) readWith.current = connected && (read || before === true);
     if (read) void loadScan(came, !first && flow.step > 2);
-  }, [connected, flow.step, flow.scan.status, loadScan, waitsForDevice]);
+  }, [connected, flow.hasT3, flow.step, flow.scan.status, loadScan, waitsForDevice]);
   // A read that failed on an earlier screen is tried again as the tidying screen opens.
   useEffect(() => {
     if (flow.step === TIDYING_STEP && flowRef.current.scan.stale) void loadScan();
@@ -579,11 +615,15 @@ export function OnboardingFlow({
     };
   }, [go, skip, finish, leaveConnect, leaveSaved, leaveTidying]);
 
+  const screens = screensOf(flow);
+  /** How many screens lie before the open one. */
+  const before = screens.indexOf(flow.step);
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
   const agreed = agreedPlan(flow.prefs);
   const planName = agreed && (flow.scan.result?.maintenance.candidates.find((one) => one.providerInstanceId === agreed.providerInstanceId)?.displayName ?? 'Your plan');
-  // After the connect screen, a first run that went on without this device, or without its replies, says so on every screen.
-  const here = firstRun && flow.step >= 3 ? thisDevice?.connection.state : undefined;
+  // After the connect screen, a first run that went on without this device, or without its replies, says so on every
+  // screen. That there is no T3 here is no fault.
+  const here = firstRun && flow.step >= 3 && flow.hasT3 ? thisDevice?.connection.state : undefined;
   const deviceNote = here === 'read_only' ? READ_ONLY_NOTE
     : here && !['connected', 'connecting', 'off'].includes(here) ? UNPAIRED_NOTE : null;
 
@@ -596,11 +636,20 @@ export function OnboardingFlow({
       screen = (
         <ConnectT3Step
           live={firstRun}
-          machines={machines}
+          machines={beside ? { ...machines, machines: machines.machines!.map((m) => (m === thisDevice && !m.paired ? { ...m, connection: CONNECTING } : m)) } : machines}
           plan={plan}
+          missing={missing}
+          hostName={state?.environment.hostLabel}
           touch={touch}
+          onAsk={ask}
           onContinue={() => leaveConnect()}
-          onWithout={() => next(2)}
+          onWithout={() => {
+            const noT3 = connectRef.current.missing;
+            if (!noT3) return next(2);
+            if (flowRef.current.step !== 2) return;
+            if (noT3.state === 'opening') setLeftOpening(true);
+            go(TOOLS_STEP);
+          }}
           onBack={() => back(2)}
         />
       );
@@ -632,6 +681,7 @@ export function OnboardingFlow({
       screen = (
         <WorkstreamsStep
           live={firstRun}
+          t3={flow.hasT3 ? 'here' : machines.machines?.some((m) => m.paired) ? 'elsewhere' : 'none'}
           planName={planName}
           touch={touch}
           saver={saver}
@@ -672,13 +722,15 @@ export function OnboardingFlow({
         style={SCENIC_SKY_STYLE}
       >
         {(fromSettings || !firstRun) && <ScreenInHistory onBack={skip} />}
-        {ONBOARDING_STEPS.slice(1, flow.step).map((s, i) => (
+        {/* One for each screen before the open one. By their number, since the screen for the plan can come in between. */}
+        {screens.slice(0, before).map((_, i) => (
           <ScreenInHistory
-            key={s.id}
+            key={i}
             onBack={() => {
+              const { step } = flowRef.current;
               // While setup is being saved, or when the screen before this one is still on its way, it stays.
-              if (finishing.current || flowRef.current.step !== i + 2) return false;
-              if (i + 2 !== WORK_STEP) return back(i + 2);
+              if (finishing.current || screensOf(flowRef.current).indexOf(step) !== i + 1) return false;
+              if (step !== WORK_STEP) return back(step);
               // What is typed there is saved first. The screen goes once that is done, and its place in the history with it.
               void leaveSaved(WORK_STEP, TOOLS_STEP);
               return false;
@@ -703,8 +755,8 @@ export function OnboardingFlow({
             </div>
             <nav className="onb-steps" aria-label="Setup steps">
               <div className="onb-dashes">
-                {ONBOARDING_STEPS.map((s, i) => {
-                  const n = i + 1;
+                {screens.map((n, i) => {
+                  const s = ONBOARDING_STEPS[n - 1];
                   return (
                     <button
                       key={s.id}
@@ -712,7 +764,7 @@ export function OnboardingFlow({
                       className="onb-dash"
                       data-onb-dash={n}
                       data-state={n === flow.step ? 'active' : n < flow.step ? 'done' : undefined}
-                      aria-label={`Step ${n}: ${s.crumb}`}
+                      aria-label={`Step ${i + 1}: ${s.crumb}`}
                       aria-current={n === flow.step ? 'step' : undefined}
                       disabled={!canOpen(flow, n) || flow.finishing}
                       // Going on from a screen does what its main button does.
@@ -724,7 +776,7 @@ export function OnboardingFlow({
                 })}
               </div>
               <span className="onb-count" data-onb-count>
-                {flow.step} of {ONBOARDING_STEP_COUNT}
+                {before + 1} of {screens.length}
               </span>
             </nav>
             <div className="onb-chrome-actions">
@@ -779,7 +831,7 @@ export function OnboardingFlow({
             </AnimatePresence>
           </div>
           <p className="sr-only" aria-live="polite">
-            Step {flow.step} of {ONBOARDING_STEP_COUNT}: {crumb}
+            Step {before + 1} of {screens.length}: {crumb}
           </p>
         </div>
       </div>

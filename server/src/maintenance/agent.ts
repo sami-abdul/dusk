@@ -8,9 +8,10 @@ import type { Store } from '../db.js';
 import { MAINTENANCE_CHANGES_MAX } from '@dusk/shared';
 import type {
   MaintenanceAgent as StartedAgent, MaintenanceAnswer, MaintenanceChange, MaintenanceChat, MaintenancePlan, MaintenanceSay, MaintenanceThing, MaintenanceUndo,
+  MaintenanceWords,
 } from '../types.js';
-import { Conversation, type Turn } from './conversation.js';
-import type { Hand, Named, Outcome } from './hand.js';
+import { Conversation, type Turn, type Work } from './conversation.js';
+import type { Hand, Named, Outcome, Thing } from './hand.js';
 import { Marks } from './marks.js';
 import { maintenancePrompt, meantBy, ROUNDS, type Meant, type Reading, type Step } from './question.js';
 
@@ -18,7 +19,7 @@ import { maintenancePrompt, meantBy, ROUNDS, type Meant, type Reading, type Step
 const BEFORE = 8;
 /** How often a question is made anew because the person changed something that it was made from. */
 const ANEW = 3;
-/** Of many things that a yes is asked for, these are named. */
+/** Of many things that a yes is asked for, so many are named for each kind of change. */
 const NAMED = 8;
 
 const YES = 'yes';
@@ -27,6 +28,8 @@ const WRONG = 'Something went wrong here. The log has more.';
 const NOTHING = 'I could make nothing of that. Say it in other words.';
 const PRESSED_ELSEWHERE = 'This question has its answer by now.';
 const EMPTIED = 'This conversation was emptied meanwhile. Your words are still in the box.';
+/** Stands where something of a hidden group could be named. */
+const LEFT_OUT = 'Left out while a group is hidden.';
 
 export interface MaintenanceDeps {
   store: Store;
@@ -34,8 +37,8 @@ export interface MaintenanceDeps {
   /** One question to the plan that the person picked. `isRight` is asked right before it goes out. */
   ask: (question: { key: string; prompt: string; signal: AbortSignal; isRight: () => boolean }) => Promise<{ data: Reading } | NotAsked>;
   plan: () => MaintenancePlan;
-  /** Names what a plan may read now. A question that was made before it changed does not go out. */
-  mayRead: () => string;
+  /** The groups that are hidden now, always in the same order. A question that was made before they changed does not go out. */
+  hidden: () => readonly string[];
   examples: () => string[];
   /** Starts an agent with tools, once for each ID. Says why none started. */
   start: (request: { id: string; words: string; task: string; about: MaintenanceThing | null }) => Promise<{ refused: string } | { title: string }>;
@@ -51,6 +54,13 @@ export interface MaintenanceDeps {
 /** Why nothing was taken. The words stay in the box then. */
 export interface NotTaken {
   refused: string;
+}
+
+/** What is hidden at one moment. */
+interface Sight {
+  groups: readonly string[];
+  /** Whether a thing stands in one of these groups. */
+  isOut: (thing: Thing) => boolean;
 }
 
 const isPromise = <T>(value: T | Promise<T>): value is Promise<T> => value instanceof Promise;
@@ -70,7 +80,7 @@ export class MaintenanceAgent {
   private readonly can: Record<string, string> = {};
   private going: { answer: string; stop: AbortController } | null = null;
   private closed = false;
-  private seen: string | null = null;
+  private last: string | null = null;
 
   constructor(private readonly deps: MaintenanceDeps) {
     this.talk = new Conversation(deps.store);
@@ -94,14 +104,43 @@ export class MaintenanceAgent {
   }
 
   chat(): MaintenanceChat {
-    const turns = this.talk.turns();
+    const [turns, sight] = [this.talk.turns(), this.sight()];
     return {
       id: this.talk.id,
       revision: this.talk.revision,
-      messages: turns.flatMap(({ words, answer }) => [words, { ...answer, agents: this.deps.started(answer.id) }]),
+      messages: turns.flatMap((turn) => this.seen(turn, sight)),
       plan: this.deps.plan(),
       examples: turns.length ? [] : this.deps.examples(),
     };
+  }
+
+  // ---- What is hidden ----
+
+  private sight(): Sight {
+    const groups = this.deps.hidden();
+    const looks = groups.length ? this.deps.hands.flatMap((hand) => hand.hidden?.() ?? []) : [];
+    return { groups, isOut: (thing) => looks.some((isOut) => isOut(thing)) };
+  }
+
+  /**
+   * A message with its answer, as far as they may be read now. Where something could name what is hidden, one sentence stands
+   * instead, until that group shows again. What was done keeps its line and its Undo.
+   */
+  private seen(turn: Turn, { groups, isOut }: Sight): [MaintenanceWords, MaintenanceAnswer] {
+    const { words, answer, work } = turn;
+    const agents = this.deps.started(answer.id);
+    const isCovered = (thing: Thing) => isOut(thing) && !(thing.kind === 'group' && work.hid.includes(thing.id));
+    const mayTell = knewNothingOf(work, groups) && !inAnswer(turn).some(isCovered);
+    return [
+      inWords(turn).some(isCovered) ? { ...words, text: LEFT_OUT, about: null } : words,
+      {
+        ...answer,
+        ...(!mayTell && { text: answer.text && LEFT_OUT, question: null, opens: [] }),
+        // A line about nothing that the app knows says what the words said.
+        done: answer.done.map((line) => ((work.things[line.id]?.length ? work.things[line.id] : inWords(turn)).some(isCovered) ? leftOut(line) : line)),
+        agents: mayTell ? agents : agents.map((agent) => ({ ...agent, title: LEFT_OUT })),
+      },
+    ];
   }
 
   // ---- What the page sends ----
@@ -112,12 +151,16 @@ export class MaintenanceAgent {
     if (chat !== this.talk.id) return { refused: EMPTIED };
     const plan = this.deps.plan();
     const asked = picks ? this.talk.turn(picks.answer) : null;
-    const option = asked?.answer.question?.open ? asked.answer.question.options.find((one) => one.id === picks!.option) : undefined;
+    // A question that names something hidden by now is not there for the person either.
+    const question = asked && this.seen(asked, this.sight())[1].question;
+    const option = question?.open ? question.options.find((one) => one.id === picks!.option) : undefined;
     if (picks && !option) return { refused: PRESSED_ELSEWHERE };
     // A yes or a no to what this agent asked itself needs no plan.
     const proposal = option ? asked!.work.proposal : null;
     if (!proposal && plan.state !== 'ready') return { refused: plan.line ?? 'No plan can answer now.' };
-    const seen = about && this.named(about);
+    const goesOn = proposal && option!.id === YES ? proposal : null;
+    const { marks } = this.picture(about);
+    const seen = about && marks.of(marks.has(about) ?? '');
     const at = new Date().toISOString();
     this.deps.store.transaction(() => {
       for (const turn of this.talk.turns()) {
@@ -129,11 +172,13 @@ export class MaintenanceAgent {
       this.talk.add({
         words: { from: 'you', id, at, text, about: seen && { ...about, name: seen.name } },
         answer: {
-          from: 'agent', id: crypto.randomUUID(), to: id, at, state: 'waits', text: proposal && option!.id === NO ? 'Nothing was changed.' : '',
-          done: [], question: null, agents: [], opens: [],
+          from: 'agent', id: crypto.randomUUID(), to: id, at, state: 'waits', text: goesOn?.say ?? (proposal ? 'Nothing was changed.' : ''),
+          done: [], question: null, agents: [], opens: goesOn?.opens ?? [],
         },
         work: {
-          about: seen && about, timeZone, todo: proposal && (option!.id === YES ? proposal : []), agent: '', undo: {}, things: {}, made: [], proposal: null,
+          about: seen && about, words: text, names: marks.named(text), told: [], hidden: [...this.deps.hidden()],
+          ...(goesOn && { about: asked!.work.about, words: asked!.work.words, told: [...asked!.work.names, ...asked!.work.told], hidden: asked!.work.hidden }),
+          timeZone, todo: proposal && (goesOn?.steps ?? []), agent: goesOn?.agent ?? '', undo: {}, things: {}, made: [], proposal: null, hid: [],
         },
       });
     });
@@ -178,10 +223,10 @@ export class MaintenanceAgent {
 
   /** To call on any news of the app. Open windows hear of it when it changes what the conversation shows. */
   noticed(): void {
-    const seen = JSON.stringify([this.deps.plan(), this.talk.turns().map(({ answer }) => this.deps.started(answer.id))]);
-    if (seen === this.seen) return;
-    const isFirst = this.seen === null;
-    this.seen = seen;
+    const seen = JSON.stringify([this.deps.plan(), this.deps.hidden(), this.talk.turns().map(({ answer }) => this.deps.started(answer.id))]);
+    if (seen === this.last) return;
+    const isFirst = this.last === null;
+    this.last = seen;
     if (!isFirst) this.shownChanged();
   }
 
@@ -253,19 +298,12 @@ export class MaintenanceAgent {
     return { marks, shown };
   }
 
-  /** A thing as the app calls it, or null when it is gone or stands in a hidden group. */
-  private named(thing: MaintenanceThing): Named | null {
-    const { marks } = this.picture(thing);
-    const id = marks.has(thing);
-    return id === null ? null : marks.of(id);
-  }
-
-  private async read({ words, work, answer }: Turn, signal: AbortSignal): Promise<Meant | { why: string }> {
+  private async read({ words, work, answer }: Turn, signal: AbortSignal): Promise<Read | { why: string }> {
     const offsetAt = (at: number) => offsetMinutesIn(work.timeZone, new Date(at)) * 60_000;
     const looked: Named[] = [];
     let anew = 0;
     for (let round = 1; ;) {
-      const mayRead = this.deps.mayRead();
+      const hidden = [...this.deps.hidden()];
       const { marks, shown } = this.picture(work.about);
       const more = Object.fromEntries(looked.flatMap((thing) => {
         const id = marks.has(thing);
@@ -277,7 +315,7 @@ export class MaintenanceAgent {
         can: this.can, offsetAt, nowMs, open: work.about && marks.has(work.about), shown, more,
         before: this.before(answer.id, marks, offsetAt), words: words.text, round,
       });
-      const got = await this.deps.ask({ key: `maintenance:${answer.id}:${round}:${anew}`, prompt, signal, isRight: () => this.deps.mayRead() === mayRead });
+      const got = await this.deps.ask({ key: `maintenance:${answer.id}:${round}:${anew}`, prompt, signal, isRight: () => String(this.deps.hidden()) === String(hidden) });
       if ('none' in got) {
         if (got.none === 'stopped' && !signal.aborted && !this.closed && anew < ANEW && this.deps.plan().state === 'ready') {
           anew += 1;
@@ -287,7 +325,7 @@ export class MaintenanceAgent {
       }
       const meant = meantBy(got.data, { can: this.can, marks, words: words.text, nowMs, offsetAt });
       const fresh = meant.look.filter(({ id }) => !(id in more));
-      if (round >= ROUNDS || !fresh.length) return meant;
+      if (round >= ROUNDS || !fresh.length) return { ...meant, hidden };
       looked.push(...fresh.map(({ thing }) => thing));
       round += 1;
     }
@@ -308,124 +346,116 @@ export class MaintenanceAgent {
     return none === 'no-room' ? `${why} Send it again later.` : 'Your plan gave no answer. Send it again.';
   }
 
-  /** Whether any hand considers this subject or destination hidden. */
-  private isHiddenThing(thing: { kind: string; id: string; within?: string } | null | undefined): boolean {
-    return Boolean(thing && this.deps.hands.some((hand) => hand.isHidden?.(thing)));
-  }
-
-  /** How many concrete changes this step would make. */
-  private stepCount(step: Step): number {
-    if (step.refused) return 0;
-    return this.hands.get(step.do)?.count?.(step) ?? Math.max(1, step.things.length);
-  }
-
-  /** The conversation before these words, with the short IDs of what it was about. */
+  /**
+   * The conversation before these words, with the short IDs of what it was about. A message that could name something hidden
+   * stays out wholly.
+   */
   private before(answerId: string, marks: Marks, offsetAt: (at: number) => number): unknown[] {
     const turns = this.talk.turns();
-    return turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).slice(-BEFORE).flatMap(({ words, answer, work }) => {
-      const visibleDone = answer.done.filter(({ id, to }) => !this.isHiddenThing(work.things[id]) && !this.isHiddenThing(work.targets?.[id]) && !this.isHiddenThing(to));
-      const hadHidden = visibleDone.length < answer.done.length
-        || this.isHiddenThing(work.about)
-        || (work.proposal?.some((step) => step.things.some((t) => this.isHiddenThing(t)) || (typeof step.to === 'object' && this.isHiddenThing(step.to))) ?? false);
-      if (hadHidden && !visibleDone.length) return [];
-      return [{
-        person: cutText(withoutLinksAndKeys(words.text), 600),
-        ...(answer.text && !hadHidden && { you: cutText(withoutLinksAndKeys(answer.text), 600) }),
-        ...(answer.question && !hadHidden && { options: answer.question.options.map(({ label }) => label) }),
-        ...(visibleDone.length && {
-          app: visibleDone.slice(0, MAINTENANCE_CHANGES_MAX).map(({ id, text, until, name, state }) => {
-            const thing = work.things[id];
-            const mark = thing && marks.has(thing);
-            return [state === 'undone' ? `Taken back: ${text}` : text, until && clockAt(until, offsetAt), name && cutText(withoutLinksAndKeys(name), 120), mark && `(${mark})`].filter(Boolean).join(' ');
-          }),
+    const { groups, isOut } = this.sight();
+    const isClear = (turn: Turn) => knewNothingOf(turn.work, groups) && !inAnswer(turn).some(isOut);
+    return turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).filter(isClear).slice(-BEFORE).map(({ words, answer, work }) => ({
+      person: cutText(withoutLinksAndKeys(words.text), 600),
+      ...(answer.text && { you: cutText(withoutLinksAndKeys(answer.text), 600) }),
+      ...(answer.question && { options: answer.question.options.map(({ label }) => label) }),
+      ...(answer.done.length && {
+        app: answer.done.slice(0, MAINTENANCE_CHANGES_MAX).map(({ id, text, until, name, state }) => {
+          const [thing] = work.things[id] ?? [];
+          const mark = thing && marks.has(thing);
+          return [state === 'undone' ? `Taken back: ${text}` : text, until && clockAt(until, offsetAt), name && cutText(withoutLinksAndKeys(name), 120), mark && `(${mark})`].filter(Boolean).join(' ');
         }),
-      }];
-    });
+      }),
+    }));
   }
 
   // ---- What the answer comes to ----
 
   /** Keeps what the answer comes to before anything of it is done. */
-  private take(turn: Turn, { say, steps, options, agent, opens }: Meant) {
-    const counts = steps.map((step) => this.stepCount(step));
-    const count = counts.reduce((sum, one) => sum + one, 0);
+  private take(turn: Turn, { say, steps: wanted, options, agent, opens, names, hidden }: Read) {
+    const whole = wanted.map((step) => this.whole(step));
+    const steps = whole.map(({ step }) => step);
+    const count = whole.reduce((sum, { changes }) => sum + changes, 0);
+    const work = { hidden, told: names };
     if (count > MAINTENANCE_CHANGES_MAX) {
-      const names = steps.flatMap(({ things, refused }) => (refused ? [] : things.map(({ name }) => `“${cutText(name, 80)}”`)));
-      const rest = names.length - NAMED;
-      const which = names.length ? ` ${names.slice(0, NAMED).join(', ')}${rest > 0 ? ` and ${rest} more` : ''}.` : '';
+      const { text, named } = inShort(steps, (at) => offsetMinutesIn(turn.work.timeZone, new Date(at)) * 60_000);
       this.save(turn, {
-        text: `That would be ${count} changes at once.${which} Nothing is changed yet.`,
+        text: `That would be ${count} changes at once. ${text} Nothing is changed yet.`,
         question: { options: [{ id: YES, label: `Yes, make all ${count}`, hint: null }, { id: NO, label: 'No, leave it', hint: null }], picked: null, open: true },
-      }, { todo: [], proposal: steps.map((step, index) => ({ ...step, confirmed: counts[index] })) });
+      }, { ...work, told: [...names, ...named], todo: [], proposal: { say, steps, agent, opens } });
       return;
     }
     this.save(turn, {
       text: say,
       question: options.length ? { options: options.map((one, index) => ({ id: `o${index + 1}`, ...one })), picked: null, open: true } : null,
-      opens: opens as MaintenanceAnswer['opens'],
-    }, { todo: steps, agent });
+      opens,
+    }, { ...work, todo: steps, agent });
+  }
+
+  /** A change with the single things that it comes to, and how many changes that makes. From here on it stays as it is. */
+  private whole(step: Step): { step: Step; changes: number } {
+    if (step.refused) return { step, changes: 0 };
+    const { things, changes } = this.hands.get(step.do)!.expand?.(step) ?? { things: step.things, changes: Math.max(1, step.things.length) };
+    return { step: { ...step, things }, changes };
   }
 
   /** Does the next change of an answer, and keeps that together with it. */
   private async doNext(id: string): Promise<void> {
-    const step = this.talk.turn(id)!.work.todo![0];
-    const resolvedTarget = (made: readonly Named[]): Named | null => {
-      if (typeof step.to !== 'string') return step.to;
-      const name = step.to.trim().toLowerCase();
-      return made.findLast((one) => one.name.trim().toLowerCase() === name) ?? null;
-    };
-    const keep = (outcomes: Outcome[], target: Named | null, carried: number) => {
+    const { todo, made } = this.talk.turn(id)!.work;
+    const step = todo![0];
+    const to = typeof step.to === 'string' ? made.findLast(({ name }) => isSameName(name, step.to as string)) ?? null : step.to;
+    const hidden = this.deps.hidden();
+    const keep = (outcomes: Outcome[]) => {
       const turn = this.talk.turn(id);
       // The conversation was emptied while it was done. What was done stays.
       if (!turn) return;
       const { work, answer } = turn;
-      const all = outcomes.map((outcome, index) => ({ outcome, thing: outcome.made ?? (outcomes.length === step.things.length ? step.things[index] : undefined), id: crypto.randomUUID() }));
-      const added = outcomes.some(({ refused }) => !refused) ? carried : 0;
-      this.save(turn, { done: [...answer.done, ...all.map(({ outcome, id: line }) => lineOf(line, outcome))] }, {
+      const lines = outcomes.map((outcome, index) => ({
+        id: crypto.randomUUID(), outcome,
+        things: [outcome.made, ...(outcomes.length === step.things.length ? [step.things[index]] : step.things), thingBehind(outcome.to), to].flatMap((thing) => thing ?? []),
+      }));
+      this.save(turn, { done: [...answer.done, ...lines.map((line) => lineOf(line.id, line.outcome))] }, {
         todo: (work.todo ?? []).slice(1),
-        undo: { ...work.undo, ...Object.fromEntries(all.flatMap(({ outcome, id: line }) => (outcome.undo === undefined || outcome.refused ? [] : [[line, { do: step.do, undo: outcome.undo }]]))) },
-        things: { ...work.things, ...Object.fromEntries(all.flatMap(({ thing, id: line }) => (thing ? [[line, thing]] : []))) },
-        ...(target && { targets: { ...(work.targets ?? {}), ...Object.fromEntries(all.map(({ id: line }) => [line, target])) } }),
-        made: [...work.made, ...outcomes.flatMap(({ made }) => made ?? [])],
-        ...(added && { doneCount: (work.doneCount ?? 0) + added }),
+        undo: { ...work.undo, ...Object.fromEntries(lines.flatMap(({ id: line, outcome: { undo, refused } }) => (undo === undefined || refused ? [] : [[line, { do: step.do, undo }]]))) },
+        things: { ...work.things, ...Object.fromEntries(lines.map(({ id: line, things }) => [line, things])) },
+        made: [...work.made, ...outcomes.flatMap((outcome) => outcome.made ?? [])],
+        hid: this.hidSince(hidden, work),
       });
     };
-    let target: Named | null = null;
-    let carried = 0;
     try {
       let later: Promise<Outcome[]> | undefined;
       this.deps.store.transaction(() => {
-        target = resolvedTarget(this.talk.turn(id)!.work.made);
-        carried = this.stepCount({ ...step, to: target });
-        const got = this.carryOut(id, step, target);
+        const got = this.carryOut(id, step, to);
         if (isPromise(got)) later = got;
-        else keep(got, target, carried);
+        else keep(got);
       });
-      if (later) keep(await later, target, carried);
+      if (later) keep(await later);
     } catch (error) {
       const why = whyNot(error);
       if (!why) this.deps.log(error);
-      keep(notDone(step, why ?? WRONG), target, 0);
+      keep(notDone(step, why ?? WRONG));
     }
     this.deps.changed();
     this.tell();
   }
 
-  private carryOut(id: string, step: Step, target: Named | null): Outcome[] | Promise<Outcome[]> {
-    const { words, work, answer } = this.talk.turn(id)!;
+  private carryOut(id: string, step: Step, to: Named | null): Outcome[] | Promise<Outcome[]> {
     if (step.refused) return notDone(step, step.refused);
-    if (typeof step.to === 'string' && step.to.trim() && !target) return notDone(step, `There is no “${step.to}”.`);
-    const used = work.doneCount ?? answer.done.filter(({ state }) => state !== 'refused').length;
-    const limit = step.confirmed ?? Math.max(0, MAINTENANCE_CHANGES_MAX - used);
-    return this.hands.get(step.do)!.carryOut({ ...step, to: target, at: step.at ? new Date(step.at) : null, words: words.text, limit });
+    if (typeof step.to === 'string' && !to) return notDone(step, `There is no “${step.to}”.`);
+    return this.hands.get(step.do)!.carryOut({ ...step, to, at: step.at ? new Date(step.at) : null, words: this.talk.turn(id)!.work.words });
+  }
+
+  /** The groups that a message hid itself, with those that were not hidden before its last change. */
+  private hidSince(before: readonly string[], { hid }: Work): string[] {
+    return [...new Set([...hid, ...this.deps.hidden().filter((group) => !before.includes(group))])];
   }
 
   private async takeBack(answerId: string, line: string): Promise<void> {
     const undo = this.talk.turn(answerId)?.work.undo[line];
+    const hidden = this.deps.hidden();
     const keep = (why: string | null) => {
       const turn = this.talk.turn(answerId);
       if (!turn) return;
-      this.save(turn, { done: turn.answer.done.map((one) => (one.id === line ? { ...one, state: why === null ? 'undone' : 'kept', why } : one)) });
+      this.save(turn, { done: turn.answer.done.map((one) => (one.id === line ? { ...one, state: why === null ? 'undone' : 'kept', why } : one)) }, { hid: this.hidSince(hidden, turn.work) });
     };
     try {
       let later: Promise<string | null> | undefined;
@@ -446,13 +476,47 @@ export class MaintenanceAgent {
 
   /** The rest of a message, which only an agent with tools can do. */
   private async startAgent(id: string): Promise<void> {
-    const { words, work } = this.talk.turn(id)!;
+    const { work } = this.talk.turn(id)!;
     if (!work.agent) return;
-    const got = await this.deps.start({ id, words: words.text, task: work.agent, about: work.about });
+    const got = await this.deps.start({ id, words: work.words, task: work.agent, about: work.about });
     const turn = this.talk.turn(id);
     if (!turn) return;
     this.save(turn, 'refused' in got ? { done: [...turn.answer.done, lineOf(crypto.randomUUID(), { text: 'No agent started', refused: got.refused })] } : {}, { agent: '' });
   }
+}
+
+/** What a plan's answer comes to, and which groups were hidden from it. */
+type Read = Meant & Pick<Work, 'hidden'>;
+
+const isSameName = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
+/** What the person's own words can tell of: what they name, what was in front of them, and all that was done for them. */
+const inWords = ({ words, work }: Turn): Thing[] => [...work.names, ...(words.about ? [words.about] : []), ...Object.values(work.things).flat()];
+/** What the answer can tell of. */
+const inAnswer = (turn: Turn): Thing[] => [...inWords(turn), ...turn.work.told, ...(turn.work.about ? [turn.work.about] : [])];
+const thingBehind = (door: Outcome['to']): Thing | null => (door && door.kind !== 'settings' ? door : null);
+/** Whether all that is hidden now was hidden already when the plan wrote its part. Of any other group its words can tell. */
+const knewNothingOf = ({ hidden }: Work, groups: readonly string[]) => groups.every((group) => hidden.includes(group));
+const leftOut = (line: MaintenanceChange): MaintenanceChange => ({
+  ...line, text: 'A change in a hidden group', until: null, name: null, to: null, why: line.why && LEFT_OUT,
+});
+
+/** What a yes lets happen: each kind of change, with some of the things that it is done to. */
+function inShort(steps: readonly Step[], offsetAt: (at: number) => number): { text: string; named: Named[] } {
+  const kinds = new Map<string, Named[]>();
+  for (const { do: name, things, to, text, at, refused } of steps) {
+    if (refused) continue;
+    const where = typeof to === 'string' ? to : to?.name;
+    const kind = [
+      `${name[0].toUpperCase()}${name.slice(1).replace(/_/g, ' ')}`, text && `“${cutText(text, 80)}”`, where && `to “${cutText(where, 80)}”`,
+      at && `until ${clockAt(at, offsetAt).replace('T', ' ')}`,
+    ].filter(Boolean).join(' ');
+    kinds.set(kind, [...(kinds.get(kind) ?? []), ...things]);
+  }
+  const all = [...kinds].map(([kind, things]) => ({ kind, named: things.slice(0, NAMED), rest: things.length - NAMED }));
+  return {
+    text: all.map(({ kind, named, rest }) => `${kind}${named.length ? `: ${named.map(({ name }) => `“${cutText(name, 80)}”`).join(', ')}` : ''}${rest > 0 ? ` and ${rest} more` : ''}.`).join(' '),
+    named: [...all.flatMap(({ named }) => named), ...steps.flatMap(({ to }) => (to && typeof to !== 'string' ? [to] : []))],
+  };
 }
 
 const lineOf = (id: string, { text, until, name, to, refused, undo, kept }: Outcome): MaintenanceChange => ({
