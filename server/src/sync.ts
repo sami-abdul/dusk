@@ -53,6 +53,7 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { cleanMaskedCard, cleanMaskedCommsItem, cleanMaskedText, hasMaskedLink, type LocalLinkSource } from './collectors/t3-sign-in-links.js';
 import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
@@ -189,6 +190,10 @@ export class SyncEngine {
   }));
   /** How T3 and each machine in Connections stand now. */
   environmentHealth?: () => T3Health;
+  /** Whole text from this device's own T3 over its paired connection, when paired with itself. */
+  localLinks?: LocalLinkSource;
+  /** In-memory whole assistant texts seen over the paired link for open cards/drafts (never persisted). */
+  private readonly keptAskWholeTexts = new Map<string, string>();
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
   /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
@@ -542,14 +547,34 @@ export class SyncEngine {
   }
 
   /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */
+  private wholeMessageText(threadId: string, messageId: string | null | undefined, eligible: boolean): string | null {
+    if (!this.localLinks?.paired?.()) {
+      if (this.keptAskWholeTexts.size > 0) this.keptAskWholeTexts.clear();
+      return null;
+    }
+    if (!messageId || !eligible) return null;
+    const key = `${threadId}\0${messageId}`;
+    const live = this.localLinks.cachedMessageText?.(threadId, messageId) ?? null;
+    if (live !== null) {
+      if (this.keptAskWholeTexts.size >= 500 && !this.keptAskWholeTexts.has(key)) {
+        const oldest = this.keptAskWholeTexts.keys().next().value;
+        if (oldest !== undefined) this.keptAskWholeTexts.delete(oldest);
+      }
+      this.keptAskWholeTexts.set(key, live);
+      return live;
+    }
+    return this.keptAskWholeTexts.get(key) ?? null;
+  }
+
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
     const keptBy = this.answers?.keptBy(card);
+    const base = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
     const shown = {
-      ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
+      ...base, ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
     };
     // The page asks for a second press exactly where the server wants one.
-    return shown.items.length === 0 ? shown : {
+    const withPresses = shown.items.length === 0 ? shown : {
       ...shown,
       items: shown.items.map((item) => ({
         ...item,
@@ -557,6 +582,10 @@ export class SyncEngine {
         ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) }),
       })),
     };
+    if (!withPresses.threadId || withPresses.metadata?.environment) return withPresses;
+    const liveTitle = this.localLinks?.threadTitle(withPresses.threadId) ?? null;
+    const liveBody = this.wholeMessageText(withPresses.threadId, withPresses.askMessageId, liveTitle !== null);
+    return cleanMaskedCard(withPresses, liveTitle, liveBody);
   }
 
   /** Says that what the app shows may have changed. Nothing is built here: nobody may be looking. */
@@ -2413,13 +2442,42 @@ export class SyncEngine {
     const allRules = this.store.listRules();
     const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden);
     const cards = shownCards.map((card) => this.asShown(card));
-    const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
+    const workstreams = outsideHidden(this.store.listWorkstreams(), hidden).map((w) => {
+      if (w.threadId.startsWith('@') || !hasMaskedLink(w.title)) return w;
+      const title = cleanMaskedText(w.title, this.localLinks?.threadTitle(w.threadId) ?? null);
+      return title === w.title ? w : { ...w, title };
+    });
     // The page starts a new thread in one of these, and only T3's history reader can check a project for
     // that. So the ones kept from a time with the reader are not sent without it.
     const projects = t3HistoryAvailable(this.config)
       ? outsideHidden(this.store.listProjects(), hidden)
       : [];
-    const comms = this.store.listComms(hiddenIds);
+    const comms = this.store.listComms(hiddenIds).map((item) => {
+      if (item.direction !== 'outbound_draft' || !item.threadId || item.threadId.startsWith('@')) return item;
+      const eligible = this.localLinks?.threadTitle(item.threadId) !== null;
+      const liveBody = this.wholeMessageText(item.threadId, item.sourceMessageId, eligible);
+      return cleanMaskedCommsItem(item, liveBody);
+    });
+    if (this.keptAskWholeTexts.size > 0) {
+      if (!this.localLinks?.paired?.()) {
+        this.keptAskWholeTexts.clear();
+      } else {
+        const activeKeys = new Set<string>();
+        for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+          if (c.threadId && c.askMessageId && !c.metadata?.environment) {
+            activeKeys.add(`${c.threadId}\0${c.askMessageId}`);
+          }
+        }
+        for (const item of this.store.listComms([])) {
+          if (item.direction === 'outbound_draft' && item.threadId && !item.threadId.startsWith('@') && item.sourceMessageId) {
+            activeKeys.add(`${item.threadId}\0${item.sourceMessageId}`);
+          }
+        }
+        for (const key of this.keptAskWholeTexts.keys()) {
+          if (!activeKeys.has(key)) this.keptAskWholeTexts.delete(key);
+        }
+      }
+    }
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
     const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;
