@@ -465,16 +465,23 @@ describe('what a question brings', () => {
     expect(later.sent.mock.calls[0][0]).toMatchObject([{ offered: 0, overrideText: 'We take both.' }]);
   });
 
-  it('has the words of the agent beside a sentence that shares none of them', async () => {
-    const quote = 'Shall I take the **matt** one?';
-    const { row } = await questions(asked([read('Which finish should the front have?', { quote, reworded: true }), read('Which colour?', { quote: 'Which colour?' })]));
-    expect((await row(0)).markup()).toContain('“Shall I take the matt one?”');
-    expect(hasAttr((await row(1)).view(), 'data-agent-wrote')).toBe(false);
+  it('has the words of the agent that the sentence leaves out below it, and what the plan says of it once', async () => {
+    const about = 'The front is worn.';
+    const { row } = await questions(asked([
+      // The rules for one more press get more than the card shows.
+      read('Which finish should the front have?', { about, wrote: 'Shall I take the **matt** one?\nThen I order two.' }, { context: `${about}\nThen I order two.\nIt stood above the list.` }),
+      read('Which colour?', { quote: 'Which colour?' }, { context: 'It stood above the list.' }),
+    ]));
+    const words = (await row(0)).markup();
+    expect(words.replace(/<[^>]+>/g, '')).toContain('The agent wrote: “Shall I take the matt one?\nThen I order two.”');
+    expect([words.split(about).length, words.split('Then I order two.').length, words.includes('above the list')]).toEqual([2, 2, false]);
+    const second = await row(1);
+    expect([hasAttr(second.view(), 'data-agent-wrote'), second.markup().includes('above the list')]).toEqual([false, false]);
   });
 
   it('shows all the words of the agent there, since the end of them can hold a limit that the sentence leaves out', async () => {
-    const quote = `${'The front is worn, and people touch it all day. '.repeat(6)}Shall I take the matt one, only for the test group?`;
-    const { row } = await questions(asked([read('Which finish should the front have?', { quote, reworded: true })]));
+    const wrote = `${'The front is worn, and people touch it all day. '.repeat(6)}Shall I take the matt one, only for the test group?`;
+    const { row } = await questions(asked([read('Which finish should the front have?', { wrote })]));
     const words = byAttr((await row(0)).view(), 'data-agent-wrote') as unknown as { className: string };
     expect((await row(0)).markup()).toContain('only for the test group?”');
     expect(words.className).not.toMatch(/clamp|truncate|overflow-hidden|max-h/);

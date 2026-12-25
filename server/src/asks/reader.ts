@@ -7,9 +7,9 @@ import type { AnswerReader } from '../answers/reader.js';
 import { BACK_AT, type Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
-import { allItems } from './laid.js';
+import { allItems, asksOf } from './laid.js';
 import { lay } from './on-card.js';
-import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
+import { outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, givesAccess, MOST, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
 import { readAnswer, readParts, type ReadAsk } from './reading.js';
 import type { AskReadings, ReadingNote } from './readings.js';
@@ -305,7 +305,7 @@ export class AskReader {
     }
     // The days that a plan read before are none that the rules know. What only a plan found goes along by its words, since the next reading
     // may say it is none. On a card without a list it is that card's own ask, or parts of it, and these keep what the rules know of that.
-    const filed = asksOf({ ...card, items: this.deps.store.filedItems(id) });
+    const filed = asksOf({ ...card, ...this.deps.store.asFiled(id) });
     const [own] = card.items.length ? [] : filed;
     const more = allItems(card).slice(card.items.length).map(({ ask, mark, defaultAction, hasDefault, reversible, deadlinePkt, deadlineAt }): NeedsOperatorItem => (
       own && mark === hashDecisionItem(own) ? { ...own, deadlinePkt, deadlineAt }
@@ -342,9 +342,10 @@ export class AskReader {
     if (!filed || !isReadable(filed)) return false;
     const { answers, isForOther } = this.deps;
     // With the times that the rules found, and not the days that were read since.
-    const { askReading, reading } = lay({ ...filed, items: store.filedItems(id) }, whole, { by, at: readAt, isTouched: answers.readFor(filed.threadId, filed.askMessageId).length > 0 });
+    const asFiled = { ...filed, ...store.asFiled(id) };
+    const { askReading, reading } = lay(asFiled, whole, { by, at: readAt, isTouched: answers.readFor(filed.threadId, filed.askMessageId).length > 0 });
     const { askReading: had, ...facts } = filed.metadata;
-    const card = { ...filed, metadata: { ...facts, ...(askReading && { askReading }) } };
+    const card = { ...asFiled, metadata: { ...facts, ...(askReading && { askReading }) } };
     const outcome = outcomeOf(card, reading, {
       counts: ({ messageId }) => !isForOther(card, messageId) && !answers.hasRead(card, messageId),
       isPutOff: (mark) => answers.isPutOff(card, mark),
@@ -371,10 +372,12 @@ export class AskReader {
       };
       progress.revisions[index] = at;
     }
-    const isSame = !closes && !folds.length && had === askReading && isDeepStrictEqual([before?.needed ?? {}, before?.needsYou ?? true], [needed, needsYou]);
+    const { undated } = outcome;
+    const isSame = !closes && !folds.length && had === askReading &&
+      isDeepStrictEqual([before?.needed ?? {}, before?.undated ?? {}, before?.needsYou ?? true], [needed, undated, needsYou]);
     // Each change of a card makes an answer that is on its way look at it again.
     if (isSame) return false;
-    const askRead: AskRead = { askMessageId: card.askMessageId, at: readAt, by, needsYou, needed };
+    const askRead: AskRead = { askMessageId: card.askMessageId, at: readAt, by, needsYou, needed, ...(Object.keys(undated).length > 0 && { undated }) };
     store.transaction(() => {
       if (closes) store.updateCardStatus(id, 'done', { resolutionNote: noteOf(closes), resolvedAt: readAt });
       // One that closes stays as the person saw it last.
@@ -403,13 +406,10 @@ function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadA
   return {
     ...reading, title: '', finished: null, next: null,
     gone: reading.gone.map((one) => (one.settledBy?.by === 'person' ? { ...one, settledBy: { ...one.settledBy, quote: '' } } : one)),
-    items: reading.items.map(({ context: _context, ...item }) => {
-      const { reworded: _reworded, ...read } = item.reading!;
-      return {
-        ...item, ask: read.quote, ...(item.needed?.saidBy === 'person' && { needed: { ...item.needed, quote: '' } }),
-        reading: { ...read, about: '', missing: null, brings: read.brings.filter(({ messageId }) => isAgents(messageId)) },
-      };
-    }),
+    items: reading.items.map(({ context: _context, reading: read, ...item }) => ({
+      ...item, ask: read!.quote, ...(item.needed?.saidBy === 'person' && { needed: { ...item.needed, quote: '' } }),
+      reading: { ...read!, about: '', missing: null, brings: read!.brings.filter(({ messageId }) => isAgents(messageId)) },
+    })),
   };
 }
 

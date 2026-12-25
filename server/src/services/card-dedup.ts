@@ -1,7 +1,6 @@
 import type { Store } from '../db.js';
 import type { CardStateSnapshot, InboxCard } from '../types.js';
-import { allItems } from '../asks/laid.js';
-import { asksOf } from '../asks/outcome.js';
+import { allItems, asksOf } from '../asks/laid.js';
 import { asksInPassing } from '../collectors/reports.js';
 import { classifyDefaultAction, tellUnread } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';

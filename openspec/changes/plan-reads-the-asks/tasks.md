@@ -36,6 +36,9 @@
 - [x] 5.4 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
 - [x] 5.5 Two questions with one number keep it, and an answer names each by its words
 - [x] 5.6 What only the plan found stands where the message has it, and the words of the agent beside a sentence of the plan are never cut, on a phone too
+- [x] 5.7 What the plan leaves out of a question stands below its sentence, and the rules for one more press see all that the agent wrote with it, but not what another question is about
+- [x] 5.8 The day that was read counts, on the card and for its alert, and a time of the rules only where the agent acts by itself then
+- [x] 5.9 What waits stays when another part of the same ask has its answer, and words typed to all of a question do not go out as the answer to a part of it
 
 ## 6. Threads without a card
 

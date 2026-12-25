@@ -1055,6 +1055,13 @@ describe('a question that the plan read', () => {
     ]);
   });
 
+  it('is no step of the person because another question of its card names a sign-in', () => {
+    const files = read('Shall the page get these files?', { default: { ...EMAIL, does: 'take them', says: 'Go with your default: take them' } }, { reversible: true });
+    const letter = read('Shall the agent print the letter?', { number: 2 });
+    const rows = (kind: InboxCard['kind']) => buildRowModels(card([files, letter], { kind, askReading: { id: 'reading-1', title: '', needsYou: true, by: 'Plan', at: '' } }));
+    expect([rows('decision'), rows('auth_grant'), rows('outbound_draft')].map(([{ sensitive, proposal }]) => [sensitive, proposal])).toEqual([[false, 'will'], [false, 'will'], [true, 'needs_approval']]);
+  });
+
   it('takes the word of the rules over a plan that calls an answer harmless, also for all defaults together', () => {
     const merge = { does: 'merge it', says: 'Go with your default: merge it', waits: false, effect: 'here', confirm: true } as const;
     const [known] = rowsOf([read('Merge the pull request that changes the production database?', {

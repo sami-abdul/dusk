@@ -229,15 +229,6 @@ describe('an item that points at nothing the agent asks', () => {
     }
   });
 
-  it('shows the words of the agent beside a sentence that shares none with them', () => {
-    const text = 'Shall I delete the backups? I can also send Lena the report.';
-    const reworded = (ask: string) => readOne(conversation(text), (at) => [item(at('Shall I delete'), { ask })]).reworded;
-    expect(reworded('Send Lena the report?')).toBe(true);
-    expect(reworded('Shall the old backups go?')).toBeUndefined();
-    // "Shall" stands in each ask.
-    expect(reworded('Shall Lena get it?')).toBe(true);
-  });
-
   it('takes the sentence that asks, when the plan names others around it', () => {
     const text = 'Change 14 makes the page faster. Shall I merge it? All checks are green.';
     expect(readOne(conversation(text), (at) => [item(at('Change 14', 'All checks'))])).toMatchObject({ quote: 'Change 14 makes the page faster. Shall I merge it? All checks are green.' });
@@ -386,7 +377,7 @@ describe('what the rules found in the message', () => {
       rule('Delete the old copy?', { hasDefault: true, defaultAction: 'I delete it at 16:00.', deadlinePkt: '16:00', deadlineAt: '2026-12-25T11:00:00.000Z' }),
       rule('Publish the page?', { hasDefault: true, defaultAction: 'I publish it at 20:00.', deadlinePkt: '20:00', deadlineAt: '2026-12-24T15:00:00.000Z' }),
     ];
-    expect(read(thread, (at) => [item(at('Delete the old', 'Publish the'), { guesses: [1, 2] })], { rules }).items).toMatchObject([{
+    expect(read(thread, (at) => [item(at('Delete the old', 'Publish the'), { guesses: [1, 2], default: [{ lines: at('I delete it'), effect: 'here' }] })], { rules }).items).toMatchObject([{
       hasDefault: true, defaultAction: 'I delete it at 16:00. I publish it at 20:00.', deadlinePkt: '20:00', deadlineAt: '2026-12-24T15:00:00.000Z', reading: { default: { confirm: true } },
     }]);
   });
@@ -412,9 +403,11 @@ describe('what the rules found in the message', () => {
 
   it('gives its moment to the item that was read from it', () => {
     const until = { deadlinePkt: 'Today 18:00', deadlineAt: '2026-12-24T13:00:00.000Z' };
-    const { items } = read(conversation('Shall I renew it by today 18:00? Shall I tell Lena?'), (at) => [item(at('renew it'), { guesses: [1] }), item(at('tell Lena'), { guesses: [1] })],
-      { rules: [rule('Shall I renew it by today 18:00? Shall I tell Lena?', until)] });
-    expect(items.map(({ deadlineAt }) => deadlineAt)).toEqual([until.deadlineAt, null]);
+    const thread = conversation('Shall I renew it by today 18:00? Shall I tell Lena?\nDefault: I do both then.');
+    const [acts, waits] = (['here', 'none'] as const).map((effect) => read(thread, (at) => ['renew it', 'tell Lena'].map((ask) => item(at(ask), { guesses: [1], default: [{ lines: at('I do both'), effect }] })),
+      { rules: [rule('Shall I renew it by today 18:00? Shall I tell Lena?', until)] }).items.map(({ deadlineAt }) => deadlineAt));
+    expect(acts).toEqual([until.deadlineAt, null]);
+    expect(waits).toEqual([null, null]);
     // The words of the time stand apart, so the one for which the plan read a time is due.
     const apart = read(conversation('Shall I tell Lena? Today\'s mail has to go by 18:00.'), (at) => [item(at('Shall I tell'), { guesses: [1] }), item(at('Today\'s mail'), { guesses: [1], needed: when(at('Today\'s mail'), 'tomorrow', '18:00') })],
       { rules: [rule('Shall I tell Lena? Today\'s mail has to go by 18:00.', { deadlinePkt: 'Today 18:00', deadlineAt: '2026-12-25T13:00:00.000Z' })] }).items;
@@ -507,8 +500,8 @@ describe('the order in which a conversation goes to the plan', () => {
 
 describe('when the person is needed', () => {
   const asked = 'Shall I hand the posters to Nora?';
-  const needed = (thread: ThreadMessage[], says: (at: At) => Item['needed'], more: Asked = {}) =>
-    read(thread, (at) => [item(at(asked), { needed: says(at) })], { card: 0, ...more }).items[0];
+  const needed = (thread: ThreadMessage[], says: (at: At) => Item['needed'], { more = () => ({}), ...asks }: Asked & { more?: (at: At) => Partial<Item> } = {}) =>
+    read(thread, (at) => [item(at(asked), { needed: says(at), ...more(at) })], { card: 0, ...asks }).items[0];
 
   it('is the day that the person gave, with the time that the agent then says', () => {
     const thread = conversation(asked, ['person', 'Move to Tuesday next week'], 'I post the text that morning at 10:00, the window is 14:00 to 15:00.');
@@ -619,24 +612,67 @@ describe('when the person is needed', () => {
     const until = { deadlinePkt: 'today 18:00', deadlineAt: '2026-12-24T13:00:00.000Z' };
     const rules = [rule(asked, { hasDefault: true, defaultAction: 'I hand them over at 18:00.', ...until })];
     const thread = conversation(`${asked}\nDefault: I hand them over at 18:00.`, 'The fair begins on Tuesday.', ['person', 'Do it on Tuesday.']);
-    expect(needed(thread, (at) => when(at('The fair'), 'Tue'), { rules })).toMatchObject({ needed: null, ...until });
-    expect(needed(thread, (at) => when(at('Do it on'), 'Tue', '', 'from'), { rules })).toMatchObject({ needed: { day: '2026-12-29' }, deadlineAt: null });
+    const acts = (at: At): Partial<Item> => ({ default: [{ lines: at('Default:'), effect: 'outside' }] });
+    expect(needed(thread, (at) => when(at('The fair'), 'Tue'), { rules, more: acts })).toMatchObject({ needed: null, ...until });
+    expect(needed(thread, (at) => when(at('Do it on'), 'Tue', '', 'from'), { rules, more: acts })).toMatchObject({ needed: { day: '2026-12-29' }, deadlineAt: null });
     // "By Friday" is six in the evening for the rules, and the same day for the plan.
     const friday = { deadlinePkt: 'Friday', deadlineAt: '2026-12-25T13:00:00.000Z' };
     expect(needed(conversation(`${asked} I need it by Friday.`), (at) => when(at('I need it'), 'Fri'), { rules: [rule(asked, friday)] })).toMatchObject({ needed: { day: '2026-12-25', at: null } });
   });
 
-  it('keeps the time of the message beside the hour from which on it can be done, or a day that the plan names alone', () => {
+  it('keeps the time at which the agent acts beside the hour from which on it can be done, or a day that the plan names alone', () => {
     const until = { deadlinePkt: 'by 18:00 today', deadlineAt: '2026-12-24T13:00:00.000Z' };
-    const rules = [rule(asked, until)];
-    const [ask] = conversation(`${asked} I need it by 18:00 today, you can do it from 14:00 on.`);
+    const rules = [rule(asked, { ...until, hasDefault: true, defaultAction: 'I hand them over by 18:00 today.' })];
+    const [ask] = conversation(`${asked} You can do it today from 14:00 on.\nDefault: I hand them over by 18:00 today.`);
     const thread = [{ ...ask, at: '2026-12-24T06:00:00.000Z' }];
-    expect(needed(thread, (at) => when(at('I need it'), 'today', '14:00', 'from'), { rules })).toMatchObject({ ...until, needed: { is: 'from', at: '2026-12-24T09:00:00.000Z' } });
+    const acts = (at: At): Partial<Item> => ({ default: [{ lines: at('Default:'), effect: 'here' }] });
+    expect(needed(thread, (at) => when(at('You can do it'), 'today', '14:00', 'from'), { rules, more: acts })).toMatchObject({ ...until, needed: { is: 'from', at: '2026-12-24T09:00:00.000Z' } });
     for (const time of ['', '18:45']) {
-      expect(needed(thread, (at) => when(at('I need it'), 'today', time), { rules })).toMatchObject({ ...until, needed: { is: 'by', day: '2026-12-24', at: until.deadlineAt } });
+      expect(needed(thread, (at) => when(at('Default:'), 'today', time), { rules, more: acts })).toMatchObject({ ...until, needed: { is: 'by', day: '2026-12-24', at: until.deadlineAt } });
     }
     // The hour of another day is not that of this one.
-    expect(needed(thread, (at) => when(at('I need it'), 'today'), { rules: [rule(asked, { deadlinePkt: 'tomorrow 18:00', deadlineAt: '2026-12-25T13:00:00.000Z' })] })).toMatchObject({ needed: { at: null } });
+    const tomorrow = [{ ...rules[0], deadlinePkt: 'tomorrow 18:00', deadlineAt: '2026-12-25T13:00:00.000Z' }];
+    expect(needed(thread, (at) => when(at('You can do it'), 'today'), { rules: tomorrow, more: acts })).toMatchObject({ needed: { at: null } });
+  });
+
+  // The rules look for a time in all words. What a plan has read is due by the plan, unless the agent then acts by itself.
+  it('is the day of the plan where the default speaks of the time of something else', () => {
+    const first = '**Tuesday 29 December:** file the grant, and try the new page. I\'ll post the text at 10:00 that day.';
+    const second = '**Thursday 31 December:** one letter through the studio, and the staff login.';
+    const agent = 'I check the release at 12:15 and start no heavy work before Sunday\'s reset.';
+    const rules = [
+      rule(first, { hasDefault: true, defaultAction: agent, deadlinePkt: '10:00', deadlineAt: '2026-12-25T05:00:00.000Z' }),
+      rule(second, { hasDefault: true, defaultAction: agent, deadlinePkt: 'Sunday', deadlineAt: '2026-12-27T13:00:00.000Z' }),
+    ];
+    const { items } = read(conversation(`NEEDS YOU\nNeeds operator:\n1. ${first}\n2. ${second}\nDefault: ${agent}`), (at) => [
+      item(at('file the grant'), { kind: 'do', part: 'file the grant', needed: when(at('file the grant'), 'Tue') }), item(at('try the new page'), { kind: 'do', part: 'try the new page', needed: when(at('try the new page'), 'Tue') }),
+      item(at('one letter'), { kind: 'do', part: 'one letter through the studio', needed: when(at('one letter'), 'Thu', '', 'from') }), item(at('the staff login'), { part: 'the staff login', needed: when(at('the staff login'), '2026-12-31') }),
+    ], { rules });
+    expect(items.map(({ needed: day }) => day?.day)).toEqual(['2026-12-29', '2026-12-29', '2026-12-31', '2026-12-31']);
+    expect(items.map(({ deadlineAt }) => deadlineAt)).toEqual(['2026-12-29T18:59:00.000Z', '2026-12-29T18:59:00.000Z', null, '2026-12-31T18:59:00.000Z']);
+    // What the rules know of the default is on them all the same.
+    expect(items.map(({ defaultAction }) => defaultAction)).toEqual([agent, agent, agent, agent]);
+  });
+
+  it.each([
+    ['only waits', 'It stays where it is, and pauses until Monday if that runs out.', 'Monday', '2026-12-28T13:00:00.000Z', 'none'],
+    ['wants a word for each', 'Each further one needs your word, and none is needed today.', 'today', '2026-12-24T18:59:00.000Z', null],
+  ] as const)('is none where the plan names no day, and the agent %s', (_what, does, deadlinePkt, deadlineAt, effect) => {
+    const thread = conversation(`${asked}\nDefault: ${does}`);
+    const rules = [rule(asked, { hasDefault: true, defaultAction: does, deadlinePkt, deadlineAt })];
+    const without = (more: (at: At) => Partial<Item>) => needed(thread, () => [], { rules, more });
+    expect(without((at) => ({ default: effect ? [{ lines: at('Default:'), effect }] : [] }))).toMatchObject({ deadlinePkt: null, deadlineAt: null, defaultAction: does });
+    // With a step that the plan sees too it is the time at which that is done.
+    expect(without((at) => ({ default: [{ lines: at('Default:'), effect: 'unsure' }] }))).toMatchObject({ deadlinePkt, deadlineAt });
+  });
+
+  it.each([
+    ['Monday at 18:00', 'Monday 18:00', true], ['at 18:00 today.', 'today 18:00', true], ['by Friday', 'Friday', true], ['on Tuesday the 29th at 10:00 PKT', 'Tuesday 10:00 PKT', true],
+    ['Monday at 18:00 I ask again', 'Monday 18:00', false], ['decide today', 'today', false],
+  ])('is the time of a default that is nothing but a time, though the plan names none: "%s"', (does, deadlinePkt, isTime) => {
+    const deadlineAt = '2026-12-28T13:00:00.000Z';
+    const one = needed(conversation(`${asked}\nDefault: ${does}`), () => [], { rules: [rule(asked, { hasDefault: true, defaultAction: does, deadlinePkt, deadlineAt })] });
+    expect(one.deadlineAt).toBe(isTime ? deadlineAt : null);
   });
 
   it('is not the time that stands in the sentence of another item', () => {
@@ -666,9 +702,9 @@ describe('when the person is needed', () => {
     const { items, next } = reading();
     expect(items).toMatchObject([{ needed: { day: '2026-12-30', at: null, is: 'by', saidBy: 'agent' }, deadlineAt: '2026-12-30T18:59:00.000Z' }]);
     expect(next).toBeNull();
-    // An earlier time that the rules know stays.
+    // An earlier time that the rules know stays only where the plan said nothing of the ask.
     const tonight = { deadlinePkt: 'today 20:00', deadlineAt: '2026-12-24T15:00:00.000Z' };
-    expect(reading(tonight).items).toMatchObject([{ ...tonight, needed: null }]);
+    expect(reading(tonight).items).toMatchObject([withItem ? { needed: { day: '2026-12-30' }, deadlineAt: '2026-12-30T18:59:00.000Z' } : { ...tonight, needed: null }]);
   });
 });
 
@@ -741,6 +777,13 @@ describe('the default', () => {
       reading: { default: { waits: false, effect: 'outside', confirm: true, says: 'Go with your default: I wait until 18:00 and then send it.' } },
     });
     expect(said('> By default the shop closes.', 'final').items[0]).toMatchObject({ hasDefault: false, reading: { default: null } });
+  });
+
+  it('makes an ask of what the plan calls an offer, when it is wanted by a day', () => {
+    const kinds = ['Fri', null].map((day) => read(conversation('I can print the flyers too. I need your word by Friday.'), (at) => [
+      item(at('I can print'), { kind: 'offer', guesses: [1], needed: day ? when(at('I need'), day) : [] })],
+    { rules: [rule('I can print the flyers too. I need your word by Friday.', { deadlinePkt: 'Friday', deadlineAt: '2026-12-25T13:00:00.000Z' })] }).items[0].reading!.kind);
+    expect(kinds).toEqual(['ask', 'offer']);
   });
 
   it('makes an ask of what the plan calls an offer, when the agent goes on without an answer', () => {

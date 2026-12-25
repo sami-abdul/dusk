@@ -14,7 +14,7 @@ import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { allItems, laidOn, whatSays } from './asks/laid.js';
-import { withReading } from './asks/on-card.js';
+import { isInOnePiece, withReading } from './asks/on-card.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
@@ -3521,10 +3521,10 @@ export async function createApp(opts?: {
       const typed = withTypedAnswers(card, pressed);
       const body = {
         ...typed, mayMove: typed.mayMove === true && answers.waitsForMove(card),
-        // A page can still have the question in the words of the agent. One's own answer to it is the same.
+        // A page can still have the question in the words of the agent. One's own answer to it is the same, unless a plan took it apart.
         decisions: typed.decisions.map((one) => {
           const sees = ({ ask, context }: NeedsOperatorItem) => one.expectedAsk?.trim() === ask.trim() && (one.expectedContext ?? '').trim() === (context ?? '').trim();
-          const isOwn = (one.choice === 'override' || one.choice === 'hold') && all[one.index]?.reading && sees(all[one.index]);
+          const isOwn = (one.choice === 'override' || one.choice === 'hold') && all[one.index]?.reading && sees(all[one.index]) && isInOnePiece(card, one.index);
           return isOwn ? { ...one, expectedAsk: shown.items[one.index].ask, expectedContext: shown.items[one.index].context } : one;
         }),
       };

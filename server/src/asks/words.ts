@@ -190,12 +190,29 @@ export function citedParts(text: string): Span[] {
 
 export const touches = (one: Span, other: Span): boolean => one.start < other.end && other.start < one.end;
 
+/** Where these words, which can have been cut at their end, stand in a text as whole ones. */
+export function placeOf(text: string, words: string): Span | null {
+  const wanted = loose(words.replace(/\.{3}$/, '')).text;
+  const { text: all, at } = loose(text);
+  for (let index = wanted ? all.indexOf(wanted) : -1; index >= 0; index = all.indexOf(wanted, index + 1)) {
+    const span = { start: at[index], end: at[index + wanted.length - 1] + 1 };
+    if (isWhole(text, span)) return span;
+  }
+  return null;
+}
+
+/** What is left of a text without each of these parts of it. */
+export const without = (text: string, parts: readonly string[]): string => [...parts].sort((a, b) => b.length - a.length).reduce((left, part) => {
+  const place = placeOf(left, part);
+  return place ? `${left.slice(0, place.start)} ${left.slice(place.end)}` : left;
+}, text);
+
 /** Behind the mark that ends a sentence and what closes with it. The languages that write no blank there have marks of their own. */
 const SENTENCE_END = /(?<=[.!?\u2026\u061f\u0964]["'\u201d\u2019\u00bb)\]*_`]{0,12})\s+(?=\P{Ll})|(?<=[\u3002\uff01\uff1f][\u300d\u300f\uff09]?)(?=[^\s\u300d\u300f\uff09])/gu;
 /** The number of a point in a list ends no sentence. */
 const ONLY_NUMBER = /^[\s>*_#-]*\(?\d{1,3}[.)][*_]*$/;
 
-function sentencesOf(line: string): Span[] {
+export function sentencesOf(line: string): Span[] {
   const found: Span[] = [];
   let start = 0;
   for (const { index, 0: gap } of line.matchAll(SENTENCE_END)) {

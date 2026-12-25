@@ -6,11 +6,12 @@ import { itemsOf } from '../answers/question.js';
 import { Store } from '../db.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { reconcileCards } from '../services/card-dedup.js';
-import { isPressedAfter } from '../services/decisions.js';
+import { asksOnceMore, isPressedAfter } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { withReading } from './on-card.js';
 import type { ThreadMessage } from './question.js';
 import { AskReader, type AskReaderDeps } from './reader.js';
+import { AskReadings } from './readings.js';
 
 /** When a plan reads what an agent asks, and what a card gets of it. All conversations are made up. */
 
@@ -204,7 +205,7 @@ it('folds what is settled while something else waits, and gives that its day', a
   // The next pass of a reader of T3 knows nothing of it.
   box.file();
   check(box.now(card));
-  expect(box.store.filedItems(card.id)).toMatchObject([{ deadlineAt: null }, { deadlineAt: null }]);
+  expect(box.store.asFiled(card.id).items).toMatchObject([{ deadlineAt: null }, { deadlineAt: null }]);
   // With the next reading the day can go again, and a rule never takes it for one of its own.
   box.thread('shop', [ASK, 'The menu is green.', 'Take your time with the start page.']);
   await box.look();
@@ -746,6 +747,120 @@ describe('what the page shows of it', () => {
       ['Which colour?', undefined], ['Print it today?', undefined], ['Shall I print it today?', undefined], ['Which size?', 0]]);
   });
 
+  it('leaves an ask of which the plan says nothing as the rules made it', async () => {
+    const box = inbox();
+    const letters = { ...rule('Shall I use the **big** letters?', { context: 'Two for the menu:' }), itemNumber: 2 };
+    const card = await shop(box, [], { items: [{ ...TWO[0], itemNumber: 1 }, letters], body: `NEEDS YOU\n1. ${TWO[0].ask}\n2. ${letters.ask}` });
+    await box.says((at) => [COLOURS(at)]);
+    expect(shown(box, card).items).toEqual([expect.objectContaining({ ask: COLOUR }), letters]);
+  });
+
+  describe('when an ask of two parts has an answer to the first one', () => {
+    const SIGN = 'Pick the photo for the door sign, and tell me the opening hours for it.';
+    const [PHOTO, HOURS] = ['Which photo gets the sign?', 'Which opening hours stand on it?'];
+    const photo = (at: At) => item(at(SIGN), { guesses: [1], part: 'Pick the photo for the door sign', ask: PHOTO });
+    const hours = (at: At, guesses: number[] = []) => item(at(SIGN), { guesses, part: 'tell me the opening hours for it', ask: HOURS });
+
+    it.each([['in a list', [rule(SIGN)], [1]], ['in a list, as the plan says of both', [rule(SIGN)], [1, 2]], ['without a list', [], [1]], ['without a list, as the plan says of both', [], [1, 2]]])(
+      'keeps the second one waiting on its card: %s', async (_where, items, guesses) => {
+        const box = inbox();
+        const body = items.length ? `NEEDS YOU\n1. ${SIGN}` : SIGN;
+        const card = await shop(box, [], { items, summary: SIGN, body });
+        await box.says((at) => [photo(at), hours(at)]);
+        expect(asks(box, card)).toEqual([PHOTO, HOURS]);
+        does(box, card, { index: 0, text: 'The one with the door.' });
+        box.thread('shop', [body, ['person', 'The one with the door.'], 'Thanks, the photo is in.']);
+        await box.look();
+        // What is left is alone in its sentence, so it has the words of all of it now.
+        await box.says((at) => [hours(at, guesses)]);
+        expect(box.now(card).status).toBe('open');
+        expect(asks(box, card)).toEqual([PHOTO, HOURS]);
+        expect(shown(box, card).items[1].reading!.quote).toBe(SIGN);
+        expect(progress(box.now(card))!.items).toEqual({ 0: expect.objectContaining({ text: 'The one with the door.' }) });
+      });
+
+    it('keeps the second one of two with the same words', async () => {
+      const box = inbox();
+      const body = 'Which size do both signs get?';
+      const card = await shop(box, [], { items: [], summary: body, body });
+      const size = (at: At, ask: string) => item(at(body), { guesses: [1], ask });
+      await box.says((at) => [size(at, 'Which size gets the door?'), size(at, 'Which size gets the window?')]);
+      expect(shown(box, card).items.map(({ reading }) => reading!.nth)).toEqual([1, 2]);
+      does(box, card, { index: 0, text: 'A4.' });
+      box.thread('shop', [body, ['person', 'A4 for the door.'], 'Thanks.']);
+      await box.look();
+      await box.says((at) => [item(at(body), { guesses: [2], ask: 'Which size gets the window?' })]);
+      expect([box.now(card).status, asks(box, card)[1]]).toEqual(['open', 'Which size gets the window?']);
+    });
+  });
+
+  it('shows the words of the agent that the plan leaves out, and gives all of them to the rules for one more press', async () => {
+    const box = inbox();
+    const SWITCH = rule('Switch the shop to the new price list?', { context: 'I then send it to all 400 subscribers.' });
+    const card = await shop(box, [], { items: [SWITCH, TWO[1]], body: `NEEDS YOU\n1. ${SWITCH.ask}\n   ${SWITCH.context}\n2. ${TWO[1].ask}` });
+    await box.says((at) => [item(at('Switch the shop'), { guesses: [1], ask: 'Shall the shop get the new prices?', about: 'The list has the spring prices.', answers: answers('yes', 'no') }), PAGE(at)]);
+    const [prices, page] = shown(box, card).items;
+    expect(prices).toMatchObject({ context: `The list has the spring prices.\n${SWITCH.context}`, reading: { about: 'The list has the spring prices.', wrote: SWITCH.context } });
+    expect([asksOnceMore(prices, 0), asksOnceMore(prices, 1), page.reading!.wrote]).toEqual([true, false, undefined]);
+    // None of it is kept with the reading.
+    expect(JSON.stringify(box.now(card).metadata)).not.toContain('subscribers');
+  });
+
+  describe('is due by the day that the plan reads, or by none', () => {
+    // The rules took the day of something else.
+    const SUNDAY = { deadlinePkt: 'Sunday', deadlineAt: '2026-12-27T13:00:00.000Z' };
+    const TUESDAY = '2026-12-29T18:59:00.000Z';
+    const [colour, page] = TWO.map((one) => ({ ...one, ...SUNDAY }));
+    const days = (box: Inbox, card: InboxCard) => shown(box, card).items.map(({ deadlineAt }) => deadlineAt);
+    const DAYS = `${ASK}\nI need the colour by Tuesday, and I print on Sunday.`;
+
+    it('on each question of a list, and on the card for its alert', async () => {
+      const box = inbox();
+      const filed = { items: [colour, page], body: DAYS, dueAt: SUNDAY.deadlineAt, defaultDeadlinePkt: SUNDAY.deadlinePkt };
+      const card = await shop(box, [], filed);
+      const reads = (needed?: true) => (at: At) => [COLOURS(at, needed && { needed: when(at('I need the colour'), 'Tue') }), PAGE(at)];
+      await box.says(reads(true));
+      expect([days(box, card), box.now(card).dueAt]).toEqual([[TUESDAY, null], TUESDAY]);
+      // It stays so with the next pass of a reader of T3, and with the next reading.
+      box.file(filed);
+      await readsAgain(box, DAYS, reads(true));
+      expect([days(box, card), box.now(card).dueAt]).toEqual([[TUESDAY, null], TUESDAY]);
+      expect(box.store.asFiled(card.id)).toMatchObject({ dueAt: SUNDAY.deadlineAt, items: [SUNDAY, SUNDAY] });
+      box.thread('shop', [DAYS, 'I look at the prices meanwhile.', 'Take your time.']);
+      await box.look();
+      await box.says(reads());
+      expect([days(box, card), box.now(card)]).toMatchObject([[null, null], { dueAt: null, defaultDeadlinePkt: null }]);
+      // What the person gave it counts before all of that.
+      does(box, card, { index: 1, text: 'It is fine.' });
+      expect(box.now(card).dueAt).toBeNull();
+    });
+
+    it.each([['as one ask', 1], ['in two parts', 2]])('on a card without a list, %s', async (_what, parts) => {
+      const plain = { items: [], summary: 'Shall I print the menu?', body: 'Shall I print the menu? Which size do you want? I need both by Tuesday, and I print on Sunday.', dueAt: SUNDAY.deadlineAt, defaultDeadlinePkt: SUNDAY.deadlinePkt };
+      const reads = (...needed: (string | null)[]) => (at: At) => ['Shall I print', 'Which size'].slice(0, parts).map((ask, index) =>
+        item(at(ask), { ...(index === 0 && { guesses: [1], ask: plain.summary }), needed: needed[index] ? when(at('I need both'), needed[index]!, '', needed[index] === 'Sun' ? 'from' : 'by') : [] }));
+      const box = inbox();
+      const card = await shop(box, [], plain);
+      await box.says(reads('Tue', 'Tue'));
+      expect(box.now(card).dueAt).toBe(TUESDAY);
+      box.file(plain);
+      expect(box.now(card).dueAt).toBe(TUESDAY);
+      // One that has no day waits now, whatever the other one has.
+      await readsAgain(box, plain.body, reads('Tue', null));
+      expect(box.now(card).dueAt).toBe(parts === 1 ? TUESDAY : null);
+      box.thread('shop', [plain.body, 'I look at the prices meanwhile.', 'I wait.']);
+      await box.look();
+      await box.says(reads(null, null));
+      expect(box.now(card)).toMatchObject({ dueAt: null, defaultDeadlinePkt: null });
+      expect(box.store.asFiled(card.id).dueAt).toBe(SUNDAY.deadlineAt);
+      // The day from which on somebody can do it is the one of its alert too.
+      box.thread('shop', [plain.body, 'I look at the prices meanwhile.', 'I wait.', 'Still.']);
+      await box.look();
+      await box.says(reads('Sun', 'Sun'));
+      expect(box.now(card)).toMatchObject({ dueAt: '2026-12-27T18:59:00.000Z', defaultDeadlinePkt: '27 Dec' });
+    });
+  });
+
   it('leaves an item that has an answer as the person saw it', async () => {
     const box = inbox();
     const answer = { choice: 'override', text: 'Green.', answeredAt: '2026-12-24T14:05:00.000Z', itemHash: hashDecisionItem(TWO[0]), itemNumber: 1 };
@@ -862,21 +977,23 @@ describe('what the page shows of it', () => {
       }
     });
 
-    it('is due when the rules say so, also as a part, and is settled by the words of the person alone then', async () => {
-      const DUE = '2026-12-25T13:00:00.000Z';
-      const due = { ...PRINT, body: 'The page is up. Shall I print the menu by 18:00? Which size do you want?', summary: 'Shall I print the menu by 18:00?', dueAt: DUE, defaultDeadlinePkt: '18:00' };
+    const DUE = '2026-12-25T13:00:00.000Z';
+    const LATER = { ...PRINT, body: `${PRINT.body}\nDefault: I print it at 18:00.`, recommendedDefault: 'I print it at 18:00.', dueAt: DUE, defaultDeadlinePkt: '18:00' };
+    const byItself = (at: At) => [{ ...print(at), default: [{ lines: at('Default:'), effect: 'here' as const }] }, size(at)];
+
+    it('is due when the agent acts by itself, also as a part, and is settled by the words of the person alone then', async () => {
       const box = inbox();
-      const card = await shop(box, [], due);
-      await box.says((at) => [print(at), size(at)]);
+      const card = await shop(box, [], LATER);
+      await box.says(byItself);
       expect(shown(box, card).items.map(({ deadlineAt, deadlinePkt }) => [deadlineAt, deadlinePkt])).toEqual([[DUE, '18:00'], [null, null]]);
       does(box, card, { index: 1, text: 'A4.' });
       expect(box.now(card)).toMatchObject({ dueAt: DUE, defaultDeadlinePkt: '18:00' });
 
-      box.thread('shop', [due.body, 'All of that is done.']);
+      box.thread('shop', [LATER.body, 'All of that is done.']);
       await box.look();
       await box.says((at) => ({ guesses: [settled(1, at('All of that')), settled(2, at('All of that'))] }));
       expect(box.now(card)).toMatchObject({ status: 'open', dueAt: DUE });
-      box.thread('shop', [due.body, 'All of that is done.', ['person', 'Thanks, print it.']]);
+      box.thread('shop', [LATER.body, 'All of that is done.', ['person', 'Thanks, print it.']]);
       await box.look();
       await box.says((at) => ({ guesses: [settled(1, at('Thanks'))] }));
       expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'Thanks, print it.' });
@@ -905,6 +1022,23 @@ describe('what the page shows of it', () => {
     });
   });
 
+  it('shows whoever gives a password or a key the words of the agent', async () => {
+    const box = inbox();
+    const KEY = 'Send me the API key of the shop.';
+    const ALSO = 'And what is the password of the till?';
+    const card = await shop(box, [], { items: [rule(KEY), TWO[1]], body: `NEEDS YOU\n1. ${KEY}\n2. ${TWO[1].ask}\n\n${ALSO}` });
+    await box.says((at) => [item(at('Send me'), { guesses: [1], ask: 'Which one opens the shop?', answers: answers('yes') }), PAGE(at), item(at(ALSO), { ask: 'Which one opens the till?', about: 'It is new.' })]);
+    const { items } = shown(box, card);
+    expect(items.map(({ ask }) => ask)).toEqual([KEY, 'Can you look at it?', ALSO]);
+    expect([items[0].reading, items[2].reading!.about]).toEqual([undefined, '']);
+    // One that only speaks of a key is none of these.
+    const other = box.file({ threadId: 'other', items: [rule('Shall I change the API key of the shop?')], body: 'NEEDS YOU\nNeeds operator: Shall I change the API key of the shop?' });
+    box.thread('other', [other.body]);
+    await box.look();
+    await box.says((at) => [item(at('Shall I change'), { guesses: [1], ask: 'Shall the shop get a new API key?', answers: answers('yes', 'no') })]);
+    expect(asks(box, other)).toEqual(['Shall the shop get a new API key?']);
+  });
+
   it('comes with an update for what was read before that, without another question', async () => {
     const box = inbox();
     const card = await shop(box);
@@ -923,6 +1057,29 @@ describe('what the page shows of it', () => {
     expect(shown(box, card).items).toEqual(items);
     expect(asks(box, card)).toEqual([COLOUR, 'Can you look at it?']);
     expect(box.asked).toHaveLength(1);
+  });
+
+  it('is asked for once more where a version before this one gave an ask the time of the rules in place of its day', async () => {
+    const TUESDAY = { day: '2026-12-29', at: null, is: 'by' as const, quote: 'I need the colour by Tuesday.', messageId: 'message-0', saidBy: 'agent' as const };
+    const box = inbox();
+    const card = await shop(box, [], { items: [{ ...TWO[0], deadlinePkt: 'Sunday', deadlineAt: '2026-12-27T13:00:00.000Z' }, TWO[1]], body: `${ASK}\nI need the colour by Tuesday.` });
+    const reads = (at: At) => [COLOURS(at, { needed: when(at('I need the colour'), 'Tue') }), PAGE(at)];
+    await box.says(reads);
+    const { asksRead } = box.store;
+    const { marks: _, ...reading } = asksRead.reading('shop', 'message-0')!;
+    const { askReading: __, askRead: ___, ...metadata } = box.now(card).metadata;
+    for (const [needed, times] of [[TUESDAY, 1], [undefined, 2]] as const) {
+      asksRead.put(asksRead.get('shop', 'message-0')!, { ...reading, items: [{ ...reading.items[0], needed, deadlinePkt: 'Sunday', deadlineAt: '2026-12-27T13:00:00.000Z' }, reading.items[1]] });
+      box.store.updateCardMetadata(card.id, metadata);
+      // As it is after a start.
+      const updated = new AskReader({ ...box.deps, store: Object.assign(Object.create(box.store), { asksRead: new AskReadings(box.store.db) }) });
+      open.push(updated);
+      await box.look(updated);
+      expect(asks(box, card)).toEqual([COLOUR, 'Can you look at it?']);
+      expect(box.asked).toHaveLength(times);
+    }
+    await box.says(reads);
+    expect(box.now(card).items[0]).toMatchObject({ needed: TUESDAY });
   });
 
   it('stays while the message says what was read, and goes with those words', async () => {

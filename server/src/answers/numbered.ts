@@ -29,7 +29,7 @@ const UNCLEAR = /[?\u061f\u2026]|\.\.|(?![a-z])\p{L}/iu;
 const THANKS = /^(?:thanks|thank you|thx)[\s.!]*$/i;
 /** Agrees, and says nothing else. To something that the person has to do themselves it is no more than a plan. */
 const AGREES = /^(?:(?:ok(?:ay)?|yes|yep|yeah|yup|sure|fine|good|great|perfect|agreed|approved?|accept(?:ed)?|go(?: ahead)?|do it|proceed|please(?: do)?|sounds good|all good|right|correct|no|nope)[\s,.!]*)+$/i;
-const ASKS_LEAVE = /\b(?:may|shall|should|can|could) (?:i|we)\b.*\?/i;
+export const ASKS_LEAVE = /\b(?:may|shall|should|can|could) (?:i|we)\b.*\?/i;
 const ASKS_THEM = /\b(?:can|could|would|will) you\b|\bplease\b/i;
 /** Moves more than one thing, as in "Move both to Tuesday". */
 const MOVES_SEVERAL = /^(?:please )?[a-z]+ (?:these|them|both|all) /i;

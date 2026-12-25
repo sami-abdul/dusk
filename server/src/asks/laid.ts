@@ -42,7 +42,15 @@ export function allItems(card: WithItems): NeedsOperatorItem[] {
   return [...own, ...laid.more.map(({ item }) => item)];
 }
 
-const PLAIN = new Set<string>(Object.values(PLAIN_ANSWERS));
+/** The asks of a card by its own items. One without any asks what its summary says. */
+export function asksOf(card: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'> & Partial<Pick<InboxCard, 'dueAt' | 'defaultDeadlinePkt'>>): NeedsOperatorItem[] {
+  if (card.items.length) return card.items;
+  const action = card.recommendedDefault ?? '';
+  return [{ ask: card.summary, defaultAction: action, hasDefault: Boolean(action), reversible: false, deadlinePkt: card.defaultDeadlinePkt ?? null, deadlineAt: card.dueAt ?? null }];
+}
+
+/** What a button says for a plain yes or no. No message has to hold it. */
+export const PLAIN = new Set<string>(Object.values(PLAIN_ANSWERS));
 /** The words of the agent in an item. What it does by itself is in the item of the rules too, where they found one. */
 const agentsWords = ({ reading, after }: Pick<NeedsOperatorItem, 'reading' | 'after'>): string[] => [
   reading!.quote, ...reading!.answers.flatMap(({ says, sent }) => (sent || PLAIN.has(says) ? [] : [says])),

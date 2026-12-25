@@ -8,7 +8,7 @@ import { THIS_COMPUTER } from '../own-devices.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { ReadAnswer } from '../answers/question.js';
-import type { InboxCard } from '../types.js';
+import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { Store } from '../db.js';
 import { plan as answerPlan } from './fixtures/answers.js';
 import { askPlan, item, when, type At } from './fixtures/asks.js';
@@ -381,6 +381,60 @@ it('sends no answer that was read before when the plan has read the message anew
   expect(d.sent()).toEqual([]);
   expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toBe('sent');
   expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. blue']);
+});
+
+describe('a list of which the plan reads each question', { timeout: 60_000 }, () => {
+  const YES_NO = [{ says: 'yes', effect: 'here' as const }, { says: 'no', effect: 'here' as const }];
+  const LIST = (first: string, second = 'Which colour, red or blue?'): Said => ({ ...ASKS, text: `NEEDS YOU\nNeeds operator:\n1. ${first}\n2. ${second}\nDefault: wait` });
+  const RED_BLUE = ['red', 'blue'].map((says) => ({ says, effect: 'here' as const }));
+  const colour = (say: At) => item(say('Which colour'), { guesses: [2], ask: 'Which colour gets the sign?', answers: RED_BLUE });
+  const readsIt = async (list: Said, reads: (say: At) => ReturnType<typeof item>[]) => {
+    const d = await shop('a paired machine', true, list);
+    const before = await d.card();
+    d.says(reads);
+    await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+    return { d, before };
+  };
+
+  it('sends nothing that was typed to all of one when the card shows its parts by then', async () => {
+    const SIGN = 'Pick the photo for the door sign, and tell me the opening hours for it.';
+    const { d, before } = await readsIt(LIST(SIGN), (say) => [
+      item(say(SIGN), { guesses: [1], part: 'Pick the photo for the door sign', ask: 'Which photo gets the sign?' }),
+      item(say(SIGN), { part: 'tell me the opening hours for it', ask: 'Which opening hours stand on it?' }), colour(say),
+    ]);
+    for (const given of [{ choice: 'override', overrideText: 'The one with the door, and 9 to 18.' }, { choice: 'hold' }]) {
+      expect(await d.decideOn(before, { index: 0, ...given })).toMatch(/^409: .*Question 1/);
+    }
+    expect(await d.decideOn(before, { index: 1, choice: 'override', overrideText: 'Red.' })).toBe('sent');
+    expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n2. Answer: Red.']);
+  });
+
+  it('asks once more before a yes sets off what the agent wrote below its question and the plan left out', async () => {
+    const { d } = await readsIt(LIST('Switch the shop to the new price list?\n   I then send it to all 400 subscribers.'), (say) => [
+      item(say('Switch the shop'), { guesses: [1], ask: 'Shall the shop get the new prices?', about: 'The list has the spring prices.', answers: YES_NO }), colour(say),
+    ]);
+    const { reading }: NeedsOperatorItem = (await d.card()).items[0];
+    expect(reading).toMatchObject({ about: 'The list has the spring prices.', wrote: 'I then send it to all 400 subscribers.' });
+    expect(reading!.answers.map(({ confirm }) => confirm)).toEqual([true, false]);
+    expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toMatch(/^400: .*second press/);
+    expect(d.sent()).toEqual([]);
+    expect(await d.decide({ index: 0, choice: 'offered', offered: 0, confirmed: true })).toBe('sent');
+  });
+
+  const FILES = 'Accept these files for the new page?';
+  it.each([
+    ['above their list', LIST(FILES).text.replace('operator:', 'operator: Two things for the staff login:')],
+    ['between them', `NEEDS YOU\nNeeds operator: ${FILES} The staff login stays as it is. And which colour, red or blue?\nDefault: wait`],
+  ])('takes one press for each when a sign-in is only named %s', async (where, text) => {
+    const { d, before } = await readsIt({ ...ASKS, text }, (say) => [
+      item(say(FILES), { guesses: [1], answers: YES_NO }), item(say('colour, red'), { guesses: [where === 'between them' ? 1 : 2], answers: RED_BLUE }),
+    ]);
+    // The rules take the whole card for an access then.
+    expect(before.kind).toBe('auth_grant');
+    const { items }: InboxCard = await d.card();
+    expect(items.map(({ reading }) => reading!.answers.map(({ confirm }) => confirm))).toEqual([[false, false], [false, false]]);
+    expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toBe('sent');
+  });
 });
 
 it('says which question changed when the agent gave it no number', { timeout: 60_000 }, async () => {

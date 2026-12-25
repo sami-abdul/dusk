@@ -1,4 +1,4 @@
-import { ALL_ANSWERED, asksTwice, PLAIN_ANSWERS, type AskItem, type AskRead } from '@dusk/shared/types';
+import { ALL_ANSWERED, asksTwice, PLAIN_ANSWERS, type AskItem, type AskRead, type Needed } from '@dusk/shared/types';
 import {
   hashDecisionItem,
   itemPrefix,
@@ -14,8 +14,9 @@ import {
 } from '@dusk/shared/decisions';
 import { dueItems, isPutOff } from '@dusk/shared/sorting';
 import { laterDay } from '../answers/question.js';
-import { allItems } from '../asks/laid.js';
+import { allItems, asksOf } from '../asks/laid.js';
 import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
+import { cardDeadline } from '../collectors/deadlines.js';
 import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
 import { endOfPersonDay, personClock, personToday } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
@@ -192,32 +193,59 @@ export function extractDecisionProgress(
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** A day as a deadline, also one from which on the person is needed. */
+function asDeadline({ day, at }: Needed): Pick<NeedsOperatorItem, 'deadlinePkt' | 'deadlineAt'> {
+  const [, month, date] = day.split('-').map(Number);
+  return { deadlineAt: at ?? endOfPersonDay(day), deadlinePkt: `${date} ${MONTHS[month - 1]}${at ? ` ${personClock(Date.parse(at))}` : ''}` };
+}
+
+type DaysOf = Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>;
+/** The days that a plan read for what a card asks now. */
+const daysRead = ({ askMessageId, metadata }: DaysOf): Pick<AskRead, 'needed' | 'undated'> => {
+  const read = metadata?.askRead as AskRead | undefined;
+  return read && (read.askMessageId ?? null) === (askMessageId ?? null) ? read : { needed: {} };
+};
 
 /**
  * The items of a card with the days on which the person is needed, as `card.metadata` has them: the ones that the picked plan
  * read in the conversation, and before these the ones that the person gave. The dates that the rules found stay stored as they
  * are, so that they are back once a day is taken off again.
  */
-export function withTheirDays(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): InboxCard['items'] {
+export function withTheirDays(card: DaysOf): InboxCard['items'] {
   const isMoved = Boolean((card.metadata?.answeredDecisions as Partial<StoredAnsweredDecisionsState> | undefined)?.moved);
-  const askRead = card.metadata?.askRead as AskRead | undefined;
-  const read = askRead && (askRead.askMessageId ?? null) === (card.askMessageId ?? null) ? askRead.needed : {};
-  if (!isMoved && !Object.keys(read).length) return card.items;
+  const { needed: read, undated = {} } = daysRead(card);
+  if (!isMoved && !Object.keys(read).length && !Object.keys(undated).length) return card.items;
   const { moved } = isMoved ? extractDecisionProgress(card) : {};
   return card.items.map((item, index) => {
-    const planned = read[index]?.itemHash === hashDecisionItem(item) && !read[index].takenBack ? read[index] : null;
+    const mark = hashDecisionItem(item);
+    const planned = read[index]?.itemHash === mark && !read[index].takenBack ? read[index] : null;
     if (!moved?.[index]) {
-      if (!planned) return item;
+      if (!planned) return undated[index] === mark ? { ...item, deadlinePkt: null, deadlineAt: null } : item;
       const { itemHash: _, deadlinePkt, deadlineAt, ...needed } = planned;
       return { ...item, needed, deadlinePkt, deadlineAt };
     }
     const { movedAt: _, itemHash: __, ...given } = moved[index];
     // The agent can have said at what time of that day it is.
     const needed = { ...given, at: given.at ?? (planned?.day === given.day ? planned.at : null) };
-    const [, month, date] = needed.day.split('-').map(Number);
-    const time = needed.at ? ` ${personClock(Date.parse(needed.at))}` : '';
-    return { ...item, needed, deadlineAt: needed.at ?? endOfPersonDay(needed.day), deadlinePkt: `${date} ${MONTHS[month - 1]}${time}` };
+    return { ...item, needed, ...asDeadline(needed) };
   });
+}
+
+/**
+ * When a card as a whole is due, once a plan has read a day for what it asks, or that there is none. Null leaves the time that it has. A
+ * card without a list has no other place for a day. An answer writes this time anew by itself.
+ */
+export function dueByReading(card: InboxCard): Pick<InboxCard, 'dueAt' | 'defaultDeadlinePkt'> | null {
+  const { needed, undated = {} } = daysRead(card);
+  if (!Object.keys(needed).length && !Object.keys(undated).length) return null;
+  const { items: answered, revisions, moved } = extractDecisionProgress(card);
+  if (Object.keys(answered).length || Object.keys(revisions).length || moved) return null;
+  if (card.items.length) return cardDeadline(card.items);
+  const found = allItems(card);
+  const items = withTheirDays({ ...card, items: found.length ? found : asksOf(card) })
+    .map((item) => (item.deadlineAt || !item.needed ? item : { ...item, ...asDeadline(item.needed) }));
+  const now = items.filter((item) => !item.deadlineAt && item.reading?.kind !== 'offer');
+  return cardDeadline(now.length ? now : items);
 }
 
 export function extractValidAnsweredDecisions(
@@ -294,7 +322,7 @@ export function asksOnceMore(
 ): boolean {
   const press = offeredPress(reading, offered);
   if (!reading || !press || offered === 'missing') return false;
-  if (press.confirm || asksTwice(press.effect)) return true;
+  if (asksTwice(press.effect)) return true;
   let does = press.says;
   if (typeof offered === 'number') {
     if (reading.answers[offered].sent) return false;
@@ -309,9 +337,12 @@ export function asksOnceMore(
     [ask, reading.quote].some((asked) => wordsAskOnceMore({ ask: asked, context, beside, defaultAction: does, hasDefault: true }));
 }
 
-/** Whether only the person can do what an item names, by its words or because the whole card is a draft or an access. */
+/**
+ * Whether only the person can do what an item names, by its words or because the whole card is a draft or an access. The rules take a card
+ * for an access when a sign-in is named anywhere in it, so that says nothing of an item that a plan has read.
+ */
 export const isTheirStep = (card: Pick<InboxCard, 'kind' | 'items'>, item: NeedsOperatorItem): boolean =>
-  isDecisionItemSensitive(item) || ((card.kind === 'outbound_draft' || card.kind === 'auth_grant') && !card.items.some(isDecisionItemSensitive));
+  isDecisionItemSensitive(item) || ((card.kind === 'outbound_draft' || (card.kind === 'auth_grant' && !item.reading)) && !card.items.some(isDecisionItemSensitive));
 
 /** What was read of an item, with `confirm` at each answer that asks once more by the rules of today. */
 export function withSecondPresses(card: Pick<InboxCard, 'kind' | 'items'>, item: NeedsOperatorItem & { reading: AskItem }): AskItem {

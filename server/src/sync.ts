@@ -553,11 +553,11 @@ export class SyncEngine {
     // The page asks for a second press exactly where the server wants one.
     return shown.items.length === 0 ? shown : {
       ...shown,
-      items: shown.items.map((item) => ({
-        ...item,
-        sensitive: item.reading ? item.reading.kind === 'do' : isDecisionItemSensitive(item),
-        ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) }),
-      })),
+      items: shown.items.map((item) => {
+        if (!item.reading) return { ...item, sensitive: isDecisionItemSensitive(item), onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) };
+        const read = withSecondPresses(shown, { ...item, reading: item.reading });
+        return { ...item, sensitive: read.kind === 'do', reversible: Boolean(item.hasDefault) && !read.default?.confirm, reading: read };
+      }),
     };
   }
 

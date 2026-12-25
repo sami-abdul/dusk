@@ -108,8 +108,11 @@ export interface AskItem {
   about: string;
   /** The words of the message it was read from. */
   quote: string;
-  /** `ask` shares no word with `quote`, so a page shows `quote` beside it: a plan can speak of another matter than its place. */
-  reworded?: true;
+  /**
+   * What the agent wrote with it that `ask` and `about` do not say, such as a limit, an amount or what it does after a yes. A page shows
+   * it whole below them. Code sets it when a card is shown, and it is not kept.
+   */
+  wrote?: string;
   /** Which one it is of those with the same words, from 1 on, so that no two items of a card have the same `itemPrefix`. */
   nth?: number;
   /** It wants words or a value, which no button can give, also beside something to do: "Press it and tell me if it is any good." */
@@ -150,6 +153,8 @@ export interface AskRead {
   needsYou: boolean;
   /** By the index of the item. */
   needed: Record<string, NeededItem>;
+  /** The items that have no day, though the rules found one: by the index, the hash of the item. */
+  undated?: Record<string, string>;
 }
 /** When one of its items is needed, also as the rules write a deadline. */
 export interface NeededItem extends Needed {

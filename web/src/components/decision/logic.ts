@@ -362,7 +362,8 @@ function describeItem(
   const hasDefault = Boolean(defaultAction);
   const reversible = hasDefault && item.reversible;
   const own = reading ? null : ownDefault(item);
-  const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
+  // A card is an access when a sign-in is named anywhere in it, which says nothing of a question that a plan has read.
+  const humanAction = card.kind === 'outbound_draft' || (card.kind === 'auth_grant' && !reading);
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const pointsBack = isImplicitReferenceApproval(item.ask);
   const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;

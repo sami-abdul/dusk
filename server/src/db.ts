@@ -36,7 +36,7 @@ import {
 } from './collectors/tracker-ownership.js';
 import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
-import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary, showedAll, withTheirDays } from './services/decisions.js';
+import { dueByReading, extractDecisionProgress, hashDecisionItem, remainingDecisionSummary, showedAll, withTheirDays } from './services/decisions.js';
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
@@ -1818,10 +1818,11 @@ export class Store {
     this.updateCardColumns(id, { ...next, updated_at: nextCardVersion(card.updatedAt) });
   }
 
-  /** The items of a card as its reader filed them, without the days that a plan or the person gave them. */
-  filedItems(id: string): InboxCard['items'] {
+  /** The items of a card and its time as its reader filed them, without the days that a plan or the person gave them. */
+  asFiled(id: string): Pick<InboxCard, 'items' | 'dueAt' | 'defaultDeadlinePkt'> {
     const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? this.rowToCard({ ...row, metadata_json: '{}' }).items : [];
+    const { items = [], dueAt = null, defaultDeadlinePkt = null } = row ? this.rowToCard({ ...row, metadata_json: '{}' }) : {};
+    return { items, dueAt, defaultDeadlinePkt };
   }
 
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
@@ -3638,7 +3639,7 @@ export class Store {
       (normalizedItems.length > 0
         ? normalizedItems.every((i) => i.hasDefault && i.reversible)
         : classifyDefaultAction(recommendedDefault).reversible);
-    return {
+    const card: InboxCard = {
       id: String(r.id),
       fingerprint: String(r.fingerprint),
       kind: r.kind as InboxCard['kind'],
@@ -3678,6 +3679,7 @@ export class Store {
       metadata,
       updatedAt: String(r.updated_at),
     };
+    return { ...card, ...dueByReading(card) };
   }
 
   // ---- Workstreams ----

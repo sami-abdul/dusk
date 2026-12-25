@@ -1,28 +1,50 @@
 import { createHash } from 'node:crypto';
 import { hashDecisionItem } from '@dusk/shared/decisions';
-import type { AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
-import { asksForPassword } from '../answers/question.js';
+import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
+import { keeping } from '../long-texts.js';
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
-import { allItems, laidOn, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
-import { asksOf } from './outcome.js';
-import type { ReadAsk } from './reading.js';
+import { agentsWords, isAllOf, type FiledAsk, type PlanRow } from './agents-words.js';
+import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
+import { asksForSecret, type ReadAsk } from './reading.js';
 import { loose, plainWords } from './words.js';
 
+/** Every look at the inbox wants the same ones. */
+const wordsBeside = keeping((texts: string) => agentsWords(...(JSON.parse(texts) as Parameters<typeof agentsWords>)));
+/** The words of the message that a button both shows and sends. */
+const buttonsOf = ({ answers }: AskItem) => answers.flatMap(({ label, says }) => (!PLAIN.has(says) && loose(says).text === loose(label).text ? [label] : []));
+
 /**
- * A card as a page shows it: in the words of the plan that read it, and with what only the plan found. Its answers stay kept by the
- * places of `allItems`, which are the same.
+ * A card as a page shows it: in the words of the plan that read it, with those of the agent that these leave out, and with what only the
+ * plan found. Its answers stay kept by the places of `allItems`, which are the same.
  */
 export function withReading(card: InboxCard): InboxCard {
   const laid = laidOn(card);
   if (!laid || card.askReading) return card;
+  const own = card.items.length;
   const words = [...card.items.map((_, index) => laid.items[index]?.words), ...laid.more.map((one) => one.words)];
   const items = allItems(card).map((item, index) => (item.reading ? { ...item, mark: item.mark ?? laid.items[index].itemHash, ...words[index] } : item));
+  const read = [...items.keys()].filter((index) => items[index].reading);
+  const filed = (own ? card.items : asksOf(card)).map(({ ask, context }): FiledAsk => ({ ask, context }));
+  const rows = read.map((index): PlanRow => {
+    const { ask, reading } = items[index];
+    return { ask, about: reading!.about, quote: reading!.quote, buttons: buttonsOf(reading!), of: index < own ? index : null };
+  });
+  wordsBeside(JSON.stringify([filed, rows, own > 0])).forEach(({ context, wrote }, place) => {
+    const { [read[place]]: item } = items;
+    items[read[place]] = { ...item, context: context || undefined, reading: { ...item.reading!, ...(wrote && { wrote }) } };
+  });
   const { id, title, by, at } = laid;
-  const read = card.metadata.askRead as AskRead | undefined;
+  const facts = card.metadata.askRead as AskRead | undefined;
   return {
     ...card, items: withTheirDays({ ...card, items }),
-    askReading: { id, title: title || card.summary, needsYou: read?.askMessageId === laid.askMessageId ? read.needsYou : true, by, at },
+    askReading: { id, title: title || card.summary, needsYou: facts?.askMessageId === laid.askMessageId ? facts.needsYou : true, by, at },
   };
+}
+
+/** Whether a plan left the ask of an item in one piece, so that what the person typed to the words of the rules fits what the card shows now. */
+export function isInOnePiece(card: InboxCard, index: number): boolean {
+  const items = allItems(card);
+  return isAllOf(items[index].ask, items[index].reading!.quote, items.flatMap(({ after, reading }) => (after === undefined ? [] : [reading!.quote])));
 }
 
 const marksOf = (items: readonly NeedsOperatorItem[]) => items.map((item) => hashDecisionItem(item));
@@ -32,7 +54,11 @@ const wordsOf = ({ ask, context, defaultAction, hasDefault, reversible }: NeedsO
 const foundMark = ({ reading }: NeedsOperatorItem): string =>
   hashDecisionItem({ ask: reading!.quote, context: `${reading!.nth ?? 1}`, defaultAction: reading!.default?.does ?? '' });
 
-/** `due`: the ask of the rules that gives it its time. One that only a plan found is in `needed`. */
+/** What was read of an ask, in the words of the agent alone. */
+const inItsWords = (read: NeedsOperatorItem): NeedsOperatorItem =>
+  ({ ...read, ask: read.reading!.quote, context: undefined, reading: { ...read.reading!, about: '' } });
+
+/** `due`: the ask of the rules that gives it its time. What a plan read of that lies over it, as over all items. */
 function foundItem({ defaultAction, hasDefault, reversible, reading }: NeedsOperatorItem, after: number, mark: string, due?: NeedsOperatorItem): FoundItem {
   const { number, quote } = reading!;
   const { deadlinePkt = null, deadlineAt = null } = due ?? {};
@@ -48,8 +74,8 @@ const substanceOf = ({ reading }: Pick<NeedsOperatorItem, 'reading'>): string =>
 /** Whether a reading says no more of an item than the card does without it. */
 const saysNoMore = ({ ask, reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
   const { kind, number, sharesNumber, nth, answers, brings, missing } = reading!;
-  // An answer to one of two that are called the same has to say which.
-  return kind === 'ask' && number === (item.itemNumber ?? null) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
+  // An answer to one of two that are called the same has to say which. What the plan said nothing about has no number either.
+  return kind === 'ask' && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
     loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
 };
 
@@ -68,9 +94,9 @@ export function keptReading(card: Pick<InboxCard, 'askMessageId' | 'items' | 'me
 
 /**
  * What a card shows of a new reading, and that reading by the places of the items that the card has with it. An item that has an
- * answer stays as it was, and so does one in which nothing changed that the person acts by. An ask for a password keeps the words of
- * the rules, and what the agent asks in a later message belongs to the card of that one. `isTouched`: the person wrote about the card
- * before, and what they said of the whole of it fits no part.
+ * answer stays as it was, and so does one in which nothing changed that the person acts by. An ask for a password or a key keeps the
+ * words of the agent, and what the agent asks in a later message belongs to the card of that one. `isTouched`: the person wrote about
+ * the card before, and what they said of the whole of it fits no part.
  */
 export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = false }: Pick<LaidReading, 'by' | 'at'> & { isTouched?: boolean }): { askReading: LaidReading | undefined; reading: ReadAsk } {
   const { items: own } = card;
@@ -85,20 +111,22 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const foundMarks = reading.items.map(foundMark);
   const says = whatSays(card.body);
   const isHere = (place: number) => reading.askedIn[place] === card.askMessageId && says({ reading: reading.items[place].reading });
-  const isAccess = (place: number) => asksForPassword([{ ask: reading.items[place].reading!.quote }]);
+  const isSecret = (place: number) => asksForSecret(reading.items[place].reading!.quote);
+  const areSecret = rules.some(({ ask }) => asksForSecret(ask));
 
-  // What was read for each item, and the one item that shows each of these. An item that has nothing else to show comes first.
+  // What was read for each item, and the one item that shows each of these. One that waits comes before one that has an answer, since
+  // what is left of an ask in two parts is the other part, and before that comes the item that has nothing else to show.
   const meant = marks.map((mark) => reading.ofRules[guesses.indexOf(mark)] ?? []);
   const homes = new Map<number, number>();
   for (let index = own.length; index < all.length; index += 1) if (foundMarks.includes(marks[index])) homes.set(foundMarks.indexOf(marks[index]), index);
-  all.forEach((_, index) => {
-    if ([...homes.values()].includes(index)) return;
+  for (const index of [...all.keys()].sort((a, b) => Number(Boolean(answered[a])) - Number(Boolean(answered[b])))) {
+    if ([...homes.values()].includes(index)) continue;
     const free = meant[index].filter((place) => !homes.has(place));
     const place = free.find((one) => !meant.some((places, other) => other !== index && places.includes(one))) ?? free[0];
     if (place !== undefined) homes.set(place, index);
-  });
+  }
   const placeOf = (index: number) => [...homes].find(([, home]) => home === index)?.[0];
-  /** The ask of the rules by which this is due. Of several parts it is the ones that have a time, or all where none has. */
+  /** The ask of the rules whose time goes with this one. Of several parts it is the ones that have a time, or all where none has. */
   const dueBy = (place: number) => asks.filter(({ deadlineAt }, index) => {
     const timed = meant[index].filter((one) => reading.items[one].deadlineAt);
     return deadlineAt && (timed.length ? timed : meant[index]).includes(place);
@@ -107,7 +135,7 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   /** The place of what an item gets that it did not have. Without one it stays as it was. */
   const news = (index: number, had: Pick<NeedsOperatorItem, 'reading'> | undefined): number | undefined => {
     const place = placeOf(index);
-    if (place === undefined || answered[index] || !isHere(place) || isAccess(place) || asksForPassword([asks[index]])) return undefined;
+    if (place === undefined || answered[index] || !isHere(place) || isSecret(place) || asksForSecret(asks[index].ask)) return undefined;
     const read = reading.items[place];
     return (meant[index].length < 2 && saysNoMore(read, asks[index])) || (had && substanceOf(had) === substanceOf(read)) ? undefined : place;
   };
@@ -122,8 +150,9 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
     const index = own.length + at;
     const place = news(index, had.item);
     if (place !== undefined) return [{ item: foundItem(reading.items[place], had.item.after, had.item.mark, dueBy(place)), words: wordsOf(reading.items[place]) }];
-    // It never was an ask, or another item says it by now. What the person did something with stays.
-    const isOver = reading.gone.some(({ rule, settledBy }) => guesses[rule] === marks[index] && !settledBy) || (meant[index].length > 0 && placeOf(index) === undefined);
+    // It never was an ask, or another item that waits says it by now. What the person did something with stays.
+    const isSaid = meant[index].length > 0 && placeOf(index) === undefined && !meant[index].some((one) => answered[homes.get(one) ?? -1]);
+    const isOver = isSaid || reading.gone.some(({ rule, settledBy }) => guesses[rule] === marks[index] && !settledBy);
     return isOver && !answered[index] && !revisions[index] ? [] : [had];
   });
 
@@ -132,10 +161,10 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   // what is left once a reading took back the parts that an earlier one found in it.
   const isWhole = !own.length && !more.length && others.length === 1 && Boolean(reading.ofRules[guesses.indexOf(ruleMarks[0])]?.includes(others[0]));
   // Where a card has no items, the page shows these in place of its message, so none may be missing.
-  const isShown = isWhole ? !(isAccess(others[0]) || asksForPassword(rules) || saysNoMore(reading.items[others[0]], rules[0]))
-    : all.length > 0 || !(others.some(isAccess) || asksForPassword(rules) || isTouched);
-  for (const place of isShown ? others.filter((one) => !isAccess(one)) : []) {
-    const { [place]: read } = reading.items;
+  const isShown = isWhole ? !(isSecret(others[0]) || areSecret || saysNoMore(reading.items[others[0]], rules[0]))
+    : all.length > 0 || !(others.some(isSecret) || areSecret || isTouched);
+  for (const place of isShown ? others : []) {
+    const read = isSecret(place) ? inItsWords(reading.items[place]) : reading.items[place];
     const part = all.length ? meant.findIndex((places) => places.includes(place)) : -1;
     // An item in the words of the rules, or with an answer, says all that was read of it.
     if (part >= 0 && part < own.length && (!items[part] || answered[part])) continue;
