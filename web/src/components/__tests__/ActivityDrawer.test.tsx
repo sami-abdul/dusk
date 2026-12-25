@@ -18,6 +18,7 @@ const show = (
   onClose: () => calls.push('closed'),
   onSelectCard: (id) => calls.push(`card ${id}`),
   onSelectComms: (id) => calls.push(`comms ${id}`),
+  onUndo: (closed) => calls.push(`undo ${closed.map(({ id }) => id).join(' and ')}`),
   onUndoComms: opts.onUndoComms,
   snapshot: {
     recentAudit,
@@ -25,6 +26,16 @@ const show = (
     comms: opts.comms ?? [{ id: 'comms-1' }],
   } as DashboardSnapshot,
 }));
+/** What can be pressed there, the close button aside. */
+const buttons = (drawer: Awaited<ReturnType<typeof show>>) =>
+  findAll(drawer.view(), (el) => el.props.type === 'button' && el.props['aria-label'] !== 'Close activity drawer');
+/** What each of them is called, and what a press of it does. */
+const pressAll = (drawer: Awaited<ReturnType<typeof show>>) => buttons(drawer).map(({ props }) => {
+  calls.length = 0;
+  (props.onClick as () => void)();
+  return [props['aria-label'] ?? 'the row', ...calls];
+});
+const closed = (...ids: string[]) => ids.map((id) => ({ id, status: 'open' as const, snoozedUntil: null, resolvedAt: null, resolutionNote: null }));
 
 beforeEach(() => {
   calls.length = 0;
@@ -41,8 +52,7 @@ afterEach(async () => {
 
 it('opens the card or the conversation that an entry is about', async () => {
   const drawer = await show([entry('a'), entry('b', { action: 'comms_archive', targetType: 'comms', targetId: 'comms-1' })]);
-  for (const row of findAll(drawer.view(), (el) => el.type === 'button' && !el.props['aria-label'])) (row.props.onClick as () => void)();
-  expect(calls).toEqual(['closed', 'card card-1', 'closed', 'comms comms-1']);
+  expect(pressAll(drawer)).toEqual([['the row', 'closed', 'card card-1'], ['the row', 'closed', 'comms comms-1']]);
 });
 
 it.each([
@@ -50,8 +60,27 @@ it.each([
   ['several cards', { action: 'batch_card_done', summary: 'Done: 3 cards' }],
   ['an issue', { action: 'tracker_close', targetType: 'tracker', targetId: 'BOOK-33' }],
 ])('offers nothing to press for %s', async (_what, over) => {
-  const drawer = await show([entry('a', over)]);
-  expect(findAll(drawer.view(), (el) => el.type === 'button').map((el) => el.props['aria-label'])).toEqual(['Close activity drawer']);
+  expect(buttons(await show([entry('a', over)]))).toEqual([]);
+});
+
+it('takes back what closed by itself, and still opens the card', async () => {
+  const drawer = await show([
+    entry('a', { action: 'asked_again', summary: 'Asked again later: Pick a venue', detail: 'A newer question took its place.', closed: closed('card-1') }),
+    entry('b'),
+  ]);
+  expect(pressAll(drawer)).toEqual([
+    ['the row', 'closed', 'card card-1'],
+    ['Undo: Asked again later: Pick a venue', 'closed', 'undo card-1'],
+    ['the row', 'closed', 'card card-1'],
+  ]);
+  expect(drawer.markup()).toContain('>A newer question took its place.<');
+});
+
+it('takes back several cards in one press, and opens none of them', async () => {
+  const drawer = await show([
+    entry('a', { action: 'batch_asked_again', summary: 'Asked again later: 2 cards of Launch', closed: closed('card-1', 'card-2') }),
+  ]);
+  expect(pressAll(drawer)).toEqual([['Undo: Asked again later: 2 cards of Launch', 'closed', 'undo card-1 and card-2']]);
 });
 
 it('says on the clock of the browser until when a card sleeps', async () => {
@@ -77,7 +106,7 @@ it('offers a sibling Undo button for plan-cleared comms rows still waiting as re
     comms: [{ id: 'comms-1', direction: 'inbound', state: 'waiting', waitReason: 'resolved_by_reconciler' }],
     onUndoComms: (id) => { undone.push(id); },
   });
-  const undoBtn = findAll(drawer.view(), (el) => el.type === 'button' && el.props['data-undo-comms'] === 'comms-1');
+  const undoBtn = findAll(drawer.view(), (el) => el.props['data-undo-comms'] === 'comms-1');
   expect(undoBtn).toHaveLength(1);
   await (undoBtn[0].props.onClick as () => Promise<void>)();
   expect(undone).toEqual(['comms-1']);
@@ -88,5 +117,5 @@ it('offers a sibling Undo button for plan-cleared comms rows still waiting as re
     comms: [{ id: 'comms-1', direction: 'inbound', state: 'needs_reply', waitReason: null }],
     onUndoComms: (id) => { undone.push(id); },
   });
-  expect(findAll(after.view(), (el) => el.type === 'button' && el.props['data-undo-comms'] === 'comms-1')).toHaveLength(0);
+  expect(findAll(after.view(), (el) => el.props['data-undo-comms'] === 'comms-1')).toHaveLength(0);
 });

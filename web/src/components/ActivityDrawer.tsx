@@ -9,13 +9,16 @@ import {
   History,
   Layers,
   Plus,
+  Repeat2,
   RotateCcw,
   Send,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Undo2,
   X,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { spring } from '@/lib/springs';
@@ -25,6 +28,7 @@ import { cn } from '@/lib/utils';
 function iconForAction(action: string) {
   if (action === 'start_workstream') return Plus;
   if (action === 'comms_turn_cleared') return Sparkles;
+  if (action.endsWith('asked_again')) return Repeat2;
   if (action.startsWith('signed_')) return Smartphone;
   if (/reply|revision|decide|respond/.test(action)) return Send;
   if (action.includes('default')) return Sparkles;
@@ -47,6 +51,7 @@ export function ActivityDrawer({
   snapshot,
   onSelectCard,
   onSelectComms,
+  onUndo,
   onUndoComms,
 }: {
   open: boolean;
@@ -54,6 +59,9 @@ export function ActivityDrawer({
   snapshot: Pick<DashboardSnapshot, 'recentAudit' | 'cards' | 'comms'>;
   onSelectCard: (cardId: string) => void;
   onSelectComms: (commsId: string) => void;
+  /** Opens again the cards that an entry says closed by themselves. */
+  onUndo: (closed: NonNullable<AuditEntry['closed']>) => void;
+  /** Puts back a conversation that the tidying plan cleared. */
   onUndoComms?: (commsId: string) => void | Promise<void>;
 }) {
   const entries = snapshot.recentAudit;
@@ -156,8 +164,9 @@ export function ActivityDrawer({
                     const showUndo = canUndoEntry(entry);
                     const undoing = undoingIds.has(entry.targetId);
                     const Row = select ? 'button' : 'div';
+                    const { closed } = entry;
                     return (
-                      <div key={entry.id} className="flex items-stretch">
+                      <div key={entry.id} className="flex items-start">
                         <Row
                           {...(select && {
                             type: 'button' as const,
@@ -185,22 +194,38 @@ export function ActivityDrawer({
                               {formatRelativeTime(entry.createdAt)} · {formatLocalTime(entry.createdAt)}
                             </span>
                           </span>
-                          {select && !showUndo && <ChevronRight className="mt-1.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />}
+                          {select && !closed && !showUndo && <ChevronRight className="mt-1.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />}
                         </Row>
-                        {showUndo && (
-                          <div className="flex shrink-0 items-center pr-3">
-                            <button
-                              type="button"
-                              data-undo-comms={entry.targetId}
-                              aria-label={`Undo clearing ${entry.summary}`}
-                              disabled={undoing}
-                              onClick={() => void handleUndo(entry.targetId)}
-                              className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
-                            >
-                              <RotateCcw className="size-3" aria-hidden />
-                              {undoing ? 'Undoing…' : 'Undo'}
-                            </button>
-                          </div>
+                        {closed && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="compact"
+                            leadingIcon={Undo2}
+                            aria-label={`Undo: ${entry.summary}`}
+                            className="mt-2.5 mr-2.5 shrink-0"
+                            onClick={() => {
+                              onClose();
+                              onUndo(closed);
+                            }}
+                          >
+                            Undo
+                          </Button>
+                        )}
+                        {!closed && showUndo && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="compact"
+                            leadingIcon={Undo2}
+                            data-undo-comms={entry.targetId}
+                            aria-label={`Undo: ${entry.summary}`}
+                            disabled={undoing}
+                            className="mt-2.5 mr-2.5 shrink-0"
+                            onClick={() => void handleUndo(entry.targetId)}
+                          >
+                            {undoing ? 'Undoing…' : 'Undo'}
+                          </Button>
                         )}
                       </div>
                     );

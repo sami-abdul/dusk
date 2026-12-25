@@ -79,7 +79,7 @@ export function snapshotThreadSignature(snapshot: DashboardSnapshot, threadId: s
   const ws = snapshot.workstreams.find((w) => w.threadId === threadId);
   const openCards = snapshot.cards
     .filter((c) => c.threadId === threadId && (c.status === 'open' || c.status === 'snoozed'))
-    .map((c) => `${c.id}:${c.status}:${c.askMessageId ?? ''}:${c.buriedTurns}`)
+    .map((c) => `${c.id}:${c.status}:${(c.request?.ask ?? c).askMessageId ?? ''}:${c.buriedTurns}`)
     .join(',');
   return [
     run ? `${run.runId}:${run.status}` : '',

@@ -55,7 +55,7 @@ function says(...of: Parameters<typeof inbox>) {
   return card!;
 }
 
-const LEFT_OUT = { incomplete: true, threadsScanned: 400, threadsOmitted: 8, messageWindowsTruncated: 0, asksOmitted: 0 };
+const LEFT_OUT = { incomplete: true, threadsScanned: 400, threadsOmitted: 8, messageWindowsTruncated: 0 };
 
 const CAUGHT_UP = ['clear', "You're caught up", 'Nothing waits on your decision right now.', null];
 const NOT_CONNECTED = ['fault', 'T3 is not connected', `${BRAND.name} reads your agents from T3. Nothing new comes in until it is connected.`, 'Connect T3'];

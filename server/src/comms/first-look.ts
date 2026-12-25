@@ -1,3 +1,4 @@
+import { hasQuestionMark } from '@dusk/shared/comms-people';
 import { isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import type { CommsItem, CommsMessage, CommsWaitReason } from '../types.js';
 
@@ -16,16 +17,10 @@ export type FirstLookMessage = CommsMessage & {
 
 const VOICE_NOTE_RE = /^\[(?:voice(?: note)?|audio)(?:\s+omitted)?\](?:\s|$)/i;
 const ALREADY_REPLIED_RE = /\b(?:already replied|replied\s+['"“‘]done[.!]?['"”’])/i;
-const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
 
-/** Whether a message carries a standing reaction from the operator themself. */
+/** Whether the operator put an emoji on this message of somebody else, and it still stands. */
 export function hasOwnReaction(message: Pick<FirstLookMessage, 'isOperator' | 'reactions'>): boolean {
-  return !message.isOperator && Boolean(message.reactions?.some((r) => r.by === 'you'));
-}
-
-/** Whether message text contains a question mark outside URLs (code-only, no word list). */
-function hasQuestionMarkOutsideUrls(text: string): boolean {
-  return /[?？؟]/.test(text.replace(URL_RE, ' '));
+  return !message.isOperator && Boolean(message.reactions?.some((reaction) => reaction.by === 'you'));
 }
 
 /**
@@ -41,7 +36,7 @@ export function unsettledByOwnReaction(
   for (let i = afterIndex + 1; i < reactionIndex; i += 1) {
     const m = messages[i];
     if (m.isOperator || hasOwnReaction(m)) continue;
-    if (hasQuestionMarkOutsideUrls(m.text)) return true;
+    if (hasQuestionMark(m.text)) return true;
   }
   return false;
 }
@@ -99,10 +94,7 @@ export function dealtWithUpTo(messages: readonly FirstLookMessage[]): number {
 export function lastOwnReactionIndex(messages: readonly FirstLookMessage[]): number {
   const hasExternal = messages.some((m) => m.external === true);
   if (!hasExternal) {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (hasOwnReaction(messages[i])) return i;
-    }
-    return -1;
+    return messages.findLastIndex(hasOwnReaction);
   }
   let lastReact = -1;
   let hasUnsettledExternal = false;
@@ -121,6 +113,16 @@ export function lastOwnReactionIndex(messages: readonly FirstLookMessage[]): num
     }
   }
   return lastReact;
+}
+
+/**
+ * Whether an own emoji answers the message at an index: the one it stands on, and an earlier one
+ * without a question mark. Ask it only about messages that the other rules call open, so that an
+ * emoji can close what is open and never opens anything again.
+ */
+export function answeredByOwnReaction(messages: readonly FirstLookMessage[]): (index: number) => boolean {
+  const last = lastOwnReactionIndex(messages);
+  return (index) => index <= last && (hasOwnReaction(messages[index]) || !hasQuestionMark(messages[index].text));
 }
 
 /** Whether any non-operator, non-own-reacted message after `dealtWithUpTo` is a voice note. */
@@ -291,25 +293,28 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
   const isSharedInbox = channel === 'Missive' || input.messages.some((m) => m.external === true);
   const isTeam = (sender: string) => team.length > 0 && helpers.isTeammate(sender, team);
   const { index: settledAt, by: settledBy } = firstLookSettled(input.messages, isTeam, isSharedInbox);
-  const tail = input.messages.slice(settledAt + 1).filter((m) => !m.isOperator && !hasOwnReaction(m));
+  const indexedTail = input.messages
+    .map((message, index) => ({ message, index }))
+    .slice(settledAt + 1)
+    .filter(({ message }) => !message.isOperator);
 
-  if (tail.length === 0) {
+  if (indexedTail.length === 0) {
     if (settledBy === 'team') {
       return { direction: 'inbound', state: 'waiting', waitReason: 'handled_by_team', settledBy, open: [] };
     }
     if (settledBy === 'reaction') {
-      return { direction: 'inbound', state: 'waiting', waitReason: 'operator_replied', settledBy, open: [] };
+      return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted', settledBy, open: [] };
     }
     return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied', settledBy: 'operator', open: [] };
   }
 
-  const substantive = tail.filter((m) => !isStub(m.text));
+  const substantive = indexedTail.filter(({ message }) => !isStub(message.text));
   if (substantive.length === 0 && channel === 'WhatsApp') {
     return { direction: 'inbound', state: 'waiting', waitReason: 'bridge_stub', settledBy: null, open: [] };
   }
 
-  const candidates = substantive.length > 0 ? substantive : tail;
-  const lastOfTail = candidates[candidates.length - 1];
+  const candidates = substantive.length > 0 ? substantive : indexedTail;
+  const lastOfTail = candidates[candidates.length - 1].message;
   const isAutomatedMessage = (m: FirstLookMessage): boolean => {
     if (helpers.isAutomatedSender(m.sender) || m.automatedEvidence) return true;
     const isExternalScope = channel === 'Email' || (channel === 'Missive' && m.external === true);
@@ -323,46 +328,46 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
     }
     return false;
   };
-  const nonAuto = candidates.filter((m) => !isAutomatedMessage(m));
+  const nonAuto = candidates.filter(({ message }) => !isAutomatedMessage(message));
   if (nonAuto.length === 0) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'automated', settledBy: null, open: [] };
   }
 
-  const parsedSenders = nonAuto.filter((m) => !helpers.isUnparsedSender(m.sender));
+  const parsedSenders = nonAuto.filter(({ message }) => !helpers.isUnparsedSender(message.sender));
   if (parsedSenders.length === 0) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'unparsed', settledBy: null, open: [] };
   }
 
   if (settledAt < 0 && parsedSenders.length === 1) {
-    const onlyText = (input.attentionText || parsedSenders[0].text).trim();
+    const onlyText = (input.attentionText || parsedSenders[0].message.text).trim();
     if (ALREADY_REPLIED_RE.test(onlyText) && !/[?？]/.test(onlyText)) {
       return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied', settledBy: 'operator', open: [] };
     }
   }
 
-  const lastSaid = parsedSenders[parsedSenders.length - 1];
+  const lastSaid = parsedSenders[parsedSenders.length - 1].message;
   const isPutToOperator = (m: FirstLookMessage) =>
     m.speaksTo === 'you' || helpers.mentionsOperatorDirectly(m.keyText ?? m.text, operatorNames);
-  if (helpers.isForOthers(lastSaid, operatorNames) && !parsedSenders.some(isPutToOperator)) {
+  if (helpers.isForOthers(lastSaid, operatorNames) && !parsedSenders.some(({ message }) => isPutToOperator(message))) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'for_someone_else', settledBy: null, open: [] };
   }
-  const forUs = parsedSenders.filter((m) => !helpers.isForOthers(m, operatorNames));
+  const forUs = parsedSenders.filter(({ message }) => !helpers.isForOthers(message, operatorNames));
   if (forUs.length === 0) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'for_someone_else', settledBy: null, open: [] };
   }
 
   // Apply self-withdrawals within the open tail: a sender can withdraw only their own earlier messages.
-  const active: FirstLookMessage[] = [];
-  for (const m of forUs) {
-    const cleaned = cleanTextForRule(channel, m.text, helpers);
+  const active: { message: FirstLookMessage; index: number }[] = [];
+  for (const entry of forUs) {
+    const cleaned = cleanTextForRule(channel, entry.message.text, helpers);
     if (helpers.isWithdrawal(cleaned)) {
-      const who = helpers.senderIdentity(m.sender);
+      const who = helpers.senderIdentity(entry.message.sender);
       for (let i = active.length - 1; i >= 0; i -= 1) {
-        if (helpers.senderIdentity(active[i].sender) === who) active.splice(i, 1);
+        if (helpers.senderIdentity(active[i].message.sender) === who) active.splice(i, 1);
       }
       continue;
     }
-    active.push(m);
+    active.push(entry);
   }
   if (active.length === 0) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged', settledBy: null, open: [] };
@@ -374,10 +379,18 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
     const fillers = [...operatorNames, m.sender.replace(/<[^>]*>/g, ' ')];
     return helpers.isClosingAcknowledgment(cleaned, fillers, true);
   };
-  const nonAck = active.filter((m, idx) => !isAck(m, idx));
+  const nonAck = active.filter((entry, idx) => !isAck(entry.message, idx));
   if (nonAck.length === 0) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged', settledBy: null, open: [] };
   }
 
-  return { direction: 'inbound', state: 'needs_reply', waitReason: null, settledBy: null, open: nonAck };
+  // Apply own-emoji coverage on what remains open: an own emoji answers its own message and any
+  // earlier open message without a question mark, without ever opening anything again.
+  const isAnsweredByEmoji = answeredByOwnReaction(input.messages);
+  const stillOpen = nonAck.filter(({ index }) => !isAnsweredByEmoji(index));
+  if (stillOpen.length === 0) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted', settledBy: 'reaction', open: [] };
+  }
+
+  return { direction: 'inbound', state: 'needs_reply', waitReason: null, settledBy: null, open: stillOpen.map(({ message }) => message) };
 }

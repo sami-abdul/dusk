@@ -4,7 +4,8 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, NeedsOperatorItem, SubscriptionStatus, T3Health, TidyingFault, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, NeedsOperatorItem, OutgoingReply, Priority, SubscriptionStatus, T3Health,
+  TidyingFault, Workstream,
 } from './types.js';
 import {
   compareCardWhen,
@@ -83,12 +84,23 @@ export function getNearestDueMs(card: DueCard, nowMs = Date.now(), timeZone?: st
 /** Cards that offer something and tell of no fault: a plan for tidying, or a machine to connect. Whoever wants none of it may be done with them. */
 export const isOffer = isOfferCard;
 
-export function getUrgencyLevel(
-  card: Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt' | 'askReading'>> &
-    Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>,
-  nowMs = Date.now(),
-  timeZone?: string
-): UrgencyLevel {
+const PRIORITY_ORDER = { urgent: 0, high: 1, normal: 2, low: 3 };
+
+/** The priority of a card. What its agent asks stands in it, so the higher of both counts. */
+export const priorityOf = ({ priority, request }: Pick<InboxCard, 'priority'> & Partial<Pick<InboxCard, 'request'>>): Priority =>
+  request?.ask && PRIORITY_ORDER[request.ask.priority] < PRIORITY_ORDER[priority] ? request.ask.priority : priority;
+
+type LevelCard = Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt' | 'askReading' | 'request'>> &
+  Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>;
+
+/** How pressing a card is, or what its agent asks when that is more pressing. */
+export function getUrgencyLevel(card: LevelCard, nowMs = Date.now(), timeZone?: string): UrgencyLevel {
+  const own = levelOf(card, nowMs, timeZone);
+  const asked = card.request?.ask ? levelOf(card.request.ask, nowMs, timeZone) : own;
+  return PRIORITY_ORDER[asked] < PRIORITY_ORDER[own] ? asked : own;
+}
+
+function levelOf(card: LevelCard, nowMs: number, timeZone?: string): UrgencyLevel {
   if (card.priority === 'urgent') {
     return 'urgent';
   }
@@ -130,8 +142,6 @@ export function formatElapsedShort(iso: string | null | undefined, nowMs = Date.
   return `${days}d`;
 }
 
-const PRIORITY_ORDER = { urgent: 0, high: 1, normal: 2, low: 3 };
-
 export function sortOpenCards(cards: InboxCard[], nowMs = Date.now(), timeZone?: string): InboxCard[] {
   return cards.map((card) => {
     const when = whenCardNeeded(card, nowMs, timeZone);
@@ -139,7 +149,7 @@ export function sortOpenCards(cards: InboxCard[], nowMs = Date.now(), timeZone?:
     return {
       card,
       when,
-      priority: PRIORITY_ORDER[card.priority],
+      priority: PRIORITY_ORDER[priorityOf(card)],
       ask: Number.isFinite(ask) ? ask : Infinity,
     };
   }).sort((a, b) =>
@@ -214,7 +224,7 @@ export function sortBlockedWorkstreams(
       };
       const when = whenCardNeeded(primary ?? fallback, nowMs, timeZone);
       const priority = primary
-        ? PRIORITY_ORDER[primary.priority]
+        ? PRIORITY_ORDER[priorityOf(primary)]
         : ws.status === 'failed'
           ? PRIORITY_ORDER.urgent
           : PRIORITY_ORDER.normal;
@@ -241,8 +251,13 @@ export function sortBlockedWorkstreams(
  * tab: a real person wrote last and no reply has gone out. The collector decides who counts as
  * a real person (not a bot, a bulk sender, a closing "thanks", or a call record).
  */
-export function isWaitingOnOperator(item: Pick<CommsItem, 'direction' | 'state'>): boolean {
-  return item.direction === 'inbound' && item.state === 'needs_reply';
+export function isWaitingOnOperator(item: Pick<CommsItem, 'direction' | 'state' | 'linkedReply'>): boolean {
+  return item.direction === 'inbound' && item.state === 'needs_reply' && !isOnItsWay(item.linkedReply?.outgoing);
+}
+
+/** Whether a reply is about to go out, or goes out right now. Whoever it is for does not wait for the person any more. */
+export function isOnItsWay(reply: OutgoingReply | undefined): reply is OutgoingReply & { state: 'waiting' | 'going' } {
+  return reply?.state === 'waiting' || reply?.state === 'going';
 }
 
 /** A drafted outbound message that still needs the operator to send and confirm it. */

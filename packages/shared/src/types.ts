@@ -71,6 +71,8 @@ export interface NeedsOperatorItem {
   itemNumber?: number;
   ask: string;
   context?: string | null;
+  /** What stands among the closing lines and belongs to none of the asks, such as a link to the work. It says nothing about this one. */
+  beside?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
   /** The agent's default line when it proposes no step, such as "wait". */
@@ -78,12 +80,24 @@ export interface NeedsOperatorItem {
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
   sensitive?: boolean;
+  /**
+   * Of an item that no plan has read: by its words, its default or a yes to it may reach somebody or cannot be taken
+   * back, so the page asks for a second press. One that was read says so for each answer, in `reading`.
+   */
+  onceMore?: boolean;
+  /** Without a reading, the agent takes a step after "Done" that needs a second press. */
+  confirmDone?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
   /** When the person is needed for it, where somebody read that. It goes before `deadlineAt`, which the rules found. */
   needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
+  /**
+   * An earlier message of the same conversation asks for it, and the newest one does not say it again. Such items stand
+   * behind those of the newest message, and the card folds them into one line.
+   */
+  askedBefore?: { messageId: string; at: string | null };
 }
 
 export interface InboxCard {
@@ -96,11 +110,6 @@ export interface InboxCard {
    * it. Only a server from before the groups leaves it out.
    */
   groupId?: string | null;
-  /**
-   * The group of each due task that it counts, by the ID of the task. With tasks of several groups it stands in none
-   * and shows under each of those.
-   */
-  taskGroups?: Record<string, string | null>;
   priority: Priority;
   basePriority: Priority;
   manualPriorityOverride?: boolean;
@@ -134,12 +143,55 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** What the person asked for here, on a card that had no thread. Its thread is the card's from then on. */
+  request?: CardRequest;
+  /** Where words on this card start an agent. Null while no machine starts threads. Left out where no agent takes them. */
+  start?: RequestPlace | null;
   /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
   reading?: { since: string };
+  /**
+   * Words of the person that move something, when nobody could read what, or to which day. The card stays open for them until the
+   * person says that they move nothing, with `POST /api/cards/:id/undo-move` and this message.
+   */
+  keptBy?: { messageId: string; quote: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
   askReadSince?: string;
+}
+
+/**
+ * How the agent stands that a card went to. `starting`: T3 has not said yet that it made the thread. `asks`: it waits for
+ * the person. `answered`: it stopped and may have more to say in the conversation. `away`: its machine is not there.
+ */
+export type CardRequestState = 'starting' | 'working' | 'asks' | 'answered' | 'failed' | 'away';
+
+export interface CardRequest {
+  /** The person's own words. The agent got the card along with them. */
+  words: string;
+  askedAt: string;
+  /** What the browser called the press that sent them. */
+  press: string;
+  /** What T3 calls the message with these words. */
+  messageId: string;
+  machine: string;
+  project: string;
+  state: CardRequestState;
+  /** What the thread asks now. It has no place of its own in the list while this card is open. */
+  ask?: InboxCard;
+}
+
+/** A machine whose T3 starts the thread, and the project there, or null when the person has to pick one. */
+export interface RequestPlace {
+  environmentId: string;
+  projectId: string | null;
+}
+
+/** A plan of T3's with a model and its choices, such as the effort. */
+export interface PlanChoice {
+  provider: string;
+  model: string;
+  options?: Record<string, string>;
 }
 
 /** Why the run of a card failed, as T3 says it. The server puts it in `metadata.failure`. */
@@ -153,6 +205,8 @@ export interface RunFailure {
 }
 /** How the card of a failed run begins when its agent left no word on it. */
 export const RUN_STOPPED = 'The run stopped';
+/** How the server calls a card whose questions all have an answer. */
+export const ALL_ANSWERED = 'All decisions answered';
 
 export interface OpenPullRequest {
   repository: string;
@@ -218,6 +272,13 @@ export const THREAD_STATES: Readonly<Record<Workstream['status'], string>> = {
   needs_you: 'Needs you', running: 'Running', waiting_others: 'Waiting on others', failed: 'Failed', idle: 'Quiet',
 };
 
+export interface CommsReaction {
+  emoji: string;
+  by: 'you' | 'other';
+  name?: string;
+  at: string | null;
+}
+
 export interface CommsMessage {
   id: string;
   sender: string;
@@ -240,6 +301,8 @@ export interface CommsMessage {
   keyText?: string;
   /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
   speaksTo?: 'you' | 'others';
+  /** Standing emoji reactions on this message, oldest first. Taken-back reactions are omitted. */
+  reactions?: CommsReaction[];
 }
 
 /**
@@ -247,9 +310,39 @@ export interface CommsMessage {
  * outbound drafts. Stored so the UI can explain why something is not counted.
  */
 export type CommsWaitReason =
-  | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
+  | 'operator_replied' | 'operator_reacted' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
   | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else'
   | 'dismissed';
+
+/**
+ * A reply that the person sent from here, and what became of it. The server keeps it for a moment, so that they can
+ * take it back, and then sends it once, also when their page is closed by then.
+ */
+export interface OutgoingReply {
+  /** Made with the press that sent it. */
+  id: string;
+  /** Empty once `answer` has the words. */
+  text: string;
+  at: string;
+  /** Until when it can be taken back. Once it is on its way to the service, when it left. */
+  goesAt: string;
+  /** `unsure`: the service did not say whether it has it. `back`: nothing went out. */
+  state: 'waiting' | 'going' | 'sent' | 'unsure' | 'back';
+  /** Why nothing went out, in words for the person. */
+  why?: string;
+  /** An agent wrote the words. In the box they are read over again. */
+  byAgent?: boolean;
+}
+
+/** What the server says when a reply is taken back: it does not go out, or it is too late for that. */
+export type ReplyFate = 'undone' | 'going' | 'sent' | 'unsure';
+
+/** The answer to an Undo. After `undone` with the words, when the server had them: another window may have written them. */
+export interface ReplyUndone {
+  fate: ReplyFate;
+  text?: string;
+  byAgent?: boolean;
+}
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */
@@ -263,6 +356,8 @@ export interface CommsItem {
     from?: string;
     /** What the operator answered from here, and when it went out. `text` is empty when nobody has the words any more. */
     answer?: { text: string; at: string };
+    /** The newest reply that was sent from here with one press. */
+    outgoing?: OutgoingReply;
   };
   id: string;
   workspace: string;
@@ -357,7 +452,8 @@ export interface PreferenceRule {
   /** The group of the card that it was made from. A hidden group's rule is hidden too, since it can name what it is about. */
   groupId?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
-  matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
+  /** One about due tasks goes by the tracker, and keeps to the cards that stand in its group, or in none when it has none. */
+  matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind' | 'due_tasks';
   matchValue: string;
   /** What the thread or the sender was called. A rule of an earlier version may have none and go by a part of the sender. */
   matchName?: string | null;
@@ -376,6 +472,8 @@ export interface AuditEntry {
   summary: string;
   detail: string | null;
   createdAt: string;
+  /** The cards that closed by themselves with this and still are, as they were, for "Undo". */
+  closed?: CardStateSnapshot[];
 }
 
 export type UserMessageDeliveryState = 'queued' | 'sent';
@@ -385,12 +483,18 @@ export interface ThreadMessageItem {
   runId?: string | null;
   role: 'user' | 'assistant' | 'system';
   createdBy: string | null;
+  /** T3 names the person, and a scheduled task, another agent or T3 itself wrote it in their name. */
+  byProgram?: true;
   /** Only present for a user turn matched to a reply sent from the inbox. */
   sentByOperator?: boolean;
   dispatchedCardId?: string | null;
   dispatchedAskMessageId?: string | null;
   dispatchedRequestId?: string | null;
   createdAt: string;
+  /** When the person wrote it, where the agent began with it only later, at `createdAt`. */
+  writtenAt?: string;
+  /** When the agent had written it to its end, as far as T3 says so. */
+  finishedAt?: string;
   text: string;
   truncated?: boolean;
   /** Only for one message with its whole text: a hash of it, to tell whether a card's question has the same words. */
@@ -525,7 +629,6 @@ export interface T3Coverage {
   threadsScanned: number;
   threadsOmitted: number;
   messageWindowsTruncated: number;
-  asksOmitted: number;
   /** Very long messages of which not every draft could be read. Missing on servers from before those are read whole. */
   draftsUnread?: number;
   /** Threads that hold something that cannot be read. Their cards stay as they were. */
@@ -578,6 +681,16 @@ export interface DashboardSnapshot {
   tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
+  /**
+   * How many workstreams stand as done, without those of hidden groups. The sidebar has a dot for them. Missing on servers
+   * older than this field.
+   */
+  workDone?: number;
+  /**
+   * The plan picked for tidying, by the machines where a thread can start with it now. The agent that a card goes to
+   * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.
+   */
+  cardPlans?: Record<string, PlanChoice>;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];
@@ -613,10 +726,14 @@ export interface ReplyFailure {
   /** Nothing is wrong with the reply itself. The same request, sent again a little later, may go through. */
   repeat?: boolean;
   /**
-   * The message went out and T3 did not say whether it has it. When a repeat leaves this out, nothing
-   * new is known about the tries before it.
+   * The message went out and T3 did not say whether it has it. False: neither this try nor one before it went out.
+   * When a repeat leaves this out, nothing new is known about the tries before it.
    */
   mayHaveArrived?: boolean;
+  /** The same message would be refused again. The person has to change it first. */
+  needsEdit?: boolean;
+  /** Nobody waits for it any more: what it answers is over, or asks for something else by now. */
+  isOver?: boolean;
 }
 
 // ---- Live events (GET /api/events) ----
