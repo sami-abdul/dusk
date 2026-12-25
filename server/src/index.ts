@@ -30,7 +30,7 @@ import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/ale
 import { BRAND } from '@dusk/shared/brand';
 import { isMessageCard, takesRequest } from '@dusk/shared/card-requests';
 import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash, shownNumber } from '@dusk/shared/decisions';
-import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
+import { DRAFT_BLOCK, draftIdsOf, READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { groupOf } from '@dusk/shared/groups';
 import { isCut } from '@dusk/shared/long-text';
@@ -2665,15 +2665,9 @@ export async function createApp(opts?: {
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
     announce: (event) => pages.send('workstreams_found', event),
-    refiled: () => {
-      sync.reconcileBroughtDrafts();
-      sync.announce();
-    },
+    refiled: () => sync.announce(),
     counted: () => sync.announce(),
-    visibilityChanged: () => {
-      sync.reconcileBroughtDrafts();
-      sync.emitSnapshot();
-    },
+    visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
@@ -5986,13 +5980,16 @@ export async function createApp(opts?: {
         recordOutcome(commsRequestKey, 'confirmed');
         store.releaseDraft(item.id);
         try {
-          store.recordAudit({
-            action: 'draft_revision',
-            targetType: 'comms',
-            targetId: item.id,
-            summary: `Asked for changes to the draft for ${item.contact}`,
-            detail: note,
-          });
+          store.recordAudit(
+            {
+              action: 'draft_revision',
+              targetType: 'comms',
+              targetId: item.id,
+              summary: `Asked for changes to the draft for ${item.contact}`,
+              detail: note,
+            },
+            item.id.startsWith(READ_DRAFT_PREFIX) && item.groupId ? [`group:${item.groupId}`] : undefined
+          );
         } catch (err) {
           console.warn('[comms/confirm] recordAudit failed after revision dispatch:', err);
         }
@@ -6130,13 +6127,16 @@ export async function createApp(opts?: {
         if (source) environments.answered(source);
       }
       try {
-        store.recordAudit({
-          action: `comms_${body.action}`,
-          targetType: 'comms',
-          targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Marked sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
-          detail: item.channel,
-        });
+        store.recordAudit(
+          {
+            action: `comms_${body.action}`,
+            targetType: 'comms',
+            targetId: item.id,
+            summary: `${body.action === 'approved_sent' ? 'Marked sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
+            detail: item.channel,
+          },
+          item.id.startsWith(READ_DRAFT_PREFIX) && item.groupId ? [`group:${item.groupId}`] : undefined
+        );
       } catch (err) {
         console.warn('[comms/confirm] recordAudit warning:', err);
       }

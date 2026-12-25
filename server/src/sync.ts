@@ -85,7 +85,6 @@ import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
   ActiveRunInfo,
-  CommsPerson,
   DashboardSnapshot,
   HealthCheck,
   InboxCard,
@@ -440,27 +439,10 @@ export class SyncEngine {
   /** Keeps plan-read message drafts in Comms in sync with open and snoozed cards. */
   reconcileBroughtDrafts(): boolean {
     try {
-      // Read hidden groups first so Grouping.current() refiles cards and comms_items into their latest groups before reading.
-      const hidden = this.contexts.hiddenGroups();
       const cards = [...this.store.listCards('open'), ...this.store.listCards('snoozed')];
-      const peopleByScope = new Map<string, readonly CommsPerson[]>();
-      const peopleFor = (card: InboxCard): readonly CommsPerson[] => {
-        const ownHidden = card.groupId && hidden.has(card.groupId) ? card.groupId : '';
-        let list = peopleByScope.get(ownHidden);
-        if (!list) {
-          const excluded = ownHidden ? new Set([...hidden].filter((id) => id !== ownHidden)) : hidden;
-          list = this.people.all(excluded);
-          peopleByScope.set(ownHidden, list);
-        }
-        return list;
-      };
-      return syncBroughtDrafts(
-        this.store,
-        cards,
-        peopleFor,
-        (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined),
-        { canCreate: (card) => this.environmentCardShown?.(card) ?? true }
-      );
+      return syncBroughtDrafts(this.store, cards, {
+        canCreate: (card) => this.environmentCardShown?.(card) ?? true,
+      });
     } catch (err) {
       console.warn('[sync] reconcileBroughtDrafts failed:', err);
       return false;

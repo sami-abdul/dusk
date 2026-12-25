@@ -286,7 +286,7 @@ describe('syncBroughtDrafts, findDraftForMessage, and channel matching', () => {
     expect(findDraftForMessage(whatsappCard, whatsappCard.items[0]!.reading!.brings[0]!, [legacyEmail])).toBeNull();
 
     // Syncing the WhatsApp card creates a separate draft_read_ row instead of hijacking the Email draft.
-    syncBroughtDrafts(store, [whatsappCard], []);
+    syncBroughtDrafts(store, [whatsappCard]);
     const allDrafts = store.threadDrafts('thread-quotes');
     expect(allDrafts).toHaveLength(2);
     const waDraft = allDrafts.find((d) => d.id.startsWith(READ_DRAFT_PREFIX))!;
@@ -307,7 +307,7 @@ describe('syncBroughtDrafts, findDraftForMessage, and channel matching', () => {
     const card = makeCard();
     const expectedId = readDraftId('thread-quotes', card.askMessageId, broughtMsg());
 
-    syncBroughtDrafts(store, [card], [person()]);
+    syncBroughtDrafts(store, [card]);
     expect(store.getCommsById(expectedId)).toMatchObject({
       id: expectedId,
       direction: 'outbound_draft',
@@ -327,9 +327,9 @@ describe('syncBroughtDrafts, findDraftForMessage, and channel matching', () => {
     expect(attachMessageLinks(enriched, [person()], (tid) => store.threadDrafts(tid), () => null)).toBe(enriched);
 
     // Once the card closes, reconciliation archives the draft_read_ row and does not auto-revive archived drafts.
-    syncBroughtDrafts(store, [{ ...card, status: 'done' }], [person()]);
+    syncBroughtDrafts(store, [{ ...card, status: 'done' }]);
     expect(store.getCommsById(expectedId)?.state).toBe('archived');
-    syncBroughtDrafts(store, [card], [person()]);
+    syncBroughtDrafts(store, [card]);
     expect(store.getCommsById(expectedId)?.state).toBe('archived');
     store.close();
   });
@@ -727,7 +727,7 @@ process.stdout.write(JSON.stringify({ messageId: 'sent-' + Date.now() }));
       expect(threadDrafts[0]).toMatchObject({
         id: draftId,
         state: 'pending_review',
-        contact: 'Nora Stein',
+        contact: 'Nora',
         channel: 'WhatsApp',
         fullText: earlierQuote,
         sourceMessageId: 'nora-e2e-1',
@@ -1026,9 +1026,12 @@ process.stdout.write(JSON.stringify({ messageId: 'sent-' + Date.now() }));
     expect(visAnyDraft).toBeDefined();
     expect(visAnyDraft.groupId).toBe(groupN);
     expect(visAnyDraft.contact).toBe('Mira');
-    expect(visAnyDraft.channel).toBe('Slack');
+    expect(visAnyDraft.channel).toBe('Other');
 
-    const snap = (await d.call('GET', '/snapshot')).body as { comms: CommsItem[]; people: CommsPerson[] };
+    const snap = (await d.call('GET', '/snapshot')).body as { cards: InboxCard[]; comms: CommsItem[]; people: CommsPerson[] };
+    // Read-only snapshot enrichment resolves visible groupN's Slack chat for vis-any and keeps vis-wa unlinked.
+    expect(snap.cards.find((c) => c.threadId === 'th-vis-any')?.items[0]?.reading?.brings[0]?.commsId).toBe('chat-n-mira-slack');
+    expect(snap.cards.find((c) => c.threadId === 'th-vis-wa')?.items[0]?.reading?.brings[0]?.commsId).toBeNull();
     const visibleJson = JSON.stringify({ comms: snap.comms, people: snap.people });
     expect(visibleJson).not.toContain('Mira Vale');
     expect(visibleJson).not.toContain('mira@harbor.example');
@@ -1044,8 +1047,8 @@ process.stdout.write(JSON.stringify({ messageId: 'sent-' + Date.now() }));
     const h1MiraDraft = d.store.threadDrafts('th-h1-mira')[0]!;
     expect(h1MiraDraft).toBeDefined();
     expect(h1MiraDraft.groupId).toBe(groupH1);
-    expect(h1MiraDraft.contact).toContain('Mira Vale');
-    expect(h1MiraDraft.channel).toBe('WhatsApp');
+    expect(h1MiraDraft.contact).toBe('Mira');
+    expect(h1MiraDraft.channel).toBe('Other');
   });
 
   it('keeps pending draft_read_ drafts alive when environmentCardShown is false without creating new drafts until shown again', async () => {
@@ -1435,18 +1438,16 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
     const returnsDraft = d.store.threadDrafts('@studio/returns')[0]!;
     expect(returnsDraft).toBeDefined();
     expect(returnsDraft.groupId).toBe(northwindId);
-    expect(returnsDraft.contact).toBe('Elena <elena@shared.example>');
+    expect(returnsDraft.contact).toBe('Elena');
     expect(returnsDraft.contact).not.toContain('Voss');
-    expect(returnsDraft.channel).toBe('Slack');
+    expect(returnsDraft.channel).toBe('Other');
 
     // Read-only cross-group "Open the chat" still resolves to Harbor's WhatsApp chat while Harbor is visible.
     const snapBefore = (await d.call('GET', '/snapshot')).body as { cards: InboxCard[] };
     const checkoutBefore = snapBefore.cards.find((c) => c.id === checkoutCard.id)!;
     expect(checkoutBefore.items[0]?.reading?.brings[0]?.commsId).toBe('chat-harbor-mira-wa');
 
-    // Simulate a legacy pre-existing stale contact on checkoutDraft, then hide Harbor via PATCH /settings/contexts.
-    d.store.db.prepare('UPDATE comms_items SET contact = ?, subject = ?, channel = ? WHERE id = ?')
-      .run('Mira Vale <mira@harbor.example>', 'Draft reply for Mira Vale <mira@harbor.example>', 'WhatsApp', checkoutDraft.id);
+    // Hide Harbor via PATCH /settings/contexts.
     const hideRes = await d.call('PATCH', '/settings/contexts', { contextId: harborId, hidden: true });
     expect(hideRes.status).toBe(200);
 
@@ -1465,7 +1466,7 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
     await d.close();
   });
 
-  it('refreshes pending and settled draft_read_ contacts when Workstreams moves threads out of a hidden group into a visible group', async () => {
+  it('keeps pending and settled draft_read_ rows free of hidden-group contact details when Workstreams moves threads into a visible group', async () => {
     const studio = await anotherMachine();
     studio.hold(
       ...makeThread('checkout', 'Northwind: Checkout', [
@@ -1580,10 +1581,10 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
 
     const stockDraft = d.store.threadDrafts('@studio/stock')[0]!;
     const rotaDraft = d.store.threadDrafts('@studio/rota')[0]!;
-    expect(stockDraft.contact).toContain('Mira Vale');
-    expect(stockDraft.channel).toBe('WhatsApp');
-    expect(rotaDraft.contact).toContain('Mira Vale');
-    expect(rotaDraft.channel).toBe('WhatsApp');
+    expect(stockDraft.contact).toBe('Mira');
+    expect(stockDraft.channel).toBe('Other');
+    expect(rotaDraft.contact).toBe('Mira');
+    expect(rotaDraft.channel).toBe('Other');
 
     // Settle rotaDraft as approved/sent while still inside hidden Harbor.
     d.store.updateCommsState(rotaDraft.id, 'approved');
@@ -1614,6 +1615,247 @@ process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }))
     const visibleJson = JSON.stringify({ comms: snap.comms, people: snap.people });
     expect(visibleJson).not.toContain('Mira Vale');
     expect(visibleJson).not.toContain('mira@harbor.example');
+    await d.close();
+  });
+
+  it('never leaks hidden-group contacts on settled draft_read_ rows even after card pruning, overwrite, or account rerouting, avoids CommsPeople work in reconcileBroughtDrafts, and tags draft_read_ audit entries with their group', async () => {
+    const studio = await anotherMachine();
+    studio.hold(
+      ...makeThread('checkout', 'Northwind: Checkout', [
+        'assistant',
+        'Prepared for Mira:\n\n> Hi Mira, checkout is ready.\n\nNEEDS YOU\nNeeds operator: Send Mira the checkout note.\nDefault: wait',
+      ])
+    );
+    studio.hold(
+      ...makeThread('returns', 'Northwind: Returns', [
+        'assistant',
+        'Working on returns.',
+      ])
+    );
+    studio.hold(
+      ...makeThread('stock', 'Harbor: Stock', [
+        'assistant',
+        'Prepared for Mira:\n\n> Hi Mira, stock count is ready.\n\nNEEDS YOU\nNeeds operator: Send Mira the stock count.\nDefault: wait',
+      ])
+    );
+    studio.hold(
+      ...makeThread('rota', 'Harbor: Rota', [
+        'assistant',
+        'Prepared for Mira:\n\n> Hi Mira, rota is finalized.\n\nNEEDS YOU\nNeeds operator: Send Mira the rota.\nDefault: wait',
+      ])
+    );
+    const plan = askPlan();
+    const d = await dusk(studio, database(), {}, undefined, { readAsk: plan.readAsk });
+    await vi.waitFor(async () => expect(await d.threads()).toEqual(['checkout', 'returns', 'rota', 'stock']), { timeout: 5000 });
+    await d.call('POST', '/workstreams/find');
+    let northwindId = '';
+    let harborId = '';
+    let stockWsId = '';
+    let rotaWsId = '';
+    await vi.waitFor(async () => {
+      const ws = (await d.call('GET', '/workstreams')).body as {
+        finding: { state: string };
+        groups: { id: string; name: string }[];
+        workstreams: { id: string; name: string }[];
+      };
+      expect(ws.finding.state).toBe('done');
+      northwindId = ws.groups.find((g) => g.name === 'Northwind')!.id;
+      harborId = ws.groups.find((g) => g.name === 'Harbor')!.id;
+      stockWsId = ws.workstreams.find((w) => w.name === 'Stock')!.id;
+      rotaWsId = ws.workstreams.find((w) => w.name === 'Rota')!.id;
+      expect(northwindId && harborId && stockWsId && rotaWsId).toBeTruthy();
+    }, { timeout: 5000 });
+
+    const checkoutCard = d.store.listCards('open').find((c) => c.threadId === '@studio/checkout')!;
+    const stockCard = d.store.listCards('open').find((c) => c.threadId === '@studio/stock')!;
+    const rotaCard = d.store.listCards('open').find((c) => c.threadId === '@studio/rota')!;
+
+    // Hide Harbor, seed Harbor WhatsApp chat for Mira Vale, and seed Northwind Slack chat for Mira Vale (will be rerouted to Harbor).
+    expect((await d.call('PATCH', `/workstreams/groups/${encodeURIComponent(harborId)}`, { hidden: true })).status).toBe(200);
+    d.store.upsertCommsItem({
+      id: 'chat-harbor-mira-wa',
+      workspace: stockCard.workspace,
+      groupId: harborId,
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Mira Vale <mira@harbor.example>',
+      subject: '',
+      preview: 'Harbor WhatsApp update',
+      fullText: 'Harbor WhatsApp update',
+      sourceFile: null,
+      threadId: null,
+      threadLink: null,
+      createdAt: at(2),
+      updatedAt: at(2),
+      lastActivityAt: at(2),
+      lastInboundAt: at(2),
+    });
+    d.store.upsertCommsItem({
+      id: 'linked:slack:D1',
+      workspace: checkoutCard.workspace,
+      groupId: northwindId,
+      channel: 'Slack',
+      conversationKey: 'D1',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Mira Vale <mira@harbor.example>',
+      subject: '',
+      preview: 'Slack message before rerouting',
+      fullText: 'Slack message before rerouting',
+      sourceFile: null,
+      threadId: null,
+      threadLink: null,
+      createdAt: at(2),
+      updatedAt: at(2),
+      lastActivityAt: at(2),
+      lastInboundAt: at(2),
+    });
+    const setCommsGroup = d.store.db.prepare('UPDATE comms_items SET group_id = ? WHERE id = ?');
+    setCommsGroup.run(harborId, 'chat-harbor-mira-wa');
+    setCommsGroup.run(northwindId, 'linked:slack:D1');
+
+    const attachBrought = (card: InboxCard, text: string, id: string) => {
+      const reading: AskItem = {
+        kind: 'do',
+        number: null,
+        oneOfSeveral: false,
+        about: '',
+        quote: card.items[0]!.ask,
+        open: false,
+        answers: [{ label: 'I sent it', says: 'I sent Mira the text.', effect: 'none', confirm: false, sent: true }],
+        default: null,
+        brings: [{ what: 'message', to: 'Mira', via: null, text, messageId: card.askMessageId!, writtenAt: at(5) }],
+        missing: null,
+        priority: 'normal',
+      };
+      d.store.updateCardMetadata(card.id, {
+        ...card.metadata,
+        askReading: {
+          id,
+          title: card.title,
+          by: 'Test',
+          at: at(5),
+          askMessageId: card.askMessageId,
+          items: {
+            '0': {
+              itemHash: hashDecisionItem(card.items[0]!),
+              words: { ask: card.items[0]!.ask, context: null, defaultAction: '', hasDefault: false, reversible: false },
+              reading,
+            },
+          },
+          more: [],
+        },
+      });
+    };
+    attachBrought(checkoutCard, 'Hi Mira, checkout is ready.', 'reading-checkout');
+    attachBrought(stockCard, 'Hi Mira, stock count is ready.', 'reading-stock');
+    attachBrought(rotaCard, 'Hi Mira, rota is finalized.', 'reading-rota');
+
+    // Spy on CommsPeople.all to verify hot-path reconcileBroughtDrafts never scans or thrashes CommsPeople.
+    const peopleSpy = vi.spyOn(d.sync.people, 'all');
+    d.sync.reconcileBroughtDrafts();
+    expect(peopleSpy).not.toHaveBeenCalled();
+
+    // Northwind's draft_read_ keeps raw thread target ('Mira', 'Other'), never copying linked:slack:D1's contact/channel into SQLite.
+    const checkoutDraft = d.store.threadDrafts('@studio/checkout')[0]!;
+    expect(checkoutDraft).toMatchObject({ contact: 'Mira', subject: 'Draft reply for Mira', channel: 'Other' });
+    // Read-only "Open the chat" still links linked:slack:D1 while it is in visible Northwind, and clears once moved to hidden Harbor.
+    const beforeMove = (await d.call('GET', '/snapshot')).body as { cards: InboxCard[] };
+    expect(beforeMove.cards.find((c) => c.id === checkoutCard.id)?.items[0]?.reading?.brings[0]?.commsId).toBe('linked:slack:D1');
+    setCommsGroup.run(harborId, 'linked:slack:D1');
+    d.sync.accountRouted('slack');
+    setCommsGroup.run(harborId, 'linked:slack:D1');
+    setCommsGroup.run(harborId, 'chat-harbor-mira-wa');
+    const afterRoute = (await d.call('GET', '/snapshot')).body as { cards: InboxCard[]; comms: CommsItem[]; people: CommsPerson[] };
+    expect(afterRoute.cards.find((c) => c.id === checkoutCard.id)?.items[0]?.reading?.brings[0]?.commsId).toBeNull();
+    expect(JSON.stringify({ comms: afterRoute.comms, people: afterRoute.people })).not.toContain('Mira Vale');
+
+    // Confirm stockDraft as sent, request a revision on rotaDraft and then archive rotaDraft inside hidden Harbor.
+    const stockDraft = d.store.threadDrafts('@studio/stock')[0]!;
+    const rotaDraft = d.store.threadDrafts('@studio/rota')[0]!;
+    expect(stockDraft).toMatchObject({ contact: 'Mira', subject: 'Draft reply for Mira', channel: 'Other' });
+    expect(rotaDraft).toMatchObject({ contact: 'Mira', subject: 'Draft reply for Mira', channel: 'Other' });
+    expect(
+      (
+        await d.call('POST', `/comms/${encodeURIComponent(stockDraft.id)}/confirm`, {
+          action: 'approved_sent',
+          clientRequestId: randomUUID(),
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await d.call('POST', `/comms/${encodeURIComponent(rotaDraft.id)}/confirm`, {
+          action: 'request_revision',
+          revisionNote: 'Please shorten the rota note.',
+          clientRequestId: randomUUID(),
+        })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await d.call('POST', `/comms/${encodeURIComponent(rotaDraft.id)}/confirm`, {
+          action: 'archive',
+          clientRequestId: randomUUID(),
+        })
+      ).status
+    ).toBe(200);
+
+    // Simulate 30-day card pruning on Stock and reading removal on Rota before moving both out of hidden Harbor.
+    d.store.db.prepare('DELETE FROM cards WHERE id = ?').run(stockCard.id);
+    d.store.updateCardMetadata(rotaCard.id, {});
+    expect((await d.call('PATCH', `/workstreams/${encodeURIComponent(stockWsId)}`, { groupId: northwindId })).status).toBe(200);
+    expect((await d.call('PATCH', `/workstreams/${encodeURIComponent(rotaWsId)}`, { groupId: northwindId })).status).toBe(200);
+    setCommsGroup.run(harborId, 'chat-harbor-mira-wa');
+    setCommsGroup.run(harborId, 'linked:slack:D1');
+
+    // Even after card pruning or askReading removal, moved settled drafts hold zero Harbor contact details,
+    // and all three Harbor-origin audit_log entries carry group:<harborId> and stay hidden while Harbor is hidden.
+    expect(d.store.getCommsById(stockDraft.id)).toMatchObject({
+      groupId: northwindId,
+      state: 'approved',
+      contact: 'Mira',
+      subject: 'Draft reply for Mira',
+      channel: 'Other',
+    });
+    expect(d.store.getCommsById(rotaDraft.id)).toMatchObject({
+      groupId: northwindId,
+      state: 'archived',
+      contact: 'Mira',
+      subject: 'Draft reply for Mira',
+      channel: 'Other',
+    });
+    const auditRows = d.store.db
+      .prepare('SELECT action, target_id, also_targets FROM audit_log WHERE target_id IN (?, ?)')
+      .all(stockDraft.id, rotaDraft.id) as { action: string; target_id: string; also_targets: string | null }[];
+    expect(auditRows.map((r) => r.action).sort()).toEqual(['comms_approved_sent', 'comms_archive', 'draft_revision']);
+    for (const row of auditRows) {
+      expect(row.also_targets ? (JSON.parse(row.also_targets) as string[]) : []).toContain(`group:${harborId}`);
+    }
+
+    const afterStockMove = (await d.call('GET', '/snapshot')).body as {
+      comms: CommsItem[];
+      people: CommsPerson[];
+      recentAudit: { targetId: string; summary: string }[];
+    };
+    const visibleAfterMove = JSON.stringify({ comms: afterStockMove.comms, people: afterStockMove.people });
+    expect(visibleAfterMove).not.toContain('Mira Vale');
+    expect(visibleAfterMove).not.toContain('mira@harbor.example');
+    expect(afterStockMove.recentAudit.some((a) => a.targetId === stockDraft.id || a.targetId === rotaDraft.id)).toBe(false);
+
+    // Calling reconcileBroughtDrafts again after settled drafts exist still never touches CommsPeople.all.
+    peopleSpy.mockClear();
+    d.sync.reconcileBroughtDrafts();
+    expect(peopleSpy).not.toHaveBeenCalled();
+
+    // Verify retireUnreferencedReadDrafts uses an indexable range query instead of bound LIKE.
+    const planRows = d.store.db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT id FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND id >= ? AND id < ?`
+      )
+      .all(READ_DRAFT_PREFIX, `${READ_DRAFT_PREFIX.slice(0, -1)}${String.fromCharCode(READ_DRAFT_PREFIX.charCodeAt(READ_DRAFT_PREFIX.length - 1) + 1)}`) as { detail: string }[];
+    expect(planRows.some((r) => /SEARCH comms_items USING/i.test(r.detail))).toBe(true);
     await d.close();
   });
 });
