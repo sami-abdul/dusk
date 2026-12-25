@@ -4332,11 +4332,16 @@ export async function findInactiveThreadIds(
 }
 
 /**
- * Returns which of `threadIds` have been permanently deleted (either `deleted_at IS NOT NULL` or
- * absent from `orchestration_v2_projection_threads`). Fails closed (returns empty) on read error or timeout.
+ * Checks which of `threadIds` have `deleted_at IS NOT NULL` (`deleted`) or are absent from
+ * `orchestration_v2_projection_threads` (`missing`). `complete` is false on read error or timeout.
  */
-export async function findDeletedThreadIds(config: RuntimeConfig, threadIds: readonly string[]): Promise<Set<string>> {
+export async function findDeletedThreadIds(
+  config: RuntimeConfig,
+  threadIds: readonly string[]
+): Promise<{ deleted: Set<string>; missing: Set<string>; complete: boolean }> {
   const deleted = new Set<string>();
+  const missing = new Set<string>();
+  let complete = true;
   const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id)).sort();
   for (let i = 0; i < validIds.length; i += 50) {
     const chunk = validIds.slice(i, i + 50);
@@ -4345,13 +4350,17 @@ export async function findDeletedThreadIds(config: RuntimeConfig, threadIds: rea
       config,
       `SELECT thread_id, deleted_at FROM orchestration_v2_projection_threads WHERE thread_id IN (${idList})`
     );
-    if (res.late || res.error) break;
+    if (res.late || res.error) {
+      complete = false;
+      break;
+    }
     const present = new Map(res.rows.map((r) => [r.thread_id, r.deleted_at]));
     for (const id of chunk) {
-      if (!present.has(id) || present.get(id) != null) deleted.add(id);
+      if (!present.has(id)) missing.add(id);
+      else if (present.get(id) != null) deleted.add(id);
     }
   }
-  return deleted;
+  return { deleted, missing, complete };
 }
 
 export interface LatestHumanMessageInfo {

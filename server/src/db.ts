@@ -109,13 +109,14 @@ function itemsDigestOf(items: readonly Pick<NeedsOperatorItem, 'ask'>[]): string
 }
 
 /** Whether a pruned card's question digest covers every question currently parsed from the message. */
-function prunedHadAll(itemsDigest: string, now: readonly Pick<NeedsOperatorItem, 'ask'>[]): boolean {
+function prunedHadAll(itemsDigest: string, now: readonly Pick<NeedsOperatorItem, 'ask'>[], sameText = false): boolean {
   if (!itemsDigest) return true;
   try {
     const parsed = JSON.parse(itemsDigest);
     if (!Array.isArray(parsed) || parsed.length === 0) return true;
     const shown = new Set(parsed.filter((v): v is string => typeof v === 'string'));
-    return now.every((item) => shown.has(hashPlainAsk(item.ask)));
+    if (now.every((item) => shown.has(hashPlainAsk(item.ask)))) return true;
+    return sameText && now.length <= parsed.length;
   } catch {
     return false;
   }
@@ -125,7 +126,6 @@ function prunedHadAll(itemsDigest: string, now: readonly Pick<NeedsOperatorItem,
 const KEPT_PRUNED_NOTES = new Set<string>([
   'manual_done',
   'manual_hide',
-  'suppressed_by_rule',
   'pr_closed',
   'answered_in_t3',
   'answered_in_dusk',
@@ -1226,6 +1226,7 @@ export class Store {
            WHERE ${eligible}
              AND COALESCE(thread_id, '') != ''
              AND kind NOT IN ('linked_item', 'connector_alert', 'tracker_triage')
+             AND NOT (status = 'hidden' AND COALESCE(resolution_note, '') = 'suppressed_by_rule')
              AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 't3_request_removed', 't3_request_archived'))
              AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('superseded_duplicate', 'no_operator_action_needed')
                AND instr(metadata_json, '"closedByReading"') = 0)
@@ -2090,7 +2091,7 @@ export class Store {
       !pruned.isReport &&
       !TERMINAL_PRUNED_CLOSURES.has(pruned.resolutionNote ?? '') &&
       input.items.length > 0 &&
-      !prunedHadAll(pruned.itemsDigest, input.items);
+      !prunedHadAll(pruned.itemsDigest, input.items, sameAskMessage && sameBody);
     const isFreshT3 =
       !sameAskMessage &&
       input.status === 'open' &&
@@ -2142,8 +2143,11 @@ export class Store {
       return card.status !== 'done' || card.fingerprint === ask.fingerprint || showedAll(card.items, ask.items) ? card.fingerprint : null;
     }
     const pruned = this.prunedCardOfAsk(ask);
-    return pruned && (pruned.status !== 'done' || pruned.isReport || prunedHadAll(pruned.itemsDigest, ask.items) ||
-      (pruned.fingerprint === ask.fingerprint && TERMINAL_PRUNED_CLOSURES.has(pruned.resolutionNote ?? '')))
+    if (!pruned) return null;
+    const sameText = Boolean(ask.askMessageId && pruned.askMessageId && ask.askMessageId === pruned.askMessageId) &&
+      (pruned.bodyHash === askTextHash(ask) || pruned.bodyHash === hashCardBody(ask.body));
+    return pruned.status !== 'done' || pruned.isReport || prunedHadAll(pruned.itemsDigest, ask.items, sameText) ||
+      (pruned.fingerprint === ask.fingerprint && TERMINAL_PRUNED_CLOSURES.has(pruned.resolutionNote ?? ''))
       ? pruned.fingerprint
       : null;
   }
@@ -2167,7 +2171,7 @@ export class Store {
         : (text: string) => this.db.prepare('SELECT 1 FROM cards WHERE id = ? AND body = ?').get(id, text) !== undefined;
       const its = { cardId: id, fingerprint, askMessageId, ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') && !isRead ? {} : { shows }) };
       const hadAll = bodyHash !== undefined
-        ? (items: readonly NeedsOperatorItem[]) => prunedHadAll(itemsDigest ?? '', items)
+        ? (items: readonly NeedsOperatorItem[]) => prunedHadAll(itemsDigest ?? '', items, true)
         : (items: readonly NeedsOperatorItem[]) => showedAll(this.getCardById(id)?.items ?? [], items);
       if (reopenedAt) note(threadId, { ...its, at: reopenedAt, open: true });
       note(threadId, { ...its, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', isHidden: status === 'hidden', isReport, hadAll,

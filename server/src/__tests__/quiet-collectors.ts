@@ -12,7 +12,7 @@ export const quietT3 = {
     latestProgressAfterReplyByThread: new Map(), latestDoneAtByThread: new Map(), t3Error: null,
   }),
   findInactiveThreadIds: async () => ({ settled: new Set(), nonUser: new Set(), agents: new Set() }),
-  findDeletedThreadIds: async () => new Set(),
+  findDeletedThreadIds: async () => ({ deleted: new Set(), missing: new Set(), complete: true }),
   getT3DbChangeSignature: () => null,
 };
 export const quietRequests = {

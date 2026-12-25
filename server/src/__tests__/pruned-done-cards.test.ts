@@ -708,10 +708,38 @@ describe('Pruned Done and Hidden cards stay closed after 30 days', () => {
     expect(loadSpy.mock.calls.flatMap(([ids]) => [...ids])).toEqual(['th-active']);
     expect(d.store.listCards('open').filter((c) => c.threadId === 'th-active')).toEqual([]);
 
-    // Permanently deleted threads (deleted_at set or absent from projection) are dropped, while active/settled/archived stay.
-    const remainingThreads = (d.store.db.prepare('SELECT thread_id FROM pruned_cards ORDER BY thread_id').all() as { thread_id: string }[])
+    // Explicitly soft-deleted threads (deleted_at set) drop on the first pass; absent rows wait for a second full read.
+    const afterFirstPass = (d.store.db.prepare('SELECT thread_id FROM pruned_cards ORDER BY thread_id').all() as { thread_id: string }[])
       .map((r) => r.thread_id);
-    expect(remainingThreads).toEqual(['th-active', 'th-archived', 'th-settled']);
+    expect(afterFirstPass).toEqual(['th-active', 'th-archived', 'th-gone', 'th-settled']);
+
+    // If an absent thread reappears on the next pass (e.g. after a transient table rebuild), its pruned record survives;
+    // a thread still absent on a second consecutive full read is discarded.
+    history.hold(listed('th-transient', 'Transient thread', { status: 'completed', updatedAt: oldAskTime, settledAt: oldResolvedAt }), []);
+    const transientCard = d.store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-transient:trans-msg-1',
+      threadId: 'th-transient',
+      askMessageId: 'trans-msg-1',
+      askCreatedAt: oldAskTime,
+      summary: 'Check th-transient',
+      body: NEEDS('Old transient check'),
+    })).card;
+    d.store.updateCardStatus(transientCard.id, 'done', { resolutionNote: 'manual_done', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, transientCard.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+    // Simulate a transient missing row on pass 2 while th-gone stays absent for a second pass.
+    history.change("DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'th-transient'");
+    await d.sync.syncNow(true);
+    const afterSecondPass = (d.store.db.prepare('SELECT thread_id FROM pruned_cards ORDER BY thread_id').all() as { thread_id: string }[])
+      .map((r) => r.thread_id);
+    expect(afterSecondPass).toEqual(['th-active', 'th-archived', 'th-settled', 'th-transient']);
+
+    // th-transient comes back before pass 3, so its pruned record stays kept.
+    history.hold(listed('th-transient', 'Transient thread', { status: 'completed', updatedAt: oldAskTime, settledAt: oldResolvedAt }), []);
+    await d.sync.syncNow(true);
+    const afterThirdPass = (d.store.db.prepare('SELECT thread_id FROM pruned_cards ORDER BY thread_id').all() as { thread_id: string }[])
+      .map((r) => r.thread_id);
+    expect(afterThirdPass).toEqual(['th-active', 'th-archived', 'th-settled', 'th-transient']);
     await d.close();
 
     // Removing a paired machine discards its scoped pruned_cards rows too.
@@ -738,5 +766,96 @@ describe('Pruned Done and Hidden cards stay closed after 30 days', () => {
     expect(del.status).toBe(200);
     expect(linked.store.db.prepare('SELECT COUNT(*) AS n FROM pruned_cards').get()).toEqual({ n: 0 });
     await linked.close();
+  });
+
+  it('reopens a rule-hidden card after pruning once its rule is deleted, while keeping it hidden while the rule stands', async () => {
+    const history = ownHistory();
+    const oldAskTime = daysAgo(35);
+    const recentTime = daysAgo(2);
+    const askMsg: Said = {
+      ...said('rule-msg-1', 'assistant', NEEDS('Approve the staging notice'), 1),
+      createdAt: oldAskTime,
+      updatedAt: oldAskTime,
+    };
+    history.hold(listed('th-rule-hide', 'Staging notice', { status: 'completed', updatedAt: recentTime }), [askMsg]);
+    const d = await dusk(null, database(), history.config);
+
+    // Add an active rule that hides cards mentioning "staging notice".
+    const rule = d.store.addRule({
+      ruleType: 'suppress',
+      matchField: 'keyword',
+      matchValue: 'staging notice',
+      priorityOverride: null,
+      reason: 'Hide staging notices',
+      active: true,
+    });
+
+    await d.sync.syncNow(true);
+    const hidden = d.store.listCards('hidden').filter((c) => c.threadId === 'th-rule-hide');
+    expect(hidden).toHaveLength(1);
+    expect(hidden[0]!.resolutionNote).toBe('suppressed_by_rule');
+
+    // Prune after 30 days: suppressed_by_rule cards are NOT remembered in pruned_cards.
+    const oldResolvedAt = daysAgo(31);
+    d.store.db.prepare('UPDATE cards SET resolved_at = ?, updated_at = ? WHERE id = ?').run(oldResolvedAt, oldResolvedAt, hidden[0]!.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+    expect(d.store.db.prepare('SELECT * FROM pruned_cards WHERE thread_id = ?').all('th-rule-hide')).toEqual([]);
+
+    // While the rule still stands, syncing hides the card again by itself.
+    await d.sync.syncNow(true);
+    expect(d.store.listCards('open').filter((c) => c.threadId === 'th-rule-hide')).toEqual([]);
+    const hiddenAgain = d.store.listCards('hidden').filter((c) => c.threadId === 'th-rule-hide');
+    expect(hiddenAgain).toHaveLength(1);
+    expect(hiddenAgain[0]!.resolutionNote).toBe('suppressed_by_rule');
+
+    // Prune again, delete the rule, and sync -> the card reopens cleanly.
+    d.store.db.prepare('UPDATE cards SET resolved_at = ?, updated_at = ? WHERE id = ?').run(oldResolvedAt, oldResolvedAt, hiddenAgain[0]!.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+    expect(d.store.deleteRule(rule.id)).toBe(true);
+
+    await d.sync.syncNow(true);
+    const opened = d.store.listCards('open').filter((c) => c.threadId === 'th-rule-hide');
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.askMessageId).toBe('rule-msg-1');
+  });
+
+  it('keeps an answered pruned card closed when an update cuts the same single question with slightly different wording on the same message text', () => {
+    const store = new Store(database());
+    const oldTime = daysAgo(35);
+    const oldResolvedAt = daysAgo(31);
+    const body = 'NEEDS YOU\nNeeds operator: Approve the spring catalog before Friday\nDefault: wait';
+    const card = store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-clause:catalog-v1',
+      threadId: 'th-clause',
+      askMessageId: 'clause-msg-1',
+      askCreatedAt: oldTime,
+      summary: 'Approve the spring catalog',
+      body,
+      items: [{ itemNumber: 1, ask: 'Approve the spring catalog', defaultAction: 'wait', deadlinePkt: null, reversible: true }],
+    })).card;
+    // Answered with a typed reply (freeform note maps to null in pruned_cards).
+    store.updateCardStatus(card.id, 'done', { resolutionNote: 'Replied: Approved for Friday print', resolvedAt: oldResolvedAt });
+    store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, card.id);
+    expect(store.pruneOldResolvedCards(30)).toBe(1);
+
+    // Upgraded reader includes one extra clause from the same unaltered message text (still 1 question).
+    const recutItems = [{ itemNumber: 1, ask: 'Approve the spring catalog before Friday', defaultAction: 'wait', deadlinePkt: null, reversible: true }];
+    const recutCard = makeThreadCard({
+      fingerprint: 't3:th-clause:catalog-v2',
+      threadId: 'th-clause',
+      askMessageId: 'clause-msg-1',
+      askCreatedAt: oldTime,
+      summary: 'Approve the spring catalog before Friday',
+      body,
+      items: recutItems,
+    });
+    const marks = store.cardMarks(store.listClosedT3Asks('th-clause')).get('th-clause') ?? [];
+    expect(marks).toHaveLength(1);
+    expect(marks[0]!.hadAll?.(recutItems)).toBe(true);
+    expect(store.filedAs(recutCard)).toBe('t3:th-clause:catalog-v1');
+    const upserted = store.upsertCard(recutCard);
+    expect(upserted.isNew).toBe(false);
+    expect(upserted.card.status).toBe('done');
+    expect(store.listCards('open')).toEqual([]);
   });
 });

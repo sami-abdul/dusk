@@ -254,6 +254,8 @@ export class SyncEngine {
   /** The cards that closed in this pass because their agent asked something newer. */
   private readonly replaced: Replaced[] = [];
   private readonly localSettlements = new Map<string, number>();
+  /** Local pruned thread IDs absent from T3's projection on the last full read; dropped only if still absent on the next. */
+  private missingPrunedThreads = new Set<string>();
   private liveRequests = new Map<string, RuntimeCard>();
   private activeRunsByThread = new Map<string, ActiveRunInfo>();
   private lastT3DbSignature: string | null = null;
@@ -2327,11 +2329,21 @@ export class SyncEngine {
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     const prunedCount = this.store.pruneOldResolvedCards(30);
-    if (!t3Res.t3Error && !t3Res.late && t3HistoryAvailable(this.config) && (!reusedKeptReads || prunedCount > 0)) {
+    if (!t3Res.t3Error && !t3Res.late && t3HistoryAvailable(this.config) &&
+        (!reusedKeptReads || prunedCount > 0 || this.missingPrunedThreads.size > 0)) {
       const prunedLocalThreads = this.store.listPrunedLocalThreadIds();
       if (prunedLocalThreads.length > 0) {
-        const deletedThreads = await findDeletedThreadIds(this.config, prunedLocalThreads);
-        if (deletedThreads.size > 0) this.store.forgetPrunedThreadIds(deletedThreads);
+        const { deleted, missing, complete } = await findDeletedThreadIds(this.config, prunedLocalThreads);
+        const toForget = new Set(deleted);
+        if (complete) {
+          for (const id of missing) {
+            if (this.missingPrunedThreads.has(id)) toForget.add(id);
+          }
+          this.missingPrunedThreads = new Set([...missing].filter((id) => !toForget.has(id)));
+        }
+        if (toForget.size > 0) this.store.forgetPrunedThreadIds(toForget);
+      } else {
+        this.missingPrunedThreads.clear();
       }
     }
     this.store.pruneAwayDrafts(90);
