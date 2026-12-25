@@ -2959,7 +2959,7 @@ export async function createApp(opts?: {
       return null;
     };
 
-    let order = cardOrders.of(press, message);
+    let order = cardOrders.of(card.id, press, message);
     /** The answer once the app did its part. That comes last, so without an agent for the rest nothing of it is done. */
     const carriedOut = (one: KeptOrder, answer: object = { ok: true, allResolved: false, askSuperseded: false, dispatchedMessage: message, messageId: null }) => {
       const already = one.moved !== null;
@@ -3002,14 +3002,20 @@ export async function createApp(opts?: {
     if (isMessageCard(card)) return refuse('Nothing was sent. This is somebody\'s message, and you answer it in Comms.');
     if (isHidden(card, contexts.hiddenGroups())) return refuse(HIDDEN_CARD);
 
+    let readUnavailable = false;
     // Files are for an agent, and nobody has to read the words that go with them first.
     if (!order && !body.attachments.length && readsCardWords()) {
-      order = await cardOrders.read(press, message, { card, tasks: cardRequests.tasksOn(card, tasks), groupId: card.groupId ?? null, writtenAt: pressedAt(body) });
+      const read = await cardOrders.read(press, message, { card, tasks: cardRequests.tasksOn(card, tasks), groupId: card.groupId ?? null, writtenAt: pressedAt(body) });
       const now = store.getCardById(card.id);
       if (now?.status !== 'open') return refuse('This card is no longer open');
       if (isHidden(now, contexts.hiddenGroups())) return refuse(HIDDEN_CARD);
       card = now;
-      if (order && !order.order.needsAgent) return byItself(order);
+      if (read.status === 'order') {
+        order = read.kept;
+        if (!order.order.needsAgent) return byItself(order);
+      } else if (read.status === 'unavailable') {
+        readUnavailable = true;
+      }
     }
     const appDoes = order !== null;
 
@@ -3038,6 +3044,9 @@ export async function createApp(opts?: {
     }
 
     if (!where) {
+      if (readUnavailable) {
+        return refuse('The tidying plan did not answer in time. Try again in a moment.', { code: 503 });
+      }
       return refuse(!environments.starters().length ? 'This needs an agent, and no computer can start one now.'
         : readsCardWords() ? 'This needs an agent. Edit your words, pick the computer and the project for it, then send them again.'
           : 'No agent works on this card. Edit your words and send them again to start one.', { needsEdit: true });
@@ -6372,9 +6381,9 @@ export async function createApp(opts?: {
     places: () => {
       const { threads, tasks } = foundWorkstreams.names();
       const groups = new Map(contexts.getState().contexts.map(({ contextId, label }) => [contextId, label]));
-      return (card) => ({
+      return (card, seen) => ({
         group: groups.get(groupOf(card) ?? '') ?? null,
-        workstream: threads.get(threadRefOf(card) ?? '') ?? cardRequests.tasksOn(card).map(({ source, issueKey }) => tasks.get(`${source}:${issueKey}`)).find(Boolean) ?? null,
+        workstream: threads.get(threadRefOf(card) ?? '') ?? (seen ?? cardRequests.tasksOn(card)).map(({ source, issueKey }) => tasks.get(`${source}:${issueKey}`)).find(Boolean) ?? null,
       });
     },
     move: (cardId, to, until) => {
@@ -6423,8 +6432,10 @@ export async function createApp(opts?: {
       if (card?.status !== 'open' || isHidden(card, contexts.hiddenGroups()) || cardRequests.areGone(card, seen) || (until && Date.parse(until) <= Date.now())) {
         return { back: null, priority: null };
       }
+      const group = groupOf(card);
+      const also = group ? [`group:${group}`] : undefined;
       const note = (what: Exclude<CardStatus, 'open'> | Priority, action: string, detail = words.slice(0, 240)) =>
-        store.recordAudit({ action, targetType: 'card', targetId: cardId, summary: youAsked(what, card.title), detail });
+        store.recordAudit({ action, targetType: 'card', targetId: cardId, summary: youAsked(what, card.title), detail }, also);
       if (priority) {
         prioritize(card, priority);
         if (PRIORITY_RANK[priority] > PRIORITY_RANK[card.priority]) push.markTold(card);

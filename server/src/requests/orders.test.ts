@@ -17,7 +17,11 @@ const NOW = Date.parse('2026-12-25T10:00:00.000Z'); // 11:00 in Europe/Berlin
 const card = (more: Partial<InboxCard> = {}): InboxCard => ({
   id: 'card-1', fingerprint: 'fp-1', kind: 'tracker_triage', workspace: 'northwind', priority: 'normal', basePriority: 'normal',
   score: 50, status: 'open', title: '2 tracker items due', summary: 'NOR-1 and NOR-2', body: 'NOR-1, NOR-2, and unseen NOR-3',
-  recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: null, reversibleDefault: false, items: [],
+  recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: null, reversibleDefault: false,
+  items: [
+    { ask: 'NOR-1: Task 1 (Todo)', context: null, defaultAction: '', deadlinePkt: null, reversible: false },
+    { ask: 'NOR-3: Secret unseen task (Todo)', context: null, defaultAction: '', deadlinePkt: null, reversible: false },
+  ],
   threadId: null, threadTitle: null, threadLink: null, sourceRef: 'due:1', sender: 'Linear', channel: 'Linear', buriedTurns: 0,
   askCreatedAt: '2026-12-25T08:00:00.000Z', snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
   metadata: { trackerItemIds: ['t-1', 't-2'] }, updatedAt: '2026-12-25T08:00:00.000Z', ...more,
@@ -37,7 +41,10 @@ const blankReading = (more: Partial<Reading> = {}): Reading => ({
 const makeHand = (shownCard: InboxCard) => new CardsHand({
   cards: () => [shownCard],
   hidden: () => () => false,
-  places: () => () => ({ group: 'Northwind', workstream: null }),
+  places: () => (_card: InboxCard, seen?: readonly TrackerItem[]) => ({
+    group: 'Northwind',
+    workstream: seen ? (seen.some((t) => t.issueKey === 'NOR-1') ? 'Visible Workstream' : null) : 'Hidden Unseen Workstream',
+  }),
   move: () => { throw new Error('unused'); },
   putBack: () => false,
   prioritize: () => {},
@@ -76,13 +83,16 @@ describe('CardOrders with the single maintenance reader', () => {
       move: () => ({ back: null, priority: null }),
     });
 
-    const kept = await orders.read('press-1', 'defer until Monday', {
+    const readResult = await orders.read('press-1', 'defer until Monday', {
       card: c, tasks: [task(1), task(2)], groupId: 'northwind', writtenAt: NOW,
     });
-    expect(kept).toEqual({
-      press: 'press-1',
-      order: { to: 'snoozed', until: '2026-12-28T08:00:00.000Z', priority: null, needsAgent: false },
-      moved: null,
+    expect(readResult).toEqual({
+      status: 'order',
+      kept: {
+        press: 'press-1',
+        order: { to: 'snoozed', until: '2026-12-28T08:00:00.000Z', priority: null, needsAgent: false },
+        moved: null,
+      },
     });
     expect(prompts).toHaveLength(1);
     const prompt = prompts[0];
@@ -93,12 +103,19 @@ describe('CardOrders with the single maintenance reader', () => {
     expect(prompt).toContain('"priority":');
     expect(prompt).not.toContain('"always_hide":');
     expect(prompt).not.toContain('"open_again":');
+    // Finding 1: card-box prompt tells the model to put non-card parts in "agent" and never forbids approvals/messages/deletions.
+    expect(prompt).not.toContain('No agent does any of this for them either.');
+    expect(prompt).toContain('Leave "opens" and "options" empty.');
     const payload = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
     expect(payload.open).toBe('c1');
     expect(payload.open_card).toHaveLength(1);
     expect(payload.open_card[0].tasks.map((t: { key: string }) => t.key)).toEqual(['NOR-1', 'NOR-2']);
-    // Unseen task in card.body is not shown to the reader.
+    // Finding 2: unseen tasks in card.body AND card.items (`asks`) and unseen workstreams are never sent to the reader.
+    expect(payload.open_card[0].asks).toBeUndefined();
+    expect(payload.open_card[0].workstream).toBe('Visible Workstream');
     expect(JSON.stringify(payload.open_card)).not.toContain('NOR-3');
+    expect(JSON.stringify(payload.open_card)).not.toContain('Secret unseen task');
+    expect(JSON.stringify(payload.open_card)).not.toContain('Hidden Unseen Workstream');
   });
 
   it('extracts close, hide, priority, and combined agent orders without leaking plan-invented text', () => {
@@ -165,39 +182,79 @@ describe('CardOrders with the single maintenance reader', () => {
       changes: [{ do: 'close', ids: ['c1'], to: '', text: '', at: '', because: 'close' }],
     }), { ...ctx, can: hand.cardBoxCan(c), words: 'close this' });
     expect(cardOrderFromMeant(alert, alertClose)).toBeNull();
+
+    // Finding 1: do not execute a card-only move when opens or options are returned, or when any sibling step is refused.
+    const withOpens = meantBy(blankReading({
+      changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'hide this' }],
+      opens: [{ id: 'c1', label: 'Open review' }],
+    }), { ...ctx, words: 'approve it, then hide this' });
+    expect(cardOrderFromMeant(c, withOpens)).toBeNull();
+
+    const withOptions = meantBy(blankReading({
+      changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'hide' }],
+      options: [{ label: 'Hide card', hint: '' }, { label: 'Keep open', hint: '' }],
+    }), { ...ctx, words: 'hide this?' });
+    expect(cardOrderFromMeant(c, withOptions)).toBeNull();
+
+    const partialRefusedTime = meantBy(blankReading({
+      changes: [
+        { do: 'priority', ids: ['c1'], to: '', text: 'urgent', at: '', because: 'urgent' },
+        { do: 'put_off', ids: ['c1'], to: '', text: '', at: '2026-12-24T14:00', because: 'snooze until 14:00' },
+      ],
+    }), { ...ctx, words: 'make this urgent and snooze until 14:00' });
+    expect(cardOrderFromMeant(c, partialRefusedTime)).toBeNull();
+
+    const partialRefusedAction = meantBy(blankReading({
+      changes: [
+        { do: 'priority', ids: ['c1'], to: '', text: 'urgent', at: '', because: 'urgent' },
+        { do: 'always_hide', ids: ['c1'], to: '', text: '', at: '', because: 'always hide' },
+      ],
+    }), { ...ctx, words: 'make this urgent and always hide these' });
+    expect(cardOrderFromMeant(c, partialRefusedAction)).toBeNull();
   });
 
-  it('skips words longer than ORDER_CHARS and falls back cleanly on timeout or reader failure', async () => {
+  it('skips words longer than ORDER_CHARS and distinguishes clean none from reader unavailability (Finding 8)', async () => {
     const c = card();
     const read = vi.fn<ReadCardOrder>();
     const orders = new CardOrders({
       store, cards: makeHand(c), read, move: () => ({ back: null, priority: null }), waitMs: 25,
     });
 
-    expect(await orders.read('p-long', 'a'.repeat(ORDER_CHARS + 1), { card: c, tasks: [], groupId: null, writtenAt: NOW })).toBeNull();
-    expect(await orders.read('p-empty', '   ', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toBeNull();
+    expect(await orders.read('p-long', 'a'.repeat(ORDER_CHARS + 1), { card: c, tasks: [], groupId: null, writtenAt: NOW })).toEqual({ status: 'none' });
+    expect(await orders.read('p-empty', '   ', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toEqual({ status: 'none' });
     expect(read).not.toHaveBeenCalled();
 
-    // Timeout aborts signal and returns null.
+    // Clean non-card reading returns { status: 'none' }.
+    read.mockResolvedValueOnce(blankReading({ agent: 'Close the tasks' }));
+    expect(await orders.read('p-agent', 'close the tasks', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toEqual({ status: 'none' });
+
+    // Timeout aborts signal and returns { status: 'unavailable' }.
     let aborted = false;
     read.mockImplementationOnce((_p, _a, signal) => new Promise<Reading | null>(() => {
       signal.addEventListener('abort', () => { aborted = true; }, { once: true });
     }));
-    expect(await orders.read('p-slow', 'hide this', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toBeNull();
+    expect(await orders.read('p-slow', 'hide this', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toEqual({ status: 'unavailable' });
     expect(aborted).toBe(true);
 
-    // Reader error falls back cleanly.
+    // Reader returning null (NotAsked) or throwing returns { status: 'unavailable' }.
+    read.mockResolvedValueOnce(null);
+    expect(await orders.read('p-null', 'hide this', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toEqual({ status: 'unavailable' });
     read.mockRejectedValueOnce(new Error('plan offline'));
-    expect(await orders.read('p-err', 'hide this', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toBeNull();
+    expect(await orders.read('p-err', 'hide this', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toEqual({ status: 'unavailable' });
   });
 
-  it('keeps each press once and never runs move twice on retry after Undo', async () => {
-    const c = card();
-    const moved: CardMoved = {
-      back: { id: c.id, status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: 'hidden', expectedSnoozedUntil: null, expectedResolutionNote: 'hidden_by_operator' },
+  it('keeps each press once per card, isolates cards, and never overwrites moved rows (Finding 4)', async () => {
+    const c = card({ id: 'card-A' });
+    const other = card({ id: 'card-B' });
+    const movedA: CardMoved = {
+      back: { id: 'card-A', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: 'hidden', expectedSnoozedUntil: null, expectedResolutionNote: 'hidden_by_operator' },
       priority: null,
     };
-    const move = vi.fn<(_cardId: string, _order: CardOrder) => CardMoved>().mockReturnValue(moved);
+    const movedB: CardMoved = {
+      back: { id: 'card-B', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: 'hidden', expectedSnoozedUntil: null, expectedResolutionNote: 'hidden_by_operator' },
+      priority: null,
+    };
+    const move = vi.fn<(_cardId: string, _order: CardOrder) => CardMoved>((id) => (id === 'card-A' ? movedA : movedB));
     const orders = new CardOrders({
       store,
       cards: makeHand(c),
@@ -205,14 +262,30 @@ describe('CardOrders with the single maintenance reader', () => {
       move,
     });
 
-    const first = (await orders.read('press-same', 'not mine', { card: c, tasks: [], groupId: null, writtenAt: NOW }))!;
-    expect(orders.carryOut(first, c.id, 'not mine')).toEqual(moved);
+    const first = await orders.read('press-same', 'not mine', { card: c, tasks: [], groupId: null, writtenAt: NOW });
+    expect(first.status).toBe('order');
+    if (first.status !== 'order') throw new Error('expected order');
+    expect(orders.carryOut(first.kept, c.id, 'not mine')).toEqual(movedA);
     expect(move).toHaveBeenCalledTimes(1);
 
-    // A retry after a lost answer (and even after Undo) finds the stored moved result and never calls move again.
-    const again = orders.of('press-same', 'not mine')!;
-    expect(again.moved).toEqual(moved);
-    expect(orders.carryOut(again, c.id, 'not mine')).toEqual(moved);
+    // Retry for card-A finds the stored moved result and never calls move again.
+    const again = orders.of(c.id, 'press-same', 'not mine')!;
+    expect(again.moved).toEqual(movedA);
+    expect(orders.carryOut(again, c.id, 'not mine')).toEqual(movedA);
     expect(move).toHaveBeenCalledTimes(1);
+
+    // Same press on card-B does not match card-A and does not overwrite card-A's moved_json.
+    expect(orders.of(other.id, 'press-same', 'not mine')).toBeNull();
+    const forB = await orders.read('press-same', 'not mine', { card: other, tasks: [], groupId: null, writtenAt: NOW });
+    expect(forB.status).toBe('order');
+    if (forB.status !== 'order') throw new Error('expected order');
+    expect(orders.carryOut(forB.kept, other.id, 'not mine')).toEqual(movedB);
+    expect(move).toHaveBeenCalledTimes(2);
+    expect(orders.of(c.id, 'press-same', 'not mine')?.moved).toEqual(movedA);
+
+    // Re-reading card-A with the same press and different words never erases moved_json.
+    const overwriteAttempt = await orders.read('press-same', 'not mine again', { card: c, tasks: [], groupId: null, writtenAt: NOW });
+    expect(overwriteAttempt).toEqual({ status: 'order', kept: expect.objectContaining({ moved: movedA }) });
+    expect(orders.of(c.id, 'press-same', 'not mine')?.moved).toEqual(movedA);
   });
 });

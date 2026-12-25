@@ -147,6 +147,24 @@ describe('A card of due tasks', () => {
     expect([placeholder(html), box(page).reply.note, html.includes('data-agent-start')]).toEqual(['Write more to the agent', '', false]);
   });
 
+  it('keeps the target bar and sends start on a queued second message while readsCardWords is reading the first (Finding 3)', async () => {
+    const card = dueCard();
+    const page = await open(card, { snapshot: snapshotOf([card], { readsCardWords: true }) });
+    await write(page, 'make this urgent');
+    await press(page);
+    // While message 1 is in flight on readsCardWords, the agent target bar stays visible.
+    expect(page.markup()).toContain('data-agent-start');
+    await write(page, 'fix NOR-1');
+    await press(page);
+    const queued = outgoing();
+    expect(queued).toHaveLength(2);
+    expect(queued[1].request).toMatchObject({
+      to: 'reply',
+      message: 'fix NOR-1',
+      options: { start: { environmentId: 'laptop', projectId: 'p-shop' } },
+    });
+  });
+
   it('is the card of its agent once that starts, and shows the words once from the press on', async () => {
     let arrives!: (response: Response) => void;
     answer = () => new Promise((done) => { arrives = done; hangUp.push(() => done(json({}, 409))); });

@@ -354,7 +354,7 @@ export function CardDetail({
   const suggested = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
   /** The words that start an agent, from the press until T3 has them. More words then go to the same agent. */
   const starting = mine.find(({ request, stopped }) => !stopped && request.to === 'reply' && request.options.start);
-  const agentStart = starting ? null : suggested;
+  const agentStart = starting && !suggested?.isRead ? null : suggested;
   const outbox = useOutbox(asked, decision, {
     card, start: agentStart?.start ?? undefined, machine: agentStart?.elsewhere,
     tasks: asksNothing(card) && linkedTrackers.length ? linkedTrackers.map(({ id }) => id) : undefined,
@@ -393,7 +393,7 @@ export function CardDetail({
     shown: ask,
     decision,
     send: outbox.send,
-    problem: starting ? null : agentStart?.problem,
+    problem: starting && !suggested?.isRead ? null : agentStart?.problem,
     startIsNews: agentStart?.isNews,
     includeAskContext: Boolean(card.threadId) && !asksNothing(card) && needsReplyContext(
       asked,

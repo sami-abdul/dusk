@@ -8,7 +8,7 @@ import { replyToFinished } from './found-workstreams-api';
 import { takeOverOldOutbox } from './old-outbox';
 import { change, LIMIT_MS, nextOf, NO_ASK, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
-import type { DashboardSnapshot, InboxCard } from './types';
+import type { CardMoved, DashboardSnapshot, InboxCard } from './types';
 import { getRemainingDecisionItems } from './urgency';
 import { TOOL_NAMES } from './workstreams-words';
 
@@ -45,9 +45,15 @@ function leftOn(card: InboxCard | undefined): string | undefined {
   return card.request ? undefined : 'This card stays open.';
 }
 
+function cardStillMoved(card: InboxCard, { back }: CardMoved): boolean {
+  return Boolean(back) && card.status === (back!.expectedStatus ?? card.status) &&
+    (back!.expectedSnoozedUntil === undefined || (card.snoozedUntil ?? null) === (back!.expectedSnoozedUntil ?? null));
+}
+
 /** What became of the words besides what the app did with the card itself. */
-function besides({ messageId, snapshot }: CardReplyResult, card: InboxCard): string | undefined {
+function besides({ messageId, moved, snapshot }: CardReplyResult, card: InboxCard): string | undefined {
   if (messageId) return card.request ? `An agent works on the rest, on ${card.request.machine} in ${card.request.project}.` : 'An agent works on the rest.';
+  if (!moved || (!cardStillMoved(card, moved) && !moved.priority)) return undefined;
   const ids = card.kind === 'tracker_triage' ? card.metadata.trackerItemIds : null;
   const tools = Array.isArray(ids) ? new Set(snapshot.trackers.filter(({ id }) => ids.includes(id)).map(({ source }) => TOOL_NAMES[source])) : [];
   const names = [...tools].join(' and ');

@@ -637,7 +637,7 @@ describe('what to change about finished work', () => {
 describe('words handled on the card itself', () => {
   it('announces the move with Undo and leaves arrived empty when no agent started', async () => {
     const movedCard = {
-      id: 'due-1', title: '2 tasks due', workspace: 'w', kind: 'tracker_triage', status: 'snoozed', threadId: null,
+      id: 'due-1', title: '2 tasks due', workspace: 'w', kind: 'tracker_triage', status: 'snoozed', snoozedUntil: '2026-01-05T09:00:00.000Z', threadId: null,
       summary: 'NOR-1', items: [], metadata: { trackerItemIds: ['t-1'] },
     };
     const back = { id: 'due-1', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: 'snoozed', expectedSnoozedUntil: '2026-01-05T09:00:00.000Z', expectedResolutionNote: null };
@@ -666,6 +666,31 @@ describe('words handled on the card itself', () => {
     });
     await pass();
     expect(page.sayMoved).toHaveBeenLastCalledWith(movedWithAgent, { back, priority: null }, expect.anything(), expect.any(Function), 'An agent works on the rest, on Laptop in Shop.');
+
+    // Finding 6 & 7: when no agent started and the card did not stay moved (unchanged or already undone), besides passes undefined.
+    const reopenedCard = { ...movedCard, id: 'due-3', status: 'open', snoozedUntil: null };
+    answers = [
+      () => Response.json({
+        ok: true, messageId: null, askSuperseded: false, moved: { back: null, priority: null },
+        snapshot: { ...state(), cards: [reopenedCard], trackers: [{ id: 't-1', source: 'linear', workspace: 'w' }] },
+      }),
+      () => Response.json({
+        ok: true, messageId: null, askSuperseded: false, moved: { back, priority: null },
+        snapshot: { ...state(), cards: [reopenedCard], trackers: [{ id: 't-1', source: 'linear', workspace: 'w' }] },
+      }),
+    ];
+    write(page, 'defer until earlier', {
+      cardId: 'due-3', title: '2 tasks due', machine: null, ask: page.NO_ASK,
+      request: { to: 'reply', message: 'defer until earlier', options: { expectedAskMessageId: null } },
+    });
+    await pass();
+    expect(page.sayMoved).toHaveBeenLastCalledWith(reopenedCard, { back: null, priority: null }, expect.anything(), expect.any(Function), undefined);
+    write(page, 'defer until Monday', {
+      cardId: 'due-3', title: '2 tasks due', machine: null, ask: page.NO_ASK,
+      request: { to: 'reply', message: 'defer until Monday', options: { expectedAskMessageId: null } },
+    });
+    await pass();
+    expect(page.sayMoved).toHaveBeenLastCalledWith(reopenedCard, { back, priority: null }, expect.anything(), expect.any(Function), undefined);
   });
 
   it('says "Your words were not sent" when a NO_ASK message stops without options.start', async () => {

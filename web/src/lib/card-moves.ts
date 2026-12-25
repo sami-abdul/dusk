@@ -414,13 +414,20 @@ export function sayMoved(card: InboxCard, { back, priority }: CardMoved, page: D
   const id = newId();
   if (!back) {
     say(id, priority ? rankedWords(priority) : 'This card stays here', {
-      card, line: priority ? line : 'It has changed since, or the time you named is over.',
+      card,
+      line: [priority ? undefined : 'It has changed since, or the time you named is over.', line].filter(Boolean).join(' ') || undefined,
     });
+    return;
+  }
+  const to = back.expectedStatus ?? card.status;
+  const stillThere = card.status === to &&
+    (back.expectedSnoozedUntil === undefined || (card.snoozedUntil ?? null) === (back.expectedSnoozedUntil ?? null));
+  if (!stillThere) {
+    if (line) say(id, 'This card stays as you left it', { card, line });
     return;
   }
   const step: Step = { id, at: Date.now(), card, from: back.status, staying: 0, left: [back], total: 1, back: 0, show };
   steps = [...steps, step].slice(-KEPT);
-  const to = back.expectedStatus ?? card.status;
   say(id, said(movedWords(to, back.expectedSnoozedUntil), 1), {
     card, action: undo(step), offer: to === 'hidden' ? hideLater(step, card, page) : undefined,
     line: [priority && `${rankedWords(priority)}.`, line].filter(Boolean).join(' ') || undefined,

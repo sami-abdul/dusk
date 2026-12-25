@@ -46,7 +46,7 @@ export interface CardsHandDeps {
   note: (action: string, card: InboxCard, summary: string, detail: string | null) => void;
 }
 
-type PlaceOf = (card: InboxCard) => { group: string | null; workstream: string | null };
+type PlaceOf = (card: InboxCard, tasks?: readonly TrackerItem[]) => { group: string | null; workstream: string | null };
 
 /** What a card had before the person's words gave it another priority. */
 export type PriorityBefore = Pick<InboxCard, 'id' | 'priority' | 'score' | 'appliedRuleIds'> & { manual: boolean; to: Priority };
@@ -89,9 +89,9 @@ export class CardsHand implements Hand {
   /** One open card as its own reply box shows it, with only the tasks that the person saw on it. */
   oneShown(mark: Mark, card: InboxCard, tasks?: readonly TrackerItem[]): { open: string; shown: Record<string, unknown[]> } {
     const id = mark({ kind: 'card', id: card.id, name: card.title });
-    const details = this.all(card, this.deps.places());
+    const details = this.all(card, this.deps.places(), tasks);
     if (card.kind === 'tracker_triage' && tasks) {
-      const { text: _drop, ...rest } = details;
+      const { text: _drop, asks: _dropAsks, ...rest } = details;
       return {
         open: id,
         shown: {
@@ -136,8 +136,8 @@ export class CardsHand implements Hand {
   }
 
   /** One line of the list, with what tells it from the others. */
-  private row(card: InboxCard, placeOf: PlaceOf) {
-    const { group, workstream } = placeOf(card);
+  private row(card: InboxCard, placeOf: PlaceOf, tasks?: readonly TrackerItem[]) {
+    const { group, workstream } = placeOf(card, tasks);
     const needed = whenCardNeeded(card);
     return {
       title: short(card.title),
@@ -151,9 +151,9 @@ export class CardsHand implements Hand {
     };
   }
 
-  private all(card: InboxCard, placeOf: PlaceOf) {
+  private all(card: InboxCard, placeOf: PlaceOf, tasks?: readonly TrackerItem[]) {
     return {
-      ...this.row(card, placeOf), status: card.status, ...(card.snoozedUntil && { until: card.snoozedUntil }),
+      ...this.row(card, placeOf, tasks), status: card.status, ...(card.snoozedUntil && { until: card.snoozedUntil }),
       text: cutText(withoutLinksAndKeys(card.body || card.summary), TEXT_CHARS),
       ...(card.items.length && { asks: card.items.slice(0, 12).map(({ ask }) => short(ask, 300)) }),
       ...(card.request && { an_agent_works_on_it: card.request.state }),
@@ -225,20 +225,26 @@ export class CardsHand implements Hand {
  * plan-invented text to an agent.
  */
 export function cardOrderFromMeant(card: Pick<InboxCard, 'id' | 'source' | 'metadata'>, meant: Meant): CardOrder | null {
+  if (meant.steps.some((step) => step.refused) || meant.opens.length > 0 || meant.options.length > 0) return null;
   let to: CardOrder['to'] = null;
   let until: string | null = null;
   let priority: Priority | null = null;
   for (const step of meant.steps) {
-    if (step.refused || !step.things.some((thing) => thing.kind === 'card' && thing.id === card.id)) continue;
-    if (step.do === 'put_off' && step.at) {
+    if (!step.things.some((thing) => thing.kind === 'card' && thing.id === card.id)) return null;
+    if (step.do === 'put_off') {
+      if (!step.at) return null;
       to = 'snoozed';
       until = step.at;
-    } else if ((step.do === 'close' || step.do === 'hide') && !onlyClosesByItself(card)) {
+    } else if (step.do === 'close' || step.do === 'hide') {
+      if (onlyClosesByItself(card)) return null;
       to = step.do === 'close' ? 'done' : 'hidden';
       until = null;
     } else if (step.do === 'priority') {
       const level = step.text.trim().toLowerCase();
-      if (PRIORITIES.includes(level)) priority = level as Priority;
+      if (!PRIORITIES.includes(level)) return null;
+      priority = level as Priority;
+    } else {
+      return null;
     }
   }
   if (!to && !priority) return null;

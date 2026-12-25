@@ -1078,4 +1078,52 @@ describe('Words about the card itself', () => {
     } satisfies KeptRequest;
     expect(foundReqs.outOfSight(firstCard, keptReq)).toBeNull();
   });
+
+  it('isolates card_orders by card_id when a clientRequestId is reused across cards (Finding 4)', async () => {
+    const readMaintenance = vi.fn(async () => ({
+      data: blankReading({ changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'hide this' }] }),
+    }));
+    await dusk([], 0, undefined, { readMaintenance });
+    bench.services.github.review.push(make.githubPull(7), make.githubPull(8));
+    await bench.connect('github');
+    await bench.tick();
+    const [cardA, cardB] = cards();
+    expect(cardA.id).not.toBe(cardB.id);
+
+    const sharedPress = randomUUID();
+    const first = await send('hide this', { press: sharedPress, on: cardA, tasks: undefined, start: undefined });
+    expect(first).toMatchObject({ status: 200, ok: true, moved: { back: { id: cardA.id, expectedStatus: 'hidden' } } });
+
+    // Reusing the same press on cardB must hide cardB and return cardB's Undo state, not cardA's.
+    const second = await send('hide this', { press: sharedPress, on: cardB, tasks: undefined, start: undefined });
+    expect(second).toMatchObject({ status: 200, ok: true, moved: { back: { id: cardB.id, expectedStatus: 'hidden' } } });
+    expect(bench.store.getCardById(cardB.id)?.status).toBe('hidden');
+  });
+
+  it('tags card-box audit entries with group:<groupId> so they stay hidden after card deletion (Finding 5)', async () => {
+    const readMaintenance = vi.fn(async () => ({
+      data: blankReading({ changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'not mine' }] }),
+    }));
+    await dusk([], 2, TWO_GROUPS, { readMaintenance });
+    const workCard = card();
+    expect(workCard.groupId).toBe('work');
+
+    const res = await send('not mine, private harbor detail', { on: workCard, start: undefined });
+    expect(res).toMatchObject({ status: 200, ok: true });
+    // Simulate due-card merge (`deleteDueCard`) or 30-day card pruning deleting the card row.
+    bench.store.db.prepare('DELETE FROM cards WHERE id = ?').run(workCard.id);
+    expect((await hide('work')).status).toBe(200);
+
+    const audit = bench.sync.buildSnapshot().recentAudit;
+    expect(audit.some((entry) => entry.targetId === workCard.id || (entry.detail ?? '').includes('private harbor detail'))).toBe(false);
+  });
+
+  it('returns a retryable error without needsEdit when no computer can start and the tidying plan is unavailable (Finding 8)', async () => {
+    const readMaintenance = vi.fn(async () => ({ none: 'no-room' as const, why: 'No room.' }));
+    await dusk([], 2, undefined, { readMaintenance });
+    const res = await send('defer until Monday', { start: undefined });
+    expect(res).toMatchObject({ status: 503, dispatchFailedBeforeDelivery: true });
+    expect(res.needsEdit).toBeUndefined();
+    expect(String(res.error)).toMatch(/tidying plan/i);
+  });
 });

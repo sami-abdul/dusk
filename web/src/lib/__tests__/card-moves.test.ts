@@ -863,5 +863,24 @@ describe('sayMoved for card-box words', () => {
 
     sayMoved(due, { back: null, priority: null }, page, show);
     expect(notices()[0]).toBe('This card stays here | NOR-1: Fix login | It has changed since, or the time you named is over.');
+
+    // Finding 6: when an agent started on the rest but the card move no longer applied, keep the agent notice.
+    sayMoved(due, { back: null, priority: null }, page, show, 'An agent works on the rest, on Laptop in Shop.');
+    expect(notices()[0]).toBe('This card stays here | NOR-1: Fix login | It has changed since, or the time you named is over. An agent works on the rest, on Laptop in Shop.');
+
+    // Finding 7: retry after Undo returns an open card while back.expectedStatus is snoozed — no stale Snoozed/Undo toast or Undo step.
+    const reopened = card('r1', { kind: 'tracker_triage', title: '2 tracker items due', summary: 'NOR-1: Fix login', threadId: null, status: 'open', snoozedUntil: null });
+    const staleBack: CardStateSnapshot = {
+      id: 'r1', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+      expectedStatus: 'snoozed', expectedSnoozedUntil: '2026-12-28T09:00:00.000Z', expectedResolutionNote: null,
+    };
+    const beforeCount = toast.toasts().length;
+    sayMoved(reopened, { back: staleBack, priority: null }, page, show);
+    expect(toast.toasts().length).toBe(beforeCount);
+    expect(takesBackNext(toast.toasts()[0]?.id ?? '')).toBe(false);
+
+    // If an agent also started on the rest during that retry, surface the agent line without a stale Undo action.
+    sayMoved(reopened, { back: staleBack, priority: null }, page, show, 'An agent works on the rest, on Laptop in Shop.');
+    expect(notices()[0]).toBe('This card stays as you left it | NOR-1: Fix login | An agent works on the rest, on Laptop in Shop.');
   });
 });
