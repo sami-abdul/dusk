@@ -400,9 +400,20 @@ export class SyncEngine {
     return this.answers?.readingOf(card) !== undefined || this.asks?.isAwaited(card) === true;
   }
 
+  /** Keeps plan-read message drafts in Comms in sync with open and snoozed cards. */
+  reconcileBroughtDrafts(): void {
+    syncBroughtDrafts(
+      this.store,
+      [...this.store.listCards('open'), ...this.store.listCards('snoozed')],
+      () => this.people.list(new Set()),
+      (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined)
+    );
+  }
+
   /** A plan has read what the agent asks on this card, or none can. An alert that waited for that goes out now. */
   askRead(read: InboxCard): void {
     if (this.closing) return;
+    this.reconcileBroughtDrafts();
     const machineOf = this.push.toldWith?.() ?? (() => null);
     this.pushOpenCards((card) => card.id === read.id || (machineOf(card) !== null && machineOf(card) === machineOf(read)));
     this.announce();
@@ -2439,12 +2450,7 @@ export class SyncEngine {
 
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
-    syncBroughtDrafts(
-      this.store,
-      [...this.store.listCards('open'), ...this.store.listCards('snoozed')],
-      this.people.list(new Set()),
-      (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined)
-    );
+    this.reconcileBroughtDrafts();
     this.store.pruneOldResolvedCards(30);
     this.store.pruneAwayDrafts(90);
     // The page says how old it is when T3 could not be read for some minutes.
@@ -2606,7 +2612,7 @@ export class SyncEngine {
       (threadId) => this.store.threadDrafts(threadId),
       (itemId) => contactEmailOfItem(commsById.get(itemId) ?? this.store.getCommsById(itemId) ?? undefined)
     );
-    const state = linkedCards === baseState.cards ? baseState : { ...baseState, cards: linkedCards };
+    const state = linkedCards === baseState.cards ? baseState : { ...baseState, cards: [...linkedCards] };
     return this.requests?.show(state) ?? state;
   }
 }

@@ -13,10 +13,22 @@ import {
 } from '@dusk/shared';
 import { READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import { sameStart, sameWords } from '../collectors/masked-words.js';
-import { normalizeCommsChannel, type Store } from '../db.js';
+import type { Store } from '../db.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 
 export { READ_DRAFT_PREFIX };
+
+function normalizeChannel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Unknown';
+  const low = trimmed.toLowerCase();
+  if (low === 'email' || low === 'mail' || low.includes('zoho') || low.includes('gmail')) return 'Email';
+  if (low === 'whatsapp' || low.includes('whatsapp')) return 'WhatsApp';
+  if (low === 'missive' || low.includes('missive')) return 'Missive';
+  if (low === 'call' || low === 'calls' || low.includes('fathom')) return 'Calls';
+  if (low === 'slack') return 'Slack';
+  return trimmed;
+}
 
 const fold = (value: string): string =>
   value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -44,7 +56,7 @@ export function readDraftId(
     threadId,
     message.messageId,
     fold(message.to ?? ''),
-    normalizeCommsChannel(message.via?.trim() || 'Other').toLowerCase(),
+    normalizeChannel(message.via?.trim() || 'Other').toLowerCase(),
     normText(message.text),
   ].join('\n');
   return READ_DRAFT_PREFIX + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
@@ -167,7 +179,7 @@ export function findCommsForMessage(
 }
 
 /** Whether a draft's contact is compatible with a brought message's `to` recipient. */
-function contactCompatible(draftContact: string, to: string | null): boolean {
+export function contactCompatible(draftContact: string, to: string | null): boolean {
   if (!to?.trim()) return true;
   const draftEmail = emailAddressIn(draftContact);
   const toEmail = emailAddressIn(to);
@@ -203,17 +215,24 @@ export function findDraftForMessage(
   const threadDrafts = drafts.filter((d) => d.direction === 'outbound_draft' && d.threadId === card.threadId);
   if (threadDrafts.length === 0) return null;
 
+  // Prefer a real DRAFT_BLOCK draft from the same message first so it always wins over a generated draft_read_ row.
+  const sameMessage = threadDrafts.filter((d) => d.sourceMessageId === message.messageId);
+  const byBlock = sameMessage.find(
+    (d) => !d.id.startsWith(READ_DRAFT_PREFIX) && textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to)
+  );
+  if (byBlock) return byBlock;
+
   const exactId = readDraftId(card.threadId, message);
   const byId = threadDrafts.find((d) => d.id === exactId);
   if (byId) return byId;
 
-  // Prefer matching the exact source message first, then fall back to legacy drafts without sourceMessageId.
-  const sameMessage = threadDrafts.filter((d) => d.sourceMessageId === message.messageId);
-  const byMessage = sameMessage.find((d) => textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to));
-  if (byMessage) return byMessage;
-
   const legacy = threadDrafts.filter((d) => !d.sourceMessageId);
-  return legacy.find((d) => textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to)) ?? null;
+  const byLegacy = legacy.find((d) => textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to));
+  if (byLegacy) return byLegacy;
+
+  return (
+    sameMessage.find((d) => textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to)) ?? null
+  );
 }
 
 /**
@@ -224,7 +243,7 @@ export function broughtDraftIdsForCard(
   card: Pick<InboxCard, 'threadId' | 'askMessageId' | 'items' | 'metadata'>,
   draftsForThread?: (threadId: string) => readonly CommsItem[]
 ): string[] {
-  if (!card.threadId || card.items.length === 0) return [];
+  if (!card.threadId || !card.items?.length) return [];
   const progress = extractDecisionProgress(card);
   const ids = new Set<string>();
   let drafts: readonly CommsItem[] | null = null;
@@ -256,11 +275,16 @@ export function broughtDraftIdsForCard(
 export function syncBroughtDrafts(
   store: Store,
   cards: readonly InboxCard[],
-  people: readonly CommsPerson[],
+  peopleOrGetter: readonly CommsPerson[] | (() => readonly CommsPerson[]),
   contactEmailOf?: (itemId: string) => string | null
 ): void {
   const activeReadDraftIds = new Set<string>();
   const draftsByThread = new Map<string, CommsItem[]>();
+  let cachedPeople: readonly CommsPerson[] | null = typeof peopleOrGetter === 'function' ? null : peopleOrGetter;
+  const getPeople = (): readonly CommsPerson[] => {
+    if (!cachedPeople) cachedPeople = (peopleOrGetter as () => readonly CommsPerson[])();
+    return cachedPeople;
+  };
   const threadDraftsOf = (threadId: string): CommsItem[] => {
     let list = draftsByThread.get(threadId);
     if (!list) {
@@ -272,7 +296,7 @@ export function syncBroughtDrafts(
 
   for (const card of cards) {
     if ((card.status !== 'open' && card.status !== 'snoozed') || !card.threadId) continue;
-    if (!card.items.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) continue;
+    if (!card.items?.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) continue;
     const progress = extractDecisionProgress(card);
     for (let i = 0; i < card.items.length; i += 1) {
       if (progress.items[i]) continue;
@@ -286,13 +310,13 @@ export function syncBroughtDrafts(
           continue;
         }
         const id = readDraftId(card.threadId, brought);
-        const chat = findCommsForMessage(brought.to, brought.via, people, {
+        const chat = findCommsForMessage(brought.to, brought.via, getPeople(), {
           workspace: card.workspace,
           groupId: card.groupId ?? null,
           contactEmailOf,
         });
         const contact = brought.to?.trim() || chat?.person.name || 'Recipient';
-        const channel = normalizeCommsChannel(brought.via?.trim() || chat?.conversation.channel || 'Other');
+        const channel = normalizeChannel(brought.via?.trim() || chat?.conversation.channel || 'Other');
         const createdAt = brought.writtenAt ?? card.askCreatedAt;
         const draft: CommsItem = {
           id,
@@ -331,7 +355,7 @@ export function attachMessageLinks(
   people: readonly CommsPerson[],
   draftsForThread: (threadId: string) => readonly CommsItem[],
   contactEmailOf?: (itemId: string) => string | null
-): InboxCard[] {
+): readonly InboxCard[] {
   const draftsByThread = new Map<string, readonly CommsItem[]>();
   const getDrafts = (threadId: string): readonly CommsItem[] => {
     let list = draftsByThread.get(threadId);
@@ -342,8 +366,9 @@ export function attachMessageLinks(
     return list;
   };
 
-  return cards.map((card) => {
-    const hasMessage = card.items.some((item) => item.reading?.brings.some((b) => b.what === 'message'));
+  let anyChanged = false;
+  const next = cards.map((card) => {
+    const hasMessage = Boolean(card.items?.some((item) => item.reading?.brings.some((b) => b.what === 'message')));
     if (!hasMessage) return card;
     const scope: CommsMatchScope = { workspace: card.workspace, groupId: card.groupId ?? null, contactEmailOf };
     let cardChanged = false;
@@ -369,8 +394,13 @@ export function attachMessageLinks(
       cardChanged = true;
       return { ...item, reading: { ...reading, brings } };
     });
-    return cardChanged ? { ...card, items } : card;
+    if (cardChanged) {
+      anyChanged = true;
+      return { ...card, items };
+    }
+    return card;
   });
+  return anyChanged ? next : cards;
 }
 
 /** Extracts the contact email address from a CommsItem (its contact field or linked recipient). */

@@ -75,7 +75,7 @@ function isAbout(card: InboxCard, item: CommsItem): boolean {
 
 /** The Comms draft IDs carried by a card's unanswered plan-read brought messages. */
 export function broughtDraftIdsOf(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): string[] {
-  if (!card.items.length) return [];
+  if (!card.items?.length) return [];
   const raw = card.metadata?.answeredDecisions;
   const state = raw && typeof raw === 'object' && 'items' in raw && raw.items && typeof raw.items === 'object'
     ? (raw as { askMessageId?: string | null; items: Record<string, unknown> })

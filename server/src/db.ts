@@ -30,6 +30,7 @@ import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
 import { AskReadings } from './asks/readings.js';
+import { contactCompatible, findDraftForMessage } from './comms/message-for-person.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -1205,18 +1206,39 @@ export class Store {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
   }
 
+  private cardDraftIds(card: Pick<InboxCard, 'metadata'> & Partial<Pick<InboxCard, 'threadId' | 'items'>>): string[] {
+    const linked = new Set<string>(draftIdsOf(card.metadata));
+    if (card.items?.length) {
+      let drafts: CommsItem[] | null = null;
+      for (const item of card.items) {
+        for (const brought of item.reading?.brings ?? []) {
+          if (brought.what !== 'message') continue;
+          if (brought.draftId) {
+            linked.add(brought.draftId);
+          } else if (card.threadId) {
+            drafts ??= this.threadDrafts(card.threadId);
+            const found = findDraftForMessage({ threadId: card.threadId }, brought, drafts);
+            if (found) linked.add(found.id);
+          }
+        }
+      }
+    }
+    return [...linked];
+  }
+
   /** Whether one of the drafts that a card shows is held. */
-  holdsDraftOf({ metadata }: Pick<InboxCard, 'metadata'>): boolean {
-    return draftIdsOf(metadata).some((id) => this.isDraftHeld(id));
+  holdsDraftOf(card: Pick<InboxCard, 'metadata'> & Partial<Pick<InboxCard, 'threadId' | 'items'>>): boolean {
+    if (this.heldDrafts.size === 0) return false;
+    return this.cardDraftIds(card).some((id) => this.isDraftHeld(id));
   }
 
   /** The same for every draft that a card shows: a reply on the card is about them all. */
-  holdDraftsOf({ metadata }: Pick<InboxCard, 'metadata'>, forMs?: number): void {
-    for (const id of draftIdsOf(metadata)) this.holdDraft(id, forMs);
+  holdDraftsOf(card: Pick<InboxCard, 'metadata'> & Partial<Pick<InboxCard, 'threadId' | 'items'>>, forMs?: number): void {
+    for (const id of this.cardDraftIds(card)) this.holdDraft(id, forMs);
   }
 
-  releaseDraftsOf({ metadata }: Pick<InboxCard, 'metadata'>): void {
-    for (const id of draftIdsOf(metadata)) this.releaseDraft(id);
+  releaseDraftsOf(card: Pick<InboxCard, 'metadata'> & Partial<Pick<InboxCard, 'threadId' | 'items'>>): void {
+    for (const id of this.cardDraftIds(card)) this.releaseDraft(id);
   }
 
   /**
@@ -2551,19 +2573,21 @@ export class Store {
    * Settles any open or snoozed card item whose plan-read brought message shares this Comms draft.
    * On confirmation (`approved_sent`), marks the matching item answered and closes the card once no
    * other item waits. On archive (`onlyAsk`), closes the card only when that draft is its sole open item.
+   * Returns the IDs of cards closed to `done` by this call.
    */
   settleBroughtDraftOnCards(
     item: CommsItem,
     action: 'approved_sent' | 'archive',
     resolutionNote: string,
     { onlyAsk = false, resolvedAt }: { onlyAsk?: boolean; resolvedAt?: string } = {}
-  ): void {
-    if (!item.threadId || item.direction !== 'outbound_draft') return;
+  ): string[] {
+    if (!item.threadId || item.direction !== 'outbound_draft') return [];
     const rows = this.db.prepare(
       `SELECT * FROM cards WHERE thread_id = ? AND workspace = ? AND status IN ('open', 'snoozed')`
     ).all(item.threadId, item.workspace);
     const nowIso = resolvedAt ?? new Date().toISOString();
     let changed = false;
+    const closedCardIds: string[] = [];
     for (const row of rows) {
       const card = this.rowToCard(row);
       if (card.items.length === 0) continue;
@@ -2577,7 +2601,10 @@ export class Store {
           if (brought.what !== 'message') return false;
           if (brought.draftId) return brought.draftId === item.id;
           if (item.sourceMessageId && brought.messageId !== item.sourceMessageId) return false;
-          return sameWords(item.fullText, brought.text) || sameStart(item.fullText, brought.text);
+          return (
+            (sameWords(item.fullText, brought.text) || sameStart(item.fullText, brought.text)) &&
+            contactCompatible(item.contact, brought.to)
+          );
         });
         if (fits) matched.push(i);
       }
@@ -2586,6 +2613,7 @@ export class Store {
       if (action === 'archive') {
         if (onlyAsk && openIndices.some((index) => !matched.includes(index))) continue;
         this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt: nowIso });
+        closedCardIds.push(card.id);
         changed = true;
         continue;
       }
@@ -2607,10 +2635,12 @@ export class Store {
       const stillOpen = card.items.some((_, index) => !progress.items[index]);
       if (!stillOpen) {
         this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt: nowIso });
+        closedCardIds.push(card.id);
       }
       changed = true;
     }
     if (changed) this.reconcileWorkstreamsFromOpenCards();
+    return closedCardIds;
   }
 
   /**
@@ -2622,25 +2652,8 @@ export class Store {
     for (const id of cardIds) {
       const card = this.getCardById(id);
       if (!card) continue;
-      const linked = new Set<string>(card.kind === 'outbound_draft' ? draftIdsOf(card.metadata) : []);
-      if (card.threadId) {
-        const drafts = this.threadDrafts(card.threadId);
-        for (const item of card.items) {
-          for (const brought of item.reading?.brings ?? []) {
-            if (brought.what !== 'message') continue;
-            if (brought.draftId) linked.add(brought.draftId);
-            else {
-              const found = drafts.find(
-                (d) =>
-                  d.sourceMessageId === brought.messageId &&
-                  (sameWords(d.fullText, brought.text) || sameStart(d.fullText, brought.text))
-              );
-              if (found) linked.add(found.id);
-            }
-          }
-        }
-      }
-      if (linked.size === 0) continue;
+      const linked = this.cardDraftIds(card);
+      if (linked.length === 0) continue;
       const closed = card.status === 'done' || card.status === 'hidden';
       let answered = false;
       for (const draftId of linked) {
@@ -3477,7 +3490,17 @@ export class Store {
     }
 
     for (const row of rows) {
-      if (row.runtime || this.holdsDraftOf({ metadata: { draftId: row.draft_id, draftIds: JSON.parse(row.draft_ids ?? '[]') } })) continue;
+      if (
+        row.runtime ||
+        (this.heldDrafts.size > 0 &&
+          this.holdsDraftOf(
+            this.getCardById(row.id) ?? {
+              metadata: { draftId: row.draft_id, draftIds: JSON.parse(row.draft_ids ?? '[]') },
+            }
+          ))
+      ) {
+        continue;
+      }
       if (options?.managedThreadIds?.has(row.thread_id)) {
         const perCardResolvedAt = options.resolvedCardIds?.get(row.id);
         if (perCardResolvedAt && !isBeforeReopening(perCardResolvedAt, row.reopened_at)) {
