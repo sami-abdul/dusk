@@ -93,6 +93,8 @@ export interface NeedsOperatorItem {
   needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
+  /** Hash of the raw stored item when display fields were cleaned of masked links. */
+  sourceHash?: string;
   /**
    * An earlier message of the same conversation asks for it, and the newest one does not say it again. Such items stand
    * behind those of the newest message, and the card folds them into one line.
@@ -385,6 +387,10 @@ export interface CommsItem {
   subject: string;
   preview: string;
   fullText: string;
+  /** Hash of the raw stored fullText when display text was cleaned of masked links. */
+  sourceBodyHash?: string;
+  /** True when at least one masked link in this draft could not be safely restored here. */
+  missingLinks?: boolean;
   messages?: CommsMessage[];
   sourceFile: string | null;
   threadId: string | null;

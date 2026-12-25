@@ -16,6 +16,7 @@ import { dueItems, isPutOff } from '@dusk/shared/sorting';
 import { laterDay } from '../answers/question.js';
 import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
 import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
+import { hasMaskedLink, matchesCleanedMaskedText, stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
 import { endOfPersonDay, personClock, personToday } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
@@ -525,17 +526,27 @@ export function validateAndComposeDecisions(
     if (!d.confirmed && ((press && asksOnceMore(item, d.offered, requiresOperator)) || (d.choice === 'done' && doneAsksOnceMore(item)))) {
       return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
+    const itemHashMatched = d.expectedItemHash !== undefined && d.expectedItemHash === hashDecisionItem(item);
+    if (d.expectedItemHash !== undefined && !itemHashMatched) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
+      };
+    }
+
     if (d.awaitOperator) {
       // This sends a fixed wait instruction, never a grant or an outbound default. The page says which words of the agent it
       // showed for what happens next, and an older one says nothing of them.
       const shown = d.expectedDefaultAction?.trim();
       const words = hasRealDefault ? item.defaultAction.trim() : own?.text;
-      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (shown === undefined || shown !== words)) ||
+      if (!requiresOperator || d.choice !== 'approve' ||
+          (shown !== '' && (shown === undefined || words === undefined || (!(itemHashMatched && hasMaskedLink(words)) && !matchesCleanedMaskedText(words, shown)))) ||
           payload.expectedAskMessageId === undefined) {
         return { ok: false, status: 409, error: `Question ${itemNum} is about a step of your own. Look at it again before you send.` };
       }
     } else if (agrees && (own.rests || !requiresOperator)) {
-      if (d.expectedDefaultAction?.trim() !== own.text) {
+      if (d.expectedDefaultAction === undefined || (!(itemHashMatched && hasMaskedLink(own.text)) && !matchesCleanedMaskedText(own.text, d.expectedDefaultAction))) {
         return { ok: false, status: 409, error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.` };
       }
     } else if (d.choice === 'default' || d.choice === 'approve') {
@@ -571,7 +582,7 @@ export function validateAndComposeDecisions(
             error: `The approval of question ${itemNum} has to name the default it approves.`,
           };
         }
-        if (expectedDef !== item.defaultAction.trim()) {
+        if (!(itemHashMatched && hasMaskedLink(item.defaultAction)) && !matchesCleanedMaskedText(item.defaultAction, expectedDef)) {
           return {
             ok: false,
             status: 409,
@@ -580,7 +591,8 @@ export function validateAndComposeDecisions(
         }
       } else if (
         d.expectedDefaultAction !== undefined &&
-        d.expectedDefaultAction.trim() !== item.defaultAction.trim()
+        !(itemHashMatched && hasMaskedLink(item.defaultAction)) &&
+        !matchesCleanedMaskedText(item.defaultAction, d.expectedDefaultAction)
       ) {
         return {
           ok: false,
@@ -590,8 +602,8 @@ export function validateAndComposeDecisions(
       }
     }
 
-    if (d.expectedAsk !== undefined) {
-      if (d.expectedAsk.trim() !== item.ask.trim()) {
+    if (d.expectedAsk !== undefined && !(itemHashMatched && hasMaskedLink(item.ask))) {
+      if (!matchesCleanedMaskedText(item.ask, d.expectedAsk)) {
         return {
           ok: false,
           status: 409,
@@ -599,8 +611,8 @@ export function validateAndComposeDecisions(
         };
       }
     }
-    if (d.expectedContext !== undefined) {
-      if ((d.expectedContext ?? '').trim() !== (item.context ?? '').trim()) {
+    if (d.expectedContext !== undefined && !(itemHashMatched && hasMaskedLink(item.context ?? ''))) {
+      if (!matchesCleanedMaskedText(item.context ?? '', d.expectedContext ?? '')) {
         return {
           ok: false,
           status: 409,
@@ -616,14 +628,6 @@ export function validateAndComposeDecisions(
       d.expectedItemHash === undefined &&
       (d.expectedAsk === undefined || (Boolean((item.context ?? '').trim()) && d.expectedContext === undefined))
     ) {
-      return {
-        ok: false,
-        status: 409,
-        error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
-      };
-    }
-
-    if (d.expectedItemHash !== undefined && d.expectedItemHash !== hashDecisionItem(item)) {
       return {
         ok: false,
         status: 409,
@@ -671,14 +675,17 @@ export function validateAndComposeDecisions(
     } else if (d.choice === 'default') {
       const own = ownDefault(item);
       storedText = own?.text ?? item.defaultAction.trim();
+      const shownText = hasMaskedLink(storedText) ? stripMaskedMarkdownLinks(storedText) : storedText;
       line = own?.rests
-        ? agreesToWait(storedText, numPrefix ? itemNum : null)
+        ? agreesToWait(shownText, numPrefix ? itemNum : null)
         : numPrefix
-          ? `${numPrefix}Default: ${storedText}`
-          : `Go with your default: ${storedText}`;
+          ? `${numPrefix}Default: ${shownText}`
+          : `Go with your default: ${shownText}`;
     } else if (d.choice === 'approve') {
-      storedText = d.expectedDefaultAction?.trim() || 'Approved. Please proceed.';
-      line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
+      const rawDefault = proposedDefaultAction(item.defaultAction);
+      storedText = rawDefault || (d.expectedDefaultAction?.trim() || 'Approved. Please proceed.');
+      const shownDefault = rawDefault && hasMaskedLink(rawDefault) ? stripMaskedMarkdownLinks(rawDefault) : d.expectedDefaultAction?.trim();
+      line = shownDefault ? `${numPrefix}Approved: ${shownDefault}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
       // A line that moves its item says so from its first word, for every Dusk that reads the thread.
