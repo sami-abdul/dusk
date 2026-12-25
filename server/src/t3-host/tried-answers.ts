@@ -31,8 +31,11 @@ export class TriedAnswers {
       taken INTEGER NOT NULL DEFAULT 0,
       answers TEXT NOT NULL,
       sent_at TEXT NOT NULL,
+      written_at TEXT,
       PRIMARY KEY (thread_id, request_id)
     )`);
+    const columns = db.prepare('PRAGMA table_info(t3_answers)').all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'written_at')) db.exec('ALTER TABLE t3_answers ADD COLUMN written_at TEXT');
   }
 
   get(threadId: string, requestId: string): TriedAnswer | null {
@@ -49,9 +52,9 @@ export class TriedAnswers {
    */
   note(threadId: string, { requestId, mark }: Pick<CardQuestion, 'requestId' | 'mark'>, drafts: T3Drafts, answers: string): { commandId: string; isNew: boolean } | null {
     const commandId = randomUUID();
-    this.db.prepare(`INSERT INTO t3_answers (thread_id, request_id, mark, command_id, drafts_json, answers, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+    this.db.prepare(`INSERT INTO t3_answers (thread_id, request_id, mark, command_id, drafts_json, answers, sent_at, written_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
       ON CONFLICT (thread_id, request_id) DO UPDATE SET mark = excluded.mark, command_id = excluded.command_id, drafts_json = excluded.drafts_json,
-        taken = 0, answers = excluded.answers, sent_at = excluded.sent_at WHERE t3_answers.mark <> excluded.mark OR t3_answers.drafts_json = 'null'`)
+        taken = 0, answers = excluded.answers, sent_at = excluded.sent_at, written_at = NULL WHERE t3_answers.mark <> excluded.mark OR t3_answers.drafts_json = 'null'`)
       .run(threadId, requestId, mark, commandId, JSON.stringify(drafts), answers, new Date().toISOString());
     const noted = this.get(threadId, requestId)!;
     return noted.answers === answers ? { commandId: noted.commandId, isNew: noted.commandId === commandId } : null;
@@ -80,6 +83,31 @@ export class TriedAnswers {
   /** Forgets those of every thread whose name begins with this, as all threads of a machine do. */
   forgetThreads(prefix: string): void {
     this.db.prepare('DELETE FROM t3_answers WHERE substr(thread_id, 1, length(?)) = ?').run(prefix, prefix);
+  }
+
+  /** When an answer to this form was sent from here, or null. */
+  sentAt(threadId: string, requestId: string): string | null {
+    const row = this.db.prepare('SELECT sent_at FROM t3_answers WHERE thread_id = ? AND request_id = ?')
+      .get(threadId, requestId) as { sent_at: string } | undefined;
+    return row?.sent_at ?? null;
+  }
+
+  /** The forms answered from here on a thread whose `async-answer:<id>` message T3 has not shown yet. */
+  notShown(threadId: string): string[] {
+    return (this.db.prepare('SELECT request_id FROM t3_answers WHERE thread_id = ? AND written_at IS NULL ORDER BY rowid')
+      .all(threadId) as { request_id: string }[]).map((row) => row.request_id);
+  }
+
+  /** Notes when T3 wrote the message of a form answer. */
+  noteWritten(threadId: string, requestId: string, writtenAt: string): void {
+    this.db.prepare('UPDATE t3_answers SET written_at = ? WHERE thread_id = ? AND request_id = ?').run(writtenAt, threadId, requestId);
+  }
+
+  /** The IDs of the answers that the person sent to forms of this thread from here, since this time. */
+  forThread(threadId: string, since: string): { id: string; writtenAt: string | null }[] {
+    return (this.db.prepare('SELECT request_id, written_at FROM t3_answers WHERE thread_id = ? AND sent_at >= ? ORDER BY rowid')
+      .all(threadId, since) as { request_id: string; written_at: string | null }[])
+      .map(({ request_id, written_at }) => ({ id: `async-answer:${request_id}`, writtenAt: written_at }));
   }
 
   prune(retentionDays = 30): void {

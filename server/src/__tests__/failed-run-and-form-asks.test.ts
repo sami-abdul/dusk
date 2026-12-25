@@ -1,0 +1,366 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { closureOf, emptyEvidence, noteRead, openClosingAsks, settles } from '../t3-host/asks.js';
+import { questionOf } from '../t3-host/questions.js';
+import type { InboxCard } from '../types.js';
+import {
+  anotherMachine, at, cleanUp, dusk, FAILED, later, listed, NEEDS, said, type Listed, type Said,
+} from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+type Dusk = Awaited<ReturnType<typeof dusk>>;
+
+const TITLE = 'Prepare release notes';
+const TASK = said('notes-start', 'user', 'Prepare the release notes.', 0);
+const DONE_NONE = 'DONE\nNeeds operator: none\nDefault: none';
+const FAILED_NONE = 'FAILED\nNeeds operator: none\nDefault: none';
+const DISK = 'There is no space left on the disk.';
+const COLOUR = {
+  id: 'colour', header: 'Accent', question: 'Which accent colour should the banner use?',
+  options: [{ label: 'Blue', description: 'Same as the header' }, { label: 'Green', description: 'Same as the logo' }],
+};
+
+const cardsOf = (d: Dusk, status?: InboxCard['status']) =>
+  d.store.listCards(status).filter((c) => c.threadTitle === TITLE);
+
+const failed = (lastError: string | null, extra: Record<string, unknown> = {}): Listed =>
+  listed('notes', TITLE, { status: 'failed', lastError, lastErrorClass: lastError && 'provider_error', ...extra });
+
+describe('Failed runs and form answers beside open closing asks', () => {
+  describe('(a) a later run failing without closing lines after an open NEEDS YOU', () => {
+    it.each([
+      ['stays open', null],
+      ['was marked done', 'done'],
+      ['was hidden', 'hidden'],
+    ] as const)('opens a failed-run card right away when the earlier NEEDS YOU %s', async (_how, putAway) => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) }]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(1), updatedAt: at(1),
+      }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open').map((c) => c.summary)).toEqual(['Confirm the changelog title']), { timeout: 5000 });
+      const askCard = cardsOf(d, 'open')[0];
+
+      if (putAway) {
+        await d.call('POST', `/cards/${encodeURIComponent(askCard.id)}/status`, { status: putAway });
+        expect(cardsOf(d, 'open')).toEqual([]);
+      }
+
+      // Another agent starts a second run which fails without writing any closing block.
+      const prompt: Said = { ...said('notes-agent-go', 'user', 'Check the build output.', 2), createdBy: 'agent', runId: 'run:notes:2' };
+      const plain: Said = { ...said('notes-plain', 'assistant', 'Checking the build output now.', 3), runId: 'run:notes:2' };
+      t3.state.runs.set('notes', [
+        { id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) },
+        { id: 'run:notes:2', status: 'failed', startedAt: at(2), completedAt: at(3) },
+      ]);
+      t3.hold(failed(DISK, {
+        latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: at(3), updatedAt: at(3),
+        latestVisibleMessage: plain,
+      }), [TASK, askMsg, prompt, plain]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => {
+        const open = cardsOf(d, 'open');
+        expect(open.some((c) => c.kind === 'failed_run' && c.summary === `The run stopped: ${DISK}`)).toBe(true);
+      }, { timeout: 5000 });
+      const open = cardsOf(d, 'open');
+      if (putAway) {
+        expect(open).toHaveLength(1);
+        expect(d.store.getCardById(askCard.id)?.status).toBe(putAway);
+      } else {
+        expect(open.map((c) => c.kind).sort()).toEqual(['decision', 'failed_run']);
+      }
+    });
+
+    it('still opens a failed-run card when the later failed run arrives with only a new runId and no start time yet', async () => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) }]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(1), updatedAt: at(1),
+      }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open')).toHaveLength(1), { timeout: 5000 });
+
+      t3.state.runs.set('notes', [
+        { id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) },
+        { id: 'run:notes:2', status: 'failed', startedAt: null, completedAt: at(3) },
+      ]);
+      t3.hold(failed(DISK, {
+        latestRunId: 'run:notes:2', latestRunStartedAt: null, latestRunCompletedAt: at(3), updatedAt: at(3),
+      }), [TASK, askMsg]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => {
+        expect(cardsOf(d, 'open').some((c) => c.kind === 'failed_run' && c.summary === `The run stopped: ${DISK}`)).toBe(true);
+      }, { timeout: 5000 });
+    });
+
+    it('keeps one card when the same run that wrote NEEDS YOU fails', async () => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.hold(failed(DISK, { latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(2), updatedAt: at(2) }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open')).toHaveLength(1), { timeout: 5000 });
+      await later();
+      expect(cardsOf(d, 'open')).toHaveLength(1);
+      expect(cardsOf(d, 'open')[0]).toMatchObject({ kind: 'decision', metadata: { runFailed: true, failure: { reason: DISK } } });
+    });
+  });
+
+  describe('(b) a FAILED report that needs nothing leaves an earlier open NEEDS YOU open', () => {
+    it('does not settle an open NEEDS YOU in asks rules even with default doneRuleFrom (Infinity)', () => {
+      const evidence = emptyEvidence('notes');
+      const messages = [
+        { ...TASK, runId: 'run:notes:1' },
+        { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' },
+        { ...said('notes-agent-go', 'user', 'Check the build output.', 2), createdBy: 'agent', runId: 'run:notes:2' },
+        { ...said('notes-fail', 'assistant', FAILED_NONE, 3), runId: 'run:notes:2' },
+      ];
+      noteRead(evidence, { messages, runs: [
+        { id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) },
+        { id: 'run:notes:2', status: 'failed', startedAt: at(2), completedAt: at(3) },
+      ] });
+
+      const failIdx = evidence.marks.findIndex((m) => m.id === 'notes-fail');
+      expect(settles(evidence, { askId: 'notes-ask' }, failIdx)).toBe(false);
+      expect(openClosingAsks(evidence).map((m) => m.id)).toEqual(['notes-fail', 'notes-ask']);
+      expect(closureOf({ kind: 'closing', askId: 'notes-ask', askAt: at(1) }, evidence, true)).toBeNull();
+    });
+
+    it('still lets a FAILED report with its own ask replace an earlier NEEDS YOU, and supersedes an earlier itemless FAILED', () => {
+      const evWithAsk = emptyEvidence('notes');
+      noteRead(evWithAsk, {
+        messages: [
+          TASK,
+          said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1),
+          said('notes-fail-ask', 'assistant', FAILED('Check the signing key'), 3),
+        ],
+        runs: [],
+      });
+      const askFailIdx = evWithAsk.marks.findIndex((m) => m.id === 'notes-fail-ask');
+      expect(settles(evWithAsk, { askId: 'notes-ask' }, askFailIdx)).toBe(true);
+
+      const evTwoFails = emptyEvidence('notes');
+      noteRead(evTwoFails, {
+        messages: [
+          TASK,
+          said('notes-fail-1', 'assistant', FAILED_NONE, 1),
+          said('notes-fail-2', 'assistant', FAILED_NONE, 3),
+        ],
+        runs: [],
+      });
+      const secondIdx = evTwoFails.marks.findIndex((m) => m.id === 'notes-fail-2');
+      expect(settles(evTwoFails, { askId: 'notes-fail-1' }, secondIdx)).toBe(true);
+    });
+
+    it.each(['failed', 'completed'] as const)('keeps both cards open in Dusk when a later %s run writes FAILED with no ask', async (laterStatus) => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) }]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(1), updatedAt: at(1),
+      }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open').map((c) => c.summary)).toEqual(['Confirm the changelog title']), { timeout: 5000 });
+
+      const prompt: Said = { ...said('notes-agent-go', 'user', 'Check the build output.', 2), createdBy: 'agent', runId: 'run:notes:2' };
+      const failMsg: Said = { ...said('notes-fail', 'assistant', FAILED_NONE, 3), runId: 'run:notes:2' };
+      t3.state.runs.set('notes', [
+        { id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) },
+        { id: 'run:notes:2', status: laterStatus, startedAt: at(2), completedAt: at(3) },
+      ]);
+      const nextRow = laterStatus === 'failed'
+        ? failed(DISK, { latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: at(3), updatedAt: at(3), latestVisibleMessage: failMsg })
+        : listed('notes', TITLE, { status: 'completed', latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: at(3), updatedAt: at(3), latestVisibleMessage: failMsg });
+      t3.hold(nextRow, [TASK, askMsg, prompt, failMsg]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => expect(cardsOf(d, 'open')).toHaveLength(2), { timeout: 5000 });
+      await later();
+      expect(cardsOf(d, 'open').map((c) => [c.kind, c.askMessageId]).sort()).toEqual([
+        ['decision', 'notes-ask'],
+        ['failed_run', 'notes-fail'],
+      ]);
+    });
+  });
+
+  describe('(c) a run that wrote NEEDS YOU, then DONE, and failed opens its failure card immediately', () => {
+    it('opens the failure card on the same event when DONE arrives after NEEDS YOU already marked the run failed', async () => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'failed', startedAt: at(0), completedAt: at(2) }]);
+      t3.hold(failed(DISK, {
+        latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(2), updatedAt: at(2),
+      }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => {
+        const open = cardsOf(d, 'open');
+        expect(open).toHaveLength(1);
+        expect(open[0]).toMatchObject({ kind: 'decision', askMessageId: 'notes-ask', metadata: { runFailed: true } });
+      }, { timeout: 5000 });
+
+      // Now DONE from the same run arrives in one single update (no second event or restart follows).
+      const doneMsg: Said = { ...said('notes-done', 'assistant', DONE_NONE, 2), runId: 'run:notes:1' };
+      t3.hold(failed(DISK, {
+        latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(2), updatedAt: at(2), latestVisibleMessage: doneMsg,
+      }), [TASK, askMsg, doneMsg]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => {
+        const open = cardsOf(d, 'open');
+        expect(open).toHaveLength(1);
+        expect(open[0]).toMatchObject({ kind: 'failed_run', summary: `The run stopped: ${DISK}` });
+      }, { timeout: 5000 });
+      expect(cardsOf(d, 'done').find((c) => c.askMessageId === 'notes-ask')?.resolutionNote).toBe('superseded_in_t3');
+    });
+
+    it('also opens the failure card immediately when NEEDS YOU, DONE, and run failure arrive in sequence on a live thread', async () => {
+      const t3 = await anotherMachine();
+      const runningRow = listed('notes', TITLE, {
+        status: 'running', activeRunId: 'run:notes:1', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: null, updatedAt: at(0),
+      });
+      t3.hold(runningRow, [TASK]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['notes']), { timeout: 5000 });
+
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.live('notes', 'message.updated', askMsg);
+      await vi.waitFor(() => expect(cardsOf(d, 'open').map((c) => c.askMessageId)).toEqual(['notes-ask']), { timeout: 5000 });
+
+      const doneMsg: Said = { ...said('notes-done', 'assistant', DONE_NONE, 2), runId: 'run:notes:1' };
+      t3.live('notes', 'message.updated', doneMsg);
+      t3.live('notes', 'run.updated', { id: 'run:notes:1', rootNodeId: 'node:1:root', status: 'failed', startedAt: at(0), completedAt: at(3) });
+
+      await vi.waitFor(() => {
+        const open = cardsOf(d, 'open');
+        expect(open).toHaveLength(1);
+        expect(open[0]).toMatchObject({ kind: 'failed_run', summary: 'The run stopped' });
+      }, { timeout: 5000 });
+    });
+  });
+
+  describe('(d) answering a T3 form in the Inbox keeps an earlier open closing ask open', () => {
+    it('keeps the closing ask open, allows replying to it, survives restart, and closes once the person writes in T3', async () => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) }]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(1), updatedAt: at(1),
+      }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open').map((c) => c.askMessageId)).toEqual(['notes-ask']), { timeout: 5000 });
+      const closingCard = cardsOf(d, 'open')[0];
+
+      // A second run (started by another agent) raises a T3 form alongside the still-open closing ask.
+      const prompt: Said = { ...said('notes-agent-go', 'user', 'Check the banner.', 2), createdBy: 'agent', runId: 'run:notes:2' };
+      t3.state.runs.set('notes', [
+        { id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) },
+        { id: 'run:notes:2', status: 'running', startedAt: at(2), completedAt: null },
+      ]);
+      const formRow = listed('notes', TITLE, {
+        status: 'running', activeRunId: 'run:notes:2', latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: null, updatedAt: at(3),
+      });
+      t3.asks(formRow, [COLOUR], { id: 'form-banner', createdAt: at(3) }, [TASK, askMsg, prompt]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => {
+        const open = cardsOf(d, 'open');
+        expect(open.some((c) => c.id === closingCard.id)).toBe(true);
+        expect(open.some((c) => questionOf(c)?.requestId === 'form-banner')).toBe(true);
+      }, { timeout: 5000 });
+      const formCard = cardsOf(d, 'open').find((c) => questionOf(c)?.requestId === 'form-banner')!;
+      const question = questionOf(formCard)!;
+
+      // Answer ONLY the T3 form in the Inbox. T3 echoes async-answer:form-banner as a user message.
+      const answerRes = await d.call('POST', `/cards/${encodeURIComponent(formCard.id)}/answer`, {
+        requestId: question.requestId, mark: question.mark, answers: { colour: { picks: [1], own: null } },
+      });
+      expect(answerRes.status).toBe(200);
+
+      // T3 also bumps latestUserAuthoredMessageAt on the thread list to the form answer's timestamp.
+      const answerMsg = t3.messages.get('notes')!.find((m) => m.id === 'async-answer:form-banner')!;
+      expect(answerMsg).toBeTruthy();
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: answerMsg.updatedAt,
+        latestUserMessageAt: answerMsg.createdAt, latestUserAuthoredMessageAt: answerMsg.createdAt, updatedAt: answerMsg.updatedAt,
+      }), t3.messages.get('notes')!);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+      await later();
+
+      // The form card closed, while the earlier closing ask stayed open.
+      expect(d.store.getCardById(formCard.id)?.status).toBe('done');
+      expect(d.store.getCardById(closingCard.id)?.status).toBe('open');
+
+      // After a restart where async-answer:form-banner has fallen out of the read window, the ask still stays open.
+      await d.close();
+      const withoutFormMsg = t3.messages.get('notes')!.filter((m) => m.id !== 'async-answer:form-banner');
+      t3.hold(t3.rows.get('notes')!, withoutFormMsg);
+      const next = await dusk(t3, d.dbPath);
+      await vi.waitFor(() => expect(next.store.getCardById(closingCard.id)?.status).toBe('open'), { timeout: 5000 });
+      await later();
+      expect(next.store.getCardById(closingCard.id)?.status).toBe('open');
+
+      // Replying to the closing ask from the Inbox succeeds (not refused as answered_in_t3).
+      t3.hold(t3.rows.get('notes')!, [...withoutFormMsg, answerMsg]);
+      const replyRes = await next.call('POST', `/cards/${encodeURIComponent(closingCard.id)}/reply`, {
+        message: 'Use "December release" as the changelog title.',
+      });
+      expect(replyRes.status).toBe(200);
+      expect(next.store.getCardById(closingCard.id)?.status).toBe('done');
+      await next.close();
+    });
+
+    it('still closes the open closing ask once the person later writes a real message in T3 after a form answer', async () => {
+      const t3 = await anotherMachine();
+      const askMsg: Said = { ...said('notes-ask', 'assistant', NEEDS('Confirm the changelog title'), 1), runId: 'run:notes:1' };
+      t3.state.runs.set('notes', [{ id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) }]);
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:1', latestRunStartedAt: at(0), latestRunCompletedAt: at(1), updatedAt: at(1),
+      }), [TASK, askMsg]);
+      const d = await dusk(t3);
+      await vi.waitFor(() => expect(cardsOf(d, 'open').map((c) => c.askMessageId)).toEqual(['notes-ask']), { timeout: 5000 });
+      const closingCard = cardsOf(d, 'open')[0];
+
+      const prompt: Said = { ...said('notes-agent-go', 'user', 'Check the banner.', 2), createdBy: 'agent', runId: 'run:notes:2' };
+      t3.state.runs.set('notes', [
+        { id: 'run:notes:1', status: 'completed', startedAt: at(0), completedAt: at(1) },
+        { id: 'run:notes:2', status: 'running', startedAt: at(2), completedAt: null },
+      ]);
+      const formRow = listed('notes', TITLE, {
+        status: 'running', activeRunId: 'run:notes:2', latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: null, updatedAt: at(3),
+      });
+      t3.asks(formRow, [COLOUR], { id: 'form-banner', createdAt: at(3) }, [TASK, askMsg, prompt]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => expect(cardsOf(d, 'open').some((c) => questionOf(c)?.requestId === 'form-banner')).toBe(true), { timeout: 5000 });
+      const formCard = cardsOf(d, 'open').find((c) => questionOf(c)?.requestId === 'form-banner')!;
+      const question = questionOf(formCard)!;
+
+      const answerRes = await d.call('POST', `/cards/${encodeURIComponent(formCard.id)}/answer`, {
+        requestId: question.requestId, mark: question.mark, answers: { colour: { picks: [0], own: null } },
+      });
+      expect(answerRes.status).toBe(200);
+      await later();
+      expect(d.store.getCardById(closingCard.id)?.status).toBe('open');
+
+      // Later, the person writes an actual message in T3 (strictly after the form answer).
+      const realReplyTime = new Date(Date.now() + 60_000).toISOString();
+      const realReply: Said = {
+        ...said('notes-person-reply', 'user', 'Use "December release" as the title.', 10),
+        createdAt: realReplyTime, updatedAt: realReplyTime,
+      };
+      t3.hold(listed('notes', TITLE, {
+        status: 'completed', latestRunId: 'run:notes:2', latestRunStartedAt: at(2), latestRunCompletedAt: realReplyTime,
+        latestUserMessageAt: realReplyTime, latestUserAuthoredMessageAt: realReplyTime, updatedAt: realReplyTime,
+      }), [...t3.messages.get('notes')!, realReply]);
+      t3.send(t3.updated(t3.rows.get('notes')!));
+
+      await vi.waitFor(() => {
+        expect(d.store.getCardById(closingCard.id)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+      }, { timeout: 5000 });
+    });
+  });
+});
