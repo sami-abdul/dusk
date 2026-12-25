@@ -59,6 +59,10 @@ describe('how a workstream stands', () => {
   it('names what an agent asks as the next step, and a task by its words', () => {
     expect(stand([], { asks: [colour] })).toMatchObject({ standing: 'needs_you', status: 'One question waits for you.', next: { text: 'Answer: Which of the two colours do you want?', url: null } });
     expect(stand([['NW-1', 'Rename `cart` to **basket**', { by: 'Dana Reyes' }]]).next!.text).toBe('Rename cart to basket');
+    const taskNext = (title: string) => stand([['NW-1', title, { by: 'Dana Reyes' }]]).next!.text;
+    expect(taskNext('Delete `*.log`, `tmp/*` and **`**/old`**?')).toBe('Delete *.log, tmp/* and **/old?');
+    expect(taskNext('Approve ~~old~~ **the new pri…')).toBe('Approve old the new pri…');
+    expect(taskNext('Keep `**bold**` as written')).toBe('Keep **bold** as written');
   });
 
   const omars = (title: string, more: Issues[number][2] = {}): Issues[number] => ['NW-1', title, { by: 'Omar Haddad', moved: 4, ...more }];
