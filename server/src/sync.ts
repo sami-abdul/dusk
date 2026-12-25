@@ -85,6 +85,7 @@ import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
 import type {
   ActiveRunInfo,
+  CommsPerson,
   DashboardSnapshot,
   HealthCheck,
   InboxCard,
@@ -437,19 +438,31 @@ export class SyncEngine {
   }
 
   /** Keeps plan-read message drafts in Comms in sync with open and snoozed cards. */
-  reconcileBroughtDrafts(): void {
+  reconcileBroughtDrafts(): boolean {
     try {
-      const cards = [...this.store.listCards('open'), ...this.store.listCards('snoozed')].filter(
-        (card) => this.environmentCardShown?.(card) ?? true
-      );
-      syncBroughtDrafts(
+      const cards = [...this.store.listCards('open'), ...this.store.listCards('snoozed')];
+      const hidden = this.contexts.hiddenGroups();
+      const peopleByScope = new Map<string, readonly CommsPerson[]>();
+      const peopleFor = (card: InboxCard): readonly CommsPerson[] => {
+        const ownHidden = card.groupId && hidden.has(card.groupId) ? card.groupId : '';
+        let list = peopleByScope.get(ownHidden);
+        if (!list) {
+          const excluded = ownHidden ? new Set([...hidden].filter((id) => id !== ownHidden)) : hidden;
+          list = this.people.all(excluded);
+          peopleByScope.set(ownHidden, list);
+        }
+        return list;
+      };
+      return syncBroughtDrafts(
         this.store,
         cards,
-        () => this.people.all(new Set()),
-        (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined)
+        peopleFor,
+        (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined),
+        { canCreate: (card) => this.environmentCardShown?.(card) ?? true }
       );
     } catch (err) {
       console.warn('[sync] reconcileBroughtDrafts failed:', err);
+      return false;
     }
   }
 
@@ -1611,6 +1624,7 @@ export class SyncEngine {
         this.store.setMeta('last_synced_at', nowIso);
       }
 
+      this.reconcileBroughtDrafts();
       const after = this.captureT3StateFingerprints();
       const changedThreadIds = t3Res.t3Error
         ? []
@@ -2457,6 +2471,7 @@ export class SyncEngine {
     }
     sortDueCards(this.store);
     this.store.reconcileWorkstreamsFromOpenCards();
+    this.reconcileBroughtDrafts();
     this.announce();
   }
 

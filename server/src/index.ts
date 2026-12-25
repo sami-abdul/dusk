@@ -2122,6 +2122,10 @@ export async function createApp(opts?: {
     return sendNamed(req, reply, { ...sending, openAsk: leavesOpen ? source.askId : null }, () => environments.answer(source, words, ids, { bare, alike, more, late }));
   }
 
+  /** Whether a card carries at least one plan-read brought message. */
+  const hasBroughtMessage = (card: InboxCard): boolean =>
+    allItems(card).some((item) => item.reading?.brings.some((b) => b.what === 'message'));
+
   /** Closes a card with what a person answered. Returns whether it still showed that ask. */
   function finish(asked: InboxCard, note: string, resolvedAt: string): boolean {
     const fresh = store.getCardById(asked.id);
@@ -2133,6 +2137,7 @@ export async function createApp(opts?: {
         });
         store.reconcileWorkstreamsFromOpenCards();
       });
+      if (hasBroughtMessage(asked)) sync.reconcileBroughtDrafts();
     }
     // The card says it in the person's words, so it closes before its ask on the link does.
     const source = linkedSource(asked);
@@ -3558,6 +3563,7 @@ export async function createApp(opts?: {
       }
       const name = messageId ?? dispatchId;
       if (name) words?.sent(name, sentAt!);
+      if (!keptOpen && !isMore && hasBroughtMessage(card)) sync.reconcileBroughtDrafts();
       const snapshot = sync.emitSnapshot();
       if (card.threadId) {
         sync.emitTimelineUpdated({
@@ -4285,6 +4291,7 @@ export async function createApp(opts?: {
           resolvedAt: sentAt,
         });
         store.reconcileWorkstreamsFromOpenCards();
+        if (hasBroughtMessage(card)) sync.reconcileBroughtDrafts();
       }
       if (source) environments.answered(source);
       store.recordAudit({

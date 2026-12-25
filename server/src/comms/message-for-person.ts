@@ -282,16 +282,14 @@ export function findDraftForMessage(
 export function syncBroughtDrafts(
   store: Store,
   cards: readonly InboxCard[],
-  peopleOrGetter: readonly CommsPerson[] | (() => readonly CommsPerson[]),
-  contactEmailOf?: (itemId: string) => string | null
-): void {
+  peopleOrGetter: readonly CommsPerson[] | ((card: InboxCard) => readonly CommsPerson[]),
+  contactEmailOf?: (itemId: string) => string | null,
+  options?: { canCreate?: (card: InboxCard) => boolean }
+): boolean {
   const activeReadDraftIds = new Set<string>();
   const draftsByThread = new Map<string, CommsItem[]>();
-  let cachedPeople: readonly CommsPerson[] | null = typeof peopleOrGetter === 'function' ? null : peopleOrGetter;
-  const getPeople = (): readonly CommsPerson[] => {
-    if (!cachedPeople) cachedPeople = (peopleOrGetter as () => readonly CommsPerson[])();
-    return cachedPeople;
-  };
+  const getPeople = (card: InboxCard): readonly CommsPerson[] =>
+    typeof peopleOrGetter === 'function' ? peopleOrGetter(card) : peopleOrGetter;
   const threadDraftsOf = (threadId: string): CommsItem[] => {
     let list = draftsByThread.get(threadId);
     if (!list) {
@@ -301,11 +299,13 @@ export function syncBroughtDrafts(
     return list;
   };
 
+  let created = 0;
   for (const card of cards) {
     if ((card.status !== 'open' && card.status !== 'snoozed') || !card.threadId) continue;
     const items = allItems(card);
     if (!items.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) continue;
     const progress = extractDecisionProgress(card);
+    const mayCreate = options?.canCreate ? options.canCreate(card) : true;
     for (let i = 0; i < items.length; i += 1) {
       if (progress.items[i]) continue;
       const brings = items[i]?.reading?.brings;
@@ -319,9 +319,10 @@ export function syncBroughtDrafts(
           }
           continue;
         }
+        if (!mayCreate) continue;
         const id = readDraftId(card.threadId, card.askMessageId ?? null, brought);
         if (store.isDraftAway(id)) continue;
-        const chat = findCommsForMessage(brought.to, brought.via, getPeople(), {
+        const chat = findCommsForMessage(brought.to, brought.via, getPeople(card), {
           workspace: card.workspace,
           groupId: card.groupId ?? null,
           contactEmailOf,
@@ -355,11 +356,13 @@ export function syncBroughtDrafts(
         store.upsertCommsItem(draft);
         threadDraftsOf(card.threadId).push(draft);
         activeReadDraftIds.add(id);
+        created += 1;
       }
     }
   }
 
-  store.retireUnreferencedReadDrafts(activeReadDraftIds);
+  const archived = store.retireUnreferencedReadDrafts(activeReadDraftIds);
+  return created > 0 || archived > 0;
 }
 
 /**

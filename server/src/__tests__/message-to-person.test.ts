@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { askTextHash, sentWords } from '@dusk/shared/decisions';
+import { askTextHash, hashDecisionItem, sentWords } from '@dusk/shared/decisions';
 import { READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import type {
   AskItem,
@@ -852,5 +852,427 @@ process.stdout.write(JSON.stringify({ messageId: 'sent-' + Date.now() }));
     d.store.upsertCommsItem(unrelatedDraft);
     d.store.settleBroughtDraftOnCards(unrelatedDraft, 'approved_sent', 'confirmed_sent_in_comms');
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('never leaks hidden-group contact details into visible Comms drafts and isolates hidden groups from each other', async () => {
+    const d = await dusk(null);
+    const workspace = d.store.listCards()[0]?.workspace ?? 'work';
+    const makeGroup = async (name: string): Promise<string> => {
+      const res = await d.call('POST', '/workstreams/groups', { name });
+      expect(res.status).toBe(200);
+      return (res.body as { made: string }).made;
+    };
+    const groupN = await makeGroup('Visible Group');
+    const groupH1 = await makeGroup('Hidden Group One');
+    const groupH2 = await makeGroup('Hidden Group Two');
+
+    // Hide groupH1 and groupH2 via the real workstreams groups route before seeding rows.
+    expect((await d.call('PATCH', `/workstreams/groups/${encodeURIComponent(groupH1)}`, { hidden: true })).status).toBe(200);
+    expect((await d.call('PATCH', `/workstreams/groups/${encodeURIComponent(groupH2)}`, { hidden: true })).status).toBe(200);
+
+    // Seed live WhatsApp chats in hidden groups h1 and h2, and only a short-name Slack chat in visible groupN.
+    d.store.upsertCommsItem({
+      id: 'chat-h1-mira-wa',
+      workspace,
+      groupId: groupH1,
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Mira Vale <mira@harbor.example>',
+      subject: '',
+      preview: 'Secret update',
+      fullText: 'Secret update',
+      sourceFile: null,
+      threadId: null,
+      threadLink: null,
+      createdAt: at(2),
+      updatedAt: at(2),
+      lastActivityAt: at(2),
+      lastInboundAt: at(2),
+    });
+    d.store.upsertCommsItem({
+      id: 'chat-h2-nora-wa',
+      workspace,
+      groupId: groupH2,
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Nora Chen <nora@harbor.example>',
+      subject: '',
+      preview: 'Other hidden chat',
+      fullText: 'Other hidden chat',
+      sourceFile: null,
+      threadId: null,
+      threadLink: null,
+      createdAt: at(2),
+      updatedAt: at(2),
+      lastActivityAt: at(2),
+      lastInboundAt: at(2),
+    });
+    d.store.upsertCommsItem({
+      id: 'chat-n-mira-slack',
+      workspace,
+      groupId: groupN,
+      channel: 'Slack',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Mira',
+      subject: '',
+      preview: 'Visible Slack thread',
+      fullText: 'Visible Slack thread',
+      sourceFile: null,
+      threadId: null,
+      threadLink: null,
+      createdAt: at(1),
+      updatedAt: at(1),
+      lastActivityAt: at(1),
+      lastInboundAt: at(1),
+    });
+    // Place each seeded chat directly in its target group (bypassing the unrouted-account insert trigger).
+    const setCommsGroup = d.store.db.prepare('UPDATE comms_items SET group_id = ? WHERE id = ?');
+    setCommsGroup.run(groupH1, 'chat-h1-mira-wa');
+    setCommsGroup.run(groupH2, 'chat-h2-nora-wa');
+    setCommsGroup.run(groupN, 'chat-n-mira-slack');
+    expect(d.store.getCommsById('chat-h1-mira-wa')?.groupId).toBe(groupH1);
+    expect(d.store.getCommsById('chat-h2-nora-wa')?.groupId).toBe(groupH2);
+    expect(d.store.getCommsById('chat-n-mira-slack')?.groupId).toBe(groupN);
+
+    const fileCardWithReading = (
+      id: string,
+      groupId: string,
+      threadId: string,
+      to: string,
+      via: string | null,
+      text: string
+    ) => {
+      const item: NeedsOperatorItem = {
+        ask: `Send the update to ${to}.`,
+        defaultAction: '',
+        hasDefault: false,
+        reversible: false,
+        deadlinePkt: null,
+      };
+      const reading: AskItem = {
+        kind: 'do',
+        number: null,
+        oneOfSeveral: false,
+        about: '',
+        quote: item.ask,
+        open: false,
+        answers: [{ label: 'I sent it', says: `I sent ${to} the update.`, effect: 'none', confirm: false, sent: true }],
+        default: null,
+        brings: [{ what: 'message', to, via, text, messageId: `msg-${id}`, writtenAt: at(5) }],
+        missing: null,
+        priority: 'normal',
+      };
+      const { card } = d.store.upsertCard(makeCard({
+        id: undefined,
+        fingerprint: `fp-${id}`,
+        kind: 'decision',
+        workspace,
+        groupId,
+        title: `Card ${id}`,
+        summary: item.ask,
+        body: item.ask,
+        items: [item],
+        threadId,
+        threadTitle: `Thread ${id}`,
+        threadLink: null,
+        askMessageId: `msg-${id}`,
+        askCreatedAt: at(5),
+        sourceRef: `t3:${threadId}`,
+        askReading: undefined,
+        metadata: {},
+      }));
+      d.store.updateCardMetadata(card.id, {
+        ...card.metadata,
+        askReading: {
+          id: `reading-${id}`,
+          title: `Card ${id}`,
+          by: 'Test',
+          at: at(5),
+          askMessageId: `msg-${id}`,
+          items: {
+            '0': {
+              itemHash: hashDecisionItem(card.items[0]!),
+              words: { ask: item.ask, context: null, defaultAction: '', hasDefault: false, reversible: false },
+              reading,
+            },
+          },
+          more: [],
+        },
+      });
+    };
+
+    // 1) Visible card in groupN addressing Mira on WhatsApp (only hidden groupH1 has Mira on WhatsApp).
+    fileCardWithReading('vis-wa', groupN, 'th-vis-wa', 'Mira', 'WhatsApp', 'Hi Mira, visible WhatsApp note.');
+    // 2) Visible card in groupN addressing Mira with via: null (must match groupN Slack, not hidden groupH1 WhatsApp).
+    fileCardWithReading('vis-any', groupN, 'th-vis-any', 'Mira', null, 'Hi Mira, visible note.');
+    // 3) Hidden card in groupH1 addressing Nora (must not fall back to hidden groupH2).
+    fileCardWithReading('h1-nora', groupH1, 'th-h1-nora', 'Nora', null, 'Hi Nora, hidden h1 note.');
+    // 4) Hidden card in groupH1 addressing Mira (may match its own hidden groupH1).
+    fileCardWithReading('h1-mira', groupH1, 'th-h1-mira', 'Mira', null, 'Hi Mira, hidden h1 note.');
+
+    d.sync.reconcileBroughtDrafts();
+
+    const visWaDraft = d.store.threadDrafts('th-vis-wa')[0]!;
+    expect(visWaDraft).toBeDefined();
+    expect(visWaDraft.groupId).toBe(groupN);
+    expect(visWaDraft.contact).toBe('Mira');
+    expect(visWaDraft.contact).not.toContain('Vale');
+    expect(visWaDraft.contact).not.toContain('mira@harbor.example');
+
+    const visAnyDraft = d.store.threadDrafts('th-vis-any')[0]!;
+    expect(visAnyDraft).toBeDefined();
+    expect(visAnyDraft.groupId).toBe(groupN);
+    expect(visAnyDraft.contact).toBe('Mira');
+    expect(visAnyDraft.channel).toBe('Slack');
+
+    const snap = (await d.call('GET', '/snapshot')).body as { comms: CommsItem[]; people: CommsPerson[] };
+    const visibleJson = JSON.stringify({ comms: snap.comms, people: snap.people });
+    expect(visibleJson).not.toContain('Mira Vale');
+    expect(visibleJson).not.toContain('mira@harbor.example');
+    expect(visibleJson).not.toContain('Nora Chen');
+    expect(visibleJson).not.toContain('nora@harbor.example');
+
+    const h1NoraDraft = d.store.threadDrafts('th-h1-nora')[0]!;
+    expect(h1NoraDraft).toBeDefined();
+    expect(h1NoraDraft.groupId).toBe(groupH1);
+    expect(h1NoraDraft.contact).toBe('Nora');
+    expect(h1NoraDraft.channel).toBe('Other');
+
+    const h1MiraDraft = d.store.threadDrafts('th-h1-mira')[0]!;
+    expect(h1MiraDraft).toBeDefined();
+    expect(h1MiraDraft.groupId).toBe(groupH1);
+    expect(h1MiraDraft.contact).toContain('Mira Vale');
+    expect(h1MiraDraft.channel).toBe('WhatsApp');
+  });
+
+  it('keeps pending draft_read_ drafts alive when environmentCardShown is false without creating new drafts until shown again', async () => {
+    const { d, card, draftId } = await setupLinkedDusk(false);
+    expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
+
+    // Add a second open card with a brought message whose draft has not been created yet.
+    const item2: NeedsOperatorItem = {
+      ask: 'Send the schedule to Omar.',
+      defaultAction: '',
+      hasDefault: false,
+      reversible: false,
+      deadlinePkt: null,
+    };
+    const reading2: AskItem = {
+      kind: 'do',
+      number: null,
+      oneOfSeveral: false,
+      about: '',
+      quote: item2.ask,
+      open: false,
+      answers: [{ label: 'I sent it', says: 'I sent Omar the schedule.', effect: 'none', confirm: false, sent: true }],
+      default: null,
+      brings: [{ what: 'message', to: 'Omar', via: 'Email', text: 'Hi Omar, the schedule is confirmed.', messageId: 'msg-omar', writtenAt: at(6) }],
+      missing: null,
+      priority: 'normal',
+    };
+    const { card: card2 } = d.store.upsertCard(makeCard({
+      id: undefined,
+      fingerprint: 'fp-hidden-new',
+      kind: 'decision',
+      workspace: card.workspace,
+      groupId: card.groupId ?? null,
+      title: 'Schedule for Omar',
+      summary: item2.ask,
+      body: item2.ask,
+      items: [item2],
+      threadId: 'th-omar-snoozed',
+      threadTitle: 'Schedule for Omar',
+      threadLink: null,
+      askMessageId: 'msg-omar',
+      askCreatedAt: at(6),
+      sourceRef: 't3:th-omar-snoozed',
+      askReading: undefined,
+      metadata: {},
+    }));
+    d.store.updateCardMetadata(card2.id, {
+      ...card2.metadata,
+      askReading: {
+        id: 'reading-omar',
+        title: 'Schedule for Omar',
+        by: 'Test',
+        at: at(6),
+        askMessageId: 'msg-omar',
+        items: {
+          '0': {
+            itemHash: hashDecisionItem(card2.items[0]!),
+            words: { ask: item2.ask, context: null, defaultAction: '', hasDefault: false, reversible: false },
+            reading: reading2,
+          },
+        },
+        more: [],
+      },
+    });
+
+    // Simulate T3 snooze or toggling this device off (environmentCardShown returns false, draft not in away_drafts).
+    const prevShown = d.sync.environmentCardShown;
+    d.sync.environmentCardShown = () => false;
+    d.sync.reconcileBroughtDrafts();
+
+    // Existing pending draft_read_ is NOT archived, and no new draft is created for the unshown second card.
+    expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
+    expect(d.store.threadDrafts('th-omar-snoozed')).toEqual([]);
+
+    // Once shown again, the first draft is still pending_review and the second card now creates its draft_read_.
+    d.sync.environmentCardShown = prevShown;
+    d.sync.reconcileBroughtDrafts();
+    expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
+    expect(d.store.threadDrafts('th-omar-snoozed').map((c) => c.state)).toEqual(['pending_review']);
+  });
+
+  it('retires draft_read_ immediately when closing a card via paired or local /reply', async () => {
+    // 1) Closing via paired POST /cards/:id/reply retires draft_read_ immediately in the returned snapshot.
+    const viaReply = await setupLinkedDusk(false);
+    const replyRes = await viaReply.d.call('POST', `/cards/${encodeURIComponent(viaReply.card.id)}/reply`, {
+      message: 'Do not send it, I will call Nora instead.',
+      clientRequestId: randomUUID(),
+      expectedAskMessageId: viaReply.card.askMessageId,
+    });
+    expect(replyRes.status).toBe(200);
+    expect(viaReply.d.store.getCardById(viaReply.card.id)?.status).toBe('done');
+    expect(viaReply.d.store.getCommsById(viaReply.draftId)?.state).toBe('archived');
+    expect(
+      ((replyRes.body as { snapshot: { comms: CommsItem[] } }).snapshot.comms).find((c) => c.id === viaReply.draftId)?.state
+    ).toBe('archived');
+    await viaReply.d.close();
+
+    // 2) Closing via local POST /cards/:id/reply retires draft_read_ immediately in the returned snapshot.
+    const LOCAL_CLI = `#!/usr/bin/env node
+process.stdout.write(JSON.stringify({ messageId: 'local-reply-' + Date.now() }));
+`;
+    const localHist = ownHistory();
+    const localDb = database();
+    const localCli = path.join(path.dirname(localDb), 't3');
+    writeFileSync(localCli, LOCAL_CLI, { mode: 0o755 });
+    const localQuote = 'Hi Nora, here are the two test quotes for Friday.';
+    const [localRow, localMsgs] = makeThread('local-reply-nora', 'Local Reply Nora', [
+      'assistant',
+      `Draft for Nora on WhatsApp:\n\n> ${localQuote}\n\nNEEDS YOU\nNeeds operator: Send the two test quotes to Nora on WhatsApp.\nDefault: wait`,
+    ]);
+    localHist.hold(localRow, localMsgs);
+    const localPlan = askPlan();
+    const localDusk = await dusk(null, localDb, { ...localHist.config, t3CliBin: localCli }, undefined, { readAsk: localPlan.readAsk });
+    await later();
+    await localDusk.sync.syncNow(true);
+    await vi.waitFor(() => expect(localPlan.asked.length).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+    localPlan.says((say) => [
+      planItem(say('Send the two test quotes'), {
+        guesses: [1],
+        kind: 'do',
+        ask: 'Send the two test quotes to Nora on WhatsApp.',
+        brings: [{ what: 'message', lines: say('Hi Nora, here are the two test quotes'), link: 0, to: 'Nora', via: 'WhatsApp' }],
+      }),
+    ]);
+    let localCard!: InboxCard;
+    let localDraftId = '';
+    await vi.waitFor(async () => {
+      const snap = (await localDusk.call('GET', '/snapshot')).body as { cards: InboxCard[] };
+      const found = snap.cards.find((c) => c.threadId === 'local-reply-nora');
+      expect(found?.items[0]?.reading?.brings[0]?.draftId).toMatch(/^draft_read_/);
+      localCard = found!;
+      localDraftId = found!.items[0]!.reading!.brings[0]!.draftId!;
+    }, { timeout: 5000 });
+    const localReplyRes = await localDusk.call('POST', `/cards/${encodeURIComponent(localCard.id)}/reply`, {
+      message: 'Skip sending this, I spoke with Nora directly.',
+      clientRequestId: randomUUID(),
+      expectedAskMessageId: localCard.askMessageId,
+    });
+    expect(localReplyRes.status).toBe(200);
+    expect(localDusk.store.getCardById(localCard.id)?.status).toBe('done');
+    expect(localDusk.store.getCommsById(localDraftId)?.state).toBe('archived');
+    expect(
+      ((localReplyRes.body as { snapshot: { comms: CommsItem[] } }).snapshot.comms).find((c) => c.id === localDraftId)?.state
+    ).toBe('archived');
+    await localDusk.close();
+  });
+
+  it('retires draft_read_ immediately when hiding a card with a rule (reapplyRules) and restores it when removed', async () => {
+    const viaRule = await setupLinkedDusk(false);
+    const ruleRes = await viaRule.d.call('POST', '/rules', {
+      ruleType: 'suppress',
+      matchField: 'thread_id',
+      matchValue: viaRule.card.threadId,
+      priorityOverride: null,
+      reason: 'Mute this thread',
+      active: true,
+    });
+    expect(ruleRes.status).toBe(200);
+    expect(viaRule.d.store.getCardById(viaRule.card.id)?.status).toBe('hidden');
+    expect(viaRule.d.store.getCommsById(viaRule.draftId)?.state).toBe('archived');
+    expect(
+      ((ruleRes.body as { snapshot: { comms: CommsItem[] } }).snapshot.comms).find((c) => c.id === viaRule.draftId)?.state
+    ).toBe('archived');
+    const ruleId = (ruleRes.body as { rule: { id: string } }).rule.id;
+    const delRes = await viaRule.d.call('DELETE', `/rules/${encodeURIComponent(ruleId)}`);
+    expect(delRes.status).toBe(200);
+    expect(viaRule.d.store.getCardById(viaRule.card.id)?.status).toBe('open');
+    expect(viaRule.d.store.getCommsById(viaRule.draftId)?.state).toBe('pending_review');
+    await viaRule.d.close();
+  });
+
+  it('retires draft_read_ immediately when a thread is answered directly in T3 (t3-host stream or local syncT3Fast)', async () => {
+    // 1) Remote thread answered directly in T3 (t3-host stream closes card) retires draft_read_ without waiting for syncNow.
+    const viaHost = await setupLinkedDusk(false);
+    const existingRow = viaHost.studio.rows.get('quotes')!;
+    const existingMsgs = viaHost.studio.messages.get('quotes')!;
+    const answeredMsg = said('msg-remote-reply', 'user', 'Handled directly in T3.', 12);
+    const updatedRow = {
+      ...existingRow,
+      updatedAt: at(12),
+      latestVisibleMessage: answeredMsg,
+    };
+    viaHost.studio.hold(updatedRow, [...existingMsgs, answeredMsg]);
+    viaHost.studio.send(viaHost.studio.updated(updatedRow));
+    await vi.waitFor(() => {
+      expect(viaHost.d.store.getCardById(viaHost.card.id)?.status).toBe('done');
+      expect(viaHost.d.store.getCommsById(viaHost.draftId)?.state).toBe('archived');
+    }, { timeout: 5000 });
+    await viaHost.d.close();
+
+    // 2) Local thread answered directly in T3 retires draft_read_ on syncT3Fast without waiting for full syncNow.
+    const history = ownHistory();
+    const fastQuote = 'Hi Nora, quick note on the delivery slot.';
+    const [fastRow, fastMsgs] = makeThread('fast-nora', 'Fast Nora', [
+      'assistant',
+      `Note for Nora on WhatsApp:\n\n> ${fastQuote}\n\nNEEDS YOU\nNeeds operator: Send the delivery note to Nora on WhatsApp.\nDefault: wait`,
+    ]);
+    history.hold(fastRow, fastMsgs);
+    const fastPlan = askPlan();
+    const fastDusk = await dusk(null, database(), history.config, undefined, { readAsk: fastPlan.readAsk });
+    await later();
+    await fastDusk.sync.syncNow(true);
+    await vi.waitFor(() => expect(fastPlan.asked.length).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+    fastPlan.says((say) => [
+      planItem(say('Send the delivery note'), {
+        guesses: [1],
+        kind: 'do',
+        ask: 'Send the delivery note to Nora on WhatsApp.',
+        brings: [{ what: 'message', lines: say('Hi Nora, quick note'), link: 0, to: 'Nora', via: 'WhatsApp' }],
+      }),
+    ]);
+    let fastCardId = '';
+    let fastDraftId = '';
+    await vi.waitFor(async () => {
+      const snap = (await fastDusk.call('GET', '/snapshot')).body as { cards: InboxCard[] };
+      const found = snap.cards.find((c) => c.threadId === 'fast-nora');
+      expect(found?.items[0]?.reading?.brings[0]?.draftId).toMatch(/^draft_read_/);
+      fastCardId = found!.id;
+      fastDraftId = found!.items[0]!.reading!.brings[0]!.draftId!;
+    }, { timeout: 5000 });
+    expect(fastDusk.store.getCommsById(fastDraftId)?.state).toBe('pending_review');
+
+    const localReply = said('msg-local-reply', 'user', 'Sent directly from T3.', 15);
+    history.hold({ ...fastRow, updatedAt: at(15), latestVisibleMessage: localReply }, [...fastMsgs, localReply]);
+    await fastDusk.sync.syncT3Fast();
+    expect(fastDusk.store.getCardById(fastCardId)?.status).toBe('done');
+    expect(fastDusk.store.getCommsById(fastDraftId)?.state).toBe('archived');
+    await fastDusk.close();
   });
 });
