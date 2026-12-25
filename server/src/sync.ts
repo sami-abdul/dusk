@@ -479,7 +479,10 @@ export class SyncEngine {
   /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
-    const shown = { ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}) };
+    const keptBy = this.answers?.keptBy(card);
+    const shown = {
+      ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
+    };
     return shown.items.length === 0 ? shown : { ...shown, items: shown.items.map((item) => ({ ...item, sensitive: isDecisionItemSensitive(item) })) };
   }
 

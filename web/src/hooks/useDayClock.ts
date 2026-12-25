@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { msUntilNextMidnight } from '@dusk/shared/when-needed';
 
 /**
@@ -41,27 +41,4 @@ export function useDayClock(intervalMs = 30_000): number {
   }, [intervalMs]);
 
   return nowMs;
-}
-
-/** A pointer or a focus that nobody moved for this long was left there, such as over night. */
-const HAND_RESTS_MS = 2 * 60_000;
-
-/**
- * The clock of a list whose rows must not move under a hand. It stands still while somebody is at work in the list, and
- * goes on once they leave it or have not moved for two minutes. The list calls the second part with the moment of each
- * sign of a hand, and with null once there is none.
- */
-export function useSteadyClock(nowMs: number): [number, (handAt: number | null) => void] {
-  const hand = useRef<number | null>(null);
-  const latest = useRef(nowMs);
-  const [steadyMs, setSteadyMs] = useState(nowMs);
-  useEffect(() => {
-    latest.current = nowMs;
-    if (hand.current === null || nowMs - hand.current >= HAND_RESTS_MS) setSteadyMs(nowMs);
-  }, [nowMs]);
-  const onHand = useCallback((handAt: number | null) => {
-    hand.current = handAt;
-    if (handAt === null) setSteadyMs(latest.current);
-  }, []);
-  return [steadyMs, onHand];
 }
