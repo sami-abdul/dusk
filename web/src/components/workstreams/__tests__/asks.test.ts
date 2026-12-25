@@ -77,6 +77,10 @@ it('says beside the questions what the person is needed for next, unless one of 
   // And each question that they put off, however much comes before it. The others that come later are not for now
   const late = { nextNeeded: need('The bill', { day: '2026-12-20' }), thenNeeded: [need('The bank', { day: '2026-12-24' }), need('The grant', { day: '2026-12-26' }), need('Three', { card: 'later', day: '2026-12-28' }), need('One', { card: 'open', day: '2026-12-29' })] };
   expect(needsBeside(late, [cards[0]], cards).map(({ what }) => what)).toEqual(['The bill', 'The bank', 'Three']);
+  // A second question for the same time takes the place of nothing, and two questions of one card have one line
+  const monday = { day: '2026-12-28', card: 'later' };
+  const same = { nextNeeded: need('One', { card: 'open', day: '2026-12-28' }), thenNeeded: [need('Three', monday), need('And four', monday), need('The grant', { day: '2026-12-30' }), need('The bank', { day: '2026-12-31' })] };
+  expect(needsBeside(same, [cards[0]], cards).map(({ what }) => what)).toEqual(['Three', 'The grant']);
   expect(ids(asksInOrder([cards[2], question('low', 'Four', { priority: 'low' }), cards[0]], NOW))).toEqual(['open', 'low', 'later']);
 });
 

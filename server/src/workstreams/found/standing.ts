@@ -87,7 +87,7 @@ export function nextOf(needs: readonly WorkstreamNeed[], { now, zone }: Pick<Now
   };
   const said = new Set(nextNeeded ? [momentOf(nextNeeded)] : []);
   const times = rest.filter((need) => !said.has(momentOf(need)) && !isOver(need) && said.add(momentOf(need))).slice(0, TIMES_AHEAD);
-  return { nextNeeded, thenNeeded: rest.filter((need) => times.includes(need) || (need.card !== null && !need.now && !isOver(need))) };
+  return { nextNeeded, thenNeeded: rest.filter((need) => times.includes(need) || (need.card !== null && need.day !== null && !isOver(need))) };
 }
 
 /**
