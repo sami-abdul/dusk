@@ -35,8 +35,8 @@ import {
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import {
-  addStep, broughtUpToDate, KeptThreads, MESSAGE_CELLS, MESSAGE_COLUMNS, newsByThread, newsQuestion, RUN_CELLS, RUN_COLUMNS, sortCollectedMsgsAsc,
-  STEP_CELLS, STEP_COLUMNS, T3_READ_ALL_MS, THREAD_DEEP_MSG_CEILING, THREAD_MSG_WINDOW_SIZE, threadRows,
+  addRun, addStep, broughtUpToDate, isMasked, KeptThreads, MESSAGE_CELLS, MESSAGE_COLUMNS, newsByThread, newsQuestion, RUN_CELLS, RUN_COLUMNS,
+  sortCollectedMsgsAsc, STEP_CELLS, STEP_COLUMNS, T3_READ_ALL_MS, THREAD_DEEP_MSG_CEILING, THREAD_MSG_WINDOW_SIZE, threadRows,
   type KeptThread, type News, type RawCollectedMsgRow, type RawMsgRow, type RawRunMetaRow, type RawTurnItemMetaRow, type ThreadRows,
 } from './t3-kept-threads.js';
 import { inOrder } from '../t3-host/conversation.js';
@@ -3342,7 +3342,7 @@ const readWithOthers = (config: RuntimeConfig, read: Parameters<typeof readToget
   readTogether(config, read, async (query, maxRows) => {
     const answer = await startReader(config, query, maxRows, ms);
     // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
-    if (answer.error !== null) noteHistoryRead(config, false);
+    if (answer.late) noteHistoryRead(config, false);
     return answer;
   });
 
@@ -3354,7 +3354,9 @@ async function runT3SqlDetailed<T>(
   config: RuntimeConfig,
   query: string,
   maxRows = 400,
-  { ms = READER_BOUNDS.runMs, columns, rest }: { ms?: number; columns?: readonly (keyof T & string)[]; rest?: boolean } = {}
+  { ms = READER_BOUNDS.runMs, columns, rest, noteFailure = true }: {
+    ms?: number; columns?: readonly (keyof T & string)[]; rest?: boolean; noteFailure?: boolean;
+  } = {}
 ): Promise<T3Answer<T>> {
   const clampedMaxRows = Math.max(1, Math.min(1000, Math.floor(maxRows)));
   // A host without the reader reads T3 through its own interface. Starting a missing program on
@@ -3377,7 +3379,7 @@ async function runT3SqlDetailed<T>(
   } else {
     // Nothing this pass read is trusted next time, and the next check of the reader looks for itself.
     kept?.failed();
-    noteHistoryRead(config, false);
+    if (noteFailure || answer.late) noteHistoryRead(config, false);
   }
   return answer as T3Answer<T>;
 }
@@ -3874,7 +3876,7 @@ function neverBegan(run: { run_id: string; status: string; started_at: string | 
   messages: readonly { role: string; run_id?: string | null }[]): boolean {
   return run != null && ['cancelled', 'canceled', 'deleted', 'failed', 'interrupted'].includes(run.status.trim().toLowerCase()) &&
     nonEmptyString(run.started_at) === null && nonEmptyString(run.work_started_at) === null &&
-    !messages.some((m) => m.role === 'assistant' && m.run_id === run.run_id);
+    (isMasked(run.run_id) || !messages.some((m) => m.role === 'assistant' && m.run_id === run.run_id));
 }
 
 export interface ThreadTimelineResult {
@@ -8108,16 +8110,17 @@ async function filterInactiveAndQueuedT3Messages(
       if (!r || typeof r.run_id !== 'string' || typeof r.thread_id !== 'string' || typeof r.status !== 'string') {
         continue;
       }
-      rowsByThread.get(r.thread_id)?.runs.set(r.run_id, r);
+      const rows = rowsByThread.get(r.thread_id);
+      if (rows) addRun(rows, r);
     }
   }
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByThreadAndUserMsgId = new Map<string, RawRunMetaRow[]>();
   for (const tid of threadIds) {
     for (const r of rowsOf(tid).runs.values()) {
-      runsByRunId.set(r.run_id, r);
+      if (!isMasked(r.run_id)) runsByRunId.set(r.run_id, r);
       const uMsgId = nonEmptyString(r.user_message_id);
-      if (uMsgId) {
+      if (uMsgId && !isMasked(uMsgId)) {
         const key = `${tid}\0${uMsgId}`;
         const list = runsByThreadAndUserMsgId.get(key) ?? [];
         list.push(r);
@@ -8132,8 +8135,8 @@ async function filterInactiveAndQueuedT3Messages(
   for (const list of runsByThreadAndUserMsgId.values()) {
     if (list.length > 1) {
       list.sort((a, b) => {
-        const ra = `${a.requested_at ?? ''}\0${a.run_id}`;
-        const rb = `${b.requested_at ?? ''}\0${b.run_id}`;
+        const ra = `${a.requested_at ?? ''}\0${a.run_id}\0${String(a.place ?? 0).padStart(12, '0')}`;
+        const rb = `${b.requested_at ?? ''}\0${b.run_id}\0${String(b.place ?? 0).padStart(12, '0')}`;
         return ra < rb ? 1 : ra > rb ? -1 : 0;
       });
     }
@@ -8187,9 +8190,9 @@ async function filterInactiveAndQueuedT3Messages(
       const tiRunId = nonEmptyString(ti?.run_id);
       const tiTurnId = nonEmptyString(ti?.turn_id);
       let run: RawRunMetaRow | null = null;
-      if (directId && runsByRunId.has(directId)) run = runsByRunId.get(directId)!;
-      else if (tiRunId && runsByRunId.has(tiRunId)) run = runsByRunId.get(tiRunId)!;
-      else if (tiTurnId && runsByRunId.has(tiTurnId)) run = runsByRunId.get(tiTurnId)!;
+      if (directId && !isMasked(directId) && runsByRunId.has(directId)) run = runsByRunId.get(directId)!;
+      else if (tiRunId && !isMasked(tiRunId) && runsByRunId.has(tiRunId)) run = runsByRunId.get(tiRunId)!;
+      else if (tiTurnId && !isMasked(tiTurnId) && runsByRunId.has(tiTurnId)) run = runsByRunId.get(tiTurnId)!;
       else {
         const byMsg = runsByThreadAndUserMsgId.get(`${tid}\0${m.message_id}`);
         if (byMsg && byMsg.length > 0) {
@@ -8308,6 +8311,7 @@ export async function collectFromT3(...args: Parameters<typeof readT3History>): 
   try {
     const result = await passScope.run(pass, () => readT3History(...args));
     if (!pass.late) return result;
+    keptReadScope.getStore()?.failed();
     // Without a part of it agents would show at rest and helpers gone, so such a pass changes nothing. The next one gets further.
     return { ...pass.insists ? result : failedRead(result.coverage, result.pullRequestsByThread, outOfTime().error!), late: true };
   } catch (error) {
@@ -8387,22 +8391,29 @@ const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS log_end, NULL AS tables_versi
  * say it, and then the threads that changed are read whole.
  */
 async function readNews(config: RuntimeConfig, kept: KeptThreads): Promise<Map<string, News> | null> {
-  const news = new Map<string, News>();
-  let parts = [[...kept.threads.keys()]];
-  for (let along = true; parts.length > 0; along = false) {
-    const answers = await runWithConcurrency(parts, T3_SQL_BATCH_CONCURRENCY, async (part) => {
-      const question = newsQuestion(kept.through, part);
-      const { rows, error } = await runT3SqlDetailed<Row>(config, question.query, question.maxRows, along ? { columns: question.columns, rest: true } : {});
-      return { part, error, full: rows.length >= question.maxRows, byThread: () => newsByThread(rows, question, kept.through, part) };
-    });
-    if (answers.some(({ error }) => error !== null)) return null;
-    for (const { full, byThread } of answers) {
-      if (!full) for (const [id, one] of byThread()) news.set(id, { ...one, messages: withCollectedTexts(one.messages) });
+  return withT3KeptReads(null, async () => {
+    const news = new Map<string, News>();
+    let parts = [[...kept.threads.keys()]];
+    for (let along = true; parts.length > 0; along = false) {
+      const answers = await runWithConcurrency(parts, T3_SQL_BATCH_CONCURRENCY, async (part) => {
+        const question = newsQuestion(kept.through, part);
+        const { rows, error } = await runT3SqlDetailed<Row>(
+          config,
+          question.query,
+          question.maxRows,
+          along ? { columns: question.columns, rest: true, noteFailure: false } : { noteFailure: false }
+        );
+        return { part, error, full: rows.length >= question.maxRows, byThread: () => newsByThread(rows, question, kept.through, part) };
+      });
+      if (answers.some(({ error }) => error !== null)) return null;
+      for (const { full, byThread } of answers) {
+        if (!full) for (const [id, one] of byThread()) news.set(id, { ...one, messages: withCollectedTexts(one.messages) });
+      }
+      parts = answers.filter(({ part, full }) => full && part.length > 1)
+        .flatMap(({ part }) => [part.slice(0, Math.ceil(part.length / 2)), part.slice(Math.ceil(part.length / 2))]);
     }
-    parts = answers.filter(({ part, full }) => full && part.length > 1)
-      .flatMap(({ part }) => [part.slice(0, Math.ceil(part.length / 2)), part.slice(Math.ceil(part.length / 2))]);
-  }
-  return news;
+    return news;
+  });
 }
 
 /**

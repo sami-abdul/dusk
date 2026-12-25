@@ -1032,5 +1032,125 @@ describe('what T3 wrote since the last look', () => {
       say(movedThread, 'A new message in the same pass.');
       expect((await look()).whole).toEqual([movedThread]);
     });
+
+    it('keeps masked run IDs apart so a queued or unstarted cancelled reply never inherits an older completed run', async () => {
+      const [, queuedThread, cancelledThread] = waiting;
+      const r1 = idOf('run');
+      const r2 = idOf('run');
+      const r3 = idOf('run');
+      const r4 = idOf('run');
+
+      // Queued thread: completed earlier reply r1 -> ask2 -> newer queued reply r2.
+      const m1 = idOf('message');
+      T3.run(queuedThread, { id: r1, status: 'completed', userMessageId: m1, requestedAt: later(), startedAt: later(0), completedAt: later(0) });
+      T3.message(queuedThread, { id: m1, role: 'user', createdBy: 'user', text: 'First answer.', runId: r1, createdAt: later(0) });
+      T3.step(queuedThread, { id: `item:${m1}`, type: 'user_message', status: 'completed', messageId: m1, runId: r1, startedAt: later(0) });
+      const ask2 = say(queuedThread, `Next choice.${closing('NEEDS YOU', 'Pick the queued door.')}`, { runId: r1 });
+      const m2 = idOf('message');
+      T3.run(queuedThread, { id: r2, status: 'queued', userMessageId: m2, requestedAt: later(), queuePosition: 1 });
+      T3.message(queuedThread, { id: m2, role: 'user', createdBy: 'user', text: 'Take the left door.', runId: r2, createdAt: later(0), queuePosition: 1 });
+      T3.step(queuedThread, { id: `item:${m2}`, type: 'user_message', status: 'pending', messageId: m2, runId: r2, inputIntent: 'queue', queuePosition: 1 });
+
+      // Cancelled thread: completed earlier reply r3 -> ask3 -> newer unstarted cancelled reply r4.
+      const m3 = idOf('message');
+      T3.run(cancelledThread, { id: r3, status: 'completed', userMessageId: m3, requestedAt: later(), startedAt: later(0), completedAt: later(0) });
+      T3.message(cancelledThread, { id: m3, role: 'user', createdBy: 'user', text: 'First answer.', runId: r3, createdAt: later(0) });
+      T3.step(cancelledThread, { id: `item:${m3}`, type: 'user_message', status: 'completed', messageId: m3, runId: r3, startedAt: later(0) });
+      const ask3 = say(cancelledThread, `Next choice.${closing('NEEDS YOU', 'Pick the cancelled door.')}`, { runId: r3 });
+      const m4 = idOf('message');
+      T3.run(cancelledThread, { id: r4, status: 'cancelled', userMessageId: m4, requestedAt: later(), completedAt: later() });
+      T3.message(cancelledThread, { id: m4, role: 'user', createdBy: 'user', text: 'Take the right door.', runId: r4, createdAt: later(0) });
+      T3.step(cancelledThread, { id: `item:${m4}`, type: 'user_message', status: 'completed', messageId: m4, runId: r4 });
+
+      // Mask all four run IDs to the exact same placeholder.
+      masks(new RegExp(`\\b(?:${[r1, r2, r3, r4].join('|')})\\b`, 'g'));
+      const seenGone: string[] = [];
+      const answers: NonNullable<CollectFromT3Options['answers']> = {
+        from: 0,
+        gone: (_threadId, messageId) => { seenGone.push(messageId); return []; },
+        isGone: () => false,
+        isMissed: () => false,
+        isPutOff: () => false,
+        look: () => ({ words: new Map(), answered: null, closed: null, keepsOpen: false }),
+        reached: () => {},
+      };
+      const cold = await read(server(), [], { answers });
+      expect(cold.cards.some((c) => c.threadId === queuedThread && c.askMessageId === ask2)).toBe(true);
+      expect(cold.cards.some((c) => c.threadId === cancelledThread && c.askMessageId === ask3)).toBe(true);
+      expect(seenGone).toContain(m4);
+    });
+
+    it('keeps T3KeptReads and history health intact across normal news reads and recoverable news SQL failures', async () => {
+      vi.spyOn(console, 'warn').mockReturnValue();
+      const [, id] = waiting;
+      await history.recordLocalHistoryCheck(warm, async () => true);
+      expect(history.historyReadWithin(warm, 60_000)).toBe(true);
+
+      // Normal incremental pass must not store newsQuestion rows inside T3KeptReads.
+      const normalKept = new T3KeptReads();
+      normalKept.start('m-normal');
+      const setSpy = vi.spyOn(normalKept, 'set');
+      say(id, 'Normal incremental update.');
+      const normalRes = await withT3KeptReads(normalKept, () => read(warm));
+      expect(normalRes.t3Error).toBeNull();
+      expect(setSpy.mock.calls.some(([key]) => key.includes('WITH changed AS'))).toBe(false);
+      expect([normalKept.owed, normalKept.holds('m-normal')]).toEqual([false, true]);
+
+      // Recoverable non-timeout SQL error in readNews must neither wipe T3KeptReads nor poison historyReadWithin.
+      const [there, away] = ['orchestration_v2_projection_metadata', 'metadata_away_for_test'];
+      t3.exec(`ALTER TABLE ${there} RENAME TO ${away}`);
+      try {
+        const kept = new T3KeptReads();
+        kept.start('m-recoverable');
+        say(id, 'Update during missing metadata table.');
+        const res = await withT3KeptReads(kept, () => read(warm));
+        expect(res.t3Error).toBeNull();
+        expect(res).toEqual(await read(server()));
+        expect([kept.owed, kept.holds('m-recoverable')]).toEqual([false, true]);
+        expect(history.historyReadWithin(warm, 60_000)).toBe(true);
+      } finally {
+        t3.exec(`ALTER TABLE ${away} RENAME TO ${there}`);
+      }
+
+      // A timeout in readNews still fails T3KeptReads and clears historyReadWithin.
+      const lateKept = new T3KeptReads();
+      lateKept.start('m-late');
+      let lateOnce = true;
+      beforeEachStart((query) => (lateOnce && asksForNews(query) ? (lateOnce = false, { failure: 'timeout' }) : undefined));
+      say(id, 'Update during news timeout.');
+      const lateRes = await withT3KeptReads(lateKept, () => read(warm));
+      expect(lateRes.late).toBe(true);
+      expect([lateKept.owed, lateKept.holds('m-late')]).toEqual([true, false]);
+      expect(history.historyReadWithin(warm, 60_000)).toBe(false);
+    });
+
+    it('reads a thread whole when T3 records checkpoint.rollback-requested', async () => {
+      const [, id] = waiting;
+      const askMsgId = say(id, `Before rollback.${closing('NEEDS YOU', 'Keep this change?')}`);
+      await look();
+      // Simulate T3 rolling back the ask turn item on checkpoint.rollback-requested without a separate turn-item event.
+      sql("UPDATE orchestration_v2_projection_turn_items SET status = 'rolled_back' WHERE json_extract(payload_json, '$.messageId') = ?").run(askMsgId);
+      note(id, 'checkpoint.rollback-requested', { id });
+      const res = await look();
+      expect(res.whole).toEqual([id]);
+      expect(res.after.cards.some((c) => c.askMessageId === askMsgId)).toBe(false);
+    });
+
+    it('handles non-string ID fields in incremental delta payloads without failing the sync pass', async () => {
+      const [, id] = waiting;
+      const badRunId = idOf('run');
+      const badStepId = idOf('item');
+      T3.run(id, { id: badRunId, status: 'completed', userMessageId: 12345 as unknown as string, requestedAt: later(), completedAt: later(0) });
+      T3.step(id, {
+        id: badStepId,
+        type: 'assistant_message',
+        status: 'completed',
+        messageId: 67890 as unknown as string,
+        runId: 42 as unknown as string,
+        turnId: 99 as unknown as string,
+      });
+      const res = await look();
+      expect(res.after.t3Error).toBeNull();
+    });
   });
 });

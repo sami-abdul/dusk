@@ -83,10 +83,12 @@ export interface RawRunMetaRow {
   payload_completed_at: string | null;
   queue_position: number | string | null;
   queue_held: number | boolean | null;
+  /** Where T3 keeps it, which keeps masked runs apart. */
+  place?: number;
 }
 export const RUN_COLUMNS = [
   'run_id', 'thread_id', 'status', 'requested_at', 'completed_at', 'provider', 'user_message_id', 'started_at', 'work_started_at',
-  'payload_completed_at', 'queue_position', 'queue_held',
+  'payload_completed_at', 'queue_position', 'queue_held', 'place',
 ] as const satisfies readonly (keyof RawRunMetaRow)[];
 export const RUN_CELLS = `
         run_id,
@@ -100,7 +102,8 @@ export const RUN_CELLS = `
         json_extract(payload_json, '$.workStartedAt') AS work_started_at,
         json_extract(payload_json, '$.completedAt') AS payload_completed_at,
         json_extract(payload_json, '$.queuePosition') AS queue_position,
-        json_extract(payload_json, '$.queueHeld') AS queue_held`;
+        json_extract(payload_json, '$.queueHeld') AS queue_held,
+        rowid AS place`;
 
 export interface RawTurnItemMetaRow {
   turn_item_id: string;
@@ -159,10 +162,13 @@ export const threadRows = (messages: RawCollectedMsgRow[]): ThreadRows =>
   ({ messages: messages.map((message) => ({ ...message })), steps: new Map(), runs: new Map(), stepsKnown: new Set(), runsKnown: new Set(), hasSteps: false, hasAssistantSteps: false });
 
 /** The reader prints the same words for every ID that looks like a key to it. */
-const isMasked = (id: string) => id.includes('[masked:');
+export const isMasked = (id: unknown): boolean => typeof id === 'string' && id.includes('[masked:');
 export function addStep(rows: ThreadRows, step: RawTurnItemMetaRow): void {
   rows.steps.set(isMasked(step.turn_item_id) ? String(step.place) : step.turn_item_id, step);
   if (step.type === 'assistant_message') rows.hasAssistantSteps = true;
+}
+export function addRun(rows: ThreadRows, run: RawRunMetaRow): void {
+  rows.runs.set(isMasked(run.run_id) ? String(run.place) : run.run_id, run);
 }
 
 /** What the list of threads says of a thread, which its rows have to fit. */
@@ -268,7 +274,7 @@ const OTHER_EVENTS = [
     'model-selection-updated', 'provider-switched', 'guest-share-updated'].map((kind) => `thread.${kind}`),
   'run.background-work-cancelled', 'run.output-submitted', 'run-attempt.created', 'run-attempt.updated', 'node.updated', 'subagent.updated',
   'provider-session.attached', 'provider-session.updated', 'provider-session.detached', 'provider-thread.updated', 'provider-turn.updated',
-  'runtime-request.updated', 'plan.updated', 'checkpoint-scope.created', 'checkpoint.captured', 'checkpoint.rollback-requested',
+  'runtime-request.updated', 'plan.updated', 'checkpoint-scope.created', 'checkpoint.captured',
   'context-handoff.updated', 'context-transfer.created', 'context-transfer.updated',
 ];
 const list = (values: readonly string[]) => values.map((value) => `'${value.replace(/'/g, "''")}'`).join(', ');
@@ -304,9 +310,15 @@ export function newsByThread(rows: readonly Row[], { answers }: ReturnType<typeo
   if (typeof log?.through !== 'number' || Number(log.trimmed ?? 0) > since) return news;
   for (const id of threadIds) news.set(id, { since, through: log.through, messages: [], steps: [], runs: [] });
   for (const { thread_id } of unknown) news.delete(String(thread_id));
-  for (const row of messages as unknown as RawCollectedMsgRow[]) news.get(row.thread_id)?.messages.push(row);
-  for (const row of steps as unknown as RawTurnItemMetaRow[]) news.get(String(row.thread_id))?.steps.push(row);
-  for (const row of runs as unknown as RawRunMetaRow[]) news.get(row.thread_id)?.runs.push(row);
+  for (const row of messages as unknown as RawCollectedMsgRow[]) {
+    if (typeof row?.thread_id === 'string') news.get(row.thread_id)?.messages.push(row);
+  }
+  for (const row of steps as unknown as RawTurnItemMetaRow[]) {
+    if (typeof row?.thread_id === 'string') news.get(row.thread_id)?.steps.push(row);
+  }
+  for (const row of runs as unknown as RawRunMetaRow[]) {
+    if (typeof row?.thread_id === 'string') news.get(row.thread_id)?.runs.push(row);
+  }
   return news;
 }
 
@@ -324,13 +336,18 @@ export function broughtUpToDate({ listed, rows }: KeptThread, thread: ListedThre
     return thread.updated_at === listed.updated_at && thread.msg_count === listed.msg_count ? now : null;
   }
   if (!news || !rows.hasSteps || !(Number(thread.last_event) > news.since && Number(thread.last_event) <= news.through)) return null;
+  if (
+    news.messages.some((message) => typeof message.message_id !== 'string' || typeof message.created_at !== 'string') ||
+    news.steps.some((step) => typeof step.turn_item_id !== 'string') ||
+    news.runs.some((run) => typeof run.run_id !== 'string')
+  ) return null;
   const known = new Set(now.messages.map((message) => message.message_id));
   const messages = new Map([...now.messages, ...news.messages].map((message) => [message.message_id, message]));
   if (
     [...messages.keys()].some(isMasked) ||
-    [...now.runs.keys()].some(isMasked) ||
-    news.runs.some((run) => isMasked(run.run_id) || isMasked(run.user_message_id ?? '')) ||
-    news.steps.some((step) => isMasked(step.message_id ?? '') || isMasked(step.run_id ?? '') || isMasked(step.turn_id ?? ''))
+    [...now.runs.values()].some((run) => isMasked(run.run_id) || isMasked(run.user_message_id)) ||
+    news.runs.some((run) => isMasked(run.run_id) || isMasked(run.user_message_id)) ||
+    news.steps.some((step) => isMasked(step.message_id) || isMasked(step.run_id) || isMasked(step.turn_id))
   ) return null;
   // One that is older than those that were read says nothing of what lies between.
   const [oldest] = now.messages;
@@ -341,12 +358,12 @@ export function broughtUpToDate({ listed, rows }: KeptThread, thread: ListedThre
   // T3 names every step and run of a message it wrote meanwhile. One from before may have more than it names now.
   for (const step of news.steps) {
     addStep(now, step);
-    const message = step.message_id || step.turn_item_id;
+    const message = (typeof step.message_id === 'string' && step.message_id) || step.turn_item_id;
     if (written.has(message)) now.stepsKnown.add(message);
   }
   for (const run of news.runs) {
-    now.runs.set(run.run_id, run);
-    if (run.user_message_id && written.has(run.user_message_id)) now.runsKnown.add(run.user_message_id);
+    addRun(now, run);
+    if (typeof run.user_message_id === 'string' && written.has(run.user_message_id)) now.runsKnown.add(run.user_message_id);
   }
   return now;
 }
