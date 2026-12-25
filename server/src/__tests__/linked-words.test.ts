@@ -615,6 +615,87 @@ describe('Lines with the numbers of the items', () => {
   });
 });
 
+/** The same below a word that says that the agent does not wait for it. */
+const PASSING = (state: string, ...asks: string[]) => ASKS(...asks).replace('NEEDS YOU', state);
+
+describe('What the agent asks in passing, while it goes on or once it is done', () => {
+  const [COLOUR, SIZE] = ['Pick the colour of the door', 'Choose a size for the sign'];
+  /** The agent has stopped for these, and its next run ends with a report that asks for two more. */
+  const besideReport = (asks: string[], how: Parameters<typeof dusk>[1] = {}) => {
+    const { t3, d } = waiting(ASKS(...asks), how);
+    t3.ends('report', PASSING('RUNNING', COLOUR, SIZE), 15);
+    return { t3, d };
+  };
+  /** The person writes, and that starts a run. */
+  const writes = (t3: Thread, text: string, minute = 20) => {
+    t3.says({ ...said(`words-${minute}`, 'user', text, minute), runId: `run-${minute}` });
+    t3.run({ id: `run-${minute}`, status: 'running', startedAt: at(minute), userMessageId: `words-${minute}` });
+    t3.lists();
+  };
+
+  it.each(['RUNNING', 'DONE'])('under %s is settled by the words, also when the agent asks it once more before it had them', async (state) => {
+    const { t3, d } = waiting(PASSING(state, ...FIVE));
+    t3.queues('words-1', 'accept on all', 5, 'run-3');
+    expect(d.asked.map(({ question }) => [question.words, question.items.length])).toEqual([['accept on all', 5]]);
+    d.says({ 1: 'accept on all' });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [2, 3, 4, 5]]]));
+    const { id } = d.card('ask-1')!;
+
+    t3.ends('ask-2', PASSING(state, ...FIVE), 15);
+    expect([d.list(), d.card('ask-2')?.id]).toEqual([[['ask-2', [2, 3, 4, 5]]], id]);
+    t3.run({ id: 'run-3', status: 'running', startedAt: at(16) });
+    t3.ends('ask-3', PASSING(state, ...FIVE.slice(1)), 24);
+    expect([d.list(), d.card('ask-3')?.id]).toEqual([[['ask-3', [1, 2, 3, 4]]], id]);
+    expect(d.asked).toHaveLength(1);
+  });
+
+  it.each([true, false])('gets the lines with its numbers, and the question that the agent stopped for waits (a plan can read: %s)', async (withPlan) => {
+    const { t3, d } = besideReport(['Merge the branch?', 'Say who checks it', 'Keep the old page?'], { withPlan });
+    expect(d.list().sort()).toEqual([['ask-1', [1, 2, 3]], ['report', [1, 2]]]);
+    writes(t3, '1. green\n2. the large one');
+    await settled();
+    expect(d.list()).toEqual([['ask-1', [1, 2, 3]]]);
+    expect(d.card('report')).toMatchObject({ status: 'done' });
+    // Lines with a number that it lacks are for the question, although the report came later.
+    writes(t3, '1. yes\n2. Dana Reyes\n3. no', 30);
+    await settled();
+    expect(d.list()).toEqual([]);
+    expect(d.asked).toEqual([]);
+  });
+
+  it('gets no bare yes beside a question that the agent stopped for, and a plan hears of that question', async () => {
+    const { t3, d } = besideReport([ONE]);
+    writes(t3, 'yes');
+    await soon(() => expect(d.asked.length).toBeGreaterThan(0));
+    for (const { question, answer } of d.asked) {
+      if (question.items.length === 2) expect(question.later.join()).toContain(ONE);
+      answer({ asksBack: false, items: question.items.map(({ number, ask }) => ({ number, settled: ask === ONE ? 'yes' as const : 'unsure' as const, words: ask === ONE ? 'yes' : '' })) });
+    }
+    await settled();
+    expect(d.list()).toEqual([['report', [1, 2]]]);
+
+    const without = besideReport([ONE], { withPlan: false });
+    writes(without.t3, 'yes');
+    await settled();
+    expect(without.d.list()).toEqual([['report', [1, 2]]]);
+  });
+
+  it('is settled by words that are about it, and the question waits', async () => {
+    const { t3, d } = besideReport([ONE, 'Say who checks it']);
+    writes(t3, 'The door is green and the sign is the large one.');
+    await soon(() => expect(d.asked.length).toBeGreaterThan(0));
+    // One after the other, whichever comes first.
+    for (let at = 0; at < 2; at += 1) {
+      await soon(() => expect(d.asked.length).toBeGreaterThan(at));
+      const { question, answer } = d.asked[at];
+      const mine = question.items.some(({ ask }) => ask === COLOUR);
+      answer({ asksBack: false, items: question.items.map(({ number }) => ({ number, settled: mine ? 'yes' as const : 'no' as const, words: mine ? 'The door is green and the sign is the large one' : '' })) });
+    }
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1, 2]]]));
+    expect(d.card('report')).toMatchObject({ status: 'done' });
+  });
+});
+
 describe('An ask with a message to somebody among its items', () => {
   const [EMAIL, COLOUR] = ['Send the email to the client', 'Pick a colour'];
   /** The agent asks for both, and waits. `sends` is what comes into its thread then. */
@@ -796,6 +877,40 @@ describe('An ask that the person moves to another day', () => {
     t3.begins('run-5', 50);
     t3.ends('ask-4', ASKS('Pick a size', ...POINTS), 51);
     expect(d.list().map(([id]) => id)).toEqual(['ask-4']);
+  });
+
+  it.each(['RUNNING', 'DONE'])('stays there under its days when the agent asks something else and then the same under %s', async (state) => {
+    const { t3, d } = asking();
+    moves(t3);
+    await reads(d);
+    await isMoved(d, t3);
+    t3.begins('run-3', 30);
+    t3.ends('ask-2', PASSING(state, 'Pick a colour'), 31);
+    expect([d.list().sort(), days(d)]).toEqual([[['ask-1', [1, 2, 3]], ['ask-2', [1]]], MOVED]);
+    t3.begins('run-4', 40);
+    t3.ends('ask-3', PASSING(state, ...POINTS), 41);
+    await isMoved(d, t3);
+  });
+
+  it.each(['RUNNING', 'DONE'])('stays there when the agent asked it under %s, whatever it asks next', async (state) => {
+    for (const next of ['NEEDS YOU', 'RUNNING', 'DONE']) {
+      const t3 = thread();
+      const d = dusk(t3);
+      t3.ends('ask-1', PASSING(state, ...POINTS), 11);
+      moves(t3);
+      await reads(d);
+      await isMoved(d, t3);
+      // Another question, although it is about a lease too.
+      const other = 'Cancel the lease of the old shop?';
+      t3.begins('run-3', 30);
+      t3.ends('ask-2', PASSING(next, other), 31);
+      expect([d.list().sort(), days(d)]).toEqual([[['ask-1', [1, 2, 3]], ['ask-2', [1]]], MOVED]);
+      // Each report names what is open. An agent that stops for all of it asks it anew.
+      t3.begins('run-4', 40);
+      t3.ends('ask-3', PASSING(next, other, ...POINTS), 41);
+      expect(d.list().sort()).toEqual(next === 'NEEDS YOU' ? [['ask-3', [1, 2, 3, 4]]] : [['ask-1', [1, 2, 3]], ['ask-3', [1]]]);
+      expect(days(d)).toEqual(MOVED);
+    }
   });
 
   it.each([true, false])('is not answered by lines for a newer ask that Dusk sees together with them (a plan can read: %s)', async (withPlan) => {

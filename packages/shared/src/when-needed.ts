@@ -572,7 +572,8 @@ function answeredMapOf(card: Pick<ScheduleCard, 'askMessageId' | 'metadata'>): R
   return obj;
 }
 
-function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'metadata'>): NeedsOperatorItem[] {
+/** The questions of a card that have no answer yet. */
+export function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'metadata'>): NeedsOperatorItem[] {
   const items = Array.isArray(card.items) ? card.items : [];
   if (items.length === 0) return [];
   const answered = answeredMapOf(card);

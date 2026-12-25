@@ -10,9 +10,11 @@ A card the person opens again after such a DONE closes with the next sync, so th
 - A DONE still settles three things. The whole thread, when it answers a typed question about how things stand, such as "What's left?". A question of its own run, when nobody wrote in between. A question whose default was due, and a failure that asked for nothing, when the agent went on by itself.
 - What a DONE answers is read from the run T3 names on every message.
 - What an agent wrote before this version first started is read as before, so nothing comes back with the update.
-- A card the person opened again, also with Undo, stays open until it is answered, or until something newer settles it. Tidying never closes it: no rule, no merged pull request, no duplicate, no limit per thread, no older DONE.
+- A card the person opened again, also with Undo, stays open until it is answered, or until something newer settles it. Tidying never closes it: no rule, no merged pull request, no duplicate, no newer question, no older DONE.
 - A card that holds a draft and asks for more stays open when only the draft was dealt with in Comms.
 - The same for cards of linked machines.
+
+Since `asks-under-running-and-done` a conversation shows one question at a time, its newest. Several cards of one thread are then that question, what the agent asked without stopping for it, drafts that wait, and questions that the person opened again.
 
 ## Capabilities
 

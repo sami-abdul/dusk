@@ -44,7 +44,7 @@ import { AlongWithWords } from '@/components/request/AlongWithWords';
 import { withCard, withOwnWords } from '@/components/request/request-chat';
 import { useAgentStart } from '@/components/request/useAgentStart';
 import { FilesOn } from '@/components/rich/RichContent';
-import { stripClosingBlock, stripDraftBlocks } from '@/components/rich/text';
+import { askWords, stripDraftBlocks } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
@@ -113,13 +113,13 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
 /**
  * The conversation as the detail pane shows it: the thread's recent messages with the ask
  * marked, or the ask alone from the card when the thread cannot be read. The ask is found by
- * its message id, then by the nearest agent message in time, and its closing status block is
- * dropped because the decision list below already carries it. The drafts that a draft card shows
- * by themselves (`shownDrafts`) are dropped too. `draftText` is one with a bubble after the ask.
+ * its message id, then by the nearest agent message in time. Its closing lines are left out when the
+ * list of decisions (`listed`) says all of them. The drafts that a draft card shows by themselves
+ * (`shownDrafts`) are dropped too. `draftText` is one with a bubble after the ask.
  *
  * The card of a paired machine (`linked`) names no message for what T3 asks or says by itself, such as that a
  * run failed, and those words stand on their own. An answer to it is for the words of the card, so its ask says
- * those, whatever the thread says by now. Without a decision list (`listed`) its closing block stays.
+ * those, whatever the thread says by now.
  *
  * What T3 itself asks (`inT3`) is no message of the agent, so it always stands on its own. A card without a thread is
  * not from an agent, and names who it is `from`.
@@ -129,17 +129,16 @@ export function buildCardChat(
   items: ThreadMessageItem[],
   opts: {
     askFullText?: string | null; draftText?: string | null; shownDrafts?: readonly string[];
-    linked?: boolean; listed?: boolean; inT3?: boolean; from?: string;
+    linked?: boolean; listed?: InboxCard['items']; inT3?: boolean; from?: string;
   } = {}
 ): ChatMessage[] {
   const out = items.map(toChatMessage);
   const showsDraft = card.kind === 'outbound_draft' && typeof opts.draftText === 'string';
   const askText = (raw: string) => {
     const shown = opts.shownDrafts ?? [];
-    const rest = stripDraftBlocks(opts.linked && !opts.listed ? raw : stripClosingBlock(raw), shown);
-    // A closing-block-only message has no prose above NEEDS YOU; keep the raw/summary text so
-    // the ask bubble never renders empty.
-    return rest.trim() ? rest : stripDraftBlocks(raw.trim() || card.summary.trim(), shown);
+    const text = stripDraftBlocks(askWords(raw, opts.listed ?? []), shown);
+    // An ask that is nothing but its closing lines keeps them, so the bubble is never empty.
+    return text.trim() ? text : stripDraftBlocks(raw.trim() || card.summary.trim(), shown);
   };
   let askIndex = card.askMessageId ? items.findIndex((m) => m.id === card.askMessageId) : -1;
   // Only fall back to timestamp proximity when the card has no known askMessageId. When an
@@ -547,7 +546,7 @@ export function CardDetail({
       draftText: isDraftCard && !listed ? draftText : null,
       shownDrafts: listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
       linked,
-      listed: showDecisions,
+      listed: showDecisions ? asked.items : [],
       inT3,
       from: card.threadId ? undefined : cardSource(card),
     });

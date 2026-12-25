@@ -44,10 +44,9 @@ const REASONS: Record<string, string> = {
   cleared_at_source: 'settled where it came from',
   all_due_items_cleared: 'nothing on it is due any more',
   superseded_duplicate: 'another card has the same',
-  capped_by_per_thread_limit: 'newer cards of its thread took its place',
 };
 /** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
-const BY_ITSELF = /^(?:agent_wrote: |t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$|asked_again_later$)/;
+const BY_ITSELF = /^(?:agent_wrote: |t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|non_user_thread_filtered$|no_operator_action_needed$|asked_again_later$)/;
 
 /** Whether T3 is done with what it asked for on a card, by the note that closed it. It takes no other answer then. */
 export const isOverInT3 = (note: string | null) => /^(?:t3_request_|(?:answered|saved|declined|connected|not_connected)_in_)/.test(note ?? '');

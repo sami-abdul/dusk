@@ -10,7 +10,9 @@ import {
   classifyStoredCommsItem, collectVaultComms, extractLastMessages, isAutomatedSender, isOperatorSender, looksLikeHtml, openMessages,
   openQuestions, stripHtmlToText,
 } from '../collectors/comms.js';
+import { asksNothing } from '../collectors/closing-lines.js';
 import { itemDeadline } from '../collectors/deadlines.js';
+import { repeats } from '../collectors/reports.js';
 import {
   checkLiveT3ThreadAskState, evaluateT3ThreadAsks, extractGrantSpecBlocks, hashReplyText, inferCardKindAndPriority, isExplicitAuthCompletion,
   parseClosingBlock,
@@ -151,6 +153,10 @@ describe('a rule reads a hard text in little time', () => {
     'a question that replaces another': (text) => canSafelySupersede(...twice(text)),
     'a question about a pull request': (text) => cardResolutions(twice(`Review northwind/site#47 ${text}`), merged),
     'a pull request at the end of a question': (text) => cardResolutions(twice(`${text} review northwind/site#47`), merged),
+    'a question that the next report asks again': (text) => twice(text).map(({ items }, i, both) => repeats(items[0], both[1 - i].items[0])),
+    'that nothing is needed': (text) => [asksNothing(`none ${text}`), asksNothing(`nothing until ${text}`)],
+    'the list below the line that asks': (text) =>
+      parseClosingBlock(`RUNNING\nNeeds operator:\n1. ${text}\n2. ${text}\nDefault:\n1. ${text}\n2. ${text}`),
   };
   it.each(Object.entries(ASKS))('%s', (_, rule) => expect(slowText((text) => rule(readableText(text)), [1_000, 10_000])).toBeNull());
 
@@ -178,6 +184,8 @@ describe('a rule reads a hard text in little time', () => {
     ['an answer about a call', 'w-', (run) => openMessages(talk([said('Can you approve the budget?'), said(`Approved the call ${run}`, true, 'm2')]), ['Operator'])],
     ['a file that somebody attached', 'please find ', (run) => openQuestions({ conversationKey: 'k', messages: [said(run, true)] }, ['Operator'])],
     ['a folder in what the t3 command said', '"C:/a', (run) => withoutFolders(run)],
+    ['that nothing is needed right now', 'right now ', (run) => asksNothing(`none ${run}x`)],
+    ['the time in the default of a report', 'by 5pm tomorrow ', (run) => repeats(twice(run)[0].items[0], twice(`Pick it. ${run}`)[1].items[0])],
     ['the end of a mail', '.', (run) => classifyStoredCommsItem(talk([said(`Thanks.\nGet Outlook for a${run}\rx`)], 'Email'), ['Operator'], [])],
   ];
   it.each(BEGUN)('%s', (_, run, read) => expect(cost(() => read(filled(run, 60_000)))).toBeLessThan(1_000));
@@ -216,12 +224,11 @@ describe('a message of several megabytes', () => {
     h.seedThread('deep', 5);
     h.seedMessage('deep-ask', 'deep', 'assistant', asks('Choose a paper for the menu.', run), minsAgo(200));
     for (let i = 0; i < 70; i++) h.seedMessage(`deep-${i}`, 'deep', 'assistant', `Step ${i} is done.`, minsAgo(100 - i));
-    h.seedMessage('deep-last', 'deep', 'assistant', 'NEEDS YOU\nNeeds operator: Choose a cover for the album.\nDefault: Wait.', minsAgo(5));
     h.seedThread('named', 3, `Alpha ${'a long title '.repeat(10_000)}`);
     h.seedMessage('named-ask', 'named', 'assistant', 'NEEDS YOU\nNeeds operator: Choose a colour for the door.\nDefault: Blue.', minsAgo(3));
     const { cards } = await h.syncEngine.syncNow(false);
     expect(cards.map((c) => c.items[0].ask).sort()).toEqual([
-      'Choose a colour for the door.', 'Choose a cover for the album.', 'Choose a font for the poster.', 'Choose a paper for the menu.',
+      'Choose a colour for the door.', 'Choose a font for the poster.', 'Choose a paper for the menu.',
     ]);
     for (const card of cards) {
       expectShort(card.body);

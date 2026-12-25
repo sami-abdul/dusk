@@ -337,11 +337,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             )}
           </div>
           {row.context && (
-            <p data-decision-about className={cn('mt-0.5 text-[var(--ink-secondary)]', small)}>
+            <p data-decision-about className={cn('mt-0.5 whitespace-pre-line text-[var(--ink-secondary)]', small)}>
               {reading ? row.context : <InlineMarkdown text={row.context} />}
             </p>
           )}
-          {row.beside && <p data-decision-beside className={cn('mt-1', note)}><InlineMarkdown text={row.beside} /></p>}
+          {row.beside && <p data-decision-beside className={cn('mt-1 whitespace-pre-line', note)}><InlineMarkdown text={row.beside} /></p>}
           {reading?.reworded && (
             <p data-agent-wrote className={cn('mt-1 line-clamp-3 text-[var(--ink-secondary)]', small)}>
               <span className="text-[var(--ink-tertiary)]">The agent wrote:</span> “{plainWords(reading.quote)}”

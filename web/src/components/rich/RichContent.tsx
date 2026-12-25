@@ -16,7 +16,7 @@ import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkInOneDirection, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
-import { fileNameOf, looksLikeHtmlDocument } from './text';
+import { fileNameOf, looksLikeHtmlDocument, separateDefaults } from './text';
 
 export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
   chunkName: 'CsvTable',
@@ -415,7 +415,7 @@ export const RichContent = memo(function RichContent({ content, className, compa
       className={cn('typeset ci-prose min-w-0', compact && 'typeset-compact ci-prose-compact', className)}
     >
       <MessageBoundary text={text}>
-        {asWritten ? <AsWritten text={text} links /> : <MarkdownOrAsWritten source={sourceOf(text)} text={text} />}
+        {asWritten ? <AsWritten text={text} links /> : <MarkdownOrAsWritten source={separateDefaults(sourceOf(text))} text={text} />}
       </MessageBoundary>
     </div>
   );
