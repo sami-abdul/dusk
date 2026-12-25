@@ -169,11 +169,11 @@ export function answerApproval(way: AnswerWay, { requestId, itemId }: Pick<KeptA
         throw new HostError('T3 does not offer this answer.', 400);
       }
       const triedMark = approvalTriedMark(version, approval.mark);
-      const got = howApprovalEnded({ status: 'resolved', createdAt: now.createdAt, ...answer }, { mark: triedMark, answers: name }, version, approval.mark);
+      const got = howApprovalEnded({ status: 'resolved', createdAt: now.createdAt, ...answer }, { mark: triedMark, answers: name }, version);
       return { answer, mark: triedMark, chosen: answer, name, got };
     },
     over(now, earlier) {
-      const note = howApprovalEnded(now, earlier, versionOf(now), now.approval?.mark ?? null);
+      const note = howApprovalEnded(now, earlier, versionOf(now));
       // Another page may have sent what T3 has, and the person chose something else here.
       return note.endsWith('_in_dusk') && earlier?.answers === name ? { got: note } : { note };
     },

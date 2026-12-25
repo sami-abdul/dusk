@@ -84,8 +84,8 @@ interface Read {
 function useApproval(card: InboxCard, { requestId, version, isUnsure }: CardApproval, isShut: boolean, away: string | null) {
   const [turn, setTurn] = useState(0);
   const [read, setRead] = useState<Read>({ asked: null, now: null, error: null, first: null });
-  const asked = `${requestId} ${version}`;
   const askedAt = (sourceOf(card) as { askAt?: string } | undefined)?.askAt ?? card.askCreatedAt;
+  const asked = `${requestId} ${version} ${askedAt ?? ''}`;
   const firstOf = (first: Read['first'], approval: Approval | null | undefined) => (!approval ? first
     : { said: first?.said ?? saidIn(approval), mark: first?.mark ?? (approval.choices.length ? approval.mark : null) });
   useEffect(() => {
@@ -98,7 +98,7 @@ function useApproval(card: InboxCard, { requestId, version, isUnsure }: CardAppr
     };
     void api.approval(card.id, reading.signal).then((now) => take(now, null), (error: unknown) => take(null, failureText(error)));
     return () => reading.abort();
-  }, [card.id, card.status, asked, askedAt, isUnsure, isShut, away, turn]);
+  }, [card.id, card.status, asked, isUnsure, isShut, away, turn]);
   const isCurrent = read.asked === asked;
   const now = isCurrent ? read.now : null;
   const { approval } = now ?? {};

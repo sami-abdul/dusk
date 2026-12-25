@@ -2452,7 +2452,7 @@ export class SyncEngine {
     if (!tried?.drafts) return card;
     if (approval) {
       const linked = linkedSource(card);
-      return isSameTriedApproval(tried.mark, { version: approval.version, createdAt: linked ? (linked.askAt ?? card.askCreatedAt) : null })
+      return isSameTriedApproval(tried.mark, { version: linked ? approval.version : null, createdAt: linked ? (linked.askAt ?? card.askCreatedAt) : null })
         ? { ...card, metadata: { ...card.metadata, t3Approval: { ...approval, isUnsure: true } } } : card;
     }
     return tried.mark === question?.mark

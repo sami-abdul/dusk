@@ -650,6 +650,24 @@ describe('What was said to an approval when T3 breaks off without a reason', () 
     expect(await press(d, found, { decision: 'decline' }, now.approval!.mark)).toMatchObject({ status: 200 });
     expect(await closed(d)).toBe('declined_in_dusk');
   }, 20_000);
+
+  it('still counts as given when the provider session ended right after T3 took it', async () => {
+    const { t3, d, found, mark } = await broken('after');
+    t3.state.refuses = () => {
+      t3.state.sessions = [];
+      queueMicrotask(() => {
+        const req = t3.rows.get('header')!;
+        t3.closes('header', 'request-header', {
+          status: 'resolved', decision: 'accept',
+          responseCapability: { type: 'not_resumable', reason: 'Provider session ended.' },
+        } as never);
+        expect(req).toBeTruthy();
+      });
+      return null;
+    };
+    expect(await press(d, found, { decision: 'accept' }, mark)).toEqual({ status: 200, error: undefined, mayHaveArrived: undefined });
+    expect(await closed(d)).toBe('allowed_in_dusk');
+  }, 20_000);
 });
 
 // One of the agents asks for leave step by step, and T3 keeps all steps under one ID.
@@ -1105,4 +1123,21 @@ describe('An approval on this computer', () => {
     expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toMatchObject({ status: expect.any(Number), error: expect.stringContaining('Connections') });
     expect(t3.state.responds).toEqual([]);
   });
+
+  it('marks the card unsure after a lost answer even when the history reader masked a token in the command', async () => {
+    const history = ownHistory('studio');
+    history.hold(listed('header', 'Website header'), START);
+    history.asksLeave('header', 'request-1', { ...WISH, prompt: `${COMMAND} --key [masked:high-entropy]` });
+    const t3 = await anotherMachine('studio', 'Studio');
+    wants(t3, { prompt: `${COMMAND} --key made-up-key` }, { id: 'request-1' });
+    const d = await dusk(t3, database(), history.config);
+    await d.sync.syncNow();
+    const found = await shown(d);
+    expect(linkedSource(found)).toBeNull();
+    await online(d);
+    const { mark } = (await read(d, found)).approval!;
+    t3.state.loses = true;
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 503, mayHaveArrived: true });
+    expect(approvalOf(await card(d))).toMatchObject({ isUnsure: true });
+  }, 20_000);
 });

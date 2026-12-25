@@ -328,6 +328,25 @@ describe('an approval that changes while a person looks', () => {
     await open(askCard('link', {}, { asked: { ...ASKED, version: 'version-2' } }));
     expect(words()).toBe('Wants to run a command Reading the rest from T3…');
   });
+
+  it('drops the prior asking and shows the error with Try again when a newer asking under the same version fails to load', async () => {
+    now = [
+      says({}, { tried: { decision: 'accept' } }),
+      refused(409, 'T3 is still writing down what the agent asks now. Try again in a moment.'),
+      says({ mark: 'mark-2', folder: '/work/prod' }),
+    ];
+    await open(askCard('link', {}, { asked: { ...ASKED, isUnsure: true }, source: { askAt: at(10) } as Partial<Source> }));
+    expect(buttons()).toEqual(['Send the same answer again']);
+    // Same requestId and version, newer askAt, and the refetch hits 409 while T3 writes the next step.
+    await open(askCard('link', {}, { asked: ASKED, source: { askAt: at(12) } as Partial<Source> }));
+    expect(words()).toBe('Wants to run a command T3 is still writing down what the agent asks now. Try again in a moment. Try again');
+    expect(buttons()).toEqual([]);
+    await act(async () => (byAttr(view(), 'again').again as () => void)());
+    await settle();
+    expect(words()).toContain('The agent changed what it asks. Read it again, then answer.');
+    expect(words()).toContain('/work/prod');
+    expect(buttons()).toEqual(['Decline', 'Allow once', 'Allow for this session']);
+  });
 });
 
 describe('an approval that takes no answer from here', () => {

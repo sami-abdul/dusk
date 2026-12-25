@@ -111,19 +111,18 @@ const SAID: Record<string, string> = {
 };
 /**
  * How an approval ended, by the note that its card closes with. `tried`: the answer that set out from here. `version`: the
- * words that were asked last, as an earlier step of the same approval had others. `mark`: the exact card mark when known.
+ * words that were asked last, as an earlier step of the same approval had others. Null where they are not known.
  */
 export function howApprovalEnded(
   { status, decision, feedback, createdAt }: Pick<RuntimeRequest, 'status' | 'decision' | 'feedback'> & { createdAt?: string | null },
   tried: Pick<TriedAnswer, 'mark' | 'answers'> | null,
   version: string | null,
-  mark: string | null = null,
 ): string {
   if (status === 'expired' || status === 'cancelled') return REQUEST_ENDS[status];
   if (!decision || !Object.hasOwn(SAID, decision)) return NOT_PENDING;
   const isOurs = Boolean(tried)
     && tried!.answers === approvalAnswerMark({ decision, feedback })
-    && isSameTriedApproval(tried!.mark, { version, mark, createdAt });
+    && isSameTriedApproval(tried!.mark, { version, createdAt });
   return `${SAID[decision]}_in_${isOurs ? 'dusk' : 't3'}`;
 }
 
