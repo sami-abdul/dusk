@@ -22,7 +22,7 @@ import { spring } from '@/lib/springs';
 import type { MaintenanceDoor, MaintenancePlan } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { ChatBox } from './ChatBox';
-import { AGENT, planTrouble } from './maintenance-words';
+import { AGENT, HIDDEN_WORDS, planTrouble } from './maintenance-words';
 
 const Conversation = lazyPart(() => import('./Conversation').then((m) => ({ default: m.Conversation })));
 const AWAY = { x: '104%' };
@@ -174,7 +174,7 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
   const trouble = chat ? planTrouble(chat.plan) : null;
   const noPlan = chat?.plan.state === 'none';
   const reading = messages.findLast((one) => one.from === 'agent' && one.state === 'reading')?.id ?? null;
-  const history = useMemo(() => (chat?.messages ?? []).flatMap((one) => (one.from === 'you' ? [one.text] : [])), [chat]);
+  const history = useMemo(() => (chat?.messages ?? []).flatMap((one) => (one.from === 'you' && one.text !== HIDDEN_WORDS ? [one.text] : [])), [chat]);
 
   return (
     <AnimatePresence initial={false}>

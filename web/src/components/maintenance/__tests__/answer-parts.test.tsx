@@ -221,6 +221,46 @@ describe('the rest of an answer', () => {
     expect(text).toContain('No, leave it');
   });
 
+  it('keeps Undo and Undo all on a done line whose last Undo was refused with a reason', async () => {
+    const refusedUndo = [
+      line('c1', 'Pinned Ash'),
+      line('c2', 'Renamed Elm to Oak', { why: 'Other workstream changes happened since, so this stays as it is.' }),
+      line('c3', 'Pinned Birch'),
+    ];
+    const page = await show({ done: refusedUndo });
+    expect(words(page.markup())).toEqual([
+      'Pinned Ash', 'Undo',
+      'Renamed Elm to Oak', 'Other workstream changes happened since, so this stays as it is.', 'Undo',
+      'Pinned Birch', 'Undo',
+      'Undo all 3',
+    ]);
+    const changes = await partOf({ done: refusedUndo }, 'Changes');
+    await click(byAttr(changes.view(), 'data-maintenance-undo-all', 3));
+    expect(vi.mocked(undoChanges).mock.calls).toEqual([['a1', ['c1', 'c2', 'c3']]]);
+  });
+
+  it('renders an agent-start confirmation with inline task code and Yes/No options', async () => {
+    const page = await show({
+      text: 'An agent in T3 would get your words and this task: `Update billing tests for northwind` Shall it start?',
+      question: {
+        options: [
+          { id: 'yes', label: 'Yes, start it', hint: null },
+          { id: 'no', label: 'No, leave it', hint: null },
+        ],
+        picked: null,
+        open: true,
+      },
+    });
+    const html = page.markup();
+    expect(html).not.toContain('`Update billing tests');
+    expect(html).toContain('<code');
+    const text = words(html).join(' ');
+    expect(text).toContain('An agent in T3 would get your words and this task:');
+    expect(text).toContain('Update billing tests for northwind');
+    expect(text).toContain('Yes, start it');
+    expect(text).toContain('No, leave it');
+  });
+
   it('shows a ring while it reads, and says after a while that it can take a minute', async () => {
     vi.useFakeTimers({ now: Date.parse(NOW) });
     const page = await mount(() => Reading({ since: NOW, waits: false }));

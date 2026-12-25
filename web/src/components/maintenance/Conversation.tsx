@@ -16,7 +16,7 @@ import { dropUnsent, editUnsent, putBack, sayAbout, sayAgain, write, type Unsent
 import { useCanReach } from '@/lib/reach';
 import type { MaintenanceAbout, MaintenanceAnswer, MaintenanceDoor, MaintenanceMessage } from '@/lib/types';
 import { Answer } from './AnswerParts';
-import { ABOUT_ICON, ABOUT_KIND, AGENT, EMPTY } from './maintenance-words';
+import { ABOUT_ICON, ABOUT_KIND, AGENT, EMPTY, HIDDEN_WORDS } from './maintenance-words';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
@@ -96,10 +96,10 @@ function Talk({ messages, unsent, onOpen, onWrite, onGone }: Omit<ConversationPr
       : { id: one.id, side: 'in', sender: AGENT, sentAt: one.state === 'reading' || one.state === 'waits' ? null : one.at, text: one.text })),
     ...underWay.map(({ id, at, text }): ChatMessage => ({ id, side: 'out', sender: 'You', sentAt: new Date(at).toISOString(), text, delivery: 'pending' })),
   ];
-  /** Asks the same once more. Only the newest answer offers it: for an older one the person has gone on. */
+  /** Asks the same once more. Only the newest answer offers it: for an older one the person has gone on, and covered words are never sent back. */
   const again = (answer: MaintenanceAnswer) => {
     const words = messages.find(({ id }) => id === answer.to);
-    if (unsent.length > 0 || messages.at(-1) !== answer || words?.from !== 'you') return null;
+    if (unsent.length > 0 || messages.at(-1) !== answer || words?.from !== 'you' || words.text === HIDDEN_WORDS || answer.text === HIDDEN_WORDS) return null;
     return () => {
       sayAbout(words.text, words.about);
       onGone();

@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { byAttr, byType, call, click, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { loadAhead } from '@/lib/chunk-recovery';
-import { closeChat, forgetChatForTest, openChat, say, showsNow, startSaying, stateForTest, write } from '@/lib/maintenance-chat';
+import { closeChat, forgetChatForTest, openChat, readChat, say, showsNow, startSaying, stateForTest, write } from '@/lib/maintenance-chat';
 import type { MaintenanceAnswer, MaintenanceChat as Chat, MaintenanceMessage, MaintenancePlan } from '@/lib/types';
 import { Answer } from '../AnswerParts';
 import { ChatBox } from '../ChatBox';
@@ -297,6 +297,31 @@ describe('the chat with the maintenance agent', () => {
     const ans = await mount(() => Answer({ answer: answer('w1', { text: '', opens }), onOpen, onAskAgain: null }));
     await click(findAll(ans.view(), ({ props }) => props.children === 'Open Tidying')[0].props);
     expect(onOpen).toHaveBeenCalledWith({ kind: 'settings', id: 'tidying' });
+  });
+
+  it('omits covered hidden-group words from Ask again and earlier recalled messages', async () => {
+    const covered = 'Left out while a group is hidden.';
+    gives(chat([
+      mine('w1', 'Pin Billing'),
+      answer('w1', { text: 'Done.' }),
+      mine('w2', covered),
+      answer('w2', { state: 'failed', text: covered }),
+    ]));
+    openChat();
+    const page = await show();
+    expect(byType(page.view(), ChatBox).history).toEqual(['Pin Billing']);
+    expect(page.markup()).not.toContain('data-maintenance-again');
+    expect(words(page.markup())).not.toContain('Ask again');
+
+    // A normal visible failure still offers Ask again and stays in history.
+    gives(chat([
+      mine('w1', 'Pin Billing'),
+      answer('w1', { state: 'failed', text: 'Studio Max gave no answer.' }),
+    ], { revision: 2 }));
+    await call(readChat);
+    const visible = await show();
+    expect(byType(visible.view(), ChatBox).history).toEqual(['Pin Billing']);
+    expect(visible.markup()).toContain('data-maintenance-again');
   });
 });
 

@@ -7,6 +7,8 @@ import type { MaintenanceAbout, MaintenanceAgent, MaintenanceAnswer, Maintenance
 export const AGENT = 'Maintenance agent';
 export const TELL_AGENT = 'Tell the maintenance agent';
 export const EMPTY = 'Tell me what is wrong or what you want changed.';
+/** The cover sentence the server returns in place of words that touch a hidden group. */
+export const HIDDEN_WORDS = 'Left out while a group is hidden.';
 
 export const ABOUT_ICON: Record<MaintenanceAbout['kind'], LucideIcon> = { card: Inbox, workstream: ListChecks, group: Layers, place: FolderKanban };
 /** What the thing is, for a screen reader, which sees no icon. */
