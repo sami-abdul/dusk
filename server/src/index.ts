@@ -1299,7 +1299,8 @@ export async function createApp(opts?: {
     }
     const liveItems = live.ask.block?.items ?? [];
     const { bodyText } = live.ask;
-    const gone = bodyText === card.body ? undefined : opts.read?.find((item) => !whatSays(bodyText)(item));
+    const says = whatSays(bodyText);
+    const gone = bodyText === card.body ? undefined : opts.read?.find((item) => !says(item));
     if (gone) {
       const index = allItems(card).indexOf(gone);
       reply.code(409).send({

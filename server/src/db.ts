@@ -2617,16 +2617,17 @@ export class Store {
   }
 
   /** What nobody answered on a card: all of it, what says it is about a draft, and how the drafts of its message stand. */
-  private unanswered(card: InboxCard): { left: number; aboutDrafts: number; drafts: number; waiting: number } {
+  private unanswered(card: InboxCard): { all: number; left: number; aboutDrafts: number; drafts: number; waiting: number } {
     const { items: answered } = extractDecisionProgress(card);
-    const left = allItems(card).filter((_, i) => !answered[i]);
+    const items = allItems(card);
+    const left = items.filter((_, i) => !answered[i]);
     const aboutDrafts = left.filter(({ ask }) =>
       THE_DRAFTS.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask.replace(/\bdrafts\b/gi, 'draft'), false).kind === 'outbound_draft');
     const { drafts, waiting } = this.db.prepare(
       `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
        WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
     ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number; waiting: number };
-    return { left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
+    return { all: items.length, left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
   }
 
   /**
@@ -2643,16 +2644,16 @@ export class Store {
    * confirmed, sent back or put away in Comms.
    */
   asksSeveral(card: InboxCard): boolean {
-    const { left, aboutDrafts, drafts, waiting } = this.unanswered(card);
+    const { all, left, aboutDrafts, drafts, waiting } = this.unanswered(card);
     // A card that shows a draft asks about it, also when no question says so.
-    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
+    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === all ? 1 : 0);
     return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
   }
 
   /** Whether nothing else on a card waits once this draft of it is dealt with. With `onlyAsk` it has to ask for one thing alone. */
   isLastOfCard(card: InboxCard, draftId: string | null, onlyAsk: boolean): boolean {
     return !draftIdsOf(card.metadata).some((id) => id !== draftId && this.isDraftWaiting(id)) &&
-      !(card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
+      !(allItems(card).length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
   }
 
   /**

@@ -209,11 +209,15 @@ export class AskReader {
 
   private look(): void {
     if (this.stop.signal.aborted || !this.canRead) return;
-    const cards = this.deps.store.listCards('open').filter(isReadable).filter(this.deps.mayRead());
+    const open = this.deps.store.listCards('open').filter(isReadable);
+    const cards = open.filter(this.deps.mayRead());
     const activity = this.deps.activity(new Set(cards.map(({ threadId }) => threadId)));
     const names = new Set(cards.map(nameOf));
     for (const name of this.awaited.keys()) if (!names.has(name)) this.letGo(name);
-    for (const map of [this.again, this.beside, this.since]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
+    for (const map of [this.again, this.beside]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
+    // Those that no plan may read stay in it, since they lie there already when one may.
+    const shown = new Set(open.map(nameOf));
+    for (const name of this.since.keys()) if (!shown.has(name)) this.since.delete(name);
     const byThread = new Map<string, string>();
     for (const { id, threadId } of cards) byThread.set(threadId, `${byThread.get(threadId) ?? ''}${id}\n`);
     for (const [threadId, times] of this.askedAt) if (Date.now() - times.at(-1)! > 60 * MINUTE_MS) this.askedAt.delete(threadId);

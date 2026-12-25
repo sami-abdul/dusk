@@ -5,6 +5,7 @@ import { askPlan, conversation, item, when, type At, type Said } from '../__test
 import { itemsOf } from '../answers/question.js';
 import { Store } from '../db.js';
 import { setPersonTimeZone } from '../person-time.js';
+import { reconcileCards } from '../services/card-dedup.js';
 import { isPressedAfter } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { withReading } from './on-card.js';
@@ -711,6 +712,18 @@ describe('what the page shows of it', () => {
     }
   });
 
+  it('keeps its card open when the rules find that all they know of it is over', async () => {
+    const PULL = 'Please merge PR #41.';
+    const metadata = { pullRequests: [{ repository: 'made-up/shop', number: 41, state: 'MERGED' }] };
+    for (const isMore of [true, false]) {
+      const box = inbox();
+      const card = await shop(box, [], { kind: 'pr_review', summary: PULL, body: `The menu is ready. Shall I print it too?\n\nNEEDS YOU\n1. ${PULL}`, items: [rule(PULL)], metadata });
+      await box.says((at) => [...(isMore ? [item(at('Shall I print'), { ask: 'Print the menu?', answers: answers('yes') })] : []), item(at('Please merge'), { guesses: [1], ask: 'Merge it?' })]);
+      reconcileCards(box.store);
+      expect(box.now(card)).toMatchObject(isMore ? { status: 'open' } : { status: 'done', resolutionReason: 'pr_merged' });
+    }
+  });
+
   it('has each part of what the rules took for one ask, and shows once what they took for two', async () => {
     const box = inbox();
     const both = { body: 'NEEDS YOU\n1. Which colour do you want? And which size?\n2. Shall I print it?\n3. Shall I print it today?' };
@@ -788,6 +801,19 @@ describe('what the page shows of it', () => {
     box.file({ body: ASK.replace('green or blue', 'red or blue') });
     expect(shown(box, card)).toMatchObject({ items: TWO });
     expect(shown(box, card).askReading).toBeUndefined();
+  });
+
+  it('is not waited for on a card that lay there when its workspace is opened to the plan', async () => {
+    let may = false;
+    const box = inbox({ mayRead: () => () => may });
+    box.thread('shop', [ASK]);
+    const card = box.file();
+    expect(box.asks.waitsSince(card)).toBeUndefined();
+    await box.look();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ASK_READ_WAIT_MS);
+    may = true;
+    expect(box.asks.waitsSince(card)).toBeUndefined();
+    vi.restoreAllMocks();
   });
 
   it('is waited for on a card that came while Dusk runs, for twenty seconds at most', async () => {

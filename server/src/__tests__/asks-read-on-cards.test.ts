@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { askTextHash } from '@dusk/shared/decisions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { THIS_COMPUTER } from '../own-devices.js';
@@ -96,13 +97,19 @@ async function shop(where: Where, withPlan = true, asks: Said = ASKS, readAnswer
       (existsSync(path.join(command, '..', 'sent')) ? readFileSync(path.join(command, '..', 'sent'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
     /** Answers questions of the card as its page does, with what it showed of each. */
     decide: async (...answers: Record<string, unknown>[]) => d.decideOn(await d.card(), ...answers),
-    async decideOn({ id, askMessageId, items, askReading, metadata }: InboxCard, ...answers: Record<string, unknown>[]) {
-      const { revisions = {} } = (metadata.answeredDecisions ?? {}) as { revisions?: Record<string, string> };
-      const { status, body } = await inbox.call('POST', `/cards/${encodeURIComponent(id)}/decide`, { clientRequestId: randomUUID(), expectedAskMessageId: askMessageId,
-        decisions: answers.map((one) => {
-          const index = Number(one.index);
-          return { ...(one.choice === 'offered' && { reading: askReading?.id }), expectedAsk: items[index].ask, expectedContext: items[index].context ?? '', expectedPriorAnsweredAt: revisions[index] ?? null, ...one };
-        }) });
+    decideOn(shown: InboxCard, ...answers: Record<string, unknown>[]) {
+      const { revisions = {} } = (shown.metadata.answeredDecisions ?? {}) as { revisions?: Record<string, string> };
+      return d.send(shown, 'decide', { expectedTextHash: askTextHash(shown), decisions: answers.map((one) => {
+        const index = Number(one.index);
+        const { ask, context } = shown.items[index];
+        return { ...(one.choice === 'offered' && { reading: shown.askReading?.id }), expectedAsk: ask, expectedContext: context ?? '', expectedPriorAnsweredAt: revisions[index] ?? null, ...one };
+      }) });
+    },
+    /** Sends what stands in the box below the questions, as `buildExpectedReplyItems` of the page has them. */
+    reply: (shown: InboxCard, message: string) => d.send(shown, 'reply', { message, expectedTextHash: askTextHash(shown),
+      expectedItems: shown.items.filter(({ after }) => after === undefined).map(({ ask, context, defaultAction, deadlinePkt, mark }) => ({ ask, context, defaultAction, deadlinePkt, mark })) }),
+    async send({ id, askMessageId }: InboxCard, route: 'decide' | 'reply' | 'take-default', what: Record<string, unknown> = {}) {
+      const { status, body } = await inbox.call('POST', `/cards/${encodeURIComponent(id)}/${route}`, { clientRequestId: randomUUID(), expectedAskMessageId: askMessageId, ...what });
       return status === 200 ? 'sent' : `${status}: ${body.error}`;
     },
     holds,
@@ -176,9 +183,24 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     // On this computer nobody has told Dusk of it yet, and T3 is asked right before the answer goes out.
     await writes('order the frame too', 'order two frames', where === 'a paired machine');
     for (const given of [{ choice: 'offered', offered: 0 }, { choice: 'override', overrideText: 'Yes, please.' }]) {
-      expect(await d.decideOn(shown, { index: 2, ...given })).toMatch(/^409: (?:The agent changed its questions|Question 3 changed) meanwhile\./);
+      expect(await d.decideOn(shown, { index: 2, ...given })).toMatch(/^409: (?:The agent changed (?:its questions|this question)|Question 3 changed)/);
     }
     expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. red']);
+  });
+
+  it('takes the words of the person from a page that still has those of the agent, and from the box below them', async () => {
+    const d = await shop(where, true, SIGN);
+    const before = await d.card();
+    d.says(READS);
+    await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+    expect(await d.decideOn(before, { index: 0, choice: 'override', overrideText: 'Green.' })).toBe('sent');
+    // Every default at once, from a page or a phone that says at none of them what it sets off.
+    const shown: InboxCard = await d.card();
+    expect(await d.send(shown, 'take-default')).toBe('400: Item 1 needs a press of its own. Open the card to answer it.');
+    const elsewhere = { ...shown, items: shown.items.map((one) => ({ ...one, mark: 'of another question' })) };
+    expect(await d.reply(elsewhere, 'The frame can wait.')).toMatch(/^409: /);
+    expect(await d.reply(shown, 'The frame can wait.')).toBe('sent');
+    expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. Answer: Green.', expect.stringContaining('The frame can wait.')]);
   });
 
   it('rings once it is read, closes when it was settled elsewhere, and stays closed', async () => {
@@ -343,4 +365,20 @@ it('tells of all that a machine brings with one alert, once each ask of it is re
   await later();
   expect(d.alerts).toHaveLength(1);
   expect(JSON.parse(String(vi.mocked(webpush.sendNotification).mock.lastCall![1])).title).toBe('Studio: 2 cards need you');
+});
+
+it('sends no answer that was read before when the plan has read the message anew', { timeout: 60_000 }, async () => {
+  const d = await shop('a paired machine', true, SIGN);
+  d.says(READS);
+  await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+  const shown = await d.card();
+  await d.writes({ ...TOLD, text: 'The printer is back on Monday.' }, said('noted', 'assistant', 'Good to know.', 9));
+  expect(d.asked).toHaveLength(2);
+  // This time the plan leaves the first colour out, so the first button says another one.
+  d.says((say) => ({ title: 'The sign for the window', items: READS(say).items.map((one) => ({ ...one, answers: one.answers.slice(-1) })) }));
+  await vi.waitFor(async () => expect((await d.card()).items[0].reading!.answers).toMatchObject([{ says: 'blue' }]));
+  expect(await d.decideOn(shown, { index: 0, choice: 'offered', offered: 0 })).toBe('409: Question 1 offers other answers by now. Pick one again.');
+  expect(d.sent()).toEqual([]);
+  expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toBe('sent');
+  expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. blue']);
 });

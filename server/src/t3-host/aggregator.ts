@@ -3,7 +3,7 @@ import { ASKED_AGAIN } from '../activity.js';
 import { createLanesAdapter } from '../adapters/lanes.js';
 import { localHistoryState } from '../adapters/t3-history.js';
 import type { LanesAdapter } from '../adapters/types.js';
-import { itemsOf } from '../answers/question.js';
+import { hasItems, itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
 import { theirAsk, type AskedAt } from '../collectors/t3.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
@@ -1785,7 +1785,7 @@ export class EnvironmentAggregator {
       const left: Aside[] = closer && !(now && closedByWords(now)) ? [...asides, { id: closer, at: null }] : [...asides];
       const { by, wroteAt } = ask.closure ?? {};
       // More than one message can have settled it, each a part, and those from before it was opened again are not looked at here.
-      const isSettled = now?.status === 'done' && now.items.length > 0 && itemsOf(now).every(({ index }) => extractDecisionProgress(now).items[index]);
+      const isSettled = now?.status === 'done' && hasItems(now) && itemsOf(now).every(({ index }) => extractDecisionProgress(now).items[index]);
       const none = isSettled ? ours : [...ours, ...left];
       const isNone = by ? none.some(({ id }) => id === by)
         : ask.resolutionNote === 'answered_in_t3' ? none.some(({ at }) => at === time(wroteAt)) : this.store.everyReplyLeftOpen(key, ask.askId);

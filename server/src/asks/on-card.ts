@@ -16,7 +16,7 @@ export function withReading(card: InboxCard): InboxCard {
   const laid = laidOn(card);
   if (!laid || card.askReading) return card;
   const words = [...card.items.map((_, index) => laid.items[index]?.words), ...laid.more.map((one) => one.words)];
-  const items = allItems(card).map((item, index) => (item.reading ? { ...item, mark: hashDecisionItem(item), ...words[index] } : item));
+  const items = allItems(card).map((item, index) => (item.reading ? { ...item, mark: item.mark ?? laid.items[index].itemHash, ...words[index] } : item));
   const { id, title, by, at } = laid;
   const read = card.metadata.askRead as AskRead | undefined;
   return {

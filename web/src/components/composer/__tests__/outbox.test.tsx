@@ -13,7 +13,7 @@ import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/l
 import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
-import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge, type OnCard } from '../useOutbox';
+import { badgesOf, buildExpectedReplyItems, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge, type OnCard } from '../useOutbox';
 import { useSendAtOnce } from '../useSendAtOnce';
 import { card } from './card-harness';
 
@@ -102,6 +102,15 @@ describe('Send', () => {
     await write('And in capitals.');
     await press();
     expect(outgoing().map(({ text }) => text)).toEqual(['Red, and bold.', 'And in capitals.']);
+  });
+
+  it('names each question that it showed in the words of a plan by its mark, and leaves out those that only the plan found', () => {
+    const [first, second] = items;
+    expect(buildExpectedReplyItems({ items: [{ ...first, mark: 'first' }, second, { ...second, mark: 'found', after: 0 }] })).toEqual([
+      { ask: 'Red or blue?', context: null, defaultAction: 'Blue', deadlinePkt: null, mark: 'first' },
+      { ask: 'Which day?', context: null, defaultAction: 'Monday', deadlinePkt: null },
+    ]);
+    expect(buildExpectedReplyItems({ items: [{ ...second, mark: 'found', after: -1 }] })).toBeUndefined();
   });
 
   it('takes a card of this computer the same way, with its lane', async () => {

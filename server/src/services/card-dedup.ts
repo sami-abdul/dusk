@@ -1,5 +1,6 @@
 import type { Store } from '../db.js';
 import type { CardStateSnapshot, InboxCard } from '../types.js';
+import { allItems } from '../asks/laid.js';
 import { asksInPassing } from '../collectors/reports.js';
 import { classifyDefaultAction, tellUnread } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';
@@ -20,8 +21,10 @@ export function trackedPullRequests(raw: unknown): PullRequestState[] {
   });
 }
 
-function asks(card: Candidate): string[] {
-  return card.items.length ? card.items.map((item) => item.ask) : [card.summary];
+/** What a card asks, also what only a plan found. One without a list of items asks what its summary says, unless a plan found several. */
+export function asks(card: Candidate): string[] {
+  const items = allItems(card);
+  return card.items.length || items.length > 1 ? items.map((item) => item.ask) : [card.summary];
 }
 
 const PR_DEADLINE_TZ = '(?:pkt|utc|gmt|est|edt|pst|pdt|cst|cdt|bst|ist|cet|cest)';
@@ -445,13 +448,13 @@ export function canSafelySupersede(older: Candidate, newer: Candidate): boolean 
   const prioRank: Record<string, number> = { urgent: 3, high: 2, normal: 1, low: 0 };
   if ((prioRank[older.priority] ?? 1) > (prioRank[newer.priority] ?? 1)) return false;
   const olderIrreversible =
-    older.items.some((item) => !item.reversible) ||
+    allItems(older).some((item) => !item.reversible) ||
     !classifyDefaultAction(priorText, priorText).reversible;
   if (olderIrreversible) {
     // Never let an unrelated ask (e.g. a logo approval) supersede an irreversible or
     // production/database request: require matching risk class AND shared concrete domain nouns.
     const newerIrreversible =
-      newer.items.some((item) => !item.reversible) ||
+      allItems(newer).some((item) => !item.reversible) ||
       !classifyDefaultAction(currentText, currentText).reversible;
     if (!newerIrreversible) return false;
     const olderDomain = [...tokens(priorText)].filter((t) => !GENERIC_SUPERSEDE_WORDS.has(t));

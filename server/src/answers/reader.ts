@@ -1,6 +1,6 @@
 import { sha1Hex, type ClosedByWords, type MovedDecision, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { lineThatMovesIt, movesAway, movingWords, namesDay } from '@dusk/shared/moves';
-import { laidOn, type LaidReading } from '../asks/laid.js';
+import { allItems, laidOn, type LaidReading } from '../asks/laid.js';
 import type { Store } from '../db.js';
 import { keeping } from '../long-texts.js';
 import { extractDecisionProgress, placesBefore } from '../services/decisions.js';
@@ -341,7 +341,7 @@ export class AnswerReader {
    * says that it went out. So a plan reads that only when it `moves` the ask to another day, or when the ask has more than the draft.
    */
   isReadable(ask: OpenAsk, moves: boolean): boolean {
-    if (!this.isAnswerable(ask) || (ask.kind === 'outbound_draft' && ask.items.length < 2 && !moves)) return false;
+    if (!this.isAnswerable(ask) || (ask.kind === 'outbound_draft' && allItems(ask).length < 2 && !moves)) return false;
     // A reader of T3 asks for every open ask, one after the other.
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
