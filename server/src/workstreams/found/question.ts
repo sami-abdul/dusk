@@ -156,7 +156,7 @@ export function sidesOf(owners: Owners, work: Work, all: Things, by: Iterable<st
 }
 
 /** Where the pull requests of a thread are, and the tasks that it names. */
-const reachOf = ({ pulls, tasks }: Work, thread: Thread): string[] => (
+export const reachOf = ({ pulls, tasks }: Work, thread: Thread): string[] => (
   [...[...thread.pulls].flatMap((id) => pulls.get(id)?.place ?? []), ...[...thread.tasks].flatMap((id) => tasks.get(id)?.place ?? [])]);
 
 /**

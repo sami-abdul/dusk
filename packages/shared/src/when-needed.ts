@@ -5,6 +5,7 @@
  * time zone when omitted).
  */
 
+import type { AskRead } from './contracts/asks.js';
 import type { Needed } from './contracts/needed.js';
 import type { InboxCard, NeedsOperatorItem, RunFailure } from './types.js';
 
@@ -90,8 +91,12 @@ export interface CardWhen {
   heading: WhenHeading;
   /** Non-null when the card has a date (from an unanswered item or card deadline). */
   item: ItemWhen | null;
+  /** The open question that puts the card there. Null for a card without questions, and for a schedule point. */
+  ask: NeedsOperatorItem | null;
   /** True when the card counts in the Overdue + Today sidebar and phone badges. */
   countsToday: boolean;
+  /** Something on it can be answered now: an item without a day, or one that is overdue, for today or until some time today. */
+  asksNow: boolean;
 }
 
 /** Formatted chip for a card row or an individual decision item. */
@@ -104,7 +109,7 @@ export interface WhenChip {
 export type ScheduleCard = Partial<
   Pick<
     InboxCard,
-    'id' | 'kind' | 'priority' | 'threadId' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading'
+    'id' | 'kind' | 'priority' | 'threadId' | 'dueAt' | 'defaultDeadlinePkt' | 'askMessageId' | 'items' | 'metadata' | 'askReading' | 'request'
   >
 >;
 
@@ -288,6 +293,10 @@ export function msUntilNextMidnight(nowMs = Date.now(), timeZone?: string): numb
   return Math.max(1000, hi - nowMs + 50);
 }
 
+/** What has a day can be answered now, unless that day is ahead or it is only possible from later today. */
+const isOpenNow = (item: ItemWhen, nowMs: number) =>
+  item.heading.standing !== 'later' && !(item.is === 'from' && item.atMs !== null && item.atMs > nowMs);
+
 /** Computes the day heading for a dated schedule at `nowMs` in `timeZone`. */
 export function headingForSchedule(
   args: { day: CalendarDay; is: Needed['is']; hasTime: boolean; atMs: number | null },
@@ -323,7 +332,7 @@ export function resolveWhenPoint(
   timeZone?: string
 ): CardWhen {
   if (!point || typeof point !== 'object') {
-    return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, countsToday: false };
+    return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, ask: null, countsToday: false, asksNow: true };
   }
   const is: Needed['is'] = point.is === 'from' ? 'from' : 'by';
   const parsedAt = point.at ? Date.parse(point.at) : NaN;
@@ -363,14 +372,16 @@ export function resolveWhenPoint(
       bucket,
       heading,
       item: heading === item.heading ? item : { ...item, heading },
+      ask: null,
       countsToday: bucket === 'overdue' || bucket === 'today',
+      asksNow: Boolean(point.now) || isOpenNow(item, nowMs),
     };
   }
 
   if (point.now) {
-    return { bucket: 'today', heading: TODAY_HEADING, item: null, countsToday: true };
+    return { bucket: 'today', heading: TODAY_HEADING, item: null, ask: null, countsToday: true, asksNow: true };
   }
-  return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, countsToday: false };
+  return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, ask: null, countsToday: false, asksNow: true };
 }
 
 /**
@@ -382,17 +393,14 @@ export function whenHeadingOf(point: WhenPoint | null | undefined, nowMs = Date.
   return resolveWhenPoint(point, nowMs, timeZone).heading;
 }
 
-/**
- * Orders two plain `{ day, at, is?, now? }` schedule points: by heading, then earliest day,
- * timed before date-only before undated, then clock time ascending.
- */
+/** Orders two plain `{ day, at, is?, now? }` schedule points for a place that can name only the first, see `compareNextWhen`. */
 export function compareWhenPoints(
   a: WhenPoint | null | undefined,
   b: WhenPoint | null | undefined,
   nowMs = Date.now(),
   timeZone?: string
 ): number {
-  return compareCardWhen(resolveWhenPoint(a, nowMs, timeZone), resolveWhenPoint(b, nowMs, timeZone));
+  return compareNextWhen(resolveWhenPoint(a, nowMs, timeZone), resolveWhenPoint(b, nowMs, timeZone));
 }
 
 /**
@@ -564,7 +572,8 @@ function answeredMapOf(card: Pick<ScheduleCard, 'askMessageId' | 'metadata'>): R
   return obj;
 }
 
-function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'metadata'>): NeedsOperatorItem[] {
+/** The questions of a card that have no answer yet. */
+export function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'metadata'>): NeedsOperatorItem[] {
   const items = Array.isArray(card.items) ? card.items : [];
   if (items.length === 0) return [];
   const answered = answeredMapOf(card);
@@ -572,6 +581,12 @@ function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'm
   return items.filter(
     (item, idx) => Boolean(item && typeof item === 'object') && (!hasAnswered || !(String(idx) in answered))
   );
+}
+
+/** Whether the picked plan read that this ask waits for nobody: what is left of it are offers. */
+function waitsForNobody({ askMessageId, metadata }: ScheduleCard): boolean {
+  const read = metadata?.askRead as Partial<AskRead> | undefined;
+  return read?.needsYou === false && (read.askMessageId ?? null) === (askMessageId ?? null);
 }
 
 /** True when an undated card holds nobody up and therefore belongs under `No date` rather than `Today`. */
@@ -582,31 +597,41 @@ export function isNonBlockingUndatedCard(card: ScheduleCard, nowMs = Date.now())
   // An agent that has stopped is held up by all it asks, also by a review or a merge.
   if (card.kind === 'pr_review' && (!card.threadId || GOES_ON.has(card.metadata?.closingState))) return true;
   if (isOfferCard(card)) return true;
-  if (card.askReading?.needsYou === false) return true;
+  if (card.askReading?.needsYou === false || waitsForNobody(card)) return true;
   const remaining = remainingItemsOf(card);
   if (remaining.length > 0 && remaining.every((item) => item.reading?.kind === 'offer')) return true;
   return false;
 }
 
-/**
- * Resolves when an open card is needed, returning its heading (`Overdue`, `Today`, `Tomorrow`,
- * `Tue 29 Dec`, `January`, or `No date`), earliest open item schedule (if any), and whether
- * it counts in the Overdue + Today badge.
- */
-export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): CardWhen {
-  const all = Array.isArray(card.items) ? card.items : [];
-  const open = remainingItemsOf(card);
-  const days = open.map((item) => whenItemNeeded(item, nowMs, timeZone));
-  // Older cards may store a clock only at card level, not on individual items.
-  const itemsHaveDays = all.some(
+/** Older cards may store a clock only at card level, not on individual items. */
+const questionsHaveDays = (card: ScheduleCard): boolean =>
+  (Array.isArray(card.items) ? card.items : []).some(
     (item) =>
       Boolean(item && typeof item === 'object') &&
       (Boolean(item.needed) || Boolean(item.deadlineAt) || item.deadlinePkt?.trim() === 'Now')
   );
+
+/**
+ * Resolves when an open card is needed, returning its heading (`Overdue`, `Today`, `Tomorrow`,
+ * `Tue 29 Dec`, `January`, or `No date`), earliest open item schedule (if any), and whether
+ * it counts in the Overdue + Today badge. What the agent of a card asks stands in that card, so
+ * whichever of the two is needed first decides.
+ */
+export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): CardWhen {
+  const own = whenItselfNeeded(card, nowMs, timeZone);
+  const asked = card.request?.ask ? whenItselfNeeded(card.request.ask, nowMs, timeZone) : own;
+  return compareCardWhen(asked, own) < 0 ? asked : own;
+}
+
+function whenItselfNeeded(card: ScheduleCard, nowMs: number, timeZone?: string): CardWhen {
+  const all = Array.isArray(card.items) ? card.items : [];
+  const open = remainingItemsOf(card);
+  const days = open.map((item) => whenItemNeeded(item, nowMs, timeZone));
+  const itemsHaveDays = questionsHaveDays(card);
   // An open item without a day waits now, also beside one that is for a later day.
   const holdsNobodyUp = isNonBlockingUndatedCard(card, nowMs);
-  const waitsNow =
-    itemsHaveDays && !holdsNobodyUp && open.some((item, index) => !days[index] && item.reading?.kind !== 'offer');
+  const undated = open.find((item, index) => !days[index] && item.reading?.kind !== 'offer');
+  const waitsNow = itemsHaveDays && !holdsNobodyUp && undated !== undefined;
   if (!itemsHaveDays && (all.length === 0 || open.length > 0)) {
     days.push(resolveLegacyDeadline(card.dueAt, card.defaultDeadlinePkt, nowMs, timeZone));
   }
@@ -618,8 +643,27 @@ export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?
     bucket: heading.kind,
     heading,
     item: placed,
+    // A date of the card as a whole is behind those of its questions, and belongs to the first of them.
+    ask: (placed ? open[days.indexOf(placed)] : undated) ?? open[0] ?? null,
     countsToday: heading.kind === 'overdue' || heading.kind === 'today',
+    asksNow: waitsNow || days.some((day) => day !== null && isOpenNow(day, nowMs)),
   };
+}
+
+/**
+ * The same for each open question of a card that has a day of its own, or that an agent waits for now, in the order of the
+ * card. Where the card as a whole has the date there is only that one.
+ */
+export function whenQuestionsNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): CardWhen[] {
+  if (!questionsHaveDays(card)) return [whenCardNeeded(card, nowMs, timeZone)];
+  const holdsNobodyUp = isNonBlockingUndatedCard(card, nowMs);
+  return remainingItemsOf(card).flatMap((ask) => {
+    const item = whenItemNeeded(ask, nowMs, timeZone);
+    if (!item && (holdsNobodyUp || ask.reading?.kind === 'offer')) return [];
+    const heading = item?.heading ?? TODAY_HEADING;
+    const countsToday = heading.kind === 'overdue' || heading.kind === 'today';
+    return [{ bucket: heading.kind, heading, item, ask, countsToday, asksNow: !item || isOpenNow(item, nowMs) }];
+  });
 }
 
 /** True when a card falls under `Overdue` or `Today` and counts in the Needs you badge. */
@@ -640,6 +684,15 @@ export function compareCardWhen(a: CardWhen, b: CardWhen): number {
   if (a.item !== b.item) return a.item ? -1 : 1;
   return 0;
 }
+
+/** Overdue, then what waits now and has no time, then the rest. */
+const nextRank = ({ bucket, item }: CardWhen): number => (bucket === 'overdue' ? 0 : bucket === 'today' && (item?.isNow ?? true) ? 1 : 2);
+
+/**
+ * Compares two of them for a place that can name only the first, such as a row of Workstreams: whoever stands still now goes
+ * before an hour that is still to come. A list that shows all of them keeps to `compareCardWhen`.
+ */
+export const compareNextWhen = (a: CardWhen, b: CardWhen): number => nextRank(a) - nextRank(b) || compareCardWhen(a, b);
 
 function formatDurationCompact(absMs: number): string {
   const mins = Math.max(1, Math.round(absMs / 60_000));
@@ -742,4 +795,28 @@ export function formatNextNeededLine(
   const cleanTitle = title.trim().replace(/\.+$/, '');
   const pieces = [dayText, ...(clock ? [clock] : []), ...(cleanTitle ? [cleanTitle] : [])];
   return `Nothing needs you today. Next: ${pieces.join(', ')}.`;
+}
+
+/**
+ * When a card is needed, as an alert says it: `"Needed today, 14:00"`, `"Needed today"`, `"Needed since Mon 28 Dec"` for one
+ * from before, or `"Needed tomorrow by 07:05"` on the evening before an early deadline.
+ */
+export function neededWords(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): string {
+  const { item } = whenCardNeeded(card, nowMs, timeZone);
+  if (!item) return '';
+  const at = item.atMs === null ? null : new Date(item.atMs).toISOString();
+  const words = whenWordsInSentence({ day: item.day.iso, at, is: item.is }, nowMs, timeZone);
+  const ahead = item.day.ordinal - calendarDayOf(nowMs, timeZone).ordinal;
+  return `Needed ${ahead < 0 ? 'since ' : ''}${ahead > 0 && item.is === 'by' ? words.replace(', ', ' by ') : words}`;
+}
+
+/** The same for several cards in one alert: `"today"`, `"by tomorrow morning"` or `"by tomorrow"` on the evening before, or `""` when they differ. */
+export function neededTogether(cards: readonly ScheduleCard[], nowMs = Date.now(), timeZone?: string): string {
+  const today = calendarDayOf(nowMs, timeZone).ordinal;
+  const items = cards.map((card) => whenCardNeeded(card, nowMs, timeZone).item);
+  const ahead = items.map((item) => (item?.day.ordinal ?? today) - today);
+  if (!ahead.every((days) => days > 0)) return ahead.every((days) => days === 0) ? 'today' : '';
+  // Twelve hours after a time of the morning it is still the same day.
+  const isMorning = items.every((item) => item && item.atMs !== null && calendarDayOf(item.atMs + 12 * 3_600_000, timeZone).ordinal === item.day.ordinal);
+  return isMorning ? 'by tomorrow morning' : 'by tomorrow';
 }
