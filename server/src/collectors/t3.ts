@@ -505,7 +505,6 @@ const NO_WAIT_RE =
  * ("Fix the worker waiting for a lock", "Tell customers to wait for v2").
  * Standalone or deferral-led "wait" always stays deferred under the main rule.
  */
-const WAIT_WORD_RE = /\bwait(?:ing)?\b/i;
 const DESCRIPTIVE_WAIT_OBJECT_RE =
   /^(?:please\s+)?(?:fix|retry|restart|kill|cancel|clear|drain|flush|drop|remove|unblock|prioritize|notify|email|message|warn)\s+(?:the\s+|all\s+|any\s+|those\s+|these\s+)?[a-z][\w-]*(?:\s+[a-z][\w-]*){0,2}\s+waiting\s+(?:for|on)\s+(?!me\b|us\b|my\b|our\b|your\b|approval\b|sign[- ]?off\b|confirm(?:ation)?\b|legal\b|finance\b|review\b|audit\b|contract\b)[a-z0-9][\w-]*(?:\s+[a-z0-9][\w-]*){0,3}[.!]*$/i;
 const TELL_OTHER_WAIT_RE =
@@ -536,10 +535,14 @@ function isAnswerLeadForWait(lead: string): boolean {
 }
 
 function stripDescriptiveWait(text: string): string {
-  if (!WAIT_WORD_RE.test(text)) return text;
+  if (!text.toLowerCase().includes('wait')) return text;
   const firstEnd = text.search(/[,;.!—–]|\s+-\s+/);
   const firstClause = firstEnd < 0 ? text : text.slice(0, firstEnd);
-  if (!WAIT_DEFERRAL_GUARD_RE.test(firstClause) && !WAIT_PROPER_NAME_RE.test(firstClause)) {
+  if (
+    firstClause.toLowerCase().includes('wait') &&
+    !WAIT_DEFERRAL_GUARD_RE.test(firstClause) &&
+    !WAIT_PROPER_NAME_RE.test(firstClause)
+  ) {
     if (DESCRIPTIVE_WAIT_OBJECT_RE.test(firstClause) || TELL_OTHER_WAIT_RE.test(firstClause)) {
       return firstClause.replace(/\bwait(?:ing)?\b/i, ' ') + (firstEnd < 0 ? '' : text.slice(firstEnd));
     }
@@ -548,11 +551,12 @@ function stripDescriptiveWait(text: string): string {
   if (!sep || sep.index === undefined || sep.index <= 0) return text;
   const lead = text.slice(0, sep.index).trim();
   const tail = text.slice(sep.index + sep[0].length).trim();
-  if (!tail || !WAIT_WORD_RE.test(tail)) return text;
-  if (!isAnswerLeadForWait(lead)) return text;
+  if (!tail) return text;
   const tailEnd = tail.search(/[,;.!—–]|\s+-\s+/);
   const tailClause = tailEnd < 0 ? tail : tail.slice(0, tailEnd);
   const tailRest = tailEnd < 0 ? '' : tail.slice(tailEnd);
+  if (!tailClause.toLowerCase().includes('wait')) return text;
+  if (!isAnswerLeadForWait(lead)) return text;
   if (WAIT_DEFERRAL_GUARD_RE.test(tailClause) || WAIT_PROPER_NAME_RE.test(tailClause)) return text;
   if (RATIONALE_WAIT_RE.test(tailClause) || AUDIENCE_WAIT_RE.test(tailClause) || GERUND_WAIT_RE.test(tailClause)) {
     return lead + sep[0] + tailClause.replace(/\bwait(?:ing)?\b/i, ' ') + tailRest;
