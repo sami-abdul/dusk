@@ -140,7 +140,8 @@ describe('A question an agent asks in plain words', () => {
 
   it('shows an unless-you-object ask with default, second press, deadline from finish time, and alerts once', async () => {
     const t3 = await anotherMachine();
-    const archiveText = 'I found 14 log files older than 30 days. Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
+    const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
+    const archiveText = `I found 14 log files older than 30 days. ${archiveSentence}`;
     // Started at minute 1, finished at minute 6 -> "within 2 hours" counts from minute 6, not minute 1.
     const startedAt = at(1);
     const finishedAt = at(6);
@@ -153,7 +154,7 @@ describe('A question an agent asks in plain words', () => {
     const logs = await byThread(d, 'Log cleanup');
     expect(logs).toMatchObject({
       status: 'open',
-      recommendedDefault: 'archive them to cold storage and delete the local copies automatically',
+      recommendedDefault: archiveSentence,
       reversibleDefault: false,
       dueAt: new Date(Date.parse(finishedAt) + 2 * 3_600_000).toISOString(),
     });
@@ -236,7 +237,7 @@ describe('A question an agent asks in plain words', () => {
     const keys = await byThread(d, 'Staging keys');
     expect(keys).toMatchObject({
       status: 'open',
-      recommendedDefault: 'rotate the staging API keys in 30 minutes',
+      recommendedDefault: rotateText,
       reversibleDefault: false,
       dueAt: new Date(Date.parse(at(1)) + 30 * 60_000).toISOString(),
     });

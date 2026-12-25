@@ -442,38 +442,18 @@ describe('a time without a zone is the person\'s own', () => {
   });
 
   it.each([
-    [
-      'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.',
-      'archive them to cold storage and delete the local copies automatically',
-      '2026-12-23 22:30',
-      '2026-12-23T17:30:00.000Z',
-    ],
-    [
-      'I will rotate the staging API keys in 30 minutes unless you object first.',
-      'rotate the staging API keys in 30 minutes',
-      '2026-12-23 21:00',
-      '2026-12-23T16:00:00.000Z',
-    ],
-    [
-      'Unless you stop me within an hour, I will merge the branch.',
-      'merge the branch',
-      '2026-12-23 21:30',
-      '2026-12-23T16:30:00.000Z',
-    ],
-    [
-      'I will clear the cache in half an hour unless I hear otherwise.',
-      'clear the cache in half an hour',
-      '2026-12-23 21:00',
-      '2026-12-23T16:00:00.000Z',
-    ],
-    [
-      'Unless you object within 2 days, I will archive the old exports.',
-      'archive the old exports',
-      '2026-12-25',
-      '2026-12-25T18:59:00.000Z',
-    ],
-  ])('counts a relative duration from when the message finished: %s', (ask, fallback, label, due) => {
-    expect(read(ask, fallback)).toEqual({ deadlinePkt: label, deadlineAt: due });
+    ['Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.', '2026-12-23 22:30', '2026-12-23T17:30:00.000Z'],
+    ['I will rotate the staging API keys in 30 minutes unless you object first.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
+    ['Unless you stop me within an hour, I will merge the branch.', '2026-12-23 21:30', '2026-12-23T16:30:00.000Z'],
+    ['I will clear the cache in half an hour unless I hear otherwise.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
+    ['Unless you object within 2 days, I will archive the old exports.', '2026-12-25', '2026-12-25T18:59:00.000Z'],
+    ['If there are no objections within 2 hours, I will delete the local copies.', '2026-12-23 22:30', '2026-12-23T17:30:00.000Z'],
+    ['If nobody minds in 30 minutes, I will restart the worker.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
+    ["If you don't mind within 2 hours, I will archive the old logs.", '2026-12-23 22:30', '2026-12-23T17:30:00.000Z'],
+    ['If nobody stops me in 30 minutes, I will rotate the staging API keys.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
+    ["If you don't tell me not to in 30 minutes, I will archive the old logs.", '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
+  ])('counts a relative duration from when the message finished: %s', (ask, label, due) => {
+    expect(read(ask, ask)).toEqual({ deadlinePkt: label, deadlineAt: due });
   });
 
   it.each([

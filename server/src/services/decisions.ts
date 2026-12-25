@@ -17,6 +17,7 @@ import { laterDay } from '../answers/question.js';
 import { allItems, asksOf, laidOn } from '../asks/laid.js';
 import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
 import { cardDeadline } from '../collectors/deadlines.js';
+import { isUnlessYouObjectAsk } from '../collectors/plain-ask.js';
 import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
 import { hasMaskedLink, matchesCleanedMaskedText, stripMaskedMarkdownLinks } from '../collectors/t3-sign-in-links.js';
 import { endOfPersonDay, personClock, personToday } from '../person-time.js';
@@ -286,9 +287,9 @@ const withPlainDeploys = (text: string): string =>
  */
 const ASKS_FOR = new RegExp(
   '(?<=[.!?:;]\\s+)(?=[^.!?]*\\?)|' +
-  '\\b(?:(?:shall|should|may|can|could) (?:i|we)|(?:i|we) (?:shall|should|may|can|could)|(?:want|like) (?:me|us) to|' +
+  '\\b(?:(?:shall|should|may|can|could) (?:i|we)|(?:i|we)(?:[\'’]ll| (?:shall|should|may|can|could|will|plan to|intend to)|(?:[\'’]m| am|[\'’]re| are) going to)(?! not\\b)|(?:want|like) (?:me|us) to|' +
   '(?:ok|okay|fine|alright|ready)(?: for (?:me|you|us))? (?:to|if (?:i|we)))' +
-  '(?: (?:now|also|then|still|already|just|simply|please|go ahead and))*\\s+',
+  '(?: (?:now|also|then|still|already|just|simply|please|automatically|silently|immediately|directly|permanently|go (?:ahead and|on to)|proceed (?:to|with)))*\\s+',
   'i'
 );
 const whatItAsksFor = (asked: string): string[] => asked.split(ASKS_FOR);
@@ -304,10 +305,14 @@ function isFinal(does: string, asked: string, beside = asked): boolean {
  * Whether the default of an item, or else a yes to it, may reach somebody, cost money or go live, or cannot be taken back, as far
  * as its words tell. Where no plan has read the item, only the page asks once more for it.
  */
-export const wordsAskOnceMore = (
+export function wordsAskOnceMore(
   { ask, context, beside, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'beside' | 'defaultAction' | 'hasDefault'>
-): boolean =>
-  isFinal((hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, [ask, context, headingOfDefault({ beside })].filter(Boolean).join(' '));
+): boolean {
+  const asked = [ask, context, headingOfDefault({ beside })].filter(Boolean).join(' ');
+  if (isFinal((hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, asked)) return true;
+  // An unless-you-object default is judged over the whole sentence and the rest of its paragraph, never bypassed by a leading passive verb.
+  return Boolean(hasDefault && isUnlessYouObjectAsk(ask) && isFinal(PLAIN_ANSWERS.yes, asked));
+}
 
 // Done reports the person's own step. Only what the agent does afterwards can need confirmation.
 export function doneAsksOnceMore({ ask, reading, context }: Pick<NeedsOperatorItem, 'ask' | 'reading' | 'context'>): boolean {

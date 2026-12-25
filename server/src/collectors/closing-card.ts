@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { RUN_STOPPED } from '@dusk/shared/types';
 import type { ClosedByWords } from '@dusk/shared/decisions';
 import { keeping } from '../long-texts.js';
-import { extractDecisionProgress } from '../services/decisions.js';
+import { extractDecisionProgress, wordsAskOnceMore } from '../services/decisions.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import { itemDeadline } from './deadlines.js';
 import type { PlainAsk } from './plain-ask.js';
@@ -135,40 +135,23 @@ export function readClosingAsk(
 }
 
 /** The closing lines that a question in plain words stands for. */
-export function plainLines(
-  plain: string | Pick<PlainAsk, 'ask' | 'items'>,
-  anchorIso?: string
-): ParsedClosingBlock {
-  const rawItems = typeof plain === 'string'
-    ? [{ ask: plain }]
-    : plain.items?.length ? plain.items : [{ ask: plain.ask }];
+export function plainLines(plain: string | Pick<PlainAsk, 'ask' | 'items'>, anchorIso?: string): ParsedClosingBlock {
+  const rawItems = typeof plain === 'string' ? [{ ask: plain }] : plain.items?.length ? plain.items : [{ ask: plain.ask }];
   const items = rawItems.map((entry, idx): NeedsOperatorItem => {
-    const def = entry.defaultAction ? classifyDefaultAction(entry.defaultAction, entry.ask) : null;
-    // Defense in depth: an unless-you-object default never lets a leading passive verb skip checking the full sentence.
-    const reversible = Boolean(def?.hasDefault && def.reversible && classifyDefaultAction(entry.ask).reversible);
+    const def = entry.defaultAction ? classifyDefaultAction(entry.defaultAction, [entry.ask, entry.context].filter(Boolean).join(' ')) : null;
     const due = itemDeadline(entry.ask, def?.hasDefault ? def.defaultAction : null, anchorIso);
-    return {
-      itemNumber: entry.itemNumber ?? idx + 1,
-      ask: entry.ask,
-      ...(entry.context ? { context: entry.context } : {}),
-      defaultAction: def?.defaultAction ?? '',
-      hasDefault: def?.hasDefault ?? false,
-      reversible,
-      deadlinePkt: due.deadlinePkt,
-      deadlineAt: due.deadlineAt,
+    const item: NeedsOperatorItem = {
+      itemNumber: entry.itemNumber ?? idx + 1, ask: entry.ask, ...(entry.context ? { context: entry.context } : {}),
+      defaultAction: def?.defaultAction ?? '', hasDefault: def?.hasDefault ?? false, reversible: false, ...due,
     };
+    return { ...item, reversible: Boolean(def?.hasDefault && def.reversible && !wordsAskOnceMore(item)) };
   });
   return { state: 'NEEDS YOU', hadExplicitAskLine: true, items };
 }
 
 /** The same for a question in plain words. An offer of more work gets the priority that never alerts. */
-export function readPlainQuestion(
-  threadId: string,
-  text: string,
-  plain: Pick<PlainAsk, 'ask' | 'offer' | 'items'>,
-  drafts?: readonly DraftBlock[],
-  anchorIso?: string
-): ClosingAsk {
+export function readPlainQuestion(threadId: string, text: string, plain: Pick<PlainAsk, 'ask' | 'offer' | 'items'>,
+  drafts?: readonly DraftBlock[], anchorIso?: string): ClosingAsk {
   const said = readClosingAsk(threadId, text, plainLines(plain, anchorIso), drafts);
   return {
     ...said,

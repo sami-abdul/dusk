@@ -3,7 +3,7 @@
 - [x] 1.2 Add relative forward duration parsing (`within`/`in` minutes, hours, days) anchored to `anchorIso` in `server/src/collectors/deadlines.ts` with `YYYY-MM-DD HH:mm` / `YYYY-MM-DD` labels
 
 ## 2. Plain-word ask rules and multi-question items
-- [x] 2.1 Add unless-you-object default-action detection and `defaultAction` extraction in `server/src/collectors/plain-ask.ts`, and narrow `WAITS` so `"I won't touch it unless you ask."` stays a non-ask
+- [x] 2.1 Add unless-you-object default-action detection in `server/src/collectors/plain-ask.ts` (whole sentence as `defaultAction`, rest of paragraph as `context`), and narrow `WAITS` so `"I won't touch it unless you ask."` stays a non-ask
 - [x] 2.2 Collect all consecutive inline questions in one paragraph (numbered and unnumbered, including those preceded by a `needs` colon lead-in) and expose structured `items` on `PlainAsk`
 - [x] 2.3 Wire `PlainAsk.items` and message `finishedAt` through `plainLines`, `readPlainQuestion`, `t3-host/linked-cards.ts`, `t3-host/passing-asks.ts`, `collectors/t3.ts`, and `asks/compare.ts`
 

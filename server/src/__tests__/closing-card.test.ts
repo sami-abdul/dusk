@@ -144,48 +144,30 @@ describe('The card of an agent\'s closing lines', () => {
       } as InboxCard;
     };
 
-    const archive = plainCard(
-      'I found 14 log files older than 30 days. Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.'
-    );
-    expect(archive).toMatchObject({
-      recommendedDefault: 'archive them to cold storage and delete the local copies automatically',
-      reversibleDefault: false,
-      dueAt: '2026-12-21T12:00:00.000Z',
-      defaultDeadlinePkt: '2026-12-21 17:00',
-    });
+    const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
+    const archive = plainCard(`I found 14 log files older than 30 days. ${archiveSentence}`);
+    expect(archive).toMatchObject({ recommendedDefault: archiveSentence, reversibleDefault: false, dueAt: '2026-12-21T12:00:00.000Z', defaultDeadlinePkt: '2026-12-21 17:00' });
     expect(archive.items).toMatchObject([{
-      itemNumber: 1,
-      hasDefault: true,
-      defaultAction: 'archive them to cold storage and delete the local copies automatically',
-      reversible: false,
-      deadlineAt: '2026-12-21T12:00:00.000Z',
-      deadlinePkt: '2026-12-21 17:00',
+      itemNumber: 1, hasDefault: true, context: 'I found 14 log files older than 30 days.', defaultAction: archiveSentence,
+      reversible: false, deadlineAt: '2026-12-21T12:00:00.000Z', deadlinePkt: '2026-12-21 17:00',
     }]);
     expect(wordsAskOnceMore(archive.items[0])).toBe(true);
     const noQuiet = { enabled: false, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' };
     expect(askDay(archive, Date.parse(AT), noQuiet)).toMatchObject({ isLater: false, waits: false });
     expect(isTier1PushWorthy(archive, new Date(AT), noQuiet).shouldSend).toBe(true);
 
-    const rotate = plainCard('I will rotate the staging API keys in 30 minutes unless you object first.');
-    expect(rotate).toMatchObject({
-      recommendedDefault: 'rotate the staging API keys in 30 minutes',
-      reversibleDefault: false,
-      dueAt: '2026-12-21T10:30:00.000Z',
-      defaultDeadlinePkt: '2026-12-21 15:30',
-    });
+    const rotateSentence = 'I will rotate the staging API keys in 30 minutes unless you object first.';
+    const rotate = plainCard(rotateSentence);
+    expect(rotate).toMatchObject({ recommendedDefault: rotateSentence, reversibleDefault: false, dueAt: '2026-12-21T10:30:00.000Z', defaultDeadlinePkt: '2026-12-21 15:30' });
     expect(rotate.items[0]).toMatchObject({ hasDefault: true, reversible: false });
     expect(wordsAskOnceMore(rotate.items[0])).toBe(true);
 
-    const safe = plainCard("I'll keep three retries at 13:00 unless you say otherwise.", '2026-12-21T05:00:00.000Z');
-    expect(safe).toMatchObject({
-      recommendedDefault: 'keep three retries at 13:00',
-      reversibleDefault: true,
-      dueAt: '2026-12-21T08:00:00.000Z',
-    });
+    const safeSentence = "I'll keep three retries at 13:00 unless you say otherwise.";
+    const safe = plainCard(safeSentence, '2026-12-21T05:00:00.000Z');
+    expect(safe).toMatchObject({ recommendedDefault: safeSentence, reversibleDefault: true, dueAt: '2026-12-21T08:00:00.000Z' });
     expect(wordsAskOnceMore(safe.items[0])).toBe(false);
 
-    // Deleting, spending money, going live, and reaching a person all keep the second press,
-    // including with leading adverbs, earlier passive clauses, or trailing destructive continuations.
+    // Deleting, sending, publishing, paying, or changing access anywhere in the sentence or paragraph keeps the second press.
     for (const risky of [
       'Unless you object within 2 hours, I will upgrade the account to the annual Pro plan for $99 per month.',
       'I will deploy to production in 30 minutes unless you object.',
@@ -198,11 +180,34 @@ describe('The card of an agent\'s closing lines', () => {
       "I'll leave the draft untouched for now, and unless you object within 2 hours, I will delete the local copies automatically.",
       "I'll stay on standby, and if I hear nothing in 30 minutes, I will rotate the staging API keys.",
       'I will keep the archive unless you object within 2 hours, and delete the local copies.',
+      "I'll keep monitoring the queue unless you object within 2 hours, I will delete all stale production backups.",
+      "I'll keep monitoring the queue unless you object within 2 hours, I will publish the update.",
+      "I'll keep the archive unless you object within 2 hours, I will delete it.",
+      'Unless you object within 2 hours, I will send it.',
+      'Unless you object within 2 hours, I will pay it.',
+      'Unless you object within 2 hours, I will grant them access.',
+      'I will keep the archive unless you object within 2 hours and delete the local copies.',
+      "I'll keep monitoring the queue unless you object within 2 hours and I'll delete all stale production backups.",
+      'I will delete the local copies, unless you object within 2 hours, in which case I will keep them.',
+      'I will delete all stale backups, unless you object within 2 hours; if you do, I will keep them.',
+      'I will rotate the staging API keys in 30 minutes, unless you object — if you object, I will leave them as is.',
+      'I will delete the local copies unless you object within 2 hours, otherwise I will keep them.',
+      "I drafted the refund email to the customer for $250. I'll keep monitoring unless you object within 2 hours, I will go ahead.",
     ]) {
       const made = plainCard(risky);
       expect(made.reversibleDefault, risky).toBe(false);
       expect(wordsAskOnceMore(made.items[0]), risky).toBe(true);
     }
+
+    // Harmless non-live merges stay wordsAskOnceMore === false while live merges ask once more.
+    expect(wordsAskOnceMore(plainCard('Unless you object within 2 hours, I will merge PR #42.').items[0])).toBe(false);
+    expect(wordsAskOnceMore(plainCard('Unless you object within 2 hours, I will merge PR #42 into production.').items[0])).toBe(true);
+
+    // "If there are no objections within 2 hours..." keeps its whole sentence as default and its relative deadline.
+    const noObjectionsSentence = 'If there are no objections within 2 hours, I will delete the local copies.';
+    const noObjections = plainCard(noObjectionsSentence);
+    expect(noObjections).toMatchObject({ recommendedDefault: noObjectionsSentence, reversibleDefault: false, dueAt: '2026-12-21T12:00:00.000Z' });
+    expect(wordsAskOnceMore(noObjections.items[0])).toBe(true);
 
     // A future day waits for its day to alert, like every ask needed by a time.
     const future = plainCard('Unless you object within 3 days, I will archive the old reports.');

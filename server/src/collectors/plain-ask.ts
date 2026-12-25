@@ -42,7 +42,7 @@ interface Part { kind: 'heading' | 'text' | 'item'; raw: string; seen: string }
  * `offers`: more work, if the person likes.
  */
 type Act = 'asks' | 'leave' | 'needs' | 'waits' | 'offers';
-interface Sentence { raw: string; words: string; question: boolean; part: number; act: Act | null; defaultAction: string | null }
+interface Sentence { raw: string; words: string; question: boolean; part: number; act: Act | null; hasDefault: boolean }
 
 /** Longer lines and sentences are data, not words. Reading only this much of them keeps every pattern here fast. */
 const OPENING = 4_000;
@@ -128,7 +128,7 @@ function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
     if (/[\p{L}\p{N}]/u.test(all)) {
       const text = all.length <= LONGEST_SENTENCE ? all : `${all.slice(0, LONGEST_SENTENCE / 2)} ${all.slice(-LONGEST_SENTENCE / 2)}`;
       sentences.push({
-        raw: raw.slice(from, to).trim(), question: QUESTION.test(text), part, act: null, defaultAction: null,
+        raw: raw.slice(from, to).trim(), question: QUESTION.test(text), part, act: null, hasDefault: false,
         words: text.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase(),
       });
     }
@@ -405,30 +405,15 @@ const NOT_CHECKED = /\b(?:haven't|have not|didn't|did not|couldn't|could not) (?
 
 /** The person stops the agent from acting by itself: "unless you object", "unless I hear otherwise", "if nobody objects". */
 const OBJECTION_CLAUSE =
-  '(?:' +
-    '\\bunless (?:' +
-      "you(?:'d| would| do)? (?:object\\b|stop (?:me|us)\\b|tell (?:me|us) (?:not to|otherwise)\\b|say (?:not to|otherwise|no)\\b|prefer otherwise\\b|want (?:otherwise|(?:me|us) to (?:stop|hold|wait))\\b|veto\\b|have (?:an? |any )?objections?\\b|mind\\b|disagree\\b)" +
-      '|(?:i|we) hear (?:otherwise|back|from you)\\b' +
-      '|(?:someone|somebody|anyone|anybody) (?:objects?|stops? (?:me|us)|vetoes?)\\b' +
-      '|there (?:is an? |are (?:any )?)?objections?\\b' +
-    ')' +
-    '|\\bif (?:' +
-      "(?:i|we) (?:hear nothing|(?:don't|do not) hear (?:otherwise|back|from you))\\b" +
-      '|(?:nobody|no one) (?:objects?|stops? (?:me|us)|vetoes?|minds?)\\b' +
-      "|you (?:don't|do not) (?:object|stop (?:me|us)|tell (?:me|us) not to|say otherwise|veto|mind)\\b" +
-      '|there (?:is no|are no) objections?\\b' +
-    ')' +
-  ')';
+  "(?:\\bunless (?:you(?:'d| would| do)? (?:object\\b|stop (?:me|us)\\b|tell (?:me|us) (?:not to|otherwise)\\b|say (?:not to|otherwise|no)\\b|prefer otherwise\\b|want (?:otherwise|(?:me|us) to (?:stop|hold|wait))\\b|veto\\b|have (?:an? |any )?objections?\\b|mind\\b|disagree\\b)|(?:i|we) hear (?:otherwise|back|from you)\\b|(?:someone|somebody|anyone|anybody) (?:objects?|stops? (?:me|us)|vetoes?)\\b|there (?:is an? |are (?:any )?)?objections?\\b)" +
+  "|\\bif (?:(?:i|we) (?:hear nothing|(?:don't|do not) hear (?:otherwise|back|from you))\\b|(?:nobody|no one) (?:objects?|stops? (?:me|us)|vetoes?|minds?)\\b|you (?:don't|do not) (?:object|stop (?:me|us)|tell (?:me|us) not to|say otherwise|veto|mind)\\b|there (?:is no|are no) objections?\\b))";
 /** Positive future commitment by the agent ("I will ...", "I'll ...", "We are going to ..."), never "I won't" / "I will not". */
 const WILL_ACT = "\\b(?:i|we)(?:'ll| will|(?:'m| am|'re| are) going to| plan to| intend to) (?!not\\b)";
-const DEFAULT_ACT = any(
-  `${OBJECTION_CLAUSE}[^.?!]{0,120}${WILL_ACT}`,
-  `${WILL_ACT}[^.?!]{0,160}${OBJECTION_CLAUSE}`,
-);
-const OBJECTION_IN_RAW = new RegExp(OBJECTION_CLAUSE.replaceAll("'", "['’]"), 'i');
-const WILL_IN_RAW = /\b(?:i|we)(?:['’]ll|\s+will|(?:['’]m|\s+am|['’]re|\s+are)\s+going\s+to|\s+plan\s+to|\s+intend\s+to)\s+(?!not\b)/i;
-const CLAUSE_END_BEFORE_OBJ = /(?:[;—–]|[,:]\s*(?:and|so|but|then)?|\b(?:and|so|but|then))\s*$/i;
-const TRAILING_CONTINUATION = /[,;]\s*(?:and|then)\b.+$/i;
+const DEFAULT_ACT = any(`${OBJECTION_CLAUSE}[^.?!]{0,120}${WILL_ACT}`, `${WILL_ACT}[^.?!]{0,160}${OBJECTION_CLAUSE}`);
+
+/** Whether `text` states an action the agent will take unless the person objects. */
+export const isUnlessYouObjectAsk = (text: string): boolean =>
+  DEFAULT_ACT.test(text.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase());
 
 /** A colon separating a lead-in from the first question of several ("I need two answers: Should ...?"), never a clock or URL. */
 const COLON_LEAD = /^((?:[^:?؟:]|:(?=\d|\/))+?)\s*[:：]\s+(\S.*)$/;
@@ -447,40 +432,6 @@ function unmark(raw: string): string {
 function plain(raw: string): string {
   const text = unmark(raw);
   return text.length <= LONGEST_TITLE ? text : text.slice(0, LONGEST_TITLE).replace(/\s+\S*$/, '') + ' …';
-}
-
-/** The last match of a pattern in `text`, or null. */
-function lastMatch(pattern: RegExp, text: string): RegExpExecArray | null {
-  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
-  let found: RegExpExecArray | null = null;
-  for (const match of text.matchAll(global)) found = match;
-  return found;
-}
-
-/** The concrete step an agent says it will take unless the person objects, stripped of the condition and leading "I will". */
-function extractDefaultAction(raw: string): string | null {
-  const text = unmark(raw);
-  const objMatch = OBJECTION_IN_RAW.exec(text);
-  if (!objMatch) return null;
-  const beforeObj = text.slice(0, objMatch.index);
-  const afterObj = text.slice(objMatch.index + objMatch[0].length);
-  const willBefore = lastMatch(WILL_IN_RAW, beforeObj);
-  const willAfter = WILL_IN_RAW.exec(afterObj);
-  const beforeAction = willBefore
-    ? beforeObj.slice(willBefore.index + willBefore[0].length).replace(/[\s,;–—(-]+$/, '').trim()
-    : '';
-  let action = '';
-  if (willAfter && (!beforeAction || CLAUSE_END_BEFORE_OBJ.test(beforeObj))) {
-    action = afterObj.slice(willAfter.index + willAfter[0].length).trim();
-  } else if (beforeAction) {
-    const continuation = TRAILING_CONTINUATION.exec(afterObj)?.[0].trim() ?? '';
-    action = continuation ? `${beforeAction}${continuation}` : beforeAction;
-  } else if (willBefore) {
-    const afterComma = afterObj.indexOf(',');
-    if (afterComma >= 0) action = afterObj.slice(afterComma + 1).trim();
-  }
-  action = action.replace(/[.!\s]+$/, '').trim();
-  return action || null;
 }
 
 function actOf({ words, question }: Sentence, next: string, heading: boolean, before: Act | null): Act | null {
@@ -546,7 +497,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     sentence.act = reported || (look && !order) ? null
       : actOf(sentence, after(at), parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null) ?? (order ? 'asks' : null);
     if (sentence.act !== null && !reported && !REPORTED.test(sentence.words) && DEFAULT_ACT.test(sentence.words)) {
-      sentence.defaultAction = extractDefaultAction(sentence.raw);
+      sentence.hasDefault = true;
     }
   });
 
@@ -569,7 +520,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     if (act === 'waits') return 1;
     if (act !== 'asks' && !(act === 'leave' && isHeldUp(sentence))) return 0;
     // Further up a question that names nobody is part of the report, unless the work stands still.
-    if (!open && part < nearEnd && !(question && (TO_PERSON.test(sentence.words) || LEAVE.test(sentence.words))) && !sentence.defaultAction) return 0;
+    if (!open && part < nearEnd && !(question && (TO_PERSON.test(sentence.words) || LEAVE.test(sentence.words))) && !sentence.hasDefault) return 0;
     if (act === 'leave' && !question) return 1;
     if (act === 'asks' && leadsList(sentence)) return 7;
     return part < end ? 3 : act === 'asks' ? 6 : 5;
@@ -603,50 +554,37 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     } else if (sentence.question) {
       while (isQuestion(sentences[from - 1]) && sentences[from - 1].part === sentence.part) said.unshift(sentences[--from]);
       while (isQuestion(sentences[to + 1]) && sentences[to + 1].part === sentence.part) said.push(sentences[++to]);
-      if (
-        /^(?:\(2\)|2[.)])\s+/.test(unmark(said[0].raw)) &&
-        sentences[from - 1]?.part === sentence.part &&
-        /(?:^|[:;\s])(?:\(1\)|1[.)])\s+/.test(unmark(sentences[from - 1].raw))
-      ) {
-        said.unshift(sentences[--from]);
+      let expandedNumbered = false;
+      const startNum = Number(/^(?:\((\d{1,2})\)|(\d{1,2})[.)])\s+/.exec(unmark(said[0].raw))?.slice(1).find(Boolean) ?? 0);
+      if (startNum >= 2) {
+        const before: Sentence[] = [];
+        for (let expected = startNum - 1, cursor = from; expected >= 1; expected -= 1, cursor -= 1) {
+          const prev = sentences[cursor - 1];
+          const pattern = expected === 1 ? /(?:^|[:;\s])(?:\(1\)|1[.)])\s+/ : new RegExp(`^(?:\\(${expected}\\)|${expected}[.)])\\s+`);
+          if (!prev || prev.part !== sentence.part || !pattern.test(unmark(prev.raw))) break;
+          before.unshift(prev);
+        }
+        if (before.length === startNum - 1) { said.unshift(...before); from -= before.length; expandedNumbered = true; }
       }
       if (/(?:^|[:;\s])(?:\(1\)|1[.)])\s+/.test(unmark(said[0].raw))) {
-        while (sentences[to + 1]?.part === sentence.part) {
-          const nextNum = said.length + 1;
-          const nextPattern = new RegExp(`^(?:\\(${nextNum}\\)|${nextNum}[.)])\\s+`);
-          if (!nextPattern.test(unmark(sentences[to + 1].raw))) break;
-          said.push(sentences[++to]);
+        while (sentences[to + 1]?.part === sentence.part && new RegExp(`^(?:\\(${said.length + 1}\\)|${said.length + 1}[.)])\\s+`).test(unmark(sentences[to + 1].raw))) {
+          said.push(sentences[++to]); expandedNumbered = true;
         }
       }
       const inline = !leadsList(sentence) ? inlineNumbered(said.map(({ raw }) => unmark(raw)).join(' ')) : null;
       if (inline) {
-        const context = inline.lead;
-        const items = inline.parts.map((part, idx): PlainAskItem => ({
-          itemNumber: idx + 1, ask: plain(part), ...(context ? { context } : {}),
-        }));
-        return { ask: inOneLine(inline.parts), items };
-      }
-      if (said.length > 1) {
-        const firstText = unmark(said[0].raw);
-        const leadMatch = COLON_LEAD.exec(firstText);
-        if (
-          leadMatch &&
-          QUESTION.test(leadMatch[2]) &&
-          !COLON_LEAD.test(unmark(said[1].raw)) &&
-          (said[0].act === 'needs' || LEADS_QUESTIONS.test(leadMatch[1].toLowerCase()))
-        ) {
-          const context = worthKeeping(leadMatch[1].trim());
-          const texts = [plain(leadMatch[2]), ...said.slice(1).map(({ raw }) => plain(raw))];
-          const items = texts.map((itemText, idx): PlainAskItem => ({
-            itemNumber: idx + 1, ask: itemText, ...(context ? { context } : {}),
-          }));
-          return { ask: inOneLine(texts), items };
-        }
-        const texts = said.map(({ raw }) => plain(raw));
         return {
-          ask: inOneLine(texts),
-          items: texts.map((itemText, idx): PlainAskItem => ({ itemNumber: idx + 1, ask: itemText })),
+          ask: inOneLine(inline.parts),
+          items: inline.parts.map((part, idx) => ({ itemNumber: idx + 1, ask: plain(part), ...(inline.lead ? { context: inline.lead } : {}) })),
         };
+      }
+      if (said.length > 1 && !expandedNumbered && said.every(isQuestion)) {
+        const leadMatch = COLON_LEAD.exec(unmark(said[0].raw));
+        const hasLead = Boolean(leadMatch && QUESTION.test(leadMatch[2]) && !COLON_LEAD.test(unmark(said[1].raw))
+          && (said[0].act === 'needs' || LEADS_QUESTIONS.test(leadMatch[1].toLowerCase())));
+        const context = hasLead ? worthKeeping(leadMatch![1].trim()) : null;
+        const texts = [plain(hasLead ? leadMatch![2] : said[0].raw), ...said.slice(1).map(({ raw }) => plain(raw))];
+        return { ask: inOneLine(texts), items: texts.map((itemText, idx) => ({ itemNumber: idx + 1, ask: itemText, ...(context ? { context } : {}) })) };
       }
     }
     const ask = inOneLine(said.map(({ raw }) => raw));
@@ -665,9 +603,13 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
       const both = `${lead}${/[.!?…。！？؟]["'”’»)\]]*$/.test(lead) ? '' : '.'} ${ask}`;
       if (both.length <= 120) headline = both;
     }
-    return sentence.defaultAction
-      ? { ask: headline, items: [{ itemNumber: 1, ask: headline, defaultAction: sentence.defaultAction }] }
-      : { ask: headline };
+    if (sentence.hasDefault) {
+      const whole = unmark(sentence.raw);
+      const rest = sentences.filter((other) => other.part === sentence.part && other !== sentence && !(headline !== ask && other === above))
+        .map((other) => unmark(other.raw)).filter(Boolean).join(' ');
+      return { ask: headline, items: [{ itemNumber: 1, ask: headline === ask ? whole : headline, ...(rest ? { context: rest } : {}), defaultAction: whole }] };
+    }
+    return { ask: headline };
   };
 
   let best: Sentence | null = null;
@@ -683,14 +625,13 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
       .find(({ act, part }) => (act === null || act === 'offers') && !(leadsList(sentence) && blocks[part] === blocks[sentence.part]));
     return TO_PERSON.test(sentence.words) ? !next || !BY_ITSELF.test(next.words) : !next && !TO_ITSELF.test(sentence.words);
   };
-  if (best) {
-    const { ask, items } = pointsOf(best);
-    return { ask, offer: false, sure: isSure(best), ...(items ? { items } : {}) };
-  }
+  const result = (sentence: Sentence, offer: boolean): PlainAsk => {
+    const { ask, items } = pointsOf(sentence);
+    return { ask, offer, sure: !offer && isSure(sentence), ...(items ? { items } : {}) };
+  };
+  if (best) return result(best, false);
 
   const offer = sentences.findLast(({ act, question, words, part }) => part >= nearEnd
     && (act === 'leave' ? question || GO.test(words) || /\byou\b/.test(words) : act === 'offers' && question && part >= end));
-  if (!offer) return null;
-  const { ask, items } = pointsOf(offer);
-  return { ask, offer: true, sure: false, ...(items ? { items } : {}) };
+  return offer ? result(offer, true) : null;
 }

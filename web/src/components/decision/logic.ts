@@ -407,8 +407,8 @@ function describeItem(
     const says = choiceWords(row, { choice, awaitOperator: choice === 'approve' && sensitive });
     row.presses.push({ choice, label: choiceLabel(choice, row), says, ...(unsure ? { once: 'unsure' as const } : unread && { unread }) });
   };
-  // Nobody can tell what an earlier message holds that the ask only points at.
-  const unsure = !sensitive && (pointsBack || (item.onceMore ?? (hasDefault && !reversible)));
+  // Nobody can tell what an earlier message holds that the ask only points at, and onceMore: false never clears !reversible.
+  const unsure = !sensitive && (pointsBack || Boolean(item.onceMore) || (hasDefault && !reversible));
   if (own && !isOwnPlan(row)) press('default', !own.rests);
   else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
   // Whatever names something to do has "Done". Where a yes would fit too, nobody knows whose step it is, and the agent may

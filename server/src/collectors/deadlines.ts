@@ -119,7 +119,7 @@ const RELATIVE_POLICY_CLAUSE =
   /\b(?:ttl|time[- ]?to[- ]?live|retention|expir(?:e|es|ing|ation)|timeout|time[- ]?out|retr(?:y|ies|ying)|cooldown|rate[- ]?limit|grace\s+period)\b/i;
 /** Countdown cues that tie a relative duration to an agent default action or an explicit answer deadline. */
 const RELATIVE_OBJECTION_CUE =
-  /\b(?:unless|otherwise|if\s+(?:(?:i|we)\s+(?:hear\s+nothing|(?:don['’]?t|do\s+not)\s+hear)|(?:nobody|no\s+one)\s+objects?|you\s+(?:don['’]?t|do\s+not)\s+(?:object|stop|veto)))\b/i;
+  /\b(?:unless|otherwise|if\s+(?:(?:i|we)\s+(?:hear\s+nothing|(?:don['’]?t|do\s+not)\s+hear)|(?:nobody|no\s+one)\s+(?:objects?|stops?\s+(?:me|us)|vetoes?|minds?)|you\s+(?:don['’]?t|do\s+not)\s+(?:object|stop(?:\s+(?:me|us))?|tell\s+(?:me|us)\s+not\s+to|say\s+otherwise|veto|mind)|there\s+(?:is|are)\s+no\s+objections?))\b/i;
 const RELATIVE_FUTURE_ACT =
   /\b(?:i|we)(?:['’]ll|\s+will|\s+plan\s+to|\s+intend\s+to|(?:['’]m|\s+am|['’]re|\s+are)\s+going\s+to)\s+(?!not\b)/i;
 const RELATIVE_REQUEST_CUE =

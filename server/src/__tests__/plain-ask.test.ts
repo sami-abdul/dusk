@@ -169,57 +169,64 @@ describe('What an agent asks in plain words', () => {
     expect([10, 100, 1_000].map((times) => readPlainAsk(told.repeat(times) + 'Should I go on?')?.ask.endsWith('Should I go on?'))).toEqual([true, true, true]);
   });
 
-  it('finds an agent that will act unless the person objects, and extracts its default action', () => {
-    const archive = readPlainAsk(
-      'I found 14 log files older than 30 days. Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.'
-    );
+  it('finds an agent that will act unless the person objects, keeping the whole sentence as its default', () => {
+    const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
+    const archive = readPlainAsk(`I found 14 log files older than 30 days. ${archiveSentence}`);
     expect(archive).toEqual({
-      ask: 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.',
+      ask: archiveSentence,
       offer: false,
       sure: true,
       items: [{
         itemNumber: 1,
-        ask: 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.',
-        defaultAction: 'archive them to cold storage and delete the local copies automatically',
+        ask: archiveSentence,
+        context: 'I found 14 log files older than 30 days.',
+        defaultAction: archiveSentence,
       }],
     });
 
-    const rotate = readPlainAsk('I will rotate the staging API keys in 30 minutes unless you object first.');
-    expect(rotate).toEqual({
-      ask: 'I will rotate the staging API keys in 30 minutes unless you object first.',
+    const rotateSentence = 'I will rotate the staging API keys in 30 minutes unless you object first.';
+    expect(readPlainAsk(rotateSentence)).toEqual({
+      ask: rotateSentence,
       offer: false,
       sure: true,
-      items: [{
-        itemNumber: 1,
-        ask: 'I will rotate the staging API keys in 30 minutes unless you object first.',
-        defaultAction: 'rotate the staging API keys in 30 minutes',
-      }],
+      items: [{ itemNumber: 1, ask: rotateSentence, defaultAction: rotateSentence }],
     });
 
-    const variants = [
-      ["I'll keep three retries at 13:00 unless you say otherwise.", 'keep three retries at 13:00'],
-      ['Unless you stop me within 30 minutes, I will merge the release branch.', 'merge the release branch'],
-      ['I will prune the stale snapshots in 1 hour unless you tell me not to.', 'prune the stale snapshots in 1 hour'],
-      ['Unless you veto this within 2 hours, I will publish the update.', 'publish the update'],
-      ['I will ship the patch at 18:00 unless I hear otherwise.', 'ship the patch at 18:00'],
-      ['Unless I hear from you within 2 hours, I will archive them to cold storage and delete the local copies.', 'archive them to cold storage and delete the local copies'],
-      ['Unless I hear back within 2 hours, I will archive the old reports.', 'archive the old reports'],
-      ['I will rotate the staging API keys in 30 minutes (unless you object first).', 'rotate the staging API keys in 30 minutes'],
-      ["I'll keep monitoring the queue; unless you object within 2 hours, I will delete all stale production backups.", 'delete all stale production backups'],
-      ["I'll leave the draft untouched for now, and unless you object within 2 hours, I will delete the local copies automatically.", 'delete the local copies automatically'],
-      ["I'll stay on standby, and if I hear nothing in 30 minutes, I will rotate the staging API keys.", 'rotate the staging API keys'],
-      ["I'll be offline for an hour, so unless you object within 2 hours, I will archive them to cold storage and delete the local copies.", 'archive them to cold storage and delete the local copies'],
-      ['I will keep the archive unless you object within 2 hours, and delete the local copies.', 'keep the archive, and delete the local copies'],
-      ['If I hear nothing within 2 hours, I will archive the old reports.', 'archive the old reports'],
-      ['I will rotate the keys in 30 minutes if I hear nothing.', 'rotate the keys in 30 minutes'],
-      ['If nobody objects in 30 minutes, I will restart the worker.', 'restart the worker'],
-      ['I will archive the temp files in 1 hour if nobody objects.', 'archive the temp files in 1 hour'],
-    ] as const;
-    for (const [text, expectedDefault] of variants) {
-      expect(readPlainAsk(text), text).toMatchObject({
+    for (const text of [
+      "I'll keep three retries at 13:00 unless you say otherwise.",
+      'Unless you stop me within 30 minutes, I will merge the release branch.',
+      'I will prune the stale snapshots in 1 hour unless you tell me not to.',
+      'Unless you veto this within 2 hours, I will publish the update.',
+      'I will ship the patch at 18:00 unless I hear otherwise.',
+      'Unless I hear from you within 2 hours, I will archive them to cold storage and delete the local copies.',
+      'Unless I hear back within 2 hours, I will archive the old reports.',
+      'I will rotate the staging API keys in 30 minutes (unless you object first).',
+      "I'll keep monitoring the queue; unless you object within 2 hours, I will delete all stale production backups.",
+      "I'll leave the draft untouched for now, and unless you object within 2 hours, I will delete the local copies automatically.",
+      "I'll stay on standby, and if I hear nothing in 30 minutes, I will rotate the staging API keys.",
+      "I'll be offline for an hour, so unless you object within 2 hours, I will archive them to cold storage and delete the local copies.",
+      'I will keep the archive unless you object within 2 hours, and delete the local copies.',
+      'If I hear nothing within 2 hours, I will archive the old reports.',
+      'I will rotate the keys in 30 minutes if I hear nothing.',
+      'If nobody objects in 30 minutes, I will restart the worker.',
+      'I will archive the temp files in 1 hour if nobody objects.',
+      "I'll keep monitoring the queue unless you object within 2 hours, I will delete all stale production backups.",
+      "I'll keep monitoring the queue unless you object within 2 hours, I will publish the update.",
+      "I'll keep the archive unless you object within 2 hours, I will delete it.",
+      'I will keep the archive unless you object within 2 hours and delete the local copies.',
+      "I'll keep monitoring the queue unless you object within 2 hours and I'll delete all stale production backups.",
+      'I will keep the archive unless you object and tell me otherwise.',
+      'I will delete the local copies, unless you object within 2 hours, in which case I will keep them.',
+      'I will delete all stale backups, unless you object within 2 hours; if you do, I will keep them.',
+      'I will rotate the staging API keys in 30 minutes, unless you object — if you object, I will leave them as is.',
+      'I will delete the local copies unless you object within 2 hours, otherwise I will keep them.',
+      'I will delete the local copies unless you object within 2 hours and I will keep the remote archive.',
+    ]) {
+      expect(readPlainAsk(text), text).toEqual({
+        ask: text,
         offer: false,
         sure: true,
-        items: [{ itemNumber: 1, defaultAction: expectedDefault }],
+        items: [{ itemNumber: 1, ask: text, defaultAction: text }],
       });
     }
 
@@ -271,9 +278,13 @@ describe('What an agent asks in plain words', () => {
       'Which approach should I take: (1) keep the current cache, (2) disable caching?',
       'Which deployment slot do you prefer: 1. Staging; 2. Production?',
       'Should I pick 1. rollback or 2. forward fix?',
+      'Which deployment slot do you prefer: 1. Staging. 2. Production?',
+      'Should I use one of these: 1. Rollback. 2. Forward fix?',
+      'Which deployment slot do you prefer: 1. Staging. 2. Production. 3. Canary?',
     ]) {
       const parsed = readPlainAsk(singleChoice);
       expect(parsed, singleChoice).not.toBeNull();
+      expect(parsed?.ask, singleChoice).toBe(singleChoice);
       expect(parsed?.items, singleChoice).toBeUndefined();
     }
     expect(inlineNumbered('Pick 1. rollback or 2. forward fix.')).toBeNull();

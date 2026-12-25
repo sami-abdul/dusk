@@ -7,7 +7,7 @@ When an agent does not write closing lines (`NEEDS YOU` / `Needs operator:` / `D
 
 ## What Changes
 
-- Recognize default-action asks in `readPlainAsk` where the agent states it will act unless the person objects or says otherwise (`object`, `stop me`, `tell me not to`, `veto`, `say otherwise`, `hear otherwise`, `hear nothing`, `nobody objects`), in either clause order, and extract the agent's planned action as the item's `defaultAction`.
+- Recognize default-action asks in `readPlainAsk` where the agent states it will act unless the person objects or says otherwise (`object`, `stop me`, `tell me not to`, `veto`, `say otherwise`, `hear otherwise`, `hear nothing`, `nobody objects`), in either clause order, keeping the agent's own sentence whole as `defaultAction` and the rest of its paragraph as `context`.
 - Keep non-asks (`"The deploy fails unless you set the token."`, `"It retries by itself unless you turn that off."`, `"I won't touch it unless you ask."`) returning no ask.
 - Support relative forward durations (`within <N> <unit>`, `in <N> <unit>`) in `deadlines.ts`, anchored to when the message finished (`finishedAt`), formatted so `when-needed.ts`, the UI chip, and `alert-days.ts` treat them as timed deadlines that alert like every time-bound ask.
 - Keep `isPlainQuestion` in `@dusk/shared` returning `true` for first-person agent default-action statements (`"Unless you object ..., I will ..."`, `"I will ... unless ..."`) so the card offers `"Approve default"` (with second-press confirmation when destructive, costly, live, or reaching a person), own words, and `"Not now"`, without a misleading `"Done"` button.
@@ -25,6 +25,6 @@ When an agent does not write closing lines (`NEEDS YOU` / `Needs operator:` / `D
 
 - `packages/shared/src/decision-policy.ts`: exclude first-person future agent commitments (`unless ..., I will ...` / `I will ...`) from `"Done"` in `isPlainQuestion`
 - `server/src/collectors/deadlines.ts`: parse relative forward durations (`within`/`in` minutes, hours, days) anchored to `anchorIso`
-- `server/src/collectors/plain-ask.ts` and `closing-lines.ts`: detect default-action unless-you-object asks, narrow `WAITS` against `"unless you ask"`, collect all inline questions in one paragraph (numbered and unnumbered), and expose structured `items` on `PlainAsk`
-- `server/src/collectors/closing-card.ts`, `t3.ts`, `asks/compare.ts`, and `t3-host/linked-cards.ts`, `asks.ts`, `passing-asks.ts`: pass `PlainAsk.items` and `finishedAt` through `plainLines` and `readPlainQuestion`
+- `server/src/collectors/plain-ask.ts` and `closing-lines.ts`: detect default-action unless-you-object asks (keeping the whole sentence as `defaultAction` and the rest of its paragraph as `context`), narrow `WAITS` against `"unless you ask"`, collect all inline questions in one paragraph (numbered and unnumbered), and expose structured `items` on `PlainAsk`
+- `server/src/collectors/closing-card.ts`, `t3.ts`, `services/decisions.ts`, `asks/compare.ts`, `web/src/components/decision/logic.ts`, and `t3-host/linked-cards.ts`, `asks.ts`, `passing-asks.ts`: judge whole-sentence + paragraph reversibility consistently without clearing `!reversible` via `onceMore: false`, and pass `PlainAsk.items` and `finishedAt` through `plainLines` and `readPlainQuestion`
 - `server/src/__tests__/`: unit and card tests for every sentence and edge case, plus 184-endings regression check

@@ -169,6 +169,11 @@ describe('"Done" on whatever names something to do', () => {
     'In 30 minutes, I will rotate the staging API keys unless you object.',
     'Within 2 hours, I will archive them and delete the local copies unless you object.',
     "Found 14 stale logs. I'll merge unless you object.",
+    "Found 14 logs. I'll go if no one minds.",
+    "Found 14 logs. I'll go if nobody stops me.",
+    "Found 14 logs. I'll go if there are no objections.",
+    "Found 14 logs. I'll go if you don't mind.",
+    "Found 14 logs. I'll go if you don't tell me not to.",
   ])('does not stand on "%s"', (ask) => {
     expect(isPlainQuestion(ask)).toBe(true);
   });

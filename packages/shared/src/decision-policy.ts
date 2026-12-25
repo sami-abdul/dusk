@@ -440,7 +440,7 @@ const SAY_OR_CHOOSE_FIRST_STEP_RE = /^(?:say|reply|answer|tell|choose|pick|selec
 const AGENT_FUTURE_COMMITMENT_RE =
   /^(?:i|we)(?:['’]ll|\s+(?:will|shall|plan\s+to|intend\s+to)|(?:['’]m|\s+am|['’]re|\s+are)\s+going\s+to)(?!\s+(?:still\s+|also\s+)?(?:need|want)\s+you\s+to\b)\b/i;
 const UNLESS_AGENT_COMMITMENT_RE =
-  /\b(?:unless|if\s+(?:(?:i|we)\s+(?:hear\s+nothing|(?:don['’]?t|do\s+not)\s+hear)|(?:nobody|no\s+one)\s+objects?|you\s+(?:don['’]?t|do\s+not)\s+(?:object|stop|veto)))\b/i;
+  /\b(?:unless|if\s+(?:(?:i|we)\s+(?:hear\s+nothing|(?:don['’]?t|do\s+not)\s+hear)|(?:nobody|no\s+one)\s+(?:objects?|stops?\s+(?:me|us)|vetoes?|minds?)|you\s+(?:don['’]?t|do\s+not)\s+(?:object|stop(?:\s+(?:me|us))?|tell\s+(?:me|us)\s+not\s+to|say\s+otherwise|veto|mind)|there\s+(?:is|are)\s+no\s+objections?))\b/i;
 
 function stripAskLeadIn(sentence: string): string {
   let rest = sentence.trim().replace(/^[\s>*#_`-]+/, '');
