@@ -4,7 +4,8 @@ import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loade
 import { AgentWorkingRow } from '@/components/chat/AgentWorkingRow';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { draftIdsOf, isCut, needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
+import { clipLine, draftIdsOf, isCut, needsReplyContext, RUN_STOPPED, type DraftLaterActivity } from '@dusk/shared';
+import { isMessageCard } from '@dusk/shared/card-requests';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { CardDrafts } from '@/components/comms/CardDrafts';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
@@ -16,16 +17,22 @@ import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
 import { useAnswersOnTheirWay, useOutbox } from '@/components/composer/useOutbox';
+import { useSendAtOnce } from '@/components/composer/useSendAtOnce';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
+import { MachineAway, useMachineAway } from '@/components/environments/MachineAway';
 import {
   answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf, type CameAs,
 } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
-import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
-import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
+import { SideCardHead } from '@/components/inbox/SideCardHead';
+import { fieldIn, fieldKeeper, footIn, placeKeeper, showSent, whatIsAsked } from '@/components/inbox/place-keeper';
+import { askedNow, hasMultipleDecisionAsksInPlay, holdsWork } from '@/components/decision/logic';
+import { KeptLine } from '@/components/decision/MovedLine';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { useSteadyAsk } from '@/components/decision/useSteadyAsk';
+import { AnswerInComms } from '@/components/inbox/AnswerInComms';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
@@ -34,10 +41,14 @@ import { leftBehind } from '@/components/inbox/unsent';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { Menu, MenuContent } from '@/components/Menu';
+import { AlongWithWords } from '@/components/request/AlongWithWords';
+import { withCard, withOwnWords } from '@/components/request/request-chat';
+import { useAgentStart } from '@/components/request/useAgentStart';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { FilesOn } from '@/components/rich/RichContent';
-import { stripClosingBlock, stripDraftBlocks } from '@/components/rich/text';
+import { askWords, stripDraftBlocks } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
@@ -51,13 +62,15 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
-import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
-import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
+import { ApiError, api, failureText, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
+import { cardFace, cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { moveCards, prioritizeCard } from '@/lib/card-moves';
+import { agentState, askedOn, asksNothing } from '@/lib/card-request';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { closedReason, doneLabel } from '@/lib/closed-reason';
+import { closedReason, doneLabel, isOverInT3 } from '@/lib/closed-reason';
 import {
   clearScopedDraft,
+  getStagedCardAttachments,
   readScopedDraft,
   scopedDraftKey,
   sha256Hex,
@@ -68,11 +81,12 @@ import { draftsOfCard } from '@/lib/comms-people';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
-import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
+import { askOf, isHeld, outgoing, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
-import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
-import { getUrgencyLevel } from '@/lib/urgency';
+import { unlessKept, useReading, useStaysFor } from '@/lib/still-open';
+import type { DashboardSnapshot, InboxCard, Priority, RunFailure, ThreadMessageItem, TrackerItem } from '@/lib/types';
+import { getUrgencyLevel, goesOnByItself } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
 
@@ -89,7 +103,7 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
   const operator =
     isOperatorTurn(item) ||
     (item.role === 'user' && item.createdBy === null && item.deliveryState === 'queued');
-  return {
+  return withOwnWords({
     id: item.id,
     side: operator ? 'out' : 'in',
     sender: operator ? 'You' : item.role === 'assistant' ? 'Agent' : 'System',
@@ -97,44 +111,40 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
     text: item.text,
     truncated: item.truncated,
     delivery: operator ? (item.deliveryState === 'queued' ? 'queued' : 'read') : undefined,
-  };
+  });
 }
 
 /**
  * The conversation as the detail pane shows it: the thread's recent messages with the ask
  * marked, or the ask alone from the card when the thread cannot be read. The ask is found by
- * its message id, then by the nearest agent message in time, and its closing status block is
- * dropped because the decision list below already carries it. The drafts that a draft card shows
- * by themselves (`shownDrafts`) are dropped too. `draftText` is one with a bubble after the ask.
+ * its message id, then by the nearest agent message in time. Its closing lines are left out when the
+ * list of decisions (`listed`) says all of them. The drafts that a draft card shows by themselves
+ * (`shownDrafts`) are dropped too. `draftText` is one with a bubble after the ask.
  *
- * The card of a paired machine (`linked`) names no message for what T3 asks by itself or a run that
- * failed, and is then found by its words. An answer to it is for the words of the card, so its ask says
- * those, whatever the thread says by now. Without a decision list (`listed`) its closing block stays.
+ * The card of a paired machine (`linked`) names no message for what T3 asks or says by itself, such as that a
+ * run failed, and those words stand on their own. An answer to it is for the words of the card, so its ask says
+ * those, whatever the thread says by now.
  *
- * What T3 itself asks (`inT3`) is no message of the agent, so it always stands on its own.
+ * What T3 itself asks (`inT3`) is no message of the agent, so it always stands on its own. A card without a thread is
+ * not from an agent, and names who it is `from`.
  */
 export function buildCardChat(
   card: Pick<InboxCard, 'id' | 'askMessageId' | 'askCreatedAt' | 'body' | 'summary' | 'kind'>,
   items: ThreadMessageItem[],
   opts: {
     askFullText?: string | null; draftText?: string | null; shownDrafts?: readonly string[];
-    linked?: boolean; listed?: boolean; inT3?: boolean;
+    linked?: boolean; listed?: InboxCard['items']; inT3?: boolean; from?: string;
   } = {}
 ): ChatMessage[] {
   const out = items.map(toChatMessage);
   const showsDraft = card.kind === 'outbound_draft' && typeof opts.draftText === 'string';
   const askText = (raw: string) => {
     const shown = opts.shownDrafts ?? [];
-    const rest = stripDraftBlocks(opts.linked && !opts.listed ? raw : stripClosingBlock(raw), shown);
-    // A closing-block-only message has no prose above NEEDS YOU; keep the raw/summary text so
-    // the ask bubble never renders empty.
-    return rest.trim() ? rest : stripDraftBlocks(raw.trim() || card.summary.trim(), shown);
+    const text = stripDraftBlocks(askWords(raw, opts.listed ?? []), shown);
+    // An ask that is nothing but its closing lines keeps them, so the bubble is never empty.
+    return text.trim() ? text : stripDraftBlocks(raw.trim() || card.summary.trim(), shown);
   };
-  let askIndex = card.askMessageId
-    ? items.findIndex((m) => m.id === card.askMessageId)
-    : opts.linked
-      ? items.findLastIndex((m) => m.role === 'assistant' && m.text === card.body?.trim())
-      : -1;
+  let askIndex = card.askMessageId ? items.findIndex((m) => m.id === card.askMessageId) : -1;
   // Only fall back to timestamp proximity when the card has no known askMessageId. When an
   // askMessageId is known but pushed off the first history page by newer progress notes, never
   // hijack an unrelated progress note as the ask — fall through to the stored ask body instead.
@@ -163,13 +173,16 @@ export function buildCardChat(
       truncated: opts.askFullText ? false : source.truncated,
     };
   } else {
+    // Why a run failed is T3's own word. Cards that closed before they said why have the last words of the thread.
+    const fromT3 = opts.linked && card.kind === 'failed_run' && !card.askMessageId && card.body?.startsWith(RUN_STOPPED);
     const ask: ChatMessage = {
       id: `ask:${card.id}`,
       bubble,
       side: 'in',
-      sender: 'Agent',
+      sender: fromT3 ? 'T3' : opts.from ?? 'Agent',
       sentAt: card.askCreatedAt,
       text: askText(card.body?.trim() ? card.body : card.summary),
+      asWritten: fromT3,
       variant: 'ask',
     };
     const askAt = Date.parse(card.askCreatedAt);
@@ -189,6 +202,14 @@ export function buildCardChat(
     });
   }
   return out;
+}
+
+/** When the limit that stopped a run ends, and whether the agent goes on by itself then. */
+function limitLine({ limitEndsAt, goesOn }: RunFailure, nowMs: number): string | null {
+  if (!limitEndsAt) return null;
+  const at = formatLocalTime(limitEndsAt);
+  if (Date.parse(limitEndsAt) <= nowMs) return `The limit ended on ${at}.`;
+  return goesOn ? `T3 has the agent go on by itself on ${at}, when the limit ends.` : `The limit ends on ${at}.`;
 }
 
 export interface CardDetailProps {
@@ -218,13 +239,18 @@ export interface CardDetailProps {
   onOpenConnectors?: (toolId: string) => void;
   /** Opens another card, in its tab. */
   onOpenCard?: (id: string) => void;
+  /** It stands in a narrow column beside a list, such as the panel of a workstream, whatever the window has room for. */
+  side?: boolean;
+  /** Which of several it is, such as "2 of 5". It stands first under the name. */
+  count?: string | null;
 }
 
 /**
  * One card, as three stacked rows that never overlap: a responsive header with the card's actions,
  * the conversation with the ask opened in full, and a dock with the decisions and the reply
- * field. On a phone the decisions stand in the conversation, and the dock keeps the reply field
- * with the answers that are ready. Mount it with `key={card.id}` so each card starts from its own state.
+ * field. On a phone and in a narrow column (`side`) the decisions stand in the conversation, and the
+ * dock keeps the reply field with the answers that are ready. Mount it with `key={card.id}` so each
+ * card starts from its own state.
  */
 export function CardDetail({
   card,
@@ -246,31 +272,44 @@ export function CardDetail({
   onOpenComms,
   onOpenConnectors,
   onOpenCard,
+  side = false,
+  count = null,
 }: CardDetailProps) {
   const open = card.status === 'open';
+  const face = cardFace(card);
+  /** What an answer is for: the ask of the card, or on one that went to an agent what that agent asks. */
+  const asked = useMemo(() => askedOn(card), [card]);
+  const { request } = card;
   const newer = useMemo(() => newerInThread(snapshot.cards, card), [snapshot.cards, card]);
   /** The paired machine that brings the card. Null for a card that this computer reads by itself. */
-  const source = (card.metadata.environment as Source | undefined) ?? null;
+  const source = (asked.metadata.environment as Source | undefined) ?? null;
   const { environmentName, stale = false } = card as Partial<Source>;
+  const away = useMachineAway(card);
   const phone = usePhoneLayout();
+  /** There is little room, so what it asks for stands in the conversation, after the question, and the rest of its actions behind "More". */
+  const tight = phone || side;
   const touch = useFinger();
+  // Only an agent that asks can need a tool, and one that asks about a pull request is on GitHub already.
+  const mayNudge = open && face.agent && !asksNothing(card) && asked.kind !== 'pr_review';
   const nudge = useMemo(
     () =>
-      open && connectorNudges && onOpenConnectors && card.kind !== 'linked_item'
-        ? connectorNudges.match([card.title, card.summary, card.body, ...card.items.map((item) => item.ask)].join('\n'))
+      mayNudge && connectorNudges && onOpenConnectors
+        ? connectorNudges.match([asked.title, asked.summary, asked.body, ...asked.items.map((item) => item.ask)].join('\n'))
         : null,
-    [open, connectorNudges, onOpenConnectors, card.kind, card.title, card.summary, card.body, card.items]
+    [mayNudge, connectorNudges, onOpenConnectors, asked.title, asked.summary, asked.body, asked.items]
   );
   const level = getUrgencyLevel(card, nowMs);
   const actions = useActionFeedback();
   const online = useCanReach();
   const toastLink = useMemo(() => cardToastRef(card), [card]);
-  const question = questionOf(card);
+  const question = questionOf(asked);
   /** What T3 itself asks is no message of the agent. While it waits the agent does not work, and it takes no message. */
-  const inT3 = asksInT3(card);
-  const waits = open && inT3;
-  const signIn = signInOf(card);
-  const approval = useMemo(() => (card.metadata.environment ? null : parseT3Approval(card.metadata)), [card.metadata]);
+  const inT3 = asksInT3(asked);
+  const waits = inT3 && (open || card.status === 'snoozed');
+  const signIn = signInOf(asked);
+  /** Whether what T3 asks has its form in the conversation. */
+  const hasForm = Boolean(question || signIn?.form);
+  const approval = useMemo(() => (asked.metadata.environment ? null : parseT3Approval(asked.metadata)), [asked.metadata]);
   const snapshotActiveRun = useMemo(() => {
     if (!card.threadId) return null;
     return (
@@ -281,7 +320,8 @@ export function CardDetail({
   }, [card.threadId, snapshot.activeRunsByThread, snapshot.workstreams]);
   /** The messages that T3 has and the conversation does not show yet. */
   const unseen = useArrived().filter(({ cardId }) => cardId === card.id).length;
-  const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null, {
+  // Nothing can be read of a thread that T3 is only about to make.
+  const timeline = useThreadTimeline(request?.state === 'starting' ? null : card.threadId, asked.askMessageId ?? null, {
     snapshotActiveRun,
     awaitingReply: unseen > 0,
   });
@@ -296,8 +336,23 @@ export function CardDetail({
     // While the machine is away the reads fail, and the page says why. As soon as it is back they work again.
     void refreshTimeline();
   }, [stale, refreshTimeline]);
-  const decision = useDecisionDraft(useAnswersOnTheirWay(card));
-  const outbox = useOutbox(card, decision);
+  const atWork = useRef<(waits: boolean) => boolean>(() => false);
+  const atQuestions = useRef<() => boolean>(() => false);
+  const { ask, reads } = useSteadyAsk(asked, atWork);
+  const decision = useDecisionDraft(useAnswersOnTheirWay(ask));
+  const mine = useOutgoing().filter(({ cardId }) => cardId === card.id);
+  const onItsWay = mine.some((one) => !isHeld(one, mine));
+  // ── Tracker triage rows ride under the ask ──
+  const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
+  const files = (getStagedCardAttachments(card.id)?.files.length ?? 0) > 0;
+  const suggested = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
+  /** The words that start an agent, from the press until T3 has them. More words then go to the same agent. */
+  const starting = mine.find(({ request, stopped }) => !stopped && request.to === 'reply' && request.options.start);
+  const agentStart = starting ? null : suggested;
+  const outbox = useOutbox(asked, decision, {
+    card, start: agentStart?.start ?? undefined, machine: agentStart?.elsewhere,
+    tasks: asksNothing(card) && linkedTrackers.length ? linkedTrackers.map(({ id }) => id) : undefined,
+  });
   const detailRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<PromptComposerHandle | null>(null);
   const answersRef = useRef<HTMLDivElement | null>(null);
@@ -308,6 +363,10 @@ export function CardDetail({
       notifyEditableContainerUnmounting(node);
     };
   }, []);
+
+  // A refused answer shows the questions as they are now. While the place of the buttons waits, nothing there can change under a hand.
+  atWork.current = (waits) => !outgoing().some(({ cardId, stopped }) => cardId === card.id && stopped) &&
+    (decision.draft.reopened.length > 0 || Object.values(decision.draft.rows).some(holdsWork) || (!waits && atQuestions.current()));
 
   const siblingAskSummaries = useMemo(() => {
     if (!card.threadId) return [];
@@ -324,11 +383,14 @@ export function CardDetail({
   }, [card.id, card.threadId, snapshot.cards]);
 
   const reply = useCardReply({
-    card,
+    card: asked,
+    shown: ask,
     decision,
     send: outbox.send,
-    includeAskContext: Boolean(card.threadId) && needsReplyContext(
-      card,
+    problem: starting ? null : agentStart?.problem,
+    startIsNews: agentStart?.isNews,
+    includeAskContext: Boolean(card.threadId) && !asksNothing(card) && needsReplyContext(
+      asked,
       hasMultipleDecisionAsksInPlay(decision.rows, decision.selections) ||
         siblingAskSummaries.length > 0,
       // The server does not look at the conversation of a linked card for this.
@@ -338,15 +400,14 @@ export function CardDetail({
     lanes: snapshot.lanes && !source,
     came,
   });
-  const mine = useOutgoing().filter(({ cardId }) => cardId === card.id);
-  const onItsWay = mine.some((one) => !isHeld(one, mine));
   /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
-  const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(card)) : undefined;
+  const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(asked)) : undefined;
   const edit = (id: string) => {
     // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
     flushSync(() => outbox.edit(id, reply));
     composerRef.current?.focus();
   };
+  const { sendAtOnce, sendBox, gone, standing } = useSendAtOnce(asked, reply, decision.selections);
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
@@ -446,24 +507,21 @@ export function CardDetail({
     }
   }, [draftStorageKey, originalDraftHash, originalDraft]);
 
-  // ── Tracker triage rows ride under the ask ──
-  const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
-
-  const elsewhere = answeredElsewhere(card, decision.dirty);
-  const showDecisions = !elsewhere && listsDecisions(card, snapshot.trackers);
+  const elsewhere = answeredElsewhere(asked, decision.dirty);
+  const showDecisions = !elsewhere && listsDecisions(asked);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
   const [askFull, setAskFull] = useState<{ id: string; words: string; text: string } | null>(null);
   const [askFullFailedId, setAskFullFailedId] = useState<string | null>(null);
   const [askFullRetryNonce, setAskFullRetryNonce] = useState(0);
-  const askItem = card.askMessageId ? timeline.messages.find((m) => m.id === card.askMessageId) : undefined;
+  const askItem = asked.askMessageId ? timeline.messages.find((m) => m.id === asked.askMessageId) : undefined;
   const { loadMessage } = timeline;
   // An answer to a linked card is for all the words its card stands for. The agent can change them in place, also in the
   // middle, which such a card leaves out of a very long ask and names by a hash.
   const linked = source !== null;
-  const askWords = source?.textHash ?? card.body;
+  const askWords = source?.textHash ?? asked.body;
   const askCut = Boolean(askItem && (linked ? source.textHash : askItem.truncated));
-  const askFullText = askFull && askFull.id === card.askMessageId && askFull.words === askWords ? askFull.text : null;
+  const askFullText = askFull && askFull.id === asked.askMessageId && askFull.words === askWords ? askFull.text : null;
   useEffect(() => {
     if (!askItem || !askCut || askFullText !== null) return;
     let live = true;
@@ -486,21 +544,31 @@ export function CardDetail({
 
   // T3 keeps the answer to its question as a message of the person too. The card says the same at the question itself.
   const answerId = question?.told?.length ? `async-answer:${question.requestId}` : null;
-  const chat = useMemo(
-    () =>
-      buildCardChat(card, timeline.messages.filter((message) => message.id !== answerId), {
-        askFullText,
-        draftText: isDraftCard && !listed ? draftText : null,
-        shownDrafts: listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
-        linked,
-        listed: showDecisions,
-        inT3,
-      }),
-    [card, timeline.messages, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]
+  const { earlier } = timeline;
+  /** The first words are on their way from this browser, and stand below the conversation until T3 has them. */
+  const firstOnItsWay = starting !== undefined && starting.id === request?.press;
+  const chat = useMemo(() => {
+    const messages = timeline.messages.filter((message) => message.id !== answerId);
+    const talk = asksNothing(card) ? messages.map(toChatMessage) : buildCardChat(asked, messages, {
+      askFullText,
+      draftText: isDraftCard && !listed ? draftText : null,
+      shownDrafts: listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
+      linked,
+      listed: showDecisions ? asked.items : [],
+      inT3,
+      from: card.threadId ? undefined : cardSource(card),
+    });
+    return request || asksNothing(card) ? withCard(card, talk, !firstOnItsWay && (messages.length === 0 || earlier === 'none')) : talk;
+  }, [card, asked, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]);
+  const shownMessages = useMemo(
+    () => (request ? [...timeline.messages, { id: request.messageId }] : timeline.messages),
+    [request, timeline.messages]
   );
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
   const askRef = useRef<HTMLDivElement | null>(null);
+  const headline = useRef('');
+  headline.current = cardHeadline(card);
   /** The first message while earlier ones are on their way, and where it ends in the conversation. */
   const prepend = useRef<{ first: Element; foot: number } | null>(null);
   // While the thread is still settling (history, images and tables arrive after the first
@@ -511,12 +579,16 @@ export function CardDetail({
   /** Holds the field that a person types in, so that nothing takes it away from under their finger. */
   const typing = useRef<ReturnType<typeof fieldKeeper> | null>(null);
 
-  /** Show the end of the conversation, unless that would push the top of the ask out of view. */
+  /**
+   * Show the end of the conversation, unless that would push the top of the ask out of view. Beside a list the words of the
+   * thread stand elsewhere already, and the room is small, so there the end counts more: what is asked and its buttons are
+   * in sight at once, with as much of the message above them as there is room for.
+   */
   const alignAsk = useCallback(() => {
     const row = askRef.current;
     const viewport = row?.closest<HTMLElement>('[role="region"]');
     if (!row || !viewport) return;
-    const top = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
+    const topOf = (el: Element) => el.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
     // Leave room above the ask for its day pill: the pill sticks under the view's own padding,
     // so the room is measured, and the pill sits above the ask as it does above any message.
     const padding = parseFloat(getComputedStyle(viewport).paddingTop) || 0;
@@ -524,11 +596,15 @@ export function CardDetail({
     const room = pill
       ? padding + (parseFloat(getComputedStyle(pill).top) || 0) + pill.offsetHeight + (parseFloat(getComputedStyle(row).marginTop) || 0)
       : padding;
-    const topLimit = Math.max(0, top - room);
-    const end = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    // What still loads stands below, and nobody has to see that
+    const loading = side ? viewport.querySelector('[data-thread-state="loading"]') : null;
+    const foot = loading ? topOf(loading) + (parseFloat(getComputedStyle(viewport).paddingBottom) || 0) : viewport.scrollHeight;
+    const end = Math.max(0, foot - viewport.clientHeight);
+    const asked = side ? whatIsAsked(row, answersRef.current, headline.current) : row;
+    const topLimit = Math.max(0, asked ? topOf(asked) - (asked === row ? room : padding) : footIn(viewport, row) + padding - viewport.clientHeight, topOf(row) - room);
     const wanted = Math.min(end, topLimit);
     if (Math.abs(viewport.scrollTop - wanted) > 1) viewport.scrollTop = wanted;
-  }, []);
+  }, [side]);
 
   useLayoutEffect(() => {
     const row = askRef.current;
@@ -549,13 +625,13 @@ export function CardDetail({
     }
     alignAsk();
     settleUntil.current = performance.now() + 1500;
-  }, [card.id, card.askMessageId, timeline.epoch, alignAsk]);
+  }, [card.id, asked.askMessageId, timeline.epoch, alignAsk]);
 
   useEffect(() => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
     const content = viewport?.querySelector<HTMLElement>('[role="log"]');
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return;
-    const place = phone ? placeKeeper(viewport, () => detailRef.current?.clientHeight ?? 0) : null;
+    const place = tight ? placeKeeper(viewport, () => detailRef.current?.clientHeight ?? 0) : null;
     const field = fieldKeeper(viewport);
     field.note();
     typing.current = field;
@@ -602,7 +678,7 @@ export function CardDetail({
       viewport.removeEventListener('focusin', field.used);
       viewport.removeEventListener('input', field.used);
     };
-  }, [card.id, alignAsk, phone]);
+  }, [card.id, alignAsk, tight]);
 
   const loadEarlier = () => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
@@ -618,28 +694,27 @@ export function CardDetail({
   // ── Card actions ──
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
-  /** The sheet with every action but Done, on a phone. */
+  /** Every action but Done, in a sheet on a phone and in a menu in a narrow column. */
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    // A turned tablet has no such sheet, and turning it back must not bring it up again
-    if (!phone) setMoreOpen(false);
-  }, [phone]);
+    // A turned tablet has none of it, and turning it back must not bring it up again
+    if (!tight) setMoreOpen(false);
+  }, [tight]);
 
   const markDone = useCallback(
-    () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot, also: leftBehind([card]) })),
+    () => unlessKept(card.id, () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot, also: leftBehind([card]) }))),
     [actions, card, onSnapshot]
   );
-  const setPriority = (priority: Priority) => {
+  const setPriority = (priority: Priority) => unlessKept(card.id, () => {
     const send = () => prioritizeCard(card, priority, onSnapshot);
     // The last choice counts, also one that is made while the one before it is still on its way.
     return actions.isBusy('header:priority') ? send() : actions.runAction('header:priority', priority, send);
-  };
-  const snooze = (snoozedUntil: string) =>
-    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil }));
+  });
+  const snooze = (snoozedUntil: string) => unlessKept(card.id, () =>
+    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil })));
 
-  const hide = () =>
-    actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot, also: leftBehind([card]) }));
+  const hide = () => unlessKept(card.id, () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot, also: leftBehind([card]) })));
 
   const reopen = () =>
     actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
@@ -778,7 +853,7 @@ export function CardDetail({
   useCardKeys(keysEnabled && open && !leaving, {
     e: () => void markDone(),
     p: () => {
-      if (phone) return setMoreOpen(true);
+      if (tight) return setMoreOpen(true);
       setSnoozeOpen(false);
       setPriorityOpen((value) => !value);
     },
@@ -793,34 +868,47 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
+  const reading = useReading(asked);
+  // What the person wrote can close the card some seconds later. Not while they write more, or have something open, and not
+  // before all of it is read: a question back opens it again.
+  useStaysFor(card.id, !leaving && (busy || decision.dirty || onItsWay || reading || snoozeOpen || priorityOpen || moreOpen), detailRef);
+
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
-  const unchosen = decision.pending.filter(
+  const unchosen = askedNow(decision.pending).filter(
     ({ index }) => !decision.selections.some((s) => s.index === index) || decision.staleRows.some((row) => row.index === index)
   ).length;
 
+  const opens = face.place ? `Open ${face.place}` : threadWords(threadInBrowser);
   const where = threadPlace && `In ${threadPlace}`;
-  // First, because a narrow line loses its end, and nothing else says it.
-  const about = [where, KIND_META[card.kind].label, workspaceLabel, environmentName];
+  // First, because a narrow line loses its end, and nothing else says it. It names the computer already.
+  const about = [
+    count, request && open && agentState(request)?.words, where, face.kind, workspaceLabel, where?.endsWith(` ${environmentName}`) ? null : environmentName,
+  ];
   const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const closed = closedReason(card.resolutionNote);
   const statusLabel = card.status === 'done' ? doneLabel(card.resolutionNote) : STATUS_LABELS[card.status];
   // The agent no longer waits for this one, so an opened card would close again at once.
-  const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
+  const over = card.status === 'done' && ((card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote
+    || (inT3 && (isOverInT3(card.resolutionNote) || Boolean(question?.told?.length))));
   /** What stands in the box of a card that takes no more replies. A snoozed one keeps it for when it is back. */
   const notSent = open || card.status === 'snoozed' ? null
     : reply.hasNote ? (decision.draft.askChanged === 'reply' ? 'Your text may already have reached the agent.' : 'Your text was not sent.')
     : reply.files.length > 0 ? `Your ${reply.files.length === 1 ? 'file was' : 'files were'} not sent.`
     : draftEdited ? 'Your changes to this draft are still here.' : null;
+  const failure = asked.metadata.failure as RunFailure | undefined;
+  /** A reply gives a run that stopped a new start. While the limit that stopped it holds, that one would stop too. */
+  const startsAgain = asked.kind === 'failed_run' && face.agent && !(Date.parse(failure?.limitEndsAt ?? '') > nowMs);
   const headerDoneBusy = actions.isBusy('header:done');
+  const doneTip = face.agent ? 'Closes the card here. Tells the agent nothing.' : 'Closes the card here.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
   const headerHideBusy = actions.isBusy('header:hide');
   const headerReopenBusy = actions.isBusy('header:reopen');
   const anyHeaderBusy = headerDoneBusy || headerSnoozeBusy || headerPriorityBusy || headerHideBusy;
 
-  // What the card asks for. On a phone it stands in the conversation, after the question. Elsewhere in the dock.
+  // What the card asks for. Where there is little room it stands in the conversation, after the question. Elsewhere in the dock.
   const nudgeChip = nudge && connectorNudges && onOpenConnectors && (
     <ConnectorNudgeChip
       match={nudge}
@@ -861,23 +949,57 @@ export function CardDetail({
     </div>
   ));
   // Drafts in a list take more room than the dock has.
-  const answersInTalk = phone || listed !== null;
+  const answersInTalk = tight || listed !== null;
+  /**
+   * Takes back what the person's own words moved: the day of one question, or with null all that keeps the card open for
+   * them. What the agent of this card asks has a card of its own, and those words are on that one.
+   */
+  const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }, onRefused?: () => void) => {
+    void actions.runAction(`move:${index}`, 'undo', async () => {
+      onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
+      return true;
+    }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) })
+      .then((ok) => { if (ok !== true) onRefused?.(); });
+  };
+  const movingBack = (index: number | null) => actions.isBusy(`move:${index}`);
   const decisionPanel = showDecisions && (
     <DecisionPanel
+      cardId={card.id}
+      reading={reading}
       state={decision}
       disabled={reply.missingFiles.length > 0}
       hasNote={reply.hasNote}
+      speaks={reply.speaks}
       fileCount={reply.files.length}
+      lane={reply.lane}
       previewText={reply.previewText}
-      onSend={() => reply.submit()}
-      onSendSelections={async (selections) => {
-        if (!reply.submit(selections)) throw new Error('Not sent');
-      }}
+      onSend={sendBox}
+      onSendSelections={sendAtOnce}
+      gone={gone}
+      standing={standing}
+      reads={reads}
+      onOpenComms={onOpenComms}
+      kept={asked.keptBy}
+      onUndoMove={undoMove}
+      movingBack={movingBack}
       keysEnabled={keysEnabled}
       phone={phone}
+      inTalk={tight}
       sendSlot={sendSlot}
+      isThere={atQuestions}
     />
   );
+  const onSent = (row: Element): boolean => {
+    // The person is at their message now, so the view does not go back to the ask
+    settleUntil.current = 0;
+    // Where what the card still asks stands below the message, the end is past it
+    const view = answersInTalk && (decisionPanel || draftBar) ? row.closest<HTMLElement>('[role="region"]') : null;
+    if (view) showSent(view, row);
+    return view !== null;
+  };
+
+  /** The room at both sides of the conversation, where the window has more than a phone. */
+  const edge = side && !phone ? null : 'sm:px-5';
 
   return (
     <div ref={detailRef} data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
@@ -887,7 +1009,6 @@ export function CardDetail({
           <PhoneCardHead
             title={cardSource(card)}
             meta={about.filter(Boolean).join(' · ')}
-            stale={stale}
             headline={cardHeadline(card)}
             level={level}
             open={open}
@@ -895,6 +1016,7 @@ export function CardDetail({
             busy={anyHeaderBusy}
             finishing={headerDoneBusy}
             threadLink={threadLink}
+            linkName={opens}
             threadInBrowser={threadInBrowser}
             thread={
               threadCount > 1
@@ -912,10 +1034,32 @@ export function CardDetail({
             onMore={setMoreOpen}
             moreRef={moreRef}
             onBack={onBack}
+            doneTip={doneTip}
             onDone={() => void markDone()}
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
             onHide={() => void hide()}
+          />
+        ) : side ? (
+          <SideCardHead
+            title={cardSource(card)}
+            meta={meta}
+            level={level}
+            open={open}
+            priority={card.priority}
+            busy={anyHeaderBusy}
+            finishing={headerDoneBusy}
+            threadLink={threadLink}
+            linkName={opens}
+            threadInBrowser={threadInBrowser}
+            more={moreOpen}
+            onMore={setMoreOpen}
+            doneTip={doneTip}
+            onDone={() => void markDone()}
+            onSnooze={(until) => void snooze(until)}
+            onPriority={(priority) => void setPriority(priority)}
+            onHide={() => void hide()}
+            keys={keysEnabled && !touch}
           />
         ) : (
           <header
@@ -942,7 +1086,6 @@ export function CardDetail({
                   className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]"
                 >
                   <span className="truncate">{meta}</span>
-                  {stale && <strong className="shrink-0 text-[var(--u-high-ink)]">Out of date</strong>}
                   {threadCount > 1 && (
                     <button
                       type="button"
@@ -960,7 +1103,7 @@ export function CardDetail({
             {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
                 {threadLink && (
-                  <Button asChild size="icon-compact" variant="ghost" aria-label={threadWords(threadInBrowser)} title={threadWords(threadInBrowser)} className="shrink-0">
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={opens} title={opens} className="shrink-0">
                     <a {...threadLink}>
                       <ExternalLink />
                     </a>
@@ -979,7 +1122,7 @@ export function CardDetail({
                   <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
                     <GlassButtonGroupItem
                       aria-label="Mark done"
-                      title="Mark done"
+                      title={doneTip}
                       data-action="done"
                       disabled={anyHeaderBusy}
                       onClick={() => void markDone()}
@@ -1045,22 +1188,22 @@ export function CardDetail({
       </div>
 
       {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
-      {timeline.error && (
+      {away && (timeline.error || open) ? (
+        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />
+      ) : timeline.error && (
         <div
           role="alert"
           data-thread-state="error"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
         >
           <span>
-            {stale
-              ? `${environmentName} cannot be reached right now.`
-              : timeline.error === 'tooLong'
-                ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
-                : timeline.error === 'earlier'
-                  ? 'Could not load earlier messages.'
-                  : timeline.error === 'refresh'
-                    ? 'Could not refresh this thread.'
-                    : 'Could not load thread history.'}
+            {timeline.error === 'tooLong'
+              ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
+              : timeline.error === 'earlier'
+                ? 'Could not load earlier messages.'
+                : timeline.error === 'refresh'
+                  ? 'Could not refresh this thread.'
+                  : 'Could not load thread history.'}
             {timeline.error === 'refresh' && ' Showing saved messages.'}
             {timeline.error === 'initial' && ' The current ask is still here.'}
           </span>
@@ -1083,7 +1226,7 @@ export function CardDetail({
         data-card-body
         className={cn(
           'flex min-h-0 flex-1 flex-col overflow-hidden',
-          !phone && '[@media(max-height:500px)]:overflow-y-auto max-sm:[@media(max-height:680px)]:overflow-y-auto'
+          !tight && '[@media(max-height:500px)]:overflow-y-auto max-sm:[@media(max-height:680px)]:overflow-y-auto'
         )}
       >
       {/* Row 2: the conversation */}
@@ -1093,14 +1236,15 @@ export function CardDetail({
         label="Conversation"
         className={cn(
           'min-h-0 flex-1',
-          phone && 'group/talk',
-          !phone &&
+          tight && 'group/talk',
+          !tight &&
             '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
         )}
-        viewportClassName={cn('px-3 pt-3 pb-4 sm:px-5', waits && question && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
+        // The light around the slider of a draft reaches past its track, and nothing here is to be moved sideways
+        viewportClassName={cn('px-3 pt-3 pb-4', tight && 'overflow-x-hidden', edge, ((waits && hasForm) || (open && !face.box && !isMessageCard(card))) && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
       >
         <MessageScrollerContent
-          className={cn('mx-auto w-full max-w-[820px]', phone && '[&_button]:scroll-mb-20')}
+          className={cn('mx-auto w-full max-w-[820px]', tight && '[&_:is(button,[data-decision-row])]:scroll-mb-20')}
           aria-busy={timeline.state === 'loading'}
         >
           {timeline.state === 'ready' && timeline.earlier !== 'none' && timeline.messages.length > 0 && (
@@ -1124,7 +1268,8 @@ export function CardDetail({
             nowMs={nowMs}
             askRef={askRef}
             askTone={URGENCY_TONE[level]}
-            askBadge={open ? 'Needs you' : statusLabel}
+            askBadge={!open ? statusLabel : goesOnByItself(asked, nowMs) ? 'Goes on by itself' : 'Needs you'}
+            cardBadge={open && request ? null : undefined}
             onLoadFull={card.threadId ? timeline.loadFull : undefined}
             renderBody={(message) =>
               message.variant === 'draft' ? (
@@ -1150,31 +1295,38 @@ export function CardDetail({
                   <DraftEditor value={draftText} original={originalDraft} onChange={setDraftText} label="Editable outbound draft" />
                 </div>
               ) : message.variant === 'ask' && question && (open || question.told?.length) ? (
-                <T3Question card={card} question={question} online={online} onSnapshot={onSnapshot} />
+                <T3Question card={asked} askId={request?.ask?.id} question={question} online={online} onSnapshot={onSnapshot} />
               ) : message.variant === 'ask' && signIn && (open || signIn.words) ? (
-                <T3SignIn card={card} signIn={signIn} online={online} />
+                <T3SignIn card={asked} signIn={signIn} online={online} onSnapshot={onSnapshot} />
               ) : undefined
             }
             renderFooter={(message) => {
-              if (message.variant !== 'ask') return undefined;
+              if (message.along) return <AlongWithWords message={message} load={timeline.loadFull} />;
+              const isAsk = message.variant === 'ask';
+              if (!isAsk && message.variant !== 'card') return undefined;
               const blocks: ReactNode[] = [];
-              // A failed run without a report has the agent's last words, and those do not tell of it.
-              const lastWords = source && card.kind === 'failed_run' && !card.askMessageId && card.body !== card.summary;
-              if (card.metadata.runFailed || lastWords) {
+              const askFailure = isAsk ? failure : undefined;
+              // The words of its agent do not say that T3 stopped the run after them, nor why.
+              const reason = asked.askMessageId && askFailure?.reason ? clipLine(askFailure.reason.split('\n', 1)[0], 300) : null;
+              if (isAsk && (asked.metadata.runFailed || reason)) {
                 blocks.push(
-                  <p key="run-failed" data-run-failed className="mt-2 text-[12.5px] leading-[18px] text-[var(--u-urgent-ink)]">
-                    The run failed after this message.
+                  <p key="run-failed" data-run-failed className="mt-2 text-[12.5px] leading-[18px] text-[var(--u-urgent-ink)] [overflow-wrap:anywhere]">
+                    The run stopped after this message{reason ? `: ${reason}` : '.'}
                   </p>
                 );
               }
-              if (approval) {
+              const limit = askFailure && limitLine(askFailure, nowMs);
+              if (limit) {
+                blocks.push(<p key="run-limit" data-run-limit className="mt-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{limit}</p>);
+              }
+              if (isAsk && approval) {
                 blocks.push(
                   <div key="runtime-req" className="mt-3">
                     <ApprovalRequestBanner request={approval} threadLink={card.threadLink} />
                   </div>
                 );
               }
-              if (linkedTrackers.length > 0) {
+              if (linkedTrackers.length > 0 && !(isAsk && request)) {
                 blocks.push(
                   <div key="trackers" data-tracker-triage className="mt-3 border-t border-[var(--hairline)] pt-2.5">
                     <p className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
@@ -1193,7 +1345,7 @@ export function CardDetail({
                           <li key={item.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
                             <span className="font-mono text-[11.5px] text-[var(--ink-secondary)]">{item.issueKey}</span>
                             {/* The title keeps room for its words, and what does not fit beside it goes on the next line. */}
-                            <span className="min-w-0 flex-[1_1_10rem] text-[12.5px] wrap-anywhere text-[var(--ink)]">{item.title}</span>
+                            <span className="min-w-0 flex-[1_1_10rem] text-[12.5px] wrap-anywhere text-[var(--ink)]"><InlineMarkdown plainLinks text={item.title} /></span>
                             <span className={`text-[11.5px] ${item.isOverdue ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'}`}>
                               {item.stateName}
                               {item.dueDate ? ` · due ${item.dueDate}` : ''}
@@ -1245,11 +1397,11 @@ export function CardDetail({
                   </div>
                 );
               }
-              const commsId = card.metadata.commsId;
-              if (card.kind === 'linked_item' && typeof commsId === 'string' && onOpenComms) {
+              // What a linked account brings is answered at its service. A message has its own line at the foot of the card.
+              if (face.place && threadLink && !isMessageCard(card)) {
                 blocks.push(
-                  <Button key="reply" className="mt-3" size="compact" variant="secondary" onClick={() => onOpenComms(commsId)}>
-                    Reply in Comms
+                  <Button key="open" asChild className="mt-3 pointer-coarse:h-11" size="compact" variant="secondary" trailingIcon={ExternalLink}>
+                    <a {...threadLink} data-open-there>{opens}</a>
                   </Button>
                 );
               }
@@ -1258,12 +1410,15 @@ export function CardDetail({
           />
           </FilesOn>
           <OutgoingRows
-            card={card}
-            shown={timeline.messages}
+            card={asked}
+            shown={shownMessages}
+            onSent={onSent}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
-            onEdit={open && !answeredElsewhere(card, true) ? edit : undefined}
+            onEdit={open && !answeredElsewhere(asked, true) ? edit : undefined}
           />
-          <AgentWorkingRow run={waits ? null : timeline.activeRun} />
+          <AgentWorkingRow run={
+            waits ? null : open && request?.state === 'starting' ? { runId: request.messageId, status: 'starting', startedAt: request.askedAt } : timeline.activeRun
+          } />
           {answersInTalk && (decisionPanel || draftBar) && (
             // Off, because the log around it would read out every change a choice makes to its rows
             <div ref={answersRef} data-card-answers aria-live="off" className="mt-4 scroll-mt-2">
@@ -1271,7 +1426,7 @@ export function CardDetail({
               {draftBar}
             </div>
           )}
-          {phone && nudgeChip && <div className="mt-3 flex">{nudgeChip}</div>}
+          {tight && nudgeChip && <div className="mt-3 flex">{nudgeChip}</div>}
           {timeline.state === 'loading' && (
             <div data-thread-state="loading" className="pt-3">
               {timeline.slowLoading && (
@@ -1299,14 +1454,17 @@ export function CardDetail({
                   </Button>
                 </div>
               )}
-              <TimelineSkeleton count={3} label="Loading the rest of the thread" />
+              {/* The row above says that the agent works, and what it was asked stands there already. */}
+              {request?.state !== 'working' && <TimelineSkeleton count={3} label="Loading the rest of the thread" />}
             </div>
           )}
         </MessageScrollerContent>
-        {phone ? (
+        {tight ? (
           <WaitsBelow
-            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: Boolean(draftBar) })}
+            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: Boolean(draftBar), reading })}
             target={answersRef}
+            roomy={phone}
+            loading={timeline.state === 'loading'}
           />
         ) : (
           <JumpToLatest />
@@ -1314,7 +1472,7 @@ export function CardDetail({
       </MessageScroller>
 
       {open && reply.missingFiles.length > 0 && (
-        <div className="shrink-0 px-3 pt-2.5 sm:px-5">
+        <div className={cn('shrink-0 px-3 pt-2.5', edge)}>
           <Banner role="alert" status="warning" size="compact" className="mx-auto max-w-[820px]" data-missing-attachments>
             <BannerTitle>Reloading cleared your attachments</BannerTitle>
             <BannerDescription className="max-h-16 overflow-y-auto [overflow-wrap:anywhere]">
@@ -1329,19 +1487,24 @@ export function CardDetail({
         </div>
       )}
 
-      {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible. A question
-          of T3 has its form in the conversation, and nothing here. */}
+      {/* Row 3: decisions and the reply field, docked, no higher than leaves the head, the chat and Send in view.
+          It is gone when nothing is in it: what T3 asks has its form in the conversation, and an alert or a sign-in
+          without an agent takes no words. */}
       <div
         data-detail-dock
         className={
-          phone
+          tight
             ? 'flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))] has-[>div:empty]:hidden'
-            : 'flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible has-[>div:empty]:hidden'
+            : cn(
+                'flex shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible has-[>div:empty]:hidden',
+                // Questions that were read say all of the message themselves, so its last lines are enough above them.
+                ask.askReading ? 'max-h-[calc(100%-140px)]' : 'max-h-[66%]'
+              )
         }
       >
-        {/* On a phone the dock scrolls, so its column keeps its height, and the padding at the foot with it */}
-        <div className={cn('mx-auto flex w-full max-w-[820px] flex-col gap-2.5', phone ? 'shrink-0' : 'min-h-0')}>
-          {!phone && nudgeChip}
+        {/* Where there is little room the dock scrolls, so its column keeps its height, and the padding at the foot with it */}
+        <div className={cn('mx-auto flex w-full max-w-[820px] flex-col gap-2.5', tight ? 'shrink-0' : 'min-h-0')}>
+          {!tight && nudgeChip}
           {!open && (
             <div
               data-reopen-bar
@@ -1377,7 +1540,7 @@ export function CardDetail({
             <div
               role="alert"
               data-uncertain-confirm
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>
                 A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
@@ -1463,7 +1626,7 @@ export function CardDetail({
             <div
               role="alert"
               data-ask-full-error
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>The middle of this long ask was shortened and could not be loaded.</span>
               <Button
@@ -1480,15 +1643,22 @@ export function CardDetail({
               </Button>
             </div>
           )}
-          {phone ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {waits && !question && !approval ? (
-            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
+          {tight ? !waits && showDecisions && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
+          {open && !showDecisions && asked.keptBy && (
+            <div data-kept-open className="shrink-0 px-1">
+              <KeptLine kept={asked.keptBy} roomy={phone} disabled={movingBack(null)} onUndo={() => undoMove(null, asked.keptBy!)} />
+            </div>
+          )}
+          {waits && !hasForm && !approval ? (
+            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} kept={signIn?.kept} machine={source?.environmentName} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
-          : (!waits || approval) && <div data-composer-dock className="shrink-0">
+          : isMessageCard(card) ? <AnswerInComms card={card} typed={reply.note} onForget={() => reply.setNote('')} onOpenComms={onOpenComms} />
+          : face.box && (!waits || approval) && <div data-composer-dock className="shrink-0">
             <PromptComposer
               ref={composerRef}
-              card={card}
-              reply={reply}
+              card={asked}
+              reply={{ ...reply, submit: sendBox }}
+              start={agentStart}
               snapshot={snapshot}
               onSnapshot={onSnapshot}
               keysEnabled={keysEnabled}
@@ -1502,7 +1672,13 @@ export function CardDetail({
                     ? `Ask the agent to revise ${listed && listed.length > 1 ? 'a' : 'the'} draft`
                     : showDecisions
                       ? 'Add a note, or answer in your own words'
-                      : undefined
+                      : startsAgain
+                        ? 'A reply starts the agent again'
+                        : starting
+                          ? 'Write more to the agent'
+                          : agentStart
+                            ? `Tell an agent what to do with ${linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this'}`
+                            : undefined
               }
             />
           </div>}

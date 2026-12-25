@@ -222,6 +222,11 @@ export class ConnectorSetup {
     return this.ways(id).length > 0 || RANK[toolState(this.service(id))] === 0;
   }
 
+  /** Whether any tool is connected, or was and has to be connected again. */
+  anyConnected(): boolean {
+    return SETUP_SERVICE_ORDER.some((id) => getConnectorCatalogEntry(id) && RANK[toolState(this.service(id))] === 0);
+  }
+
   service(id: string): ConnectorSetupService {
     const entry = getConnectorCatalogEntry(id);
     if (!entry) throw new ConnectorSetupError(404, 'Unknown service.');

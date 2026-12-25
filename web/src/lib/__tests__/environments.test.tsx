@@ -1,16 +1,18 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND, type MachineConnection, type PairRequest, type SetupMapMachine } from '@dusk/shared';
+import { BRAND, T3_DOWNLOAD, type MachineConnection, type PairRequest, type SetupMapMachine, type T3InstallState } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
 import { EnvironmentsMapView, placeCards } from '@/components/environments/EnvironmentsMapView';
+import { NoT3Here } from '@/components/environments/NoT3Here';
 import { linkedMachine, machine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
-  byAttr, byType, call, click, findAll, json, mount, reply, settle, stubWindow, unmountAll, type Mounted,
+  byAttr, byType, call, click, findAll, hasAttr, json, mount, reply, settle, stubWindow, unmountAll, type Mounted,
 } from '@/components/onboarding/__tests__/harness';
 import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
+import { ApiError } from '@/lib/api';
 import type { MachineList, Machine } from '@/lib/environments-api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { T3State } from '@/lib/open-in-t3';
@@ -49,7 +51,7 @@ const REVOKE = `To end ${BRAND.name}'s access there too, open Settings, Sharing 
 describe('Connections', () => {
   const http = vi.fn<typeof fetch>();
   /** What the server says, and what it was asked to do. */
-  let state: { machines: SetupMapMachine[]; list: MachineList; tailscale?: boolean };
+  let state: { machines: SetupMapMachine[]; list: MachineList; tailscale?: boolean; t3?: T3InstallState };
   let asked: string[];
 
   beforeEach(() => {
@@ -60,7 +62,7 @@ describe('Connections', () => {
     state = { machines: [here, paired, attic, asleep], list: listOf(laptop, studio) };
     http.mockImplementation(async (url, init) => {
       const name = `${init?.method ?? 'GET'} ${String(url).replace('/api/environments', '')}`;
-      if (name === 'GET /setup-map') return reply(setupMap(state.machines, false, state.tailscale));
+      if (name === 'GET /setup-map') return reply(setupMap(state.machines, false, state.tailscale, state.t3));
       if (name === 'GET ') return reply(state.list);
       asked.push(`${name} ${String(init?.body ?? '')}`);
       if (name === 'POST /connect') {
@@ -112,6 +114,46 @@ describe('Connections', () => {
     expect(html).toContain('aria-label="Connect, Laptop"');
     expect(html).not.toContain('class="env-route"');
     expect(html).not.toMatch(/\d+ links?\b/);
+  });
+
+  describe('on a computer without T3', () => {
+    const none = machine({ paired: false, connection: { state: 'absent', route: null, reason: 'No T3 Code here.' } });
+    /** The page on that computer itself, or opened from another one. */
+    const openOn = async (hostname: string, next: Partial<typeof state> = {}) => {
+      Object.assign(window.location, { hostname });
+      state = { machines: [none], list: listOf(), t3: 'not_installed', ...next };
+      return open();
+    };
+
+    it('says in one calm line how it gets one, with nothing to count, search or check', async () => {
+      const screen = await openOn('localhost');
+      const html = screen.markup();
+      expect(html).toContain('T3 Code is not on this computer. Get it and open it once, and it shows up here by itself.');
+      expect(html).toMatch(new RegExp(`<a [^>]*href="${T3_DOWNLOAD}"[^>]*target="_blank"[^>]*rel="noopener noreferrer"`));
+      for (const gone of ['connected', 'Check again', 'Find a machine', 'A green line', 'role="alert"', 'No machine has that name.']) expect(html).not.toContain(gone);
+      // Opened from another computer, it names the one that is meant.
+      expect((await openOn('laptop.example.ts.net')).markup()).toContain('T3 Code is not on Laptop.');
+      const opened = (await openOn('localhost', { t3: 'not_opened' })).markup();
+      expect(opened).toContain('T3 Code is on this computer, but it has not been opened yet. Open it once, and it shows up here by itself.');
+      expect(opened).not.toContain(T3_DOWNLOAD);
+    });
+
+    it('takes the pairing link of a T3 on another computer, and then shows that one', async () => {
+      const screen = await openOn('localhost');
+      await call(byType(screen.view(), NoT3Here).onPair);
+      const dialog = byType(screen.view(), AddEnvironmentModal) as unknown as Parameters<typeof AddEnvironmentModal>[0];
+      expect(dialog.machine).toBeUndefined();
+      state = { ...state, machines: [none, paired], list: listOf(studio) };
+      await call(dialog.pair, { mode: 'direct', link: 'https://studio.example/pair#token=abc' });
+      await call(dialog.onClose, true);
+      await settle();
+      const html = screen.markup();
+      for (const text of ['1 of 1 connected', 'Studio', 'Check again', 'T3 Code is not on this computer.']) expect(html).toContain(text);
+      // This computer is no machine of the list, and the T3 elsewhere is there already.
+      expect(html).not.toContain('No T3 Code here.');
+      expect(html).not.toContain('My T3 is on another computer');
+      expect(html).toContain(T3_DOWNLOAD);
+    });
   });
 
   it('offers a look through Tailscale only where Tailscale is on', async () => {
@@ -204,6 +246,15 @@ describe('Connections', () => {
     const elsewhere = render(<EnvironmentsListView rows={[{ machine: near, view: other }]} controls={controls()} />);
     expect(elsewhere).toContain('Local address · in use');
     expect(elsewhere).not.toContain('Keep showing its threads');
+  });
+
+  it('says beside an address that it is not encrypted', () => {
+    const view: Machine = { ...studio,
+      routes: [{ ...route, kind: 'lan', origin: 'http://192.168.1.20:3773', unencrypted: true }, studio.routes[0]] };
+    const machine = { ...paired, connection: { ...connected, route: 'lan' } } as const;
+    const html = render(<EnvironmentsListView rows={[{ machine, view }]} controls={controls()} />);
+    expect(html).toContain('LAN · in use · not encrypted · 12 ms');
+    expect(html).toContain('Tailscale · 12 ms');
   });
 
   it('names the route in reserve, in the line of the machine and beside its address', () => {
@@ -321,6 +372,48 @@ describe('Connections', () => {
       const again = await mount(() => AddEnvironmentModal({ machine: ended, pair, onClose }));
       expect(again.markup()).toContain('Pair Studio');
       expect(again.markup()).not.toContain('only when it is missing');
+    });
+
+    it('asks before a link goes over a network that is not encrypted, and closes only after the yes went through', async () => {
+      const refusal = Object.assign(new ApiError('Use an https address.', 400), { unencrypted: true });
+      const pair = vi.fn<(request: PairRequest) => Promise<string>>().mockRejectedValue(refusal);
+      const onClose = vi.fn();
+      const dialog = await mount(() => AddEnvironmentModal({ pair, onClose }));
+      const link = { value: 'http://192.168.1.20:3773/pair#token=abc' };
+      const request = { mode: 'direct', environmentId: undefined, link: link.value };
+      const asks = () => dialog.markup().includes('This network is not encrypted. Others on it could read along or use this connection. Connect anyway?');
+      await submit(dialog, { link });
+      expect(asks()).toBe(true);
+      expect(dialog.markup()).not.toContain('Use an https address.');
+      expect([byAttr(dialog.view(), 'data-env-pair-no').autoFocus, byAttr(dialog.view(), 'data-env-pair-yes').autoFocus]).toEqual([true, undefined]);
+      await submit(dialog, { link });
+      await click(byAttr(dialog.view(), 'data-env-pair-no'));
+      expect(asks()).toBe(false);
+      await submit(dialog, { link });
+      // Another link, which nobody was asked about.
+      await call(findAll(dialog.view(), (el) => el.type === 'form')[0].props.onInput);
+      expect(asks()).toBe(false);
+      expect(pair.mock.calls).toEqual([[request], [request], [request]]);
+      expect(onClose).not.toHaveBeenCalled();
+
+      await submit(dialog, { link });
+      expect(asks()).toBe(true);
+      await click(byAttr(dialog.view(), 'data-env-pair-form'));
+      expect(asks()).toBe(false);
+      await click(byAttr(dialog.view(), 'data-env-pair-form'));
+
+      await submit(dialog, { link });
+      pair.mockResolvedValueOnce('Connected Studio.');
+      await click(byAttr(dialog.view(), 'data-env-pair-yes'));
+      expect(pair).toHaveBeenLastCalledWith({ ...request, unencrypted: true });
+      expect(onClose).toHaveBeenCalledWith(true);
+
+      // One question cannot stand for several addresses. Such a link stays in the field, and nothing goes on with it.
+      const many = await mount(() => AddEnvironmentModal({ several: true, pair, onClose }));
+      const links = { value: link.value };
+      await submit(many, { links });
+      expect([links.value, hasAttr(many.view(), 'data-env-pair-asks')]).toEqual([link.value, false]);
+      expect(many.markup()).toContain('Connected 0 of 1. Use an https address.');
     });
 
     it('keeps the links that failed, with the first reason', async () => {

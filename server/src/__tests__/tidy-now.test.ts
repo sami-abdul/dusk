@@ -21,6 +21,7 @@ beforeEach(async () => {
   vi.stubEnv('T3CODE_HOME', home);
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('fixture.json'));
   fs.writeFileSync(file('fixture.json'), JSON.stringify({ t3EnvironmentId: 'fixture' }));
+  fs.writeFileSync(file('environment-id'), 'fixture');
   server = await createApp({
     disableTimer: true, dbPath: ':memory:', uploadsDir: file('uploads'),
     configOverride: {
@@ -100,6 +101,17 @@ describe('what a run says of itself', () => {
     const { tasks } = await settings();
     await patch({ tasks: Object.fromEntries(tasks.map(({ id }: { id: string }) => [id, false])) });
     expect(await run()).toMatchObject({ hold: 'parts', runs: [] });
+  });
+
+  it('misses no plan where there is no T3 to have one', async () => {
+    fs.rmSync(path.join(home, 'userdata', 'environment-id'));
+    askedTwice('a');
+    const ran = await run();
+    expect(ran).toMatchObject({ ok: true, did: '', unfinished: '', hold: null });
+    expect(ran.closed).toMatchObject([{ id: 'a-old' }]);
+    const { tasks } = await settings();
+    await patch({ tasks: Object.fromEntries(tasks.map(({ id }: { id: string }) => [id, false])) });
+    expect(await run()).toMatchObject({ hold: 'parts' });
   });
 
   it('needs nothing more with a plan that can serve', async () => {

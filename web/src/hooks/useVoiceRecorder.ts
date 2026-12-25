@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUnsentWork } from '@/lib/chunk-recovery';
-import { microphoneWords, noteSpeaking, useWriting, writeDown } from '@/lib/dictation';
+import { microphoneWords, noteSpeaking, speaksAt, useWriting, writeDown } from '@/lib/dictation';
 import { emptyLevels, pushLevel, rmsLevel } from '@/lib/voice-levels';
 
 const METER_INTERVAL_MS = 60;
@@ -22,6 +22,8 @@ interface ActiveTake {
   place: string;
   targetKey?: string;
   arrived: () => void;
+  /** Says that nobody speaks any more. */
+  over?: () => void;
 }
 
 /** What became of a recording: its words, or why there are none. */
@@ -165,9 +167,11 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
           try {
             current.recorder.stop();
           } catch {
+            current.over?.();
             current.arrived();
           }
         } else {
+          current.over?.();
           current.arrived();
         }
         onDiscardedOnUnmountRef.current?.();
@@ -219,6 +223,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
       };
       recorder.onstop = async () => {
         try {
+          own.over?.();
           // Release ONLY this take's own stream and meter; never disturb a newer take's stream.
           if (activeTakeRef.current?.id === own.id) {
             activeTakeRef.current = null;
@@ -250,15 +255,18 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
             console.error('[voice]', err);
           }
         } finally {
+          own.over?.();
           own.arrived();
         }
       };
       recorder.start();
+      own.over = speaksAt(place);
       own.arrived = noteSpeaking(place);
       activeTakeRef.current = own;
       startMeter(stream);
       setRecording(true);
     } catch (err) {
+      take?.over?.();
       take?.arrived();
       if (activeTakeRef.current?.stream === stream) activeTakeRef.current = null;
       stopStream(stream);
@@ -288,10 +296,12 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
           take.recorder.stop();
         } else {
           stopStream(take.stream);
+          take.over?.();
           take.arrived();
         }
       } catch {
         stopStream(take.stream);
+        take.over?.();
         take.arrived();
       }
     },

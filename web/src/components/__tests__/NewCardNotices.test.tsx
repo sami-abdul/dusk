@@ -51,8 +51,9 @@ vi.mock('@/lib/alert-sound', () => ({
   soundAllowed: () => sound.lets,
   soundReady: async () => sound.lets,
 }));
-const browser = vi.hoisted(() => ({ name: '', signedUp: true }));
-vi.mock('@/lib/browser-push', () => ({ thisBrowser: async () => ({ ...browser }) }));
+/** Whether the server sends the system's notification to this browser. */
+const browser = vi.hoisted(() => ({ notified: true }));
+vi.mock('@/lib/browser-push', () => ({ thisBrowser: async () => 'https://push.example/1' }));
 
 const group = (contextId: string, label: string): ContextVisibilityEntry => ({
   contextId, label, description: null, workspaceIds: [], hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
@@ -90,6 +91,11 @@ const turn = (change: Partial<typeof page> = {}) => act(async () => { Object.ass
 const look = (change: Partial<typeof page>) => act(async () => { Object.assign(page, change); document.dispatchEvent(new Event('visibilitychange')); });
 /** The server names cards that newly need the person. */
 const comes = (...ids: string[]) => act(async () => { asked = ids; notifyPageAlert(JSON.stringify({ id: `alert-${ids}`, cardIds: ids })); });
+/** The server names cards whose day has come, by that day, and others that are new. */
+const dayComes = (days: Record<string, string>, ...others: string[]) => act(async () => {
+  asked = [...Object.keys(days), ...others];
+  notifyPageAlert(JSON.stringify({ id: `alert-${asked}`, cardIds: asked, days }));
+});
 const read = (node: ReactNode) => words(renderToStaticMarkup(<>{node}</>));
 const seen = (queue = queues.own) => queue.shown.map(({ title, description, action }) => [read(title), read(description), action.label]);
 
@@ -98,11 +104,11 @@ beforeEach(() => {
   queues.own = queueOf();
   Object.assign(sound, { lets: true, starts: true, played: 0, presses: 0 });
   sound.allowed.clear();
-  Object.assign(browser, { name: 'https://push.example/1', signedUp: true });
+  browser.notified = true;
   page = { hidden: false, focused: true, covered: false, openCardId: null, phone: false, loaded: true };
   cards = ['a', 'b', 'c', 'd'].map((id) => card(id));
   answers = [];
-  verdict = ({ sound: can }) => ({ due: asked, sound: can === 'ready' ? 'play' : can === 'blocked' ? 'missed' : null });
+  verdict = ({ sound: can }) => ({ due: asked, sound: can === 'ready' ? 'play' : can === 'blocked' ? 'missed' : null, notified: browser.notified });
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const kept = new Map<string, string>();
@@ -134,6 +140,21 @@ describe('a new card while the page is open', () => {
     expect(sound.played).toBe(0);
     queues.own.shown[0].action.onAction();
     expect(opened).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('is the card of the tasks when the agent at work on them asks', async () => {
+    const request = { words: 'Close the first', askedAt: '', press: 'p', messageId: 'm', machine: 'Studio', project: 'Website', state: 'asks', ask: card('ask') } as const;
+    cards = [card('tasks', { kind: 'tracker_triage', title: '3 tracker items due', summary: '3 tracker items due', request })];
+    await open();
+    await comes('ask');
+    expect(seen()).toEqual([['3 tracker items due', 'The agent asks you · Northwind', 'Open']]);
+    queues.own.shown[0].action.onAction();
+    expect(opened).toHaveBeenCalledExactlyOnceWith('tasks');
+    // On the screen it needs neither a notice nor a sound.
+    chooseAlerts('sound');
+    await turn({ openCardId: 'tasks' });
+    await comes('ask');
+    expect([seen(), answers.at(-1)?.sound]).toEqual([[], 'off']);
   });
 
   it('is one notice with the others that come with it or soon after, and says how many there are', async () => {
@@ -229,6 +250,16 @@ describe('a new card while the page is open', () => {
     expect(seen()).toEqual([]);
   });
 
+  it('moves when the page changes between phone and computer, as on a tablet that is turned', async () => {
+    await open();
+    await comes('a');
+    await turn({ phone: true });
+    expect([seen(), seen(queues.page)]).toEqual([[], [['Pick a', 'Print shop · Northwind', 'Open']]]);
+    await act(async () => { queues.page.show.dismiss('new-cards'); });
+    await turn({ phone: false });
+    expect([seen(), seen(queues.page)]).toEqual([[], []]);
+  });
+
   it('stands with the notices of the page on a phone, which has one place for all', async () => {
     page.phone = true;
     await open();
@@ -245,21 +276,99 @@ describe('a new card while the page is open', () => {
   });
 });
 
+describe('a card whose day has come while the page is open', () => {
+  const TUESDAY = '2026-12-29';
+  const neededOn = (day: string, at: string | null = null) => ({ items: [{ ask: 'Pick', needed: { day, at, is: 'by', quote: '', messageId: null, saidBy: 'agent' } }] }) as unknown as Partial<InboxCard>;
+  const close = () => act(async () => { queues.own.show.dismiss('new-cards'); });
+  beforeEach(() => {
+    vi.setSystemTime(new Date(2026, 11, 29, 9));
+    cards = ['a', 'b', 'c', 'd'].map((id) => card(id, neededOn(TUESDAY)));
+  });
+
+  it('says so once, also when the page told of it as it came', async () => {
+    cards[1] = card('b', neededOn(TUESDAY, new Date(2026, 11, 29, 20).toISOString()));
+    await open();
+    await comes('a');
+    await close();
+    await dayComes({ a: TUESDAY });
+    expect(seen()).toEqual([['Pick a', 'Needed today · Print shop · Northwind', 'Open']]);
+    await close();
+    await dayComes({ a: TUESDAY });
+    expect(seen()).toEqual([]);
+    await dayComes({ b: TUESDAY });
+    expect(seen()).toEqual([['Pick b', 'Needed today, 20:00 · Print shop · Northwind', 'Open']]);
+  });
+
+  it('is the card that the asking agent works on, with the time of what the agent asks', async () => {
+    const ask = card('ask', neededOn(TUESDAY, new Date(2026, 11, 29, 20).toISOString()));
+    const request = { words: 'Close the first', askedAt: '', press: 'p', messageId: 'm', machine: 'Studio', project: 'Website', state: 'asks', ask } as const;
+    cards = [card('tasks', { kind: 'tracker_triage', title: '3 tracker items due', summary: '3 tracker items due', request, ...neededOn('2026-12-28') })];
+    await open();
+    await dayComes({ ask: TUESDAY });
+    expect(seen()).toEqual([['3 tracker items due', 'Needed today, 20:00 · The agent asks you · Northwind', 'Open']]);
+  });
+
+  it('says on the evening before what has to be done early the next day, and only counts it with one for today', async () => {
+    const WEDNESDAY = '2026-12-30';
+    for (const [index, id] of ['a', 'b'].entries()) cards[index] = card(id, neededOn(WEDNESDAY, new Date(2026, 11, 30, 7 + index, 5).toISOString()));
+    await open();
+    await dayComes({ a: WEDNESDAY });
+    expect(seen()).toEqual([['Pick a', 'Needed tomorrow by 07:05 · Print shop · Northwind', 'Open']]);
+    await dayComes({ b: WEDNESDAY });
+    expect(seen()).toEqual([['2 cards need you by tomorrow morning', 'Pick a, Pick b', 'Open']]);
+    await dayComes({ c: TUESDAY });
+    expect(seen()).toEqual([['3 cards need you', 'Pick a, Pick b, Pick c', 'Open']]);
+  });
+
+  it('is named with the others of its morning, and only counted with one that is new', async () => {
+    cards.push(card('new'));
+    await open();
+    await dayComes({ a: TUESDAY, b: TUESDAY });
+    expect(seen()).toEqual([['2 cards need you today', 'Pick a, Pick b', 'Open']]);
+    await dayComes({ c: TUESDAY, d: TUESDAY });
+    expect(seen()).toEqual([['4 cards need you today', 'Pick a, Pick b, Pick c and 1 more', 'Open']]);
+    await comes('new');
+    expect(seen()).toEqual([['5 cards need you', 'Print shop', 'Open']]);
+  });
+
+  it('says how many more there are where the card on the screen is for today as well', async () => {
+    page.openCardId = 'a';
+    await open();
+    await dayComes({ a: TUESDAY, b: TUESDAY, c: TUESDAY });
+    expect(seen()).toEqual([['2 more cards need you today', 'Pick b, Pick c', 'Open']]);
+    cards[0] = card('a', { ...neededOn(TUESDAY), status: 'done' });
+    await turn();
+    expect(seen()).toEqual([['2 cards need you today', 'Pick b, Pick c', 'Open']]);
+  });
+
+  it('has no notice any more once it is moved to another day, and has one again on that day', async () => {
+    await open();
+    await dayComes({ a: TUESDAY });
+    expect(seen()).toHaveLength(1);
+    cards[0] = card('a', neededOn('2026-12-31'));
+    await turn();
+    expect(seen()).toEqual([]);
+    vi.setSystemTime(new Date(2026, 11, 31, 9));
+    await dayComes({ a: '2026-12-31' });
+    expect(seen()).toEqual([['Pick a', 'Needed today · Print shop · Northwind', 'Open']]);
+  });
+});
+
 describe('what a page tells the server, and whether it shows the card', () => {
-  it.each<[string, Partial<typeof page>, { choice?: 'off' | 'notices' | 'sound'; signedUp?: boolean }, { inUse: boolean; sound: string; shows: boolean }]>([
+  it.each<[string, Partial<typeof page>, { choice?: 'off' | 'notices' | 'sound'; notified?: boolean }, { inUse: boolean; sound: string; shows: boolean }]>([
     ['is worked in', {}, {}, { inUse: true, sound: 'off', shows: true }],
     ['stands half behind another window', { focused: false }, {}, { inUse: false, sound: 'off', shows: true }],
     ['is out of view, where the system tells of it', { hidden: true }, {}, { inUse: false, sound: 'off', shows: false }],
-    ['is out of view, and the system cannot tell of it', { hidden: true }, { signedUp: false }, { inUse: false, sound: 'off', shows: true }],
+    ['is out of view, and no notification goes to this browser', { hidden: true }, { notified: false }, { inUse: false, sound: 'off', shows: true }],
     ['is covered by setup', { covered: true }, { choice: 'sound' }, { inUse: false, sound: 'ready', shows: false }],
     ['is to show nothing', {}, { choice: 'off' }, { inUse: false, sound: 'off', shows: false }],
     ['is to ring as well', {}, { choice: 'sound' }, { inUse: true, sound: 'ready', shows: true }],
     ['has the card on the screen', { openCardId: 'a' }, { choice: 'sound' }, { inUse: true, sound: 'off', shows: false }],
     ['has another card on the screen', { openCardId: 'b' }, { choice: 'sound' }, { inUse: true, sound: 'ready', shows: true }],
     ['has the card on the screen of a window that nobody looks at', { openCardId: 'a', focused: false }, { choice: 'sound' }, { inUse: false, sound: 'ready', shows: false }],
-  ])('when it %s', async (_how, look, { choice = 'notices', signedUp = true }, { shows, ...said }) => {
+  ])('when it %s', async (_how, look, { choice = 'notices', notified = true }, { shows, ...said }) => {
     Object.assign(page, look);
-    browser.signedUp = signedUp;
+    browser.notified = notified;
     chooseAlerts(choice);
     await open();
     await comes('a');
@@ -316,6 +425,14 @@ describe('a sound that nothing in this browser played', () => {
     expect(seen()).toEqual([]);
   });
 
+  it('is still told when the page changes between phone and computer', async () => {
+    await open();
+    await comes('a');
+    await act(async () => { queues.own.show.dismiss('new-cards'); });
+    await turn({ phone: true });
+    expect([seen(), seen(queues.page)]).toEqual([[], [NOTE]]);
+  });
+
   it('is told as well where the page was to ring and could not', async () => {
     Object.assign(sound, { lets: true, starts: false });
     await open();
@@ -343,10 +460,10 @@ describe('a sound that nothing in this browser played', () => {
     ['Chrome on a Mac, whose notification has no sound', 'macChrome', true, 1],
     // Nobody knows whether the desktop rang.
     ['Chrome on Linux', 'linuxChrome', true, 0],
-  ])('is told by %s only where the system was silent too', async (_browser, agent, signedUp, told) => {
+  ])('is told by %s only where the system was silent too', async (_browser, agent, notified, told) => {
     Object.assign(navigator, { userAgent: AGENTS[agent] });
     Object.assign(page, { hidden: true });
-    browser.signedUp = signedUp;
+    browser.notified = notified;
     await open();
     await comes('a');
     cards = [];
@@ -363,7 +480,7 @@ describe('the words for new cards', () => {
   });
 
   it('say nothing twice, and nothing of a group where there is one only', () => {
-    expect(newCardWords([card('a', { threadTitle: null, summary: 'Decision' })], () => null)).toEqual({ title: 'Decision', from: '' });
+    expect(newCardWords([card('a', { threadTitle: null, summary: 'Question' })], () => null)).toEqual({ title: 'Question', from: '' });
   });
 
   it('name three sources and count the rest', () => {

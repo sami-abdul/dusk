@@ -1,7 +1,9 @@
 import type { Store } from '../db.js';
 import type { CardStateSnapshot, InboxCard } from '../types.js';
+import { asksInPassing } from '../collectors/reports.js';
 import { classifyDefaultAction, tellUnread } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';
+import { extractDecisionProgress } from './decisions.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
 type Reason = NonNullable<InboxCard['resolutionReason']>;
@@ -421,8 +423,15 @@ const GENERIC_SUPERSEDE_WORDS = new Set([
   'after', 'with', 'from', 'into',
 ]);
 
+/**
+ * Whether a newer card can stand for an older one. What an agent asks while it goes on leaves with its next
+ * report, and what it asks once it is done is no urgent question, so neither takes the place of one it stopped for.
+ */
+const lastsAsLong = (older: Candidate, newer: Candidate): boolean =>
+  !asksInPassing(newer) || (newer.metadata.closingState === 'DONE' && asksInPassing(older));
+
 export function canSafelySupersede(older: Candidate, newer: Candidate): boolean {
-  if (older.kind !== newer.kind) return false;
+  if (older.kind !== newer.kind || !lastsAsLong(older, newer)) return false;
   if (older.kind === 'failed_run' || newer.kind === 'failed_run') return false;
   if (older.kind === 'auth_grant' || older.kind === 'outbound_draft') return false;
   if (!compatibleTargets(older, newer)) return false;
@@ -541,6 +550,27 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
   });
 }
 
+/**
+ * Whether a newer ask holds, word for word, all that is still open on a card with answers. The agent goes on from those
+ * answers there. Words that are only alike are no proof of that.
+ */
+function goesOn(card: Candidate, newer: Candidate): boolean {
+  const { items: answered } = extractDecisionProgress(card);
+  const open = asks(card).filter((_, index) => !answered[String(index)]);
+  const asked = new Set(asks(newer));
+  return open.length > 0 && open.every((ask) => asked.has(ask));
+}
+
+/**
+ * Whether a card is over because the agent asks for the same on a newer one. One that the person opened again gives way only
+ * to what the agent asked after that, and only when nothing of it is lost.
+ */
+function givesWay(card: Candidate, newer: Candidate): boolean {
+  const asked = Date.parse(newer.askCreatedAt);
+  if (!(asked > Date.parse(card.askCreatedAt)) || !lastsAsLong(card, newer) || (card.reopenedAt && !(asked > Date.parse(card.reopenedAt)))) return false;
+  return card.metadata.answeredDecisions ? goesOn(card, newer) : !card.reopenedAt && subsumes(card, newer);
+}
+
 export function eligibleCard(card: Candidate): boolean {
   return card.status === 'open' && Boolean(card.threadId) && !card.metadata.t3RuntimeRequest &&
     card.kind !== 'outbound_draft' && card.kind !== 'connector_alert' && card.kind !== 'tracker_triage';
@@ -570,10 +600,8 @@ export function cardResolutions<T extends Candidate>(
     for (const card of group) {
       const reason = resolvedPullRequest(card, prs);
       if (reason) result.set(card, reason);
-      else if (!card.metadata.answeredDecisions && retained.some((newer) =>
-        Date.parse(newer.askCreatedAt) > Date.parse(card.askCreatedAt) && subsumes(card, newer))) {
-        result.set(card, 'superseded_duplicate');
-      } else retained.push(card);
+      else if (retained.some((newer) => givesWay(card, newer))) result.set(card, 'superseded_duplicate');
+      else retained.push(card);
     }
   }
   return result;
@@ -592,7 +620,8 @@ export function putAway(store: Store, card: InboxCard, resolutionNote: string): 
 export function reconcileCards(store: Store, snapshots?: ReadonlyMap<string, PullRequestState[]>): CardStateSnapshot[] {
   const decisions = groupedCards(store.listCards('open')).flatMap((cards) => {
     try {
-      return [...cardResolutions(cards, snapshots)].filter(([card]) => !card.reopenedAt);
+      // Its pull request was over by then, and the person opened it all the same.
+      return [...cardResolutions(cards, snapshots)].filter(([card, reason]) => !card.reopenedAt || reason === 'superseded_duplicate');
     } catch (error) {
       // A rule failed on a card of this thread. Its cards stay, and those of the other threads are compared as always.
       tellUnread(`a card of thread ${cards[0].threadId}`, error);

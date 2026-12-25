@@ -55,6 +55,7 @@ export const environmentRouteSchema = z.object({
   lastSuccessAt: z.string().nullable(),
   successes: z.number().int().nonnegative(),
   mode: z.enum(ROUTE_MODES),
+  unencrypted: z.literal(true).optional(),
 }) satisfies z.ZodType<EnvironmentRoute>;
 
 export const t3EnvironmentSchema = z.object({
@@ -85,6 +86,7 @@ export const t3HealthSchema = z.object({
     thisDevice: z.boolean(),
     ...machineConnectionSchema.pick({ state: true, route: true, reason: true }).shape,
     silent: z.boolean(),
+    refused: z.literal(true).optional(),
     lastSuccessAt: z.string().nullable(),
   })),
   openIn: z.object({
@@ -118,5 +120,6 @@ export const pairRequestSchema = z.discriminatedUnion('mode', [
     link: z.string().trim().max(8192).optional(),
     url: z.string().trim().max(2048).optional(),
     code: pairingCredentialSchema.optional(),
+    unencrypted: z.literal(true).optional(),
   }).strict(),
 ]) satisfies z.ZodType<PairRequest>;

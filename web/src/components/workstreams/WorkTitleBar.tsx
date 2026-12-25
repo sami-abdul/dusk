@@ -5,10 +5,11 @@ import { Tabs } from '@/components/ui/tabs';
 import { fullMoment, readWords } from '@/lib/comms-words';
 import { WORK_TABS, type WorkTab } from '@/lib/workstreams-list';
 import { STANDING_WORDS } from '@/lib/workstreams-words';
+import { tabLabel } from './PanelParts';
 import { SearchField } from './SearchField';
 
 export const WORK_TAB_PREFIX = 'work-tab';
-const TAB_WORDS: Record<WorkTab, string> = { all: 'All', needs_you: STANDING_WORDS.needs_you, moving: STANDING_WORDS.moving, waiting: STANDING_WORDS.waiting };
+const TAB_WORDS: Record<WorkTab, string> = { all: 'All', needs_you: STANDING_WORDS.needs_you, done: STANDING_WORDS.done, moving: STANDING_WORDS.moving, waiting: STANDING_WORDS.waiting };
 
 export interface WorkTitleBarProps {
   tab: WorkTab;
@@ -98,7 +99,9 @@ export function WorkTitleBar({
   );
   const tabs = !bare && (
     <Tabs size={tabSize} aria-label="Workstreams to show" idPrefix={WORK_TAB_PREFIX} selectedIndex={WORK_TABS.indexOf(tab)} onSelect={(index) => onTab(WORK_TABS[index] ?? 'all')}>
-      {WORK_TABS.map((key, index) => <TabsItem key={key} index={index} label={`${TAB_WORDS[key]} ${counts[key]}`} data-tab={key} data-count={counts[key]} />)}
+      {WORK_TABS.map((key, index) => (
+        <TabsItem key={key} index={index} {...tabLabel(TAB_WORDS[key], counts[key], key === 'done')} data-tab={key} data-count={counts[key]} />
+      ))}
     </Tabs>
   );
   const peek = panel && (

@@ -39,6 +39,9 @@ const run = (id: string, n: number, from: number, to: number | null = null) => (
 /** Tells Dusk what T3 holds now, as a new connection does. */
 const tell = (t3: Machine, ...[row, messages]: [Listed, Said[]]) => { t3.hold(row, messages); t3.drop(); };
 
+/** Closing lines of an agent that goes on, or is done, and asks these all the same. */
+const LINES = (word: 'RUNNING' | 'DONE', ...asks: string[]) =>
+  `The links are checked.\n\n${word}\n${asks.map((ask) => `Needs operator: ${ask}\nDefault: wait`).join('\n')}`;
 /** One run of a thread: who began it, when that was not the person, what its agent wrote in it, and how it went. */
 type Run = { by?: Partial<Said>; says?: string[]; status?: string };
 type Runs = Parameters<Machine['state']['runs']['set']>[1];
@@ -101,8 +104,9 @@ function byHand(store = new Store(':memory:'), status = 'online', untold: readon
   const list = (...rows: Listed[]) => machines.update('studio', { type: 'snapshot', threads: rows as unknown as ShellThread[] });
   const row = (thread: Listed) => machines.update('studio', { type: 'thread.updated', thread: thread as unknown as ShellThread });
   /** T3 sends a thread whole, with what it asks itself and the words of that. */
-  const read = ([{ id }, messages, runs]: ReturnType<typeof ran>, runtimeRequests: object[] = [], turnItems: object[] = []) =>
-    machines.update('studio', { type: 'projection', threadId: id, projection: { messages, runs, runtimeRequests, turnItems } as unknown as Projection });
+  const read = ([{ id }, messages, runs]: ReturnType<typeof ran>, runtimeRequests: object[] = [], questions: object[] = []) =>
+    machines.update('studio', { type: 'projection', threadId: id,
+      projection: { messages, runs, runtimeRequests, turnItems: { questions, wrong: [] } } as unknown as Projection });
   const asks = () => Object.fromEntries((store.db.prepare(
     "SELECT native_thread_id || '/' || ask_id AS ask, coalesce(resolution_note, status) AS how FROM environment_asks ORDER BY ask_id",
   ).all() as { ask: string; how: string }[]).map(({ ask, how }) => [ask, how]));
@@ -497,7 +501,7 @@ describe('What an agent does after its question', () => {
     const both = { 'page/page-1-1': 'open', 'page/failed:run:page:2': 'open' };
     await vi.waitFor(() => expect(d.asks()).toEqual(both));
     await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
-    expect(alertWords()[1].title).toBe('[Urgent] New start page: Run failed');
+    expect(alertWords()[1].title).toBe('[Urgent] New start page: The run stopped');
     expect(d.store.getCardById(id)).toMatchObject({ status: 'open', resolutionNote: null });
     await d.close();
     // T3's list names the failed run before any message is read, and the question is no news after it.
@@ -636,10 +640,13 @@ describe('What an agent does after its question', () => {
 
   it.each([
     ['RUNNING, without a word to the person', 'It goes on.\n\nRUNNING\nNeeds operator: none\nDefault: none', 'open', false],
-    ['RUNNING, with one', 'It goes on.\n\nRUNNING\nNeeds operator: Look at the draft\nDefault: wait', 'open', false],
+    ['RUNNING, and ask for something', LINES('RUNNING', 'Look at the draft'), 'superseded_in_t3', true],
     ['DONE', DONE, 'open', false],
+    ['DONE, and ask for something', LINES('DONE', 'Look at the draft'), 'open', true],
     ['DONE, from before Dusk had this rule', DONE, 'superseded_in_t3', false],
     ['FAILED, and ask for nothing', FAILED('none'), 'open', true],
+    // It comes back once the failure is over.
+    ['FAILED, and ask for nothing new', FAILED('Nothing new, the question above still waits'), 'behind_another_ask', true],
     ['FAILED, and ask for something', FAILED('Look at the log'), 'superseded_in_t3', true],
     ['NEEDS YOU', NEEDS('Choose the logo'), 'superseded_in_t3', true],
   ])('keeps it or gives way when closing lines of a later run say %s', async (says, text, becomes, hasCard) => {
@@ -986,6 +993,138 @@ describe('What an agent does after its question', () => {
   });
 });
 
+describe('A question in plain words and what the agent asks without stopping for it', () => {
+  const [, by] = BY_ITSELF[0];
+  const [SAME, LOGO] = ['Publish it now, or wait until Monday?', 'Choose the logo for the footer'];
+  /** The question as its card has it. */
+  const SUMMARY = 'Should I publish it now, or wait until Monday?';
+
+  it('goes on in the report that asks the same, on its card, as the person left it, and without another alert', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    hold(t3, ran('total', 'Shipping cost', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page', 'total');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    const [page, total] = [await byThread(d, 'New start page'), await byThread(d, 'Shipping cost')];
+    const snoozedUntil = new Date(Date.now() + 86_400_000).toISOString();
+    d.store.updateCardStatus(total.id, 'snoozed', { snoozedUntil });
+    hold(t3, ran('page', 'New start page', ASKED, { by, says: [LINES('RUNNING', SAME, LOGO)] }));
+    hold(t3, ran('total', 'Shipping cost', ASKED, { by, says: [LINES('RUNNING', SAME)] }));
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/page-1-1': 'superseded_in_t3', 'page/page-2-1': 'open',
+      'total/total-1-1': 'superseded_in_t3', 'total/total-2-1': 'open' }), { timeout: 5000 });
+    await later();
+    expect(await byThread(d, 'New start page')).toMatchObject({ id: page.id, status: 'open', askMessageId: 'page-2-1', items: [{ ask: SAME }, { ask: LOGO }] });
+    expect(await byThread(d, 'Shipping cost')).toMatchObject({ id: total.id, status: 'snoozed', snoozedUntil, askMessageId: 'total-2-1' });
+    expect(d.alerts).toHaveLength(1);
+  });
+
+  it('is one card with what its own run asks once it is done', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', { says: [QUESTION, LINES('DONE', SAME)] }));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    expect(d.asks()).toEqual({ 'page/page-1-2': 'open' });
+  });
+
+  it.each<[string, string, string[]]>([
+    ['a question', QUESTION, ['New start page: Should I publish it now, or wait until Monday?']],
+    ['an offer', OFFER, []],
+  ])('as %s stands next to an older report, also over a restart, and takes the yes that the person types in T3', async (_, asks, alerts) => {
+    const t3 = await anotherMachine();
+    const report: Run = { says: [LINES('RUNNING', LOGO)] };
+    hold(t3, ran('page', 'New start page', report));
+    const first = await dusk(t3, ruleSince(0));
+    await open(first, 'page');
+    hold(t3, ran('page', 'New start page', report, { by, says: [asks] }));
+    t3.drop();
+    await open(first, 'page', 'page');
+    await later();
+    // The report alerts nobody, so the question does not wait for its card either.
+    expect(alertWords().map(({ title }) => title)).toEqual(alerts);
+    await first.close();
+    const d = await dusk(t3, first.dbPath);
+    await d.shows('New start page');
+    await later();
+    expect([d.asks(), d.alerts]).toEqual([{ 'page/page-1-1': 'open', 'page/page-2-1': 'open' }, []]);
+    hold(t3, ran('page', 'New start page', report, { by, says: [asks] }, { by: { text: 'Yes, please.' }, says: ['It is online.'] }));
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'answered_in_t3' }), { timeout: 5000 });
+    expect(await d.cards()).toEqual(['page']);
+  });
+
+  it('takes the card of a wish in the same words and alerts, and a report about something else takes the place of both', async () => {
+    const t3 = await anotherMachine();
+    const [wish, asks]: Run[] = [{ says: [LINES('DONE', SUMMARY)] }, { by, says: [QUESTION] }];
+    hold(t3, ran('page', 'New start page', wish));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    const { id, priority } = await byThread(d, 'New start page');
+    expect(priority).toBe('low');
+    for (const minutes of [0, 1]) {
+      const now = ran('page', 'New start page', wish, asks);
+      hold(t3, [{ ...now[0], updatedAt: at(9 + minutes) }, now[1], now[2]]);
+      t3.drop();
+      await vi.waitFor(() => expect(d.alerts).toEqual([id]), { timeout: 5000 });
+      await later();
+      expect([await d.cards(), await byThread(d, 'New start page')]).toMatchObject([['page'], { id, priority: 'normal', askMessageId: 'page-2-1' }]);
+    }
+    hold(t3, ran('page', 'New start page', wish, asks, { by, says: [LINES('RUNNING', LOGO)] }));
+    t3.drop();
+    await vi.waitFor(async () =>
+      expect((await d.feed()).cards.map(({ items, priority: now }) => [items[0].ask, now])).toEqual([[LOGO, 'normal']]), { timeout: 5000 });
+  });
+
+  it('has a card beside a report that asks it and more, so that nothing of the report goes', async () => {
+    const t3 = await anotherMachine();
+    const report: Run = { says: [LINES('RUNNING', SUMMARY, LOGO)] };
+    hold(t3, ran('page', 'New start page', report));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    hold(t3, ran('page', 'New start page', report, { by, says: [QUESTION] }));
+    t3.drop();
+    await open(d, 'page', 'page');
+    await later();
+    expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'open' });
+    expect((await d.feed()).cards.map(({ items }) => items.map((item) => item.ask)).sort((a, b) => a.length - b.length)).toEqual([[SUMMARY], [SUMMARY, LOGO]]);
+    // The next report says what is open now.
+    hold(t3, ran('page', 'New start page', report, { by, says: [QUESTION] }, { by, says: [LINES('RUNNING', SUMMARY, LOGO)] }));
+    t3.drop();
+    await open(d, 'page');
+  });
+
+  it.each<[string, Run[], (string | null)[]]>([
+    ['after it', [ASKED, { by, says: [LINES('DONE', SUMMARY)] }], []],
+    ['before it', [{ says: [LINES('DONE', SUMMARY)] }, { by, says: [QUESTION] }], ['page-1-1']],
+  ])('is one card once the form is over that it waits behind, when a wish asked the same %s', (_when, runs, beside) => {
+    const store = new Store(':memory:');
+    store.setMeta('done_rule_from', at(0));
+    const { list, read } = byHand(store);
+    const shown = () => store.listCards('open').map(({ askMessageId, priority }) => [askMessageId, priority]);
+    const first = ran('page', 'New start page', runs[0]);
+    list(first[0]);
+    read(first);
+    expect(shown()).toHaveLength(1);
+    const both = ran('page', 'New start page', ...runs);
+    read(both, [FORM], [WORDS]);
+    expect(shown().map(([message]) => message).sort()).toEqual([...beside, null].sort());
+    read(both, [{ ...FORM, status: 'expired', resolvedAt: at(6) }]);
+    expect(shown()).toEqual([[both[1].find(({ text }) => text === QUESTION)!.id, 'normal']]);
+  });
+
+  it('is all that the alert of a machine counts which is back', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    hold(t3, ran('total', 'Shipping cost', ASKED));
+    hold(t3, ran('report', 'Report', { says: [LINES('RUNNING', LOGO)] }));
+    hold(t3, ran('wish', 'Wish', { says: [LINES('DONE', LOGO)] }));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page', 'report', 'total', 'wish');
+    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['Studio: 2 cards need you']));
+  });
+});
+
 describe('What the messages of a thread say of a question in plain words', () => {
   type Who = 'agent' | 'schedule' | 'another agent' | 'person' | 'question back';
   /** Who wrote it, in which run, and what. The first one asks. */
@@ -1017,6 +1156,9 @@ describe('What the messages of a thread say of a question in plain words', () =>
     ['a DONE to a message that came in while it was asked', true, [ASKS, ['another agent', 1], ['agent', 1, DONE]]],
     ['a DONE to a question back', true, [ASKS, ['question back', 2], ['agent', 2, DONE]]],
     ['the work going on, in its run and in the next', true, [ASKS, ['agent', 1, RUNNING], ['schedule', 2], ['agent', 2, RUNNING]]],
+    ['something else that the agent asks while it goes on', false, [ASKS, ['schedule', 2], ['agent', 2, LINES('RUNNING', 'Choose the logo')]]],
+    ['a DONE to a schedule that asks for something', true, [ASKS, ['schedule', 2], ['agent', 2, LINES('DONE', 'Choose the logo')]]],
+    ['a DONE in one go with it that asks for something', false, [ASKS, ['agent', 1, LINES('DONE', 'Choose the logo')]]],
     ['a failure that the agent got over', true, [ASKS, ['schedule', 2], ['agent', 2, FAILED('none')], ['schedule', 3], ['agent', 3, DONE]]],
     ['a failure that asks for something', false, [ASKS, ['schedule', 2], ['agent', 2, FAILED('Look at the log')]]],
     ['closing lines that ask', false, [ASKS, ['schedule', 2], ['agent', 2, NEEDS('Choose the logo')]]],
@@ -1141,9 +1283,11 @@ describe('A machine that was away for a week', () => {
     vi.useFakeTimers();
     const { store, machines, told, held, list, read, threadOf } = byHand();
     const threads = [0, 1, 2, 3, 4].map((n) => ran(`page-${n}`, `Page ${n}`, ASKED));
+    const awaits = (from = machines) => new Set(store.listCards('open').map((card) => from.awaits(card)));
     list(...threads.map(([row]) => row));
     read(threads[0]);
     read(threads[1]);
+    expect(awaits()).toEqual(new Set([true]));
     // Dusk can stop before it tells of them, so what belongs together is known at once.
     expect([told, held]).toEqual([[], ['page-0', 'page-1']]);
     // What an agent asks from now on is news by itself.
@@ -1160,6 +1304,7 @@ describe('A machine that was away for a week', () => {
     expect(told).toEqual([]);
     read(threads[4]);
     expect(told.splice(0)).toEqual([['Studio', ['page-3', 'page-4']]]);
+    expect(awaits()).toEqual(new Set([false]));
     vi.advanceTimersByTime(60_000);
     expect(told).toEqual([]);
     machines.stop();
@@ -1170,6 +1315,8 @@ describe('A machine that was away for a week', () => {
     expect([next.told, noted.map((card) => next.machines.holds(card))]).toEqual([[], [true, true]]);
     vi.advanceTimersByTime(1_000);
     expect([next.told, noted.map((card) => next.machines.holds(card))]).toEqual([[['Studio', ['page-3', 'page-4']]], [false, false]]);
+    // It has still said nothing, and neither has one of which nothing is left to tell.
+    expect([next, byHand(store, 'connecting')].map((one) => awaits(one.machines))).toEqual([new Set([true]), new Set([true])]);
     vi.useRealTimers();
   });
 

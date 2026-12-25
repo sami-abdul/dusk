@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { resolveWorkstreamEffort } from '@/components/composer/ModelEffortPicker';
 import { buildCardChat } from '@/components/inbox/CardDetail';
-import { hasUnavailableReplyDestination } from '@/components/composer/useCardReply';
 import { ApiError, replyFailure } from '@/lib/api';
 import { cardHeadline } from '@/lib/card-kinds';
 import {
@@ -64,14 +63,6 @@ describe('PR #11 QA hardening helpers', () => {
 
     expect(getStagedCardAttachments('card-1')).toMatchObject({ files: [fakeFile], lane: 'max' });
     expect(getStagedCardAttachments('card-2')).toBeNull();
-  });
-
-  it('flags missing destination whenever a card has no linked threadId', () => {
-    expect(hasUnavailableReplyDestination({ kind: 'auth_grant', threadId: null })).toBe(true);
-    expect(hasUnavailableReplyDestination({ kind: 'auth_grant', threadId: null }, 'Can you send a fresh link?')).toBe(true);
-    expect(hasUnavailableReplyDestination({ kind: 'connector_alert', threadId: null })).toBe(true);
-    expect(hasUnavailableReplyDestination({ kind: 'decision', threadId: null })).toBe(true);
-    expect(hasUnavailableReplyDestination({ kind: 'auth_grant', threadId: 't-123' })).toBe(false);
   });
 
   it('ignores answered decision items in getNearestDueMs, remaining count, and cardHeadline', () => {

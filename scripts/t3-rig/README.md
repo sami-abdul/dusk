@@ -33,9 +33,10 @@ pnpm build && node scripts/t3-rig/rig.mjs dusk .    # your next build, in the sa
 node scripts/t3-rig/rig.mjs down                    # deletes the rig and its data
 ```
 
-The first `up` on a host builds the image and needs the internet. After that a start takes under a
-minute and about 1 GB of memory. Every rig has its own name, networks, ports and data, so three can
-run at once. They start one after another, and a fourth `up` waits until one of them is down.
+The first `up` on a host builds the image and needs the internet. When Docker Hub refuses the base
+image, the rig asks up to three times. After that a start takes under a minute and about 1 GB of
+memory. Every rig has its own name, networks, ports and data, so three can run at once. They start
+one after another, and a fourth `up` waits until one of them is down.
 
 A rig that nobody used for 20 minutes goes down by itself. Its data stays, and `up` starts it
 again. Give `up` the same options as before: it does not remember them.
@@ -150,7 +151,8 @@ plan laptop Shop --used 100                # now it is out of room
 plan laptop Work --signed-out
 add laptop "Paint the door" --plan Shop    # a thread that runs on that plan
 expect laptop "words in a prompt" "the answer"
-                                           # what the agent says whenever a prompt has these words
+                                           # what the agent says whenever a prompt has these words. Also what a
+                                           # plan says to a question that Dusk itself puts to it, without a thread
 ```
 
 **Looking inside**

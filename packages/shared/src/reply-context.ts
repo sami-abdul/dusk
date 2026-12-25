@@ -1,5 +1,5 @@
 // Shared by the composer preview and dispatch. Keep this module free of server dependencies.
-type ReplyAsk = { summary: string; title: string; buriedTurns: number; askCreatedAt: string };
+type ReplyAsk = { summary: string; title: string; buriedTurns: number; askCreatedAt: string; metadata?: Record<string, unknown> };
 
 const MAX_REPLY_CONTEXT_CHARS = 100;
 
@@ -169,8 +169,32 @@ export function formatReplyContextSummary(raw: string, siblingSummaries?: readon
   return defaultConcise;
 }
 
+/**
+ * Whether the quote above an answer is this ask, word for word. Of a long one the quote leaves out the middle or the end, and of a link
+ * it can have more than the last part.
+ */
+export function isQuoteOf(quote: string, raw: string): boolean {
+  const said = quote.trim();
+  const parts = said.split(/ \.\.\.(?: |$)/);
+  return (raw.includes('](') ? [0, 1, 2] : [0]).some((depth) => {
+    const whole = expandReplyContextLinks(raw, depth);
+    if (whole === said) return said !== '';
+    if (Array.from(whole).length <= MAX_REPLY_CONTEXT_CHARS) return false;
+    if (parts.length === 1) return Array.from(said).length >= MAX_REPLY_CONTEXT_CHARS - 1 && whole.startsWith(said);
+    let from = 0;
+    return parts.every((part, i) => {
+      const at = part && i === parts.length - 1 ? whole.length - part.length : whole.indexOf(part, from);
+      const isThere = (i === 0 ? at === 0 : at >= from) && whole.startsWith(part, at);
+      from = at + part.length;
+      return isThere;
+    });
+  });
+}
+
 export function needsReplyContext(card: ReplyAsk, otherOpen: boolean, latestAssistantAt?: string): boolean {
-  return otherOpen || card.buriedTurns > 0 ||
+  // An agent that went on or was done is somewhere else by now, and its card can leave out what is dealt with.
+  const state = card.metadata?.closingState;
+  return otherOpen || card.buriedTurns > 0 || state === 'RUNNING' || state === 'DONE' ||
     Date.parse(latestAssistantAt ?? '') > Date.parse(card.askCreatedAt);
 }
 

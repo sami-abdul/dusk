@@ -981,7 +981,7 @@ describe('follow-up chat replies', () => {
     });
     expect((await decide('default')).statusCode).toBe(400);
     const deferred = (await decide('hold')).json();
-    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nDefer for now. Do not act on this yet.' });
+    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nNot now. Do not act on this yet.' });
     expect(store.getCardById(card.id)?.status).toBe('open');
     const approved = (await decide('approve')).json();
     expect(approved).toMatchObject({ allResolved: true, dispatchedMessage: '[Re: Start the count]\n\nApproved. Please proceed.' });
@@ -1016,7 +1016,9 @@ describe('follow-up chat replies', () => {
       await sync.syncNow(false);
       expect(store.getCardById(card.id)?.status).toBe('done');
       expect(store.getCardById(sibling.id)?.status).toBe('open');
+      // The person opens it again, beside the newer one.
       store.updateCardStatus(card.id, 'open');
+      store.movedByHand([card.id]);
       await sync.syncNow(false);
       expect(store.getCardById(card.id)?.status).toBe('open');
     } finally {
@@ -1035,17 +1037,20 @@ describe('follow-up chat replies', () => {
     });
     expect((await decide('default')).statusCode).toBe(400);
     expect((await decide('approve', { expectedDefaultAction: 'Grant access' })).statusCode).toBe(400);
-    expect((await decide('approve', { awaitOperator: true, expectedDefaultAction: 'Grant access' })).statusCode).toBe(409);
+    // The agent plans something else by now than the page showed.
+    expect((await decide('approve', { awaitOperator: true, expectedDefaultAction: 'Grant access to one folder' })).statusCode).toBe(409);
     expect(calls()).toHaveLength(0);
-    const approval = await decide('approve', { awaitOperator: true, expectedDefaultAction: '' });
-    expect(approval.json()).toMatchObject({
-      allResolved: false, dispatchedMessage: 'I approve the plan. Wait for me to complete this step.',
-    });
+    // An older page says nothing of the words that it showed.
+    for (const expectedDefaultAction of ['Grant access', '']) {
+      expect((await decide('approve', { awaitOperator: true, expectedDefaultAction })).json()).toMatchObject({
+        allResolved: false, dispatchedMessage: 'I approve the plan. Wait for me to complete this step.',
+      });
+    }
     expect((await decide('defer')).json()).toMatchObject({
-      allResolved: false, dispatchedMessage: 'Defer for now. Do not act on this yet.',
+      allResolved: false, dispatchedMessage: 'Not now. Do not act on this yet.',
     });
     expect(store.getCardById(card.id)?.status).toBe('open');
-    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'Completed.' });
+    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'I did it.' });
     expect(store.getCardById(card.id)?.status).toBe('done');
   });
 

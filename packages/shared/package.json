@@ -22,6 +22,10 @@
       "types": "./dist/brand.d.ts",
       "default": "./dist/brand.js"
     },
+    "./card-requests": {
+      "types": "./dist/card-requests.d.ts",
+      "default": "./dist/card-requests.js"
+    },
     "./types": {
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
@@ -62,6 +66,10 @@
       "types": "./dist/long-text.d.ts",
       "default": "./dist/long-text.js"
     },
+    "./markdown-limits": {
+      "types": "./dist/markdown-limits.d.ts",
+      "default": "./dist/markdown-limits.js"
+    },
     "./restart": {
       "types": "./dist/restart.d.ts",
       "default": "./dist/restart.js"
@@ -93,6 +101,18 @@
     "./about": {
       "types": "./dist/about.d.ts",
       "default": "./dist/about.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "default": "./dist/markdown.js"
+    },
+    "./moves": {
+      "types": "./dist/moves.d.ts",
+      "default": "./dist/moves.js"
+    },
+    "./when-needed": {
+      "types": "./dist/when-needed.d.ts",
+      "default": "./dist/when-needed.js"
     }
   },
   "scripts": {
@@ -103,6 +123,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "mdast-util-from-markdown": "^2.0.2",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-extension-gfm": "^3.0.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {

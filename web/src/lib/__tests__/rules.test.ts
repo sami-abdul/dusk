@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import { hideTarget, movedByRules, ruleReason, ruleSentence } from '@/lib/rules';
+import { describe, expect, it } from 'vitest';
+import { fromWhom, hideTarget, isOneOf, movedByRules, ruleReason, ruleSentence, ruleThatHides } from '@/lib/rules';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
 
 const rule = (change: Partial<PreferenceRule>): PreferenceRule => ({
@@ -38,10 +38,37 @@ it('has a sentence for every kind of rule, with its group where the settings fil
   expect(said({ matchField: 'kind', matchValue: 'failed_run', ruleType: 'demote' })).toBe('Cards of the kind “Failed run” move down the list.');
 });
 
-it('goes under the group that shows the card, for one of due tasks under the first of theirs', () => {
-  const due = { kind: 'tracker_triage', threadId: null, sender: 'Linear', workspace: 'work' } as InboxCard;
-  const groups = ['northwind', null, undefined].map((groupId) => hideTarget({ ...due, groupId, taskGroups: { a: null, b: 'studio', c: 'home' } })?.groupId);
-  expect(groups).toEqual(['northwind', 'studio', 'work']);
+describe('a rule about due tasks', () => {
+  const contexts = ['Acme', 'Northwind'].map((label) => ({ contextId: label.toLowerCase(), label, workspaceIds: [], hidden: false }));
+  // The work of "gone" is in Northwind now. A rule for it is not.
+  const groups = { ...page(['Work']), contextVisibility: { contexts, movedGroups: { gone: 'northwind' } } } as unknown as DashboardSnapshot;
+  const card = (groupId: string | null, change: Partial<InboxCard> = {}) =>
+    ({ id: `${groupId}`, kind: 'tracker_triage', threadId: null, sender: 'Plane', workspace: 'work', groupId, ...change }) as InboxCard;
+
+  it('is for the tracker and the group of its card, and says so', () => {
+    const [northwind, none] = [hideTarget(card('northwind'))!, hideTarget(card(null))!];
+    expect(northwind).toEqual({ matchField: 'due_tasks', matchValue: 'Plane', matchName: 'Plane', workspace: null, groupId: 'northwind' });
+    expect([northwind, none].map((target) => fromWhom(target, groups))).toEqual(['from Plane in Northwind', 'from Plane in no group']);
+    const cards = [card('northwind'), card('acme'), card(null), card('northwind', { sender: 'Linear' }), card('northwind', { kind: 'linked_item' })];
+    expect([northwind, none].map((target) => cards.map((one) => isOneOf(one, target)))).toEqual([[true, false, false, false, false], [false, false, true, false, false]]);
+    const saved = rule({ ...northwind });
+    expect([northwind, none].map((target) => ruleThatHides([saved], target))).toEqual([saved, undefined]);
+  });
+
+  it('has a sentence with the group, also when that is gone, and with none where the page has no groups', () => {
+    const said = (groupId: string | null, on = groups) => ruleSentence(rule({ matchField: 'due_tasks', matchValue: 'Plane', groupId }), on);
+    expect(['northwind', null, 'gone'].map((groupId) => said(groupId)))
+      .toEqual(['Cards from Plane in Northwind are hidden.', 'Cards from Plane in no group are hidden.', 'Cards from Plane in a group that is gone are hidden.']);
+    expect(said(null, { ...groups, contextVisibility: { contexts: [] } } as unknown as DashboardSnapshot)).toBe('Cards from Plane are hidden.');
+  });
+});
+
+it('goes by who a card of due tasks is from, also while an agent works on it in a thread', () => {
+  const request = { words: 'Close the first' } as InboxCard['request'];
+  const [atWork, inThread] = [{ request }, {}].map((more) => ({ kind: 'tracker_triage', threadId: 'thread-1', threadTitle: 'Close them', sender: 'Linear', workspace: 'work', ...more }) as InboxCard);
+  expect([atWork, inThread].map((card) => hideTarget(card)?.matchValue)).toEqual(['Linear', 'thread-1']);
+  // A rule for the thread of that agent hides other cards and not this one.
+  expect([atWork, inThread].map((card) => isOneOf(card, hideTarget(inThread)!))).toEqual([false, true]);
 });
 
 it('repeats what a person wrote about a rule, and nothing that Dusk wrote itself', () => {

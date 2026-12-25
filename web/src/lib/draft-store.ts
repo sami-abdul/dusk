@@ -374,6 +374,15 @@ export const cardsWithInput = (): string[] => [
   ...stagedAttachmentsByCard.keys(),
 ];
 
+/** The cards whose ID begins like this and that hold something typed, chosen or attached, open or not. */
+export function cardsWithDrafts(prefix: string): string[] {
+  const ids = [
+    ...cardsWithInput(),
+    ...collectScopedDraftKeys(STAGED_PREFIX).map((key) => key.slice(STAGED_PREFIX.length)),
+  ];
+  return [...new Set(ids.filter((id) => id.startsWith(prefix)))];
+}
+
 /**
  * Whether a reload of the page would lose something, also for a card that is not on the screen. The text of a reply
  * box outlasts it.

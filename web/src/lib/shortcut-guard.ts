@@ -161,15 +161,16 @@ export function notifyEditableContainerUnmounting(container: ParentNode | null):
  * of the page, so a phone keeps its keyboard up. That is the same field of the card, laid out anew, or with
  * `nextAsk` the reply box of the card that the words went to.
  */
-export function goOnTyping(field: HTMLTextAreaElement | null | undefined, nextAsk = false): void {
-  if (!cutOff || !field || field.disabled) return;
+export function goOnTyping(field: HTMLTextAreaElement | null | undefined, nextAsk = false): boolean {
+  if (!cutOff || !field || field.disabled) return false;
   const { name, card, length, start, end } = cutOff;
   const same = field.getAttribute('aria-label') === name;
-  if (!nextAsk && !(same && field.closest('[data-card-detail]') === card)) return;
+  if (!nextAsk && !(same && field.closest('[data-card-detail]') === card)) return false;
   field.focus({ preventScroll: true });
   // Other words can stand before theirs by now, so the caret keeps its distance from the end.
   const at = (place: number) => (same ? Math.max(0, field.value.length - (length - place)) : field.value.length);
   field.setSelectionRange(at(start), at(end));
+  return true;
 }
 
 /** True while single-key shortcuts must wait, because the keys may be the rest of a sentence. */

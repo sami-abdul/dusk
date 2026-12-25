@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND, type MachineConnection, type RouteKind, type SetupMap, type SetupMapMachine } from '@dusk/shared';
+import { BRAND, type MachineConnection, type PairRequest, type RouteKind, type SetupMap, type SetupMapMachine } from '@dusk/shared';
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
 import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
@@ -705,7 +705,7 @@ describe('step 2 in setup', () => {
 
 describe('the list of machines', () => {
   const machines = (over: Partial<Machines> = {}): Machines => ({
-    machines: [here, studio], pressed: [], looking: false, tailscale: true, lost: false, note: null, scanning: false,
+    machines: [here, studio], pressed: [], looking: false, tailscale: true, t3: 'ready', lost: false, note: null, scanning: false,
     connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => 'Connected Studio.'), ...over,
   });
   const focus = vi.fn();
@@ -754,6 +754,18 @@ describe('the list of machines', () => {
     expect(await show({ note: 'No other T3 found through Tailscale.' })).toContain('No other T3 found through Tailscale.');
     expect(await show({ machines: null, lost: true })).toContain('Dusk does not answer.');
     expect(await show({ scanning: true })).toContain('Looking through Tailscale…');
+  });
+
+  it('says where a missing computer is linked, once T3 here is open and has named those it links to', async () => {
+    const says = async (over: Partial<Machines>) => (await mount(() => T3SetupMap({ machines: machines(over), live: true }))).markup()
+      .includes('A computer is missing? Link it in T3: Settings, Environments, Linked environments. It shows up here by itself.');
+    for (const open of [here, newHere, withState(newHere, working), withState(here, readOnly)]) expect(await says({ machines: [open, studio] })).toBe(true);
+    // Another thing comes first: T3 is asked for them, it has to be opened, or it has to be got.
+    expect(await says({ looking: true })).toBe(false);
+    for (const shut of [withState(newHere, asleep), withState(here, closed), withState(newHere, { state: 'absent', fix: null })]) {
+      expect(await says({ machines: [shut, studio] })).toBe(false);
+    }
+    expect(await says({ machines: null })).toBe(false);
   });
 
   it('offers the look through Tailscale only where Tailscale is on', async () => {
@@ -815,6 +827,60 @@ describe('pairing with a link or a code', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('asks before a link goes over a network that is not encrypted, and only the button for that goes on', async () => {
+    let answer = () => reply({ error: 'Use an https address.', unencrypted: true }, 400), machines!: Machines;
+    http.mockImplementation(async (url) => (String(url).endsWith('/pair') ? answer() : reply(setupMap([here]))));
+    await mount(() => { machines = useMachines(false); return null; });
+    const onPair = vi.fn((asked: PairRequest) => machines.pair(asked));
+    const form = await mount(() => PairMachine({ machine: studio, onPair, onClose: vi.fn() }));
+    const at = (attr: string) => byAttr(form.view(), attr);
+    const asks = () => form.markup().includes('This network is not encrypted. Others on it could read along or use this connection. Connect anyway?');
+    const link = 'http://192.168.1.20:3773/pair#token=abc', request = { mode: 'direct', link, environmentId: 'env-studio' };
+    await type(at('data-onb-pair-input'), link);
+    await key(at('data-onb-pair-input'), 'Enter');
+    expect(asks()).toBe(true);
+    expect(form.markup()).not.toContain('Use an https address.');
+    expect([at('data-onb-pair-no').autoFocus, at('data-onb-pair-yes').autoFocus]).toEqual([true, undefined]);
+    // Neither Enter in the field nor Escape is a yes, nor is the first button. The link stays.
+    await key(at('data-onb-pair-input'), 'Enter');
+    expect(asks()).toBe(true);
+    expect(await key(at('data-onb-pair-asks'), 'Escape')).toEqual({ prevented: true, stopped: true });
+    expect(asks()).toBe(false);
+    await click(at('data-onb-pair-submit'));
+    await click(at('data-onb-pair-no'));
+    expect([asks(), at('data-onb-pair-input').value]).toEqual([false, link]);
+    // The question is about one link, so another one is not asked about yet.
+    await click(at('data-onb-pair-submit'));
+    await type(at('data-onb-pair-input'), link + 'd');
+    expect(asks()).toBe(false);
+    expect(onPair.mock.calls).toEqual([[request], [request], [request], [request]]);
+
+    await click(at('data-onb-pair-submit'));
+    answer = () => reply({ environment: { name: 'Studio' }, canReply: true });
+    await click(at('data-onb-pair-yes'));
+    await settle();
+    expect(onPair).toHaveBeenLastCalledWith({ ...request, link: link + 'd', unencrypted: true });
+    expect([asks(), form.markup().includes('Connected Studio.')]).toEqual([false, true]);
+  });
+
+  it('takes the question back when the address changes, or when a link takes the place of the code', async () => {
+    const onPair = vi.fn().mockRejectedValue(Object.assign(new ApiError('Use an https address.', 400), { unencrypted: true }));
+    const form = await mount(() => PairMachine({ onPair, onClose: vi.fn() }));
+    const at = (attr: string, value?: unknown) => byAttr(form.view(), attr, value);
+    const asks = () => hasAttr(form.view(), 'data-onb-pair-asks');
+    await click(at('data-onb-pair-kind', 'code'));
+    await type(at('data-onb-pair-input'), 'ABCDEFGHIJKL');
+    await type(at('data-onb-pair-url'), 'http://192.168.1.20:3773');
+    await click(at('data-onb-pair-submit'));
+    expect(asks()).toBe(true);
+    await type(at('data-onb-pair-url'), 'http://192.168.1.21:3773');
+    expect(asks()).toBe(false);
+    await click(at('data-onb-pair-submit'));
+    expect(asks()).toBe(true);
+    await click(at('data-onb-pair-kind', 'link'));
+    expect(asks()).toBe(false);
+  });
+
   it('expects the machine it was opened for, and keeps the link when it is refused', async () => {
     const onPair = vi.fn(async (): Promise<string> => { throw new Error('That code has expired.'); });
     const form = await mount(() => PairMachine({ machine: studio, onPair, onClose: vi.fn() }));
@@ -831,11 +897,11 @@ describe('pairing with a link or a code', () => {
 describe('the connect screen', () => {
   it('says what connecting does, and offers a pairing link only in a first run', async () => {
     const machines: Machines = {
-      machines: [here], pressed: [], looking: false, tailscale: true, lost: false, note: null, scanning: false,
+      machines: [here], pressed: [], looking: false, tailscale: true, t3: 'ready', lost: false, note: null, scanning: false,
       connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => ''),
     };
     const props = {
-      machines, plan: connectPlan(machines), touch: false, onContinue: vi.fn(), onWithout: vi.fn(), onBack: vi.fn(),
+      machines, plan: connectPlan(machines), missing: null, touch: false, onAsk: vi.fn(), onContinue: vi.fn(), onWithout: vi.fn(), onBack: vi.fn(),
     };
     const screen = await mount(() => ConnectT3Step({ live: true, ...props }));
     expect(screen.markup()).toContain(CONNECT_COPY);

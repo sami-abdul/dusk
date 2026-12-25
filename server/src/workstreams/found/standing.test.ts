@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { facts, machine, NOW, project, pull, row, thread } from '../../__tests__/made-up-work.js';
+import { ask, facts, machine, NOW, project, pull, row, thread } from '../../__tests__/made-up-work.js';
 import type { TrackerPullRequest } from '../../types.js';
 import { gather } from './facts.js';
+import { needsIn } from './needs.js';
 import { People } from './people.js';
 import { shareOut } from './shares.js';
-import { namesIn, standingOf, waitsIn, type OpenAsk } from './standing.js';
+import { namesIn, standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 describe('how people are called', () => {
   const people = new People(['Theo Lindqvist', 'Dr. Omar Haddad', 'Mia Chen', 'Mia Osei', 'theolindqvist', 'Northwind Platform Team', 'anna-lena.vogt@example.com']);
@@ -14,9 +15,9 @@ describe('how people are called', () => {
   it.each([
     ['Theo Lindqvist', 'Theo'], ['theolindqvist', 'Theo'], ['@tlindqvist', 'Theo'], ['theo.lindqvist@example.com', 'Theo'], ['Dr. Omar Haddad', 'Omar'], ['ohaddad', 'Omar'],
     // Two people share the first name, and "mia" alone could be either.
-    ['Mia Chen', 'Mia Chen'], ['mchen', 'Mia Chen'], ['mia', 'mia'],
+    ['Mia Chen', 'Mia Chen'], ['mchen', 'Mia Chen'], ['mia', 'Mia'],
     ['Northwind Platform Team', 'Northwind Platform Team'], ['northwind/reviewers', 'northwind/reviewers'],
-    ['jo.berg', 'Jo'], ['quietbear42', 'quietbear42'], ['Lucía Peña (Contoso)', 'Lucía'],
+    ['jo.berg', 'Jo'], ['quietbear42', 'Quietbear42'], ['Lucía Peña (Contoso)', 'Lucía'],
   ])('%s is %s', (name, call) => {
     expect(people.call(name)).toBe(call);
   });
@@ -30,32 +31,38 @@ describe('how a workstream stands', () => {
   const startPageAnd = (kind: TrackerPullRequest['pills'][number]['kind']): TrackerPullRequest => ({ ...startPage, pills: [...startPage.pills, { kind, label: `PR open · ${kind}` }] });
   type Issues = Parameters<typeof row>[3];
   /** One workstream with this thread, these tasks and these pull requests in it. */
-  function stand(issues: Issues, { line = {}, pulls = [], asks = [] }: { line?: Parameters<typeof thread>[2]; pulls?: TrackerPullRequest[]; asks?: OpenAsk[] } = {}) {
+  function stand(issues: Issues, { line = {}, pulls = [], asks = [], putOff = {} }: { line?: Parameters<typeof thread>[2]; pulls?: TrackerPullRequest[]; asks?: OpenAsk[]; putOff?: Record<string, string> } = {}) {
     const work = gather(facts({
       machines: [machine('Studio', [project('a', 'a', 'northwind/app')], [thread('a', 'App', { id: 'app', moved: 20, ...line })])],
       board: [row('linear:linearProjects', 'App', null, [...issues, ['NW-0', 'Carries the pull requests', { state: 'completed', moved: 30, pulls }]])],
     }));
     const holder = { threads: ['Studio:app'], places: [{ id: 'linear:linearProjects:app', part: null }] };
     const share = shareOut(work, [holder], new Map()).of.get(holder)!;
-    const now = { me: { names: ['Dana Reyes'], logins: ['danareyes'] }, people: new People(['Theo Lindqvist', 'Omar Haddad', ...namesIn(share)]), now: NOW, today };
-    return { ...standingOf(share, asks, now), waits: waitsIn(share, now) };
+    const now: Now = {
+      me: { names: ['Dana Reyes'], logins: ['danareyes'] }, people: new People(['Theo Lindqvist', 'Omar Haddad', ...namesIn(share)]), now: NOW, today, zone: 'UTC',
+      putOff: new Map(Object.entries(putOff).map(([key, until]) => [`linear:${key}`, Date.parse(until)])),
+    };
+    return { ...standingOf(share, asks, needsIn(share, asks, now), now), waits: waitsIn(share, now) };
   }
-  const ask = { card: 'card-1', ref: 'Studio:app', text: `Which of the two colours for the button do you want, the blue one from the old page or the green one that the new brand book asks for on every page?\nMore` };
+  const colour = ask('card-1', 'Studio:app', 'Which of the two colours do you want?');
 
   it('needs the person first of all, with one next step', () => {
-    const said = stand([['NW-1', 'Send the contract', { by: 'Dana Reyes', due: today }], ['NW-2', 'Pay the printer', { by: 'Dana Reyes', due: '2026-12-20' }]], { asks: [ask], pulls: [pull('northwind/app', 3, 'Correct the footer', true)] });
+    const said = stand([['NW-1', 'Send the contract', { by: 'Dana Reyes', due: today }], ['NW-2', 'Pay the printer', { by: 'Dana Reyes', due: '2026-12-20' }]], { asks: [colour], pulls: [pull('northwind/app', 3, 'Correct the footer', true)] });
     expect(said).toMatchObject({ standing: 'needs_you', status: 'One question and one review wait for you, one task is late, and one task is due today.', asks: 1, askCards: ['card-1'], waitsOn: [] });
-    expect(said.next!.text).toMatch(/^Answer: Which of the two colours .{60,100}…$/);
+    // The late task is before the question of today, and the review has no day.
+    expect(said).toMatchObject({ apart: 'moving', nextNeeded: { what: 'Pay the printer', day: '2026-12-20' }, next: { text: 'Pay the printer', url: 'https://example.com/NW-2' } });
     expect(said.waits.map(({ kind, on, text }) => [kind, on, text])).toEqual([['late', 'you', 'Pay the printer'], ['review', 'you', 'Correct the footer'], ['due', 'you', 'Send the contract']]);
+    // What is overdue hides nothing that is still ahead.
+    expect(said.thenNeeded).toMatchObject([{ what: 'Which of the two colours do you want?', now: true, card: 'card-1' }, { what: 'Send the contract', day: today }, { what: 'Review “Correct the footer”' }]);
   });
 
-  it('names a next step by its words, without the marks around them, and cuts only the words', () => {
-    const next = (text: string) => stand([], { asks: [{ ...ask, text }] }).next!.text;
-    const link = `[#12](https://github.com/northwind/app/pull/12/files/${'a'.repeat(120)})`;
-    expect(next(`**Approve ${link}** and run \`pnpm release\`, *not* 2 * 3 * 4\n${link}`)).toBe('Answer: Approve #12 and run pnpm release, not 2 * 3 * 4');
-    expect(next(`## ${'Is this right? '.repeat(9)}`)).toBe(`Answer: ${'Is this right? '.repeat(7)}Is this right?…`);
+  it('names what an agent asks as the next step, and a task by its words', () => {
+    expect(stand([], { asks: [colour] })).toMatchObject({ standing: 'needs_you', status: 'One question waits for you.', next: { text: 'Answer: Which of the two colours do you want?', url: null } });
     expect(stand([['NW-1', 'Rename `cart` to **basket**', { by: 'Dana Reyes' }]]).next!.text).toBe('Rename cart to basket');
-    expect(next('Delete `*.log`, `tmp/*` and **`**/old`**?')).toBe('Answer: Delete *.log, tmp/* and **/old?');
+    const taskNext = (title: string) => stand([['NW-1', title, { by: 'Dana Reyes' }]]).next!.text;
+    expect(taskNext('Delete `*.log`, `tmp/*` and **`**/old`**?')).toBe('Delete *.log, tmp/* and **/old?');
+    expect(taskNext('Approve ~~old~~ **the new pri…')).toBe('Approve old the new pri…');
+    expect(taskNext('Keep `**bold**` as written')).toBe('Keep **bold** as written');
   });
 
   const omars = (title: string, more: Issues[number][2] = {}): Issues[number] => ['NW-1', title, { by: 'Omar Haddad', moved: 4, ...more }];
@@ -71,7 +78,7 @@ describe('how a workstream stands', () => {
     ['a task that was blocked today', [omars('Draw the icons', { ...blocked, moved: 0 })], [], 'Everything waits for Omar\'s blocked task “Draw the icons”.', ['Omar']],
     ['two people, beside a task that somebody has put down', [omars('Draw the icons', late), ['NW-2', 'Order the signs', { by: 'Mia Chen', moved: 3 }]], [startPage], 'It waits for Theo\'s review of “New start page” and Omar\'s late task “Draw the icons”.', ['Omar', 'Theo']],
     ['two of the same kind', [], [startPage, inReview(5, 'New footer', 'ohaddad')], 'Everything waits for Theo and Omar\'s two reviews.', ['Theo', 'Omar']],
-    ['four people', [], [inReview(5, 'New footer', 'tlindqvist', 'ohaddad', 'mchen', 'afaris')], 'Everything waits for Theo, Omar, mchen and afaris\'s review of “New footer”.', ['Theo', 'Omar', 'mchen', 'afaris']],
+    ['four people', [], [inReview(5, 'New footer', 'tlindqvist', 'ohaddad', 'mchen', 'afaris')], 'Everything waits for Theo, Omar, Mchen and Afaris\'s review of “New footer”.', ['Theo', 'Omar', 'Mchen', 'Afaris']],
     ['one with a long name', [omars(`**Icons** for ${'all the pages and '.repeat(5)}more`, late)], [], 'Everything waits for Omar\'s late task “Icons for all the pages and all the pages and all the pages…”.', ['Omar']],
   ])('waits when all of it stands still for somebody else: %s', (_which, issues, pulls, status, waitsOn) => {
     const said = stand(issues, { pulls });
@@ -105,6 +112,71 @@ describe('how a workstream stands', () => {
     expect(stand([])).toMatchObject({ standing: 'quiet', status: null });
     expect(stand([], { line: { settled: true } })).toMatchObject({ standing: 'quiet', status: 'Nothing is open.', counts: { threads: 0 } });
     expect(stand([['NW-1', 'Icons', { moved: 1 }]])).toMatchObject({ standing: 'moving', status: 'One task is open.', movedAt: new Date(NOW - 86_400_000).toISOString() });
+  });
+
+  const tuesday = ask('card-2', 'Studio:app', 'File the grant', { day: '2026-12-29', at: '2026-12-29T05:00:00.000Z' });
+  it('stands as it does without what is for a later day, and says when that is', () => {
+    const later = { asks: 1, askCards: ['card-2'], nextNeeded: { what: 'File the grant', day: '2026-12-29', at: '2026-12-29T05:00:00.000Z', card: 'card-2' } };
+    expect(stand([], { asks: [tuesday], line: { running: true } })).toMatchObject({ ...later, standing: 'moving', apart: 'moving', status: 'An agent is at work.', next: null });
+    // Theo holds up all but that question, so it is not everything.
+    expect(stand([], { asks: [tuesday], pulls: [startPage] })).toMatchObject({ ...later, standing: 'waiting', apart: 'waiting', status: 'It waits for Theo\'s review of “New start page”.', waitsOn: ['Theo'] });
+    expect(stand([], { asks: [tuesday], line: { settled: true } })).toMatchObject({ ...later, standing: 'quiet', status: null });
+    // One for today beside it is all that counts.
+    expect(stand([], { asks: [colour, tuesday], pulls: [startPage] })).toMatchObject({
+      standing: 'needs_you', apart: 'waiting', status: 'One question waits for you.', next: { text: 'Answer: Which of the two colours do you want?' }, waitsOn: [], asks: 2, askCards: ['card-1', 'card-2'],
+    });
+  });
+
+  it('names behind the first one the next few that are not overdue, and nothing when all of it is', () => {
+    const [printer, sign, bank]: Issues = [['NW-1', 'Pay the printer', { ...own, due: '2026-11-24' }], ['NW-2', 'Order the signs', { ...own, due: '2026-12-22' }], ['NW-3', 'Call the bank', { ...own, due: '2026-12-29' }]];
+    const says = (issues: Issues, asks: OpenAsk[] = []) => { const { nextNeeded, thenNeeded } = stand(issues, { asks }); return [nextNeeded?.what, ...thenNeeded.map(({ what }) => what)]; };
+    expect(says([printer, sign, bank])).toEqual(['Pay the printer', 'Call the bank']);
+    expect(says([printer, sign])).toEqual(['Pay the printer']);
+    expect(says([bank], [tuesday])).toEqual(['File the grant', 'Call the bank']);
+    // "Now" is said once. Where the page lives by another clock, the day behind it can come first.
+    expect(says([bank], [colour, { ...colour, card: 'card-3' }])).toEqual(['Which of the two colours do you want?', 'Call the bank']);
+  });
+
+  it('names more than one of them, since an hour passes before the next look and the page can live by another clock', () => {
+    const due = (title: string, day: string): Issues[number] => [title, title, { ...own, due: day }];
+    const by = (what: string, hour: string) => ask(what, 'Studio:app', what, { day: today, at: `${today}T${hour}:00.000Z` });
+    const says = (issues: Issues, asks: OpenAsk[]) => stand(issues, { asks }).thenNeeded.map(({ what }) => what);
+    const later = new Date(NOW + 3_600_000).toISOString().slice(11, 16);
+    const latest = new Date(NOW + 3 * 3_600_000).toISOString().slice(11, 16);
+    expect(says([due('Pay the printer', '2026-12-01')], [by('Pick a day', later), by('Pick a room', latest)])).toEqual(['Pick a day', 'Pick a room']);
+    // A day that ended a moment ago is still today further west. One of that day is enough, and none of the day before
+    expect(says([due('Pay the printer', '2026-12-01'), due('Order the signs', '2026-12-22'), due('Send the invoice', '2026-12-23'), due('Call the bank', '2026-12-23'), due('File the grant', '2026-12-29')], []))
+      .toEqual(['Send the invoice', 'File the grant']);
+    // However many there are, those of one time stand there once, and the list ends somewhere
+    expect(says(Array.from({ length: 9 }, (_, at) => due(`Day ${at}`, `2027-01-0${at + 1}`)).flatMap((one) => [one, due(`${one[0]}, too`, one[2]!.due!)]), []))
+      .toEqual(['Day 1', 'Day 2', 'Day 3', 'Day 4', 'Day 5']);
+  });
+
+  it('names every question whose time is ahead, since the panel has a line for each that the person put off', () => {
+    const due = Array.from({ length: 7 }, (_, at): Issues[number] => [`NW-${at}`, `Day ${at}`, { ...own, due: `2027-01-0${at + 1}` }]);
+    const until = (what: string, day: string) => ask(what, 'Studio:app', what, { day, at: `${day}T06:00:00.000Z`, is: 'from' });
+    const says = (asks: OpenAsk[]) => stand(due, { asks }).thenNeeded.map(({ what }) => what);
+    // Two that were put off until the same hour, and one until after all of the five times
+    expect(says([until('Pick a day', '2026-12-28'), until('Pick a room', '2026-12-28'), until('Pick a song', '2027-02-01')]))
+      .toEqual(['Pick a room', 'Day 0', 'Day 1', 'Day 2', 'Day 3', 'Day 4', 'Pick a song']);
+    // What waits now stands there as its card
+    expect(says([colour, { ...colour, card: 'card-3' }])).toEqual(['Day 0', 'Day 1', 'Day 2', 'Day 3', 'Day 4']);
+  });
+
+  it('does not need the person for a review that has no day, and still names it', () => {
+    expect(stand([], { pulls: [pull('northwind/app', 3, 'Correct the footer', true)] })).toMatchObject({
+      standing: 'quiet', status: 'One pull request is open.', next: null, nextNeeded: { what: 'Review “Correct the footer”', now: false, day: null, url: 'https://github.com/northwind/app/pull/3' },
+    });
+  });
+
+  it('leaves a late task that the person put off alone until its time comes', () => {
+    const printer: Issues = [['NW-1', 'Pay the printer', { by: 'Dana Reyes', due: '2026-12-20', state: 'unstarted' }]];
+    expect(stand(printer, { putOff: { 'NW-1': '2026-12-28T06:00:00.000Z' } })).toMatchObject({
+      standing: 'moving', status: 'One task is open.', waits: [], nextNeeded: { what: 'Pay the printer', day: '2026-12-28', at: '2026-12-28T06:00:00.000Z', is: 'from' },
+    });
+    expect(stand(printer, { putOff: { 'NW-1': '2026-12-24T08:59:00.000Z' } })).toMatchObject({ standing: 'needs_you', status: 'One task is late.', waits: [{ kind: 'late' }], nextNeeded: { day: '2026-12-20', is: 'by' } });
+    // It is for this evening, and not late by then.
+    expect(stand(printer, { putOff: { 'NW-1': '2026-12-24T18:00:00.000Z' } })).toMatchObject({ standing: 'needs_you', status: 'One task is open.', waits: [] });
   });
 
   it('names the own task that was begun as the next step, and not one of the backlog', () => {

@@ -1,6 +1,7 @@
 import { draftIdsOf, isCut, isHostAlert } from '@dusk/shared';
 import { asksInT3 } from '@/components/inbox/T3Question';
 import { tomorrowMorningIso } from '@/lib/api';
+import { cardFace } from '@/lib/card-kinds';
 import { readScopedDraft, scopedDraftKey, simpleTextHash } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import type { InboxCard, Priority, TrackerItem } from '@/lib/types';
@@ -36,12 +37,10 @@ export function answeredElsewhere({ metadata }: InboxCard, typed: boolean): Sour
 
 /**
  * Whether a card that is answered here has its questions below it, each to decide by itself. A draft has a bar of
- * its own, what T3 itself asks has its form, tracker items have their rows, and a linked account's item is answered
- * at its service.
+ * its own, and what T3 itself asks has its form.
  */
-export const listsDecisions = (card: InboxCard, trackers: TrackerItem[]): boolean =>
-  card.status === 'open' && card.items.length > 0 && card.kind !== 'outbound_draft' && card.kind !== 'linked_item' &&
-  !asksInT3(card) && trackersOf(card, trackers).length === 0;
+export const listsDecisions = (card: InboxCard): boolean =>
+  card.status === 'open' && card.items.length > 0 && cardFace(card).agent && card.kind !== 'outbound_draft' && !asksInT3(card);
 
 /** How a card came on the screen that nobody opened: as the next ask of the one before it, or in the place of one that closed. */
 export type CameAs = 'along' | 'instead';

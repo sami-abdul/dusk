@@ -33,6 +33,9 @@ const pushed = vi.hoisted(() => ({
   /** Cards whose push reaches no device: tried, never recorded as sent. */
   undeliverable: new Set<string>(),
   tries: [] as (string | null)[],
+  /** The cards whose day has come, by their fingerprint, and the cards in each alert that told of a day. */
+  ofTheDay: new Set<string>(),
+  days: [] as string[][],
 }));
 vi.mock('../services/push.js', () => ({
   PushService: class {
@@ -41,6 +44,16 @@ vi.mock('../services/push.js', () => ({
     }
     wouldNotify(card: { fingerprint: string }) {
       return !pushed.fingerprints.has(card.fingerprint);
+    }
+    sortOut<Card extends { fingerprint: string }>(cards: Card[]) {
+      const ofTheDay = cards.filter((card) => pushed.ofTheDay.has(card.fingerprint));
+      return { alone: cards.filter((card) => !ofTheDay.includes(card)), together: [], ofTheDay };
+    }
+    async notifyOfDay(cards: { fingerprint: string }[]) {
+      const due = cards.map(({ fingerprint }) => fingerprint).filter((one) => !pushed.fingerprints.has(one) && !pushed.undeliverable.has(one));
+      for (const one of due) pushed.fingerprints.add(one);
+      if (due.length > 0) pushed.days.push(due);
+      return due.length > 0;
     }
     async notifyForCard(card: { fingerprint: string; threadId: string | null }) {
       if (pushed.fingerprints.has(card.fingerprint)) return false;
@@ -297,6 +310,8 @@ beforeEach(() => {
   pushed.fingerprints.clear();
   pushed.undeliverable.clear();
   pushed.tries.length = 0;
+  pushed.ofTheDay.clear();
+  pushed.days.length = 0;
   toolCalls = 0;
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-reads-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', file('config.json'));
@@ -782,7 +797,7 @@ describe('sends and pushes decide on a fresh read', () => {
     bumpDbMtime(9000);
     const res = await post(`/api/cards/${encodeURIComponent(card.id)}/${route}`, payload);
     expect(res.statusCode).toBe(409);
-    expect(res.json().error).toContain('in T3');
+    expect(res.json().error).toContain('changed or was closed');
     expect(sends()).toEqual([]);
   });
 
@@ -850,6 +865,40 @@ describe('sends and pushes decide on a fresh read', () => {
     });
     expect(everything(reads)).toBe(true);
   });
+
+  it('tells of all cards whose day has come at once, after a fresh read for those of this computer', async () => {
+    const here = await dayHasCome();
+    await server!.sync.syncNow(true, { cached: true });
+    await vi.waitFor(() => expect(pushed.days.flat()).toContain(here));
+    expect(pushed.days.map((cards) => [...cards].sort())).toEqual([[here, 'elsewhere'].sort()]);
+  });
+
+  it('holds up the alert of a day one minute at most for a card that reaches no device', async () => {
+    const here = await dayHasCome();
+    pushed.undeliverable.add(here).add('elsewhere');
+    const look = async () => {
+      await server!.sync.syncNow(true, { cached: true });
+      await pushesSettled();
+    };
+    await look();
+    pushed.undeliverable.delete('elsewhere');
+    await look();
+    expect(pushed.days).toEqual([]);
+    moveClocks(61_000, 61_000);
+    await look();
+    expect(pushed.days).toEqual([['elsewhere']]);
+  });
+
+  /** A card of this computer, which gets its name back, and one from elsewhere are both for today, and nobody was told. */
+  async function dayHasCome(): Promise<string> {
+    seedOpenAsks();
+    await startServer();
+    const { fingerprint, ...card } = server!.store.listCards('open').find((c) => c.threadId === 'th-ask')!;
+    server!.store.upsertCard({ ...card, id: 'elsewhere', fingerprint: 'elsewhere', threadId: null, askMessageId: null, metadata: {} });
+    pushed.fingerprints.delete(fingerprint);
+    pushed.ofTheDay.add(fingerprint).add('elsewhere');
+    return fingerprint;
+  }
 });
 
 describe('fresh reads stay bounded', () => {

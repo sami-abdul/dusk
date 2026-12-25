@@ -34,6 +34,7 @@
 - [x] 3.4 The linked machine's card on the same box and messages, where every answer names the text its page showed
 - [x] 3.5 Text of a closed card moves to the next ask or shows under "Not sent"
 - [x] 3.6 The text in the box shared by every window
+- [x] 3.7 A message stands below those that T3 has taken already, also when both carry the same time
 
 ## 4. Proof
 

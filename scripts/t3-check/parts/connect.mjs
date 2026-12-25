@@ -1,7 +1,7 @@
 /** Dusk finds T3, and the machine T3 is linked to, and connects over whichever route there is. */
 import { APP } from '../../lib/product.mjs';
 import { check } from '../../mac-check/lib/report.mjs';
-import { ROUTES } from '../../t3-rig/lib/rig.mjs';
+import { ROUTES, sleep } from '../../t3-rig/lib/rig.mjs';
 import { seconds } from '../lib/scene.mjs';
 
 export const title = `${APP} finds T3 and connects`;
@@ -19,8 +19,14 @@ export async function run({ report, rig, scene }) {
   await report.point(`${APP} shows every thread and card of its own computer`, () => scene.everything(['laptop']), { needs: paired });
 
   await report.point(`${APP} finds the machine this T3 is linked to`, async () => {
-    const map = await rig.dusk('/api/environments/setup-map');
-    check(JSON.stringify(map).includes(scene.ids.studio), `It lists ${JSON.stringify(map).slice(0, 1000)}`);
+    // It says so while it still looks, and its page asks again until then.
+    const from = Date.now();
+    let map = await rig.dusk('/api/environments/setup-map');
+    while (map.looking && seconds(from) < PRESS) {
+      await sleep(500);
+      map = await rig.dusk('/api/environments/setup-map');
+    }
+    check(JSON.stringify(map).includes(scene.ids.studio), `After ${seconds(from).toFixed(1)} s it lists ${JSON.stringify(map).slice(0, 1000)}`);
   });
 
   /** The route Dusk uses now, by the rig's name for it. */

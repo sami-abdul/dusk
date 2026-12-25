@@ -45,6 +45,8 @@ export interface Writing {
 const writings = new Map<string, Writing>();
 /** One for each recording whose words have not arrived where they were spoken. */
 const spoken = new Set<{ place: string }>();
+/** The recordings that run right now, each with the place that somebody speaks at. */
+const running = new Set<{ place: string }>();
 const readers = new Set<() => void>();
 const tell = () => { for (const reader of readers) reader(); };
 // They are nowhere else, and a page that loads itself anew would lose them.
@@ -54,6 +56,16 @@ function put(place: string, writing: Writing | null): void {
   if (writing) writings.set(place, writing);
   else writings.delete(place);
   tell();
+}
+
+/** Says that somebody speaks at a place. What it returns says that the recording has stopped. */
+export function speaksAt(place: string): () => void {
+  const one = { place };
+  running.add(one);
+  tell();
+  return () => {
+    if (running.delete(one)) tell();
+  };
 }
 
 export const subscribeDictation = (reader: () => void): (() => void) => {
@@ -79,6 +91,12 @@ export function noteSpeaking(place: string): () => void {
 export const awaitsWords = (place: string): boolean => [...spoken].some((one) => one.place === place);
 export function useAwaitsWords(place: string): boolean {
   const read = () => awaitsWords(place);
+  return useSyncExternalStore(subscribeDictation, read, read);
+}
+
+/** Whether words that somebody speaks at a place are still to come: they are being recorded or written down. */
+export function useWordsToCome(place: string): boolean {
+  const read = () => writings.has(place) || [...running].some((one) => one.place === place);
   return useSyncExternalStore(subscribeDictation, read, read);
 }
 

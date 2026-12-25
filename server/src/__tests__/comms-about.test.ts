@@ -216,6 +216,24 @@ describe('where things stand with a person', () => {
     // Answered in the app itself: the account only says that it is no longer open.
     expect(line({ waitReason: null })).toBe('Nobody waits for an answer.');
   });
+
+  it('shows open points, status quotes, drafts and calls without Markdown marks, reading each text once', () => {
+    const item = chat('Dana Reyes', ['Can you approve **the new price list** in `prices.csv`, see [the plan](https://plan.northwind.example)?']);
+    const said = about(item);
+    expect(said.status.line).toBe('They asked: “Can you approve the new price list in prices.csv, see the plan?” You have not answered.');
+    expect(texts(said.waitingOnYou)).toEqual(['Can you approve the new price list in prices.csv, see the plan?']);
+    // Marks inside code stay literal and are not read a second time when the status quotes the open point.
+    const quoted = about(chat('Ida Holm', ['Can you keep `**bold**` in the template?']));
+    expect(quoted.status.line).toBe('They asked: “Can you keep **bold** in the template?” You have not answered.');
+    expect(texts(quoted.waitingOnYou)).toEqual(['Can you keep **bold** in the template?']);
+    const pending = draft('Dana Reyes', 'Hi Dana, here is **the new price list** in `prices.csv`.', 40);
+    expect(about(pending).draft?.line).toBe('Hi Dana, here is the new price list in prices.csv.');
+    chat('Dana Reyes', ['Notes'], {
+      channel: 'Calls', state: 'waiting', waitReason: 'call', conversationKey: null, sourceFile: '2026-12-01-call.md',
+      subject: 'Dana Reyes · 2026-12-01', preview: 'Dana wants **the new price list** by `Friday`.', messages: [],
+    });
+    expect(about(item).calls.last?.line).toBe('Dana wants the new price list by Friday.');
+  });
 });
 
 describe('what you asked that they did not answer', () => {
@@ -504,6 +522,46 @@ describe('facts, calls and work', () => {
     expect(work[0]).toMatchObject({ threadId: 't6', link: 't3-thread://v2/env/t6', at: at(9) });
     // Two people called Dana: a first name links nothing.
     expect(about(people.list().find((person) => person.name === 'Dana')!.id).work).toEqual([]);
+  });
+
+  it('keeps the work of two names apart that differ only by a number', () => {
+    const both = ['Building Site 12', 'Building Site 14'].map((name) => chat(name, ['Hello?']));
+    chat('Building Site 12 #3', ['We agreed on Friday.'], { channel: 'Calls', state: 'waiting', waitReason: 'call', conversationKey: null });
+    store.replaceWorkstreams([
+      thread('t1', 'Building Site 12: roof'), thread('t2', 'Offer for Building Site (14)', { lastActivityAt: at(5) }), thread('t3', 'Building Site: fence'),
+    ]);
+    store.replaceTrackerItems('linear', [issue('ST-1', 'Windows for Building Site 14')]);
+    expect(both.map((item) => about(item).work.map(({ title }) => title))).toEqual([
+      ['Building Site 12: roof'], ['Offer for Building Site (14)', 'ST-1 Windows for Building Site 14'],
+    ]);
+    // A thread that is named exactly like the chat, with a label between the name and the number.
+    const north = [12, 14].map((number) => chat(`Harbour Hall (North) (${number})`, ['Hello?']));
+    store.replaceWorkstreams([thread('t4', 'Harbour Hall (North) (12): roof'), thread('t5', 'Harbour Hall 14: fence')]);
+    expect(north.map((item) => about(item).work.map(({ title }) => title))).toEqual([['Harbour Hall (North) (12): roof'], ['Harbour Hall 14: fence']]);
+  });
+
+  it('knows somebody apart who has only a draft so far', () => {
+    const one = chat('Building Site', ['Hello?']);
+    const other = draft('Building Site 14', 'The roof is done.', 3);
+    chat('Building Site 14', ['We agreed on Friday.'], { channel: 'Calls', state: 'waiting', waitReason: 'call', conversationKey: null });
+    store.replaceWorkstreams([thread('t1', 'Building Site 14: roof'), thread('t2', 'Building Site: fence', { lastActivityAt: at(5) })]);
+    expect([one, other].map((item) => about(item).work.map(({ title }) => title))).toEqual([['Building Site: fence'], ['Building Site 14: roof']]);
+    expect([one, other].map((item) => about(item).calls.last !== null)).toEqual([false, true]);
+    // A draft for a group makes nobody of its name. The thread named after the group still names Dana Reyes.
+    const dana = chat('Dana Reyes', ['Hello?']);
+    chat('Dana Reyes Project', ['@Dana Reyes: Hello?', '@Ida Holm: Hi!'], { conversationKey: 'whatsapp-mac:120363000000000001@g.us' });
+    draft('Dana Reyes Project', 'The plan is online.', 4);
+    // Neither does a draft that was dropped.
+    store.updateCommsState(draft('Dana Reyes Studio', 'The logo is done.', 5).id, 'archived');
+    store.replaceWorkstreams([thread('t3', 'Dana Reyes Project: plan'), thread('t4', 'Dana Reyes Studio: logo', { lastActivityAt: at(5) })]);
+    expect(about(dana).work.map(({ title }) => title)).toEqual(['Dana Reyes Studio: logo', 'Dana Reyes Project: plan']);
+  });
+
+  it('finds the work of somebody who is known only from a call with the number of the meeting in its title', () => {
+    store.replaceWorkstreams([thread('t1', 'Offer for Dana Reyes'), thread('t2', 'Dana Reyes 3: poster', { lastActivityAt: at(5) })]);
+    store.replaceTrackerItems('linear', [issue('ST-1', 'Login', { assigneeName: 'Dana Reyes' })]);
+    const call = chat('Dana Reyes #3', ['We agreed on Friday.'], { channel: 'Calls', state: 'waiting', waitReason: 'call', conversationKey: null });
+    expect(about(call).work.map(({ title }) => title)).toEqual(['Dana Reyes 3: poster', 'Offer for Dana Reyes', 'ST-1 Login']);
   });
 
   it('lists the threads of paired machines, and does not claim to know those of one that is away', () => {

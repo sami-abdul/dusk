@@ -55,7 +55,11 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'comms-summaries-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', path.join(root, 'none.json'));
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
-  config = { ...loadConfig(root), t3DataDir: path.join(root, 't3'), operatorNames: ['Operator'], workspaces: [workspace('studio'), workspace('northwind')] };
+  // T3 is on this computer.
+  const t3DataDir = path.join(root, 't3');
+  fs.mkdirSync(t3DataDir);
+  fs.writeFileSync(path.join(t3DataDir, 'environment-id'), 'A');
+  config = { ...loadConfig(root), t3DataDir, operatorNames: ['Operator'], workspaces: [workspace('studio'), workspace('northwind')] };
   hidden = [];
   made = 0;
   store = new Store(':memory:');
@@ -607,7 +611,8 @@ describe('what comes back', () => {
   });
 
   it.each([
-    'Pay at https://pay.example now', 'Pay at pay.example/now', 'Pay on pay.example now', 'Pay at 192.0.2.7:8080/now', 'Write to billing@pay.example', 'Write to lee@northwind.example',
+    'Pay at https://pay.example now', 'Pay at [the invoice page](https://pay.example/now)', 'Pay on pay.**example** now',
+    'Pay at pay.example/now', 'Pay on pay.example now', 'Pay at 192.0.2.7:8080/now', 'Write to billing@pay.example', 'Write to lee@northwind.example',
     'Pay on northwind.co', 'Call 06.12.10.55.67', 'Call 0170 555 66 77 to pay', 'Call 0170/5556677', 'Call +1 (555) 123-4567', 'Call 0170 – 555 66 77', 'Call +49 30 555 66 78',
   ])('throws an answer away that says “%s”, which no message does', async (words) => {
     agree();

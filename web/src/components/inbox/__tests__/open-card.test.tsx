@@ -1,8 +1,10 @@
 import { act, Children, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChunkErrorBoundary, type ChunkErrorBoundaryProps } from '@/components/ChunkErrorBoundary';
 import { changeDraft } from '@/components/decision/useDecisionDraft';
-import { InboxView } from '@/components/InboxView';
+import { BackToList, InboxView } from '@/components/InboxView';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
@@ -100,7 +102,7 @@ async function returnFromAnotherView(list: InboxCard[], workspace = 'all') {
   await mount(list, workspace, chosen);
 }
 
-function find<P>(type: (props: P) => unknown, node: ReactNode): P | null {
+function find<P>(type: ((props: P) => unknown) | (new (props: P) => unknown), node: ReactNode): P | null {
   for (const child of Children.toArray(node)) {
     if (!isValidElement<{ children?: ReactNode }>(child)) continue;
     if ((child as ReactElement).type === type) return child.props as P;
@@ -236,6 +238,21 @@ describe('which card opens', () => {
     // The list of all workspaces holds that card too, and still opens its own.
     await act(async () => page.setWorkspace('all'));
     expect(openCard()).toBe('b');
+  });
+
+  it.each([['a card', 'b', openCard], ['an alert', 'alert', openAlert]])('leaves the list on the page when %s cannot be drawn, and on a phone the way back to it', async (_what, id, open) => {
+    large = false;
+    await mount([...five, ...cards(['alert', ALERT])]);
+    await press(id);
+    expect([open(), queue().covered]).toEqual([id, true]);
+    const around = find<ChunkErrorBoundaryProps>(ChunkErrorBoundary, view)!;
+    const boundary = new ChunkErrorBoundary(around);
+    Object.assign(boundary.state, ChunkErrorBoundary.getDerivedStateFromError(new RangeError('Invalid time value')));
+    const instead = boundary.render();
+    expect(renderToStaticMarkup(instead)).toContain('Could not open this card');
+    const back = find<{ onBack: () => void }>(BackToList, instead)!;
+    await act(async () => back.onBack());
+    expect(queue().covered).toBe(false);
   });
 
   it('stays in Open when the open card was done while another view was on the screen', async () => {

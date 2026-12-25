@@ -4,7 +4,7 @@ import { installBrowser, mount } from '@/components/comms/__tests__/harness';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { ASK_EVERY_MS, awayNow, watchDusk, type DuskWatch } from '@/lib/away';
 import { canAutoReloadOnChunkError } from '@/lib/chunk-recovery';
-import { awaitsWords, BUSY_MS, microphoneWords, noRecordingWords, useAwaitsWords, useWriting, whyNoRecording, writeDown } from '@/lib/dictation';
+import { awaitsWords, BUSY_MS, microphoneWords, noRecordingWords, useAwaitsWords, useWordsToCome, useWriting, whyNoRecording, writeDown } from '@/lib/dictation';
 
 const json = (body: unknown, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 const written = () => Promise.resolve(json({ ok: true, text: ' Yes, correct them. ' }));
@@ -262,6 +262,34 @@ describe('the microphone', () => {
       await act(() => now().start());
       expect(now()).toMatchObject({ recording: false, error: expect.stringContaining(words) });
     });
+
+  it('says that words are still to come from the first one until they are in the field, or thrown away', async () => {
+    const { now: toCome } = await mount(() => [useWordsToCome('card'), useWordsToCome('another card')]);
+    const { now, onTranscript } = await open();
+    expect(toCome()).toEqual([false, false]);
+    await act(() => now().start());
+    expect(toCome()).toEqual([true, false]);
+    // The recorder takes a moment to stop.
+    let end = () => {};
+    vi.spyOn(Recorder.prototype, 'stop').mockImplementationOnce(function (this: Recorder) {
+      end = () => {
+        this.ondataavailable({ data: voice });
+        this.onstop();
+      };
+    });
+    await act(async () => now().stop());
+    expect([now().recording, toCome()]).toEqual([false, [true, false]]);
+    let say = () => {};
+    answer = () => new Promise((done) => { say = () => done(json({ ok: true, text: 'Yes, correct them.' })); });
+    await act(async () => end());
+    expect([now().transcribing, toCome()]).toEqual([true, [true, false]]);
+    await act(async () => say());
+    await pass(1);
+    expect([onTranscript.mock.calls, toCome()]).toEqual([[['Yes, correct them.']], [false, false]]);
+    await act(() => now().start());
+    await act(async () => now().cancel());
+    expect(toCome()).toEqual([false, false]);
+  });
 
   it('puts the words into the field when Dusk is back', async () => {
     const { now, onTranscript } = await waiting();

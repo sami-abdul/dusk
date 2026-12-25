@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { normalizeTypedBullets } from '@dusk/shared/markdown';
 import { FilesOn, RichContent } from '../RichContent';
 import { resolveImage } from '../ImageCard';
 import { localPathFromUrl, transformLocalMedia, type MdNode } from '../remarkLocalMedia';
-import { normalizeTypedBullets } from '../text';
 
 const render = (content: string) => renderToStaticMarkup(<RichContent content={content} />);
 
@@ -113,6 +113,15 @@ describe('RichContent rendering', () => {
     expect(html).toContain('data-fluid-hover-index="1"');
   });
 
+  it('starts the defaults of an agent as a list of their own', () => {
+    const html = render('RUNNING\nNeeds operator:\n1. Pick the name.\n2. Pick the day.\nDefault:\n1. Keep the old name.\n2. Use Monday.');
+    expect(html.replace(/<(?!\/?(?:ol|li|p)\b)[^>]+>/g, '').replace(/ class="[^"]*"/g, '').replace(/\n/g, '')).toBe(
+      '<p>RUNNINGNeeds operator:</p><ol><li>Pick the name.</li><li>Pick the day.</li></ol><p>Default:</p><ol><li>Keep the old name.</li><li>Use Monday.</li></ol>'
+    );
+    // An example in a code block stays as it is.
+    expect(render('```\na\nDefault:\nb\n```')).toMatch(/a\nDefault:\nb/);
+  });
+
   it('never renders raw HTML from a message as markup', () => {
     const html = render('Hello <img src=x onerror="alert(1)"> and <script>alert(2)</script>\n\n<div onclick="x()">block</div>');
     expect(html).not.toContain('<script');
@@ -137,6 +146,20 @@ describe('RichContent rendering', () => {
     expect(html).toContain('src="/api/media?path=%2Fsrv%2Fshots%2Fhome.png"');
     expect(html).toContain('aria-label="Open image home.png"');
     expect(html).toContain('<p>Screenshot:</p>');
+  });
+
+  it('keeps the stars and underscores of a path, and shows the picture it leads to', () => {
+    const paths = 'Look at web/__tests__/a.ts, src/**/*.ts and lib/**/*.ts';
+    expect(render(paths)).toContain(paths);
+    expect(render('See /srv/__shots__/home.png')).toContain('path=%2Fsrv%2F__shots__%2Fhome.png');
+  });
+
+  it('keeps a sign that belongs to the words, and leaves code as it is', () => {
+    const html = render('How long?\n\n- < 1 week\n- > 1 week\n\n```\n- > 1 week\n```');
+    expect(html).toContain('&gt; 1 week</li>');
+    expect(html).not.toContain('<blockquote');
+    expect(html).not.toContain('\\');
+    expect(render(String.raw`Look at C:\Users\dana\.cache`)).toContain(String.raw`C:\Users\dana\.cache`);
   });
 
   it('lays two or more images out as a grid and holds remote ones until asked', () => {
@@ -191,5 +214,36 @@ describe('RichContent rendering', () => {
     const page = render('```html\n<!doctype html><html><body><h1>Hi</h1></body></html>\n```');
     expect(page).toContain('data-code-frame="html"');
     expect(page).not.toContain('<h1>Hi</h1>');
+  });
+
+  it('keeps the source numbers of a numbered list when they repeat, skip or restart, and still counts repeated 1s', () => {
+    const flat = (html: string) => html.replace(/\s*\n\s*/g, '');
+
+    const restarted = flat(render('1. Defer for now.\n\n1. Move to Tuesday.\n2. Move to Tuesday.\n3. Move to 31 Dec.'));
+    expect(restarted).toContain('<li value="1"><p>Defer for now.</p></li>');
+    expect(restarted).toContain('<li value="1"><p>Move to Tuesday.</p></li>');
+    expect(restarted).toContain('<li value="2"><p>Move to Tuesday.</p></li>');
+    expect(restarted).toContain('<li value="3"><p>Move to 31 Dec.</p></li>');
+
+    const skipped = flat(render('3. Third\n4. Fourth\n7. Seventh'));
+    expect(skipped).toContain('<ol start="3"><li value="3">Third</li><li value="4">Fourth</li><li value="7">Seventh</li></ol>');
+
+    const same = flat(render('1. First\n1. Second\n1. Third'));
+    expect(same).toContain('<ol><li>First</li><li>Second</li><li>Third</li></ol>');
+    expect(same).not.toContain('value=');
+
+    const sameThree = flat(render('3. Same three\n3. Another three'));
+    expect(sameThree).toContain('<ol start="3"><li value="3">Same three</li><li value="3">Another three</li></ol>');
+
+    const nested = flat(render('1. Outer one\n   1. Inner one\n   1. Inner again\n   2. Inner two\n3. Outer three\n   1. Auto one\n   1. Auto two'));
+    expect(nested).toContain('<li value="1">Outer one<ol><li value="1">Inner one</li><li value="1">Inner again</li><li value="2">Inner two</li></ol></li>');
+    expect(nested).toContain('<li value="3">Outer three<ol><li>Auto one</li><li>Auto two</li></ol></li>');
+
+    const nestedSkipped = flat(render('1. Outer one\n\n   3. Inner three\n   7. Inner seven\n\n3. Outer three'));
+    expect(nestedSkipped).toContain('<li value="1"><p>Outer one</p><ol start="3"><li value="3">Inner three</li><li value="7">Inner seven</li></ol></li>');
+    expect(nestedSkipped).toContain('<li value="3"><p>Outer three</p></li>');
+
+    const quoted = flat(render('> 1. Defer for now.\n>\n> 1. Move to Tuesday.\n> 2. Move to Tuesday.'));
+    expect(quoted).toContain('<blockquote><ol><li value="1"><p>Defer for now.</p></li><li value="1"><p>Move to Tuesday.</p></li><li value="2"><p>Move to Tuesday.</p></li></ol></blockquote>');
   });
 });

@@ -2,22 +2,19 @@ import { isLimit, wasNotRead } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { isTrackerAuthError } from '@dusk/shared/sorting';
 import type { HealthCheck } from '@dusk/shared/types';
-import { fingerprintAsk } from '../collectors/t3.js';
 import { readTrackerFileKey, trackerDisconnected } from '../collectors/tracker-credentials.js';
-import { trackerTriageContent } from '../collectors/tracker-triage.js';
 import {
   collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse, trackerAccountNow,
   type LinkedTrackerAccess, type TrackerReadResult,
 } from '../collectors/trackers.js';
-import { classifyWorkspace } from '../config.js';
 import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
 import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
-import { isHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
+import { alignDueCards, sortDueCards } from '../due-cards.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
-import type { InboxCard, RuntimeConfig, TrackerItem } from '../types.js';
+import type { RuntimeConfig } from '../types.js';
 import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, type NewCard } from './cards.js';
 import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
 import type { LinkedAccountsProvider } from './index.js';
@@ -146,7 +143,8 @@ export interface AccountReadsDeps {
   provider: () => LinkedAccountsProvider | undefined;
   /** Whether Health problems become cards. */
   healthAlertsOn: () => boolean;
-  hiddenGroups: () => ReadonlySet<string>;
+  /** Called when the cards of due tasks are in line again, in the same step, before anybody hears of it. */
+  onAligned: () => void;
   /** Called once an account's answer is stored. */
   onFiled: (filed: FiledAccount) => void;
 }
@@ -247,79 +245,22 @@ export class AccountReads {
   }
 
   /**
-   * Brings every triage card in line with the stored tracker items as of today: one open card a
-   * workspace for the overdue and due-today items assigned to the operator. A tracker that could not be
-   * read keeps the items stored from its last read, and the cards holding them wait for its answer.
-   * Until a tracker has answered or failed today, its items join no card of today, as what it stored may
-   * be a night old. `changed` is an item the person just changed, so nothing waits to hear about it.
-   * An item of a hidden group joins no card that the person closed, or that would come back for something
-   * nobody sees. It joins once its group is shown.
+   * Brings the cards of due tasks in line with the stored tracker items as of today. A tracker that could not be read
+   * keeps the items from its last read, and the cards that have some wait for its answer. `changed` is an item that the
+   * person just changed.
+   *
+   * A card that the person put away keeps its items and gets no more: a snoozed one until its time comes, over days too,
+   * and one that they closed or hid until tomorrow. What is due besides stands on another card of today.
    */
   alignTriageCards(nowIso: string, today: string, changed?: string): void {
-    const { store, config } = this.deps;
+    const { store } = this.deps;
     store.redateTrackerItems(today);
-    const fingerprint = (workspace: string) => fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', today);
     const heard = (source: Tracker) => this.heardOn.get(source) === today;
-    const hidden = this.deps.hiddenGroups();
-    const todaysCard = ({ workspace }: TrackerItem) => store.getCardByFingerprint(fingerprint(workspace));
-    const onTodaysCard = (item: TrackerItem) => {
-      const ids = todaysCard(item)?.metadata.trackerItemIds;
-      return Array.isArray(ids) && ids.includes(item.id);
-    };
-    const isClosed = (card: InboxCard | null) => card?.status === 'done' && card.resolutionNote !== 'all_due_items_cleared';
-    const waits = (item: TrackerItem) =>
-      (!heard(item.source) && item.id !== changed) || (isHidden(item, hidden) && isClosed(todaysCard(item)));
-    const byWorkspace = new Map<string, TrackerItem[]>();
-    for (const item of store.listTrackerItems()) {
-      if (item.ownerBucket !== 'me' || !(item.isOverdue || item.isDueToday)) continue;
-      if (waits(item) && !onTodaysCard(item)) continue;
-      byWorkspace.set(item.workspace, [...(byWorkspace.get(item.workspace) ?? []), item]);
-    }
-    const cards = [...byWorkspace].map(([workspace, list]) => {
-      const { trackerItemIds, ...content } = trackerTriageContent(list);
-      return {
-        ...content,
-        fingerprint: fingerprint(workspace),
-        kind: 'tracker_triage' as const,
-        workspace,
-        basePriority: content.priority,
-        status: 'open' as const,
-        recommendedDefault: null,
-        askMessageId: null,
-        reversibleDefault: false,
-        threadId: null,
-        threadTitle: null,
-        threadLink: null,
-        sourceRef: `tracker:${workspace}`,
-        buriedTurns: 0,
-        askCreatedAt: nowIso,
-        snoozedUntil: null,
-        resolvedAt: null,
-        resolutionNote: null,
-        appliedRuleIds: [],
-        metadata: { trackerItemIds },
-      };
-    });
-
-    // A tracker that could not be read, or has not answered yet, keeps its own cards as they are,
-    // workspace by workspace. That says nothing about the other tracker's items, so a card holding
-    // only those still closes.
-    const failed = new Map<string, Set<Tracker>>();
-    for (const source of TRACKERS) {
-      if (this.trackerItems.get(source) === 'read' && heard(source)) continue;
-      const owners = config.workspaces.filter((w) => w.trackerSources.includes(source)).map((w) => w.id);
-      for (const workspace of owners.length > 0 ? owners : [classifyWorkspace(config, source, 'tracker')]) {
-        failed.set(workspace, (failed.get(workspace) ?? new Set<Tracker>()).add(source));
-      }
-    }
-    store.resolveStaleTrackerCards(
-      new Set(cards.map((card) => card.fingerprint)),
-      failed,
-      new Map(cards.map((card) => [card.workspace, new Set(card.metadata.trackerItemIds)])),
-      changed
-    );
-    // Today's cards keep the state the operator gave them and take their content from the store.
-    this.fileCards(cards);
+    const answered = (source: Tracker) => this.trackerItems.get(source) === 'read' && heard(source);
+    const due = alignDueCards(store, { today, nowIso, heard, answered, changed });
+    this.fileCards(due);
+    if (due.length > 0) sortDueCards(store);
+    this.deps.onAligned();
   }
 
   private ids(): string[] {

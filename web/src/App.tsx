@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { BRAND, brandPageTitle, conversationsIn, findCommsPerson, inGroup } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -51,15 +52,18 @@ import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
+import { useDayClock } from '@/hooks/useDayClock';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { useT3Arrival } from '@/hooks/useT3Arrival';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
-import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { noticesWithRoom, openAgain, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { linkedCard } from '@/lib/card-request';
 import { cardOfThread } from '@/lib/card-search';
 import { followGroups, forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
@@ -76,8 +80,8 @@ import {
   type SettingsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
+import { cardKeysClaimed, decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import { keysHere } from '@/lib/keys';
-import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import { useNewestPage } from '@/lib/newest-page';
 import {
   ensureShortcutGuardInstalled,
@@ -97,9 +101,11 @@ import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
-import { noteMachines, startSending } from '@/lib/sending';
+import { followReplies, openConversationsWith } from '@/lib/comms-sending';
+import { noteMachines, noteStarted, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
+import { useStillOpen } from '@/lib/still-open';
 import { THEME_KEY, themeWords } from '@/lib/theme';
 import { tidyNow, useTidying } from '@/lib/tidy-now';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
@@ -177,6 +183,7 @@ function NavItem({
   shortLabel,
   badge,
   tone,
+  dot,
   stale,
   icon: Icon,
   registerItem,
@@ -190,6 +197,8 @@ function NavItem({
   shortLabel: string;
   badge: number;
   tone: BadgeTone;
+  /** What a green dot stands for there. Left out while there is none. */
+  dot?: string;
   stale: boolean;
   icon: typeof Inbox;
   registerItem: (index: number, el: HTMLElement | null) => void;
@@ -216,6 +225,19 @@ function NavItem({
         >
           <GlassCounter value={badge} follow />
         </motion.span>
+      )}
+      {dot && (
+        <motion.span
+          key="dot"
+          initial={{ opacity: 0, scale: 0.4 }}
+          animate={{ opacity: stale ? 0.5 : 1, scale: 1 }}
+          exit={{ opacity: 0, scale: 0.4 }}
+          transition={spring.fast}
+          role="img"
+          aria-label={dot}
+          data-nav-dot
+          className={`z-10 size-2 shrink-0 rounded-full bg-[var(--done)] ring-1 ring-[var(--ok)] ${row ? 'relative mr-[5px]' : 'absolute top-1.5 left-1/2 ml-2'}`}
+        />
       )}
     </AnimatePresence>
   );
@@ -359,6 +381,12 @@ export function App() {
     linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
   const [workJump, setWorkJump] = useState<{ id: string } | null>(null);
+  /** The card that Undo brought back while Workstreams showed. */
+  const [wantedAsk, setWantedAsk] = useState<string | null>(null);
+  const handleAskOpened = useCallback(() => setWantedAsk(null), []);
+  useEffect(() => {
+    if (view !== 'workstreams') setWantedAsk(null);
+  }, [view]);
   /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
   const commsPlace = useRef(linkedComms);
   const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
@@ -396,15 +424,23 @@ export function App() {
   const letIn = Boolean(snapshot) && !authRequired;
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
   useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
-  useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
+  useEffect(() => {
+    noteMachines(snapshot?.cards ?? []);
+    noteStarted(snapshot?.cards ?? []);
+  }, [snapshot?.cards]);
+  // Here and not in Comms, because a reply goes out also while the person looks at something else.
+  useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
+  // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
+  const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
   const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
-  // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while the inbox shows.
+  useT3Arrival(snapshot?.t3, onboardingOpen);
+  // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while cards can be open.
   const connectorNudges = useConnectorNudges(
-    letIn && view === 'inbox',
+    letIn && (view === 'inbox' || view === 'workstreams'),
     snapshot?.health ?? NO_HEALTH
   );
 
@@ -750,12 +786,14 @@ export function App() {
       if (undo) {
         // The Workstreams page took its own last change back with this press
         if (e.defaultPrevented) return;
-        if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
+        // Workstreams has cards too. Outside an open card, Z and Cmd+Z take a card back only while its notice shows.
+        const withCards = view === 'inbox' || (view === 'workstreams' && cardKeysClaimed());
+        if (e.repeat || takeBackLast(withCards)) e.preventDefault();
         return;
       }
-      if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
+      if (((view === 'inbox' || view === 'workstreams') && inboxBusy) || (view === 'comms' && commsBusy)) return;
       // On a card with several open decisions the digits pick a decision, not a view.
-      if (view === 'inbox' && decisionDigitsClaimed()) return;
+      if (decisionDigitsClaimed()) return;
       if (e.key === '1') {
         e.preventDefault();
         setView('inbox');
@@ -806,7 +844,7 @@ export function App() {
   const handleJumpToCard = useCallback(
     (cardId: string) => {
       if (snapshot) {
-        const card = snapshot.cards.find((c) => c.id === cardId);
+        const card = linkedCard(snapshot.cards, cardId);
         if (card && !inGroup(card, workspaceFilter)) setWorkspaceFilter('all');
       }
       setView('inbox');
@@ -829,7 +867,9 @@ export function App() {
   // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
   // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
   useEffect(() => openCardsWith((cardId) => {
-    if (view === 'inbox' && !inboxBusy) openFromNotice(cardId);
+    if (inboxBusy) return;
+    if (view === 'inbox') openFromNotice(cardId);
+    else if (view === 'workstreams') setWantedAsk(cardId);
   }), [view, inboxBusy, openFromNotice]);
 
   const handleJumpToThread = useCallback(
@@ -842,7 +882,7 @@ export function App() {
         return void toast.error('This thread cannot be opened from here', { description: why });
       }
       follow(link);
-      toast('Opening in T3', { description: `“${ws.title}”` });
+      toast('Opening in T3', { description: `“${plainWords(ws.title)}”` });
     },
     [snapshot, handleJumpToCard]
   );
@@ -862,6 +902,11 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
+  // Undo and what went wrong with a reply lead to its conversation, unless that is in front already.
+  useEffect(() => openConversationsWith((commsId) => {
+    if (commsPlace.current.itemId !== commsId) handleJumpToComms(commsId, 'waiting_on_you');
+  }), [handleJumpToComms]);
+
   const handleJumpToWork = useCallback((id: string) => {
     setWorkJump({ id });
     setView('workstreams');
@@ -869,7 +914,9 @@ export function App() {
   const handleWorkJumped = useCallback(() => setWorkJump(null), []);
   // Whoever left before the page was there does not land on it the next time
   useEffect(() => {
-    if (view !== 'workstreams') setWorkJump(null);
+    if (view === 'workstreams') return;
+    setWorkJump(null);
+    setWantedAsk(null);
   }, [view]);
 
   const navRef = useRef<HTMLDivElement>(null);
@@ -884,15 +931,11 @@ export function App() {
   }, [snapshot]);
   const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value, groupTabs);
 
-  const [clockMs, setClockMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setClockMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const clockMs = useDayClock();
 
   const railBadges = useMemo(
-    () => computeRailBadges(snapshot, workspaceFilter, clockMs),
-    [snapshot, workspaceFilter, clockMs]
+    () => computeRailBadges(inboxSnapshot, workspaceFilter, clockMs),
+    [inboxSnapshot, workspaceFilter, clockMs]
   );
 
   const badgesStale = useMemo(
@@ -948,6 +991,7 @@ export function App() {
         shortLabel={item.shortLabel}
         badge={item.badge ? railBadges[item.badge].count : 0}
         tone={item.badge ? railBadges[item.badge].tone : 'cobalt'}
+        dot={item.id === 'workstreams' && snapshot?.workDone ? 'Something is done' : undefined}
         stale={badgesStale}
         icon={item.icon}
         registerItem={navHover.registerItem}
@@ -1231,7 +1275,7 @@ export function App() {
             ) : view === 'inbox' ? (
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
                 <InboxView
-                  snapshot={snapshot}
+                  snapshot={inboxSnapshot ?? snapshot}
                   workspaceFilter={workspaceFilter}
                   selectedCardId={selectedCardId}
                   jumpRequest={jumpRequest}
@@ -1261,7 +1305,21 @@ export function App() {
                     contexts={snapshot.contextVisibility?.contexts}
                     nowMs={clockMs}
                     offline={away !== null}
-                    onOpenCard={handleJumpToCard}
+                    asks={{
+                      snapshot: inboxSnapshot ?? snapshot,
+                      onSnapshot: setSnapshot,
+                      onOpenHealth: () => setView('health'),
+                      onBusyChange: setInboxBusy,
+                      keysEnabled: !(paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen),
+                      providerCatalog,
+                      onRefreshCatalog: refreshProviderCatalog,
+                      connectorNudges,
+                      onOpenComms: handleJumpToComms,
+                      onOpenConnectors: openConnectors,
+                      onOpenCard: openFromNotice,
+                      wanted: wantedAsk,
+                      onWanted: handleAskOpened,
+                    }}
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
@@ -1431,6 +1489,7 @@ export function App() {
                     onSelectCard={handleJumpToCard}
                     // Most entries are of a conversation that was archived just then. With its list named, it opens to be read.
                     onSelectComms={(commsId) => handleJumpToComms(commsId, 'all')}
+                    onUndo={(closed) => void openAgain(closed, snapshot.cards, setSnapshot)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1498,7 +1557,6 @@ export function App() {
                   <ShortcutsModal
                     open={shortcutsOpen}
                     card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
-                    trackers={snapshot.trackers}
                     onClose={() => setShortcutsOpen(false)}
                   />
                 </Suspense>

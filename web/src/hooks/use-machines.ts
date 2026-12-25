@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { EnvironmentPaired, MachineConnection, PairRequest, SetupMap, SetupMapMachine } from '@dusk/shared';
-import { environmentsApi, saidByServer, type Machine } from '@/lib/environments-api';
+import type { EnvironmentPaired, MachineConnection, PairRequest, SetupMap, SetupMapMachine, T3InstallState } from '@dusk/shared';
+import { asksFirst, environmentsApi, saidByServer, type Machine } from '@/lib/environments-api';
 import { isConnecting } from '@/lib/machines';
 import { NoAnswerError } from '@/lib/reach';
 
@@ -8,7 +8,7 @@ import { NoAnswerError } from '@/lib/reach';
 export interface MachinesApi {
   setupMap: () => Promise<SetupMap>;
   scanTailnet: () => Promise<SetupMap>;
-  connect: (environmentIds: readonly string[]) => Promise<SetupMap>;
+  connect: (environmentIds: readonly string[], options?: { automatic?: boolean }) => Promise<SetupMap>;
   pair: (input: PairRequest) => Promise<Pick<EnvironmentPaired, 'canReply'> & { environment: Pick<Machine, 'name'> }>;
 }
 
@@ -28,18 +28,23 @@ export interface Machines {
   tailscale: boolean;
   /** The server is there, and did not say how the machines stand when it was last asked. */
   lost: boolean;
+  /** How far T3 is set up on the computer this app runs on. Undefined until the server has answered. */
+  t3: T3InstallState | undefined;
   /** What went wrong with a press, until something about its machines changes, or with a look through Tailscale, or that the look found nothing. */
   note: string | null;
   /** A look through Tailscale is running. */
   scanning: boolean;
-  connect: (ids: readonly string[]) => void;
+  connect: (ids: readonly string[], options?: { automatic?: boolean }) => void;
   scan: () => void;
-  reload: () => void;
+  reload: (fresh?: boolean) => void;
   /** Pairs with a link or a code. Resolves with what happened, and fails with the reason. */
   pair: (request: PairRequest) => Promise<string>;
 }
 
-const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
+/** A machine that is being connected, as its row shows it. */
+export const CONNECTING: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
+
+const hidden = () => typeof document !== 'undefined' && document.hidden;
 
 /** What is said under the list. Words about a press are old once one of its machines stands otherwise than it did on the page then. */
 interface Note { words: string; ids: readonly string[]; stood: string }
@@ -79,13 +84,14 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const say = useCallback((words: string, ids: readonly string[] = []) => {
     if (alive.current) setNote({ words, ids, stood: stand(onScreen.current, ids) });
   }, []);
-  const ask = useCallback(async (request: () => Promise<SetupMap>) => {
+  const ask = useCallback(async (request: () => Promise<SetupMap>, fresh = false) => {
     const turn = ++asked.current;
+    if (fresh) shown.current = turn;
     show(await request(), turn);
   }, [show]);
 
-  const reload = useCallback(() => {
-    void ask(() => apiRef.current.setupMap())
+  const reload = useCallback((fresh = false) => {
+    void ask(() => apiRef.current.setupMap(), fresh)
       // That no answer came at all is said by the line on top of every page.
       .catch((err) => { if (alive.current) setLost(!(err instanceof NoAnswerError)); })
       .finally(() => { if (alive.current) setAnswers((n) => n + 1); });
@@ -96,7 +102,7 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
     return () => { alive.current = false; };
   }, []);
   // Asked when setup opens, so the list is there before its screen is, and again when the screen opens.
-  useEffect(reload, [open, reload]);
+  useEffect(() => { reload(open); }, [open, reload]);
 
   const moving = Boolean(map?.looking || map?.machines.some(isConnecting));
   const waiting = pressed.length > 0;
@@ -105,16 +111,28 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
     if (!answers || waiting || (!open && !moving)) return;
     const timer = setTimeout(() => {
       // A tab nobody looks at asks for nothing until something is under way, or it is looked at again.
-      if (!moving && typeof document !== 'undefined' && document.hidden) setAnswers((n) => n + 1);
+      if (!moving && hidden()) setAnswers((n) => n + 1);
       else reload();
     }, moving ? MACHINES_MOVING_MS : MACHINES_RECHECK_MS);
     return () => clearTimeout(timer);
   }, [answers, moving, open, reload, waiting]);
 
-  const connect = useCallback((ids: readonly string[]) => {
+  // Somebody who comes back to this page, as from installing T3, sees at once how things stand.
+  useEffect(() => {
+    if (!open || waiting) return;
+    const look = () => { if (!hidden()) reload(); };
+    window.addEventListener('focus', look);
+    globalThis.document?.addEventListener?.('visibilitychange', look);
+    return () => {
+      window.removeEventListener('focus', look);
+      globalThis.document?.removeEventListener?.('visibilitychange', look);
+    };
+  }, [open, reload, waiting]);
+
+  const connect = useCallback((ids: readonly string[], options?: { automatic?: boolean }) => {
     setNote(null);
     setPressed((now) => [...now, ...ids]);
-    void ask(() => apiRef.current.connect(ids))
+    void ask(() => apiRef.current.connect(ids, options))
       .catch((err) => say(saidByServer(err), ids))
       .finally(() => {
         if (!alive.current) return;
@@ -139,14 +157,14 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
       const { environment, canReply } = await apiRef.current.pair(request);
       return canReply ? `Connected ${environment.name}.` : `${environment.name} can now be read, but not answered.`;
     } catch (err) {
-      throw new Error(saidByServer(err));
+      throw asksFirst(err) ? err : new Error(saidByServer(err));
     } finally {
       reload();
     }
   }, [reload]);
 
   const machines = useMemo(() => (map && pressed.length
-    ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
+    ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: CONNECTING } : m))
     : map?.machines ?? null), [map, pressed]);
-  return { machines, pressed, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, note: note?.words ?? null, scanning, connect, scan, reload, pair };
+  return { machines, pressed, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, t3: map?.t3, note: note?.words ?? null, scanning, connect, scan, reload, pair };
 }

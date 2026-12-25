@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { BRAND } from '@dusk/shared/brand';
 import {
   WHATSAPP_MAC_KEY_PREFIX, whatsappMacConversationKey,
   type WhatsAppChat, type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
@@ -18,6 +19,8 @@ import { isNoName, LINKED_ID_DIGITS, mentionsIn, unnamedMember, whatsappName } f
 const SETTINGS_KEY = 'whatsapp_mac_settings';
 const WINDOW_MS = 7 * 24 * 3600 * 1000;
 const MESSAGES_PER_CHAT = 40;
+/** Cap on older (>7d) chats checked for added or retracted own reactions on each poll. */
+const MAX_OLDER_REACTION_CHATS = 30;
 
 interface StoredSettings {
   connectedAt: string | null;
@@ -52,6 +55,8 @@ export class WhatsAppIntake {
   private lastFailure: WhatsAppReadFailure | null = null;
   private lastFailureAt: string | null = null;
   private lastReadAt: string | null = null;
+  private reactionsUnreadable = false;
+  private lastReactionsReadAt: string | null = null;
   /** Reads that are left to name the older conversations. */
   private olderReads = 5;
 
@@ -75,6 +80,11 @@ export class WhatsAppIntake {
     } catch {
       return { ...EMPTY };
     }
+  }
+
+  /** The person connected WhatsApp, whether or not it can be read now. */
+  get connected(): boolean {
+    return this.settings().connectedAt !== null;
   }
 
   private save(settings: StoredSettings): void {
@@ -160,6 +170,8 @@ export class WhatsAppIntake {
     this.store.deleteCommsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX, new Set());
     this.lastFailure = null;
     this.lastReadAt = null;
+    this.reactionsUnreadable = false;
+    this.lastReactionsReadAt = null;
     return this.status();
   }
 
@@ -168,8 +180,21 @@ export class WhatsAppIntake {
     const settings = this.settings();
     if (!this.adapter.isMac() || settings.connectedAt === null) return { items: [], ok: false };
     if (!settings.allChats && settings.chatIds.length === 0) return { items: [], ok: true };
+    // A reaction does not move a chat's last-message date, so also watch up to MAX_OLDER_REACTION_CHATS
+    // older stored chats that wait (emitted only when an own reaction appears) or already hold an own
+    // reaction (re-read to notice retractions).
+    const chosenSet = settings.allChats ? null : new Set(settings.chatIds);
+    const always: string[] = [];
+    const ifReacted: string[] = [];
+    const since = nowMs - WINDOW_MS;
+    for (const ref of this.store.listWhatsAppReactionWatch(WHATSAPP_MAC_KEY_PREFIX, new Date(since).toISOString(), MAX_OLDER_REACTION_CHATS)) {
+      if (chosenSet && !chosenSet.has(ref.chatId)) continue;
+      if (ref.hasOwnReaction) always.push(ref.chatId);
+      else if (ref.needsReply) ifReacted.push(ref.chatId);
+    }
+    const olderChecks = always.length > 0 || ifReacted.length > 0 ? { always, ifReacted } : undefined;
     const result = await this.adapter.readConversations(
-      settings.allChats ? null : settings.chatIds, nowMs - WINDOW_MS, MESSAGES_PER_CHAT
+      settings.allChats ? null : settings.chatIds, since, MESSAGES_PER_CHAT, olderChecks
     );
     if (this.settings().connectedAt === null) return { items: [], ok: false };
     if (!result.ok) {
@@ -181,7 +206,10 @@ export class WhatsAppIntake {
       return { items: [], ok: false };
     }
     this.lastFailure = null;
-    this.lastReadAt = new Date(nowMs).toISOString();
+    const checkedAt = new Date(nowMs).toISOString();
+    this.lastReadAt = checkedAt;
+    this.reactionsUnreadable = Boolean(result.reactionsUnreadable);
+    if (!this.reactionsUnreadable) this.lastReactionsReadAt = checkedAt;
     const items = result.value.map((conversation) => this.toItem(result.namesLocked ? this.withStoredNames(conversation) : conversation));
     if (this.olderReads > 0) this.olderReads = (await this.nameOlder(new Set(items.map(({ id }) => id)))) ? 0 : this.olderReads - 1;
     return { items, ok: true };
@@ -229,7 +257,10 @@ export class WhatsAppIntake {
         const same = now?.messages?.find(({ id }) => id === message.id);
         const sender = same?.sender ?? (whatsappName(message.sender) || nobody);
         const isSameText = same && (same.keyText ?? same.text) === (message.keyText ?? message.text);
-        return isSameText ? { ...message, sender, text: same.text, keyText: same.keyText, speaksTo: same.speaksTo } : { ...message, sender };
+        const reactions = same?.reactions ?? message.reactions;
+        return isSameText
+          ? { ...message, sender, text: same.text, keyText: same.keyText, speaksTo: same.speaksTo, ...(reactions ? { reactions } : {}) }
+          : { ...message, sender };
       });
       this.store.renameCommsPeople({ id: item.id, contact, subject: subjectOf(contact, kind), messages, ...wordsOf(messages) });
     }
@@ -243,15 +274,28 @@ export class WhatsAppIntake {
   health(): HealthCheck[] {
     const failure = this.lastFailure;
     const settings = this.settings();
-    if (!failure || failure.reason === 'busy' || settings.connectedAt === null || (!settings.allChats && settings.chatIds.length === 0)) return [];
-    // A read that failed on its own is tried again. The others wait for the person, or for a new version.
-    const waits = failure.reason !== 'unreadable';
-    return [{
-      id: 'connector:whatsapp', category: 'connector', name: 'WhatsApp', state: waits ? 'broken' : 'degraded',
-      summary: 'The chosen WhatsApp chats cannot be read',
-      detail: failure.reason, repairHint: waits ? 'Open Settings, Connectors and open WhatsApp.' : null,
-      lastCheckedAt: this.lastFailureAt!, lastSuccessAt: this.lastReadAt,
-    }];
+    if (settings.connectedAt === null || (!settings.allChats && settings.chatIds.length === 0)) return [];
+    if (failure) {
+      if (failure.reason === 'busy') return [];
+      // A read that failed on its own is tried again. The others wait for the person, or for a new version.
+      const waits = failure.reason !== 'unreadable';
+      return [{
+        id: 'connector:whatsapp', category: 'connector', name: 'WhatsApp', state: waits ? 'broken' : 'degraded',
+        summary: 'The chosen WhatsApp chats cannot be read',
+        detail: failure.reason, repairHint: waits ? 'Open Settings, Connectors and open WhatsApp.' : null,
+        lastCheckedAt: this.lastFailureAt!, lastSuccessAt: this.lastReadAt,
+      }];
+    }
+    if (this.reactionsUnreadable && this.lastReadAt) {
+      // Nothing the person does changes this, so it is a note about this computer and counts as no fault of a connector.
+      return [{
+        id: 'connector:whatsapp:reactions', category: 'host', name: 'Emoji reactions in WhatsApp', state: 'degraded',
+        summary: `${BRAND.name} cannot read them with this version of WhatsApp. A chat you answer only with an emoji keeps waiting on you.`,
+        detail: null, repairHint: null,
+        lastCheckedAt: this.lastReadAt, lastSuccessAt: this.lastReactionsReadAt,
+      }];
+    }
+    return [];
   }
 
   /**
@@ -278,6 +322,7 @@ export class WhatsAppIntake {
         ...(text === message.text ? {} : { truncated: true }),
         ...(message.keyText === undefined ? {} : { keyText: readableText(message.keyText) }),
         ...(message.speaksTo ? { speaksTo: message.speaksTo } : {}),
+        ...(message.reactions?.length ? { reactions: message.reactions } : {}),
       };
     });
     const last = commsMessages.at(-1)!;

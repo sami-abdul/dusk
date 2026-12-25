@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runGhApi } from '../adapters/gh-api.js';
 import { ConnectorHealthMonitor, ConnectorStore, EncryptedTokenStore } from '../connectors/index.js';
 import { linkedHealthCheck, linkedItemCard, type GhApi } from '../linked-accounts/index.js';
@@ -18,7 +18,7 @@ vi.mock('../collectors/t3.js', async (importOriginal) => {
     collectFromT3: vi.fn(async () => {
       t3.reads++;
       return {
-        coverage: { scannedThreads: 0, totalThreads: 0, complete: true, incomplete: false, truncated: false, asksOmitted: 0, t3Error: null },
+        coverage: { scannedThreads: 0, totalThreads: 0, complete: true, incomplete: false, truncated: false, t3Error: null },
         pullRequestsByThread: new Map(), cards: t3.cards, workstreams: [], projects: [], projectsOk: true, draftComms: [],
         providerRuns24h: new Map(), activeRunsByThread: new Map(), threadVersions: new Map(),
         latestHumanReplyByThread: new Map(), latestHumanMessageByThread: new Map(), latestAuthConfirmByThread: new Map(),
@@ -449,7 +449,7 @@ describe('what else a round of reads keeps right', () => {
     expect(bench.store.listCards().filter((card) => card.kind === 'tracker_triage')).toEqual([]);
   });
 
-  it('adds nothing of a slow tracker to the card a quick one opened in the morning', async () => {
+  it('shows the tasks of a quick tracker in the morning, and those of a slow one only once it has answered', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench();
     const inTwoDays = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
@@ -466,15 +466,187 @@ describe('what else a round of reads keeps right', () => {
     expect(await bench.until(() => triage().length > 0, 1500)).toBe(true);
     await bench.sync.syncNow(false, { accounts: false });
     expect(triage()).toEqual([['linear:linear-issue-1']]);
-    expect(await bench.until(() => (triage()[0] as string[]).length > 1, 8000)).toBe(true);
-    expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
+    expect(await bench.until(() => triage().length > 1, 8000)).toBe(true);
+    const both = [['linear:linear-issue-1'], ['plane:project-1:plane-issue-2']];
+    expect(triage().sort()).toEqual(both);
     // What a card of today shows stays on it, also when Dusk starts again and Plane has not answered yet.
     await bench.restart();
     bench.services.services.plane.slow = 3000;
     void bench.tick();
     await bench.sync.syncNow(false, { accounts: false });
-    expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
+    expect(triage().sort()).toEqual(both);
   }, 20_000);
+
+  it('leaves due tasks that the person put off away until then, over the days between', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    const day = 86_400_000;
+    const { mine } = bench.services.linear;
+    mine.push(make.linearIssue(1), make.linearIssue(2), make.linearIssue(3));
+    await bench.connect('linear');
+    expect(await bench.until(() => triage().length === 1)).toBe(true);
+    const [{ id }] = bench.store.listCards('open').filter((card) => card.kind === 'tracker_triage');
+    const until = new Date(Date.now() + 3 * day).toISOString();
+    const press = await bench.app.inject({ method: 'POST', url: `/api/cards/${id}/status`, payload: { status: 'snoozed', snoozedUntil: until } });
+    expect(press.statusCode).toBe(200);
+    const putOff = () => {
+      const { status, title, metadata } = bench.store.getCardById(id)!;
+      return [status, title, metadata.trackerItemIds];
+    };
+    const next = async () => {
+      vi.setSystemTime(Date.now() + day);
+      await bench.tick();
+    };
+
+    await next();
+    expect([triage(), putOff()]).toEqual([[], ['snoozed', '3 tracker items due (3 overdue)', ['linear:linear-issue-1', 'linear:linear-issue-2', 'linear:linear-issue-3']]]);
+    // One is done meanwhile, and another one has come. Only that one is news.
+    mine.splice(0, 1, make.linearIssue(4));
+    await bench.restart();
+    await next();
+    expect(await bench.until(() => triage().length === 1)).toBe(true);
+    expect([triage(), putOff()]).toEqual([[['linear:linear-issue-4']], ['snoozed', '2 tracker items due (2 overdue)', ['linear:linear-issue-2', 'linear:linear-issue-3']]]);
+
+    // One that the person moves to today is for today.
+    const moved = await bench.app.inject({ method: 'POST', url: '/api/trackers/linear:linear-issue-3/mutate', payload: { dueDate: personToday() } });
+    expect(moved.statusCode).toBe(200);
+    expect([(triage()[0] as string[]).toSorted(), putOff()[2]]).toEqual([['linear:linear-issue-3', 'linear:linear-issue-4'], ['linear:linear-issue-2']]);
+
+    // Once its time has come, the last one is on the card of that day too, and on no other.
+    vi.setSystemTime(Date.now() + day + 60_000);
+    await bench.tick();
+    expect(await bench.until(() => triage().length === 1 && (triage()[0] as string[]).length === 3)).toBe(true);
+    expect(putOff()[0]).toBe('done');
+  }, 20_000);
+
+  it('closes the card of due tasks that were put off once none of them is due any more', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    bench.services.linear.mine.push(make.linearIssue(1));
+    await bench.connect('linear');
+    expect(await bench.until(() => triage().length === 1)).toBe(true);
+    const [{ id }] = bench.store.listCards('open').filter((card) => card.kind === 'tracker_triage');
+    bench.store.updateCardStatus(id, 'snoozed', { snoozedUntil: new Date(Date.now() + 5 * 86_400_000).toISOString() });
+    vi.setSystemTime(Date.now() + 86_400_000);
+    bench.services.linear.mine = [];
+    await bench.tick();
+    expect(await bench.until(() => bench.store.getCardById(id)?.status === 'done')).toBe(true);
+    expect(triage()).toEqual([]);
+  });
+
+  describe('a card of due tasks that the person put away', () => {
+    const HOUR = 3_600_000;
+    /** The cards of due tasks by the numbers on them: those on the page, and those put off. */
+    const cards = () => (['open', 'snoozed'] as const).map((status) => bench.store.listCards(status).filter(({ kind }) => kind === 'tracker_triage')
+      .map(({ metadata }) => (metadata.trackerItemIds as string[]).map((id) => id.slice(-1)).sort().join(' ')));
+    const press = async (id: string, payload: object) =>
+      expect((await bench.app.inject({ method: 'POST', url: `/api/cards/${id}/status`, payload })).statusCode).toBe(200);
+    /** Puts the one card on the page away, and says which it was. */
+    const putAway = async (payload: object) => {
+      const [{ id }] = bench.store.listCards('open').filter(({ kind }) => kind === 'tracker_triage');
+      await press(id, payload);
+      return id;
+    };
+    const putOff = (hours: number) => putAway({ status: 'snoozed', snoozedUntil: new Date(Date.now() + hours * HOUR).toISOString() });
+    /** A card that is off the page, and the numbers on it. */
+    const closed = (id: string) => {
+      const { status, metadata } = bench.store.getCardById(id)!;
+      return [status, (metadata.trackerItemIds as string[]).map((one) => one.slice(-1)).join(' ')];
+    };
+    const after = async (hours: number) => {
+      vi.setSystemTime(Date.now() + hours * HOUR);
+      await bench.tick();
+    };
+    /** Makes these tasks the ones that are due. */
+    const due = async (...numbers: number[]) => {
+      const { mine } = bench.services.linear;
+      mine.splice(0, mine.length, ...numbers.map((n) => make.linearIssue(n)));
+      await bench.restart();
+      await bench.tick();
+      const read = () => bench.store.listTrackerItems().map(({ id }) => id.slice(-1)).sort().join() === numbers.join();
+      expect(await bench.until(read)).toBe(true);
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-03-02T08:00:00Z') });
+      bench = await accountsBench();
+      bench.services.linear.mine.push(make.linearIssue(1));
+      await bench.connect('linear');
+      expect(await bench.until(() => cards()[0]!.length === 1)).toBe(true);
+    });
+
+    it('gets nothing new, and what was put off is on the page when its time comes, whatever else is put off that day', async () => {
+      await putOff(26);
+      await due(1, 2);
+      expect(cards()).toEqual([['2'], ['1']]);
+      await after(24);
+      expect(cards()).toEqual([['2'], ['1']]);
+      await putOff(72);
+      await after(1);
+      expect(cards()).toEqual([[], ['1', '2']]);
+      await after(2);
+      expect(cards()).toEqual([['1'], ['2']]);
+    }, 20_000);
+
+    it('takes back what it had when the person undoes that', async () => {
+      const id = await putOff(72);
+      await due(1, 2);
+      await press(id, { status: 'open' });
+      await bench.tick();
+      expect(cards()).toEqual([['1 2'], []]);
+      expect(bench.store.getCardById(id)?.status).toBe('open');
+      // The card that gave up its task stays closed when this one is closed.
+      await press(id, { status: 'done' });
+      await after(1);
+      expect([cards(), closed(id)]).toEqual([[[], []], ['done', '1 2']]);
+    }, 20_000);
+
+    it.each(['done', 'hidden', 'snoozed'] as const)('keeps a task whose time came before, when it is %s', async (status) => {
+      await putOff(3);
+      await due(1, 2);
+      await after(4);
+      expect(cards()).toEqual([['1 2'], []]);
+      await (status === 'snoozed' ? putOff(72) : putAway({ status }));
+      await after(1);
+      expect(cards()).toEqual([[], status === 'snoozed' ? ['1 2'] : []]);
+    }, 20_000);
+
+    it('makes room for the next day, also when the time at which it was closed cannot be read', async () => {
+      const id = await putAway({ status: 'done' });
+      bench.store.db.prepare(`UPDATE cards SET resolved_at = 'x' WHERE id = ?`).run(id);
+      await after(24);
+      expect(cards()).toEqual([['1'], []]);
+    }, 20_000);
+
+    it.each([['on that day', 0], ['days later', 48]])('stays closed for the day when the person closes it %s', async (_when, hours) => {
+      const id = await putOff(96);
+      await due(1, 2);
+      await after(hours);
+      await press(id, { status: 'done' });
+      const moved = await bench.app.inject({ method: 'POST', url: '/api/trackers/linear:linear-issue-1/mutate', payload: { dueDate: personToday() } });
+      expect(moved.statusCode).toBe(200);
+      await after(1);
+      expect([cards(), closed(id)]).toEqual([[['2'], []], ['done', '1']]);
+      await after(24);
+      expect(cards()).toEqual([['1 2'], []]);
+    }, 20_000);
+
+    it.each(['done', 'hidden'] as const)('gets nothing new for the day when it is %s, and nothing brings it back', async (status) => {
+      const id = await putAway({ status });
+      await due(1, 2);
+      expect([cards(), closed(id)]).toEqual([[['2'], []], [status, '1']]);
+      await after(24);
+      expect([cards(), closed(id)]).toEqual([[['1 2'], []], [status, '1']]);
+    }, 20_000);
+
+    it.each(['done', 'hidden'] as const)('stays %s when the time of another one comes that day', async (status) => {
+      await putOff(3);
+      await due(1, 2);
+      const id = await putAway({ status });
+      await after(4);
+      expect([cards(), closed(id)]).toEqual([[['1'], []], [status, '2']]);
+    }, 20_000);
+  });
 
   it('says once that saved sign-ins cannot be opened, and leaves every card as it is until they can', async () => {
     bench = await accountsBench();

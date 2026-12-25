@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
-import { Folder, GitPullRequest, UserRound } from 'lucide-react';
+import { Folder, GitMerge, GitPullRequest, UserRound } from 'lucide-react';
 import { PersonAvatar } from '@/components/comms/PersonAvatar';
 import { Logo } from '@/components/logos/Logo';
-import { safeHttpUrl } from '@/lib/api';
 import type { IconComponent, IconComponentProps } from '@/lib/icon-context';
-import type { FoundTask, ReviewPill, TrackerPullRequest, WorkPlace, WorkstreamStanding } from '@/lib/types';
+import type { FoundTask, WorkPlace, WorkstreamStanding } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { faceLetters, pillWords } from '@/lib/workstreams-words';
+import type { PullTurn } from '@/lib/workstreams-list';
+import { faceLetters } from '@/lib/workstreams-words';
 
 /** The small signs of the page. Each stands beside the words for it, so none of them is read out. */
 
@@ -21,20 +21,37 @@ function Ring({ color, dashed = false, children }: { color: string; dashed?: boo
   );
 }
 
+/** Something is finished and waits to be looked at. The one sign that is filled, and the one that is green, so that it is seen in a long list. */
+export const DoneMark = ({ size = 17 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" className="block shrink-0">
+    <circle cx="8" cy="8" r="7.6" fill="var(--done)" />
+    <path d="m4.8 8.3 2.2 2.2 4.3-4.8" stroke="var(--on-done)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
 /** How a workstream stands. The shape differs too, not the colour alone. */
 export function StandingMark({ standing }: { standing: WorkstreamStanding }) {
+  if (standing === 'done') return <DoneMark />;
   if (standing === 'needs_you') return <Ring color="var(--brand)"><circle cx="8" cy="8" r="3.1" fill="var(--brand)" stroke="none" /></Ring>;
-  if (standing === 'moving') return <Ring color="var(--ok)"><path d={HALF} fill="var(--ok)" stroke="none" /></Ring>;
+  if (standing === 'moving') return <Ring color="var(--ink-muted)"><path d={HALF} fill="var(--ink-muted)" stroke="none" /></Ring>;
   if (standing === 'waiting') return <Ring color="var(--ink-muted)"><path d="M8 4.8V8l2.1 1.4" strokeLinecap="round" strokeLinejoin="round" /></Ring>;
   return <Ring color="var(--hairline-strong)" />;
 }
 
 const STATE_COLOR: Record<FoundTask['stateGroup'], string> = {
-  backlog: 'var(--ink-muted)', unstarted: 'var(--ink-muted)', started: 'var(--u-high)', completed: 'var(--ok)', cancelled: 'var(--ink-muted)',
+  backlog: 'var(--ink-muted)', unstarted: 'var(--ink-muted)', started: 'var(--u-high)', completed: 'var(--ink-muted)', cancelled: 'var(--ink-muted)',
 };
 
+/** Green says only "Done" here. A tracker gives it to states of its own, such as one in review. */
+export function isGreen(color: string): boolean {
+  const [r, g, b] = (/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color.trim()) ?? []).slice(1).map((part) => parseInt(part, 16));
+  const spread = g - Math.min(r, b);
+  // From the yellow side of green to the blue one, unless it is all but grey
+  return g > Math.max(r, b) && spread > g / 4 && Math.abs(b - r) < spread * (b > r ? 0.92 : 0.67);
+}
+
 export function TaskMark({ stateGroup, stateColor }: Pick<FoundTask, 'stateGroup' | 'stateColor'>) {
-  const color = stateColor || STATE_COLOR[stateGroup];
+  const color = stateColor && !isGreen(stateColor) ? stateColor : STATE_COLOR[stateGroup];
   return (
     <Ring color={color} dashed={stateGroup === 'backlog'}>
       {stateGroup === 'started' && <path d={HALF} fill={color} stroke="none" />}
@@ -61,10 +78,10 @@ export const PLACE_ICONS: Record<WorkPlace['kind'], IconComponent> = {
 
 const firstOf = (name: string) => name.trim().split(/\s+/)[0] ?? '';
 
-/** Somebody the work waits on or belongs to. One person keeps one colour, also where only the first name is known. */
+/** Somebody the work waits on or belongs to. One person keeps one colour, also where only the first name is known. For a finger no letters are under 12px, and the circle has room for two of them. */
 export function WorkFace({ name, beside, small = false, className }: { name: string; beside?: readonly string[]; small?: boolean; className?: string }) {
   return (
-    <PersonAvatar name={firstOf(name)} letters={faceLetters(name, beside)} className={cn(small ? 'size-[18px] text-[8px]' : 'size-5 text-[8.5px]', className)} />
+    <PersonAvatar name={firstOf(name)} letters={faceLetters(name, beside)} className={cn(small ? 'size-[18px] text-[8px]' : 'size-5 text-[8.5px]', 'pointer-coarse:size-[23px]', className)} />
   );
 }
 
@@ -75,36 +92,12 @@ export const OwnFace = ({ className }: { className?: string }) => (
   </span>
 );
 
-const PILL_TONE: Record<ReviewPill['kind'], string> = {
-  review_by_you: 'bg-[var(--brand-soft)] text-[var(--brand-ink)]',
-  blocked_on_reviewer: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]',
-  review_required: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]',
-  changes_requested: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]',
-  checks_failing: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]',
-  conflicts: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]',
-  ready_to_merge: 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
-  approved: 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
-  draft: 'bg-[var(--u-low-soft)] text-[var(--u-low-ink)]',
-  open: 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]',
-};
-
-/** How a pull request stands, and the way to it. */
-export function PullPill({ pull, pill, numbered = false }: { pull: TrackerPullRequest; pill: ReviewPill; numbered?: boolean }) {
-  const href = safeHttpUrl(pull.url);
-  const look = cn(
-    'relative z-10 inline-flex h-[22px] items-center gap-[5px] rounded-[7px] px-[7px] text-[11.5px] leading-none whitespace-nowrap outline-none',
-    PILL_TONE[pill.kind],
-    href && "underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-[11px] after:content-[''] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-fine:after:hidden"
-  );
-  const body = (
-    <>
-      <GitPullRequest className="size-3 shrink-0" strokeWidth={2} aria-hidden />
-      <span style={{ fontVariationSettings: '"wght" 500' }}>{pillWords(pill)}</span>
-      {numbered && <span className="font-mono text-[10.5px]">#{pull.number}</span>}
-    </>
-  );
-  const title = `${pull.repository}#${pull.number} · ${pull.title}`;
-  return href
-    ? <a href={href} target="_blank" rel="noopener noreferrer" title={title} data-pill={pill.kind} className={look}>{body}</a>
-    : <span title={title} data-pill={pill.kind} className={look}>{body}</span>;
+/** Where a pull request stands: the face of whoever has to do something, or else a shape of its own. */
+export function PullMark({ turn, name, beside }: { turn: PullTurn; name?: string; beside?: readonly string[] }) {
+  if (turn === 'you') return <OwnFace className="size-[18px]" />;
+  if (turn === 'others' && name) return <WorkFace name={name} beside={beside} small />;
+  if (turn === 'stuck') return <Ring color="var(--u-urgent-strong)"><path d="M5.2 8h5.6" strokeLinecap="round" /></Ring>;
+  if (turn === 'ready') return <GitMerge className="size-[15px] text-[var(--ink-secondary)]" strokeWidth={2} aria-hidden />;
+  if (turn === 'idle') return <Ring color="var(--ink-muted)" dashed />;
+  return <GitPullRequest className="size-[15px] text-[var(--ink-tertiary)]" strokeWidth={1.9} aria-hidden />;
 }

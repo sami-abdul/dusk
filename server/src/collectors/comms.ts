@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { mailSender } from '@dusk/shared/comms-people';
+import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
+import { answeredByOwnReaction, lastOwnReactionIndex } from '../comms/first-look.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
@@ -52,8 +53,10 @@ export function isOperatorSender(
     .trim().toLowerCase().replace(/\s+/g, ' ');
   const normDisplay = normalize(displayName);
   // Strip optional trailing parenthetical/bracket role labels (e.g. "Operator (Ops)") without ever
-  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent").
-  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g, ''));
+  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent"), or one
+  // told apart by a number (e.g. "Operator (2)").
+  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g,
+    (label) => (labelTellsApart(label) ? label : '')));
   return operatorNames.some((name) => {
     const normName = normalize(name);
     if (!normName) return false;
@@ -629,7 +632,8 @@ function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): b
     if (clean.length >= 3 && !generic.has(clean)) {
       tokens.add(clean);
       for (const part of clean.split(/\s+/)) {
-        if (part.length >= 3 && !generic.has(part)) tokens.add(part);
+        // The number in "Building Site 120" speaks to nobody by itself.
+        if (part.length >= 3 && !generic.has(part) && /\p{L}/u.test(part)) tokens.add(part);
       }
     }
   }
@@ -1385,7 +1389,27 @@ export function classifyCommsAttention(input: CommsAttentionInput): CommsAttenti
   return { direction, state, waitReason };
 }
 
-function classifyConversation(input: CommsAttentionInput): CommsAttention & { pending?: PendingAsk[] } {
+type Verdict = CommsAttention & { pending?: PendingAsk[] };
+
+/** What the words say, and then what the operator's own emoji answer of it. */
+function classifyConversation(input: CommsAttentionInput): Verdict {
+  const { open = [], ...verdict } = classifyByWords(input);
+  const { messages } = input.parsed;
+  const lastReacted = lastOwnReactionIndex(messages);
+  // An emoji closes only what is open without it. It never opens a conversation again.
+  if (verdict.state !== 'needs_reply' || lastReacted < 0) return verdict;
+  const isAnswered = answeredByOwnReaction(messages);
+  const waits = { ...verdict, pending: verdict.pending?.filter(({ messageIndex }) => !isAnswered(messageIndex)) };
+  if (open.some((index) => !isAnswered(index))) return waits;
+  // What came after the emoji has the last word, such as a question of the operator.
+  const later = messages.slice(lastReacted + 1);
+  if (later.length === 0) return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
+  const { direction, state, waitReason } = classifyByWords({ ...input, parsed: { ...input.parsed, messages: later } });
+  return state === 'needs_reply' ? waits : { direction, state, waitReason };
+}
+
+/** The verdict without a look at reactions. `open` holds the indexes of the messages for which it waits. */
+function classifyByWords(input: CommsAttentionInput): Verdict & { open?: number[] } {
   const { channel, parsed } = input;
   if (channel === 'Calls') {
     return { direction: 'inbound', state: 'waiting', waitReason: 'call' };
@@ -1507,7 +1531,12 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
   }
 
-  return { direction: 'inbound', state: 'needs_reply', waitReason: null, pending };
+  const open = [...pending.map(({ messageIndex }) => messageIndex), ...statements];
+  return {
+    direction: 'inbound', state: 'needs_reply', waitReason: null, pending,
+    // A teammate's statement is on neither list, and the conversation waits all the same.
+    open: open.length > 0 ? open : run.filter((_, i) => !isClosingAcknowledgment(runTexts[i], nameFillers, true)).map((m) => parsed.messages.indexOf(m)),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2621,10 +2650,11 @@ export function openMessages(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): { message: CommsMessage; asks: string[] }[] {
   const messages = messagesForAttention(item.conversationKey, item.messages ?? []);
+  const isAnswered = answeredByOwnReaction(messages);
   const { pending, statements } = conversationReplies(messages, teamMemberNames, operatorNames);
   const open = new Map<number, string[]>(statements.map((index) => [index, []]));
   for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);
-  return [...open].sort(([a], [b]) => a - b).map(([index, asks]) => {
+  return [...open].filter(([index]) => !isAnswered(index)).sort(([a], [b]) => a - b).map(([index, asks]) => {
     const whole = messages[index].text;
     const text = ownWords(whole);
     const asksItself = ACTIVE_ASK_RE.test(text) || TEAM_DECISION_REQUEST_RE.test(text);

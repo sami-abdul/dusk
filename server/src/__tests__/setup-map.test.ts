@@ -63,7 +63,7 @@ describe('The map', () => {
   const link = (environmentId: string, over: Partial<LinkedEnvironment> = {}): LinkedEnvironment =>
     ({ environmentId, label: environmentId, status: 'reachable', routeHints: [], connection: state(), ...over });
   const none = { here: { environmentId: 'here', label: 'laptop', connection: state() }, machines: [], linkOrder: [], links: [], pressed: [],
-    found: [], elsewhere, scannedAt: null, looking: false, tailscale: false };
+    found: [], elsewhere, scannedAt: null, looking: false, tailscale: false, t3: 'ready' as const };
 
   it('lists this device, then its links in T3\'s order whether connected or not, then the rest, each once', () => {
     const map = buildSetupMap({ ...none,
@@ -93,12 +93,26 @@ describe('The map', () => {
     expect(map.machines[1].routes).toEqual([{ kind: 't3_connect', origin: 'https://prod-0a1b.t3coderelay.com' }]);
   });
 
-  it('shows this device before it is in Connections, with what a press on it would meet', () => {
+  it('shows this device before it is in Connections, with what a press on it would meet and how far T3 is set up here', () => {
     const connection = state({ state: 'asleep', reason: 'T3 is not running here.' });
-    expect(buildSetupMap({ ...none, here: { ...none.here, connection }, looking: true })).toEqual({
+    expect(buildSetupMap({ ...none, here: { ...none.here, connection }, looking: true, t3: 'not_opened' })).toEqual({
       machines: [{ environmentId: 'here', label: 'laptop', source: 'this_device', paired: false, connection, routes: [{ kind: 'local', origin: null }] }],
-      scannedAt: null, looking: true, tailscale: false,
+      scannedAt: null, looking: true, tailscale: false, t3: 'not_opened',
     });
+  });
+
+  it('includes disconnected and opening flags on this device only while unpaired and true', () => {
+    const connection = state({ state: 'asleep', reason: 'T3 is not running here.' });
+    expect(buildSetupMap({ ...none, here: { ...none.here, connection, disconnected: true, opening: true } }).machines[0])
+      .toMatchObject({ environmentId: 'here', paired: false, disconnected: true, opening: true });
+    const paired = buildSetupMap({
+      ...none,
+      here: { ...none.here, connection, disconnected: true, opening: true },
+      machines: [machine({ id: 'here', name: 'Laptop', thisDevice: true })],
+    }).machines[0];
+    expect(paired.paired).toBe(true);
+    expect('disconnected' in paired).toBe(false);
+    expect('opening' in paired).toBe(false);
   });
 });
 
