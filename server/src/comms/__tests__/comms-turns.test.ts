@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { classifyStoredCommsItem } from '../../collectors/comms.js';
 import { Store } from '../../db.js';
@@ -9,7 +10,7 @@ import { LinkedWork } from '../linked-work.js';
 import { CommsPeople } from '../people.js';
 import { CommsSummaries } from '../summaries.js';
 import { CommsTurns } from '../turns.js';
-import type { TurnAnswer } from '../turn-question.js';
+import { selectTurnMessages, TURN_QUESTION_VERSION, type TurnAnswer, type TurnInputMessage } from '../turn-question.js';
 
 const NOW = Date.parse('2026-12-25T10:00:00Z');
 
@@ -639,6 +640,127 @@ describe('CommsTurns clear-only live turn reader, persistence, Undo, panel wordi
       expect(await turns.runNow()).toEqual({ cleared: 2, read: 2 });
       expect(store.getCommsById('group-recheck')).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
       expect(store.getCommsById('other-note')).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('re-reads a busy group cached under TURN_QUESTION_VERSION 3 on upgrade to version 4 (Finding 3)', async () => {
+    expect(TURN_QUESTION_VERSION).toBeGreaterThanOrEqual(4);
+    const store = new Store(':memory:');
+    try {
+      const kept40: TurnInputMessage[] = Array.from({ length: 40 }, (_, i) => ({
+        ...msg(
+          `bg-${i}`,
+          i === 10 ? 'Alex Morgan' : i % 2 === 0 ? 'Lee Park' : 'Dana Reyes',
+          i === 10 ? 'Got it, sent the final version.' : `Group update ${i}.`,
+          new Date(NOW - (45 - i) * 60_000).toISOString()
+        ),
+        ...(i === 0 ? { earlierMessagesOmitted: true, earlierOpenBeforeClip: false } : {}),
+      }));
+      const row = chatRow('busy-v3', 'Launch Group', kept40, {
+        conversationKey: 'whatsapp-mac:120363000777@g.us',
+      });
+      store.upsertCommsItem(row);
+
+      // Compute the legacy v3 state hash and pre-seed a cached waiting turn reading (simulating ef27bdef7).
+      const selected = selectTurnMessages(kept40);
+      const seen = selected.map((m) => [
+        m.id, m.sender, m.isOperator, m.external ?? null, m.speaksTo ?? null, m.recipientRole ?? null, m.text,
+        (m.reactions ?? []).map((r) => [r.by, r.emoji, r.name ?? '']),
+      ]);
+      const v3State = createHash('sha256').update(JSON.stringify([3, true, null, seen])).digest('hex');
+      store.saveCommsTurn({
+        workspace: 'studio',
+        chat: 'whatsapp-mac:120363000777@g.us',
+        state: v3State,
+        waits: true,
+        sinceId: 'bg-11',
+        wants: 'Dana Reyes may still be waiting for your reply.',
+        why: '',
+        undone: false,
+      });
+
+      const turns = new CommsTurns({
+        store, config,
+        askAtOnce: async <T,>(req: AtOnceAsk<T>) => {
+          const [{ promptId }] = promptIdsFrom(req.prompt);
+          return {
+            data: req.validator.parse({
+              chats: [{ id: promptId, waits: 'no' as const, since: 0, wants: '', why: 'Group chat settled among teammates.', youAuthors: [] }],
+            }),
+            by: 'test-plan',
+          };
+        },
+        mayRead: () => true, isEnabled: () => true,
+        onChanged: () => {}, now: () => NOW, cooldownMs: 0,
+      });
+      expect(await turns.runNow()).toEqual({ cleared: 1, read: 1 });
+      expect(store.getCommsById('busy-v3')).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+    } finally {
+      store.close();
+    }
+  });
+
+  it('holds back pre-upgrade clipped rows (earlierOpenBeforeClip: undefined) on v4 re-read and re-reads once vault refresh writes false (R2 Finding 1)', async () => {
+    const store = new Store(':memory:');
+    try {
+      const makeKept40 = (earlierOpenBeforeClip?: boolean): TurnInputMessage[] =>
+        Array.from({ length: 40 }, (_, i) => ({
+          ...msg(
+            `leg-${i}`,
+            i === 10 ? 'Alex Morgan' : i % 2 === 0 ? 'Lee Park' : 'Dana Reyes',
+            i === 10 ? 'Got it, sent the final version.' : `Group update ${i}.`,
+            new Date(NOW - (45 - i) * 60_000).toISOString()
+          ),
+          ...(i === 0
+            ? { earlierMessagesOmitted: true, ...(earlierOpenBeforeClip !== undefined ? { earlierOpenBeforeClip } : {}) }
+            : {}),
+        }));
+
+      // 1. Pre-upgrade legacy row stored under main (88f541b): earlierMessagesOmitted: true, earlierOpenBeforeClip: undefined.
+      const legacyRow = chatRow('legacy-busy', 'Launch Group', makeKept40(undefined), {
+        conversationKey: 'whatsapp:2026-12-24-launch-group',
+        sourceFile: '2026-12-24-launch-group-whatsapp.md',
+      });
+      store.upsertCommsItem(legacyRow);
+
+      let asks = 0;
+      const turns = new CommsTurns({
+        store, config,
+        askAtOnce: async <T,>(req: AtOnceAsk<T>) => {
+          asks += 1;
+          const [{ promptId }] = promptIdsFrom(req.prompt);
+          return {
+            data: req.validator.parse({
+              chats: [{ id: promptId, waits: 'no' as const, since: 0, wants: '', why: 'Group chat settled among teammates.', youAuthors: [] }],
+            }),
+            by: 'test-plan',
+          };
+        },
+        mayRead: () => true, isEnabled: () => true,
+        onChanged: () => {}, now: () => NOW, cooldownMs: 0,
+      });
+
+      // First run BEFORE vault refresh: must stay held back (incomplete_evidence), never cleared.
+      expect(await turns.runNow()).toEqual({ cleared: 0, read: 1 });
+      expect(asks).toBe(1);
+      expect(store.getCommsById('legacy-busy')).toMatchObject({ state: 'needs_reply' });
+
+      // Second run with unchanged legacy row: cached under unverified clip status, not re-asked.
+      expect(await turns.runNow()).toEqual({ cleared: 0, read: 0 });
+      expect(asks).toBe(1);
+
+      // 2. Vault refresh writes explicit earlierOpenBeforeClip: false -> state hash changes -> re-reads & clears!
+      const verifiedRow = chatRow('legacy-busy', 'Launch Group', makeKept40(false), {
+        conversationKey: 'whatsapp:2026-12-24-launch-group',
+        sourceFile: '2026-12-24-launch-group-whatsapp.md',
+      });
+      store.upsertCommsItem(verifiedRow);
+
+      expect(await turns.runNow()).toEqual({ cleared: 1, read: 1 });
+      expect(asks).toBe(2);
+      expect(store.getCommsById('legacy-busy')).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
     } finally {
       store.close();
     }

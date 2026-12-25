@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import { clipLine, commsDisplayName, hasQuestionMark, normalizeChannelGroup, readCommsRow } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
-import { askingParts, countsAsUserAnswer, ownWords, teamBesides, teamOrMachine, withdrawalScope } from '../collectors/comms.js';
+import { askingParts, countsAsUserAnswer, isBridgeStubText, isClosingAcknowledgment, ownWords, teamBesides, teamOrMachine, withdrawalScope } from '../collectors/comms.js';
 import { personClock, personOffsetMs, personToday } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../services/automation-llm.js';
 import type { CommsItem, CommsWaitReason } from '../types.js';
@@ -11,7 +11,7 @@ import { dealtWithUpTo, hasOwnReaction, hasUnreadVoiceNote, isVoiceNoteText, las
 import { dayWords, longNumbersIn, NO_NAME_RE, NUMBER_RE, sendable } from './summaries.js';
 
 /** Bumped when the question shape or rules change so older cached readings are re-read. */
-export const TURN_QUESTION_VERSION = 3;
+export const TURN_QUESTION_VERSION = 4;
 
 export const MAX_CHATS_PER_QUESTION = 12;
 export const MAX_QUESTION_CHARS = 60_000;
@@ -28,6 +28,7 @@ export type TurnWriter = 'you' | 'them' | 'team';
 export interface TurnInputMessage extends FirstLookMessage {
   itemId?: string;
   earlierMessagesOmitted?: boolean;
+  earlierOpenBeforeClip?: boolean;
 }
 
 /** One chat ready to be packed into a batch question. */
@@ -354,22 +355,45 @@ export function mergeChatMessages(rows: readonly CommsItem[]): TurnInputMessage[
   return messages;
 }
 
+/**
+ * Clip-safety status across all stored messages of a chat:
+ * - `'none'`: no `earlierMessagesOmitted` mark anywhere
+ * - `'verified_clear'`: every `earlierMessagesOmitted` message explicitly verified `earlierOpenBeforeClip === false`
+ * - `'unverified_or_open'`: at least one `earlierMessagesOmitted` message has `earlierOpenBeforeClip !== false`
+ *   (either `true` or a pre-upgrade `undefined` row awaiting vault refresh)
+ */
+export type ClipStatus = 'none' | 'verified_clear' | 'unverified_or_open';
+
+export function chatClipStatus(messages: readonly TurnInputMessage[]): ClipStatus {
+  let hasOmitted = false;
+  for (const m of messages) {
+    if (m.earlierMessagesOmitted === true) {
+      hasOmitted = true;
+      if (m.earlierOpenBeforeClip !== false) return 'unverified_or_open';
+    } else if (m.earlierOpenBeforeClip === true) {
+      return 'unverified_or_open';
+    }
+  }
+  return hasOmitted ? 'verified_clear' : 'none';
+}
+
 /** Time-invariant SHA-256 hash of what the plan reads for a chat. */
 export function chatTurnStateForChat(
-  messages: readonly FirstLookMessage[],
+  messages: readonly TurnInputMessage[],
   channel: string,
   rawSubject: string | null | undefined,
   isGroup: boolean
 ): string {
   const selected = selectTurnMessages(messages);
-  return chatTurnState(selected, safeTurnSubject(channel, rawSubject), isGroup);
+  return chatTurnState(selected, safeTurnSubject(channel, rawSubject), isGroup, chatClipStatus(messages));
 }
 
-/** Deterministic SHA-256 hash of what the plan reads for one chat: ids, who, words, reactions. */
+/** Deterministic SHA-256 hash of what the plan reads for one chat: ids, who, words, reactions, and clip status. */
 export function chatTurnState(
-  messages: readonly FirstLookMessage[],
+  messages: readonly TurnInputMessage[],
   subject: string | null,
-  isGroup: boolean
+  isGroup: boolean,
+  clipStatus: ClipStatus = chatClipStatus(messages)
 ): string {
   const seen = messages.map((m) => [
     m.id,
@@ -382,7 +406,7 @@ export function chatTurnState(
     (m.reactions ?? []).map((r) => [r.by, r.emoji, r.name ?? '']),
   ]);
   return createHash('sha256')
-    .update(JSON.stringify([TURN_QUESTION_VERSION, isGroup, subject ?? null, seen]))
+    .update(JSON.stringify([TURN_QUESTION_VERSION, isGroup, subject ?? null, clipStatus, seen]))
     .digest('hex');
 }
 
@@ -463,8 +487,38 @@ export function prepareTurnChat(
   );
   const selectedSet = new Set<TurnInputMessage>(selected);
   const omittedOpenMessage = origOpenAll.some((m) => !selectedSet.has(m));
-  const earlierOmitted = chat.messages.some((m) => m.earlierMessagesOmitted === true);
   const isWaMac = isWhatsAppMacConversation(chat.conversationKey);
+  const isSettlingExternalOp = (m: TurnInputMessage): boolean => {
+    if (!m.isOperator || m.external === false) return false;
+    if (!countsAsUserAnswer(m)) return false;
+    const trimmed = m.text.trim();
+    if (!trimmed) return false;
+    if (!isWaMac && isBridgeStubText(trimmed)) return false;
+    if (isClosingAcknowledgment(trimmed, [...chat.operatorNames])) return false;
+    return true;
+  };
+  const lastSettlingOpAt = chat.messages.findLastIndex(isSettlingExternalOp);
+  const allKeptInternal = chat.messages.every((m) => m.external === false);
+  const clipStatus = chatClipStatus(chat.messages);
+  const hasUnverifiedOrOpenClip = clipStatus === 'unverified_or_open';
+  const openBeforeSettlingOp =
+    lastSettlingOpAt >= 0 &&
+    chat.messages.some(
+      (m, idx) =>
+        idx < lastSettlingOpAt &&
+        !m.isOperator &&
+        !hasOwnReaction(m) &&
+        Boolean(m.id) &&
+        firstLookOpenSet.has(m.id)
+    );
+  const earlierOmitted = chat.messages.some(
+    (m, idx) =>
+      m.earlierMessagesOmitted === true &&
+      (allKeptInternal ||
+        hasUnverifiedOrOpenClip ||
+        lastSettlingOpAt <= idx ||
+        openBeforeSettlingOp)
+  );
   const unansweredFrom = chat.messages.findLastIndex(countsAsUserAnswer) + 1;
   const waMacUnreadMedia =
     isWaMac &&
@@ -543,7 +597,7 @@ export function prepareTurnChat(
   return {
     id: chat.id,
     promptId,
-    state: chatTurnState(selected, subject, chat.isGroup),
+    state: chatTurnState(selected, subject, chat.isGroup, clipStatus),
     channel: chat.channel,
     isGroup: chat.isGroup,
     safeContact,
