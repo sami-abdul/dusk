@@ -68,7 +68,7 @@ import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { noteAskedAgain, type Replaced } from './services/asked-again.js';
 import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
-import { isDecisionItemSensitive, withSecondPresses, wordsAskOnceMore } from './services/decisions.js';
+import { doneAsksOnceMore, isDecisionItemSensitive, withSecondPresses, wordsAskOnceMore } from './services/decisions.js';
 import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
@@ -551,7 +551,7 @@ export class SyncEngine {
       items: shown.items.map((item) => ({
         ...item,
         sensitive: isDecisionItemSensitive(item),
-        ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item) }),
+        ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) }),
       })),
     };
   }
