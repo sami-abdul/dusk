@@ -8,7 +8,7 @@ import { NoAnswerError } from '@/lib/reach';
 export interface MachinesApi {
   setupMap: () => Promise<SetupMap>;
   scanTailnet: () => Promise<SetupMap>;
-  connect: (environmentIds: readonly string[]) => Promise<SetupMap>;
+  connect: (environmentIds: readonly string[], options?: { automatic?: boolean }) => Promise<SetupMap>;
   pair: (input: PairRequest) => Promise<Pick<EnvironmentPaired, 'canReply'> & { environment: Pick<Machine, 'name'> }>;
 }
 
@@ -34,9 +34,9 @@ export interface Machines {
   note: string | null;
   /** A look through Tailscale is running. */
   scanning: boolean;
-  connect: (ids: readonly string[]) => void;
+  connect: (ids: readonly string[], options?: { automatic?: boolean }) => void;
   scan: () => void;
-  reload: () => void;
+  reload: (fresh?: boolean) => void;
   /** Pairs with a link or a code. Resolves with what happened, and fails with the reason. */
   pair: (request: PairRequest) => Promise<string>;
 }
@@ -84,13 +84,14 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const say = useCallback((words: string, ids: readonly string[] = []) => {
     if (alive.current) setNote({ words, ids, stood: stand(onScreen.current, ids) });
   }, []);
-  const ask = useCallback(async (request: () => Promise<SetupMap>) => {
+  const ask = useCallback(async (request: () => Promise<SetupMap>, fresh = false) => {
     const turn = ++asked.current;
+    if (fresh) shown.current = turn;
     show(await request(), turn);
   }, [show]);
 
-  const reload = useCallback(() => {
-    void ask(() => apiRef.current.setupMap())
+  const reload = useCallback((fresh = false) => {
+    void ask(() => apiRef.current.setupMap(), fresh)
       // That no answer came at all is said by the line on top of every page.
       .catch((err) => { if (alive.current) setLost(!(err instanceof NoAnswerError)); })
       .finally(() => { if (alive.current) setAnswers((n) => n + 1); });
@@ -101,7 +102,7 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
     return () => { alive.current = false; };
   }, []);
   // Asked when setup opens, so the list is there before its screen is, and again when the screen opens.
-  useEffect(reload, [open, reload]);
+  useEffect(() => { reload(open); }, [open, reload]);
 
   const moving = Boolean(map?.looking || map?.machines.some(isConnecting));
   const waiting = pressed.length > 0;
@@ -128,10 +129,10 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
     };
   }, [open, reload, waiting]);
 
-  const connect = useCallback((ids: readonly string[]) => {
+  const connect = useCallback((ids: readonly string[], options?: { automatic?: boolean }) => {
     setNote(null);
     setPressed((now) => [...now, ...ids]);
-    void ask(() => apiRef.current.connect(ids))
+    void ask(() => apiRef.current.connect(ids, options))
       .catch((err) => say(saidByServer(err), ids))
       .finally(() => {
         if (!alive.current) return;
