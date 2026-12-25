@@ -26,7 +26,6 @@ vi.mock('../collectors/t3.js', async (importOriginal) => {
         complete: true,
         incomplete: false,
         truncated: false,
-        asksOmitted: 0,
         t3Error: null,
       },
       pullRequestsByThread: new Map(),

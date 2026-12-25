@@ -1,0 +1,104 @@
+import type { InboxCard, NeededItem, NeedsOperatorItem } from '@dusk/shared/types';
+import { itemsOf } from '../answers/question.js';
+import { extractDecisionProgress } from '../services/decisions.js';
+import type { ReadAsk, SettlingWords } from './reading.js';
+import { loose, plainWords } from './words.js';
+
+/** What a reading changes on a card that shows the items of the rules. */
+
+export interface CardOutcome {
+  /**
+   * Nothing of it waits any more. `by` are the last words that settled something of it. Without any the agent asked again, and a
+   * newer card of its thread has that, or else it never asked for anything.
+   */
+  closes: { by: SettlingWords | null; isAskedAgain: boolean } | null;
+  /** Items that later words settled, by their index, while others still wait. */
+  folds: { index: number; by: SettlingWords }[];
+  /** When each item is needed that no words settled, by its index. */
+  needed: Record<string, NeededItem>;
+  needsYou: boolean;
+}
+
+type ReadCard = Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'summary' | 'recommendedDefault' | 'metadata' | 'reopenedAt'> & Partial<Pick<InboxCard, 'dueAt' | 'defaultDeadlinePkt'>>;
+
+/** The asks of a card as the question gives them to the plan. One without items asks what its summary says. */
+export function asksOf(card: ReadCard): NeedsOperatorItem[] {
+  if (card.items.length) return card.items;
+  const action = card.recommendedDefault ?? '';
+  return [{ ask: card.summary, defaultAction: action, hasDefault: Boolean(action), reversible: false, deadlinePkt: card.defaultDeadlinePkt ?? null, deadlineAt: card.dueAt ?? null }];
+}
+
+/** Whether these words were written after what the person did to the item last. */
+const isAfter = (words: SettlingWords, revision: string | undefined) => !revision || Date.parse(words.at ?? '') > Date.parse(revision);
+
+/** What counts for a card beside itself. */
+export interface Around {
+  /** Whether these words of the person may settle something here. An answer to another ask does not, and one that a plan read as an answer to this ask did all it does. */
+  counts?: (words: SettlingWords) => boolean;
+  /** Whether the person has put the item with this mark off to another day, also when nobody could read to which. Then only the reader of their answers settles it. */
+  isPutOff?: (mark: string) => boolean;
+  /** Whether words of the person keep the card open that may move an item which has an answer. Then nothing else closes it. */
+  isKept?: boolean;
+  /** Whether a day that this message of the person names holds for the item with this mark. */
+  givesDay?: (mark: string, messageId: string) => boolean;
+  /** The card of another message of its thread, where that has one. */
+  cardOf?: (messageId: string) => OtherCard | null;
+}
+type OtherCard = Pick<InboxCard, 'status' | 'items' | 'summary' | 'recommendedDefault'>;
+
+const waitsStill = (card: OtherCard | null): card is OtherCard => card?.status === 'open' || card?.status === 'snoozed';
+
+/** Whether a card shows this ask, in the words of the rules. */
+function shows(card: OtherCard | null, quote: string): card is OtherCard {
+  const words = loose(quote).text;
+  return card !== null && itemsOf(card).some(({ ask }) => {
+    const own = loose(plainWords(ask)).text;
+    return own !== '' && (own.includes(words) || words.includes(own));
+  });
+}
+
+/** `reading` was made with `asksOf` the same card. */
+export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => true, isPutOff = () => false, isKept = false, givesDay = () => true, cardOf = () => null }: Around = {}): CardOutcome {
+  const progress = extractDecisionProgress(card);
+  const asks = itemsOf(card);
+  const isOpen = (index: number) => !progress.items[index];
+  // Pressed "Not now", moved, or said so in their own words.
+  const isMoved = (index: number) => Boolean(progress.moved?.[index] || progress.held?.[index]) || isPutOff(asks[index].mark);
+  const newerCard = (place: number) => (reading.askedIn[place] === card.askMessageId ? null : cardOf(reading.askedIn[place]));
+  // Who opened a card again wants to see it, so only what was written after that settles anything. The same goes for an item that
+  // the person did something with, such as taking an answer back.
+  const over = reading.gone.filter(({ rule, settledBy }) => isOpen(rule) && !isMoved(rule) && (settledBy
+    ? isAfter(settledBy, progress.revisions[rule]) && isAfter(settledBy, card.reopenedAt) && (settledBy.by === 'agent' || counts(settledBy))
+    : !card.reopenedAt && !progress.revisions[rule]));
+  // The agent asked for it once more, and the card of that message has it. A failure is told by the first one, and who opened that again wants to see it.
+  const isAskedAgain = (index: number) => !card.reopenedAt && card.kind !== 'failed_run' && !isMoved(index) && reading.ofRules[index].length > 0 &&
+    reading.ofRules[index].every((place) => waitsStill(newerCard(place)) && shows(newerCard(place), reading.items[place].reading!.quote));
+  const again = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && isAskedAgain(index));
+  const waits = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && !again.some((one) => one.index === index));
+  // What the plan alone found waits too. This card does not show it, so it stays as it is, unless the message has a card of its
+  // own: one that waits stays for it, and on one that is over somebody dealt with it where that showed it.
+  const isElsewhere = (place: number) => waitsStill(newerCard(place)) || shows(newerCard(place), reading.items[place].reading!.quote);
+  const others = reading.items.filter((_, place) => !reading.ofRules.some((places) => places.includes(place)) && !isElsewhere(place));
+  const partsOf = (index: number) => reading.ofRules[index].map((place) => reading.items[place]);
+  const isOffer = ({ reading: item }: NeedsOperatorItem) => item!.kind === 'offer';
+  const words = over.flatMap(({ settledBy }) => settledBy ?? []).sort((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? ''));
+  // A run that failed is news also when it asks for nothing.
+  const mayClose = !isKept && (card.kind !== 'failed_run' || words.length === over.length);
+  const closes = mayClose && over.length + again.length > 0 && !waits.length && !others.length ? { by: words.at(-1) ?? null, isAskedAgain: again.length > 0 } : null;
+  const needed: CardOutcome['needed'] = {};
+  for (const { index, mark } of card.items.length ? asks : []) {
+    const parts = partsOf(index);
+    // A day that the person gave something else, or took back, is none here. The one that the rules found stays then.
+    const hasDay = ({ needed }: NeedsOperatorItem) => Boolean(needed && (needed.saidBy === 'agent' || !needed.messageId || givesDay(mark, needed.messageId)));
+    // While a part of it has no day, it waits now.
+    const [first] = parts.every(hasDay) ? [...parts].sort((a, b) => dueOf(a) - dueOf(b)) : [];
+    if (first) needed[index] = { ...first.needed!, itemHash: mark, deadlinePkt: first.deadlinePkt, deadlineAt: first.deadlineAt ?? null };
+  }
+  return {
+    closes, needed,
+    needsYou: card.kind === 'failed_run' || !others.every(isOffer) || waits.some(({ index }) => !partsOf(index).length || !partsOf(index).every(isOffer)),
+    folds: closes || !(waits.length || isKept) || !card.items.length ? [] : over.flatMap(({ rule, settledBy }) => (settledBy ? [{ index: rule, by: settledBy }] : [])),
+  };
+}
+
+const dueOf = ({ needed }: NeedsOperatorItem): number => Date.parse(needed!.at ?? needed!.day);

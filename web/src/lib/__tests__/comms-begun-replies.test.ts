@@ -98,4 +98,40 @@ describe('a reply that was begun', () => {
     dropLeftText(second);
     expect([readReply(answered), readReplyLock(answered.id)?.replyId]).toEqual(['', 'other-id']);
   });
+
+  it('offers an unsure reply on a closed row as locked until it is dropped', () => {
+    const sentAt = ago(2);
+    const unsureOnClosed = later(
+      mira(),
+      [[30, 'them', 'Can you look at the sketch?'], [5, 'me', 'Done.']],
+      {
+        linkedReply: {
+          connectorId: 'missive', generation: 1, recipient: 'mira@studio.example', subject: 'Sketch',
+          outgoing: { id: 'unsure-on-closed', text: 'Unsure reply', at: sentAt, goesAt: sentAt, state: 'unsure' },
+        },
+      }
+    );
+    expect(left(unsureOnClosed)).toMatchObject({
+      kind: 'reply',
+      text: 'Unsure reply',
+      lockedAt: sentAt,
+      back: { id: 'unsure-on-closed', state: 'unsure' },
+    });
+    markTakenBack('unsure-on-closed');
+    expect(left(unsureOnClosed)).toBeNull();
+
+    // Once the conversation itself visibly carries those exact operator words after the send, no warning is needed
+    const arrivedAt = ago(1);
+    const visiblyArrived = later(
+      mira(),
+      [[30, 'them', 'Can you look at the sketch?'], [1, 'me', 'Unsure reply']],
+      {
+        linkedReply: {
+          connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'Sketch',
+          outgoing: { id: 'unsure-arrived-visibly', text: 'Unsure reply', at: arrivedAt, goesAt: arrivedAt, state: 'unsure' },
+        },
+      }
+    );
+    expect(left(visiblyArrived)).toBeNull();
+  });
 });

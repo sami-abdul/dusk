@@ -109,7 +109,7 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
 ### Requirement: Words for One of Several Asks
-An answer from a card SHALL count for the ask of that card alone, and for the same ask once more. The ID of its message in T3 SHALL name that ask, so that Dusk on every other computer knows it too, whatever the words say and whatever stands above them. What the person types in T3 itself SHALL count for what the agent had asked last by then, in closing lines or in plain words. Numbers in the words SHALL be the numbers of that ask.
+An answer from a card SHALL count for the ask of that card alone, and for the same ask once more. The ID of its message in T3 SHALL name that ask, so that Dusk on every other computer knows it too, whatever the words say and whatever stands above them. What the person types in T3 itself SHALL count for what the agent had asked last by then, in closing lines or in plain words. What the agent asked without stopping for it SHALL be that only for lines with its numbers, as long as a question that it stopped for waits. Numbers in the words SHALL be the numbers of that ask.
 
 A message that has the line of a card above it and names no ask in its ID, as an older Dusk and the `t3` command send it, SHALL settle nothing. Neither SHALL an answer to an ask that is not known here. When such words move something, each ask that may be meant SHALL stay.
 
@@ -140,7 +140,7 @@ An answer that an older Dusk had sent, without hearing whether T3 has it, SHALL 
 ### Requirement: An Item Moved to Another Day
 When the person's words put an item off to a day that they name or that follows from their words, the item SHALL stay open under that day, with a time only when they named one. Its card SHALL stand in the list where that day puts it, and SHALL NOT look pressing because of what the item was before. An item that earlier words had settled SHALL open again under the day. The item SHALL say "Moved to" and the day, show the words and offer Undo, which gives it its old day back. It SHALL keep its buttons and count as open, and a press on all defaults SHALL leave it out.
 
-Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, `Not now` SHALL leave it as it is, and "later" without a day SHALL change nothing. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer ask of the agent for the same SHALL take its place.
+Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, `Not now` SHALL leave it as it is, and "later" without a day SHALL leave the day as it is and keep the item for the person's own next words. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer ask of the agent for the same SHALL take its place.
 
 A day SHALL count only when the calendar has it, when it is no earlier than the words and no more than a year after them, and when the words that name it stand in the message. Without a plan an exact date in a line with the item's number SHALL count, and any other wording SHALL leave the item open as it was. Words that never reach the agent SHALL move nothing.
 

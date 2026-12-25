@@ -34,9 +34,15 @@ export const quietPush = async () => ({
     async notifyForCard() {
       return false;
     }
+    async notifyTogether() {
+      return false;
+    }
     bringTogether() {}
     untold() {
       return [];
+    }
+    sortOut(cards: unknown[]) {
+      return { alone: cards, together: [] };
     }
   },
 });

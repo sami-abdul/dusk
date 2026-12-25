@@ -1,15 +1,17 @@
 import { BRAND } from '@dusk/shared/brand';
-import { foundWorkstreamDetailSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
+import { foundWorkstreamDetailSchema, workGroupDetailSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { NO_BUILDS } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { away, busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
+import { ask, away, busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
+import { setPersonTimeZone } from '../../person-time.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
 import type { BoardRow, WorkFacts } from './facts.js';
 import { pullsOf } from './seen.js';
 import { FoundWorkstreams, type FoundDependencies } from './service.js';
 import type { WorkSource } from './source.js';
+import type { OpenAsk } from './standing.js';
 
 const noTools = { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: async () => undefined };
 let store: Store;
@@ -20,6 +22,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  setPersonTimeZone(null);
   for (const one of open) one.stop();
 });
 
@@ -76,7 +79,7 @@ describe('the list', () => {
   });
 
   it('says of each how it stands, where it lives and what is in it', async () => {
-    const found = start(source(busy(), { asks: () => [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?\nThere are two.' }, { card: 'card-2', ref: 'Attic:t1', text: 'Elsewhere' }] }));
+    const found = start(source(busy(), { asks: () => [ask('card-1', 'Studio:billing', 'Which tax rate?'), ask('card-2', 'Attic:t1', 'Elsewhere')] }));
     await look(found);
     const billing = called(found, 'Billing');
     expect(billing).toMatchObject({
@@ -84,8 +87,9 @@ describe('the list', () => {
       counts: { threads: 1, tasks: 2, pullRequests: 1 }, movedAt: '2026-12-24T09:00:00.000Z',
       places: [{ kind: 'repository', name: 'northwind/platform', part: null, shared: true }, { kind: 'linear', name: 'Platform', part: { by: 'start', text: 'Billing' }, shared: true }],
     });
-    // Whatever needs the person stands first, and the rest goes by the day when it moved.
-    expect(found.answer().workstreams.map(({ name }) => name).slice(0, 2)).toEqual(['Billing', 'Website relaunch']);
+    // Whatever needs the person stands first, and the rest goes by the day when it moved. The review in another one has no day.
+    expect(found.answer().workstreams.map(({ name }) => name).slice(0, 2)).toEqual(['Billing', 'Birthday party']);
+    expect(called(found, 'Website relaunch')).toMatchObject({ standing: 'moving', nextNeeded: { what: 'Review “Correct the footer”', day: null, now: false } });
     expect(found.answer().workstreams.at(-1)).toMatchObject({ name: 'Data cleanup', standing: 'quiet' });
     const { tasks, pullRequests } = found.detail(billing.id);
     expect(tasks.map(({ issueKey, mine }) => [issueKey, mine])).toEqual([['NW-31', true], ['NW-32', false]]);
@@ -94,6 +98,48 @@ describe('the list', () => {
     const under = found.groupDetail(group.id);
     // No thread worked on that one, and GitHub's own list has no time.
     expect([under.tasks.map(({ issueKey }) => issueKey), under.pullRequests.map(({ number, movedAt }) => [number, movedAt])]).toEqual([['NW-37'], [[90, null]]]);
+  });
+
+  it('has those that stand alike in the order in which they need the person, and the pinned ones before them', async () => {
+    const day = (card: string, ref: string, on: string) => ask(card, ref, 'Which one?', { day: on });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-24T09:00:00.000Z') });
+    const life = busy();
+    const portal = life.machines[0].threads.find(({ title }) => title === 'Northwind: Staff portal')!;
+    const found = start(source(life, { asks: () => [day('card-1', 'Studio:billing', '2027-01-20'), day('card-2', 'Studio:shop', '2026-12-26'), day('card-3', `Studio:${portal.id}`, '2026-12-24'), ask('card-4', 'Studio:patient', 'And now?')] }));
+    await look(found);
+    const order = () => found.answer().workstreams.map(({ name }) => name).slice(0, 5);
+    // An agent that stands still now goes before a day that is not over.
+    expect(order()).toEqual(['Patient app', 'Staff portal', 'Shop', 'Billing', 'Birthday party']);
+    found.change(ids(found).get('Billing')!, { pinned: true });
+    expect(order()).toEqual(['Billing', 'Patient app', 'Staff portal', 'Shop', 'Birthday party']);
+  });
+
+  it('says of a group when it needs the person for what is in none of its workstreams', async () => {
+    const life = busy();
+    const board = [...life.board, row('linear:linearProjects', 'Office', 'Northwind', [['NW-90', 'Order the signs', { by: 'Theo Lindqvist', due: '2026-12-01' }]])];
+    const asks = [ask('card-1', 'Studio:new', 'Which size?', { day: '2027-01-05' }), ask('card-2', 'Studio:billing', 'Which tax rate?')];
+    const found = start(source({ ...life, board }, { asks: () => asks, threadNow: (_machine, id) => (id === 'new' ? { title: 'Northwind: Posters', place: null } : null) }));
+    const { groups } = await look(found);
+    // The question of Billing is in its row.
+    expect(groups.map(({ name, nextNeeded, askCards }) => [name, nextNeeded?.what ?? null, askCards])).toEqual([['Northwind', 'Which size?', ['card-1']], ['Contoso', null, []], ['Personal', null, []]]);
+    expect(workGroupDetailSchema.strict().parse(found.groupDetail(groups[0].id))).toMatchObject({ nextNeeded: { card: 'card-1', day: '2027-01-05' }, thenNeeded: [], tasks: expect.any(Array) });
+  });
+
+  it('counts an ask that the list has in no group in the group of its card, and without one in the first that is shown', async () => {
+    let [asks, putOff]: OpenAsk[][] = [[], []];
+    const found = start(source(busy(), { asks: () => asks, asksPutOff: () => putOff }));
+    const { groups: [northwind, contoso] } = await look(found);
+    const needs = () => Object.fromEntries(found.answer().groups.map(({ name, nextNeeded, askCards }) => [name, [nextNeeded?.what ?? null, askCards]]));
+    // Nobody knows these threads, for example because each run of a schedule begins one.
+    asks = [ask('card-1', 'Attic:t1', 'Which day?', { now: true }, contoso.id), ask('card-2', 'Attic:t2', 'Which town?'), ask('card-3', 'Attic:t3', 'Which door?', { now: true }, 'gone-1')];
+    expect(needs()).toEqual({ Northwind: ['Which town?', ['card-2', 'card-3']], Contoso: ['Which day?', ['card-1']], Personal: [null, []] });
+    // One group alone says the same, and claims none of the others.
+    expect([northwind, contoso].map(({ id }) => found.groupDetail(id).askCards)).toEqual([['card-2', 'card-3'], ['card-1']]);
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(needs()).toEqual({ Northwind: [null, []], Contoso: ['Which day?', ['card-1', 'card-2', 'card-3']], Personal: [null, []] });
+    // The Inbox shows none that was put off, and the group still says when it comes back.
+    [asks, putOff] = [[], [ask('card-2', 'Attic:t2', 'Which town?', { day: '2099-01-02', is: 'from' })]];
+    expect(needs()).toEqual({ Northwind: [null, []], Contoso: ['Which town?', []], Personal: [null, []] });
   });
 
   it('keeps every ID, and the name that the person knows until it is said nowhere any more or they look again', async () => {
@@ -126,7 +172,7 @@ describe('the list', () => {
     const { groups, workstreams, finding } = first.answer();
     first.stop();
     const again = start(source({}, { isRead: () => false }));
-    expect(again.answer()).toMatchObject({ groups, workstreams, finding });
+    expect(again.answer()).toMatchObject({ groups, workstreams, finding: { ...finding, unread: true } });
     const [{ groupId, id }] = workstreams.filter(({ name }) => name === 'Shop');
     expect(again.filing().groupOf('Studio', 'shop')).toEqual({ groupId, workstreamId: id });
     // Nobody can say yet whether a thread that no row names is new.
@@ -207,10 +253,37 @@ describe('the list', () => {
     expect(called(found, 'Rota')).toMatchObject({ standing: 'quiet', status: null });
   });
 
+  it('goes by the day and by what is asked right after a restart, and knows of a row from an earlier version only what is asked there', async () => {
+    const friday = ask('card-1', 'Studio:billing', 'Which tax rate?', { day: '2026-12-25' });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-24T09:00:00.000Z') });
+    const life = busy();
+    // A task of their own for that day too, in another one.
+    life.board.find(({ title }) => title === 'Data cleanup')!.issues[0].dueDate = '2026-12-25';
+    const first = start(source(life, { asks: () => [friday, ask('card-2', 'Studio:shop', 'Which colour?')] }));
+    await look(first);
+    expect(['Billing', 'Data cleanup', 'Shop'].map((name) => called(first, name).standing)).toEqual(['moving', 'quiet', 'needs_you']);
+    first.stop();
+    const next = (asks: OpenAsk[]) => start(source({}, { isRead: () => false, asks: () => asks }));
+    vi.setSystemTime(Date.parse('2026-12-25T09:00:00.000Z'));
+    const today = next([friday]);
+    expect(called(today, 'Billing')).toMatchObject({ standing: 'needs_you', apart: 'moving', status: 'One question waits for you.', askCards: ['card-1'], nextNeeded: { day: '2026-12-25' } });
+    expect(called(today, 'Data cleanup')).toMatchObject({ standing: 'needs_you', apart: 'quiet', nextNeeded: { what: 'Remove doubled patients', day: '2026-12-25' } });
+    // Its question was answered just before, and no version may say that it needs the person for nothing.
+    expect(called(today, 'Shop')).toMatchObject({ standing: 'moving', status: null, asks: 0, askCards: [], nextNeeded: null });
+    today.stop();
+    const { list } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
+    const stored = JSON.parse(list) as { workstreams: { shown: Record<string, unknown> | null }[] };
+    for (const { shown } of stored.workstreams) if (shown) for (const key of ['apart', 'nextNeeded', 'thenNeeded']) delete shown[key];
+    store.db.prepare('UPDATE work_list SET list = ?').run(JSON.stringify(stored));
+    const rows = workstreamsAnswerSchema.strict().parse(next([friday]).answer()).workstreams;
+    expect(rows.find(({ name }) => name === 'Billing')).toMatchObject({ standing: 'needs_you', apart: 'moving', nextNeeded: { what: 'Which tax rate?' } });
+    expect(rows.find(({ name }) => name === 'Shop')).toMatchObject({ standing: 'moving', apart: 'moving', nextNeeded: null });
+  });
+
   it('shows what is asked in one whose machine is away, and not an ask that was answered', async () => {
     const life = busy();
     const trip = life.machines[0].threads.find(({ title }) => title === 'Lisbon trip')!;
-    const asks = [{ card: 'card-1', ref: 'Studio:shop', text: 'Which colour?' }, { card: 'card-2', ref: `Studio:${trip.id}`, text: 'Which hotel?' }];
+    const asks = [ask('card-1', 'Studio:shop', 'Which colour?'), ask('card-2', `Studio:${trip.id}`, 'Which hotel?')];
     const first = start(source(life, { asks: () => asks }));
     await look(first);
     first.stop();
@@ -338,6 +411,34 @@ describe('the list', () => {
     again.change(called(again, 'Security').id, { name: 'Acme: Launch security' });
     await look(again);
     expect(names(again)['Acme: Launch']).toContain('Acme: Launch security');
+  });
+
+  it('says that nobody has read the tasks and reviews yet, until the first look since the start is through', async () => {
+    const life = busy();
+    let isBroken = false;
+    // It is in none of the workstreams, and late.
+    Object.assign(life.board.flatMap(({ issues }) => issues).find(({ issueKey }) => issueKey === 'NW-37')!, { assigneeName: 'Dana Reyes', dueDate: '2026-12-01' });
+    const from = source(life);
+    const all = { ...from, facts: () => { if (isBroken) throw new Error('Private detail'); return from.facts(); } };
+    const says = (found: FoundWorkstreams) => { const { finding, groups } = found.answer(); return [finding.state, finding.unread, groups[0].nextNeeded?.what ?? null]; };
+    const first = start(all, { warn: () => undefined });
+    expect(says(first).slice(0, 2)).toEqual(['never', true]);
+    await look(first);
+    expect(says(first)).toEqual(['done', false, 'Move the servers']);
+    first.stop();
+    // What is in no workstream is in no row, so nothing of it is known from before.
+    const next = start(all, { warn: () => undefined });
+    expect(says(next)).toEqual(['done', true, null]);
+    isBroken = true;
+    await look(next);
+    expect(says(next)).toEqual(['failed', true, null]);
+    isBroken = false;
+    await look(next);
+    expect(says(next)).toEqual(['done', false, 'Move the servers']);
+    // One that fails later leaves all that is known.
+    isBroken = true;
+    await look(next);
+    expect(says(next)).toEqual(['failed', false, 'Move the servers']);
   });
 
   it('says so in words when something goes wrong, and keeps the list', async () => {
@@ -754,6 +855,43 @@ describe('the filing', () => {
     expect(filing.groups).toEqual(found.answer().groups.map(({ id, name, hidden }) => ({ id, name, hidden })));
   });
 
+  it('knows the group of a task that came after the look by the project that it is in, when all of that is in one', async () => {
+    const life = busy();
+    const module = (name: string, over: string, key: string) => row('plane:planeModules', name, over, [[key, 'Two shifts']]);
+    const more = [module('Northwind Rota', 'Services', 'SV-1'), module('Contoso Podcast', 'Services', 'SV-2'), module('Contoso Kitchen', 'House', 'HS-1')];
+    const found = start(source({ ...life, board: [...life.board, ...more] }));
+    await look(found);
+    const [northwind, contoso] = found.answer().groups.map(({ id }) => id);
+    const at = (tracker: 'linear' | 'plane', key: string, project?: string | null) => found.filing().groupOfPlace({ kind: 'task', tracker, key, project });
+    expect([at('linear', 'NW-99', 'Platform'), at('plane', 'HS-9', 'House')]).toEqual([northwind, contoso]);
+    // One project with a module of each client.
+    expect([at('plane', 'SV-1', 'Services'), at('plane', 'SV-2', 'Services'), at('plane', 'SV-9', 'Services')]).toEqual([northwind, contoso, null]);
+    expect([at('plane', 'NW-99', 'Platform'), at('linear', 'NW-99', 'Lab'), at('linear', 'NW-99', null), at('linear', 'NW-99')]).toEqual([null, null, null, null]);
+    // Of one that it knows, the list itself says it.
+    expect(at('linear', 'NW-31', 'House')).toBe(northwind);
+  });
+
+  it('does not file a new Linear task by a Linear team that shares a project name', async () => {
+    const life = busy();
+    const team = row('linear:linearTeams', 'Platform', 'Contoso', [['CN-1', 'Contoso platform ops']]);
+    const onlyTeam = row('linear:linearTeams', 'Shared', 'Contoso', [['CN-2', 'Contoso shared ops']]);
+    const found = start(source({ ...life, board: [...life.board, team, onlyTeam] }));
+    await look(found);
+    const [northwind, contoso] = found.answer().groups.map(({ id }) => id);
+    const at = (key: string, project: string) => found.filing().groupOfPlace({ kind: 'task', tracker: 'linear', key, project });
+    // Both Linear teams actually sit in a group (not Northwind).
+    const cn1 = found.filing().groupOfPlace({ kind: 'task', tracker: 'linear', key: 'CN-1' });
+    const cn2 = found.filing().groupOfPlace({ kind: 'task', tracker: 'linear', key: 'CN-2' });
+    expect(cn1).not.toBeNull();
+    expect(cn1).not.toBe(northwind);
+    expect(cn2).not.toBeNull();
+    // Even with a Linear team "Platform" in another group, the Linear project "Platform" in Northwind wins.
+    expect(at('NW-99', 'Platform')).toBe(northwind);
+    // And when only a Linear team named "Shared" exists, a new task in project "Shared" does not go to that team's group.
+    expect(at('NW-100', 'Shared')).toBeNull();
+    expect(contoso).toBeTruthy();
+  });
+
   it('is the same one until an answer of it changes, and says so once for each new one', async () => {
     const life = busy();
     const refiled = vi.fn();
@@ -864,7 +1002,7 @@ describe('when it looks', () => {
   });
 
   it('says at once that a question was answered or came, and reads none of them once it has stopped', async () => {
-    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }, { card: 'card-2', ref: 'Attic:t1', text: 'Elsewhere' }];
+    const asks = [ask('card-1', 'Studio:billing', 'Which tax rate?'), ask('card-2', 'Attic:t1', 'Elsewhere')];
     const read = vi.fn(() => [...asks]);
     const announce = vi.fn();
     const found = start(source(busy(), { asks: read }), { announce });
@@ -875,11 +1013,12 @@ describe('when it looks', () => {
     asks.shift();
     found.noticed();
     expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
-    // Nobody hears of news that changes no question, or one that stands in no workstream, before the next look
+    // Nobody hears of news that changes no question. One that stands in no workstream counts in a group
     found.noticed();
+    expect([announce.mock.calls.length, found.answer().groups[0].askCards]).toEqual([1, ['card-2']]);
     asks.length = 0;
     found.noticed();
-    expect(announce).toHaveBeenCalledTimes(1);
+    expect([announce.mock.calls.length, found.answer().groups[0].askCards]).toEqual([2, []]);
     found.stop();
     read.mockClear();
     found.noticed();
@@ -887,7 +1026,7 @@ describe('when it looks', () => {
   });
 
   it('announces right away when the sole initial question is answered before any earlier noticed()', async () => {
-    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }];
+    const asks = [ask('card-1', 'Studio:billing', 'Which tax rate?')];
     const announce = vi.fn();
     const found = start(source(busy(), { asks: () => [...asks] }), { announce });
     found.start();
@@ -897,6 +1036,49 @@ describe('when it looks', () => {
     found.noticed();
     expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
     found.stop();
+  });
+
+  it('says at once that a question moved to another day, or was put off', async () => {
+    const [today, tuesday] = [ask('card-1', 'Studio:billing', 'Which tax rate?'), ask('card-1', 'Studio:billing', 'Which tax rate?', { day: '2026-12-29' })];
+    let [asks, putOff, tasks] = [[today], [] as (typeof today)[], new Map<string, number>()];
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: () => asks, asksPutOff: () => putOff, tasksPutOff: () => tasks }), { announce });
+    found.start();
+    await pass(5_000);
+    announce.mockClear();
+    asks = [tuesday];
+    found.noticed();
+    expect(announce).toHaveBeenCalledTimes(1);
+    expect(called(found, 'Billing')).toMatchObject({ standing: 'moving', asks: 1, askCards: ['card-1'], nextNeeded: { what: 'Which tax rate?', day: '2026-12-29', card: 'card-1' } });
+    // The Inbox no longer shows it, so nothing counts it, and the row still says when it comes back.
+    [asks, putOff] = [[], [ask('card-1', 'Studio:billing', 'Which tax rate?', { day: '2026-12-28', at: '2026-12-28T06:00:00.000Z', is: 'from' })]];
+    found.noticed();
+    expect(announce).toHaveBeenCalledTimes(2);
+    expect(called(found, 'Billing')).toMatchObject({ standing: 'moving', asks: 0, askCards: [], nextNeeded: { day: '2026-12-28', is: 'from', card: 'card-1' } });
+    putOff = [];
+    tasks = new Map([['linear:NW-31', Date.parse('2026-12-28T06:00:00.000Z')]]);
+    found.noticed();
+    expect([announce.mock.calls.length, called(found, 'Billing').nextNeeded]).toEqual([3, null]);
+  });
+
+  it('needs the person from midnight of their clock on, when nothing else happens', async () => {
+    // Their midnight is at 18:30 of this clock, and it looks again by itself at each full hour.
+    setPersonTimeZone('Asia/Kolkata');
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: () => [ask('card-1', 'Studio:billing', 'Which tax rate?', { day: '2026-12-25' })] }), { announce });
+    found.start();
+    await pass(60_000);
+    await pass(9.5 * 3_600_000 - 120_000);
+    announce.mockClear();
+    expect(called(found, 'Billing')).toMatchObject({ standing: 'moving', nextNeeded: { day: '2026-12-25' } });
+    await pass(62_000);
+    expect([announce.mock.calls.length, called(found, 'Billing').standing]).toEqual([1, 'needs_you']);
+    // And from the next one on it is late, which the row says by its day.
+    announce.mockClear();
+    await pass(24 * 3_600_000);
+    expect(called(found, 'Billing')).toMatchObject({ standing: 'needs_you', nextNeeded: { day: '2026-12-25' } });
+    found.stop();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('looks when somebody opens the list, since nobody said what the machines sent while no window was open', async () => {
