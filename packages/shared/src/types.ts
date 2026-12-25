@@ -140,6 +140,11 @@ export interface InboxCard {
   start?: RequestPlace | null;
   /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
   reading?: { since: string };
+  /**
+   * Words of the person that move something, when nobody could read what, or to which day. The card stays open for them until the
+   * person says that they move nothing, with `POST /api/cards/:id/undo-move` and this message.
+   */
+  keptBy?: { messageId: string; quote: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
@@ -191,6 +196,8 @@ export interface RunFailure {
 }
 /** How the card of a failed run begins when its agent left no word on it. */
 export const RUN_STOPPED = 'The run stopped';
+/** How the server calls a card whose questions all have an answer. */
+export const ALL_ANSWERED = 'All decisions answered';
 
 export interface OpenPullRequest {
   repository: string;
