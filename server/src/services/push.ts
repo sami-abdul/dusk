@@ -252,7 +252,7 @@ export class PushService {
   /** When an earlier version last looked, or null without one, and its cards that nobody had been told of yet, such as in the quiet hours. */
   private readonly before: { lookedAt: string | null; untold: string[] };
   /** What the push services are asked now, until the answers are noted. */
-  private readonly going = new Set<Promise<unknown>>();
+  private readonly going = new Set<Promise<void>>();
   private isStopped = false;
   /** The open pages, which hear of a card first. */
   readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
@@ -479,8 +479,12 @@ export class PushService {
     this.store.markPushSent(pushKey(card), card.id);
   }
 
-  /** Whether a card still asks what it asked when it was read, for the same day. One that is made anew for each page is not in the store. */
+  /**
+   * Whether a card still asks what it asked when it was read, for the same day. One that is made anew for each page is not in the store.
+   * Once the server stops nobody is told any more, also not by a page, and the next start alerts for it.
+   */
   private stillWaits({ id, askCreatedAt, day }: Asked): boolean {
+    if (this.isStopped) return false;
     const now = this.store.getCardById(id);
     if (!now) return true;
     const asks = askDay(now, Date.now(), this.quietHours());
@@ -632,17 +636,16 @@ export class PushService {
     const due = cards.filter((one) => this.stillWaits(one));
     if (due.length === 0) return;
     const subs = this.browsersFor(...due);
-    const isHeard = pages.inUse.size > 0 || (subs.length === 0 && pages.answered);
-    // The next start tells of it.
-    if (this.isStopped && !isHeard) return;
-    const sent: Promise<unknown> = Promise.all(subs.filter(({ endpoint }) => !pages.inUse.has(endpoint)).map(async (sub) => {
+    const sent = Promise.all(subs.filter(({ endpoint }) => !pages.inUse.has(endpoint)).map(async (sub) => {
       const rings = sub.sound && mayRing && this.openPages.takesTurn(sub.endpoint, due);
       const outcome = await this.deliver(sub, this.alertFor(due, !rings));
       if (outcome === 'sent') heard(due);
       else if (rings) this.openPages.givesTurnBack(sub.endpoint, due);
-    })).finally(() => this.going.delete(sent));
-    this.going.add(sent);
-    if (isHeard) heard(due);
+    }));
+    // It never fails, since nobody may be waiting for it.
+    const noted: Promise<void> = sent.then(() => {}, () => {}).finally(() => this.going.delete(noted));
+    this.going.add(noted);
+    if (pages.inUse.size > 0 || (subs.length === 0 && pages.answered)) heard(due);
     await sent;
   }
 
@@ -658,7 +661,7 @@ export class PushService {
   async settled(): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<void>((done) => { timer = setTimeout(done, STOP_WAITS_MS); });
-    await Promise.race([Promise.allSettled(this.going), late]);
+    await Promise.race([Promise.all(this.going), late]);
     clearTimeout(timer);
   }
 

@@ -107,6 +107,19 @@ describe('open pages', () => {
     expect(sent.map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
   });
 
+  it('do nothing with a card when the server stops before all of them have answered, and the next start alerts for it', async () => {
+    signUp(PHONE);
+    open = [{ browser: LAPTOP, inUse: true, sound: 'ready' }, { asleep: true }];
+    const card = cardOf('a');
+    store.upsertCard(card);
+    const done = push.notifyForCard(card);
+    await vi.advanceTimersByTimeAsync(1_000);
+    push.stop();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect([await done, told[0].verdicts, sent]).toEqual([false, [{ due: [], sound: null, notified: false }], []]);
+    expect(push.wouldNotify(card)).toBe(true);
+  });
+
   it('hear whether a notification comes in their browser: none of a card from before it was signed up, nor where the last one was refused', async () => {
     const before = cardOf('before');
     signUp(PHONE);
