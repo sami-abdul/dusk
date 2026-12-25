@@ -1156,9 +1156,9 @@ function settledBy({ marks, doneRuleFrom = Infinity }: ThreadEvidence, ask: Pick
   const isFailure = isFailureOnly(own?.closing, ask.content);
   if (saysNothingNew(closing)) return isFailure ? OVER : saysNothingNew(own?.closing) ? REPLACED : null;
   if (asksForSomething(closing) && !isFailureOnly(closing)) return isFailure ? OVER : REPLACED;
-  if (!(writtenAt >= doneRuleFrom)) return OVER;
   // A report on a failure takes the place of the one before it, and of no question. "Nothing new" takes that of nothing.
   if (closing!.state === 'FAILED') return isFailure ? OVER : null;
+  if (!(writtenAt >= doneRuleFrom)) return OVER;
   if (closing!.leavesOpen) return null;
   if (bringsItsDraft(marks[at], ask, own)) return REPLACED;
   // What the agent asks while it goes on takes the place of a question in plain words, and leaves one that it stopped for.
