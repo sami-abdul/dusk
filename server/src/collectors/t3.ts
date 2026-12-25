@@ -436,7 +436,7 @@ const HOLD_WORD_RE = /\bhold/i;
  * describing somebody or something else waiting ("Offline mode, because people wait for it",
  * "Fix the worker waiting for a lock", "Ship it, customers are waiting for it").
  */
-const WAIT_CLAUSE_START = String.raw`(?:^|[.!?;,:—–(\n]\s?|\s-\s)`;
+const WAIT_CLAUSE_START = String.raw`(?:^\s?|[.!?;,:—–(\n]\s?|\s-\s)`;
 const WAIT_LEAD_PATTERN =
   String.raw`(?<=` +
   [
