@@ -77,7 +77,8 @@ const nameOf = ({ threadId, askMessageId }: AskCard) => `${threadId}\n${askMessa
  * has the button that says it went out, and a run that failed without a word to the person asks nothing.
  */
 const hasOwnDraft = (card: InboxCard): boolean =>
-  card.kind === 'outbound_draft' && (draftIdsOf(card.metadata).length > 0 || Boolean(card.metadata.draftBody));
+  card.kind === 'outbound_draft' &&
+  (draftIdsOf(card.metadata).length > 0 || (typeof card.metadata.draftBody === 'string' && card.metadata.draftBody.trim().length > 0));
 
 const isReadable = (card: InboxCard): card is AskCard => Boolean(card.threadId && card.askMessageId) && card.status === 'open' &&
   !hasOwnDraft(card) && !card.metadata.t3RuntimeRequest && (card.kind !== 'failed_run' || card.items.length > 0);

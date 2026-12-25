@@ -337,6 +337,24 @@ describe('the card of a paired machine', () => {
       const readOnlyHtml = page(readOnlyCard, [readDraft]);
       expect(readOnlyHtml).not.toContain('data-decision-panel');
       expect(fields(readOnlyHtml)).toEqual(['Hi Dana, the shop is ready.']);
+
+      // An unformatted outbound_draft card (no draftId/draftBody) with a plan reading renders DecisionPanel even when missing text or asking a choice.
+      const unformattedCard = {
+        ...card,
+        metadata: { environment: card.metadata.environment },
+        items: [{
+          ...card.items[0]!,
+          reading: {
+            ...card.items[0]!.reading!,
+            brings: [],
+            missing: { what: 'message' as const, to: 'Dana Reyes', says: 'Give me the exact text for Dana Reyes, ready to copy.' },
+          },
+        }],
+      };
+      expect(listsDecisions(unformattedCard)).toBe(true);
+      const unformattedHtml = page(unformattedCard, []);
+      expect(unformattedHtml).toContain('data-decision-panel');
+      expect(unformattedHtml).not.toMatch(/data-draft-editor|data-draft-confirm/);
     });
 
     it('has what Comms has for it, beside the box for an answer', () => {

@@ -785,6 +785,43 @@ process.stdout.write(JSON.stringify({ messageId: 'sent-' + Date.now() }));
     }
   });
 
+  it('keeps draft_read_ open when an item is put off ("Not now") and retires it immediately when answered without sending', async () => {
+    const { d, card, draftId } = await setupLinkedDusk(true);
+    expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
+
+    // "Not now" keeps the item waiting and keeps the draft pending in Comms.
+    const tomorrow = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    const holdRes = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'hold', until: tomorrow, expectedAsk: card.items[0]!.ask }],
+      expectedTextHash: askTextHash(card),
+      clientRequestId: randomUUID(),
+      expectedAskMessageId: card.askMessageId,
+    });
+    expect(holdRes.status).toBe(200);
+    expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
+
+    // Answering the item without sending retires draft_read_ immediately in the /decide snapshot.
+    const latestSnap = (await d.call('GET', '/snapshot')).body as { cards: InboxCard[] };
+    const refreshed = latestSnap.cards.find((c) => c.id === card.id)!;
+    const priorRev = (refreshed.metadata.answeredDecisions as { revisions?: Record<number, string> } | undefined)?.revisions?.[0] ?? null;
+    const skipRes = await d.call('POST', `/cards/${encodeURIComponent(refreshed.id)}/decide`, {
+      decisions: [{
+        index: 0,
+        choice: 'override',
+        overrideText: 'Skip sending this, I called Nora instead.',
+        expectedAsk: refreshed.items[0]!.ask,
+        expectedPriorAnsweredAt: priorRev,
+      }],
+      expectedTextHash: askTextHash(refreshed),
+      clientRequestId: randomUUID(),
+      expectedAskMessageId: refreshed.askMessageId,
+    });
+    expect(skipRes.status).toBe(200);
+    expect(d.store.getCommsById(draftId)?.state).toBe('archived');
+    const skipSnap = (skipRes.body as { snapshot: { comms: CommsItem[] } }).snapshot;
+    expect(skipSnap.comms.find((c) => c.id === draftId)?.state).toBe('archived');
+  });
+
   it('does not load thread draft history when answering a plain question or confirming a draft without a matching card', async () => {
     const studio = await anotherMachine();
     studio.hold(

@@ -3967,6 +3967,9 @@ export async function createApp(opts?: {
         detail: composed.message.slice(0, 280),
       });
 
+      if (all.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) {
+        sync.reconcileBroughtDrafts();
+      }
       const snapshot = sync.emitSnapshot();
       if (card.threadId) {
         sync.emitTimelineUpdated({
