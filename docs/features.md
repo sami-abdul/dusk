@@ -98,6 +98,6 @@ Browsers let a page record only on the computer Dusk runs on, or where the addre
 
 ## Groups
 
-A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Choose a group on the left, and every screen keeps to it.
+A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Due tasks have one card for each tracker in each group, so what you do with the card of one client leaves the tasks of the others as they are. Choose a group on the left, and every screen keeps to it.
 
 You choose in Settings which groups you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#groups) says how to make your own.

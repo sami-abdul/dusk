@@ -10,6 +10,7 @@ import { openCardFor, type ListPlace } from '@/components/inbox/queue-place';
 import { findReplacementCard, handleInboxQueueNavigationKey } from '@/components/InboxView';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useHandIn, useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { cardHeadline } from '@/lib/card-kinds';
 import { linkedCard } from '@/lib/card-request';
 import { fullMoment, sinceWords } from '@/lib/comms-words';
@@ -95,7 +96,9 @@ function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
  */
 export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted = null, onWanted, keysEnabled, onOpenCard, ...app }: WorkAsksProps) {
   const { snapshot } = app;
-  const asks = useMemo(() => asksInOrder(cards, nowMs), [cards, nowMs]);
+  const { nowMs: listNowMs, asPlaced, asItIs, onHand } = useSteadyPlaces(cards, nowMs);
+  const hand = useHandIn(onHand);
+  const asks = useMemo(() => asksInOrder(cards.map(asPlaced), listNowMs).map(asItIs), [cards, listNowMs, asPlaced, asItIs]);
   const outbox = useOutboxBadges();
   const isHere = (id: string | null) => id !== null && asks.some((card) => card.id === id);
   const [picked, setPicked] = useState<string | null>(null);
@@ -205,7 +208,7 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
   return (
     <div ref={root} data-work-asks={asks.length} className="work-asks flex min-h-0 flex-1 flex-col">
       {(asks.length > 1 || children) && (
-        <div ref={list} data-work-ask-list data-named={nameOf ? '' : undefined} className="work-ask-list scroll-fade shrink-0 overflow-y-auto overscroll-contain px-3 py-2 max-md:px-2.5">
+        <div ref={list} {...hand} data-work-ask-list data-named={nameOf ? '' : undefined} className="work-ask-list scroll-fade shrink-0 overflow-y-auto overscroll-contain px-3 py-2 max-md:px-2.5">
           {asks.length > 1 && (
             <div ref={hoverBox} {...hover.handlers} role="group" aria-label="What waits on you" className="relative">
               <FluidHoverHighlight hover={hover} className="rounded-lg" />

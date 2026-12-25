@@ -27,8 +27,10 @@ export interface Outgoing {
   machine: string | null;
   /** The ask it answers, as `askOf` names it. Messages for one ask go out in their order. */
   ask: string;
-  /** When it was sent. No two have the same. */
+  /** When it was sent, and its place among the others. No two have the same. */
   at: number;
+  /** When the person pressed Send, if a clock that was set back shows less than `at`. */
+  pressedAt?: number;
   /** What the conversation shows of it. */
   text: string;
   /** The reply box as it was, for Edit. */
@@ -181,9 +183,10 @@ export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>, 
   const id = newTryId();
   for (const old of [...files.keys()]) if (!find(old)) files.delete(old);
   if (attached.length > 0) files.set(id, attached);
-  // A clock that was set back must not change the order.
-  const at = Math.max(Date.now(), (outgoing().at(-1)?.at ?? 0) + 1);
-  keep({ ...message, id, at, tries: 0, nextAt: 0 });
+  // It stands below all of them, those that T3 has taken too, also when the clock was set back or shows the same moment.
+  const now = Date.now();
+  const at = Math.max(now, ...[...outgoing(), ...arrived()].map((earlier) => earlier.at + 1));
+  keep({ ...message, id, at, ...(at > now && { pressedAt: now }), tries: 0, nextAt: 0 });
   return id;
 }
 
@@ -227,11 +230,16 @@ export function take(id: string, withLater = false): Outgoing[] {
   return taken.map((one) => (one.since === undefined ? one : unheard(one)));
 }
 
-/** Undo of a removal. It goes on where it was. */
-export const putBack = keep;
+/** Undo of a removal. It goes on where it was, or right below the one that took its place meanwhile. */
+export function putBack(message: Outgoing): void {
+  let { at } = message;
+  const others = [...outgoing(), ...arrived()].filter(({ id }) => id !== message.id);
+  while (others.some((other) => other.at === at)) at += 1;
+  keep({ ...message, at });
+}
 
 /** What T3 has, until the conversation shows it. */
-export interface Arrived extends Pick<Outgoing, 'id' | 'cardId' | 'at' | 'text'> { messageId: string; arrivedAt: number }
+export interface Arrived extends Pick<Outgoing, 'id' | 'cardId' | 'at' | 'pressedAt' | 'text'> { messageId: string; arrivedAt: number }
 /** When it arrived longer ago than this, the conversation no longer waits for it. */
 const SHOWN_MS = 10 * 60_000;
 let arrivals: readonly Arrived[] = [];
@@ -244,8 +252,8 @@ export function arrived(): readonly Arrived[] {
 export const useArrived = (): readonly Arrived[] => useSyncExternalStore(subscribeOutgoing, arrived, arrived);
 
 /** T3 has it, so it leaves the browser. Without its ID there, nobody could tell when the conversation shows it. */
-export function noteArrival({ id, cardId, at, text }: Outgoing, messageId: string | null | undefined): void {
-  if (messageId) arrivals = [...arrived(), { id, cardId, at, text, messageId, arrivedAt: Date.now() }];
+export function noteArrival({ id, cardId, at, pressedAt, text }: Outgoing, messageId: string | null | undefined): void {
+  if (messageId) arrivals = [...arrived(), { id, cardId, at, pressedAt, text, messageId, arrivedAt: Date.now() }];
   drop(id);
 }
 

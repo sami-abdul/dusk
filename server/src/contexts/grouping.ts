@@ -1,5 +1,6 @@
 import type { WorkspaceRoute } from '../connectors/types.js';
 import type { Store } from '../db.js';
+import { sortDueCards } from '../due-cards.js';
 import { pushKey } from '../services/push.js';
 import type { WorkRepository } from '../t3-host/work-list.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
@@ -17,25 +18,16 @@ export type GroupOf = (workspace: string, what?: { machine: string } & ({ id: st
 
 /** The stored rows that stand in a group, and what each says besides its workspace of where that is. */
 const FILED = {
-  tracker_items: ['source', 'issue_key'],
+  tracker_items: ['source', 'issue_key', 'project_name'],
   t3_projects: ['id'],
   workstreams: ['thread_id', 'thread_link'],
   comms_items: ['id', 'thread_id', 'thread_link'],
-  // After the tasks, because a card that counts due tasks stands where they stand.
-  cards: ['fingerprint', 'thread_id', 'thread_link', 'kind', 'metadata_json'],
-  preference_rules: [],
+  cards: ['fingerprint', 'thread_id', 'thread_link', 'kind'],
+  preference_rules: ['match_field'],
 } as const satisfies Record<string, readonly string[]>;
 type Table = keyof typeof FILED;
 const TABLES = Object.keys(FILED) as Table[];
 type Says = readonly (string | null)[];
-
-/** The group of each task that a card counts. The other kinds of cards can hold long texts there, so nothing reads those. */
-const taskGroupsOf = (row: string) =>
-  `CASE ${row}.kind WHEN 'tracker_triage' THEN groups_of_tasks(${row}.metadata_json, ${row}.task_groups_json) END`;
-
-/** The SQL for what a row says. */
-const saysOf = (table: Table, row: string) =>
-  (FILED[table] as readonly string[]).map((column) => (column === 'metadata_json' ? taskGroupsOf(row) : `${row}.${column}`));
 
 /** Undefined while nobody can say, such as for a machine that is away. Null for what the list has nowhere. */
 type Found = string | null | undefined;
@@ -84,7 +76,6 @@ export class Grouping {
     /** Which cards may alert, each by the group it is given with. */
     private readonly alertsNow: () => (card: InboxCard) => boolean
   ) {
-    store.db.function('groups_of_tasks', (metadata, had) => this.ofTasks(String(metadata), had as string | null));
     for (const table of TABLES) this.fileWhenWritten(table);
   }
 
@@ -102,6 +93,7 @@ export class Grouping {
         const [had, has] = [this.store.getMeta(SETTINGS_KEY), JSON.stringify(Object.fromEntries(workspaces.map(({ id }) => [id, this.contextOf(id)])))];
         const settings: Settings = had && had !== has ? JSON.parse(had) : {};
         for (const table of TABLES) this.fileAgain(table, settings);
+        sortDueCards(this.store, ({ groupId }) => (groupId ? this.byNow(groupId) ?? undefined : undefined));
         if (had !== has) this.store.setMeta(SETTINGS_KEY, has);
       });
       this.filedFor = { workspaces, machine };
@@ -162,7 +154,13 @@ export class Grouping {
     return found || stays || (context && this.listed.has(context) ? context : null);
   }
 
+  /** `due-cards.ts` says where a card of due tasks stands, and a rule about them keeps to its group. */
+  private keepsOwnGroup(table: Table, says: Says): boolean {
+    return (table === 'cards' && !says[1] && says[3] === 'tracker_triage') || (table === 'preference_rules' && says[0] === 'due_tasks');
+  }
+
   private groupOf(table: Table, stood: string | null, workspace: string, says: Says, isWritten = false): string | null {
+    if (this.keepsOwnGroup(table, says)) return stood;
     const { list, config: { t3EnvironmentId } } = this;
     const settle = (found: Found) => this.settle(found, stood, workspace);
     if (!list) return settle(undefined);
@@ -173,7 +171,7 @@ export class Grouping {
     };
     switch (table) {
       case 'tracker_items':
-        return settle(list.groupOfPlace({ kind: 'task', tracker: says[0] as 'linear' | 'plane', key: says[1]! }));
+        return settle(list.groupOfPlace({ kind: 'task', tracker: says[0] as 'linear' | 'plane', key: says[1]!, project: says[2] }));
       case 't3_projects':
         return settle(list.groupOfPlace({ kind: 't3_project', environmentId: t3EnvironmentId, projectId: says[0]! }));
       case 'workstreams':
@@ -182,14 +180,8 @@ export class Grouping {
         const [id, thread, link] = says;
         return thread ? ofThread(thread, link) : this.ofAccount(list, id!, settle);
       }
-      case 'cards': {
-        const [fingerprint, thread, link, _kind, taskGroups] = says;
-        if (thread) return ofThread(thread, link);
-        if (!taskGroups) return this.ofAccount(list, fingerprint!, settle);
-        // One that counts tasks of several groups stands in none. The app shows it under each of those.
-        const groups = [...new Set<string | null>(Object.values(JSON.parse(taskGroups)))];
-        return groups.length > 1 ? null : settle(groups[0]);
-      }
+      case 'cards':
+        return says[1] ? ofThread(says[1], says[2]) : this.ofAccount(list, says[0]!, settle);
       case 'preference_rules':
         // It was made from a card, and stays in the group that this one stood in.
         return settle(undefined);
@@ -206,25 +198,6 @@ export class Grouping {
       )
       .all({ thread }) as { group_id: string; workspace: string }[];
     return rows.find((row) => row.group_id !== this.contextOf(row.workspace))?.group_id ?? null;
-  }
-
-  /**
-   * The group of each task that a card counts, as JSON. One that is done has left the store. It keeps the group it `had`,
-   * also when that one is gone, because it can be a hidden one. A task that was never seen here is left out.
-   */
-  private ofTasks(metadata: string, had: string | null): string {
-    const before: Record<string, string | null> = JSON.parse(had ?? '{}');
-    const tasks = this.store.db
-      .prepare(
-        `SELECT due.value AS id, task.id IS NOT NULL AS is_stored, task.group_id FROM json_each(?, '$.trackerItemIds') AS due
-         LEFT JOIN tracker_items AS task ON task.id = due.value`
-      )
-      .all(metadata) as { id: string; is_stored: number; group_id: string | null }[];
-    return JSON.stringify(Object.fromEntries(tasks.flatMap(({ id, is_stored, group_id }) => {
-      if (is_stored) return [[id, group_id]];
-      const stood = before[id];
-      return stood === undefined ? [] : [[id, stood && (this.byNow(stood) ?? stood)]];
-    })));
   }
 
   /**
@@ -246,31 +219,29 @@ export class Grouping {
     const name = `group_of_${table}`;
     db.function(name, { varargs: true }, (stood, workspace, ...says) =>
       this.groupOf(table, stood as string | null, String(workspace), says as Says, true));
-    const of = (row: string) => [`${row}.workspace`, ...saysOf(table, row)].join(', ');
-    const more = table === 'cards' ? `, task_groups_json = ${taskGroupsOf('NEW')}` : '';
-    const file = (stood: string) => `BEGIN UPDATE ${table} SET group_id = ${name}(${stood}, ${of('NEW')})${more} WHERE id = NEW.id; END;`;
+    const columns = ['workspace', ...FILED[table]];
+    const of = (row: string) => columns.map((column) => `${row}.${column}`).join(', ');
+    const file = (stood: string) => `BEGIN UPDATE ${table} SET group_id = ${name}(${stood}, ${of('NEW')}) WHERE id = NEW.id; END;`;
+    const stays = `OLD.workspace = NEW.workspace${table === 'cards' ? " OR NEW.kind = 'tracker_triage'" : table === 'preference_rules' ? " OR NEW.match_field = 'due_tasks'" : ''}`;
     db.exec(`
       CREATE TEMP TRIGGER ${table}_filed AFTER INSERT ON main.${table} ${file('NEW.group_id')}
-      CREATE TEMP TRIGGER ${table}_filed_anew AFTER UPDATE OF ${['workspace', ...FILED[table]].join(', ')} ON main.${table}
-        WHEN (${of('OLD')}) IS NOT (${of('NEW')}) ${file('CASE WHEN OLD.workspace = NEW.workspace THEN NEW.group_id END')}
+      CREATE TEMP TRIGGER ${table}_filed_anew AFTER UPDATE OF ${columns.join(', ')} ON main.${table}
+        WHEN (${of('OLD')}) IS NOT (${of('NEW')}) ${file(`CASE WHEN ${stays} THEN NEW.group_id END`)}
     `);
   }
 
   /** `settings` is where the settings file had the workspaces before, when that is not where it has them now. */
   private fileAgain(table: Table, settings: Settings): void {
     const { db } = this.store;
-    if (table === 'cards') {
-      const groups = taskGroupsOf(table);
-      db.exec(`UPDATE cards SET task_groups_json = ${groups} WHERE kind = 'tracker_triage' AND task_groups_json IS NOT ${groups}`);
-    }
-    const says = saysOf(table, table).map((sql, index) => `, ${sql} AS says_${index}`).join('');
+    const says = FILED[table].map((column, index) => `, ${column} AS says_${index}`).join('');
     const waits = table === 'cards' ? "status IN ('open', 'snoozed')" : '0';
     const rows = db.prepare(`SELECT id, group_id, workspace, ${waits} AS waits${says} FROM ${table}`).all() as Record<string, string | null>[];
     const write = db.prepare(`UPDATE ${table} SET group_id = ? WHERE id = ?`);
     const mayAlert = this.alertsNow();
     for (const { id, group_id: stood, workspace, waits: isWaiting, ...rest } of rows) {
-      const isBySettings = settings[workspace!] === stood;
-      const group = this.groupOf(table, isBySettings ? null : stood, workspace!, Object.values(rest));
+      const says = Object.values(rest);
+      const isBySettings = settings[workspace!] === stood && !this.keepsOwnGroup(table, says);
+      const group = this.groupOf(table, isBySettings ? null : stood, workspace!, says);
       if (group === stood) continue;
       if (isWaiting) this.keepQuiet(id!, stood ?? this.contextOf(workspace!), mayAlert);
       write.run(group, id);

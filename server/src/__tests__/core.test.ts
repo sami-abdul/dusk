@@ -388,21 +388,6 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     store.close();
   });
 
-  it('auto-resolves tracker_triage cards when all due items clear', () => {
-    const store = new Store(':memory:');
-    const trackerCard = store.upsertCard({
-      ...baseCardInput(),
-      fingerprint: 'fp_tracker_ws1',
-      kind: 'tracker_triage',
-      threadId: null,
-    });
-    expect(trackerCard.card.status).toBe('open');
-
-    store.resolveStaleTrackerCards(new Set());
-    expect(store.getCardById(trackerCard.card.id)!.status).toBe('done');
-    store.close();
-  });
-
   it('preserves suppressed_by_rule across syncs so deleting a rule reopens hidden cards', () => {
     const store = new Store(':memory:');
     const { card } = store.upsertCard({
