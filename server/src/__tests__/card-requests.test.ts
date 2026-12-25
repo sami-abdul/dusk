@@ -4,8 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import type { InboxCard, T3Project, WorkspaceDefinition } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CardReading, ReadCardWords } from '../requests/card-order.js';
-import { CardOrders } from '../requests/orders.js';
 import { CardRequests, type RequestDeps } from '../requests/service.js';
 import type { KeptRequest } from '../requests/store.js';
 import { requestWords } from '../requests/words.js';
@@ -61,13 +59,12 @@ const workspace = (id: string, extra: Partial<WorkspaceDefinition> = {}): Worksp
 const TWO_GROUPS = [workspace('work', { trackerSources: ['linear'] }), workspace('garden', { threadTitlePatterns: ['garden'] })];
 const hide = (contextId: string) => ask('PATCH', '/api/settings/contexts', { contextId, hidden: true });
 
-/** Dusk on Laptop with this many due tasks of Linear on one card, connected to these machines. `more`: the picked plan, or the workspaces. */
-async function dusk(machines: StandIn[], due = 2, more?: ReadCardWords | WorkspaceDefinition[]) {
-  const [readCardWords, workspaces] = Array.isArray(more) ? [undefined, more] : [more];
+/** Dusk on Laptop with this many due tasks of Linear on one card, connected to these machines. */
+async function dusk(machines: StandIn[], due = 2, workspaces?: WorkspaceDefinition[]) {
   const data = mkdtempSync(path.join(os.tmpdir(), 'card-requests-'));
   cleanup.push(() => rmSync(data, { recursive: true, force: true }));
   writeFileSync(path.join(data, 'environment-id'), 'laptop');
-  bench = await accountsBench({ readCardWords, configOverride: { t3EnvironmentId: 'laptop', t3DataDir: data, ...(workspaces && { workspaces }) } });
+  bench = await accountsBench({ configOverride: { t3EnvironmentId: 'laptop', t3DataDir: data, ...(workspaces && { workspaces }) } });
   for (let n = 1; n <= due; n++) bench.services.linear.mine.push(make.linearIssue(n));
   if (due) await bench.connect('linear');
   await bench.tick();
@@ -111,7 +108,7 @@ const noted = (run: StartedThread['run']) =>
   vi.waitFor(() => expect(bench.store.db.prepare('SELECT run FROM agent_requests').get()).toEqual({ run }), PATIENT);
 /** The requests of the app on made-up machines, as `more` says. They start wherever they are told to. */
 const requestsWith = (more: Partial<Omit<RequestDeps, 'machines'>> & { machines?: Partial<RequestDeps['machines']> } = {}) => new CardRequests({
-  store: bench.store, config: { t3EnvironmentId: 'laptop' }, hiddenGroups: () => new Set(), threadsFor: () => [], plansFor: () => ({}), readsHistory: () => false, readsWords: () => false,
+  store: bench.store, config: { t3EnvironmentId: 'laptop' }, hiddenGroups: () => new Set(), threadsFor: () => [], plansFor: () => ({}), readsHistory: () => false,
   readAgain: async () => {}, asShown: (one) => one, ...more,
   machines: { starters: () => [], startsIn: () => ({ machine: 'Laptop', project: { id: 'project-1', title: 'website' } as T3Project }), startedThread: () => null, workLists: () => [], ...more.machines },
 });
@@ -330,30 +327,6 @@ describe('What the agent of a card asks', () => {
     expect(bench.store.getCardById(id)?.status).toBe('snoozed');
   });
 
-  it('goes away and comes back together with that card, and what comes later has a card of its own', async () => {
-    const studio = await asks();
-    await stands('asks');
-    const on = card();
-    const both = [on, on.request!.ask!];
-    const until = '2999-01-01T00:00:00.000Z';
-    const { previousStates } = await ask('POST', '/api/cards/batch-status', { ids: both.map(({ id }) => id), status: 'snoozed', snoozedUntil: until,
-      expectedCardStates: Object.fromEntries(both.map(({ id, status, updatedAt, askMessageId }) => [id, { status, updatedAt, askMessageId }])) });
-    /** Each card on the page with what stands in it, and what Recent activity says last. */
-    const seen = () => {
-      const { cards: all, recentAudit, counts, contextVisibility } = bench.sync.buildSnapshot();
-      expect(contextVisibility!.contexts.reduce((sum, { activeItemCount }) => sum + activeItemCount, 0)).toBe(counts.needsYou);
-      return [all.map((one) => [one.id, one.status, one.request?.ask?.id]), recentAudit[0].summary];
-    };
-    expect(seen()).toEqual([[[on.id, 'snoozed', both[1].id]], `Snoozed: ${on.title}`]);
-    expect(await ask('POST', '/api/cards/batch-restore', { entries: previousStates })).toMatchObject({ status: 200, restoredCount: 2 });
-    expect(seen()).toEqual([[[on.id, 'open', both[1].id]], `Back in Open: ${on.title}`]);
-    bench.store.batchUpdateCardStatus(both.map(({ id }) => id), 'snoozed', { snoozedUntil: until });
-    const updatedAt = '2026-01-02T00:00:00.000Z';
-    studio.update(SHELL, { kind: 'thread.updated', thread: { ...row, id: studio.state.started[0].threadId, title: ORDER, latestRunId: 'next-run', updatedAt,
-      latestVisibleMessage: { id: 'next-ask', role: 'assistant', updatedAt, text: 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: wait' } } });
-    await vi.waitFor(() => expect(cards().map(({ askMessageId }) => askMessageId)).toEqual(['next-ask']), PATIENT);
-  });
-
   it('stands there also when T3 snoozed the thread, so the list has no card for it', async () => {
     const studio = await asks('I look at them now.');
     await stands('answered');
@@ -393,19 +366,6 @@ describe('What the agent of a card asks', () => {
     expect(bench.sync.buildSnapshot().counts.needsYou).toBe(2);
     bench.store.updateCardStatus(id, 'done');
     expect(cards().map((one) => [one.id, one.request?.ask?.id])).toEqual([[card().id, older.id]]);
-  });
-
-  it('has a card of its own for as long as the person has moved all of it to a later day', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23, 12) });
-    await dusk([]);
-    const request = { environmentId: 'laptop', threadId: 'thread-1' } as KeptRequest;
-    const requests = requestsWith();
-    const item = (day?: string, saidBy = 'person') => ({ ask: 'Pick one', ...(day && { needed: { day, saidBy } }) });
-    const asks = (...items: object[]) => ({ id: 'ask', kind: 'decision', status: 'open', threadId: 'thread-1', askMessageId: 'ask', askCreatedAt: '2026-12-23T00:00:00.000Z', items, metadata: {} }) as unknown as InboxCard;
-    const isIn = (...items: object[]) => requests.askIn(request, [asks(...items)]) !== undefined;
-    expect([isIn(item('2026-12-24')), isIn(item('2026-12-24'), item('2027-01-04'))]).toEqual([false, false]);
-    // One of them waits now, the day is here, or the agent itself named it.
-    expect([isIn(), isIn(item()), isIn(item('2026-12-24'), item()), isIn(item('2026-12-23')), isIn(item('2026-12-24', 'agent'))]).toEqual([true, true, true, true, true]);
   });
 
   it('is answered with words on the card, once', async () => {
@@ -522,32 +482,6 @@ describe('One press on a card starts one agent', () => {
     expect(await send(ORDER, { press, on })).toMatchObject({ status: 409, mayHaveArrived: true, needsEdit: true,
       error: 'Another agent works on this card by now. Edit your words to send them to that one.' });
     expect([studio.state.started.length, said(studio)]).toEqual([1, []]);
-  });
-
-  it.each(['the project', 'one of the tasks'])('and none once the person hid %s, also when the first try may have arrived', async (what) => {
-    const studio = await machine('studio');
-    studio.project({ id: 'garden', title: 'Garden shop', workspaceRoot: '/work/garden' });
-    await dusk([studio], 1, TWO_GROUPS);
-    bench.services.linear.mine.push(make.linearIssue(2, { title: 'Water the garden' }));
-    await bench.tick();
-    const [press, on] = [randomUUID(), card()];
-    const start = { environmentId: 'studio', projectId: what === 'the project' ? 'garden' : 'project-1' };
-    const again = () => send(ORDER, { press, on, start });
-    studio.state.loses = 'command';
-    expect(await again()).toMatchObject({ status: 503, mayHaveArrived: true });
-    await online(studio);
-    expect((await hide('garden')).status).toBe(200);
-    expect(await again()).toMatchObject({ status: 409, mayHaveArrived: true, needsEdit: true });
-    expect(studio.state.started).toEqual([]);
-    expect((await ask('PATCH', '/api/settings/contexts', { contextId: 'garden', hidden: false })).status).toBe(200);
-    studio.state.loses = 'answer';
-    expect(await again()).toMatchObject({ mayHaveArrived: true });
-    await online(studio);
-    await stands('working');
-    // T3 has the words by now, so the next try only finds that out.
-    expect((await hide('garden')).status).toBe(200);
-    expect(await again()).toMatchObject({ status: 200, messageId: studio.state.started[0].initialMessage.messageId });
-    expect(studio.state.started).toHaveLength(1);
   });
 
   it('when it goes out twice at once', async () => {
@@ -946,178 +880,5 @@ describe('Other cards without a thread', () => {
     expect(await send(ORDER, { attachments: [file], start: { environmentId: 'studio', projectId: 'project-1' } }))
       .toMatchObject({ status: 409, error: 'Files stay on this computer. Send your words without them.', dispatchFailedBeforeDelivery: true });
     expect([launches(laptop), launches(studio)]).toEqual([0, 0]);
-  });
-});
-
-describe('Words that want something done with the card itself', () => {
-  const MONDAY = '2026-12-28T04:00:00.000Z';
-  /** What the picked plan reads in the words, by the person's clock. */
-  const plan = (reading: Partial<CardReading>) => vi.fn<ReadCardWords>(async () => ({ card: 'stays', until: '', priority: 'same', agent: false, words: '', ...reading }));
-  const DEFER = 'Defer these until Monday';
-  const deferred = () => plan({ card: 'put_off', until: '2026-12-28T09:00', words: 'until Monday' });
-  const stored = (id: string) => bench.store.getCardById(id)!;
-  const activity = () => bench.store.listRecentAudit().map(({ action, summary, detail }) => [action, summary, detail]);
-  const tasksOf = (one: InboxCard) => [...one.metadata.trackerItemIds as string[]];
-  /** The tracker has these tasks from now on, and the card shows them. */
-  const tasksBecome = async (...numbers: number[]) => {
-    bench.services.linear.mine.splice(0, Infinity, ...numbers.map((n) => make.linearIssue(n)));
-    await bench.tick();
-    await vi.waitFor(() => expect(bench.store.listTrackerItems().map(({ issueKey }) => issueKey).sort()).toEqual(numbers.map((n) => `NOR-${n}`)), PATIENT);
-    await vi.waitFor(() => expect(tasksOf(card())).toHaveLength(numbers.length), PATIENT);
-  };
-  beforeEach(() => {
-    vi.stubEnv('TZ', 'Asia/Karachi');
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-24T07:00:00Z') });
-  });
-
-  it('put it off, close it or hide it as a press does, and no agent starts', async () => {
-    const laptop = await machine('laptop');
-    const read = deferred();
-    await dusk([laptop], 2, read);
-    const [on, press] = [card(), randomUUID()];
-    expect(bench.sync.buildSnapshot().readsCardWords).toBe(true);
-    const { snapshot, ...answer } = await send(DEFER, { press });
-    expect(answer).toMatchObject({ status: 200, ok: true, keptOpen: false, messageId: null, moved: { priority: null, back: { id: on.id, status: 'open', expectedStatus: 'snoozed' } } });
-    expect(read.mock.calls[0][0]).toMatchObject({ words: DEFER, tasks: ['NOR-1 Issue 1', 'NOR-2 Issue 2'], now: 'Thursday 2026-12-24 12:00' });
-    expect(stored(on.id)).toMatchObject({ status: 'snoozed', snoozedUntil: MONDAY });
-    expect((snapshot.cards as InboxCard[]).find(({ id }) => id === on.id)?.request).toBeUndefined();
-    expect(activity()[0]).toEqual(['card_snoozed', `You asked to snooze: ${on.title}`, MONDAY]);
-
-    // The page never got that answer. Meanwhile the person took it back in another window.
-    expect(await send(DEFER, { press, on })).toMatchObject({ status: 200, moved: answer.moved });
-    await ask('POST', '/api/cards/batch-restore', { entries: [answer.moved.back] });
-    expect(await send(DEFER, { press, on })).toMatchObject({ status: 200, keptOpen: true, moved: answer.moved });
-    expect(stored(on.id).status).toBe('open');
-    expect(read).toHaveBeenCalledTimes(1);
-
-    read.mockResolvedValueOnce({ card: 'close', until: '', priority: 'same', agent: false, words: 'Close this' });
-    expect(await send('Close this card for today')).toMatchObject({ status: 200, keptOpen: false });
-    expect(stored(on.id)).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox' });
-    expect(activity()[0]).toEqual(['card_done', `You asked to close: ${on.title}`, 'Close this card for today']);
-    expect(launches(laptop)).toBe(0);
-    // The tasks are as they were in their tracker.
-    expect(bench.store.listTrackerItems().map(({ stateName }) => stateName)).toEqual(['Todo', 'Todo']);
-  });
-
-  it('change its priority, for this card alone', async () => {
-    await dusk([], 2, plan({ priority: 'high', words: 'more urgent' }));
-    expect(await send('This is more urgent than it looks')).toMatchObject({ status: 200, keptOpen: true, moved: { back: null, priority: 'high' } });
-    expect(card()).toMatchObject({ priority: 'high', manualPriorityOverride: true });
-    expect(activity()[0]).toEqual(['priority_change', `You asked for high priority: ${card().title}`, 'This is more urgent than it looks']);
-    expect(bench.store.listRules().filter(({ reason }) => !reason)).toEqual([]);
-  });
-
-  it('come after the part that an agent gets, which hears that the app does it', async () => {
-    const laptop = await machine('laptop');
-    await dusk([laptop], 2, plan({ card: 'hide', words: 'then hide this', agent: true }));
-    const on = card();
-    const { id } = on;
-    const words = 'Move the first one to Friday, then hide this';
-    const press = randomUUID();
-    // Without the agent nothing of it is done.
-    const start = { ...on.start!, plan: { provider: 'gone', model: 'big' } };
-    expect((await send(words, { press, start })).status).toBe(400);
-    expect(stored(id).status).toBe('open');
-    expect(await send(words, { press })).toMatchObject({ status: 200, keptOpen: false, messageId: startIds('laptop', 'project-1', press, words).messageId, moved: { back: { status: 'open' } } });
-    expect(stored(id)).toMatchObject({ status: 'hidden', resolutionNote: 'hidden_by_operator' });
-    expect(firstWords(laptop)).toContain('5. Dusk itself does what the order says of the card');
-    expect((await send(words, { press, on })).status).toBe(200);
-    expect(launches(laptop)).toBe(1);
-  });
-
-  it('can come while an agent works on the card, which hears nothing of them', async () => {
-    const laptop = await machine('laptop');
-    const read = plan({ agent: true });
-    await dusk([laptop], 2, read);
-    await send();
-    await stands('working');
-    read.mockResolvedValueOnce((await deferred()(null!, null!, null!))!);
-    const { id } = card();
-    expect(await send(DEFER)).toMatchObject({ status: 200, moved: { back: { id } } });
-    expect(stored(id)).toMatchObject({ status: 'snoozed', snoozedUntil: MONDAY });
-    expect(said(laptop)).toEqual([]);
-    // What only it can do goes to it as before.
-    await ask('POST', `/api/cards/${encodeURIComponent(id)}/status`, { status: 'open' });
-    await send('Move the second one too');
-    expect(said(laptop)).toEqual(['Move the second one too']);
-  });
-
-  it('go to an agent as they are when no plan can read them, or what it reads does not hold', async () => {
-    const laptop = await machine('laptop');
-    const read = plan({ card: 'hide', words: 'never show this again' });
-    await dusk([laptop], 2, read);
-    expect(await send(DEFER)).toMatchObject({ status: 200, keptOpen: true });
-    expect(firstWords(laptop)).toMatch(new RegExp(`^${DEFER}\n\n---\n`));
-    expect(firstWords(laptop)).not.toContain('Dusk itself');
-    read.mockRejectedValueOnce(new Error('no plan'));
-    expect(await send('Hide this')).toMatchObject({ status: 200, keptOpen: true });
-    expect(said(laptop)).toEqual(['Hide this']);
-  });
-
-  it('need no computer that starts agents. Other words say that they do, and nothing happens', async () => {
-    const read = deferred();
-    await dusk([], 2, read);
-    expect(card().start).toBeNull();
-    read.mockResolvedValueOnce({ card: 'hide', until: '', priority: 'same', agent: true, words: 'hide this' });
-    expect(await send('Close both in Linear and hide this', { start: undefined })).toMatchObject({ status: 409, needsEdit: true, error: 'This needs an agent, and no computer can start one now.' });
-    expect(card().status).toBe('open');
-    expect((await send(DEFER, { start: undefined })).status).toBe(200);
-    expect(cards()).toEqual([]);
-  });
-
-  it('mean the day they were written on, and a time that is over by now leaves the card where it is', async () => {
-    const read = deferred();
-    await dusk([], 2, read);
-    // Written on Sunday, on a phone without a connection until Monday noon.
-    vi.setSystemTime(new Date('2026-12-28T07:00:00Z'));
-    const waited = { start: undefined, waitedMs: 20 * 3_600_000 };
-    expect(await send(DEFER, waited)).toMatchObject({ status: 200, keptOpen: true, moved: { back: null, priority: null } });
-    expect(read.mock.calls[0][0].now).toBe('Sunday 2026-12-27 16:00');
-    vi.setSystemTime(new Date('2026-12-28T03:30:00Z'));
-    expect(await send(DEFER, waited)).toMatchObject({ status: 200, keptOpen: false });
-  });
-
-  it('are for the tasks that the person saw. One that came later gets a card of its own', async () => {
-    const read = deferred();
-    await dusk([], 3, read);
-    const on = card();
-    const [first, ...others] = tasksOf(on);
-    await tasksBecome(2, 3, 4);
-    expect(await send(DEFER, { on, start: undefined })).toMatchObject({ status: 200, keptOpen: false });
-    expect(read.mock.calls[0][0].tasks).toEqual(['NOR-2 Issue 2', 'NOR-3 Issue 3']);
-    await bench.tick();
-    await vi.waitFor(() => expect(cards()).toHaveLength(1), PATIENT);
-    expect(stored(on.id).status).toBe('snoozed');
-    expect(tasksOf(stored(on.id)).sort()).toEqual(others.sort());
-    expect([first, ...others]).not.toContain(tasksOf(card())[0]);
-  });
-
-  it('do nothing once none of those tasks is left, also when the last of them goes while the plan reads', async () => {
-    const read = deferred();
-    await dusk([], 2, read);
-    const on = card();
-    read.mockImplementationOnce(async (...asked) => {
-      await tasksBecome(3);
-      return deferred()(...asked);
-    });
-    const press = randomUUID();
-    const refusal = { status: 409, needsEdit: true, dispatchFailedBeforeDelivery: true, error: 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.' };
-    expect(await send(DEFER, { on, press, start: undefined })).toMatchObject({ ...refusal, mayHaveArrived: false });
-    // The page did not hear that and sends them again.
-    expect(await send(DEFER, { on, press, start: undefined })).toMatchObject(refusal);
-    expect(card()).toMatchObject({ id: on.id, status: 'open' });
-    expect(activity().filter(([action]) => action === 'card_snoozed')).toEqual([]);
-    expect(read).toHaveBeenCalledTimes(1);
-    // To the ones that are there now they can be sent.
-    expect(await send(DEFER, { start: undefined })).toMatchObject({ status: 200, keptOpen: false });
-  });
-
-  it('wait eight seconds for the plan at most', async () => {
-    await dusk([], 1);
-    const slow = vi.fn<ReadCardWords>(() => new Promise(() => {}));
-    const orders = new CardOrders({ store: bench.store, read: slow, move: () => ({ back: null, priority: null }), waitMs: 20 });
-    expect(await orders.read('press', DEFER, { card: card(), tasks: [], groupId: null, writtenAt: Date.now() })).toBeNull();
-    expect(slow.mock.calls[0][2].aborted).toBe(true);
-    expect(orders.of('press', DEFER)).toBeNull();
   });
 });

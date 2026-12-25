@@ -132,9 +132,6 @@ describe('A card of due tasks', () => {
     expect(read).toEqual([]);
     expect(placeholder(markup(dueCard({ metadata: { trackerItemIds: ['linear:1'] } })))).toBe('Tell an agent what to do with this task');
     expect(placeholder(markup(dueCard({ kind: 'linked_item', metadata: {}, channel: 'GitHub' })))).toBe('Tell an agent what to do with this');
-    // Where the plan for tidying reads the words first, they can also be about the card itself.
-    const reads = { ...snapshotOf([dueCard()]), readsCardWords: true as const };
-    expect(placeholder(markup(dueCard(), { snapshot: reads }))).toBe('Say what to do with these tasks, such as “defer until Monday”');
   });
 
   it('sends the words once, with the place and the tasks on the screen, and is free for more at once', async () => {

@@ -8,7 +8,6 @@ import type { DashboardSnapshot } from '@/lib/types';
 vi.mock('@/lib/cardToast', () => ({
   cardToast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
-vi.mock('@/lib/card-moves', () => ({ sayMoved: vi.fn() }));
 
 interface Request { cardId: string; to: string; clientRequestId: string; message?: string; markDone?: boolean; confirmNotDelivered?: boolean; sendAnyway?: string; waitedMs?: number }
 type Answer = Response | 'silence' | 'broken';
@@ -59,11 +58,9 @@ async function openWindow() {
   const store = await import('@/lib/outgoing');
   const { noteMachines, noteStarted, startSending } = await import('@/lib/sending');
   const { cardToast } = await import('@/lib/cardToast');
-  const { sayMoved } = await import('@/lib/card-moves');
   const shown: DashboardSnapshot[] = [];
   const stop = startSending((snapshot) => shown.push(snapshot));
-  return { ...store, noteMachines, noteStarted, startSending, stop, shown, sayMoved: vi.mocked(sayMoved),
-    toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
+  return { ...store, noteMachines, noteStarted, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
 }
 type Page = Awaited<ReturnType<typeof openWindow>>;
 
@@ -279,7 +276,7 @@ describe('a message from the Inbox', () => {
   });
 
   it('that starts an agent says where it works, and what became of the words when none started', async () => {
-    const start: Partial<Outgoing> = { machine: null, ask: '/', request: { to: 'reply', message: 'Close them', options: { expectedAskMessageId: null, start: { environmentId: 'laptop', projectId: 'shop' }, tasks: ['one'] } } };
+    const start: Partial<Outgoing> = { machine: null, request: { to: 'reply', message: 'Close them', options: { expectedAskMessageId: null, start: { environmentId: 'laptop', projectId: 'shop' }, tasks: ['one'] } } };
     openCards = ['card'];
     const page = await openWindow();
     answers = [({ clientRequestId }) => {
@@ -302,29 +299,6 @@ describe('a message from the Inbox', () => {
     write(page, 'Close them', start);
     await pass();
     expect(page.toast.error.mock.calls.map(([said]) => said)).toEqual(['Your words were not sent', 'Your words may have arrived']);
-  });
-
-  it('that moved its card says that alone, with what became of the tasks or of the rest of the words', async () => {
-    openCards = ['card'];
-    const page = await openWindow();
-    const moved = { back: { id: 'card', status: 'open' }, priority: null };
-    const says = async (messageId: string | null, more: object, trackers: object[] = []) => {
-      const { cards: [card], ...rest } = state();
-      answers = [() => Response.json({ ok: true, messageId, askSuperseded: false, moved, snapshot: { ...rest, trackers, cards: [{ ...card, ...more }] } })];
-      write(page, 'Defer until Monday');
-      await pass();
-      return page.sayMoved.mock.lastCall!.at(-1);
-    };
-    const due = { kind: 'tracker_triage', metadata: { trackerItemIds: ['a', 'b'] } };
-    const task = (id: string, source: string) => ({ id, source, workspace: 'w', ownerBucket: 'me', dueDate: '2026-01-01', isOverdue: false, isDueToday: true, priority: 'normal' });
-    const [linear, plane] = [task('a', 'linear'), task('b', 'plane')];
-    expect(await says(null, due, [linear, task('b', 'linear'), task('c', 'plane')])).toBe('The tasks stay as they are in Linear.');
-    expect(await says(null, due, [linear, plane])).toBe('The tasks stay as they are in Linear and Plane.');
-    // A review has no tasks, so there is nothing more to say.
-    expect(await says(null, { kind: 'linked_item' })).toBeFalsy();
-    expect(await says('message-1', { request: { press: 'another', machine: 'Laptop', project: 'Shop' } })).toBe('An agent works on the rest, on Laptop in Shop.');
-    expect(page.sayMoved.mock.calls.map(([card, what]) => [card.id, what])).toEqual(Array(4).fill(['card', moved]));
-    expect([waiting(page), page.toast.success.mock.calls]).toEqual([[], []]);
   });
 
   it('has arrived once the server says how the agent stands that it started, also when no answer said so', async () => {

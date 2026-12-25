@@ -37,8 +37,8 @@ async function open(card = dueCard(), snapshot = snapshotOf([card], { cardPlans 
 }
 const on = (what: (box: AgentStartChoice) => void) => act(async () => what(now!));
 /** What the box says, without its markup. */
-const line = (files = false, onPickPlan?: () => void) => {
-  const html = renderToStaticMarkup(<AgentStartLine at={now!} files={files} onPickPlan={onPickPlan} />);
+const line = (files = false) => {
+  const html = renderToStaticMarkup(<AgentStartLine at={now!} files={files} />);
   return { html, text: html.replace(/<select.*?<\/select>/gs, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() };
 };
 const options = (html: string) => [...html.matchAll(/<option([^>]*)>([^<]*)</g)].map(([, how, text]) => (how.includes('disabled') ? `(${text})` : text));
@@ -198,24 +198,6 @@ describe('The box of a card without a thread', () => {
     expect(now!.problem).toEqual({ title: 'No agent can start there now', description: 'Dusk can read Laptop, but not start threads there. Allow replies for it in Settings, Connections.' });
     expect(line().text).toBe('Starts an agent on Laptop Dusk can read Laptop, but not start threads there. Allow replies for it in Settings, Connections.');
     expect(options(line().html)).toEqual(['(Laptop · Read only)', 'Studio']);
-  });
-
-  it('says that an agent starts only for words that need one, where the plan for tidying reads them first', async () => {
-    await open(undefined, snapshotOf([dueCard()], { cardPlans, readsCardWords: true }));
-    expect(line(false, () => {}).text).toBe('If this needs an agent, it starts on Laptop in Shop');
-    // The words may put the card off without one, so they go out also where none can start. Files are only for an agent.
-    const { machines } = t3State();
-    const none = snapshotOf([dueCard({ start: null })], { readsCardWords: true, t3: { ...t3State(), machines: machines.map((one) => ({ ...one, state: 'off' as const })) } });
-    await draw({ card: dueCard({ start: null }), snapshot: none });
-    expect(line().text).toBe('No connected computer can start an agent now. You can still write when to show this again, or to close or hide it. Open Connections');
-    expect(now).toMatchObject({ start: null, problem: null });
-    await draw({ files: true });
-    expect(now!.problem).toMatchObject({ title: 'No computer can start an agent now' });
-  });
-
-  it('says what words cannot do where no plan reads them, and leads to the choice of one', async () => {
-    await open();
-    expect(line(false, () => {}).text).toBe('Starts an agent on Laptop in Shop It cannot put this card off, close it or hide it. Pick a plan for tidying to write that here too.');
   });
 
   it('never starts one through the t3 command, for which a second try is a second agent', async () => {

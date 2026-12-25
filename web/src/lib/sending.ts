@@ -1,16 +1,14 @@
 import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResult } from './api';
-import { sayMoved } from './card-moves';
 import { askedOn } from './card-request';
 import { cardToast } from './cardToast';
 import type { Source } from './environments-api';
 import { isFinishedCard, quoted } from './finished-card';
 import { replyToFinished } from './found-workstreams-api';
 import { takeOverOldOutbox } from './old-outbox';
-import { change, LIMIT_MS, nextOf, NO_ASK, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
+import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
 import type { DashboardSnapshot, InboxCard } from './types';
 import { getRemainingDecisionItems } from './urgency';
-import { TOOL_NAMES } from './workstreams-words';
 
 /**
  * Brings the messages of `outgoing.ts` to the server, one card at a time and in their order, until T3 has them.
@@ -43,22 +41,8 @@ function leftOn(card: InboxCard | undefined): string | undefined {
   return card.request ? undefined : 'This card stays open.';
 }
 
-/** What became of the words besides what the app did with the card itself. */
-function besides({ messageId, snapshot }: CardReplyResult, card: InboxCard): string | undefined {
-  if (messageId) return card.request ? `An agent works on the rest, on ${card.request.machine} in ${card.request.project}.` : 'An agent works on the rest.';
-  const ids = card.kind === 'tracker_triage' ? card.metadata.trackerItemIds : null;
-  const tools = Array.isArray(ids) ? new Set(snapshot.trackers.filter(({ id }) => ids.includes(id)).map(({ source }) => TOOL_NAMES[source])) : [];
-  const names = [...tools].join(' and ');
-  return names && `The tasks stay as they are in ${names}.`;
-}
-
 function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResult): void {
   const { cards } = result.snapshot;
-  const card = cards.find(({ id }) => id === message.cardId);
-  if (result.moved && card) {
-    sayMoved(card, result.moved, result.snapshot, (snapshot) => onSnapshot?.(snapshot), besides(result, card));
-    return;
-  }
   // After midnight the tasks and their agent are on the card of the next day too, and the one that has closed still names them.
   const its = cards.filter(({ request }) => request?.press === message.id);
   const started = its.find(({ status }) => status === 'open') ?? its[0];
@@ -67,6 +51,7 @@ function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResul
     cardToast.success('An agent works on it', { ...about(message, `On ${machine}, in ${project}.`), cardId: started.id });
     return;
   }
+  const card = cards.find(({ id }) => id === message.cardId);
   const answers = message.request.to === 'decide' ? message.request.options.decisions.length : 0;
   const what = answers === 0 ? 'Reply sent' : answers === 1 ? 'Answer sent' : `${answers} answers sent`;
   cardToast.success(message.machine ? `${what} to ${message.machine}` : what, about(message, leftOn(card)));
@@ -76,8 +61,8 @@ function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResul
 }
 
 function sayStopped(message: Outgoing, status: number): void {
-  // On a card that asks nothing they reply to nobody.
-  const what = message.ask === NO_ASK ? 'Your words' : 'Your reply';
+  // The first words on a card reply to nobody.
+  const what = message.request.to === 'reply' && message.request.options.start ? 'Your words' : 'Your reply';
   const became = message.mayHaveArrived ? 'may have arrived' : what === 'Your words' ? 'were not sent' : 'was not sent';
   cardToast.error(`${what} ${became}`, about(message, message.reason));
   // The card is no longer what the person answered, so the page shows what it says now.

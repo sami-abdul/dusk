@@ -70,14 +70,6 @@ describe('the news of it', () => {
     expect(answeredSince(state(open), state(pressed), none)).toEqual([]);
   });
 
-  it('is told of a question too that stood in the card of its agent, with that card', () => {
-    const question = { ...open, id: 'ask-1' };
-    const card = { ...open, request: { state: 'asks', ask: question } } as unknown as InboxCard;
-    const now = { syncedAt: AT, cards: [{ ...open, request: { state: 'working' } }, { ...closed, id: 'ask-1' }] } as unknown as DashboardSnapshot;
-    expect(answeredSince(state(card), now, none)).toEqual([{ card: question, now: { ...closed, id: 'ask-1' }, words: 'accept on all', inside: card }]);
-    expect(answeredSince(now, now, none)).toEqual([]);
-  });
-
   it('is not told by a window that slept, but always of a card that stayed for somebody', () => {
     const later = state(closed, '2026-12-24T10:20:00.000Z');
     expect(answeredSince(state(open), later, none)).toEqual([]);

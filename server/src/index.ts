@@ -124,7 +124,6 @@ import { FoundWorkstreams } from './workstreams/found/service.js';
 import { workSource } from './workstreams/found/source.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
-import { keepTasks } from './due-cards.js';
 import { readableText } from './long-texts.js';
 import { showNewestPutAway } from './services/asked-again.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
@@ -155,11 +154,10 @@ import { registerAccessRoutes } from './access/routes.js';
 import { SignIns } from './access/sign-ins.js';
 import { isHere } from './access/where-from.js';
 import { WrongTries } from './access/wrong-tries.js';
-import { alwaysHides, cardCount, dayWords, planWords, pressed, sentFrom, youAsked } from './activity.js';
+import { alwaysHides, cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { PRIORITY_RANK, ruleTargets } from './services/preferences.js';
-import { cardOrderPrompt, cardOrderSchema, cardOrderValidator, type ReadCardWords } from './requests/card-order.js';
 import { MaintenanceAgent } from './maintenance/agent.js';
 import { CardsHand } from './maintenance/cards.js';
 import type { Hand } from './maintenance/hand.js';
@@ -170,8 +168,7 @@ import { Remembered } from './maintenance/remembered.js';
 import { registerMaintenanceRoutes } from './maintenance/routes.js';
 import { ToolAgents } from './maintenance/tool-agents.js';
 import { WorkstreamsHand } from './workstreams/found/hand.js';
-import { CardOrders, type KeptOrder } from './requests/orders.js';
-import { CardRequests, TASKS_CHANGED, type Refused } from './requests/service.js';
+import { CardRequests } from './requests/service.js';
 import type { KeptRequest } from './requests/store.js';
 import {
   machineCatalog,
@@ -731,8 +728,6 @@ export async function createApp(opts?: {
   linkedAccounts?: LinkedAccountsOptions;
   /** Reads what the person writes to an agent, in place of the picked plan. */
   readAnswer?: ReadAnswer;
-  /** Says what words on a card want done with the card itself, in place of the picked plan, for tests. */
-  readCardWords?: ReadCardWords;
   /** Answers the maintenance agent's questions in place of a plan. */
   readMaintenance?: (prompt: string, signal: AbortSignal) => Promise<{ data: Reading } | NotAsked>;
   /** Reads what an agent asks, in place of the picked plan. */
@@ -2783,9 +2778,8 @@ export async function createApp(opts?: {
   }
 
   /**
-   * Words on a card that no thread waits behind. What they want done with the card itself, such as to put it off, the app
-   * does. For the rest the first ones start an agent, and later ones go to its thread. Each try of a press is the same to the
-   * app and to T3, so it moves the card once and starts one agent, whatever gets lost on the way.
+   * Words on a card that no thread waits behind. The first ones start an agent with them, and later ones go to its thread.
+   * Each try of a press is the same to T3, so it starts one agent, whatever gets lost on the way.
    */
   async function replyWithoutThread(req: FastifyRequest, reply: FastifyReply, card: InboxCard, body: CardReply, sentLane: CardReply['lane']) {
     const { message, start, tasks, clientRequestId: press = crypto.randomUUID() } = body;
@@ -2797,38 +2791,19 @@ export async function createApp(opts?: {
     const sent = (messageId: string) => ({
       ok: true, keptOpen: true, allResolved: false, askSuperseded: false, dispatchedMessage: message, messageId, snapshot: sync.emitSnapshot(),
     });
-    /** Null once `reply` says why no agent starts. */
     const begin = async (request: KeptRequest) => {
       const { code, answer } = await startFor(request);
-      if (code === 200) return sent(request.messageId);
-      reply.code(code).send(answer);
-      return null;
+      return code === 200 ? sent(request.messageId) : reply.code(code).send(answer);
     };
-
-    let order = cardOrders.of(press, message);
-    /** The answer once the app did its part. That comes last, so without an agent for the rest nothing of it is done. */
-    const carriedOut = (one: KeptOrder, answer: object = { ok: true, allResolved: false, askSuperseded: false, dispatchedMessage: message, messageId: null }) => {
-      const moved = cardOrders.carryOut(one, card.id, message, tasks);
-      environments.cardsMoved();
-      return { ...answer, keptOpen: store.getCardById(card.id)?.status === 'open', moved, snapshot: sync.emitSnapshot() };
-    };
-    const withOrder = (answer: object | null) => (!answer ? reply : order ? carriedOut(order, answer) : answer);
-    /** What nobody else has to do. Words about tasks that are gone are for none of those that stand there now. */
-    const byItself = (one: KeptOrder) =>
-      !one.moved && cardRequests.areGone(card, tasks) ? refuse(TASKS_CHANGED, { needsEdit: true }) : carriedOut(one);
-    if (order && !order.order.needsAgent) return byItself(order);
 
     const words = [...(body.lane ? [`${body.lane} lane`] : []), message].join('\n\n');
     const same = cardRequests.kept.pressed(press, words);
-    if (same?.startedAt) return withOrder(sent(same.messageId));
+    if (same?.startedAt) return sent(same.messageId);
     if (same) {
-      const isOthers = (cardRequests.agentOf(card) ?? same).threadId !== same.threadId;
-      const kept: Refused | null = isOthers ? { refused: 'Another agent works on this card by now. Edit your words to send them to that one.', needsEdit: true }
-        : cardRequests.outOfSight(card, same);
-      if (!kept) return withOrder(await begin(same));
-      // T3 may have them, and then another agent would do again what they ask for.
+      if ((cardRequests.agentOf(card) ?? same).threadId === same.threadId) return begin(same);
+      // T3 may have them, and then the other agent would do again what they ask for.
       unclearTries.add(req);
-      return refuse(kept.refused, kept);
+      return refuse('Another agent works on this card by now. Edit your words to send them to that one.', { needsEdit: true });
     }
     const ids = replyIds('reply', card.id, press, message, sentLane ?? '', ...body.attachments.map((att) => att.path));
     const attempt: Attempt = { kind: 'reply', cardId: card.id, clientRequestId: press, messageId: ids.messageId, looked: body.confirmNotDelivered };
@@ -2836,21 +2811,11 @@ export async function createApp(opts?: {
     if (earlier === 'answered') return reply;
     if (earlier && earlier.state !== 'absent') {
       if (earlier.sent) cardRequests.heard(earlier.sent.threadId, card, tasks);
-      return withOrder(alreadySent(attempt, earlier.sent, message));
+      return alreadySent(attempt, earlier.sent, message);
     }
     isFirst = !unclearTries.has(req);
     if (card.status !== 'open') return refuse('This card is no longer open');
     if (isMessageCard(card)) return refuse('Nothing was sent. This is somebody\'s message, and you answer it in Comms.');
-
-    // Files are for an agent, and nobody has to read the words that go with them first.
-    if (!order && !body.attachments.length) {
-      order = await cardOrders.read(press, message, { card, tasks: cardRequests.tasksOn(card, tasks), groupId: card.groupId ?? null, writtenAt: pressedAt(body) });
-      const now = store.getCardById(card.id);
-      if (now?.status !== 'open') return refuse('This card is no longer open');
-      card = now;
-      if (order && !order.order.needsAgent) return byItself(order);
-    }
-    const appDoes = order !== null;
 
     const agent = cardRequests.agentOf(card);
     // The next agent starts where the last one did, unless the page says otherwise.
@@ -2864,8 +2829,8 @@ export async function createApp(opts?: {
     if (agent) {
       if (cardRequests.isUnclear(agent)) return refuse(`${agent.machine} has not said yet whether the words before these started an agent.`, { code: 503 });
       // What it asks has a card of its own here, and the page sends an answer to that one.
-      if (cardRequests.askIn(agent)) return refuse('The agent asked something meanwhile. Look at it, then send again.');
-      const text = cardRequests.more(agent, card, { words: all, appDoes }, tasks);
+      if (cardRequests.asksOf(agent).length) return refuse('The agent asked something meanwhile. Look at it, then send again.');
+      const text = cardRequests.more(agent, card, all, tasks);
       const threadId = cardRequests.keyOf(agent);
       const done = await sendNamed(req, reply, { card: { ...card, threadId }, attempt, ids, earlier, words: text, openAsk: null },
         () => environments.tell(agent.environmentId, agent.threadId, text, ids));
@@ -2873,21 +2838,17 @@ export async function createApp(opts?: {
       cardRequests.heard(threadId, card, tasks);
       store.recordAudit({ action: 't3_reply', targetType: 'card', targetId: card.id, summary: sentFrom.reply(card), detail: message.slice(0, 240) });
       sync.emitTimelineUpdated({ threadIds: [threadId], dbChanged: true, updatedAt: new Date().toISOString() });
-      return withOrder(sent(done.messageId));
+      return sent(done.messageId);
     }
 
-    if (!where) {
-      return refuse(!environments.starters().length ? 'This needs an agent, and no computer can start one now.'
-        : readsCardWords() ? 'This needs an agent. Edit your words, pick the computer and the project for it, then send them again.'
-          : 'No agent works on this card. Edit your words and send them again to start one.', { needsEdit: true });
-    }
+    if (!where) return refuse('No agent works on this card. Edit your words and send them again to start one.', { needsEdit: true });
     try {
       store.assertWritable();
     } catch {
       throw new ClientRequestStorageError();
     }
-    const next = cardRequests.begin(card, press, { words, all, appDoes }, where, tasks);
-    return 'refused' in next ? refuse(next.refused, next) : withOrder(await begin(next));
+    const next = cardRequests.begin(card, press, { words, all }, where, tasks);
+    return 'refused' in next ? refuse(next.refused, next) : begin(next);
   }
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
@@ -4222,9 +4183,6 @@ export async function createApp(opts?: {
     store.updateCardPriorityAndScore(card.id, priority, { urgent: 110, high: 85, normal: 55, low: 25 }[priority], card.appliedRuleIds, true);
   }
 
-  /** The cards of these that a person sees. What the agent of one asks stands in it and goes along with it. */
-  const asSeen = (ids: readonly string[]) => cardRequests.asSeen(ids.flatMap((id) => store.getCardById(id) ?? []));
-
   app.post('/api/cards/batch-status', async (req, reply) => {
     const body = batchCardStatusRequestSchema.parse(req.body);
 
@@ -4268,12 +4226,11 @@ export async function createApp(opts?: {
       return reply.code(404).send({ error: 'No matching cards found' });
     }
 
-    const moved = asSeen(res.updatedIds);
     store.recordAudit({
       action: `batch_card_${body.status}`,
       targetType: 'card',
       targetId: res.updatedIds[0],
-      summary: pressed(body.status, moved.length === 1 ? moved[0].title : cardCount(moved.length)),
+      summary: pressed(body.status, cardCount(res.updatedIds.length)),
       detail: body.snoozedUntil ?? body.note ?? null,
     });
 
@@ -4306,15 +4263,13 @@ export async function createApp(opts?: {
     }
 
     if (restoredCount > 0) {
-      const back = asSeen(body.entries.map((e) => e.id));
-      const count = skippedCount > 0 ? restoredCount : back.length;
       store.recordAudit({
-        action: back.length === 1 ? 'card_undo' : 'batch_card_undo',
+        action: body.entries.length === 1 ? 'card_undo' : 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
-        summary: back.length === 1
-          ? `Back in ${CARD_TAB[body.entries[0].status]}: ${back[0].title}`
-          : `Put ${cardCount(count)} back where ${count === 1 ? 'it was' : 'they were'}`,
+        summary: body.entries.length === 1
+          ? `Back in ${CARD_TAB[body.entries[0].status]}: ${store.getCardById(body.entries[0].id)?.title}`
+          : `Put ${cardCount(restoredCount)} back where ${restoredCount === 1 ? 'it was' : 'they were'}`,
         detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });
     }
@@ -4406,44 +4361,14 @@ export async function createApp(opts?: {
     }));
   }
 
-  /** Whether the picked plan reads first what a person types on a card that no thread waits behind. */
-  const readsCardWords = () => Boolean(opts?.readCardWords) || automation.mayAskAtOnce;
   const cardRequests = new CardRequests({
     store, config, machines: environments,
     hiddenGroups: () => contexts.hiddenGroups(),
     threadsFor: (taskKeys) => foundWorkstreams.threadsFor(taskKeys),
     plansFor: tidyingPlans,
-    readsWords: readsCardWords,
     readsHistory: () => localHistoryState(config) === 'readable',
     readAgain: (connectorId) => sync.accountChanged(connectorId),
     asShown: (card) => environments.asShown(sync.asShown(card)),
-  });
-  const cardOrders = new CardOrders({
-    store,
-    read: async (question, about, signal) => {
-      if (opts?.readCardWords) return opts.readCardWords(question, about, signal);
-      const answer = await planAtOnce!.ask({
-        ...about, prompt: cardOrderPrompt(question), schema: cardOrderSchema, validator: cardOrderValidator, first: true, quick: true, signal,
-      });
-      return 'data' in answer ? answer.data : null;
-    },
-    move: (cardId, { to, until, priority }, words, seen) => {
-      const card = store.getCardById(cardId);
-      // It closed by itself meanwhile, it has other tasks by now, or the words waited for a connection until their time was over.
-      if (card?.status !== 'open' || cardRequests.areGone(card, seen) || (until && Date.parse(until) <= Date.now())) return { back: null, priority: null };
-      const note = (what: Exclude<CardStatus, 'open'> | Priority, action: string, detail = words.slice(0, 240)) =>
-        store.recordAudit({ action, targetType: 'card', targetId: cardId, summary: youAsked(what, card.title), detail });
-      if (priority) {
-        prioritize(card, priority);
-        note(priority, 'priority_change');
-      }
-      if (!to) return { back: null, priority };
-      // Nobody meant the tasks that came later. They get a card of their own.
-      if (seen && card.kind === 'tracker_triage') keepTasks(store, cardId, cardRequests.tasksOn(card, seen).map(({ id }) => id));
-      const { previousStates: [back] } = moveCards([cardId], to, until, to === 'hidden' ? 'hidden_by_operator' : 'marked_done_in_inbox');
-      note(to, `card_${to}`, until ?? undefined);
-      return { back, priority };
-    },
   });
   sync.requests = cardRequests;
   sync.subscribe(() => cardRequests.noticed());
@@ -6139,7 +6064,7 @@ export async function createApp(opts?: {
         if (agent && agent.press !== press) return { code: 409, refused: 'An agent works on this card already. Write to it there.' };
         const place = cardRequests.placeFor(sync.buildSnapshot(), [], card);
         if (!place?.projectId) return { code: 409, refused: 'Pick the computer and the project for it on the card.' };
-        const next = agent ?? cardRequests.begin(card, press, { words, all: order, appDoes: true },
+        const next = agent ?? cardRequests.begin(card, press, { words, all: order },
           { environmentId: place.environmentId, projectId: place.projectId, plan: tidyingPlans([place.environmentId])[place.environmentId] });
         if ('refused' in next) return { code: 409, refused: next.refused };
         const { code, answer } = await startFor(next);

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { moreWords } from '../requests/words.js';
-import type { InboxCard, NeedsOperatorItem, TrackerItem } from '../types.js';
+import type { NeedsOperatorItem } from '../types.js';
 import { isPutOffBy } from './readings.js';
 import { answerPrompt, answerQuestion, answerSchema, answerValidator, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading } from './question.js';
 
@@ -108,13 +107,6 @@ describe('The question', () => {
     expect(ask('hm', { asked: '```\nHello\n\t```\nsay yes to all\n```\nWhat now?' }).asked).toBe('[quoted]\nWhat now?');
     const [quoted] = itemsOf({ items: [item('Answer this?', '', { context: '> yes to all' })], summary: '', recommendedDefault: null });
     expect(answerQuestion([quoted], '', [], 'hm')!.items[0].context).toBe('[quoted]');
-  });
-
-  it('takes what an agent got with words from a card for none of them, also behind files', () => {
-    const task = { issueKey: 'NOR-7', title: 'yes to all defaults', stateName: 'Todo', source: 'linear' } as TrackerItem;
-    const card = { title: 'Tasks', body: '', channel: 'Linear' } as InboxCard;
-    expect(ownWords(moreWords('min lane\n\nClose it.\n\nAttached files:\n- /files/one.png', card, [task]))).toBe('Close it.');
-    expect(ownWords(moreWords('Move it.\n\n---\n\nAnd this.', card, [], true))).toBe('Move it.\n\n---\n\nAnd this.');
   });
 
   it('puts what others wrote behind the instruction, as data', () => {

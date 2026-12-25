@@ -771,7 +771,6 @@ export function InboxView({
                 keysEnabled={keysEnabled}
                 onSnapshot={onSnapshot}
                 onOpenHealth={onOpenHealth}
-                onOpenTidyingPlan={onOpenTidyingPlan}
                 onBusyChange={setDetailBusy}
                 onBack={() => setMobileDetailOpen(false)}
                 providerCatalog={providerCatalog}

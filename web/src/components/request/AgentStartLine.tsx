@@ -28,20 +28,19 @@ function InlineSelect({ label, shown, value, onPick, children }: {
 }
 
 /** Says above the reply box where the words start an agent, and lets the person change it. */
-export function AgentStartLine({ at, files, onPickPlan }: { at: AgentStartChoice; files: boolean; onPickPlan?: () => void }) {
-  const { places, place, project, isRead } = at;
+export function AgentStartLine({ at, files }: { at: AgentStartChoice; files: boolean }) {
+  const { places, place, project } = at;
   if (places.every(({ closed }) => closed)) {
     return (
       <p data-agent-start="none" className={LINE}>
         {places.length === 1 ? places[0].closed!.line : 'No connected computer can start an agent now.'}{' '}
-        {isRead && 'You can still write when to show this again, or to close or hide it. '}
         <a className="text-brand-ink" href="?view=settings&tab=connections">Open Connections</a>
       </p>
     );
   }
   return (
     <div data-agent-start className={cn(LINE, 'flex flex-wrap items-center gap-x-1.5 gap-y-1')}>
-      <span>{isRead ? 'If this needs an agent, it starts on' : 'Starts an agent on'}</span>
+      <span>Starts an agent on</span>
       {places.length > 1 || !place ? (
         <InlineSelect label="Computer" shown={place?.name ?? 'Pick a computer'} value={place?.id ?? ''} onPick={at.pickMachine}>
           {!place && <option value="" disabled>Pick a computer</option>}
@@ -63,11 +62,6 @@ export function AgentStartLine({ at, files, onPickPlan }: { at: AgentStartChoice
         </>
       )}
       {place?.closed && <span className="basis-full text-[var(--u-high-ink)]">{place.closed.line}</span>}
-      {!isRead && onPickPlan && (
-        <span className="basis-full">
-          It cannot put this card off, close it or hide it. <button type="button" className="text-brand-ink pointer-coarse:py-2" onClick={onPickPlan}>Pick a plan for tidying</button> to write that here too.
-        </span>
-      )}
     </div>
   );
 }

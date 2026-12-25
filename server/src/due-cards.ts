@@ -41,13 +41,6 @@ function describe(ids: readonly string[], stored: Tasks, card: InboxCard, other?
   return ids.flatMap((id) => (isOver ? written.get(id) ?? stored.get(id) : stored.get(id) ?? written.get(id)) ?? []);
 }
 
-/** Leaves only these tasks on a card. The others get one of their own with the next look at what is due. */
-export function keepTasks(store: Store, id: string, ids: readonly string[]): void {
-  const card = store.listDueCards().find((one) => one.id === id);
-  if (!card || card.taskIds.every((one) => ids.includes(one))) return;
-  store.listDueTasks(id, placeOf(card), ids, describe(ids, tasksOf(store), store.getCardById(id)!));
-}
-
 /**
  * Has each card list the tasks of one tracker and one group, and stand in that group. One with tasks of several is dealt
  * out, and each part stays what the card was: open, closed, hidden or put off. The open cards of a day that are then for

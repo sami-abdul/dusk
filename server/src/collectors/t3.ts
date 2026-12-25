@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { requestParts } from '@dusk/shared/card-requests';
 import { askedWords } from '@dusk/shared/decisions';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { movesAway } from '@dusk/shared/moves';
@@ -5409,14 +5408,9 @@ interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
   const {
-    threadId, dispatches, storedCards, answers, waiting = [], workspace = '', doneRuleFrom = Infinity, nameDrafts = draftNames(args.threadId),
+    threadId, messages, dispatches, storedCards, answers, waiting = [], workspace = '', doneRuleFrom = Infinity, nameDrafts = draftNames(args.threadId),
   } = args;
   const threadTitle = args.threadTitle ?? threadId;
-  // What an agent gets with words from a card, such as the titles of tasks, is none of the person's words.
-  const messages = args.messages.map((one) => {
-    const parts = one.role === 'user' && one.text ? requestParts(one.text) : null;
-    return parts ? { ...one, text: parts.words } : one;
-  });
 
   const operatorTurn = (i: number) =>
     messages[i].role === 'user' &&
