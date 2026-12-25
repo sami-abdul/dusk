@@ -18,6 +18,7 @@ import {
   hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
   isPending,
+  isRowAskStale,
   isRowDefaultStale,
   isRowDraftStale,
   outcomeWords,
@@ -42,6 +43,7 @@ import {
   withoutSent,
   withOpenTexts,
   type DecisionDraft,
+  type RowDraft,
 } from '../logic';
 
 const item = (ask: string, extra: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem => ({
@@ -97,7 +99,6 @@ describe('row models', () => {
     ['wait, because a sent message cannot be taken back', 'Your default is fine: wait, because a sent message cannot be taken back. Leave it so and ask again only when something changes.'],
     ['Wait. The domain cannot be returned.', 'Your default is fine: Wait. The domain cannot be returned. Leave it so and ask again only when something changes.'],
     ['wait', 'Your default is fine: wait. Leave it so and ask again only when something changes.'],
-    ['none', 'Your default is fine: none. Leave it so and ask again only when something changes.'],
     // These do something later, so the agent goes on with its own words.
     ['wait until 18:00, then use the small plan', 'Go with your default: wait until 18:00, then use the small plan'],
     ['use the defaults above', 'Go with your default: use the defaults above'],
@@ -115,6 +116,9 @@ describe('row models', () => {
 
   it.each([
     [undefined, 'The agent waits for your answer.'],
+    ['none', 'The agent waits for your answer.'],
+    ['None.', 'The agent waits for your answer.'],
+    ['nothing', 'The agent waits for your answer.'],
     ['n/a', 'The agent waits for your answer.'],
     ['TBD', 'The agent waits for your answer.'],
     ['no default, because a sent message cannot be taken back', 'The agent waits for your answer: a sent message cannot be taken back.'],
@@ -127,11 +131,25 @@ describe('row models', () => {
     expect(labels(row)).toEqual(['Approve', 'Answer', 'Not now']);
   });
 
+  it('offers no "Approve default" when an open or choice question says Default: none', () => {
+    const [open, choice, yesNo] = buildRowModels(card([
+      waits('What is the one thing the January newsletter should announce?', 'none'),
+      waits('Keep the long page or the short one?', 'None.'),
+      waits('Keep the new gallery?', 'none'),
+    ]));
+    expect(proposalLine(open)).toEqual({ lead: 'The agent waits for your answer.', text: null });
+    expect(proposalLine(choice)).toEqual({ lead: 'The agent waits for your answer.', text: null });
+    expect(proposalLine(yesNo)).toEqual({ lead: 'The agent waits for your answer.', text: null });
+    expect(labels(open)).toEqual(['Answer', 'Not now']);
+    expect(labels(choice)).toEqual(['Answer', 'Not now']);
+    expect(labels(yesNo)).toEqual(['Approve', 'Answer', 'Not now']);
+  });
+
   it('has "Approve default" first on each of several questions, also where the default is to wait', () => {
     const shop = card([
       item('Which banner goes up?', { defaultAction: 'Use the winter one' }),
       waits('Which three texts go live? Reply "accept A, B and C", or "no" to any one.', 'wait, because a text on the page is seen at once'),
-      waits('Change the price rule? Reply "change it" or "no change".', 'none'),
+      waits('Change the price rule? Reply "change it" or "no change".', 'no change'),
       item('Which day for the photos?', { defaultAction: 'Use Monday' }),
       waits('Who writes the newsletter?', 'none, I wait for a name from you'),
     ]);
@@ -142,7 +160,7 @@ describe('row models', () => {
     expect(previewReply(rows, selections)).toBe([
       '1. Default: Use the winter one',
       'Item 2: your default is fine: wait, because a text on the page is seen at once. Leave it so and ask again only when something changes.',
-      'Item 3: your default is fine: none. Leave it so and ask again only when something changes.',
+      'Item 3: your default is fine: no change. Leave it so and ask again only when something changes.',
       '4. Default: Use Monday',
       'Item 5: your default is fine: none, I wait for a name from you. Leave it so and ask again only when something changes.',
     ].join('\n'));
@@ -182,7 +200,7 @@ describe('row models', () => {
     const rows = buildRowModels(card([
       waits('Merge pull request 214?', 'wait until Friday, then I send the email to Dana'),
       item('Approve the plan I outlined above.', { defaultAction: 'Proceed' }),
-      waits('Which day for the photos?', 'none'),
+      waits('Which day for the photos?', 'wait'),
     ]));
     expect(rows.map(labels)).toEqual([
       ['Approve default', 'Go ahead', 'Something else', 'Not now'], ['Approve default', 'Something else', 'Not now'], ['Approve default', 'Answer', 'Not now'],
@@ -240,7 +258,7 @@ describe('row models', () => {
     'do not proceed', 'nothing', 'n/a', 'I’ll wait for you.',
   ])('takes %s for no step, even on a cached reversible row, and drops stale approvals', (defaultAction) => {
     const rows = buildRowModels(card([item('Who is on call?', { defaultAction })]));
-    const none = /^(?:no default|n\/a)/.test(defaultAction);
+    const none = /^(?:none|nothing|no default|n\/a)$|^(?:no default|n\/a)/.test(defaultAction);
     expect(rows[0]).toMatchObject({ hasDefault: false, reversible: false, defaultAction: '', safe: !none });
     expect(choicesFor(rows[0])).toEqual(none ? ['override', 'hold'] : ['default', 'override', 'hold']);
     expect(buildSelections(rows, { ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } } }).selections).toEqual([]);
@@ -1171,5 +1189,58 @@ describe('a question that the plan read', () => {
     expect(selections).toMatchObject([{ index: 1, choice: 'hold', until }]);
     const refused = reconcileDecisionDraftAfterConflict({ currentDraft: emptyDraft('msg_1'), submittedDecisions: selections, refreshedCard: { ...card(items), status: 'open' } });
     expect(refused.rows[1]).toMatchObject({ choice: 'hold', until });
+  });
+
+  it('keeps a typed answer or chosen default unstale when display links toggle while sourceHash matches, and marks stale when sourceHash changes', () => {
+    const hash1 = 'raw-item-hash-1';
+    const hash2 = 'raw-item-hash-2';
+    const restoredItem = {
+      ...item('Review [LFG-2](https://linear.app/acme/issue/LFG-2/align-footer)?', {
+        defaultAction: 'Ship [LFG-2](https://linear.app/acme/issue/LFG-2/align-footer)',
+      }),
+      hasDefault: true,
+      reversible: true,
+      sourceHash: hash1,
+    };
+    const fallbackItem = {
+      ...item('Review LFG-2?', { defaultAction: 'Ship LFG-2' }),
+      hasDefault: true,
+      reversible: true,
+      sourceHash: hash1,
+    };
+    const [restoredRow] = buildRowModels(card([restoredItem]));
+    const [fallbackRow] = buildRowModels(card([fallbackItem]));
+
+    const typedEntry: RowDraft = {
+      choice: 'override',
+      text: 'Hold until Friday',
+      baseAnsweredAt: null,
+      baseAsk: restoredRow.ask,
+      baseContext: '',
+      baseSourceHash: hash1,
+    };
+    expect(rowDraftStaleReason(fallbackRow, typedEntry, false)).toBeNull();
+    expect(isRowAskStale(fallbackRow, typedEntry, false)).toBe(false);
+
+    const defaultEntry: RowDraft = {
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseAsk: restoredRow.ask,
+      baseContext: '',
+      baseDefaultAction: restoredRow.defaultAction,
+      baseSourceHash: hash1,
+    };
+    expect(rowDraftStaleReason(fallbackRow, defaultEntry, false)).toBeNull();
+    expect(isRowDefaultStale(fallbackRow, defaultEntry)).toBe(false);
+
+    // Persisting and reloading keeps baseSourceHash intact.
+    const stored = parseStoredDraft(storedDraft({ ...emptyDraft('msg_1'), rows: { 0: typedEntry } }, [restoredItem]), 'msg_1');
+    expect(stored.rows['0']?.baseSourceHash).toBe(hash1);
+
+    // A genuine item edit changes sourceHash and marks the draft stale.
+    const [changedRow] = buildRowModels(card([{ ...fallbackItem, sourceHash: hash2 }]));
+    expect(rowDraftStaleReason(changedRow, typedEntry, false)).toBe('ask_changed');
+    expect(selectionFor(changedRow, 'override', { ...emptyDraft('msg_1'), rows: { 0: typedEntry } }).expectedItemHash).toBe(hash1);
   });
 });

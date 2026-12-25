@@ -117,6 +117,34 @@ describe('Send', () => {
     expect([outgoing(), box(), pane.reply.lane]).toEqual([[], { note: 'Red', choices: [] }, 'max']);
   });
 
+  it('sends expectedItemHashes and expectedTextHash from raw source hashes when links were cleaned for display', async () => {
+    const rawHash = 'a'.repeat(64);
+    const cleaned = here({
+      body: 'Approve LFG-1?',
+      items: [{
+        ask: 'Approve LFG-1?', defaultAction: 'Ship LFG-1', hasDefault: true, reversible: true,
+        deadlinePkt: null, sourceHash: '0123456789abcdef',
+      }],
+      metadata: { sourceTextHash: rawHash },
+    });
+    await show(cleaned);
+    await write('Go ahead.');
+    await press();
+    expect(outgoing()).toMatchObject([{
+      request: {
+        to: 'reply',
+        message: 'Go ahead.',
+        options: {
+          expectedAskMessageId: 'ask-1',
+          expectedTextHash: rawHash,
+          expectedItemHashes: ['0123456789abcdef'],
+          markDone: true,
+        },
+      },
+    }]);
+    expect((outgoing()[0].request.options as Record<string, unknown>).expectedItems).toBeUndefined();
+  });
+
   it('tells an agent what to change about its finished work, and Edit brings that back as long as nothing newer is finished', async () => {
     const flow = piece('flow', 'The booking flow', { threadId: 'thread-1', link: 't3-thread://v2/laptop/thread-1' });
     const shown = finishedCard(flow, 'north', 'studio');
