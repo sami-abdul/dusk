@@ -19,6 +19,8 @@ export interface BeforeClosing {
   note: string;
   status: 'open' | 'snoozed';
   snoozedUntil: string | null;
+  /** The message that answered its ask, as far as T3 shows it. */
+  by?: string | null;
 }
 
 /** How a card was before its thread closed it, or null when a person closed it, before or since. */

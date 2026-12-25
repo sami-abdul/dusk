@@ -3,11 +3,18 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashReplyText, matchDispatchedReplies } from '../collectors/t3.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
-import { replyIds } from '../t3-host/reply-ids.js';
+import { askOfReply, forAsk, isSameReply, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
 import { at, cleanUp, command, fakeT3, folder, later, NEEDS, pair, start, startInbox, type FakeT3 } from './fixtures/one-thread.js';
 
-afterEach(cleanUp);
+/** Whether answers go out as in the version before this one, which did not put their ask into their ID. */
+const older = vi.hoisted(() => ({ is: false }));
+vi.mock('../t3-host/reply-ids.js', async (original) => {
+  const now = await original<typeof import('../t3-host/reply-ids.js')>();
+  return { ...now, forAsk: (...args: Parameters<typeof now.forAsk>) => (older.is ? args[0] : now.forAsk(...args)) };
+});
+
+afterEach(async () => { older.is = false; await cleanUp(); });
 
 /** The card this device's reader files for the thread's ask. */
 const filed = (t3: FakeT3, over: Partial<InboxCard> = {}): never => ({
@@ -329,6 +336,57 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(later.store.getCardById(card.id)?.status).toBe('done');
   });
 
+  const ANSWERS = [
+    ['in words', 'reply', { message: 'Use blue', clientRequestId: 'r-1' }],
+    ['by a button', 'decide', { decisions: [{ index: 0, choice: 'default', expectedAsk: 'Pick a colour' }], clientRequestId: 'd-1' }],
+    ['with the default', 'take-default', {}],
+  ] as const;
+  const COLOUR = { items: [item('Pick a colour', 'blue')], recommendedDefault: '1. blue', reversibleDefault: true };
+
+  it.each(ANSWERS)('is found again after an update, when the version before it had sent the answer %s', async (_how, way, payload) => {
+    for (const next of ['answer lost', 'command lost'] as const) {
+      const { t3, inbox, card } = await laptop(COLOUR);
+      const send = (one: typeof inbox) => one.post(`/api/cards/${card.id}/${way}`, { ...payload, expectedAskMessageId: card.askMessageId });
+      older.is = true;
+      t3.state.next = next;
+      expect(await send(inbox)).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+      const [{ replyId }] = inbox.store.getRecentDispatchedReplies(null, 'thread-1').get('thread-1')!;
+      expect(askOfReply(replyId!, [card.askMessageId])).toBeUndefined();
+      await inbox.close();
+      older.is = false;
+      const later = await startInbox(t3, { own: true, dbPath: inbox.dbPath });
+      expect(await send(later)).toMatchObject({ status: 200, ok: true, askSuperseded: false });
+      expect(later.store.getCardById(card.id)?.status).toBe('done');
+      expect(await send(later)).toMatchObject({ status: 200, ok: true });
+      expect([t3.answers().length, t3.answerIds()]).toEqual([1, [replyId]]);
+      expect(later.store.getRecentDispatchedReplies(null, 'thread-1').get('thread-1')).toHaveLength(1);
+    }
+  });
+
+  it('is found again after an update also when the card shows another ask by then', async () => {
+    const { t3, inbox, card, reply } = await laptop();
+    older.is = true;
+    t3.state.next = 'answer lost';
+    await reply('Use blue', 'r-1');
+    await inbox.online();
+    older.is = false;
+    const again = t3.agent(NEEDS('Pick a colour'));
+    inbox.store.upsertCard(filed(t3, { askMessageId: again, fingerprint: card.fingerprint, askCreatedAt: at(9) }));
+    // A page that says nothing of the ask it saw.
+    expect(await reply('Use blue', 'r-1', { expectedAskMessageId: undefined })).toMatchObject({ status: 200, ok: true, askSuperseded: true });
+    expect(inbox.store.getCardById(card.id)).toMatchObject({ status: 'open', askMessageId: again });
+    expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it.each(ANSWERS)('says in its ID in T3 which ask it is for: %s', async (_how, way, payload) => {
+    for (const expectedAskMessageId of [true, false]) {
+      const { t3, inbox, card } = await laptop(COLOUR);
+      expect(await inbox.post(`/api/cards/${card.id}/${way}`, { ...payload, ...(expectedAskMessageId ? { expectedAskMessageId: card.askMessageId } : {}) }))
+        .toMatchObject({ status: 200, ok: true });
+      expect(t3.answerIds().map((id) => askOfReply(id, ['another', card.askMessageId]))).toEqual([t3.askId]);
+    }
+  });
+
   it('takes a second press of a default for the first one', async () => {
     const { t3, inbox, card, status } = await laptop({
       items: [item('Pick a colour', 'blue'), item('Pick a size', 'large')], recommendedDefault: '1. blue | 2. large', reversibleDefault: true });
@@ -401,7 +459,7 @@ describe('An answer to a card of this device is one message in T3', () => {
 
   it('takes no default that changed while T3 was asked about the first try', async () => {
     for (const [next, answer, said] of [
-      ['command lost', { status: 409, mayHaveArrived: true, error: expect.stringContaining('The ask changed') }, []],
+      ['command lost', { status: 409, mayHaveArrived: true, error: expect.stringContaining('This question changed') }, []],
       ['answer lost', { status: 200, ok: true, askSuperseded: true }, ['Go with your default: use blue']],
     ] as const) {
       const { t3, inbox, card, status } = await laptop({ recommendedDefault: 'use blue', reversibleDefault: true });
@@ -569,6 +627,19 @@ describe('Which message in T3 is ours', () => {
       replyIds('reply', 'card-1', 'r-2', 'OK', ''), replyIds('decide', 'card-1', 'r-1', 'OK', '')];
     const all = [ids, ...others].flatMap(({ commandId, messageId }) => [commandId, messageId]);
     expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('names its ask in the ID of the message alone, and no ID that T3 makes does so', () => {
+    const ids = replyIds('reply', 'card-1', 'r-1', 'OK', '');
+    const named = forAsk(ids, 'ask-1');
+    expect(named.commandId).toBe(ids.commandId);
+    expect(named.messageId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-b[0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect([isSameReply(named.messageId, ids.messageId), isSameReply(named.messageId, forAsk(replyIds('reply', 'card-1', 'r-2', 'OK', ''), 'ask-1').messageId)])
+      .toEqual([true, false]);
+    expect(askOfReply(named.messageId, ['ask-2', null, 'ask-1'])).toBe('ask-1');
+    expect(askOfReply(named.messageId, ['ask-2', null])).toBeNull();
+    // An answer from the version before this one, and what T3 calls a message that somebody types there.
+    for (const id of [ids.messageId, named.messageId.slice(0, 14) + '4' + named.messageId.slice(15), 'm-1']) expect(askOfReply(id, ['ask-1'])).toBeUndefined();
   });
 
   it('never takes words the person typed in T3 for a reply of ours that says the same', () => {

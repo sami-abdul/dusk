@@ -192,7 +192,7 @@ export class LinkedDrafts {
       return card ? [card] : [];
     };
     const isAsked = (messageId: string | null) => cardsOf(messageId).length > 0;
-    const said = evaluateT3ThreadAsks({ threadId, messages, dispatches: notes, ...reading,
+    const said = evaluateT3ThreadAsks({ threadId, threadTitle: row.title, messages, dispatches: notes, ...reading,
       storedCards: [...new Set([...unread].map((d) => d.sourceMessageId))].flatMap(cardsOf) });
     // The evaluator knows the questions in closing lines, and not those in plain words.
     const inPlainWords = begun.flatMap(({ id, plain }, msgIdx) => (plain ? { messageId: id, msgIdx, ask: plain.ask } : []));

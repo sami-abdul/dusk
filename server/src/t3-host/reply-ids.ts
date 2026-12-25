@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { keeping } from '../long-texts.js';
 
 /** What one reply is called in T3: the command, which T3 takes once, and the message it writes. */
 export interface ReplyIds {
@@ -29,4 +30,31 @@ export function replyIds(...parts: string[]): ReplyIds {
 export function startIds(...press: string[]): StartIds {
   const parts = ['start', ...press];
   return { ...replyIds(...parts), threadId: uuid('thread', parts) };
+}
+
+/** How an ID of ours begins. What an answer says of its ask stands after that. */
+const OWN = 19;
+/** The ID of an answer that names its ask has a `b` where all others of ours have an `a`, and the ask at its end. T3 makes none like it. */
+const NAMING = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-b[0-9a-f]{3}-([0-9a-f]{12})$/;
+const markOf = keeping((askId) => createHash('sha256').update(askId).digest('hex').slice(0, 12));
+
+/**
+ * The same reply with the ask that it answers in the ID of its message. The inbox on another computer reads the same thread and
+ * knows by it which ask was answered. `askId` is what T3 calls the message that asks, so it is the same on every computer.
+ */
+export const forAsk = (ids: ReplyIds, askId: string): ReplyIds =>
+  ({ ...ids, messageId: `${ids.messageId.slice(0, OWN)}b${ids.messageId.slice(OWN + 1, -12)}${markOf(askId)}` });
+
+/** Whether two IDs are of the same reply, whatever they say of its ask. */
+export const isSameReply = (one: string, other: string): boolean => one.slice(0, OWN) === other.slice(0, OWN);
+
+/**
+ * Which of these asks an answer is for, as its ID says. Null: another one, which is none of these. Undefined: the ID says nothing of
+ * it, as with all that a person types in T3, and with what the `t3` command or an inbox from before this version sends.
+ */
+export function askOfReply(messageId: string, askIds: Iterable<string | null | undefined>): string | null | undefined {
+  const mark = NAMING.exec(messageId)?.[1];
+  if (!mark) return undefined;
+  for (const askId of askIds) if (askId && markOf(askId) === mark) return askId;
+  return null;
 }

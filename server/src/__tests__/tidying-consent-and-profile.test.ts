@@ -105,6 +105,22 @@ describe('tidying waits for the person to pick a plan', () => {
     expect(automation.settings.suggestedPlan).toBeNull();
     expect(await automation.choosePlan()).toEqual({ provider: 'codex-main', model: 'gpt-mini', effort: null });
   });
+
+  it('puts an easy question to the picked model at its low level, where it has one', async () => {
+    const claude = entry('claude-main', 'claudeAgent', 'small-haiku');
+    claude.models[0].options = [{ id: 'effort', label: 'Effort', defaultValue: 'medium', values: ['low', 'medium'].map((value) => ({ value, label: value })) }] as never;
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [claude, entry('codex-main', 'codex', 'gpt-mini')] }),
+      t3Limits: async () => [limits('claude-main', 20), limits('codex-main', 20)], listSubscriptions: () => [], problem: () => null, t3TtlMs: 0,
+    });
+    const automation = new AutomationService(new Store(':memory:'), config(), () => ({}) as never, planner);
+    const pick = (plan: object) => automation.update({ enabled: true, ...plan }, { profile: t3ProfileOnDisk(config()) });
+    const effort = async (quick?: boolean) => ((await automation.planAtOnce({ workspace: 'general' }, undefined, quick)) as { plan?: { effort: string | null } }).plan?.effort;
+    pick({ provider: 'claude-main', model: 'small-haiku', effort: 'medium' });
+    expect([await effort(true), await effort()]).toEqual(['low', 'medium']);
+    pick({ provider: 'codex-main', model: 'gpt-mini', effort: null });
+    expect([await effort(true), await effort()]).toEqual([null, null]);
+  });
 });
 
 describe('tidying keeps to the bound T3 profile', () => {

@@ -23,5 +23,6 @@ export const TABLE_CELL = 'max-w-[44ch] align-top text-[var(--ink-secondary)]';
 
 export const TABLE_CELL_NUMERIC = 'font-mono tabular-nums whitespace-nowrap';
 
-/** Width that lets a table breathe: about 128px a column, capped so it never grows absurd. */
-export const tableMinWidth = (columns: number): number => Math.min(Math.max(columns, 1) * 128, 1600);
+/** Width that lets a table breathe: about 128px a column, less for one of numbers, capped so it never grows absurd. */
+export const tableMinWidth = (columns: number, numeric: readonly boolean[] = []): number =>
+  Math.min(Math.max(columns, 1) * 128 - numeric.filter(Boolean).length * 44, 1600);

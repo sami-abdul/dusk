@@ -28,7 +28,7 @@ Priority reads from a four-bar signal meter together with colour, never from col
 | Low | 1 | `#8A91A3` | `#7B8190` |
 | Done, healthy | none | `#2E8540` | `#6DCB84` |
 
-- An urgent row also carries a faint tint wash (`--u-urgent-wash`). One with a deadline stands under "Due" and has an `Urgent` badge as well. Under "Urgent" the heading says it.
+- An urgent row also carries a faint tint wash (`--u-urgent-wash`) and an `Urgent` badge.
 - Each level has a fill (`--u-*`), a text colour that passes on its own soft fill (`--u-*-ink`), a soft fill (`--u-*-soft`) and an edge (`--u-*-edge`).
 - `web/src/lib/__tests__/contrast.test.ts` holds every text and pill pair to WCAG AA, 4.5:1, in both themes. Add the pair there when adding a colour.
 
@@ -50,6 +50,7 @@ Use an installed component before writing a control by hand.
 
 ## The card list
 
+- Open cards stand under day headings on the person's own clock (`packages/shared/src/when-needed.ts`): `Overdue`, `Today`, `Tomorrow`, each later day in the first two weeks (`Tue 29 Dec`), each month from the third week on (`January`), and `No date` last for offers and for reviews that no agent waits for. Today also holds what waits right now without a date. The Needs you counter counts Overdue and Today only. When nothing is left for today, one calm line above the first heading says when the next ask comes. An open question without a day counts as Today, also on a card whose other questions are for later. Midnight advances the list on its own (`useDayClock`). No row moves under a hand: the list keeps its order while a pointer, a finger or the keyboard is at work in it, and goes on once that left or did not move for two minutes (`useSteadyClock`).
 - Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, group or filter shows its list without motion.
 - The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
 - The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.
@@ -57,10 +58,13 @@ Use an installed component before writing a control by hand.
 
 ## Card canvas
 
-- A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and a docked decision list above the reply field.
+- A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and the questions docked above the reply field.
 - The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
-- The reply field is always on screen and never takes focus by itself.
+- The reply field never takes focus by itself, and is always on screen where an agent waits behind the card. Without an agent nobody reads an answer, so such a card has no questions and no reply field. It has a button to the place it came from.
+- What a card is called and what it offers comes from `cardFace` in `web/src/lib/card-kinds.ts`, never from a condition in one part of the page.
+- A glass button sends at one press, so it stands only where the person can see all that goes out: "Approve default" under the only open question, "Approve all defaults" over several. The row then says "On its way" until T3 has the answer, and a button whose message stopped says so. Every other choice waits for Send, and the words that go out stand beside it.
 - When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
+- Nothing folds or leaves below a hand. An item that the person's own words settled shows its tick and keeps its height while a finger, the pointer or the keyboard's focus is at the decisions, and folds after that. A card that words closed stays while something typed or chosen in it is not sent. `web/src/lib/hand.ts` and `web/src/lib/still-open.ts` know both.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
@@ -77,9 +81,9 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 
 - An open card lies over the whole app, bars included, and the list stays where it was under it. The layer is as tall as the visible part of the page (`useVisualViewport`), so a keyboard never covers the reply field, and the line above the field stays in view.
 - The head is one row: back, the title on up to two lines, Done in words, and More. More opens a sheet from below (`PhoneSheet`) with every other action.
-- The decisions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
-- While an answer is still needed below the visible part, a label names it, such as "4 decisions", and leads there.
-- Every target in the head, the sheets and the decisions is at least 44px high.
+- The questions, the bar of a draft and a tool suggestion stand in the conversation, after the question. The dock holds the reply field, and above it the row that sends once an answer is chosen.
+- While an answer is still needed below the visible part, a label names it, such as "4 questions", and leads there.
+- Every target in the head, the sheets and the questions is at least 44px high.
 
 ## When Dusk does not answer
 
@@ -94,7 +98,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - Three columns from 1280px: people (276 to 340px), the conversation, and the panel about the person (272 to 340px). From 1024px a button opens the panel over the page. Below that one column shows at a time. On a phone the conversation covers the app's bars, and the panel comes up from below.
 - One row of 54px per person: initials with the channel at the foot, the name, whose turn it is, the time the list is sorted by, and the last line. "Your turn" is the only word in a row that takes the brand colour.
 - One line above the messages says whose turn it is and why. The sentences of the list, that line and the panel come from `web/src/lib/comms-words.ts`, so they never disagree.
-- The composer says in one line what will happen and as whom. Every way to a person ends in the slider, or in WhatsApp's own send button.
+- The composer says in one line what will happen and as whom. The person's own words go with Enter or the button, and a notice offers Undo for five seconds. An agent's words end in the slider, and a WhatsApp reply in WhatsApp's own send button.
 - Words in the composer that are taller than their room fade at the edge where they go on, and a line ends them there. The line somebody types in never fades.
 - An open conversation is never swapped for another one. When it closes elsewhere, it stays in its last form and the next person is offered.
 - Words that were typed and whose field closed stand above the composer until someone uses, copies or drops them.
@@ -114,6 +118,9 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - A row says four things: how it stands, where it stands with what comes next, who it waits on, and when it last moved. In a list under 600px of width the sentences stand under the name.
 - A press on a row never moves the list. It shows in the panel what needs the person there. The button at the end of a row lists its pull requests in the panel, and only the arrow at its start unfolds something, its tasks, one row at a time. A row has neither where there is nothing to show.
 - The panel has parts with a switch at its top. A part is in it only while something is in the part, and the panel opens on the first one: what needs the person, the pull requests, or what the work is about.
+- A question is answered in the panel, and it is the card of Needs you itself: `CardDetail` with `side`. What that card learns is here too, so nothing of it is built a second time. Its head is one line with the name, Done and the rest behind "…". Several questions have a list of one line each above the open one, no higher than about a third of the panel. In a lower window it gives way down to three lines, so that the card keeps 500px. A phone on its side has room for the card alone.
+- A question opens with what is asked and its buttons in sight, and as much of the message above them as there is room for (`whatIsAsked` in `web/src/components/inbox/place-keeper.ts`).
+- Rows and groups keep their places while the panel is open, because an answer there is often the last thing that its work waited for (`web/src/components/workstreams/useSteadyOrder.ts`). How a row stands changes at once.
 - A bubble comes up over a text only while some of it is cut off (`web/src/lib/cut-text.ts`).
 - `web/src/lib/workstreams-words.ts` holds the sentences of the list and the panel, and `web/src/lib/workstreams-list.ts` what is listed and in which order.
 - Each standing has a mark and a word. "Needs you" is the only one in the brand colour.
