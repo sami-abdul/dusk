@@ -1,5 +1,8 @@
 import { commsDisplayName, draftWords, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
-import { buildCommsChat, CHANNEL_ORDER, draftArrived, isClosedDraft, isComment, timeOf, type CommsPerson, type CommsThread } from './comms-people';
+import {
+  buildCommsChat, CHANNEL_ORDER, draftArrived, isClosedDraft, isComment, openInboundMessages, timeOf,
+  type CommsPerson, type CommsThread,
+} from './comms-people';
 import { plainLine } from './comms-words';
 import type { CommsItem, CommsMessage } from './types';
 
@@ -18,6 +21,7 @@ function line(text: string): string {
 
 /** The messages at the end of a conversation that one side wrote and the other did not answer. */
 function openEnd(item: CommsItem, fromOperator: boolean): CommsMessage[] {
+  if (!fromOperator) return openInboundMessages(item);
   const open: CommsMessage[] = [];
   for (const message of [...(item.messages ?? [])].reverse()) {
     if (isComment(item, message) || !message.text.trim()) continue;

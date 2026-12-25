@@ -25,9 +25,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-/** Starts Dusk with a clock that only the test moves. */
+/** Starts Dusk at noon, with a clock that only the test moves. On a new day each tool is read anew. */
 async function start(options?: Parameters<typeof accountsBench>[0]) {
-  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date().setHours(12, 0, 0, 0) });
   bench = await accountsBench(options);
 }
 /** Lets minutes go by. Then the timer reads once. */

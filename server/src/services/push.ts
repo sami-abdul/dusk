@@ -202,7 +202,7 @@ export class PushService {
   private readonly refusals = new Map<string, AlertRefusal>();
   private readonly nobodyLeftOutSince: string;
   /** The open pages, which hear of a card first. */
-  readonly openPages = new PageAlerts((card) => this.stillWaits(card));
+  readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
 
   constructor(
     private readonly store: Store,
@@ -330,7 +330,7 @@ export class PushService {
   }
 
   /** The browsers these cards alert: the ones signed up when one of them came, so a new one gets no old cards. */
-  private browsersFor(...cards: readonly InboxCard[]) {
+  private browsersFor(...cards: readonly Pick<InboxCard, 'kind' | 'askCreatedAt'>[]) {
     if (!this.keys) return [];
     return this.devices().filter((sub) => cards.some((card) => {
       const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
@@ -338,6 +338,11 @@ export class PushService {
       const leftOut = cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple');
       return !leftOut && !cameBefore(sub.createdAt);
     }));
+  }
+
+  /** Whether a notification of these cards goes to this browser. Where the last one was refused, this one probably is too. */
+  private notifies(browser: string, cards: readonly Pick<InboxCard, 'kind' | 'askCreatedAt'>[]): boolean {
+    return !this.refusals.has(browser) && this.browsersFor(...cards).some(({ endpoint }) => endpoint === browser);
   }
 
   /** Whether anybody would hear of one of these cards: a browser that gets alerts, or a page that is open. */

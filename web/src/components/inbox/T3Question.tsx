@@ -26,16 +26,19 @@ export function questionOf(card: Pick<InboxCard, 'metadata'>): CardQuestion | nu
 export const asksInT3 = (card: Pick<InboxCard, 'metadata'>): boolean =>
   Boolean(card.metadata.t3Question || card.metadata.t3RuntimeRequest || sourceOf(card)?.request);
 
-/** The card of a question that T3 waits on: its form while it is open, and then what was answered. */
-export function T3Question({ card, question, online, onSnapshot }: {
-  card: InboxCard; question: CardQuestion; online: boolean; onSnapshot(snapshot: DashboardSnapshot): void;
+/**
+ * The card of a question that T3 waits on: its form while it is open, and then what was answered. `askId`: the ID that
+ * the server knows the question by, when it stands in the card that its agent works on.
+ */
+export function T3Question({ card, askId = card.id, question, online, onSnapshot }: {
+  card: InboxCard; askId?: string; question: CardQuestion; online: boolean; onSnapshot(snapshot: DashboardSnapshot): void;
 }) {
   if (card.status !== 'open') return <ToldAnswers told={question.told ?? []} />;
   const source = sourceOf(card);
   const away = !online ? BRAND.name : (card as Partial<Source>).stale && source ? source.environmentName : null;
-  const send = (answers: T3Drafts) => answerT3(card, api.answerCard(card.id, question, answers),
+  const send = (answers: T3Drafts) => answerT3(card, api.answerCard(askId, question, answers),
     source ? `Answer sent to ${source.environmentName}` : 'Answer sent', onSnapshot);
-  return <QuestionForm question={question} draftKey={answerDraftKey(card, question.requestId)}
+  return <QuestionForm question={question} draftKey={answerDraftKey({ ...card, id: askId }, question.requestId)}
     waits={!source?.readOnly} onSend={send}
     blocked={source?.readOnly ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
       <a className="text-brand-ink" href={CONNECTIONS}>Allow answers in Connections</a></p>
