@@ -102,7 +102,9 @@ it('sorts with the plan that the person picked as soon as they agree, and holds 
   const { groups, workstreams, unsorted } = await list();
   expect([groups.map(({ name }) => name), workstreams.map(({ name, namedBy, counts }) => [name, namedBy, counts.threads]), unsorted]).toEqual([['Northwind'], [['Online shop', 'plan', 2]], 0]);
   expect(questions()).toHaveLength(1);
-  expect(questions()[0]).toContain('Northwind: Checkout');
+  const payload = questions()[0].slice(questions()[0].lastIndexOf('\n') + 1);
+  expect(payload).toContain('"T1":"Checkout"');
+  expect(payload).not.toMatch(/Northwind/i);
   expect(questions()[0]).not.toMatch(/blue button|Check them|github\.com|\/work\/|run:/);
 
   await inbox.close();

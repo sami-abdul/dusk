@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { askPlan, but, dataOf, held, Ids } from '../../__tests__/made-up-plan.js';
 import { clients, facts, machine, many, project, row, thread, workspace } from '../../__tests__/made-up-work.js';
 import { Answering } from './answer.js';
@@ -347,6 +347,254 @@ describe('the question about two clients who call their things alike', () => {
       }));
       expect(got.sorted.groups.map(({ name }) => name)).toContain('Dana r');
       expect(got.sorted.groups.map(({ name }) => name)).not.toContain(proposed);
+    }
+  });
+
+  it('withholds found group names from camelCase and nested accounts on another host and blocks renaming them', async () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository.toLowerCase()}` } });
+
+    // (a) camelCase account on an unknown host: skyForge -> found group "Sky forge" must be omitted and stay unnamed.
+    const camel = facts({
+      machines: [machine('Studio', [
+        project('shop', 'shop', 'contoso/shop'),
+        elsewhere('app', 'skyForge/app'),
+        elsewhere('api', 'skyForge/api'),
+        elsewhere('web', 'skyForge/web'),
+      ], [
+        thread('shop', 'Newsletter', { made: 20 }),
+        thread('app', 'Mobile app', { made: 20 }),
+        thread('api', 'Gateway API', { made: 20 }),
+        thread('web', 'Landing page', { made: 20 }),
+      ])],
+    });
+    const camelAsked = ask(camel);
+    const camelUnnamed = camelAsked.sent.groups.find((group) => group.name === undefined)!;
+    expect(camelUnnamed).toBeDefined();
+    expect(camelAsked.data).not.toMatch(/sky\s*forge/i);
+    const camelGot = await askPlan(camel, (ids) => ({
+      groups: [{ id: camelUnnamed.id, name: 'External' }],
+      workstreams: ids.same().workstreams,
+    }));
+    expect(camelGot.sorted.groups.map(({ name }) => name)).toContain('Sky forge');
+    expect(camelGot.sorted.groups.map(({ name }) => name)).not.toContain('External');
+
+    // (b) nested owner path on an unknown host: sky-fox/tools/* -> found group "Sky fox tools" must be omitted and stay unnamed.
+    const nested = facts({
+      machines: [machine('Studio', [
+        project('shop', 'shop', 'contoso/shop'),
+        elsewhere('cli', 'sky-fox/tools/cli'),
+        elsewhere('lint', 'sky-fox/tools/lint'),
+        elsewhere('build', 'sky-fox/tools/build'),
+      ], [
+        thread('shop', 'Newsletter', { made: 20 }),
+        thread('cli', 'Command runner', { made: 20 }),
+        thread('lint', 'Style checker', { made: 20 }),
+        thread('build', 'Asset bundler', { made: 20 }),
+      ])],
+    });
+    const nestedAsked = ask(nested);
+    const nestedUnnamed = nestedAsked.sent.groups.find((group) => group.name === undefined)!;
+    expect(nestedUnnamed).toBeDefined();
+    expect(nestedAsked.data).not.toMatch(/sky[- ]?fox|tools/i);
+    const nestedGot = await askPlan(nested, (ids) => ({
+      groups: [{ id: nestedUnnamed.id, name: 'Account 1' }],
+      workstreams: ids.same().workstreams,
+    }));
+    expect(nestedGot.sorted.groups.map(({ name }) => name)).toContain('Sky fox tools');
+    expect(nestedGot.sorted.groups.map(({ name }) => name)).not.toContain('Account 1');
+  });
+
+  it('scrubs bare numbered account and nested owner names from titles before serializing any field', () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository.toLowerCase()}` } });
+    const given = facts({
+      machines: [machine('Studio', [
+        project('shop', 'shop', 'contoso/shop'),
+        elsewhere('inv', 'sky-fox/invoices'),
+        elsewhere('cli', 'sky-fox/tools/cli'),
+        elsewhere('core', 'skyForge/core'),
+      ], [
+        thread('shop', 'Review contoso invoices and sky-foxes', { made: 20 }),
+        thread('inv', 'Review sky-fox invoices', { made: 20 }),
+        thread('cli', 'Check sky-fox/tools permissions', { made: 20 }),
+        thread('core', 'Ship skyForge release', { made: 20 }),
+        thread('core', 'Sky Forge: Billing check', { made: 19 }),
+      ])],
+    });
+    const asked = ask(given);
+    expect(asked.data).not.toMatch(/sky[- ]?fox(?!es)|sky\s*forge/i);
+    expect(asked.data).toContain('Review invoices');
+    expect(asked.data).toContain('Check permissions');
+    expect(asked.data).toContain('Ship release');
+    expect(asked.data).toContain('"Billing check"');
+    // Whole-word boundary keeps longer words and known GitHub accounts intact.
+    expect(asked.data).toContain('Review contoso invoices and sky-foxes');
+  });
+
+  it('redacts emails, handles, local paths, and tracker keys completely before scrubbing numbered accounts', () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository.toLowerCase()}` } });
+    const given = facts({
+      machines: [machine('Studio', [
+        elsewhere('inv', 'sky-fox/invoices'),
+        elsewhere('ops', 'sky/ops'),
+      ], [
+        thread('inv', 'Email dana@sky-fox.example', { made: 20 }),
+        thread('inv', 'Ping @sky-fox.dana', { made: 19 }),
+        thread('inv', 'Check /dana/sky-fox', { made: 18 }),
+        thread('inv', 'Check /Sky-Fox/secret.txt', { made: 17 }),
+        thread('inv', 'Clean C:\\sky-fox\\payroll', { made: 16 }),
+        thread('ops', 'Fix SKY-142', { made: 20 }),
+      ])],
+      board: [row('linear:linearProjects', 'Ops queue', 'Team', [['SKY-142', 'Restart worker']])],
+    });
+    const asked = ask(given);
+    const titles = asked.sent.list.flatMap(({ threads = {} }) => (Array.isArray(threads) ? threads : Object.values(threads)));
+    expect(titles).toEqual(expect.arrayContaining(['Email', 'Ping', 'Check', 'Clean', 'Fix']));
+    expect(asked.data).not.toMatch(/dana@|@sky-fox|\.example|\.dana|\/dana|secret\.txt|payroll|C:\\|-142|sky-fox/i);
+  });
+
+  it('keeps configured visible workspace names when they match a numbered account', () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository.toLowerCase()}` } });
+
+    // (a) Explicit configured workspaces (`ownWorkspaces: true`) keep both group labels and thread prefixes (including camelCase).
+    const explicit = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('northwind', 'Northwind', ['northwind']),
+        workspace('oak-lane', 'Oak Lane', ['oak-lane']),
+        workspace('sky-forge', 'Sky Forge', ['sky-forge']),
+      ],
+      machines: [machine('Studio', [
+        elsewhere('shop', 'northwind/shop'),
+        elsewhere('web', 'oak-lane/web'),
+        elsewhere('app', 'skyForge/app'),
+        elsewhere('inv', 'sky-fox/invoices'),
+      ], [
+        thread('shop', 'Northwind: Checkout', { made: 20 }),
+        thread('web', 'Oak Lane: Landing page', { made: 20 }),
+        thread('app', 'skyForge: Checkout', { made: 20 }),
+        thread('inv', 'Review sky-fox invoices', { made: 20 }),
+      ])],
+    });
+    const explicitAsked = ask(explicit);
+    expect(explicitAsked.sent.groups.filter(({ fixed }) => fixed).map(({ name }) => name)).toEqual(['Northwind', 'Oak Lane', 'Sky Forge']);
+    expect(explicitAsked.data).toContain('Northwind: Checkout');
+    expect(explicitAsked.data).toContain('Oak Lane: Landing page');
+    expect(explicitAsked.data).toContain('skyForge: Checkout');
+    expect(explicitAsked.data).not.toMatch(/sky-fox/i);
+    expect(explicitAsked.data).toContain('Review invoices');
+
+    // (b) Default configured group "Work" (`ownWorkspaces: false`) keeps its group label beside gitlab.com/work/tools.
+    const fallback = facts({
+      ownWorkspaces: false,
+      workspaces: [workspace('work', 'Work', ['work'])],
+      machines: [machine('Studio', [
+        elsewhere('tools', 'work/tools'),
+      ], [
+        thread('tools', 'Build runner', { made: 20 }),
+      ])],
+    });
+    const fallbackAsked = ask(fallback);
+    expect(fallbackAsked.sent.groups.find(({ fixed }) => fixed)?.name).toBe('Work');
+  });
+
+  it('does not mangle hyphenated words or drop titles for two-letter numbered accounts', () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository.toLowerCase()}` } });
+    const given = facts({
+      machines: [machine('Studio', [
+        project('shop', 'shop', 'contoso/shop'),
+        elsewhere('portal', 'in/portal'),
+        elsewhere('kit', 'ui/kit'),
+      ], [
+        thread('shop', 'Sign-in flow', { made: 20 }),
+        thread('shop', 'Built-in search', { made: 19 }),
+        thread('shop', 'UI', { made: 18 }),
+        thread('shop', 'Fix UI spacing', { made: 17 }),
+        thread('portal', 'in/portal deployment', { made: 20 }),
+        thread('kit', 'UI: Checkout', { made: 20 }),
+      ])],
+    });
+    const asked = ask(given);
+    const titles = asked.sent.list.flatMap(({ threads = {} }) => (Array.isArray(threads) ? threads : Object.values(threads)));
+    expect(titles).toEqual(expect.arrayContaining(['Sign-in flow', 'Built-in search', 'UI', 'Fix UI spacing', 'portal deployment', 'Checkout']));
+    expect(asked.data).not.toMatch(/Sign- flow|Built- search|in\/portal/i);
+  });
+
+  it('yields while building row sides and stops on the first failed pair in canTie', () => {
+    // 1) Even with zero cross-owner outbound ties, building multi-owner row sides yields more than single-owner rows.
+    const multiOwner = facts({
+      machines: [machine('Studio', [
+        project('a', 'alpha', 'alpha/repo'),
+        project('b', 'beta', 'beta/repo'),
+        project('c', 'gamma', 'gamma/repo'),
+        project('d', 'delta', 'delta/repo'),
+      ], [
+        thread('a', 'Alpha work', { made: 20 }),
+        thread('b', 'Beta work', { made: 20 }),
+        thread('c', 'Gamma work', { made: 20 }),
+        thread('d', 'Delta work', { made: 20 }),
+      ])],
+    });
+    const work = gather(multiOwner);
+    const rules = sortByRules(multiOwner, work);
+    const [r0, r1, r2, r3] = rules.workstreams;
+    const combined = {
+      ...r0,
+      name: 'Combined',
+      threads: [...r0.threads, ...r1.threads, ...r2.threads, ...r3.threads],
+      places: [...r0.places, ...r1.places, ...r2.places, ...r3.places],
+    };
+    const countYields = (sorted: typeof rules) => {
+      const gen = asking(multiOwner, work, { sorted, settled: () => undefined, hidden: new Set() });
+      let yields = 0;
+      while (!gen.next().done) yields++;
+      return yields;
+    };
+    // Combined has 1 row with 4 distinct owners (8 items); 1 single-owner row has 2 items.
+    const combinedYields = countYields({ ...rules, workstreams: [combined] });
+    const singleYields = countYields({ ...rules, workstreams: [r0] });
+    expect(combinedYields).toBeGreaterThan(singleYields + 10);
+
+    // 2) Short-circuit on first failed pair: two 3-owner rows with one outbound PR fail immediately without checking all 9 pairs.
+    const bridged = facts({
+      machines: [machine('Studio', [
+        project('a', 'a', 'alpha/a'), project('b', 'b', 'beta/b'), project('c', 'c', 'gamma/c'),
+        project('d', 'd', 'delta/d'), project('e', 'e', 'epsilon/e'), project('f', 'f', 'zeta/f'),
+      ], [
+        thread('a', 'Alpha work', { made: 20 }), thread('b', 'Beta work', { made: 20 }), thread('c', 'Gamma work', { made: 20 }),
+        thread('d', 'Delta work', { made: 20 }), thread('e', 'Epsilon work', { made: 20 }), thread('f', 'Zeta work', { made: 20 }),
+        thread('a', 'One link to delta', { by: 'agent', moved: 1, pulls: [['delta/d', 1, 'Link to delta']] }),
+      ])],
+    });
+    const bWork = gather(bridged);
+    const bRules = sortByRules(bridged, bWork);
+    const pick = (repo: string) => bRules.workstreams.find((row) => row.places.some(({ id }) => bWork.places.get(id)?.name === repo))!;
+    const [wa, wb, wc, wd, we, wf] = ['alpha/a', 'beta/b', 'gamma/c', 'delta/d', 'epsilon/e', 'zeta/f'].map(pick);
+    const leftRow = { ...wa, name: 'Left', threads: [...wa.threads, ...wb.threads, ...wc.threads], places: [...wa.places, ...wb.places, ...wc.places] };
+    const rightRow = { ...wd, name: 'Right', threads: [...wd.threads, ...we.threads, ...wf.threads], places: [...wd.places, ...we.places, ...wf.places] };
+    const areOthersSpy = vi.spyOn(Owners.prototype, 'areOthers');
+    try {
+      const asked = atOnce(asking(bridged, bWork, {
+        sorted: { ...bRules, workstreams: [leftRow, rightRow] },
+        // Settled rows have no per-thing checks, isolating whole-row canTie(leftRow, rightRow) alone.
+        settled: () => ({ parts: true }),
+        hidden: new Set(),
+      }));
+      const sent = dataOf(asked.text);
+      expect(sent.list.every((one) => one.tied === undefined)).toBe(true);
+      // 3x3 = 9 pairs total: first pair (alpha, delta) is shared, second pair (alpha, epsilon) fails and stops immediately.
+      // (overTwo also calls areOthers while checking `both` on the two 3-owner rows, so compare against an unlinked baseline.)
+      const linkedCalls = areOthersSpy.mock.calls.length;
+      areOthersSpy.mockClear();
+      atOnce(asking(bridged, bWork, {
+        sorted: { ...bRules, workstreams: [{ ...leftRow, threads: leftRow.threads.filter((ref) => bWork.threads.get(ref)?.own) }, rightRow] },
+        settled: () => ({ parts: true }),
+        hidden: new Set(),
+      }));
+      const unlinkedCalls = areOthersSpy.mock.calls.length;
+      // canTie should make at most 2 areOthers calls (far fewer than all 9 pairs).
+      expect(linkedCalls - unlinkedCalls).toBeLessThanOrEqual(2);
+    } finally {
+      areOthersSpy.mockRestore();
     }
   });
 
