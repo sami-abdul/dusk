@@ -90,6 +90,9 @@ export function classifyDefaultAction(
   const nonReversibleRe =
     /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+(?:to|with)\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|tell\b|notify\b|inform\b|dm\b|post\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|remove\s+(?:all|every|the\s+old|old|stale|user|customer|prod|production|snapshot|backup)\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|buy\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|upgrade\b|cancel\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|hosting|server|billing|order)\b|revoke\b|rotate\b|grant\b|publish\b|release\b|ship\b|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|merge\b|(?:squash|rebase)\s+and\s+merge\b|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?|origin)\b|git\s+push\b|force[- ]push\b|overwrite\b|truncate\b|terraform\s+(?:destroy|apply)\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|git\s+push\b.{0,40}(?:--force|-f\b|\bmain\b|\bmaster\b|\bprod(?:uction)?\b)|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?)\b|reset\s+--hard|rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)\b|rm\s+(?:--recursive\s+--force|--force\s+--recursive)\b|drop\s+table|truncate\s+table|terraform\s+(?:destroy|apply)|prod(?:uction)?\s+(?:cutover|db|database|release|migration)|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|ship(?:ping)?\s+(?:to\s+)?(?:prod(?:uction)?|live)\b|(?:run|apply|execute)\b.{0,40}\bmigrat(?:ion|e)\b.{0,40}\b(?:prod(?:uction)?|live)\b|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:[\w-]+\s+){0,3}(?:db|database|table|branch|repo|production|prod|records?|backups?|snapshots?|volumes?|data|files?|users?|accounts?|stack|cluster|bucket|infra|secrets?|keys?|tokens?)\b|(?:(?:squash|rebase)\s+and\s+merge|auto[- ]?merge)\b|\bmerge\s+(?:(?:the|this|that|all|our|my)\s+)?(?:#\d+|pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?))|\bmerge\s+(?:this|that|it|them)\b|(?:buy|purchase|pay|charge|refund|wire|bill|invoice)\s+(?:the\s+|a\s+)?(?:domain|subscription|plan|license|invoice|bill|order|item|product|service|paid\s+seat)\b|(?:upgrade|switch(?:ing)?)\b.{0,35}\b(?:annual|paid|pro|enterprise|business|team)\b.{0,20}\b(?:plan|tier|subscription|billing)?\b|(?:enable|turn\s+on|activate|set\s+up)\b.{0,25}\b(?:billing|autopay|auto-?pay|payment|charges?)\b|(?:automatic|auto)[- ]?billing\b|(?:\$|€|£)\s*\d+|\b\d+\s*(?:dollars?|usd)\b|\bper\s+(?:month|year|seat)\b|\bannual\s+plan\b|(?:cancel|terminate)\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|instance|hosting|server|billing|order)\b|(?:add|create|invite|make|promote|grant|give|assign)\b.{0,35}\b(?:admin(?:istrator)?|owner|superuser|sudo|root|access|permissions?|role)\b|post\b.{0,40}\b(?:tweet|customer\s+channel|public|slack|discord|social)\b|\b(?:by|via|over)\s+(?:email|whatsapp|missive|sms|text|slack|discord|phone)\b)|(?<!\b(?:do\s+not|don['’]?t|never|without|won['’]?t|not\s+to)\s+)\b(?:(?:restart(?:ing)?|reboot(?:ing)?|shut\s*down|roll(?:ing)?[- ]?back)\b.{0,40}\b(?:prod(?:uction)?|live)\b|reset(?:ting)?\b.{0,35}\b(?:db|database|schema|tables?|cluster)\b|sign(?:ing)?\b.{0,35}\b(?:contract|agreement|nda|msa|sow|dpa|offer|lease|amendment|order\s+form)\b|clos(?:e|ing)\b.{0,35}\b(?:account|subscription|contract|org(?:anization)?|tenant|billing)\b|submit(?:ting)?\b.{0,35}\b(?:proposal|application|bid|quote|rfp|claim|filing|order|payment|invoice|expense)\b|repl(?:y|ying)\s+with\b|copy(?:ing)?\b.{0,35}\b(?:api\s+key|secret|password|credentials?|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])tokens?(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b|(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out|tell|notify|inform|dm|respond\s+to|answer(?:ing)?)\b.{0,50}\b(?:client|customer|contact|partner|external|vendor|whatsapp|email|missive|qa|her|him|them)\b)/i;
 
+  // Renewing a token or certificate says nothing about spending money.
+  const paidChange = /\b(?:renew(?:s|ing)?|extend(?:s|ing)?|upgrad(?:e[sd]?|ing))\s+(?:to\s+)?(?:(?:the|a|my|our|your|this)\s+)?paid\s+(?:subscriptions?|plans?|tiers?|seats?|licen[cs]es?|memberships?|services?|accounts?)\b/i;
+
   const isIrreversibleDeploy = (text: string, hint: string): boolean => {
     if (!/\bdeploy(?:ing|ment)?\b/i.test(text)) return false;
     const combined = `${text} ${hint}`;
@@ -102,11 +105,13 @@ export function classifyDefaultAction(
   const lowerHint = (contextHint ?? '').toLowerCase();
   const compoundIrreversibleRe =
     /\b(?:(?:and|then|or)\s+(?:(?:\w+ly|please|kindly|also|just|simply|directly|immediately|automatically|silently|permanently|now|soon|later|go|ahead|i(?:'ll)?|we(?:'ll)?|will|shall|should|can|agent)\s+){0,4}(?:delete|drop|wipe|purge|erase|destroy|remove|overwrite|truncate|send|post|publish|release|ship|deploy|merge|push|email|message|whatsapp|notify|tell|pay|buy|purchase|charge|refund|cancel|revoke|rotate|grant|upgrade)\b|(?:delete|erase|wipe|purge|destroy|remove|overwrite)\s+(?:the\s+|all\s+|every\s+|this\s+|that\s+|old\s+|stale\s+|previous\s+|existing\s+)?(?:original|snapshots?|backups?|records?)\b|(?:add|provision|enable)\b.{0,32}\bpaid\s+seats?\b)/i;
-  let reversible =
-    !compoundIrreversibleRe.test(lowerDef) &&
-    !nonReversibleRe.test(lowerDef) &&
-    !nonReversibleRe.test(strippedLead) &&
-    !isIrreversibleDeploy(lowerDef, lowerHint);
+  const canUndo = (text: string, stripped: string, hint: string) =>
+    !paidChange.test(text) &&
+    !compoundIrreversibleRe.test(text) &&
+    !nonReversibleRe.test(text) &&
+    !nonReversibleRe.test(stripped) &&
+    !isIrreversibleDeploy(text, hint);
+  let reversible = canUndo(lowerDef, strippedLead, lowerHint);
 
   // Explicit passive/deferring defaults ("keep it open", "stay on current account", "save draft")
   // stay reversible even if the surrounding ask mentions an irreversible alternative.
@@ -129,11 +134,7 @@ export function classifyDefaultAction(
       const strippedOpt = optText
         .replace(/^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i, '')
         .trim();
-      reversible =
-        !compoundIrreversibleRe.test(optText) &&
-        !nonReversibleRe.test(optText) &&
-        !nonReversibleRe.test(strippedOpt) &&
-        !isIrreversibleDeploy(optText, lowerDef);
+      reversible = canUndo(optText, strippedOpt, lowerDef);
     }
   } else if (reversible && lowerHint && !isExplicitlyPassiveDefault) {
     const strippedHint = lowerHint
@@ -142,11 +143,7 @@ export function classifyDefaultAction(
         ''
       )
       .trim();
-    reversible =
-      !compoundIrreversibleRe.test(lowerHint) &&
-      !nonReversibleRe.test(lowerHint) &&
-      !nonReversibleRe.test(strippedHint) &&
-      !isIrreversibleDeploy(lowerHint, lowerDef);
+    reversible = canUndo(lowerHint, strippedHint, lowerDef);
   }
   return {
     hasDefault: true,

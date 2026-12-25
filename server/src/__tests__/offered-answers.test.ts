@@ -128,6 +128,7 @@ describe('an answer that was read in the message', () => {
     ['Merge the pull request that changes the production database?', 'merge it'],
     ['Production gets this at once. Shall I merge it?', 'I merge it'],
     ['Merge PR 41 into main? The site deploys from there by itself.', 'merge it'],
+    ['Shall I renew the paid subscription?', 'Renew the paid subscription'],
     ['May I publish the page now?', 'go ahead'],
     ['All is ready. Send it?', 'go ahead'],
   ])('asks once more for a default and for a yes that the plan calls harmless and the rules do not: %s', (quote, does) => {
@@ -145,6 +146,17 @@ describe('an answer that was read in the message', () => {
     const { answers, default: agent } = withSecondPresses(on, { ...one, reading: one.reading! });
     expect([...answers, agent!].map(({ confirm }) => confirm)).toEqual([true, false, true]);
   });
+
+  it.each(['defer', 'postpone', 'delay', 'hold off', 'wait with', 'leave out'])(
+    'checks No when the plan calls it harmless to say no to "%s deploying to production"', (verb) => {
+      const reading = read({ quote: `Should I ${verb} deploying to production?`, answers: [answer('No', { says: 'No.', effect: 'none' })] });
+      const one = { ...item(), reading };
+      const on = card([one]);
+      expect(withSecondPresses(on, one).answers[0].confirm).toBe(true);
+      expect(say(on, { offered: 0 })).toMatchObject({ ok: false, status: 400 });
+      expect(say(on, { offered: 0, confirmed: true })).toMatchObject({ ok: true, message: 'No.' });
+    }
+  );
 
   const step = { kind: 'do' } as const;
   it.each<[string, string, Partial<AskItem>?]>([

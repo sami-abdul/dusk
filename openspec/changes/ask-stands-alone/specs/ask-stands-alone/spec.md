@@ -48,6 +48,10 @@ With one question in view a press on an answer SHALL send it, and its button SHA
 - **THEN** nothing goes out before Send, and the line beside it says that one question stays open
 - **AND** Enter in the empty reply box sends them as well
 
+#### Scenario: A typed line asks why
+- **WHEN** three questions are open, the person chooses the default for question 2 and types "1. Why?"
+- **THEN** Send SHALL give no exact count of the questions that stay open while the line still needs reading
+
 #### Scenario: A question is answered while somebody is there
 - **WHEN** the person's own words settle one of two questions while the pointer is at the other one
 - **THEN** a press on that one still chooses, until the pointer has left the questions
@@ -81,6 +85,19 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 - **THEN** a strip asks once more
 - **AND** after "Publish the page in the store and tell me." the same press sends "Done."
 
+#### Scenario: Done after a sign-in
+- **WHEN** no plan has read "Sign in. Then I deploy to production." and the person presses "Done"
+- **THEN** the strip SHALL ask once more and the server SHALL refuse "Done" without that press
+
+#### Scenario: A paid subscription
+- **WHEN** the agent proposes to renew, extend or upgrade a paid subscription
+- **THEN** the rules SHALL ask once more even when a plan calls the default harmless
+- **AND** renewing a token or certificate alone SHALL need no extra press
+
+#### Scenario: No lets the agent deploy
+- **WHEN** the agent asks "Should I defer deploying to production?" and the person presses "No"
+- **THEN** the strip SHALL ask once more even if a plan says the answer does nothing
+
 #### Scenario: Back
 - **WHEN** the person presses Back in the strip
 - **THEN** nothing is chosen, and the keyboard is on the button that opened it
@@ -108,6 +125,15 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 #### Scenario: Dusk on another computer
 - **WHEN** another Dusk reads that thread
 - **THEN** the question stands under the same day there
+
+#### Scenario: The person adds a note to the only question
+- **WHEN** the person types "1. blue" or "On “Which colour?”: blue" beside "Not now" for tomorrow on "Which colour?"
+- **THEN** the agent SHALL get both the day and the note as the preview shows them
+- **AND** the question SHALL stay open under tomorrow
+
+#### Scenario: The day followed by thanks
+- **WHEN** the person adds "Thanks" after a dated "Not now" on the only question
+- **THEN** another computer SHALL find the day on its own line without a plan
 
 #### Scenario: The message never got there
 - **WHEN** the person takes the message with "Not now" out of the queue of T3 before the agent has it
@@ -172,6 +198,10 @@ Where an answer does not go out by itself, its question SHALL say so beside its 
 #### Scenario: Refused later
 - **WHEN** an answer waited for Studio, and T3 there refuses it an hour later
 - **THEN** the question says "Not sent" on the open card, and its answers can be pressed again
+
+#### Scenario: A typed answer did not go out
+- **WHEN** a message with a typed answer and no note did not go out and the person picks "Not now" on that question
+- **THEN** the card SHALL keep the earlier message for Edit or retry and send nothing
 
 #### Scenario: Pressed again after a refusal
 - **WHEN** an answer that asks twice was refused, and the person presses it and "Send this answer" again

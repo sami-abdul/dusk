@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { putOffWords } from '@dusk/shared/decisions';
+import { numberedAnswers, withTypedAnswers } from '../answers/numbered.js';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personToday } from '../person-time.js';
 import { heldUntil, validateAndComposeDecisions, wordsAskOnceMore, type DecisionSelectionInput } from '../services/decisions.js';
@@ -62,6 +63,45 @@ it.each([
   expect(wordsAskOnceMore({ ask, context: null, defaultAction, hasDefault: defaultAction !== '' })).toBe(once);
   // What stands beside the question can say where a merge goes too.
   if (/merge/i.test(ask)) expect(wordsAskOnceMore({ ask, context: 'Customers have it live a minute later.', defaultAction, hasDefault: defaultAction !== '' })).toBe(true);
+});
+
+it.each(['1. blue', 'On “Which colour?”: blue'])('keeps the day and the note on a single question: %s', (note) => {
+  const card = { kind: 'decision', items: [item('Which colour?')], metadata: {} } as unknown as InboxCard;
+  const until = dayIn(1);
+  const payload = withTypedAnswers(card, { note, decisions: [{ index: 0, choice: 'hold', until }] });
+  expect(validateAndComposeDecisions(card, payload, '')).toMatchObject({
+    ok: true, message: `${putOffWords(until)}\n\n${note}`, allResolved: false,
+    nextAnsweredDecisions: { items: {}, moved: { 0: { day: until } } },
+  });
+});
+
+it('reads the day of the only question on another computer when the person adds thanks', () => {
+  const card = { kind: 'decision', items: [item('Which colour?')], metadata: {} } as unknown as InboxCard;
+  const until = dayIn(1);
+  const sent = validateAndComposeDecisions(card, { note: 'Thanks', decisions: [{ index: 0, choice: 'hold', until }] }, '');
+  if (!sent.ok) throw new Error(sent.error);
+  expect(numberedAnswers(card, sent.message)).toMatchObject({
+    held: [0], moved: new Map([[0, { words: '', day: until, time: null }]]), isWhole: true,
+  });
+  expect(numberedAnswers(card, sent.message + ', do it now instead.')).toBeNull();
+});
+
+it.each(['deploy to production', 'email the customer', 'pay the invoice', 'delete the backups'])(
+  'requires a second press on Done without a reading for "Sign in. Then I %s."', (next) => {
+    const card = { kind: 'auth_grant', items: [item(`Sign in. Then I ${next}.`)], metadata: {} } as unknown as InboxCard;
+    const done = (confirmed: boolean) => validateAndComposeDecisions(card, { decisions: [{ index: 0, choice: 'done', confirmed }] }, '');
+    expect(done(false)).toMatchObject({ ok: false, status: 400, error: expect.stringContaining('second press') });
+    expect(done(true)).toMatchObject({ ok: true, message: 'I did it.' });
+  }
+);
+
+it.each([
+  ['Renew the paid subscription', false], ['Extend our paid plan', false], ['Upgrade the paid tier', false],
+  ['Renew the token', true], ['Renew the certificate', true],
+] as const)('checks whether the default spends money: %s', (defaultAction, reversible) => {
+  const ask = `Shall I ${defaultAction.toLowerCase()}?`;
+  expect(classifyDefaultAction(defaultAction, ask).reversible).toBe(reversible);
+  expect(wordsAskOnceMore({ ask, defaultAction, hasDefault: true })).toBe(!reversible);
 });
 
 describe('the words of an answer, read in the thread by another Dusk', () => {
