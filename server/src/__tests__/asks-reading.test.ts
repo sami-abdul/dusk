@@ -668,11 +668,22 @@ describe('when the person is needed', () => {
 
   it.each([
     ['Monday at 18:00', 'Monday 18:00', true], ['at 18:00 today.', 'today 18:00', true], ['by Friday', 'Friday', true], ['on Tuesday the 29th at 10:00 PKT', 'Tuesday 10:00 PKT', true],
-    ['Monday at 18:00 I ask again', 'Monday 18:00', false], ['decide today', 'today', false],
-  ])('is the time of a default that is nothing but a time, though the plan names none: "%s"', (does, deadlinePkt, isTime) => {
+    ['I pay it back on Monday at 18:00.', 'Monday 18:00', true], ['Monday at 18:00 I ask again', 'Monday 18:00', true], ['decide today', 'today', false],
+  ])('is the time of a default that names the hour, or nothing but a time, though the plan misses both: "%s"', (does, deadlinePkt, isTime) => {
     const deadlineAt = '2026-12-28T13:00:00.000Z';
-    const one = needed(conversation(`${asked}\nDefault: ${does}`), () => [], { rules: [rule(asked, { hasDefault: true, defaultAction: does, deadlinePkt, deadlineAt })] });
-    expect(one.deadlineAt).toBe(isTime ? deadlineAt : null);
+    for (const effect of [null, 'none'] as const) {
+      const more = (at: At) => ({ default: effect ? [{ lines: at('Default:'), effect }] : [] });
+      const one = needed(conversation(`${asked}\nDefault: ${does}`), () => [], { rules: [rule(asked, { hasDefault: true, defaultAction: does, deadlinePkt, deadlineAt })], more });
+      expect(one).toMatchObject({ defaultAction: does, deadlineAt: isTime ? deadlineAt : null });
+    }
+  });
+
+  it('is that hour on the part of an ask that has no day, also when the plan reads one for the other part', () => {
+    const [both, does] = ['Pick a photo by Friday. May I pay back the 240 EUR?', 'I pay it back on Monday at 18:00.'];
+    const MONDAY = { deadlinePkt: 'Monday 18:00', deadlineAt: '2026-12-28T13:00:00.000Z' };
+    const { items } = read(conversation(`${both}\nDefault: ${does}`), (at) => [item(at('Pick a photo'), { kind: 'do', guesses: [1], needed: when(at('Pick a photo'), 'Fri') }), item(at('May I pay'), { guesses: [1] })],
+      { rules: [rule(both, { hasDefault: true, defaultAction: does, ...MONDAY })] });
+    expect(items).toMatchObject([{ needed: { day: '2026-12-25' }, deadlineAt: '2026-12-25T18:59:00.000Z' }, { defaultAction: does, ...MONDAY }]);
   });
 
   it('is not the time that stands in the sentence of another item', () => {

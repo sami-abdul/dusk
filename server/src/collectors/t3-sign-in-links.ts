@@ -784,7 +784,7 @@ function cleanReading(reading: AskItem, wholeBody?: string | null): AskItem {
  * (`sourceDraftBodyHash`) so answering, replying and confirming still validate against raw source data.
  */
 export function cleanMaskedCard<
-  T extends Pick<InboxCard, 'kind' | 'title' | 'threadTitle' | 'sender' | 'summary' | 'body' | 'recommendedDefault' | 'items' | 'metadata'>
+  T extends Pick<InboxCard, 'kind' | 'title' | 'threadTitle' | 'sender' | 'summary' | 'body' | 'recommendedDefault' | 'items' | 'metadata' | 'askReading'>
 >(card: T, wholeTitle?: string | null, wholeBody?: string | null): T {
   const cleanItem = (item: NeedsOperatorItem): NeedsOperatorItem => {
     const ask = cleanMaskedText(item.ask, wholeBody);
@@ -808,6 +808,8 @@ export function cleanMaskedCard<
 
   const titleWhole = [wholeTitle, wholeBody].filter(Boolean).join('\n') || null;
   const title = cleanMaskedText(card.title, titleWhole);
+  // The headline of a card that was read. It can be the words of the agent.
+  const headline = card.askReading && cleanMaskedText(card.askReading.title, titleWhole);
   const threadTitle = card.threadTitle ? cleanMaskedText(card.threadTitle, wholeTitle) : card.threadTitle;
   const sender = card.sender ? cleanMaskedText(card.sender, wholeTitle) : card.sender;
   const summary = cleanMaskedText(card.summary, wholeBody);
@@ -876,6 +878,7 @@ export function cleanMaskedCard<
 
   if (
     title === card.title &&
+    headline === card.askReading?.title &&
     threadTitle === card.threadTitle &&
     sender === card.sender &&
     summary === card.summary &&
@@ -896,6 +899,7 @@ export function cleanMaskedCard<
     recommendedDefault,
     items,
     metadata: metadataChanged ? metadata : card.metadata,
+    ...(card.askReading && { askReading: { ...card.askReading, title: headline! } }),
   };
 }
 

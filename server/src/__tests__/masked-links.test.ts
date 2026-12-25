@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashDecisionItem, sha256Hex } from '@dusk/shared/decisions';
 import type { AskItem } from '@dusk/shared/types';
+import { withReading } from '../asks/on-card.js';
 import {
   cleanMaskedCard,
   cleanMaskedText,
@@ -267,6 +268,17 @@ describe('masked link safety and restoration', () => {
     }
     const plain = { ...card, items: [{ ...items[0], reading: { ...reading, quote: 'Shall I merge it?', wrote: undefined, default: null, brings: [] } }] };
     expect(cleanMaskedCard(plain, null, whole)).toBe(plain);
+  });
+
+  it('has the whole link in the headline that a plan gave a card, also when that is the words of the agent, or only its words', () => {
+    const ask = `Shall I merge [SHOP-1](${MASKED_LINEAR})?`;
+    for (const title of [`The ticket [SHOP-1](${MASKED_LINEAR})`, '']) {
+      const askReading = { askMessageId: 'ask-1', id: 'one', title, by: 'A made-up plan', at: '2026-12-25T09:00:00.000Z', items: {}, more: [] };
+      const card = { kind: 'auth_grant', title: 'The shop', threadTitle: null, sender: null, summary: title ? 'Merge?' : ask, body: 'Merge?', recommendedDefault: null, items: [], askMessageId: 'ask-1', metadata: { askReading } } as unknown as InboxCard;
+      const headline = (wholeBody: string | null) => cleanMaskedCard(withReading(card), null, wholeBody).askReading!.title;
+      expect(headline(null)).toBe(title ? 'The ticket SHOP-1' : 'Shall I merge SHOP-1?');
+      expect(headline(`The ticket [SHOP-1](${LINEAR_1})\nShall I merge [SHOP-1](${LINEAR_1})?`)).toBe((title || ask).replace(MASKED_LINEAR, LINEAR_1));
+    }
   });
 
   it('keeps SQLite raw while showing clean/restored links, and lets decide/reply succeed (200) without 409', async () => {

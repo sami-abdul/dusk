@@ -767,14 +767,14 @@ describe('what the page shows of it', () => {
     expect(shown(box, card).items).toEqual([expect.objectContaining({ ask: COLOUR }), letters]);
   });
 
-  describe('when an ask of two parts has an answer to the first one', () => {
+  describe('of an ask in two parts', () => {
     const SIGN = 'Pick the photo for the door sign, and tell me the opening hours for it.';
     const [PHOTO, HOURS] = ['Which photo gets the sign?', 'Which opening hours stand on it?'];
     const photo = (at: At) => item(at(SIGN), { guesses: [1], part: 'Pick the photo for the door sign', ask: PHOTO });
     const hours = (at: At, guesses: number[] = []) => item(at(SIGN), { guesses, part: 'tell me the opening hours for it', ask: HOURS });
 
     it.each([['in a list', [rule(SIGN)], [1]], ['in a list, as the plan says of both', [rule(SIGN)], [1, 2]], ['without a list', [], [1]], ['without a list, as the plan says of both', [], [1, 2]]])(
-      'keeps the second one waiting on its card: %s', async (_where, items, guesses) => {
+      'keeps the second one waiting on its card once the first has an answer: %s', async (_where, items, guesses) => {
         const box = inbox();
         const body = items.length ? `NEEDS YOU\n1. ${SIGN}` : SIGN;
         const card = await shop(box, [], { items, summary: SIGN, body });
@@ -790,6 +790,33 @@ describe('what the page shows of it', () => {
         expect(shown(box, card).items[1].reading!.quote).toBe(SIGN);
         expect(progress(box.now(card))!.items).toEqual({ 0: expect.objectContaining({ text: 'The one with the door.' }) });
       });
+
+    const AGAIN = 'I still need the photo and the opening hours for the sign.';
+    it.each([['by a later sentence, which its card does not show', AGAIN, 'Send the photo and the opening hours?', true], ['by its own, and says no more than the rules', SIGN, SIGN, true], ['by its own, which the first one then shows', SIGN, 'Send the photo and the opening hours?', false]])(
+      'takes the second one off only when the first says it, once the plan has one item for both: %s', async (_what, sentence, ask, isKept) => {
+        const box = inbox();
+        const body = `NEEDS YOU\n1. ${SIGN}`;
+        const card = await shop(box, [], { items: [{ ...rule(SIGN), itemNumber: 1 }], summary: SIGN, body });
+        await box.says((at) => [photo(at), hours(at)]);
+        box.thread('shop', [body, AGAIN]);
+        await box.look();
+        await box.says((at) => [item(at(sentence), { guesses: [1, 2], ask })]);
+        expect(asks(box, card)).toEqual(isKept ? [PHOTO, HOURS] : [ask]);
+        does(box, card, { index: 0, text: 'The one with the door.' });
+        expect(itemsOf(box.now(card)).length - Object.keys(progress(box.now(card))!.items).length).toBe(isKept ? 1 : 0);
+      });
+
+    it('takes the second one off when it stands in what the first one showed before', async () => {
+      const box = inbox();
+      const body = `NEEDS YOU\n1. ${SIGN} Shall I print it too?`;
+      const card = await shop(box, [], { items: [rule(`${SIGN} Shall I print it too?`)], summary: SIGN, body });
+      const whole = (at: At, guesses: number[]) => item(at('Pick the photo', 'Shall I print'), { guesses, ask: 'Send both, and is it printed?', answers: answers('yes') });
+      const print = (at: At) => item(at('Shall I print'), { ask: 'Is it printed?', answers: answers('yes') });
+      await box.says((at) => [whole(at, [1]), print(at)]);
+      expect(asks(box, card)).toEqual(['Send both, and is it printed?', 'Is it printed?']);
+      await readsAgain(box, body, (at) => [whole(at, [1, 2])]);
+      expect(asks(box, card)).toEqual(['Send both, and is it printed?']);
+    });
 
     it('keeps the second one of two with the same words', async () => {
       const box = inbox();
@@ -845,6 +872,16 @@ describe('what the page shows of it', () => {
       // What the person gave it counts before all of that.
       does(box, card, { index: 1, text: 'It is fine.' });
       expect(box.now(card).dueAt).toBeNull();
+    });
+
+    it('but by the hour at which the agent acts by itself, where the plan reads neither that nor a day', async () => {
+      const box = inbox();
+      const [ask, does] = ['May I pay back the 240 EUR?', 'I pay it back on Monday at 18:00.'];
+      const MONDAY = { deadlinePkt: 'Monday 18:00', deadlineAt: '2026-12-28T13:00:00.000Z' };
+      const card = await shop(box, [], { items: [rule(ask, { hasDefault: true, defaultAction: does, ...MONDAY })], summary: ask, body: `RUNNING\nNeeds operator: ${ask}\nDefault: ${does}`, dueAt: MONDAY.deadlineAt, defaultDeadlinePkt: MONDAY.deadlinePkt });
+      await box.says((at) => [item(at('May I pay'), { guesses: [1], answers: answers('yes') })]);
+      expect(shown(box, card).items).toMatchObject([{ defaultAction: does, ...MONDAY }]);
+      expect(box.now(card).dueAt).toBe(MONDAY.deadlineAt);
     });
 
     it.each([['as one ask', 1], ['in two parts', 2]])('on a card without a list, %s', async (_what, parts) => {

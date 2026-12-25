@@ -162,8 +162,14 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
     const index = own.length + at;
     const place = news(index, had.item);
     if (place !== undefined) return [{ item: foundItem(reading.items[place], had.item.after, had.item.mark, dueBy(place)), words: wordsOf(reading.items[place]) }];
-    // It never was an ask, or another item that waits says it by now. What the person did something with stays.
-    const isSaid = meant[index].length > 0 && placeOf(index) === undefined && !meant[index].some((one) => answered[homes.get(one) ?? -1]);
+    // An item that waits says it only when that one got the place which both mean, or when its words hold these.
+    const isSaidAt = (one: number) => {
+      const home = homes.get(one)!;
+      const { ask, reading: shown } = all[home];
+      return !answered[home] && (news(home, shown && all[home]) === one || loose(shown?.quote ?? plainWords(ask)).text.includes(loose(had.item.ask).text));
+    };
+    // It never was an ask, or another item says it by now. What the person did something with stays.
+    const isSaid = meant[index].length > 0 && placeOf(index) === undefined && meant[index].every(isSaidAt);
     const isOver = isSaid || reading.gone.some(({ rule, settledBy }) => guesses[rule] === marks[index] && !settledBy);
     return isOver && !answered[index] && !revisions[index] ? [] : [had];
   });
