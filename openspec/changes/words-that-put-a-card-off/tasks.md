@@ -21,4 +21,4 @@
 
 - [x] 3.1 Tests for the question, its answers and the whole way, with a lost answer, a second try, a taken back move and a card that changed meanwhile
 - [x] 3.2 A real plan with the made-up words in `scripts/card-words-try`: 44 of 44 right with Opus 5.6 at `low`, nothing done that was not asked for, half of the answers within 2.6 seconds and the slowest within 4.3
-- [ ] 3.3 In a browser at three sizes, light and dark
+- [x] 3.3 In a browser at three sizes, light and dark
