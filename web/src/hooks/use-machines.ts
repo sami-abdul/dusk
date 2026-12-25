@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EnvironmentPaired, MachineConnection, PairRequest, SetupMap, SetupMapMachine, T3InstallState } from '@dusk/shared';
-import { environmentsApi, saidByServer, type Machine } from '@/lib/environments-api';
+import { asksFirst, environmentsApi, saidByServer, type Machine } from '@/lib/environments-api';
 import { isConnecting } from '@/lib/machines';
 import { NoAnswerError } from '@/lib/reach';
 
@@ -157,7 +157,7 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
       const { environment, canReply } = await apiRef.current.pair(request);
       return canReply ? `Connected ${environment.name}.` : `${environment.name} can now be read, but not answered.`;
     } catch (err) {
-      throw new Error(saidByServer(err));
+      throw asksFirst(err) ? err : new Error(saidByServer(err));
     } finally {
       reload();
     }

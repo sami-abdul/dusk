@@ -41,7 +41,7 @@ import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type Foun
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode, TAILSCALE_OFF } from './address.js';
 import { CODE_REFUSED, describe, directTarget, exchange, verifySession, type Target } from './transport.js';
-import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, NoLongerAsked, UnknownOutcome, environment, environmentId,
+import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, NoLongerAsked, Unencrypted, UnknownOutcome, environment, environmentId,
   pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Ending, type Environment, type PairRequest,
   type Projection, type Route, type StreamEvent } from './types.js';
 
@@ -90,10 +90,8 @@ const deviceName = () => computerName() || 'This device';
 /** Refuses a link or an address that works only on the machine it belongs to, and says how that one is connected from here. */
 function onlyThere(given: 'link' | 'address', t3Here: boolean, own: string): HostError {
   const what = given === 'link' ? 'This link only works on the machine it was made on.' : 'That address only works on the machine itself.';
-  const better = 'under Settings, Sharing & access, and make a new link.';
-  if (!t3Here) return new HostError(`${what} In T3 there, turn on Tailscale HTTPS ${better}`);
-  return new HostError(`${what} Link that machine in T3 here, under Settings, Environments, and ${BRAND.name} lists it. ` +
-    `Or turn on Tailscale HTTPS there, ${better}${own}`);
+  if (!t3Here) return new HostError(`${what} In T3 there, turn on Tailscale HTTPS under Settings, Sharing & access, and make a new link.`);
+  return new HostError(`${what} Link that machine in T3 here, under Settings, Environments, and it shows up by itself, also over T3 Connect.${own}`);
 }
 /** What T3 on this device refused may be a code of another machine, whose address there looks the same. */
 const OWN_CODE_REFUSED = 'That pairing code is wrong, already used or too old, or it was made on another machine. ' +
@@ -755,7 +753,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (to.kind !== 'tailscale' || onTailscale()) return describe(to, abort, expected);
     return describe(to, AbortSignal.any([abort, signal(T3_ANSWER_MS)]), expected).catch((error: unknown) => {
       // Without Tailscale its names lead nowhere, or to whatever the network answers for a name it does not know.
-      throw error instanceof HostError && error.status !== 400 ? error : new HostError(TAILSCALE_OFF, 503);
+      if (error instanceof HostError && error.status !== 400) throw error;
+      const other = ' Or link that machine in T3 here, under Settings, Environments. That works over T3 Connect too.';
+      throw new HostError(TAILSCALE_OFF + (t3InstallState(config) === 'not_installed' ? '' : other), 503);
     });
   }
 
@@ -884,7 +884,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       kind, origin: to?.origin ?? null, health: 'healthy', successes: 1, checkedAt: now,
       // How fast it answers is measured by its first check. Pairing takes longer than an answer does.
       lastSuccessAt: now, latencyMs: null,
-      mode: to ? 'rpc' : 'compatibility',
+      mode: to ? 'rpc' : 'compatibility', ...(to?.unencrypted && { unencrypted: true }),
     };
     const replies = (session: AuthSession) => session.scopes.includes('orchestration:operate');
     const better = found.session && !replies(found.session) && current?.status === 'online' && current.canReply ? current.session() : null;
@@ -1118,7 +1118,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
           error: error.message,
           ...(error.status === 503 && { repeat: true }),
           ...(error instanceof UnknownOutcome && { mayHaveArrived: true }),
-        } satisfies ReplyFailure);
+          ...(error instanceof Unencrypted && { unencrypted: true }),
+        } satisfies ReplyFailure & Pick<Route, 'unencrypted'>);
       }
       if (error instanceof z.ZodError || error instanceof TypeError || (error as { statusCode?: number }).statusCode === 400) {
         return reply.code(400).send({ error: 'That request was not complete. Reload the page, then try again.' });
