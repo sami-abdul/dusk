@@ -30,6 +30,7 @@ import {
   EMPTY_ROW,
   goesAtOnce,
   holdsWork,
+  inOrder,
   isPending,
   linesFor,
   outcomeWords,
@@ -143,7 +144,8 @@ export function DecisionPanel({
   sendSlot = null,
   isThere,
 }: DecisionPanelProps) {
-  const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, setChanged, reopen, closeReopened, reviewLatest, selectSafe } = state;
+  const { rows, draft, staleRows, selections, problems, setChoice, setText, setChanged, reopen, closeReopened, reviewLatest, selectSafe } = state;
+  const pending = useMemo(() => inOrder(state.pending), [state.pending]);
   const multi = rows.length > 1;
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -577,7 +579,7 @@ export function DecisionPanel({
           folded ? 'hidden' : 'flex'
         )}
       >
-        {rows.filter((row) => !row.askedBefore).map(drawn)}
+        {inOrder(rows.filter((row) => !row.askedBefore)).map(drawn)}
         {earlier.length > 0 && (
           <div data-asked-before={showsEarlier ? 'open' : 'folded'} className={cn('flex shrink-0 flex-col', phone ? 'gap-2' : 'gap-1.5')}>
             <button

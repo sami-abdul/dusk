@@ -71,6 +71,10 @@ export interface RowModel {
   number: number;
   /** False when the agent gave it none. Then the card shows none either, because the agent would not know it. */
   numbered: boolean;
+  /** Another question has the same number, so its answer goes out with the words of this one. */
+  sharesNumber?: true;
+  /** Only the plan found it, behind the question with this index, or before all with -1. */
+  after?: number;
   ask: string;
   context: string | null;
   /** What the agent wrote near it that belongs to no ask. */
@@ -362,7 +366,8 @@ function describeItem(
   const hasDefault = Boolean(defaultAction);
   const reversible = hasDefault && item.reversible;
   const own = reading ? null : ownDefault(item);
-  const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
+  // A card is an access when a sign-in is named anywhere in it, which says nothing of a question that a plan has read.
+  const humanAction = card.kind === 'outbound_draft' || (card.kind === 'auth_grant' && !reading);
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const pointsBack = isImplicitReferenceApproval(item.ask);
   const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
@@ -374,6 +379,8 @@ function describeItem(
     index,
     number: shownNumber(item, index) ?? index + 1,
     numbered: shownNumber(item, index) !== null,
+    ...(item.sharesNumber && { sharesNumber: item.sharesNumber }),
+    ...(item.after !== undefined && { after: item.after }),
     ask: item.ask,
     context: item.context?.trim() ? item.context.trim() : null,
     ...(item.beside?.trim() && { beside: item.beside.trim() }),
@@ -423,6 +430,10 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
     return !ans && revision && held[index] === revision ? { ...row, heldAt: revision } : row;
   });
 }
+
+/** The rows as their questions stand in the message. By their index, those that only the plan found are behind all others. */
+export const inOrder = <Row extends Pick<RowModel, 'index' | 'after'>>(rows: readonly Row[]): Row[] =>
+  [...rows].sort((a, b) => (a.after ?? a.index) - (b.after ?? b.index) || Number(a.after !== undefined) - Number(b.after !== undefined) || a.index - b.index);
 
 /** The choices a row offers, in display order. Only what the server will accept. */
 export const choicesFor = ({ presses, reading }: Pick<RowModel, 'presses' | 'reading'>): DecisionChoice[] =>
@@ -1296,7 +1307,7 @@ export function previewReply(
     .sort((a, b) => a.index - b.index)
     .map((selection) => {
       const row = byIndex.get(selection.index);
-      return row ? choiceWords(row, selection, itemPrefix({ itemNumber: row.number, reading: row.reading }, row.index, rows.length > 1)) : '';
+      return row ? choiceWords(row, selection, itemPrefix({ ...row, itemNumber: row.number }, row.index, rows.length > 1)) : '';
     })
     .filter(Boolean);
 
@@ -1337,9 +1348,26 @@ export function sendsWords(rows: RowModel[], selections: DecisionSelection[], { 
   return selections.length === 1 ? words.replace('1 answer', () => `“${previewReply(rows, selections)}”`) : words;
 }
 
-/** A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. */
-export const storedDraft = (draft: DecisionDraft, items: InboxCard['items']): string =>
-  JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map(shownNumber) }) });
+export { draftStorageKey } from '@/lib/draft-store';
+
+/**
+ * A draft for storage, with the numbers of its questions: once the ask has changed, the card no longer has them. With
+ * a `title` too, for the day when the card itself is gone.
+ */
+export const storedDraft = (
+  draft: DecisionDraft,
+  items: InboxCard['items'],
+  title?: string,
+  carried?: Record<string, string>,
+  group?: string | null
+): string =>
+  JSON.stringify({
+    ...draft,
+    ...(items.length > 1 && { numbers: items.map(shownNumber) }),
+    title,
+    ...(group ? { group } : {}),
+    ...(carried && Object.keys(carried).length > 0 && { carried }),
+  });
 
 /** The numbers of the questions that a stored draft was written for. */
 export const numbersOf = ({ numbers }: { numbers?: unknown }): Numbers =>
@@ -1407,6 +1435,45 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
   }
 }
 
+/** An ID that no ask has. */
+const NO_ASK = '';
+/** Everything typed in a stored box as one text, whatever its card asks now. */
+export const typedIn = (raw: string | null): Pick<DecisionDraft, 'note' | 'askChanged'> => {
+  const { note, askChanged } = parseStoredDraft(raw, NO_ASK);
+  return { note, askChanged };
+};
+
+/** What the card of a stored box was called. */
+export const titleIn = (raw: string | null): string | null => {
+  try {
+    const title = (JSON.parse(raw ?? 'null') as { title?: unknown } | null)?.title;
+    return typeof title === 'string' ? title : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The group the card of a stored box stood in, when saved. */
+export const groupIn = (raw: string | null): string | null => {
+  try {
+    const group = (JSON.parse(raw ?? 'null') as { group?: unknown } | null)?.group;
+    return typeof group === 'string' && group ? group : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Text already moved into a stored box from earlier cards, by their ID, so a slower window updates it instead of doubling it. */
+export const carriedIn = (raw: string | null): Record<string, string> => {
+  try {
+    const value = (JSON.parse(raw ?? 'null') as { carried?: unknown } | null)?.carried;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  } catch {
+    return {};
+  }
+};
+
 /**
  * What stays of a draft once a message set out. A text for somebody that the person changed, and that did not go along, is still
  * theirs while its question is open, such as after "Not now". Without it "Done" would name the agent's text.
@@ -1429,5 +1496,3 @@ export function isDraftEmpty(draft: DecisionDraft): boolean {
     !Object.values(draft.rows).some(holdsWork)
   );
 }
-
-export const draftStorageKey = (cardId: string): string => `ci.draft.${cardId}`;

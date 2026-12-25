@@ -336,15 +336,16 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               </p>
             )}
           </div>
-          {row.context && (
+          {(reading ? reading.about : row.context) && (
             <p data-decision-about className={cn('mt-0.5 whitespace-pre-line text-[var(--ink-secondary)]', small)}>
-              {reading ? row.context : <InlineMarkdown text={row.context} />}
+              {reading ? reading.about : <InlineMarkdown text={row.context!} />}
             </p>
           )}
           {row.beside && <p data-decision-beside className={cn('mt-1 whitespace-pre-line', note)}><InlineMarkdown text={row.beside} /></p>}
-          {reading?.reworded && (
-            <p data-agent-wrote className={cn('mt-1 line-clamp-3 text-[var(--ink-secondary)]', small)}>
-              <span className="text-[var(--ink-tertiary)]">The agent wrote:</span> “{plainWords(reading.quote)}”
+          {reading?.wrote && (
+            <p data-agent-wrote className={cn('mt-1 whitespace-pre-line text-[var(--ink-secondary)]', small)}>
+              <span className="text-[var(--ink-tertiary)]">The agent wrote:</span>{' '}
+              “{reading.wrote.split('\n').map((line, at) => <Fragment key={at}>{at > 0 && '\n'}<InlineMarkdown text={line} /></Fragment>)}”
             </p>
           )}
           {row.askedBefore?.at && <p className={cn('mt-1', note)}>Asked {whenWords(row.askedBefore.at, now)}.</p>}

@@ -1,6 +1,7 @@
 import { proposedDefaultAction } from '@dusk/shared/decision-policy';
 import { quotedAnswer } from '@dusk/shared/decisions';
 import { lineThatMovesIt, movesAway, MOVES_IT, movesItem, namesDay, numberedAnswer } from '@dusk/shared/moves';
+import { allItems } from '../asks/laid.js';
 import { parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personClock, personToday } from '../person-time.js';
@@ -28,7 +29,7 @@ const UNCLEAR = /[?\u061f\u2026]|\.\.|(?![a-z])\p{L}/iu;
 const THANKS = /^(?:thanks|thank you|thx)[\s.!]*$/i;
 /** Agrees, and says nothing else. To something that the person has to do themselves it is no more than a plan. */
 const AGREES = /^(?:(?:ok(?:ay)?|yes|yep|yeah|yup|sure|fine|good|great|perfect|agreed|approved?|accept(?:ed)?|go(?: ahead)?|do it|proceed|please(?: do)?|sounds good|all good|right|correct|no|nope)[\s,.!]*)+$/i;
-const ASKS_LEAVE = /\b(?:may|shall|should|can|could) (?:i|we)\b.*\?/i;
+export const ASKS_LEAVE = /\b(?:may|shall|should|can|could) (?:i|we)\b.*\?/i;
 const ASKS_THEM = /\b(?:can|could|would|will) you\b|\bplease\b/i;
 /** Moves more than one thing, as in "Move both to Tuesday". */
 const MOVES_SEVERAL = /^(?:please )?[a-z]+ (?:these|them|both|all) /i;
@@ -80,10 +81,10 @@ export function numberedAnswers(ask: Asked, text: string, writtenAt = new Date()
   const lines = nonemptyLines(own);
   const hold = lines.length === 2 && THANKS.test(lines[1]) ? lines[0] : own;
   const move = others.length ? null : heldUntil(hold, writtenAt) ? hold : lineThatMovesIt(lines.at(-1) ?? '');
-  return whatLinesSay(ask, all, linesOf(lines, all, ask.items) ?? (move === null ? null : new Map([[only.index, move]])), writtenAt);
+  return whatLinesSay(ask, all, linesOf(lines, all, allItems(ask)) ?? (move === null ? null : new Map([[only.index, move]])), writtenAt);
 }
 
-type Asked = Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>;
+type Asked = Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'> & Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>>;
 function whatLinesSay(ask: Asked, all: readonly AskItem[], lines: ReadonlyMap<number, string> | null, writtenAt: string): NumberedAnswers | null {
   if (!lines) return null;
   const said: NumberedAnswers = { settled: new Map(), moved: new Map(), leftOpen: [], held: [], isWhole: false };
@@ -119,14 +120,14 @@ function isPress({ items: [item], recommendedDefault }: Pick<InboxCard, 'items' 
   return taken !== '' && (first ? [...defaults, flat(ask), flat(context)].some((one) => one.includes(taken)) : defaults.includes(taken));
 }
 
-const settles = (ask: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'>, words: string): NumberedAnswers =>
+const settles = (ask: Asked, words: string): NumberedAnswers =>
   ({ settled: new Map(itemsOf(ask).map(({ index }) => [index, safeWords(words)])), moved: new Map(), leftOpen: [], held: [], isWhole: true });
 
 /**
  * The same for words without a number from the card of an ask with one item. Null when they could mean something else than an answer.
  * With `isPlanAsked` only what a button writes counts, since a plan tells more of all other words.
  */
-export function onlyAnswer(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string, isPlanAsked: boolean): NumberedAnswers | null {
+export function onlyAnswer(ask: Asked, text: string, isPlanAsked: boolean): NumberedAnswers | null {
   const [only, ...others] = itemsOf(ask);
   const words = ownWords(text);
   if (others.length || movesAway(words) || (ask.kind === 'outbound_draft' && ASKS_CHANGE.test(words))) return null;
@@ -137,7 +138,7 @@ export function onlyAnswer(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | '
 export const isDraftNote = (text: string): boolean => [WENT_OUT, ASKS_CHANGE].some((note) => note.test(ownWords(text)));
 
 /** The same for the note that the draft of an ask went out, which names that ask only when nothing else there waits. */
-export function draftWentOut(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string): NumberedAnswers | null {
+export function draftWentOut(ask: Asked, text: string): NumberedAnswers | null {
   const words = ownWords(text);
   return ask.kind === 'outbound_draft' && WENT_OUT.test(words) ? settles(ask, words) : null;
 }
@@ -162,7 +163,8 @@ function exactDay(words: string, writtenAt: string): { day: string; time: string
 export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'moved' | 'toRead' | 'mayMove'> {
   const note = (payload.note ?? '').trim();
   const all = itemsOf(card);
-  const said = note && card.items.length ? whatLinesSay(card, all, linesOf(nonemptyLines(ownWords(note)), all), new Date().toISOString()) : null;
+  const items = allItems(card);
+  const said = note && items.length ? whatLinesSay(card, all, linesOf(nonemptyLines(ownWords(note)), all), new Date().toISOString()) : null;
   const changed = new Set(Array.isArray(card.metadata.changedItemIndices) ? card.metadata.changedItemIndices as unknown[] : []);
   const typed = [...said?.settled ?? []].filter(([index]) => !changed.has(index));
   const { items: answered, revisions } = extractDecisionProgress(card);
@@ -175,10 +177,10 @@ export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: I
   // "Move it to Tuesday" is about what was put off in the same message, or about the only item there is. "Both" can be about others too.
   const isOnlyIt = (line: string | null) => line !== null && !MOVES_SEVERAL.test(line);
   const movesIt = isMove && lineThatMovesIt(note) !== null &&
-    (card.items.length === 1 || (waits.length > 0 && note.split(/\r?\n/).filter(movesAway).every((line) => isOnlyIt(lineThatMovesIt(line)))));
-  const moved = pressed.filter((one) => movesItem(wordsOn(one)) || (movesIt && card.items.length === 1)).map(({ index }) => index);
+    (items.length === 1 || (waits.length > 0 && note.split(/\r?\n/).filter(movesAway).every((line) => isOnlyIt(lineThatMovesIt(line)))));
+  const moved = pressed.filter((one) => movesItem(wordsOn(one)) || (movesIt && items.length === 1)).map(({ index }) => index);
   const isOver = new Set([...indices, ...pressed.map(({ index }) => index).filter((index) => !moved.includes(index) && !waits.includes(index))]);
-  const open = card.items.map((_, index) => index).filter((index) => !isOver.has(index));
+  const open = items.map((_, index) => index).filter((index) => !isOver.has(index));
   // A line with its number can move an item that was answered before.
   const mayMove = (isMove && !movesIt) || pressed.some((one) => movesAway(wordsOn(one)) && !moved.includes(one.index)) ||
     [...said?.moved.keys() ?? []].some((index) => answered[index]);
@@ -186,7 +188,7 @@ export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: I
   return {
     ...payload, typed: indices, moved, toRead: isRead ? open : [], mayMove: mayMove && (isOver.size > 0 || open.some((index) => answered[index])),
     decisions: [...pressed, ...typed.map(([index, overrideText]) => ({
-      index, choice: 'override' as const, overrideText, expectedItemHash: hashDecisionItem(card.items[index]), expectedPriorAnsweredAt: revisions[index] ?? null,
+      index, choice: 'override' as const, overrideText, expectedItemHash: hashDecisionItem(items[index]), expectedPriorAnsweredAt: revisions[index] ?? null,
     }))],
   };
 }

@@ -22,6 +22,8 @@ export interface Move {
   snoozedUntil?: string;
   /** Is told which cards moved, also when that took a second try from the notice. */
   onMoved?: (ids: string[]) => void;
+  /** What its notice says besides, when there is no trouble to speak of. */
+  also?: string;
 }
 
 /** A move that can be taken back. */
@@ -32,6 +34,8 @@ interface Step {
   at: number;
   /** The card, when it was only one. Undo opens it. */
   card?: InboxCard;
+  /** The cards that a person put away with it, and what tells that from another end of theirs. Tidying chooses by itself. */
+  chosen?: { ids: string[]; to: CardStatus; note?: string };
   /** The restored card or embedded ask ID, resolved against the returned snapshot to find which card displays it. */
   openId?: string;
   shownId?: string;
@@ -74,6 +78,12 @@ const forget = (step: Step) => {
 };
 /** The step that Z takes back. */
 const next = () => steps.findLast((step) => !step.going);
+/** Whether the person put a card where it is, with a press in this window. */
+export function isPutAway({ id, status, resolutionNote }: Pick<InboxCard, 'id' | 'status' | 'resolutionNote'>): boolean {
+  const last = steps.findLast(({ chosen }) => chosen?.ids.includes(id))?.chosen;
+  // One that came back since and was answered elsewhere has another note.
+  return status !== 'open' && last?.to === status && (status !== 'done' || last.note === resolutionNote);
+}
 let earlier: Promise<void> = Promise.resolve();
 /**
  * The cards whose priority is on its way, each with how it stands after that. What comes next for the card waits
@@ -243,8 +253,8 @@ export function moveCards(chosen: InboxCard[], to: CardStatus, move: Move, id = 
     return Promise.resolve();
   }
   const step: Step = {
-    id, at: Date.now(), card: cards.length === 1 ? cards[0] : undefined, from: cards[0].status, staying: chosen.length - cards.length, left: [], total: 0, back: 0,
-    show: move.show,
+    id, at: Date.now(), card: cards.length === 1 ? cards[0] : undefined, chosen: { ids: cards.map((card) => card.id), to, note: noteFor(cards, to) },
+    from: cards[0].status, staying: chosen.length - cards.length, left: [], total: 0, back: 0, show: move.show,
   };
   // It counts from now on: Z right after Done means this one, also while the answer is still on its way.
   steps = [...steps, step].slice(-KEPT);
@@ -255,7 +265,7 @@ export function moveCards(chosen: InboxCard[], to: CardStatus, move: Move, id = 
 async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Move): Promise<void> {
   if (cards.some((one) => ranked.has(one.id))) cards = await Promise.all(cards.map((one) => ranked.get(one.id) ?? one));
   const { id, card, staying, show } = step;
-  const { snoozedUntil, onMoved } = move;
+  const { snoozedUntil, onMoved, also } = move;
   let failed: unknown;
   let now: DashboardSnapshot | undefined;
   for (let at = 0; at < cards.length && !failed; at += AT_ONCE) {
@@ -286,7 +296,7 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
     type: failed ? 'warning' : undefined,
     line: isConflict(failed) ? 'Some of the others have just changed. You see them as they are now.'
       : failed ? failureText(failed)
-        : staying > 0 ? 'The rest stays open until your replies are through.' : undefined,
+        : staying > 0 ? 'The rest stays open until your replies are through.' : also,
     action: undo(step),
     offer: card && now && to === 'hidden' && staying === 0 ? hideLater(step, card, now) : undefined,
   });

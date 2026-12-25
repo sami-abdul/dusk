@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import page from '../../../../docs/shortcuts.md?raw';
-import { draftStorageKey, emptyDraft } from '@/components/decision/logic';
-import { writeCardDraft } from '@/lib/draft-store';
+import { emptyDraft } from '@/components/decision/logic';
+import { draftStorageKey, writeCardDraft } from '@/lib/draft-store';
 import type { InboxCard } from '@/lib/types';
 import { SHORTCUT_GROUPS, inTwoStacks, shortcutsFor } from '../ShortcutsModal';
 

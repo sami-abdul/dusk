@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ComponentProps } from 'react';
+import { useEffect, useLayoutEffect, useRef, type ComponentProps } from 'react';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
+import { goOnTyping, notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import { fieldTouchClass } from '@/lib/type-scale';
 import { cn } from '@/lib/utils';
 
@@ -18,10 +19,17 @@ export function GrowingInput({
   inputRef?: (el: HTMLTextAreaElement | null) => void;
 }) {
   const local = useRef<HTMLTextAreaElement | null>(null);
+  const restored = useRef(false);
   useAutoHeight(local, value, max);
+  // Turning a tablet moves the decisions to another place on the card.
+  useLayoutEffect(() => {
+    const field = local.current;
+    restored.current = goOnTyping(field);
+    return () => notifyEditableContainerUnmounting(field);
+  }, []);
   // A field that takes the keyboard as it opens goes on where its words end.
   useEffect(() => {
-    if (props.autoFocus) local.current?.setSelectionRange(value.length, value.length);
+    if (props.autoFocus && !restored.current) local.current?.setSelectionRange(value.length, value.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

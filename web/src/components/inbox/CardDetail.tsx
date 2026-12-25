@@ -21,7 +21,9 @@ import { useSendAtOnce } from '@/components/composer/useSendAtOnce';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { MachineAway, useMachineAway } from '@/components/environments/MachineAway';
-import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
+import {
+  answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf, type CameAs,
+} from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
@@ -35,6 +37,7 @@ import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
 import { T3SignIn } from '@/components/inbox/T3SignIn';
+import { leftBehind } from '@/components/inbox/unsent';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
@@ -43,6 +46,7 @@ import { Menu, MenuContent } from '@/components/Menu';
 import { AlongWithWords } from '@/components/request/AlongWithWords';
 import { withCard, withOwnWords } from '@/components/request/request-chat';
 import { useAgentStart } from '@/components/request/useAgentStart';
+import { CopyAction } from '@/components/rich/CopyAction';
 import { FilesOn } from '@/components/rich/RichContent';
 import { askWords, stripDraftBlocks } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
@@ -225,6 +229,8 @@ export interface CardDetailProps {
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
+  /** Set when nobody opened this card, and it took the place of the one before it. */
+  came?: CameAs | null;
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   /** Suggests connecting a tool the card mentions, once, until it is connected or dismissed. */
@@ -259,6 +265,7 @@ export function CardDetail({
   onOpenHealth,
   onBusyChange,
   onBack,
+  came = null,
   providerCatalog = [],
   onRefreshCatalog,
   connectorNudges = null,
@@ -391,6 +398,7 @@ export function CardDetail({
     ),
     siblingAskSummaries,
     lanes: snapshot.lanes && !source,
+    came,
   });
   /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
   const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(asked)) : undefined;
@@ -695,7 +703,7 @@ export function CardDetail({
   }, [tight]);
 
   const markDone = useCallback(
-    () => unlessKept(card.id, () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
+    () => unlessKept(card.id, () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot, also: leftBehind([card]) }))),
     [actions, card, onSnapshot]
   );
   const setPriority = (priority: Priority) => unlessKept(card.id, () => {
@@ -706,7 +714,7 @@ export function CardDetail({
   const snooze = (snoozedUntil: string) => unlessKept(card.id, () =>
     actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil })));
 
-  const hide = () => unlessKept(card.id, () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot })));
+  const hide = () => unlessKept(card.id, () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot, also: leftBehind([card]) })));
 
   const reopen = () =>
     actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
@@ -860,7 +868,8 @@ export function CardDetail({
   });
 
   // Work that would be lost by leaving the view: files, a staged lane, an edited draft.
-  const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && !listed && draftText !== originalDraft);
+  const draftEdited = isDraftCard && !listed && draftText !== originalDraft;
+  const busy = reply.files.length > 0 || reply.lane !== null || draftEdited;
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
@@ -890,6 +899,11 @@ export function CardDetail({
   // The agent no longer waits for this one, so an opened card would close again at once.
   const over = card.status === 'done' && ((card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote
     || (inT3 && (isOverInT3(card.resolutionNote) || Boolean(question?.told?.length))));
+  /** What stands in the box of a card that takes no more replies. A snoozed one keeps it for when it is back. */
+  const notSent = open || card.status === 'snoozed' ? null
+    : reply.hasNote ? (decision.draft.askChanged === 'reply' ? 'Your text may already have reached the agent.' : 'Your text was not sent.')
+    : reply.files.length > 0 ? `Your ${reply.files.length === 1 ? 'file was' : 'files were'} not sent.`
+    : draftEdited ? 'Your changes to this draft are still here.' : null;
   const failure = asked.metadata.failure as RunFailure | undefined;
   /** A reply gives a run that stopped a new start. While the limit that stopped it holds, that one would stop too. */
   const startsAgain = asked.kind === 'failed_run' && face.agent && !(Date.parse(failure?.limitEndsAt ?? '') > nowMs);
@@ -1464,7 +1478,7 @@ export function CardDetail({
         )}
       </MessageScroller>
 
-      {reply.missingFiles.length > 0 && (
+      {open && reply.missingFiles.length > 0 && (
         <div className={cn('shrink-0 px-3 pt-2.5', edge)}>
           <Banner role="alert" status="warning" size="compact" className="mx-auto max-w-[820px]" data-missing-attachments>
             <BannerTitle>Reloading cleared your attachments</BannerTitle>
@@ -1507,20 +1521,26 @@ export function CardDetail({
                 Status: {statusLabel}
                 {closed ? ` · ${closed}` : ''}
                 {card.snoozedUntil ? ` · until ${formatLocalTime(card.snoozedUntil)}` : ''}
+                {notSent && <span data-not-sent-here className="block text-[var(--ink)]">{notSent}</span>}
               </span>
-              {!over && (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="secondary"
-                  leadingIcon={RotateCcw}
-                  loading={headerReopenBusy}
-                  disabled={headerReopenBusy}
-                  onClick={() => void reopen()}
-                >
-                  Reopen
-                </Button>
-              )}
+              <span className="flex flex-wrap items-center gap-1">
+                {notSent && (reply.hasNote || draftEdited) && (
+                  <CopyAction label="Copy" getText={() => (reply.hasNote ? reply.note : draftText)} />
+                )}
+                {!over && (
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    leadingIcon={RotateCcw}
+                    loading={headerReopenBusy}
+                    disabled={headerReopenBusy}
+                    onClick={() => void reopen()}
+                  >
+                    Reopen
+                  </Button>
+                )}
+              </span>
             </div>
           )}
           {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${simpleTextHash(cardDraftConfirmKey)}` && (

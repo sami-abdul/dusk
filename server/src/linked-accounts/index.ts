@@ -1,3 +1,4 @@
+import { emailAddressIn } from '@dusk/shared/comms-people';
 import { OAuthPkceError } from '../connectors/oauth-pkce.js';
 import { SETUP_SERVICE_ORDER } from '../connectors/api-keys.js';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from '../connectors/catalog.js';
@@ -65,6 +66,8 @@ export interface LinkedAccountsOptions {
   limitMs?: number;
   /** How long a reply can be taken back. Tests shorten it. */
   undoMs?: number;
+  /** Known addresses and names of the person, used locally to distinguish To vs Cc on mail. */
+  ownIdentity?: () => { addresses: readonly string[]; names: readonly string[] };
 }
 
 export function createLinkedAccountsProvider(
@@ -74,9 +77,24 @@ export function createLinkedAccountsProvider(
   const { signIn } = runtime;
   const credentials =
     opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore, now: opts.now });
+  const ownFor = (id: string) => {
+    const conn = runtime.connectorStore.getConnector(id);
+    const meta = (conn?.metadata?.me ?? {}) as { name?: string | null; address?: string | null };
+    const extra = opts.ownIdentity?.() ?? { addresses: [], names: [] };
+    const addresses = [
+      ...(meta.address ? [meta.address] : []),
+      ...(conn?.accountLabel ? [emailAddressIn(conn.accountLabel) ?? ''] : []),
+      ...extra.addresses,
+    ].filter(Boolean);
+    const names = [
+      ...(meta.name ? [meta.name] : []),
+      ...extra.names,
+    ].filter(Boolean);
+    return { addresses, names };
+  };
   const readers: Record<string, LinkedReader> = {
     ...(signIn ? withSignIns(CODE_HOST_READERS, signIn) : CODE_HOST_READERS),
-    ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
+    ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages, ownFor),
     ...opts.readers,
   };
   const closed: LinkedAccountsProvider['closed'] = () => {

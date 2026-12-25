@@ -3,15 +3,21 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChunkErrorBoundary, type ChunkErrorBoundaryProps } from '@/components/ChunkErrorBoundary';
+import { changeDraft } from '@/components/decision/useDecisionDraft';
 import { BackToList, InboxView } from '@/components/InboxView';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
+import { NotSent } from '@/components/inbox/NotSent';
 import { listPlaces } from '@/components/inbox/queue-place';
+import { deleteUnsent, unsentOn } from '@/components/inbox/unsent';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { api } from '@/lib/api';
+import { moveCards } from '@/lib/card-moves';
+import { noteSpeaking } from '@/lib/dictation';
+import { clearAllScopedDrafts, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 // As in contexts.test.tsx: the suite runs under Node, so React owns state and effects on a root
@@ -28,8 +34,19 @@ function cards(...rows: [id: string, extra?: Partial<InboxCard>][]): InboxCard[]
   }) as unknown as InboxCard);
 }
 
-const snapshotOf = (list: InboxCard[], groups: string[] = Object.values(WS)) => ({
-  syncedAt: '2026-01-01T00:00:00Z', workspaces: groups.map((id) => ({ id, label: id })),
+const snapshotOf = (list: InboxCard[], groups: string[] = Object.values(WS), hidden: string[] = []) => ({
+  syncedAt: '2026-01-01T00:00:00Z',
+  workspaces: groups.filter((id) => !hidden.includes(id)).map((id) => ({ id, label: id })),
+  ...(hidden.length > 0 && {
+    contextVisibility: {
+      contexts: groups.map((id) => ({
+        contextId: id, label: id, description: null, workspaceIds: [id], hidden: hidden.includes(id),
+        backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
+      })),
+      hiddenContextIds: hidden,
+      hiddenWorkspaceIds: hidden,
+    },
+  }),
   cards: list, trackers: [], workstreams: [], comms: [], health: [], subscriptions: [], projects: [], rules: [],
 }) as unknown as DashboardSnapshot;
 
@@ -42,7 +59,7 @@ const OFFER = { source: 'health', kind: 'connector_alert', metadata: { checkId: 
 let root: Root | undefined;
 let view: ReactNode;
 let page: {
-  receive: (list: InboxCard[], groups?: string[]) => void;
+  receive: (list: InboxCard[], groups?: string[], hidden?: string[]) => void;
   setWorkspace: (id: string) => void;
   jump: (cardId: string) => void;
 };
@@ -55,7 +72,7 @@ function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace
   const [selectedCardId, setSelectedCardId] = useState(chosen);
   const [jumpRequest, setJumpRequest] = useState<{ cardId: string; nonce: number } | null>(null);
   page = {
-    receive: (next, groups) => setSnapshot(snapshotOf(next, groups)),
+    receive: (next, groups, hidden) => setSnapshot(snapshotOf(next, groups, hidden)),
     setWorkspace,
     jump: (cardId) => {
       setSelectedCardId(cardId);
@@ -144,6 +161,7 @@ beforeEach(() => {
 afterEach(async () => {
   await unmount();
   listPlaces.clear();
+  clearAllScopedDrafts();
   vi.unstubAllGlobals();
 });
 
@@ -545,5 +563,243 @@ describe('a link that opens a card', () => {
     const button = find<ComponentProps<typeof Button>>(Button, view)!;
     await act(async () => (button.onClick as () => void)());
     expect([queue().statusTab, openCard()]).toEqual(['open', 'a']);
+  });
+});
+
+describe('a card that closes with something written for it', () => {
+  const five = cards(['a'], ['b'], ['c'], ['d'], ['e']);
+  /** The next question of the thread of `c`, and the list as it is when that one took its place. */
+  const [next] = cards(['next', { threadId: 'thread-c', askCreatedAt: '2026-01-01T09:00:00Z' }]);
+  const asked = [...five.map((card) => (card.id === 'c' ? { ...card, status: 'done' as const, resolutionNote: 'superseded_in_t3', resolvedAt: '2026-01-01T09:00:00Z' } : card)), next];
+  const closed = (id: string, resolutionNote = 'answered_in_t3', list = five) =>
+    list.map((card) => (card.id === id ? { ...card, status: 'done' as const, resolutionNote } : card));
+  const write = (id: string, note: string) => act(async () => changeDraft(five.find((card) => card.id === id)!, (now) => ({ ...now, note })));
+  const textOf = (id: string) => unsentOn(id)?.text ?? null;
+  const came = () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)!.came;
+  const notSent = () => {
+    const above = queue().above;
+    return isValidElement<ComponentProps<typeof NotSent>>(above) && above.type === NotSent ? above.props : null;
+  };
+
+  it('stays on the screen, and the next one opens once the person goes on', async () => {
+    await mount(five);
+    await press('c');
+    await write('c', 'Blue');
+    await receive(closed('c'));
+    expect([openCard(), queue().statusTab, queue().cards.map(({ id }) => id), notSent()!.openCardId]).toEqual(['c', 'open', ['a', 'b', 'd', 'e'], 'c']);
+    // Not under a person who is about to read what became of it, also when the text is gone.
+    await act(async () => void deleteUnsent('c'));
+    await receive(closed('c'));
+    expect(openCard()).toBe('c');
+    await press('d');
+    expect(openCard()).toBe('d');
+    await receive(closed('d', 'answered_in_t3', closed('c')));
+    expect(openCard()).toBe('e');
+  });
+
+  it('does not stay on a phone that shows the list, in another tab, or when the person closed it', async () => {
+    large = false;
+    await mount(five);
+    await write('a', 'Blue');
+    await receive(closed('a'));
+    expect(openCard()).toBe('b');
+    await unmount();
+    listPlaces.clear();
+
+    large = true;
+    await mount(five);
+    await press('c');
+    await write('c', 'Blue');
+    const save = vi.spyOn(api, 'setCardStatus').mockResolvedValue({ snapshot: snapshotOf(closed('c', 'marked_done_in_inbox')) } as never);
+    await act(async () => moveCards([five[2]], 'done', { show: (snapshot) => page.receive(snapshot.cards) }));
+    expect([openCard(), came(), textOf('c')]).toEqual(['d', null, 'Blue']);
+    save.mockRestore();
+  });
+
+  it('goes to the next ask of its thread with what was written, and the page goes along', async () => {
+    await mount(five);
+    await press('c');
+    await write('c', 'Blue');
+    await receive(asked);
+    expect([openCard(), came(), textOf('c'), textOf('next')]).toEqual(['next', 'along', null, 'Blue']);
+    // It stays the card that came along, whatever else changes.
+    await receive(closed('a', 'answered_in_t3', asked));
+    expect([openCard(), came()]).toEqual(['next', 'along']);
+    await press('b');
+    await press('next');
+    expect(came()).toBeNull();
+  });
+
+  it('is followed by the next ask of its thread also when nothing was written', async () => {
+    await mount(five);
+    await press('c');
+    await receive(asked);
+    expect([openCard(), came()]).toEqual(['next', 'along']);
+  });
+
+  it('tells the card that comes instead that nobody opened it, unless the person answered', async () => {
+    await mount(five);
+    await press('b');
+    expect(came()).toBeNull();
+    await receive(closed('b'));
+    expect([openCard(), came()]).toEqual(['c', 'instead']);
+    await press('d');
+    await receive(closed('d', 'answered_in_dusk', closed('b')));
+    expect([openCard(), came()]).toEqual(['e', null]);
+  });
+
+  it.each<[string, 'instead' | null]>([
+    // What the person wrote, or chose, is the note of the card then.
+    ['Yes, go with blue.', null], ['default: Blue', null], ['all_decisions_answered', null], ['marked_done_in_inbox', null],
+    ['answered_in_t3', 'instead'], ['pr_merged', 'instead'], ['suppressed_by_rule', 'instead'],
+    ['agent_wrote: The branch is merged.', 'instead'],
+  ])('knows the end "%s" as the person\'s own or not', async (note, how) => {
+    await mount(five);
+    await press('b');
+    await receive(closed('b', note));
+    expect([openCard(), came()]).toEqual(['c', how]);
+  });
+
+  it('waits for the words of somebody who speaks, and then goes along', async () => {
+    await mount(five);
+    await press('c');
+    await write('c', 'Blue');
+    let arrived!: () => void;
+    await act(async () => { arrived = noteSpeaking('c'); });
+    await receive(asked);
+    expect([openCard(), textOf('c')]).toEqual(['c', 'Blue']);
+    await act(async () => arrived());
+    expect([openCard(), textOf('c'), textOf('next')]).toEqual(['next', null, 'Blue']);
+  });
+
+  it('stays with a changed draft for somebody else, which has no place on the next card', async () => {
+    const withDraft = (list: InboxCard[]) =>
+      list.map((one) => (one.id === 'c' ? { ...one, kind: 'outbound_draft' as const, metadata: { draftBody: 'Hi Alex' } } : one));
+    await mount(withDraft(five));
+    await press('c');
+    await act(async () => writeScopedDraft(scopedDraftKey(WS.studio, 'card-draft', 'c'), 'Dear Alex', ''));
+    await receive(withDraft(asked));
+    expect(openCard()).toBe('c');
+    // A record that matches the original draft, or sits on a non-draft card, does not pin a closed card.
+    await unmount();
+    clearAllScopedDrafts();
+    await mount(withDraft(five));
+    await press('c');
+    await act(async () => writeScopedDraft(scopedDraftKey(WS.studio, 'card-draft', 'c'), 'Hi Alex', 'old-hash'));
+    await receive(withDraft(asked));
+    expect(openCard()).toBe('next');
+  });
+
+  it('opens from "Not sent" in the Open tab, and is an open card again once it is reopened', async () => {
+    await mount(five);
+    await write('c', 'Blue');
+    await receive(closed('c'));
+    expect(openCard()).toBe('a');
+    await act(async () => notSent()!.onOpen('c'));
+    expect([openCard(), queue().statusTab, notSent()!.openCardId, came()]).toEqual(['c', 'open', 'c', null]);
+    await receive(closed('a', 'answered_in_t3', closed('c')));
+    expect(openCard()).toBe('c');
+    await receive(five);
+    expect([openCard(), queue().activeCardId, textOf('c')]).toEqual(['c', 'c', 'Blue']);
+  });
+
+  it('is named in the notice when the person puts several away', async () => {
+    const save = vi.spyOn(api, 'batchSetCardStatus').mockResolvedValue({ snapshot: snapshotOf(closed('b', 'batch_done_in_inbox', closed('a', 'batch_done_in_inbox'))), previousStates: [{ id: 'a' }, { id: 'b' }] } as never);
+    await mount(five);
+    await write('b', 'Blue');
+    const move = async (to: CardStatus) => {
+      await act(async () => queue().onToggleSelectMode());
+      for (const id of ['a', 'b']) await act(async () => queue().onToggleSelected(id));
+      await act(async () => queue().onBatch(to));
+      return toast.toasts()[0].description;
+    };
+    expect(await move('done')).toBe('What you wrote is kept under “Not sent”.');
+    await receive(five);
+    // One that is put off keeps it in its box.
+    expect(await move('snoozed')).toBeUndefined();
+    save.mockRestore();
+  });
+
+  it('knows on a phone when a card is on the screen in place of the list', async () => {
+    large = false;
+    await mount(five);
+    expect(notSent()!.covered).toBe(false);
+    await press('b');
+    expect(notSent()!.covered).toBe(true);
+    // A wide window has room for both.
+    await unmount();
+    large = true;
+    await mount(five);
+    expect([openCard(), notSent()!.covered]).toEqual(['b', false]);
+  });
+
+  it('is listed by the filters of the list, and not while cards are ticked, in another tab, or in a hidden group', async () => {
+    const list = [...closed('c'), ...cards(['z', { workspace: WS.shop, status: 'done' }])];
+    await mount(list);
+    const [c, z] = ['c', 'z'].map((id) => list.find((card) => card.id === id));
+    const shows = (card: InboxCard | undefined, text = 'Blue, please', group: string | null = WS.studio) =>
+      notSent()!.shows(card, { id: card?.id ?? 'gone', group, title: 'Banner', text, files: [], mayHaveArrived: false });
+    expect([c, z, undefined].map((card) => shows(card))).toEqual([true, true, true]);
+    expect(shows(undefined, 'Blue, please', null)).toBe(true);
+    await act(async () => queue().onQuery('blue'));
+    expect([shows(c), shows(c, 'Green'), shows(undefined, 'Green')]).toEqual([true, false, false]);
+    await act(async () => queue().onQuery(''));
+    await act(async () => page.setWorkspace(WS.studio));
+    // Under a group filter, gone cards only appear for that group (never another group or legacy groupless entries).
+    expect([
+      shows(c),
+      shows(z),
+      shows(undefined, 'Blue, please', WS.studio),
+      shows(undefined, 'Blue, please', WS.shop),
+      shows(undefined, 'Blue, please', null),
+    ]).toEqual([true, false, true, false, false]);
+    // While any group is hidden, closed cards present in snapshot.cards still show, while all missing-from-snapshot entries stay hidden.
+    await act(async () => page.setWorkspace('all'));
+    await act(async () => page.receive(closed('c'), Object.values(WS), [WS.shop]));
+    expect([
+      shows(c),
+      shows(undefined, 'Blue, please', WS.studio),
+      shows(undefined, 'Blue, please', WS.shop),
+      shows(undefined, 'Blue, please', null),
+    ]).toEqual([true, false, false, false]);
+    await act(async () => queue().onToggleSelectMode());
+    expect(notSent()).toBeNull();
+    await act(async () => queue().onToggleSelectMode());
+    await tab('closed');
+    expect(notSent()).toBeNull();
+  });
+
+  it('keeps the active tab and search filter when a card closes for a newer ask outside them', async () => {
+    const snoozed = cards(
+      ['s1', { status: 'snoozed', threadId: 'thread-s1', snoozedUntil: '2026-01-01T10:00:00Z' }],
+      ['s2', { status: 'snoozed', threadId: 'thread-s2', snoozedUntil: '2026-01-01T11:00:00Z' }]
+    );
+    const newer = cards(['s1-new', { threadId: 'thread-s1', askCreatedAt: '2026-01-01T09:00:00Z' }])[0];
+    await mount(snoozed);
+    await tab('later');
+    expect([openCard(), queue().statusTab]).toEqual(['s1', 'later']);
+    await receive([
+      { ...snoozed[0], status: 'done', resolutionNote: 'superseded_in_t3', resolvedAt: '2026-01-01T09:00:00Z' },
+      snoozed[1],
+      newer,
+    ]);
+    expect([openCard(), queue().statusTab]).toEqual(['s2', 'later']);
+    // Same on Open when a search query excludes the newer ask.
+    await unmount();
+    const openList = cards(
+      ['a', { summary: 'Invoice alpha', threadId: 'thread-a' }],
+      ['b', { summary: 'Invoice beta', threadId: 'thread-b' }]
+    );
+    const nonMatching = cards(['a-new', { summary: 'Logo choice', threadId: 'thread-a', askCreatedAt: '2026-01-01T09:00:00Z' }])[0];
+    await mount(openList);
+    await tab('open');
+    await act(async () => queue().onQuery('invoice'));
+    expect(openCard()).toBe('a');
+    await receive([
+      { ...openList[0], status: 'done', resolutionNote: 'superseded_in_t3', resolvedAt: '2026-01-01T09:00:00Z' },
+      openList[1],
+      nonMatching,
+    ]);
+    expect(openCard()).toBe('b');
   });
 });

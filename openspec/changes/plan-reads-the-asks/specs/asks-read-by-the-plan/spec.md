@@ -44,7 +44,7 @@ When the picked plan has read a conversation in which an agent asks for somethin
 - **THEN** the item does not show it, and does not say that the agent left it out
 
 ### Requirement: The Conversation as It Stands Now
-The plan SHALL read the message that asks together with what was written after it. An ask that a later message settled SHALL NOT wait on the card any more, once code has found the words that settled it in a later message of the person or the agent. What the person only put off or moved SHALL still wait. An ask whose default acts by itself, one with a time, and one that goes outside SHALL be settled only by words of the person. An ask that the rules found and the plan says nothing about SHALL stay on the card, in the words of the rules, and a default or a time that the rules know SHALL NOT be lost with the reading.
+The plan SHALL read the message that asks together with what was written after it. An ask that a later message settled SHALL NOT wait on the card any more, once code has found the words that settled it in a later message of the person or the agent. What the person only put off or moved SHALL still wait. An ask whose default acts by itself, one with a time, and one that goes outside SHALL be settled only by words of the person. An ask that the rules found and the plan says nothing about SHALL stay on the card, in the words of the rules, and a default that the rules know SHALL NOT be lost with the reading.
 
 #### Scenario: The person has answered already
 - **WHEN** an agent asks `merge 21 and 22`, the person writes "Merge both", and the agent's next message wants only a sign-in
@@ -67,13 +67,33 @@ The plan SHALL read the message that asks together with what was written after i
 - **THEN** the third one stands on the card as the rules read it, beside the two that were read
 
 ### Requirement: When the Person Is Needed
-A reading SHALL say for each item when the person is needed for it, as far as the conversation says so: the day, the time where one is named, whether it is until then or from then on, whose words say it, and those words. The newest word SHALL count, also one of the agent after the person's answer. The plan SHALL say what the words mean, such as "Tuesday next week", and code SHALL count the day from the one on which they were written. A day without a time SHALL stay a day. Nothing SHALL come of a day that no calendar has, that lies before the words or more than a year after them, of a time that the words do not name, nor of words that the agent only cites or that name no day themselves. The one who wrote the words that name it SHALL be named as the one who says it. Words of the agent SHALL NOT move an ask to a later time than the message itself says, and words of the person SHALL.
-An ask in which the plan reads more than one thing to do SHALL get a day only when each of them has one. A day that the person gave an item SHALL count before the one that was read, until the agent asks anew. A day that they took off with Undo SHALL stay off, also when the agent names it once more, until another one is read or they name it anew.
+A reading SHALL say for each item when the person is needed for it, as far as the conversation says so: the day, the time where one is named, whether it is until then or from then on, whose words say it, and those words. The newest word SHALL count, also one of the agent after the person's answer. The plan SHALL say what the words mean, such as "Tuesday next week", and code SHALL count the day from the one on which they were written. A day without a time SHALL stay a day. Nothing SHALL come of a day that no calendar has, that lies before the words or more than a year after them, of a time that the words do not name, nor of words that the agent only cites or that name no day themselves. The one who wrote the words that name it SHALL be named as the one who says it.
+The day that was read SHALL count before a time that the rules found in the message, and an item for which none was read SHALL have none, on the card and for its alert. A time that the rules found SHALL count only where the agent acts by itself then: where the plan gives the item a default that does something, where the default is nothing but a time, or where the plan has no day for the item and either missed the default, or takes it for waiting while it names the hour. Of that time and the day that was read the earlier one SHALL count, and words of the person SHALL move it to a later one. Each thing to do that has an item of its own SHALL have a day of its own. The alert on that day and Workstreams SHALL go by all that the card asks, also by what only the plan found. An ask that stays one item while the plan reads more than one thing to do in it SHALL get a day only when each of them has one. A day that the person gave an item SHALL count before the one that was read, until the agent asks anew. A day that they took off with Undo SHALL stay off, also when the agent names it once more, until another one is read or they name it anew.
 A reading SHALL also say when the agent will need the person next for something that cannot be answered or done yet, also when it asks nothing now.
 
 #### Scenario: Moved to another day
 - **WHEN** the person answers "Move to Tuesday next week", and the agent writes "I post the text that morning at 10:00, the window is 14:00 to 15:00"
 - **THEN** the item is needed from Tuesday, 10:00, on, with these words beside it, and nothing is due before
+
+#### Scenario: The hour of something else
+- **WHEN** an agent writes "1. **Tuesday 29 December:** try the new page. I post the text at 10:00 that day." on 25 December, and "Default: I check the page at 12:15 and start nothing big before Sunday."
+- **THEN** the item is needed by Tuesday 29 December, and neither 10:00 today nor Sunday stands on the card
+
+#### Scenario: Two days in one sentence
+- **WHEN** an agent writes "Look at the letter by Thursday, and file the grant by Tuesday", and the plan makes two items of it
+- **THEN** its alert comes on Tuesday, and another one on Thursday once only the letter is left, and Workstreams knows both days
+
+#### Scenario: The agent only waits
+- **WHEN** an agent writes "Default: it stays where it is, and pauses until Monday if that runs out", and the plan reads that it waits, and no day
+- **THEN** the item has no day, and is not overdue on Tuesday
+
+#### Scenario: The agent acts by itself
+- **WHEN** an agent asks "Which colour?", and its message says "Default: Monday at 18:00" or "Default: I take blue on Monday at 18:00"
+- **THEN** the item is needed by Monday, 18:00, also when the plan reads neither the default nor a day
+
+#### Scenario: The plan misses what the agent does by itself
+- **WHEN** an agent goes on and writes "Default: I pay it back on Monday", and the plan reads neither that nor a day
+- **THEN** the item is needed by Monday, and its alert comes on that day
 
 #### Scenario: Said last week
 - **WHEN** the person wrote "Tuesday next week" in a message of last week
@@ -96,7 +116,7 @@ A reading SHALL also say when the agent will need the person next for something 
 - **THEN** no item waits, and the reading says that the person is next needed by 30 December, for that yes
 
 ### Requirement: The Plan Points and Code Writes
-The plan SHALL say only where the words stand: the numbers of the sentences, the words of an answer or a time letter by letter, the number of a link. Code SHALL check that they stand there and that the agent says them itself, cut them out, and write what a button says and sends. A name, a link and a text to send SHALL come from the agent's or the person's own words, never from a mail that one of them cites or from another agent. When the sentence of an item shares no word with the ask that it stands for, the reading SHALL say so, for the card to show the agent's words beside it. The title, the sentence of an item and what it is about SHALL be plain text of one line, without a link, and without a number, an amount or an address that the thread does not hold. What does not hold SHALL be left out, and the rest of the reading SHALL stand. A reading with more than eight things to do SHALL be thrown away.
+The plan SHALL say only where the words stand: the numbers of the sentences, the words of an answer or a time letter by letter, the number of a link. Code SHALL check that they stand there and that the agent says them itself, cut them out, and write what a button says and sends. A name, a link and a text to send SHALL come from the agent's or the person's own words, never from a mail that one of them cites or from another agent. The title, the sentence of an item and what it is about SHALL be plain text of one line, without a link, and without a number, an amount or an address that the thread does not hold. What does not hold SHALL be left out, and the rest of the reading SHALL stand. A reading with more than eight things to do SHALL be thrown away.
 
 #### Scenario: An answer that is not there
 - **WHEN** the plan offers an answer with words that the message does not hold, or that stand only in a mail that the agent cites
@@ -110,12 +130,74 @@ The plan SHALL say only where the words stand: the numbers of the sentences, the
 - **WHEN** the plan's sentence names an amount that the thread does not hold
 - **THEN** the agent's own words stand there in its place
 
+### Requirement: What Was Read Lies Over What the Rules Filed
+A card SHALL show what was read of its items in place of the words of the rules. Dusk SHALL keep the items as the rules filed them, and every reader of T3 SHALL know its card by those, so that filing it again, a restart and an update neither take the reading off the card nor ask the plan anew. An item SHALL stay in the words of the rules when the plan says no more of it than they do, and one that asks for a password, a key or a code SHALL stay in the words of the agent, also when only the plan found it. One that has an answer SHALL stay as the person saw it. What still waits SHALL stay on the card when an item with an answer was read from the same words. What only the plan found in the message SHALL be an item like the others and stand where the message has it, and it SHALL go when a later reading calls it no ask, unless the person has answered it or put it off. What the agent asks in a later message SHALL belong to the card of that message. Below the sentence of the plan the card SHALL show what the agent wrote with that question and the plan's words leave out: each sentence of it that shares no word with them, or that has a figure, a limiting word or something set off by a yes which they do not have, each question of it that has no item, and each line around it. What the agent wrote for several questions SHALL stand there once, with the first of them that waits. These words SHALL be shown whole, on a phone too. A closing line of the message that no question of the card shows SHALL stay in the message.
+What was read SHALL stay on the card while the message still says the words that it was read from, and SHALL go when it does not, but where the card would close without it only once a plan has read the new words. A card SHALL NOT close by the rules while something that only the plan found on it waits.
+
+#### Scenario: Another reader files the card again
+- **WHEN** the reader of T3's history or the link files the same ask again, also after a restart
+- **THEN** the card shows the same items and answers as before, and no other question goes to the plan
+
+#### Scenario: The rules missed a question
+- **WHEN** an agent writes "Shall I order the frame too?" above its list of two questions
+- **THEN** the card shows it above the other two, and the answer to it names it by these words
+
+#### Scenario: All that the rules know is over
+- **WHEN** the pull request that a card asks about is merged, and the plan found another question in the same message
+- **THEN** the card stays, for that question
+
+#### Scenario: Its words change after the rest is answered
+- **WHEN** the person has answered all that the rules filed, and the agent writes the question anew that only the plan found
+- **THEN** the card stays, and that question waits until a plan has read the new words
+
+#### Scenario: The limit stands at the end
+- **WHEN** an agent asks "Shall I refund the July order, but only up to 40 euros?", and the plan's sentence is "Shall the agent refund the July order?"
+- **THEN** the card shows the agent's question below the sentence
+
+#### Scenario: A yes sets off two things
+- **WHEN** an agent asks "Shall I send the mail to Nora and delete the old list?", and the plan's sentence is "Should the agent send the mail to Nora?"
+- **THEN** the card shows the agent's question below the sentence
+
+#### Scenario: The line below the question
+- **WHEN** an agent writes "I then send it to all 400 subscribers." below its question, and the plan says only what the question is about
+- **THEN** the card shows that line, and a yes goes out only after one more press
+
+#### Scenario: The line above two questions
+- **WHEN** an agent writes "Both go to the printer tonight." above two questions, and the person answers the first
+- **THEN** the card shows that line below the second one from then on
+
+#### Scenario: One of two parts has its answer
+- **WHEN** an agent writes "Pick the photo for the door sign, and tell me the opening hours for it.", the person answers the first part, and the next reading gives the second part alone
+- **THEN** the card stays open, and the second part waits on it
+
 ### Requirement: An Answer Names Its Reading
-An answer that was read in the message SHALL go out with the words that the server holds for it, never with words that the page sends. The server SHALL refuse it when the card has another reading by then. It SHALL refuse one that reaches a person, money or an access, that cannot be taken back, or of which the plan is not sure, until the person has confirmed it. What an answer sets off SHALL be what the plan says of it, and never less than what the rules see in the words of the ask. A merge SHALL count as one that goes outside when it publishes, deploys or changes something in production. The default of an item that was read SHALL go out in this way only. When the message asks for more than one thing, as the plan or the rules see it, a reply SHALL name each item by the number that the agent gave it, by the agent's own words when it gave none, and by both when two items share a number.
+An answer that was read in the message SHALL go out with the words that the server holds for it, never with words that the page sends. The server SHALL refuse it when the card has another reading by then. It SHALL refuse one that reaches a person, money or an access, that cannot be taken back, or of which the plan is not sure, until the person has confirmed it. What an answer sets off SHALL be what the plan says of it, and never less than what the rules see in the words of the ask and in all else that the agent wrote with it. Every other answer to an item that was read SHALL go out with one press, whatever another question of its card is about, unless the card is a draft. A merge SHALL count as one that goes outside when it publishes, deploys or changes something in production. The default of an item that was read SHALL go out in this way only. When the message asks for more than one thing, as the plan or the rules see it, a reply SHALL name each item by the number that the agent gave it, by the agent's own words when it gave none, and by both when two items share a number. Two questions to which the agent gave one number SHALL keep it, and a typed line with that number SHALL settle neither until a plan has read it.
+A link in the agent's words SHALL go out as its words alone, and a card SHALL show no address of which a part is hidden.
+An answer that was read, and any answer to something that only the plan found, SHALL go out only while the message in T3 still says the words that it was read from. The person's own words and "Not now" SHALL be taken also from a page that still has the item in the words of the rules, unless the card shows only a part of that question by then. An answer that takes every default at once, and names none, SHALL be refused on a card with something that was read.
+
+#### Scenario: A link of which a part is hidden
+- **WHEN** the history reader keeps back a part of the address in "Shall I close [SHOP-1](...) too?", which has no number, and the person presses "Yes"
+- **THEN** the agent gets "On “Shall I close SHOP-1 too?”: Yes."
 
 #### Scenario: The message was read anew
 - **WHEN** the page shows an older reading, and the person presses one of its answers
 - **THEN** nothing goes out, and the page is told to show the new one
+
+#### Scenario: The agent took the question back
+- **WHEN** the agent changes its message, so that a question which only the plan found stands there no more, and the person answers it on a page that has not heard of that
+- **THEN** nothing goes out, and the page is told to show the card anew
+
+#### Scenario: The question came apart
+- **WHEN** the person types an answer to "Pick the photo for the door sign, and tell me the opening hours for it.", and the card shows two questions in its place by then
+- **THEN** nothing goes out, the page says that the question changed, and the words stay in the box
+
+#### Scenario: A sign-in on the same card
+- **WHEN** a card asks "Accept these files?" and "Which colour?", and a line above both speaks of the staff login
+- **THEN** "Yes" for the files goes out with one press
+
+#### Scenario: Two questions with one number
+- **WHEN** an agent gives the number 2 to a question about the wall and to one about the door, and the person presses "red" for the wall and types "2. blue"
+- **THEN** the agent reads the number 2 and the words of the question about the wall beside "red", and "2. blue" counts for neither by itself
 
 #### Scenario: An answer that reaches somebody
 - **WHEN** the person presses "Yes" for "Shall I send it to the customer?"
@@ -142,7 +224,7 @@ An answer that was read in the message SHALL go out with the words that the serv
 - **THEN** the agent is told which text went out
 
 ### Requirement: Read at Once
-An ask of an agent SHALL be read right after its card was filed, the newest first and before any that waits from earlier, also when Dusk starts. It SHALL be read again once something was written in its thread and the agent has stopped, and not while the thread stands still. The card SHALL be there at once with its title and its text. Its buttons and its alert SHALL wait up to twenty seconds for the reading, also when others are read before it, and then show what the rules know. A sign-in SHALL alert at once. An item that the person has answered, and a card on which they are about to press or type, SHALL NOT change.
+An ask of an agent SHALL be read right after its card was filed, the newest first and before any that waits from earlier, also when Dusk starts. It SHALL be read again once something was written in its thread and the agent has stopped, and not while the thread stands still. The card SHALL be there at once with its title and its text. Its buttons and its alert SHALL wait up to twenty seconds for the reading, also when others are read before it, and then show what the rules know. A card that lay there when Dusk started, or that is back from Later, SHALL have its buttons at once. A sign-in SHALL alert at once, with its buttons. An item that the person has answered, and a card on which they are about to press or type, SHALL NOT change.
 
 #### Scenario: The plan is slow
 - **WHEN** the reading takes longer than twenty seconds
@@ -165,7 +247,7 @@ An ask of an agent SHALL be read right after its card was filed, the newest firs
 - **THEN** the card is at once as the rules made it, and nothing waits
 
 ### Requirement: A Card Closes Once Nothing on It Waits
-When later words settled every ask of a card, or none of them was an ask, the card SHALL close, and Closed and Recent activity SHALL say with which words. While something else on it waits, what is settled SHALL be folded with its words, and the rest SHALL stay. A card SHALL NOT close while the plan found something in the conversation that waits and that no card shows, nor while an answer of the person is on its way or is read, nor while words of theirs keep it open that may move something of it. An ask that the agent repeats in a later message SHALL wait on the card of that message alone, once that card shows it. Words of the person that were read as an answer to this ask SHALL NOT settle more of it, and an answer that is known to be for another ask SHALL settle nothing in this one and give it no day. Nor SHALL words that the person wrote before the agent had finished the ask. What the person put off SHALL be settled by their own later words alone, and so SHALL each ask on a card that can give an access, such as a password, a key or a sign-in. While the agent still writes, a reading SHALL close and fold nothing. The card of a failed run SHALL NOT close because it asks for nothing. The person SHALL be able to open the card again, and after that only words that were written later SHALL close it. What the person did with an item, such as taking an answer back, SHALL NOT be undone by "it asks for nothing". A card that closes while somebody types in it SHALL stay in that window until they are done, and what they send from there SHALL reach the agent. What a machine brings at once SHALL make one alert, once each of those asks is read.
+When later words settled every ask of a card, or none of them was an ask, the card SHALL close, and Closed and Recent activity SHALL say with which words. When a reading takes back the last item that had no answer, the card SHALL close as answered, unless the person had opened it again. While something else on it waits, what is settled SHALL be folded with its words, and the rest SHALL stay. A card SHALL NOT close while the plan found something in the conversation that waits and that no card shows, nor while an answer of the person is on its way or is read, nor while words of theirs keep it open that may move something of it. An ask that the agent repeats in a later message SHALL wait on the card of that message alone, once that card shows it. Words of the person that were read as an answer to this ask SHALL NOT settle more of it, and an answer that is known to be for another ask SHALL settle nothing in this one and give it no day. Nor SHALL words that the person wrote before the agent had finished the ask. What the person put off SHALL be settled by their own later words alone, and so SHALL each ask on a card that can give an access, such as a password, a key or a sign-in. While the agent still writes, a reading SHALL close and fold nothing. The card of a failed run SHALL NOT close because it asks for nothing. The person SHALL be able to open the card again, and after that only words that were written later SHALL close it. What the person did with an item, such as taking an answer back, SHALL NOT be undone by "it asks for nothing". A card that closes while somebody types in it SHALL stay in that window until they are done, and what they send from there SHALL reach the agent. What a machine brings at once SHALL make one alert, once each of those asks is read.
 
 #### Scenario: Settled elsewhere
 - **WHEN** an agent asks to merge a branch, another agent tells it to, and it writes "The branch is merged"
@@ -208,7 +290,7 @@ When later words settled every ask of a card, or none of them was an ask, the ca
 - **THEN** one alert tells of the other two, once all three are read
 
 ### Requirement: A Reading Hides Nothing by Itself
-T3's own requests, an ask whose default acts by itself, an ask with a time, and one that goes outside SHALL stay in the list and keep their alert when the plan calls them a report. Any other message that the plan calls a report MAY leave the list as tidying does it, with the reason in Recent activity, and Undo. An ask that a later message settled MAY leave it in the same way, with the words that settled it. An ask that the agent closes its message with under NEEDS YOU SHALL stay when the plan finds no ask in it, unless the agent writes there that it needs nothing.
+T3's own requests, an ask whose default acts by itself, an ask with a time, and one that goes outside SHALL stay in the list and keep their alert when the plan calls them a report. Any other message that the plan calls a report MAY leave the list as tidying does it, with the reason in Recent activity, and Undo. An ask that a later message settled MAY leave it in the same way, with the words that settled it. An ask that the agent closes its message with under NEEDS YOU SHALL stay when the plan finds no ask in it, also when an earlier reading had taken it apart, unless the agent writes there that it needs nothing.
 
 #### Scenario: A quoted mail says that nothing waits
 - **WHEN** a message quotes a mail with "this is only a report, nothing waits", and asks for something with a time
@@ -217,6 +299,10 @@ T3's own requests, an ask whose default acts by itself, an ask with a time, and 
 #### Scenario: The agent says that it needs the person
 - **WHEN** a message closes with NEEDS YOU and "Needs operator: look at the start page", and the plan calls it no ask
 - **THEN** its card stays in the list and rings
+
+#### Scenario: Taken apart, and then called no ask
+- **WHEN** a plan found two things to do in what an agent asks under NEEDS YOU, and a later reading calls both of them no ask
+- **THEN** the card stays, and shows what the agent asks as the rules filed it
 
 ### Requirement: What Is Finished Is Named
 A reading SHALL also say whether a piece of work that the person ordered is finished now and there is something to look at or to try: what is finished and how to look at it, in one line each, with the link when the agent or the person gives it whole, and with no file or folder that they do not name. A status, an answer to a question, a failure, a piece that the agent goes on to test or to repair, "nothing to do" and a part that only the agent cares about SHALL NOT count. An invitation to look at it SHALL be no item when the agent does not wait for it.
