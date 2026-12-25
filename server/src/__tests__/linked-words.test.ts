@@ -1103,10 +1103,10 @@ describe('An ask that the person moves to another day', () => {
     };
     t3.ends('ask-1', ASKS(item), 11);
     await sends('Move it to Tuesday next week.', 20);
-    if (withPlan) d.asked[0].answer({ asksBack: false, items: [{ number: 1, settled: 'moved', words: 'Move it to Tuesday next week.', day: day(5), time: '' }] });
+    if (withPlan) d.asked[0].answer({ asksBack: false, items: [{ number: 1, settled: 'moved', words: 'Move it to Tuesday next week.', day: TUESDAY, time: '' }] });
     t3.ends('done', DONE, 22, 'run-20');
     await settled();
-    expect([d.list(), days(d)]).toEqual([[['ask-1', [1]]], withPlan ? [[1, day(5)]] : []]);
+    expect([d.list(), days(d)]).toEqual([[['ask-1', [1]]], withPlan ? [[1, TUESDAY]] : []]);
     return { t3, d, sends };
   };
 
