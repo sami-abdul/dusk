@@ -97,6 +97,27 @@ function asksIn(itemsJson: string | null): string[] {
 /** A card that opens, or that something else closes, is no longer closed by the person's words, or by what a plan read. */
 const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords', '$.closedByReading')";
 
+const hashCardBody = (body: string): string => crypto.createHash('sha256').update(body).digest('hex');
+
+interface PrunedCardRecord {
+  fingerprint: string;
+  cardId: string;
+  kind: InboxCard['kind'];
+  status: 'done' | 'hidden';
+  threadId: string | null;
+  askMessageId: string | null;
+  askCreatedAt: string;
+  resolvedAt: string | null;
+  updatedAt: string;
+  resolutionNote: string | null;
+  reopenedAt: string | null;
+  bodyHash: string;
+  isReport: boolean;
+  isRead: boolean;
+  said: string | null;
+  requestId: string | null;
+}
+
 /** How a card closed that was a double, or that seemed to the rules to ask nothing. It does not say that its ask had an answer. */
 const SAYS_NOTHING_OF_ASK = ['superseded_duplicate', 'no_operator_action_needed'];
 /** Whether a card closed that way. Where a plan had read it, it did say something. */
@@ -684,6 +705,28 @@ export class Store {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      -- Minimal identifying records kept when old resolved T3 cards are pruned, so an ask marked
+      -- Done or Hidden long ago does not reappear when its thread is touched again. Holds no text.
+      CREATE TABLE IF NOT EXISTS pruned_cards (
+        fingerprint TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        thread_id TEXT,
+        ask_message_id TEXT,
+        ask_created_at TEXT NOT NULL,
+        resolved_at TEXT,
+        updated_at TEXT NOT NULL,
+        resolution_note TEXT,
+        reopened_at TEXT,
+        body_hash TEXT NOT NULL,
+        is_report INTEGER NOT NULL DEFAULT 0,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        said TEXT,
+        request_id TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pruned_cards_thread ON pruned_cards(thread_id, ask_message_id);
     `);
 
     // Backfill newer columns on existing SQLite files
@@ -1050,18 +1093,68 @@ export class Store {
    */
   pruneOldResolvedCards(retentionDays = 30): number {
     const cutoff = new Date(Date.now() - retentionDays * 24 * 3600 * 1000).toISOString();
-    const res = this.db
-      .prepare(
-        `DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < :cutoff AND (kind != 'linked_item'
-           OR json_extract(metadata_json, '$.linkedMissingSince') < :cutoff
-           OR (json_extract(metadata_json, '$.linkedMissingSince') IS NULL
-             AND EXISTS (SELECT 1 FROM comms_items WHERE comms_items.id = cards.fingerprint AND state != 'needs_reply')))`
-      )
-      .run({ cutoff });
+    const eligible = `status IN ('done', 'hidden') AND updated_at < :cutoff AND (kind != 'linked_item'
+      OR json_extract(metadata_json, '$.linkedMissingSince') < :cutoff
+      OR (json_extract(metadata_json, '$.linkedMissingSince') IS NULL
+        AND EXISTS (SELECT 1 FROM comms_items WHERE comms_items.id = cards.fingerprint AND state != 'needs_reply')))`;
+    const deleted = this.transaction(() => {
+      // Remember just enough of pruned T3 cards (IDs, timestamps, status, and a hash of the body,
+      // never card text, items, or metadata) so an old closed ask stays closed if its thread wakes up.
+      const toRemember = this.db
+        .prepare(
+          `SELECT id, fingerprint, kind, status, thread_id, ask_message_id, ask_created_at, resolved_at, updated_at,
+                  resolution_note, reopened_at, body,
+                  CASE WHEN status = 'done' AND instr(metadata_json, '"closedByWords"') > 0
+                    THEN json_extract(metadata_json, '$.closedByWords.said') END AS said,
+                  status = 'done' AND instr(metadata_json, '"closedByReading"') > 0 AS is_read,
+                  instr(metadata_json, '"reportedAt"') > 0 AS is_report,
+                  CASE WHEN instr(metadata_json, '"t3RuntimeRequest"') > 0
+                    THEN COALESCE(json_extract(metadata_json, '$.t3RuntimeRequest.requestId'),
+                                  json_extract(metadata_json, '$.t3RuntimeRequest.turnItemId')) END AS request_id
+           FROM cards
+           WHERE ${eligible}
+             AND COALESCE(thread_id, '') != ''
+             AND kind NOT IN ('linked_item', 'connector_alert', 'tracker_triage')
+             AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN ('settled_in_t3', 't3_request_removed', 't3_request_archived'))
+             AND (instr(metadata_json, '"closedByThread"') = 0
+               OR NOT (status = 'done' AND json_extract(metadata_json, '$.closedByThread.note') IS resolution_note))`
+        )
+        .all({ cutoff }) as Record<string, unknown>[];
+      if (toRemember.length > 0) {
+        const remember = this.db.prepare(
+          `INSERT OR REPLACE INTO pruned_cards (
+             fingerprint, card_id, kind, status, thread_id, ask_message_id, ask_created_at, resolved_at,
+             updated_at, resolution_note, reopened_at, body_hash, is_report, is_read, said, request_id
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const r of toRemember) {
+          remember.run(
+            String(r.fingerprint),
+            String(r.id),
+            String(r.kind),
+            String(r.status),
+            r.thread_id ? String(r.thread_id) : null,
+            r.ask_message_id ? String(r.ask_message_id) : null,
+            String(r.ask_created_at),
+            r.resolved_at ? String(r.resolved_at) : null,
+            String(r.updated_at),
+            r.resolution_note ? String(r.resolution_note) : null,
+            r.reopened_at ? String(r.reopened_at) : null,
+            hashCardBody(String(r.body ?? '')),
+            r.is_report ? 1 : 0,
+            r.is_read ? 1 : 0,
+            r.said ? String(r.said) : null,
+            r.request_id ? String(r.request_id) : null
+          );
+        }
+      }
+      const res = this.db.prepare(`DELETE FROM cards WHERE ${eligible}`).run({ cutoff });
+      return Number(res.changes);
+    });
     this.answers.prune(retentionDays);
     this.asksRead.prune(retentionDays);
     // The thread history remains pageable after card archival. Keep its attribution receipts.
-    return Number(res.changes);
+    return deleted;
   }
 
   hasOtherOpenAsk(threadId: string, cardId: string): boolean {
@@ -1577,6 +1670,8 @@ export class Store {
     isRead: boolean;
     /** Whether it was the card of what the agent asked in passing. */
     isReport: boolean;
+    /** Present for pruned cards remembered without their body text. */
+    bodyHash?: string;
   }[] {
     const rows = this.db.prepare(
       `SELECT id, fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note, snoozed_until, reopened_at, updated_at,
@@ -1590,7 +1685,23 @@ export class Store {
            OR NOT (status = 'done' AND json_extract(metadata_json, '$.closedByThread.note') IS resolution_note))`
     ).all(...(threadId ? [threadId] : []));
     const text = (value: unknown) => (value ? String(value) : null);
-    return rows.map((r) => ({
+    const live: {
+      id: string;
+      fingerprint: string;
+      threadId: string;
+      closedAt: string;
+      status: 'done' | 'hidden' | 'snoozed';
+      askCreatedAt: string;
+      askMessageId: string | null;
+      resolvedAt: string | null;
+      resolutionNote: string | null;
+      snoozedUntil: string | null;
+      reopenedAt: string | null;
+      said: string | null;
+      isRead: boolean;
+      isReport: boolean;
+      bodyHash?: string;
+    }[] = rows.map((r) => ({
       id: String(r.id),
       fingerprint: String(r.fingerprint),
       threadId: String(r.thread_id),
@@ -1606,6 +1717,91 @@ export class Store {
       isRead: Boolean(r.is_read),
       isReport: Boolean(r.is_report),
     }));
+    const seenFingerprints = new Set(live.map((entry) => entry.fingerprint));
+    const prunedRows = this.db.prepare(
+      `SELECT card_id, fingerprint, thread_id, status, ask_created_at, ask_message_id, resolved_at, resolution_note,
+              reopened_at, updated_at, said, is_read, is_report, body_hash
+       FROM pruned_cards
+       WHERE request_id IS NULL AND ${threadId ? 'thread_id = ?' : "COALESCE(thread_id, '') != ''"}
+         AND NOT (status = 'done' AND COALESCE(resolution_note, '') = 'settled_in_t3')`
+    ).all(...(threadId ? [threadId] : [])) as Record<string, unknown>[];
+    for (const r of prunedRows) {
+      const fp = String(r.fingerprint);
+      if (seenFingerprints.has(fp)) continue;
+      live.push({
+        id: String(r.card_id),
+        fingerprint: fp,
+        threadId: String(r.thread_id),
+        closedAt: String(r.resolved_at || r.updated_at),
+        status: r.status as 'done' | 'hidden',
+        askCreatedAt: String(r.ask_created_at),
+        askMessageId: text(r.ask_message_id),
+        resolvedAt: text(r.resolved_at),
+        resolutionNote: text(r.resolution_note),
+        snoozedUntil: null,
+        reopenedAt: text(r.reopened_at),
+        said: text(r.said),
+        isRead: Boolean(r.is_read),
+        isReport: Boolean(r.is_report),
+        bodyHash: String(r.body_hash),
+      });
+    }
+    return live;
+  }
+
+  private rowToPrunedCard(r: Record<string, unknown>): PrunedCardRecord {
+    const text = (value: unknown) => (value ? String(value) : null);
+    return {
+      fingerprint: String(r.fingerprint),
+      cardId: String(r.card_id),
+      kind: String(r.kind) as InboxCard['kind'],
+      status: r.status as 'done' | 'hidden',
+      threadId: text(r.thread_id),
+      askMessageId: text(r.ask_message_id),
+      askCreatedAt: String(r.ask_created_at),
+      resolvedAt: text(r.resolved_at),
+      updatedAt: String(r.updated_at),
+      resolutionNote: text(r.resolution_note),
+      reopenedAt: text(r.reopened_at),
+      bodyHash: String(r.body_hash),
+      isReport: Boolean(r.is_report),
+      isRead: Boolean(r.is_read),
+      said: text(r.said),
+      requestId: text(r.request_id),
+    };
+  }
+
+  private prunedCardOfAsk(
+    ask: Pick<InboxCard, 'fingerprint' | 'threadId' | 'askMessageId' | 'body' | 'metadata'> & Partial<Pick<InboxCard, 'kind'>>
+  ): PrunedCardRecord | null {
+    const isRequest = Boolean(ask.metadata.t3RuntimeRequest);
+    const byFpRow = this.db
+      .prepare(`SELECT * FROM pruned_cards WHERE fingerprint = ? AND ${isRequest ? 'request_id IS NOT NULL' : 'request_id IS NULL'}`)
+      .get(ask.fingerprint) as Record<string, unknown> | undefined;
+    const byFp = byFpRow ? this.rowToPrunedCard(byFpRow) : null;
+    if (isRequest || !ask.threadId || !ask.askMessageId || byFp?.askMessageId === ask.askMessageId) return byFp;
+    const ignoreNotes = SAYS_NOTHING_OF_ASK.map((note) => `'${note}'`).join(', ');
+    const byBodyRow = this.db
+      .prepare(
+        `SELECT * FROM pruned_cards
+         WHERE thread_id = ? AND ask_message_id = ? AND body_hash = ? AND request_id IS NULL
+           AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN (${ignoreNotes}) AND is_read = 0)
+         ORDER BY CASE status WHEN 'hidden' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`
+      )
+      .get(ask.threadId, ask.askMessageId, hashCardBody(ask.body)) as Record<string, unknown> | undefined;
+    if (byBodyRow) return this.rowToPrunedCard(byBodyRow);
+    if (linkedSource(ask) && ask.kind) {
+      const byAskRow = this.db
+        .prepare(
+          `SELECT * FROM pruned_cards
+           WHERE thread_id = ? AND ask_message_id = ? AND kind = ? AND request_id IS NULL
+             AND NOT (status = 'done' AND COALESCE(resolution_note, '') IN (${ignoreNotes}) AND is_read = 0)
+           ORDER BY CASE status WHEN 'hidden' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`
+        )
+        .get(ask.threadId, ask.askMessageId, ask.kind) as Record<string, unknown> | undefined;
+      if (byAskRow) return this.rowToPrunedCard(byAskRow);
+    }
+    return byFp;
   }
 
   /**
@@ -1628,7 +1824,10 @@ export class Store {
   /** The fingerprint of the card that an ask has, or null without one. One that was done before it showed all that the ask has is none. */
   filedAs(ask: Pick<InboxCard, 'fingerprint' | 'threadId' | 'askMessageId' | 'body' | 'metadata' | 'items'>): string | null {
     const card = this.cardOfAsk(ask);
-    return card && (card.status !== 'done' || card.fingerprint === ask.fingerprint || showedAll(card.items, ask.items)) ? card.fingerprint : null;
+    if (card) {
+      return card.status !== 'done' || card.fingerprint === ask.fingerprint || showedAll(card.items, ask.items) ? card.fingerprint : null;
+    }
+    return this.prunedCardOfAsk(ask)?.fingerprint ?? null;
   }
 
   /**
@@ -1642,12 +1841,16 @@ export class Store {
       if (ofThread) ofThread.push(mark);
       else marks.set(threadId, [mark]);
     };
-    for (const { id, threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, reopenedAt, said, isRead, isReport } of closed) {
+    for (const { id, threadId, status, fingerprint, askMessageId, closedAt, resolutionNote, reopenedAt, said, isRead, isReport, bodyHash } of closed) {
       if (status === 'snoozed') continue;
-      // The texts of all closed cards are long, and few are asked for.
-      const shows = (text: string) => this.db.prepare('SELECT 1 FROM cards WHERE id = ? AND body = ?').get(id, text) !== undefined;
+      // The texts of all closed cards are long, and few are asked for. Pruned cards match by body hash.
+      const shows = bodyHash !== undefined
+        ? (text: string) => hashCardBody(text) === bodyHash
+        : (text: string) => this.db.prepare('SELECT 1 FROM cards WHERE id = ? AND body = ?').get(id, text) !== undefined;
       const its = { cardId: id, fingerprint, askMessageId, ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') && !isRead ? {} : { shows }) };
-      const hadAll = (items: readonly NeedsOperatorItem[]) => showedAll(this.getCardById(id)?.items ?? [], items);
+      const hadAll = bodyHash !== undefined
+        ? () => true
+        : (items: readonly NeedsOperatorItem[]) => showedAll(this.getCardById(id)?.items ?? [], items);
       if (reopenedAt) note(threadId, { ...its, at: reopenedAt, open: true });
       note(threadId, { ...its, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', isHidden: status === 'hidden', isReport, hadAll,
         ...(said ? { said } : {}) });
@@ -1898,6 +2101,57 @@ export class Store {
     if (existing?.metadata.linkedMissingSince) {
       this.noteListed(existing.id);
       existing = this.getCardById(existing.id)!;
+    }
+    if (!existing && !link?.askedAgain && input.threadId) {
+      const pruned = this.prunedCardOfAsk(input);
+      if (pruned) {
+        const inputAskMs = Date.parse(input.askCreatedAt);
+        const prunedAskMs = Date.parse(pruned.askCreatedAt);
+        const resolvedMs = pruned.resolvedAt ? Date.parse(pruned.resolvedAt) : NaN;
+        const nextRequest = input.metadata.t3RuntimeRequest as { requestId?: string; turnItemId?: string } | undefined;
+        const nextRequestId = nextRequest?.requestId ?? nextRequest?.turnItemId ?? null;
+        const samePrunedRequest = Boolean(
+          nextRequest &&
+          pruned.requestId &&
+          nextRequestId === pruned.requestId &&
+          pruned.bodyHash === hashCardBody(input.body) &&
+          !/^t3_request_(removed|archived)$/.test(pruned.resolutionNote ?? '')
+        );
+        const sameAskMessage = Boolean(input.askMessageId && pruned.askMessageId && input.askMessageId === pruned.askMessageId);
+        const isFreshT3 =
+          !nextRequest &&
+          !sameAskMessage &&
+          input.status === 'open' &&
+          pruned.status === 'done' &&
+          Number.isFinite(inputAskMs) &&
+          (pruned.resolutionNote === 'pr_closed' ||
+          (input.metadata.draftId && draftIdsOf(input.metadata).some((draft) => !this.isDraftClosed(draft)))
+            ? Boolean(input.askMessageId) && input.askMessageId !== pruned.askMessageId && inputAskMs > prunedAskMs
+            : Number.isFinite(resolvedMs) &&
+              inputAskMs > resolvedMs &&
+              (!Number.isFinite(prunedAskMs) || inputAskMs > prunedAskMs));
+        const shouldStayClosed = nextRequest ? samePrunedRequest : !isFreshT3 && pruned.resolutionNote !== 'settled_in_t3';
+        if (shouldStayClosed) {
+          return {
+            card: {
+              ...input,
+              id: pruned.cardId,
+              fingerprint: pruned.fingerprint,
+              status: pruned.status,
+              askMessageId: pruned.askMessageId,
+              askCreatedAt: pruned.askCreatedAt,
+              snoozedUntil: null,
+              resolvedAt: pruned.resolvedAt,
+              resolutionNote: pruned.resolutionNote,
+              ...(pruned.reopenedAt ? { reopenedAt: pruned.reopenedAt } : {}),
+              updatedAt: pruned.updatedAt,
+            },
+            isNew: false,
+            changed: false,
+          };
+        }
+        this.db.prepare('DELETE FROM pruned_cards WHERE fingerprint = ?').run(pruned.fingerprint);
+      }
     }
     let isNew = !existing;
     let reopenedAt: string | null = null;
@@ -2185,6 +2439,9 @@ export class Store {
   private insertCard(row: Record<string, SQLInputValue>): void {
     const names = Object.keys(row);
     this.db.prepare(`INSERT INTO cards (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...Object.values(row));
+    if (typeof row.fingerprint === 'string') {
+      this.db.prepare('DELETE FROM pruned_cards WHERE fingerprint = ?').run(row.fingerprint);
+    }
   }
 
   /**
