@@ -6,7 +6,7 @@ import type { LanesAdapter } from '../adapters/types.js';
 import { itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
 import { theirAsk, type AskedAt } from '../collectors/t3.js';
-import { cleanMaskedCard, cleanMaskedText, hasMaskedLink } from '../collectors/t3-sign-in-links.js';
+import { cleanMaskedCard, cleanMaskedText, eligibleThread, hasMaskedLink } from '../collectors/t3-sign-in-links.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
@@ -2122,9 +2122,14 @@ export class EnvironmentAggregator {
     const adapter = this.hosts.get(environmentId)?.adapter;
     const held = this.lookup(environmentId, threadId);
     if (!linkedSource(card)) {
-      const liveTitle = adapter?.paired && adapter.host.enabled ? held?.row.title ?? null : null;
-      const latest = adapter?.paired && adapter.host.enabled ? held?.row.latestVisibleMessage : null;
-      const liveBody = latest && card.askMessageId && latest.id === card.askMessageId ? latest.text : null;
+      const eligible = Boolean(
+        adapter?.paired && adapter.host.enabled && held &&
+        !held.row.archivedAt && !held.row.deletedAt && !held.row.parentThreadId && !held.row.lineage?.parentThreadId && !held.row.isAgents &&
+        eligibleThread(this.config, threadId, held.row.title)
+      );
+      const liveTitle = eligible ? held!.row.title : null;
+      const latest = eligible ? held!.row.latestVisibleMessage : null;
+      const liveBody = latest && latest.role === 'assistant' && card.askMessageId && latest.id === card.askMessageId ? latest.text : null;
       card = cleanMaskedCard(card, liveTitle, liveBody);
     }
     const signIn = card.status === 'open' || card.status === 'snoozed' ? signInOf(card) : null;
@@ -2300,7 +2305,9 @@ export class EnvironmentAggregator {
       const w = asleep.has(stored.threadId) ? waitingOn(stored, cards) : stored;
       const key = scoped(localId, w.threadId);
       const current = byId.get(key);
-      const liveTitle = local?.paired && local.host.enabled ? here?.threads.get(w.threadId)?.row.title ?? null : null;
+      const heldStream = local?.paired && local.host.enabled ? here?.threads.get(w.threadId) : undefined;
+      const liveTitle = heldStream && !heldStream.row.archivedAt && !heldStream.row.deletedAt && !heldStream.row.parentThreadId && !heldStream.row.lineage?.parentThreadId && !heldStream.row.isAgents && eligibleThread(this.config, w.threadId, heldStream.row.title)
+        ? heldStream.row.title : null;
       const title = hasMaskedLink(w.title) ? cleanMaskedText(w.title, liveTitle) : w.title;
       const original = { ...w, ...(title !== w.title && { title }), ...localMeta(w.threadId) };
       // The store's thread is the one listed, so the stream's copy of its run is dropped whatever

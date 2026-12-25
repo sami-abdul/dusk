@@ -148,7 +148,7 @@ export function pruneStaleUncertainCommsRevisions(items: CommsItem[]): void {
       }
     }
     if (!hasStored) continue;
-    readUncertainCommsRevision(item.workspace, item.id, sha256Hex(item.fullText), isPendingDraft(item));
+    readUncertainCommsRevision(item.workspace, item.id, item.sourceBodyHash ?? sha256Hex(item.fullText), isPendingDraft(item));
   }
 }
 
@@ -300,7 +300,7 @@ export async function executeCommsRevisionRequest(args: {
 }): Promise<CommsRevisionAttemptResult> {
   const text = args.note.trim();
   if (!text) return { outcome: 'skipped' };
-  const bodyHash = sha256Hex(args.item.fullText);
+  const bodyHash = args.item.sourceBodyHash ?? sha256Hex(args.item.fullText);
   const storageKey = commsRevisionRequestStorageKey(args.item.id, bodyHash, text);
   const revKey = scopedDraftKey(args.item.workspace, 'comms-revision', args.item.id);
   const existingUncertain =

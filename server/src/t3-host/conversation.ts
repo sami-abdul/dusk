@@ -185,6 +185,33 @@ export class Conversation {
     });
   }
 
+  /**
+   * Whole text for a set of message IDs in one bounded conversation read.
+   * Stops paging once all requested IDs are found or `deadlineMs` passes.
+   */
+  messagesByIds(
+    ids: readonly string[],
+    deadlineMs: number
+  ): Promise<Map<string, { role: ThreadMessageItem['role']; text: string }>> {
+    const wanted = new Set(ids);
+    if (wanted.size === 0) return Promise.resolve(new Map());
+    return this.next(async (asked) => {
+      if (now() >= deadlineMs) return new Map();
+      const collect = () => {
+        const found = new Map<string, { role: ThreadMessageItem['role']; text: string }>();
+        for (const l of [...this.lines, ...this.waiting]) {
+          if (wanted.has(l.id)) found.set(l.id, { role: l.role, text: asWholeText(l.text) });
+        }
+        return found;
+      };
+      await this.readNewest(asked);
+      if (collect().size < wanted.size && now() < deadlineMs) {
+        await this.readBack(asked, () => collect().size >= wanted.size || now() >= deadlineMs);
+      }
+      return collect();
+    });
+  }
+
   private next<T>(answer: (asked: number) => Promise<T>): Promise<T> {
     const asked = now();
     const mine = this.turn.then(() => answer(asked));

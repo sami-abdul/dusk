@@ -109,6 +109,8 @@ export interface RowModel {
   readingId?: string;
   /** An earlier message of the conversation asks for it, and the newest one does not. */
   askedBefore?: NeedsOperatorItem['askedBefore'];
+  /** Hash of the raw stored item when display link cleaning changed its visible text. */
+  sourceHash?: string;
 }
 
 export interface RowDraft {
@@ -389,6 +391,7 @@ function describeItem(
     ...(moved && { moved }),
     ...(reading && { reading, readingId: card.askReading?.id }),
     ...(item.askedBefore && { askedBefore: item.askedBefore }),
+    ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
   if (reading) return row;
   const press = (choice: 'default' | 'approve' | 'done', unsure: boolean, unread = false) => {
@@ -850,6 +853,7 @@ export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft
   const seen = {
     expectedAsk: entry?.baseAsk ?? rowAskText(row),
     expectedContext: entry?.baseContext ?? rowContextText(row),
+    ...(row.sourceHash && { expectedItemHash: row.sourceHash }),
     // What the person says here counts more than their earlier words that settled it.
     expectedPriorAnsweredAt: settledByWords(row) ? rowRevision(row)
       : entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt

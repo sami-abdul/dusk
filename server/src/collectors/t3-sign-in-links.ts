@@ -1,15 +1,24 @@
+import { askTextHash, hashDecisionItem, sha256Hex } from '@dusk/shared/decisions';
+import { CUT_MARK } from '@dusk/shared/long-text';
 import { getT3ThreadMessages, isValidThreadId } from '../actions/t3-dispatch.js';
 import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import { hide } from '../t3-host/types.js';
-import type { InboxCard, NeedsOperatorItem, RuntimeConfig, ThreadMessageItem } from '../types.js';
+import type { CommsItem, InboxCard, NeedsOperatorItem, RuntimeConfig, ThreadMessageItem } from '../types.js';
 import { runT3Sql, TOP_THREAD_SQL } from './t3.js';
 
 const MASK = '[masked:high-entropy]';
 const MASK_PREFIX = '[masked:';
 const HTTPS_LINK = /https:\/\/(?:\[masked:[a-z-]+\]|[^\s<>"'`()[\]\\])+/gi;
 const HTTP_LINK = /https?:\/\/(?:\[masked:[a-z-]+\]|[^\s<>"'`()[\]\\])+/gi;
-const SECRET_PARAM = /token|secret|password|passwd|pwd|signature|credential|verifier|api[_-]?key|private[_-]?key|authorization|^auth(?:[_-]|$)|^key$|^sig$|^jwt$|^bearer$|^code$|^session(?:_?id)?$|^hmac$|^hash$|^otp$|^pin$|^passcode$|^ticket$/i;
-const SENSITIVE_PATH = /(?:^|\/)(?:api\/)?webhooks?(?:\/|$)|(?:^|\/)(?:reset[-_]?password|magic[-_]?link|one[-_]?time|pair(?:ing)?|sso[-_]?callback|oauth[-_]?callback)(?:\/|$)/i;
+const SECRET_PARAM = /token|secret|password|passwd|pwd|signature|credential|verifier|private|nonce|salt|cookie|grant|invite|share|magic|verify|confirm|activate|unsubscribe|webhook|hook|callback|rlkey|resourcekey|googleaccessid|x-amz|x-goog|api[_-]?key|access[_-]?key|signing[_-]?key|key[_-]?id|authorization|^auth(?:[_-]|$)|^key$|^sig$|^jwt$|^bearer$|^code$|^session(?:_?id)?$|^hmac$|^hash$|^otp$|^pin$|^passcode$|^ticket$|^(?:k|s|t|p|st|rk|ak|sk|tk|ck|pk|vk|a|h|m)$/i;
+const SENSITIVE_PATH = /(?:^|\/)(?:api\/)?(?:webhooks?|hooks?|wh)(?:\/|$)|(?:^|\/)(?:reset[-_]?password|magic[-_]?link|one[-_]?time|pair(?:ing)?|sso[-_]?callback|oauth[-_]?callback|callback|invit(?:e|ations?)|join|shar(?:e|ed)|s|verif(?:y|ication)|confirm(?:ation)?|activat(?:e|ion)|log[-_]?in|sign[-_]?in|auth|oauth2?|sso|unsubscribe|opt[-_]?out|files-pri|download[-_]?token|pre?signed)(?:\/|$)|(?:^|\/)bot\d+:|(?:^|\/)bot[a-z0-9_-]{12,}(?:\/|$)|\.ics(?:$|\/)/i;
+const SIMPLE_FRAGMENT = /^[a-z0-9][a-z0-9._-]{0,47}$/i;
+const SECRET_FRAGMENT_WORD = /secret|token|key|auth|pass|sig|jwt|code|cred|session|bearer|hash|hmac|otp|pin|ticket|private|invite/i;
+const GIT_SHA_PREDECESSOR = new Set(['commit', 'commits', 'tree', 'blob', 'compare', 'raw', 'releases']);
+const SAFE_FILE_EXT = /\.(?:md|markdown|txt|html?|pdf|png|jpe?g|webp|gif|svg|csv|tsv|json|ya?ml|toml|xml|ts|tsx|js|jsx|mjs|cjs|py|go|rs|rb|java|kt|swift|c|cc|cpp|h|hpp|css|scss|sql|sh)$/i;
+const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISSUE_KEY_SEGMENT = /^[A-Z][A-Z0-9]{0,9}-\d{1,8}$/;
+const GIT_SHA_SEGMENT = /^[0-9a-f]{7,40}(?:\.{2,3}[0-9a-f]{7,40})?$/;
 const PUBLIC_FIELDS = new Set([
   'client_id', 'response_type', 'redirect_uri', 'state', 'scope', 'scopes', 'code_challenge',
   'code_challenge_method', 'nonce', 'prompt', 'access_type', 'response_mode',
@@ -159,12 +168,12 @@ export async function unmaskThreadLinksViaCli(
 export interface LocalLinkSource {
   /** Whether this device is paired with its own T3. */
   paired?(): boolean;
-  /** Whole thread title from T3's live list, or null when unpaired or unknown. */
+  /** Whole thread title from T3's live list for an eligible thread, or null when unpaired/ineligible/unknown. */
   threadTitle(threadId: string): string | null;
-  /** Whole text of a message only if already held in memory (sync, never blocks). */
+  /** Whole assistant text of a message only if already held in memory (sync, never blocks). */
   cachedMessageText?(threadId: string, messageId: string): string | null;
-  /** Whole text of a message over T3's paired connection, or null when unavailable. */
-  messageText(threadId: string, messageId: string): Promise<string | null>;
+  /** Whole assistant texts for a batch of message IDs in one bounded conversation read with one shared deadline. */
+  messageTexts(threadId: string, messageIds: readonly string[], budgetMs?: number): Promise<{ texts: Map<string, string>; timedOut: boolean }>;
 }
 
 /** Fast check for whether text may contain a masked http(s) link. */
@@ -172,10 +181,68 @@ export function hasMaskedLink(text: string | null | undefined): boolean {
   return typeof text === 'string' && text.includes(MASK_PREFIX) && /https?:\/\//i.test(text);
 }
 
+function shannonEntropy(text: string): number {
+  if (!text) return 0;
+  const counts = new Map<string, number>();
+  for (const ch of text) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let h = 0;
+  for (const count of counts.values()) {
+    const p = count / text.length;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+
+/** True when a single token chunk (between delimiters) looks like an opaque capability secret rather than a readable word. */
+function isOpaqueTokenChunk(chunk: string): boolean {
+  if (!chunk) return false;
+  if (/^\d{1,20}$/.test(chunk)) return false;
+  if (/[=+:~]/.test(chunk)) return true;
+  if (/^[0-9a-f]{24,}$/i.test(chunk)) return true;
+  const hasLower = /[a-z]/.test(chunk);
+  const hasUpper = /[A-Z]/.test(chunk);
+  const hasDigit = /\d/.test(chunk);
+  const classes = Number(hasLower) + Number(hasUpper) + Number(hasDigit);
+  if (classes >= 3 && chunk.length >= 12) return true;
+  if (hasDigit && (hasLower || hasUpper) && chunk.length >= 16) return true;
+  if (chunk.length >= 20 && shannonEntropy(chunk) >= 3.7 && (classes >= 2 || !/[aeiouy]/i.test(chunk))) return true;
+  return false;
+}
+
+/**
+ * True when a URL path segment (or fragment/query value) looks like an opaque high-entropy capability token.
+ * Allows ordinary issue keys, RFC-4122 UUIDs, numeric IDs, readable hyphenated/underscored slugs, and git commit SHAs
+ * immediately under commit/tree/blob/compare paths.
+ */
+function isOpaqueHighEntropySegment(rawSegment: string, prevSegment?: string): boolean {
+  let seg = rawSegment;
+  try {
+    seg = decodeURIComponent(rawSegment);
+  } catch {
+    return true;
+  }
+  if (!seg) return false;
+  if (/[=+:]/.test(seg)) return true;
+  const base = seg.replace(SAFE_FILE_EXT, '');
+  if (!base || /^\d{1,20}$/.test(base)) return false;
+  if (UUID_SEGMENT.test(base) || ISSUE_KEY_SEGMENT.test(base)) return false;
+  if (prevSegment && GIT_SHA_PREDECESSOR.has(prevSegment.toLowerCase()) && GIT_SHA_SEGMENT.test(base)) return false;
+  // JWT-shaped or compact base64url multi-part secrets (e.g. `eyJ...`).
+  if (/^eyJ[A-Za-z0-9_-]{8,}/.test(base)) return true;
+  // If the full segment (ignoring dots) looks like a single opaque token, refuse it.
+  if (base.length >= 24 && /^[A-Za-z0-9_-]+$/.test(base) && !base.includes('-') && !base.includes('_') && isOpaqueTokenChunk(base)) {
+    return true;
+  }
+  const chunks = base.split(/[-_.]+/).filter(Boolean);
+  if (chunks.some(isOpaqueTokenChunk)) return true;
+  return false;
+}
+
 /**
  * Whether an http(s) URL from this computer's paired T3 is safe to restore in place of a
- * `[masked:high-entropy]` segment. Refuses credentials, secret query/fragment parameters,
- * known token patterns anywhere in the URL, and incoming webhook endpoints.
+ * `[masked:high-entropy]` segment in the origin or path. Refuses credentials, non-trivial fragments,
+ * secret or high-entropy query parameters, sensitive/capability paths, opaque high-entropy path tokens,
+ * and known token patterns anywhere in the URL.
  */
 export function isSafeRestorableUrl(raw: string): boolean {
   if (!raw || raw.length > 8192 || !/^https?:\/\//i.test(raw)) return false;
@@ -188,21 +255,24 @@ export function isSafeRestorableUrl(raw: string): boolean {
   }
   if ((url.protocol !== 'https:' && url.protocol !== 'http:') || !url.hostname) return false;
   if (url.username || url.password) return false;
+  if (url.hostname.split('.').some((label) => isOpaqueTokenChunk(label))) return false;
   if (SENSITIVE_PATH.test(url.pathname) || (url.hostname === 'hooks.slack.com' && url.pathname.startsWith('/services/'))) {
     return false;
   }
-  const hasSecretParam = (params: string): boolean => {
-    if (!params) return false;
-    for (const key of new URLSearchParams(params).keys()) {
-      if (SECRET_PARAM.test(key)) return true;
+  const segments = url.pathname.split('/').filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    if (isOpaqueHighEntropySegment(segments[i], i > 0 ? segments[i - 1] : undefined)) return false;
+  }
+  if (url.search) {
+    for (const [key, value] of url.searchParams.entries()) {
+      if (SECRET_PARAM.test(key) || (value && isOpaqueHighEntropySegment(value))) return false;
     }
-    return false;
-  };
-  if (hasSecretParam(url.search.slice(1))) return false;
+  }
   const hash = url.hash.slice(1);
   if (hash) {
-    const hashParams = hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : hash;
-    if (hash.includes('=') && hasSecretParam(hashParams)) return false;
+    if (!SIMPLE_FRAGMENT.test(hash) || SECRET_FRAGMENT_WORD.test(hash) || isOpaqueHighEntropySegment(hash)) {
+      return false;
+    }
   }
   // `hide()` skips scanning inside `https?://` URLs; check raw and percent-decoded bodies for known secret tokens.
   const body = raw.replace(/^https?:\/\//i, '');
@@ -211,17 +281,20 @@ export function isSafeRestorableUrl(raw: string): boolean {
     const decoded = decodeURIComponent(body);
     if (decoded !== body && hide(decoded) !== decoded) return false;
   } catch {
-    // malformed percent escape is harmless for non-token check
+    return false;
   }
   return true;
 }
 
 /**
- * Matches a masked http(s) URL containing only `[masked:high-entropy]` placeholders against
- * a safe unmasked candidate URL. Refuses any other `[masked:...]` kind (such as `[masked:token]`).
+ * Matches a masked http(s) URL containing `[masked:high-entropy]` ONLY in its origin/path against
+ * a safe unmasked candidate URL. Never unmasks inside `?` query strings or `#` fragments, and never
+ * lets a path mask inject `?` or `#` into the candidate URL.
  */
 function matchesMaskedHttpUrl(masked: string, candidate: string): boolean {
   if (!masked.includes(MASK) || /\[masked:(?!high-entropy\])/.test(masked)) return false;
+  const qAt = masked.search(/[?#]/);
+  if (qAt !== -1 && masked.slice(qAt).includes(MASK)) return false;
   if (!isSafeRestorableUrl(candidate)) return false;
   const parts = masked.split(MASK);
   if (parts.length < 2 || parts.length > 10) return false;
@@ -234,11 +307,11 @@ function matchesMaskedHttpUrl(masked: string, candidate: string): boolean {
     const next = lit ? candidate.indexOf(lit, pos + 1) : pos + 1;
     if (next === -1 || next + lit.length > end) return false;
     const gap = candidate.slice(pos, next);
-    if (!gap || gap.length > 1024 || /[\s<>"'`\\]/.test(gap)) return false;
+    if (!gap || gap.length > 1024 || /[\s<>"'`\\?#]/.test(gap)) return false;
     pos = next + lit.length;
   }
   const lastGap = candidate.slice(pos, end);
-  return lastGap.length > 0 && lastGap.length <= 1024 && !/[\s<>"'`\\]/.test(lastGap);
+  return lastGap.length > 0 && lastGap.length <= 1024 && !/[\s<>"'`\\?#]/.test(lastGap);
 }
 
 interface MarkdownLinkSpan {
@@ -399,41 +472,124 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
   return { links, codeRanges };
 }
 
+const CONTEXT_WINDOW = 24;
+
+/** Normalized non-masked literal slice immediately preceding `pos` on the same line, clipped at any `[masked:` or cut mark. */
+function contextBefore(text: string, pos: number): string {
+  const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+  let slice = text.slice(Math.max(lineStart, pos - CONTEXT_WINDOW * 2), pos);
+  const cutAt = slice.lastIndexOf(CUT_MARK);
+  if (cutAt !== -1) slice = slice.slice(cutAt + CUT_MARK.length);
+  const maskAt = slice.lastIndexOf(MASK_PREFIX);
+  if (maskAt !== -1) {
+    const close = slice.indexOf(']', maskAt);
+    slice = close !== -1 ? slice.slice(close + 1) : '';
+  }
+  // If another Markdown link or bare URL ends right before this one, clip to after its end.
+  const norm = slice.replace(/\s+/g, ' ');
+  return norm.length > CONTEXT_WINDOW ? norm.slice(-CONTEXT_WINDOW) : norm;
+}
+
+/** Normalized non-masked literal slice immediately following `pos` on the same line, clipped at any `[masked:` or cut mark. */
+function contextAfter(text: string, pos: number): string {
+  const nl = text.indexOf('\n', pos);
+  const lineEnd = nl === -1 ? text.length : nl;
+  let slice = text.slice(pos, Math.min(lineEnd, pos + CONTEXT_WINDOW * 2));
+  const cutAt = slice.indexOf(CUT_MARK);
+  if (cutAt !== -1) slice = slice.slice(0, cutAt);
+  const maskAt = slice.indexOf(MASK_PREFIX);
+  if (maskAt !== -1) slice = slice.slice(0, maskAt);
+  const norm = slice.replace(/\s+/g, ' ');
+  return norm.length > CONTEXT_WINDOW ? norm.slice(0, CONTEXT_WINDOW) : norm;
+}
+
+interface PositionedCandidate {
+  url: string;
+  before: string;
+  after: string;
+}
+
+function contextMatches(maskedBefore: string, maskedAfter: string, candidate: PositionedCandidate): boolean {
+  const mb = maskedBefore.trimStart();
+  const ma = maskedAfter.trimEnd();
+  if (mb && !candidate.before.endsWith(mb)) return false;
+  if (ma && !candidate.after.startsWith(ma)) return false;
+  return true;
+}
+
 /**
  * Replaces `[masked:high-entropy]` inside Markdown link targets and bare http(s) addresses
  * using safe URLs from `wholeText` (the same message or title over this computer's paired T3).
- * Never copies prose, non-URL text, or URLs containing tokens/secrets.
+ * Requires exact label match for Markdown links and surrounding text agreement for both Markdown
+ * and bare links so an in-place edit never swaps one link's URL onto another.
  */
 export function restoreSafeLinksFromText(maskedText: string, wholeText: string): string {
   if (!maskedText.includes(MASK) || !wholeText || !/https?:\/\//i.test(wholeText)) return maskedText;
   const wholeScan = scanMarkdownHttpLinks(wholeText);
-  const byLabel = new Map<string, Set<string>>();
-  const allSafe = new Set<string>();
-  const addSafe = (raw: string, label?: string) => {
-    if (allSafe.size >= 200) return;
-    const url = withoutEndMarks(raw);
-    if (!isSafeRestorableUrl(url)) return;
-    allSafe.add(url);
-    if (label !== undefined) {
-      const set = byLabel.get(label) ?? new Set<string>();
-      set.add(url);
-      byLabel.set(label, set);
+  const byLabel = new Map<string, PositionedCandidate[]>();
+  const bareCandidates: PositionedCandidate[] = [];
+  let totalCandidates = 0;
+
+  for (const link of wholeScan.links) {
+    if (totalCandidates >= 200) break;
+    if (link.truncated) continue;
+    const url = withoutEndMarks(link.url);
+    if (!isSafeRestorableUrl(url)) continue;
+    totalCandidates++;
+    const list = byLabel.get(link.label) ?? [];
+    list.push({
+      url,
+      before: contextBefore(wholeText, link.start),
+      after: contextAfter(wholeText, link.end),
+    });
+    byLabel.set(link.label, list);
+  }
+
+  // Collect bare http(s) URLs outside code blocks and Markdown link spans.
+  const wholeSkipped: [number, number][] = [
+    ...wholeScan.codeRanges,
+    ...wholeScan.links.map((l): [number, number] => [l.start, l.end]),
+  ].sort((a, b) => a[0] - b[0]);
+  const addBareInSegment = (segStart: number, segEnd: number) => {
+    const seg = wholeText.slice(segStart, segEnd);
+    const re = new RegExp(HTTP_LINK.source, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(seg)) !== null) {
+      if (totalCandidates >= 200) return;
+      const raw = m[0];
+      const url = withoutEndMarks(raw);
+      if (!isSafeRestorableUrl(url)) continue;
+      totalCandidates++;
+      const absStart = segStart + m.index;
+      const absEnd = absStart + url.length;
+      bareCandidates.push({
+        url,
+        before: contextBefore(wholeText, absStart),
+        after: contextAfter(wholeText, absEnd),
+      });
     }
   };
-  for (const link of wholeScan.links) {
-    if (!link.truncated) addSafe(link.url, link.label);
+  let wCur = 0;
+  for (const [s, e] of wholeSkipped) {
+    if (s > wCur) addBareInSegment(wCur, s);
+    wCur = Math.max(wCur, e);
   }
-  for (const raw of wholeText.match(HTTP_LINK) ?? []) {
-    addSafe(raw);
-  }
-  if (allSafe.size === 0) return maskedText;
+  if (wCur < wholeText.length) addBareInSegment(wCur, wholeText.length);
 
-  const uniqueMatch = (maskedUrl: string, pool: Iterable<string>): string | null => {
+  if (totalCandidates === 0) return maskedText;
+
+  const uniqueMatch = (
+    maskedUrl: string,
+    maskedBefore: string,
+    maskedAfter: string,
+    pool: readonly PositionedCandidate[]
+  ): string | null => {
     let hit: string | null = null;
     for (const candidate of pool) {
-      if (!matchesMaskedHttpUrl(maskedUrl, candidate)) continue;
-      if (hit !== null && hit !== candidate) return null;
-      hit = candidate;
+      if (!matchesMaskedHttpUrl(maskedUrl, candidate.url)) continue;
+      if (!contextMatches(maskedBefore, maskedAfter, candidate)) continue;
+      if (hit !== null && hit !== candidate.url) return null;
+      hit = candidate.url;
     }
     return hit;
   };
@@ -444,14 +600,28 @@ export function restoreSafeLinksFromText(maskedText: string, wholeText: string):
     ...scan.links.map((l): [number, number] => [l.start, l.end]),
   ].sort((a, b) => a[0] - b[0]);
 
-  const replaceBareInSegment = (segment: string): string => {
-    if (!segment.includes(MASK)) return segment;
-    return segment.replace(HTTP_LINK, (raw) => {
-      if (!raw.includes(MASK) || raw.length > 8192) return raw;
+  const replaceBareInSegment = (segStart: number, segEnd: number): string => {
+    const segment = maskedText.slice(segStart, segEnd);
+    if (!segment.includes(MASK) || bareCandidates.length === 0) return segment;
+    const re = new RegExp(HTTP_LINK.source, 'gi');
+    let out = '';
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(segment)) !== null) {
+      const raw = m[0];
+      out += segment.slice(last, m.index);
+      last = m.index + raw.length;
+      if (!raw.includes(MASK) || raw.length > 8192) {
+        out += raw;
+        continue;
+      }
       const url = withoutEndMarks(raw);
-      const hit = uniqueMatch(url, allSafe);
-      return hit ? hit + raw.slice(url.length) : raw;
-    });
+      const absStart = segStart + m.index;
+      const absEnd = absStart + url.length;
+      const hit = uniqueMatch(url, contextBefore(maskedText, absStart), contextAfter(maskedText, absEnd), bareCandidates);
+      out += hit ? hit + raw.slice(url.length) : raw;
+    }
+    return out + segment.slice(last);
   };
 
   const parts: string[] = [];
@@ -461,18 +631,21 @@ export function restoreSafeLinksFromText(maskedText: string, wholeText: string):
   while (cursor < maskedText.length) {
     const nextSkip = skipIdx < skipped.length ? skipped[skipIdx] : null;
     if (!nextSkip) {
-      parts.push(replaceBareInSegment(maskedText.slice(cursor)));
+      parts.push(replaceBareInSegment(cursor, maskedText.length));
       break;
     }
     if (nextSkip[0] > cursor) {
-      parts.push(replaceBareInSegment(maskedText.slice(cursor, nextSkip[0])));
+      parts.push(replaceBareInSegment(cursor, nextSkip[0]));
     }
     const mdLink = linkIdx < scan.links.length && scan.links[linkIdx].start === nextSkip[0] ? scan.links[linkIdx] : null;
     if (mdLink) {
       linkIdx += 1;
       if (!mdLink.truncated && mdLink.url.includes(MASK)) {
+        // Require the same Markdown label and matching surrounding text; never fall back to unrelated URLs.
         const labelPool = byLabel.get(mdLink.label);
-        const hit = (labelPool ? uniqueMatch(mdLink.url, labelPool) : null) ?? uniqueMatch(mdLink.url, allSafe);
+        const hit = labelPool
+          ? uniqueMatch(mdLink.url, contextBefore(maskedText, mdLink.start), contextAfter(maskedText, mdLink.end), labelPool)
+          : null;
         if (hit) {
           const rest = mdLink.target.slice(mdLink.url.length);
           parts.push(`[${mdLink.label}](${hit}${rest})`);
@@ -518,9 +691,26 @@ export function cleanMaskedText(text: string, wholeText?: string | null): string
   return stripMaskedMarkdownLinks(restored);
 }
 
-/** Cleans masked links across a card's display fields without altering its fingerprint or secret sign-in data. */
+/**
+ * True when `shown` matches `raw` directly, or matches `raw` after safe masked-link restoration and/or
+ * stripping broken Markdown link targets to their label words. Rejects any edit to the non-link text
+ * and any unsafe/secret URL.
+ */
+export function matchesCleanedMaskedText(raw: string | null | undefined, shown: string | null | undefined): boolean {
+  const a = (raw ?? '').trim();
+  const b = (shown ?? '').trim();
+  if (a === b) return true;
+  if (!hasMaskedLink(a)) return false;
+  return b === stripMaskedMarkdownLinks(a).trim() || b === cleanMaskedText(a, b).trim();
+}
+
+/**
+ * Cleans masked links across a card's display fields for the browser without mutating stored source text.
+ * Preserves the raw item hashes (`sourceHash`), body hash (`sourceTextHash`), and draft body hash
+ * (`sourceDraftBodyHash`) so answering, replying and confirming still validate against raw source data.
+ */
 export function cleanMaskedCard<
-  T extends Pick<InboxCard, 'title' | 'threadTitle' | 'sender' | 'summary' | 'body' | 'recommendedDefault' | 'items' | 'metadata'>
+  T extends Pick<InboxCard, 'kind' | 'title' | 'threadTitle' | 'sender' | 'summary' | 'body' | 'recommendedDefault' | 'items' | 'metadata'>
 >(card: T, wholeTitle?: string | null, wholeBody?: string | null): T {
   const cleanItem = (item: NeedsOperatorItem): NeedsOperatorItem => {
     const ask = cleanMaskedText(item.ask, wholeBody);
@@ -548,18 +738,30 @@ export function cleanMaskedCard<
   const body = cleanMaskedText(card.body, wholeBody);
   const recommendedDefault = card.recommendedDefault ? cleanMaskedText(card.recommendedDefault, wholeBody) : card.recommendedDefault;
   let itemsChanged = false;
-  const items = card.items.map((item) => {
+  const cleanedItems = card.items.map((item) => {
     const next = cleanItem(item);
     if (next !== item) itemsChanged = true;
     return next;
   });
+  const items = itemsChanged
+    ? cleanedItems.map((item, idx) => ({ ...item, sourceHash: item.sourceHash ?? hashDecisionItem(card.items[idx]) }))
+    : card.items;
 
   let metadata = card.metadata;
   let metadataChanged = false;
+  if (body !== card.body && typeof metadata.sourceTextHash !== 'string') {
+    metadata = { ...metadata, sourceTextHash: askTextHash(card) };
+    metadataChanged = true;
+  }
   if (typeof metadata.draftBody === 'string' && hasMaskedLink(metadata.draftBody)) {
-    const nextDraftBody = cleanMaskedText(metadata.draftBody, wholeBody);
-    if (nextDraftBody !== metadata.draftBody) {
-      metadata = { ...metadata, draftBody: nextDraftBody };
+    const rawDraftBody = metadata.draftBody;
+    const nextDraftBody = cleanMaskedText(rawDraftBody, wholeBody);
+    if (nextDraftBody !== rawDraftBody) {
+      metadata = {
+        ...metadata,
+        draftBody: nextDraftBody,
+        ...(typeof metadata.sourceDraftBodyHash !== 'string' ? { sourceDraftBodyHash: sha256Hex(rawDraftBody) } : {}),
+      };
       metadataChanged = true;
     }
   }
@@ -580,6 +782,18 @@ export function cleanMaskedCard<
     if (draftsChanged) {
       metadata = { ...metadata, drafts: nextDrafts };
       metadataChanged = true;
+    }
+  }
+  const rt = metadata.t3RuntimeRequest;
+  if (rt && typeof rt === 'object') {
+    const rec = rt as Record<string, unknown>;
+    if (rec.type !== 'secret_request' && rec.kind !== 'secret_request') {
+      const nextPrompt = typeof rec.prompt === 'string' && hasMaskedLink(rec.prompt) ? stripMaskedMarkdownLinks(rec.prompt) : rec.prompt;
+      const nextReason = typeof rec.reason === 'string' && hasMaskedLink(rec.reason) ? stripMaskedMarkdownLinks(rec.reason) : rec.reason;
+      if (nextPrompt !== rec.prompt || nextReason !== rec.reason) {
+        metadata = { ...metadata, t3RuntimeRequest: { ...rec, prompt: nextPrompt, reason: nextReason } };
+        metadataChanged = true;
+      }
     }
   }
 
@@ -603,8 +817,24 @@ export function cleanMaskedCard<
     summary,
     body,
     recommendedDefault,
-    items: itemsChanged ? items : card.items,
+    items,
     metadata: metadataChanged ? metadata : card.metadata,
+  };
+}
+
+/** Cleans masked links in a local Comms draft for display while preserving `sourceBodyHash` of the raw `fullText`. */
+export function cleanMaskedCommsItem(item: CommsItem, wholeBody?: string | null): CommsItem {
+  if (!hasMaskedLink(item.fullText) && !hasMaskedLink(item.preview) && !hasMaskedLink(item.subject)) return item;
+  const fullText = cleanMaskedText(item.fullText, wholeBody);
+  const preview = cleanMaskedText(item.preview, wholeBody);
+  const subject = cleanMaskedText(item.subject, wholeBody);
+  if (fullText === item.fullText && preview === item.preview && subject === item.subject) return item;
+  return {
+    ...item,
+    subject,
+    preview,
+    fullText,
+    ...(fullText !== item.fullText && !item.sourceBodyHash ? { sourceBodyHash: sha256Hex(item.fullText) } : {}),
   };
 }
 
@@ -617,20 +847,31 @@ export async function restoreTimelineLinks(
   const merged = messages.map(({ runId: _runId, ...message }, index) =>
     message.role === 'assistant' ? { ...message, text: cliTexts[index] } : message);
 
-  if (localLinks) {
+  if (localLinks && isValidThreadId(threadId) && !WORKER_ID.test(threadId)) {
+    // Only restore assistant messages (never user messages, which may hold secrets the person typed).
     const targets = merged
       .map((m, index) => ({ m, index }))
-      .filter(({ m }) => hasMaskedLink(m.text) && m.text.includes(MASK));
-    for (let i = 0; i < targets.length; i += 3) {
-      await Promise.all(targets.slice(i, i + 3).map(async ({ m, index }) => {
-        const whole = await localLinks.messageText(threadId, m.id);
-        if (whole) {
-          const next = restoreSafeLinksFromText(m.text, whole);
-          if (next !== m.text) merged[index] = { ...m, text: next };
-        } else if (localLinks.paired?.()) {
-          missing?.();
+      .filter(({ m }) => m.role === 'assistant' && hasMaskedLink(m.text) && m.text.includes(MASK));
+    if (targets.length > 0) {
+      const eligible = await runT3Sql<{ title: string }>(config, `SELECT title
+        FROM orchestration_v2_projection_threads t
+        WHERE thread_id = '${threadId}' AND archived_at IS NULL AND deleted_at IS NULL
+          AND ${TOP_THREAD_SQL} LIMIT 1`);
+      if (eligible.error) missing?.();
+      const title = eligible.rows[0]?.title;
+      if (!eligible.error && typeof title === 'string' && eligibleThread(config, threadId, title)) {
+        const { texts, timedOut } = await localLinks.messageTexts(threadId, targets.map(({ m }) => m.id), 3_000);
+        if (timedOut && localLinks.paired?.()) missing?.();
+        for (const { m, index } of targets) {
+          const whole = texts.get(m.id);
+          if (whole) {
+            const next = restoreSafeLinksFromText(m.text, whole);
+            if (next !== m.text) merged[index] = { ...m, text: next };
+          } else if (!timedOut && localLinks.paired?.()) {
+            missing?.();
+          }
         }
-      }));
+      }
     }
   }
 

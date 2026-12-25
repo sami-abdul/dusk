@@ -109,7 +109,7 @@ import {
   matchesPendingQuestion,
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
-import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
+import { hasMaskedLink, matchesCleanedMaskedText, restoreTimelineLinks, stripMaskedMarkdownLinks } from './collectors/t3-sign-in-links.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
@@ -2039,7 +2039,15 @@ export async function createApp(opts?: {
 
   /** Whether a card still shows the items its sender saw. */
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
-    (!expectedItems || cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item)))) &&
+    (!expectedItems ||
+      cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item))) ||
+      (card.items.length === expectedItems.length &&
+        card.items.every((item, idx) =>
+          matchesCleanedMaskedText(item.ask, expectedItems[idx].ask) &&
+          matchesCleanedMaskedText(item.context ?? '', expectedItems[idx].context ?? '') &&
+          matchesCleanedMaskedText(item.defaultAction, expectedItems[idx].defaultAction) &&
+          (item.deadlinePkt ?? null) === (expectedItems[idx].deadlinePkt ?? null)
+        ))) &&
     (!expectedItemHashes || cardItemsMatch(card, expectedItemHashes));
 
   type CardRetry = { id: string; message: string; messageId: string | null; sentAt: string };
@@ -2899,8 +2907,10 @@ export async function createApp(opts?: {
         const text = draft.body ?? current.body;
         return (body.expectedDraftId === undefined || body.expectedDraftId === draft.id) &&
           matchesDraftRecipient(draft, body.expectedDraftContact, body.expectedDraftChannel) &&
-          (body.expectedDraftBody === undefined || body.expectedDraftBody.trim() === text.trim()) &&
-          (body.expectedBodyHash === undefined || matchesDraftBodyHash(text, body.expectedBodyHash));
+          (body.expectedDraftBody === undefined || matchesCleanedMaskedText(text, body.expectedDraftBody)) &&
+          (body.expectedBodyHash === undefined ||
+            matchesDraftBodyHash(text, body.expectedBodyHash) ||
+            (hasMaskedLink(text) && matchesDraftBodyHash(stripMaskedMarkdownLinks(text), body.expectedBodyHash)));
       };
       const rejectStaleReply = (current: InboxCard | null) => {
         if (current && !matchesExpectedDraft(current)) {
@@ -3857,14 +3867,14 @@ export async function createApp(opts?: {
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
-            if (exp.expectedAsk !== undefined && exp.expectedAsk.trim() !== item.ask.trim()) {
+            if (exp.expectedAsk !== undefined && !matchesCleanedMaskedText(item.ask, exp.expectedAsk)) {
               return reply.code(409).send({
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
               exp.expectedContext !== undefined &&
-              (exp.expectedContext ?? '').trim() !== (item.context ?? '').trim()
+              !matchesCleanedMaskedText(item.context ?? '', exp.expectedContext ?? '')
             ) {
               return reply.code(409).send({
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
@@ -3872,7 +3882,7 @@ export async function createApp(opts?: {
             }
             if (
               exp.expectedDefaultAction !== undefined &&
-              exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
+              !matchesCleanedMaskedText(item.defaultAction, exp.expectedDefaultAction)
             ) {
               return reply.code(409).send({
                 error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
@@ -4717,7 +4727,7 @@ export async function createApp(opts?: {
       return reply.code(404).send({ error: 'Message not found' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    return { ok: true, threadId, message: { textHash: textHash(message.text), ...message } };
+    return { ok: true, threadId, message: { textHash: textHash(read?.text ?? message.text), ...message } };
   });
 
   app.post('/api/threads/:threadId/settle', async (req, reply) => {
@@ -5472,7 +5482,11 @@ export async function createApp(opts?: {
       if (!matchesDraftRecipient(item, body.expectedContact, body.expectedChannel)) {
         return reply.code(409).send(changedDraft);
       }
-      if (body.expectedBodyHash !== undefined && !matchesDraftBodyHash(item.fullText, body.expectedBodyHash)) {
+      if (
+        body.expectedBodyHash !== undefined &&
+        !matchesDraftBodyHash(item.fullText, body.expectedBodyHash) &&
+        !(hasMaskedLink(item.fullText) && matchesDraftBodyHash(stripMaskedMarkdownLinks(item.fullText), body.expectedBodyHash))
+      ) {
         return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
       }
       if (inboundChanged(item) || (body.expectedEventId !== undefined &&

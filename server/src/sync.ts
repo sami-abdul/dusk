@@ -52,7 +52,7 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
-import { cleanMaskedCard, type LocalLinkSource } from './collectors/t3-sign-in-links.js';
+import { cleanMaskedCard, cleanMaskedCommsItem, cleanMaskedText, hasMaskedLink, type LocalLinkSource } from './collectors/t3-sign-in-links.js';
 import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
@@ -545,17 +545,12 @@ export class SyncEngine {
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
     const keptBy = this.answers?.keptBy(card);
-    let base = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
-    if (base.threadId && !base.metadata?.environment) {
-      const liveTitle = this.localLinks?.threadTitle(base.threadId) ?? null;
-      const liveBody = base.askMessageId ? this.localLinks?.cachedMessageText?.(base.threadId, base.askMessageId) ?? null : null;
-      base = cleanMaskedCard(base, liveTitle, liveBody);
-    }
+    const base = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
     const shown = {
       ...base, ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
     };
     // The page asks for a second press exactly where the server wants one.
-    return shown.items.length === 0 ? shown : {
+    const withPresses = shown.items.length === 0 ? shown : {
       ...shown,
       items: shown.items.map((item) => ({
         ...item,
@@ -563,6 +558,10 @@ export class SyncEngine {
         ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) }),
       })),
     };
+    if (!withPresses.threadId || withPresses.metadata?.environment) return withPresses;
+    const liveTitle = this.localLinks?.threadTitle(withPresses.threadId) ?? null;
+    const liveBody = withPresses.askMessageId ? this.localLinks?.cachedMessageText?.(withPresses.threadId, withPresses.askMessageId) ?? null : null;
+    return cleanMaskedCard(withPresses, liveTitle, liveBody);
   }
 
   /** Says that what the app shows may have changed. Nothing is built here: nobody may be looking. */
@@ -1358,7 +1357,7 @@ export class SyncEngine {
   /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
   private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
     this.t3ReadFrom = new Date().toISOString();
-    const requests = collectT3RuntimeRequests(this.config, this.localLinks);
+    const requests = collectT3RuntimeRequests(this.config);
     // What was typed since a question that still waits, and what led to a DONE since, can lie before the newest messages.
     const readUntil = this.t3ReadUntil();
     for (const [threadId, askedAt] of this.store.oldestOpenT3Asks()) {
@@ -1386,7 +1385,6 @@ export class SyncEngine {
         answeredThreads: this.store.answeredThreads(),
         insists,
         answers: this.answers,
-        localLinks: this.localLinks,
       }
     );
     const runtime = await requests;
@@ -2359,13 +2357,21 @@ export class SyncEngine {
     const allRules = this.store.listRules();
     const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden);
     const cards = shownCards.map((card) => this.asShown(card));
-    const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
+    const workstreams = outsideHidden(this.store.listWorkstreams(), hidden).map((w) => {
+      if (w.threadId.startsWith('@') || !hasMaskedLink(w.title)) return w;
+      const title = cleanMaskedText(w.title, this.localLinks?.threadTitle(w.threadId) ?? null);
+      return title === w.title ? w : { ...w, title };
+    });
     // The page starts a new thread in one of these, and only T3's history reader can check a project for
     // that. So the ones kept from a time with the reader are not sent without it.
     const projects = t3HistoryAvailable(this.config)
       ? outsideHidden(this.store.listProjects(), hidden)
       : [];
-    const comms = this.store.listComms(hiddenIds);
+    const comms = this.store.listComms(hiddenIds).map((item) => {
+      if (item.direction !== 'outbound_draft' || !item.threadId || item.threadId.startsWith('@')) return item;
+      const liveBody = item.sourceMessageId ? this.localLinks?.cachedMessageText?.(item.threadId, item.sourceMessageId) ?? null : null;
+      return cleanMaskedCommsItem(item, liveBody);
+    });
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
     const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;

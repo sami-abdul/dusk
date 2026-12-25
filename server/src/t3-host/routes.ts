@@ -13,7 +13,7 @@ import { historyReadWithin, localHistoryReadable, localHistoryState } from '../a
 import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage, withoutT3 } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
-import type { LocalLinkSource } from '../collectors/t3-sign-in-links.js';
+import { eligibleThread, type LocalLinkSource } from '../collectors/t3-sign-in-links.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
@@ -177,37 +177,60 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentAwaits = (card) => aggregate.awaits(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
+  const eligibleLocal = (id: string) => {
+    const adapter = localAdapter();
+    if (!adapter?.paired || !adapter.host.enabled) return null;
+    const held = aggregate.lookup(adapter.host.id, id);
+    if (!held || held.row.archivedAt || held.row.deletedAt || held.row.parentThreadId || held.row.lineage?.parentThreadId || held.row.isAgents) return null;
+    if (!eligibleThread(config, id, held.row.title)) return null;
+    return { adapter, held };
+  };
   const localLinks: LocalLinkSource = {
     paired: () => localAdapter()?.paired === true,
     threadTitle(id: string): string | null {
-      const adapter = localAdapter();
-      if (!adapter?.paired || !adapter.host.enabled) return null;
-      return aggregate.lookup(adapter.host.id, id)?.row.title ?? null;
+      return eligibleLocal(id)?.held.row.title ?? null;
     },
     cachedMessageText(id: string, messageId: string): string | null {
-      const adapter = localAdapter();
-      if (!adapter?.paired || !adapter.host.enabled) return null;
-      const latest = aggregate.lookup(adapter.host.id, id)?.row.latestVisibleMessage;
-      return latest && latest.id === messageId ? latest.text : null;
+      const latest = eligibleLocal(id)?.held.row.latestVisibleMessage;
+      return latest && latest.role === 'assistant' && latest.id === messageId ? latest.text : null;
     },
-    async messageText(id: string, messageId: string): Promise<string | null> {
-      const adapter = localAdapter();
-      if (!adapter?.paired || !adapter.host.enabled || (adapter.status !== 'online' && adapter.status !== 'degraded')) return null;
-      const held = aggregate.lookup(adapter.host.id, id);
-      if (!held) return null;
-      if (held.row.latestVisibleMessage?.id === messageId) return held.row.latestVisibleMessage.text;
+    async messageTexts(id: string, messageIds: readonly string[], budgetMs = 3_000): Promise<{ texts: Map<string, string>; timedOut: boolean }> {
+      const texts = new Map<string, string>();
+      const uniqueIds = [...new Set(messageIds)];
+      if (uniqueIds.length === 0) return { texts, timedOut: false };
+      const found = eligibleLocal(id);
+      if (!found) return { texts, timedOut: false };
+      const { adapter, held } = found;
+      const latest = held.row.latestVisibleMessage;
+      const missingIds: string[] = [];
+      for (const messageId of uniqueIds) {
+        if (latest && latest.role === 'assistant' && latest.id === messageId) {
+          texts.set(messageId, latest.text);
+        } else {
+          missingIds.push(messageId);
+        }
+      }
+      if (missingIds.length === 0) return { texts, timedOut: false };
+      if (adapter.status !== 'online' && adapter.status !== 'degraded') return { texts, timedOut: true };
+      const deadline = Date.now() + Math.max(1, budgetMs);
       let timer: NodeJS.Timeout | undefined;
       try {
-        const msg = await Promise.race([
-          adapter.conversation(id).message(messageId),
-          new Promise<null>((resolve) => {
-            timer = setTimeout(() => resolve(null), 3_000);
+        const result = await Promise.race([
+          adapter.conversation(id).messagesByIds(missingIds, deadline).then((map) => ({ map, timedOut: false })),
+          new Promise<{ map: null; timedOut: true }>((resolve) => {
+            timer = setTimeout(() => resolve({ map: null, timedOut: true }), Math.max(1, budgetMs));
             timer.unref();
           }),
         ]);
-        return msg?.text ?? null;
+        if (result.map) {
+          for (const [msgId, entry] of result.map) {
+            if (entry.role === 'assistant') texts.set(msgId, entry.text);
+          }
+          return { texts, timedOut: false };
+        }
+        return { texts, timedOut: true };
       } catch {
-        return null;
+        return { texts, timedOut: true };
       } finally {
         if (timer) clearTimeout(timer);
       }
