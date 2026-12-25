@@ -1257,6 +1257,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     putOffAsks: () => aggregate.putOffAsks(),
     /** How far each of the person's own threads is, and what T3 says just now of how one came to its newest message. */
     lastWords: () => aggregate.lastWords(),
+    endedThreads: () => aggregate.endedThreads(),
+    placeOf: (name: string) => aggregate.placeOf(name),
     async ending(environmentId: string, thread: string): Promise<Ending> {
       const adapter = hosts.get(environmentId);
       if (!adapter) throw new HostError('This machine is not connected.', 404);
