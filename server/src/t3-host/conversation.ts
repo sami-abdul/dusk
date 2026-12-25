@@ -62,9 +62,11 @@ function newestLines({ messages, runs }: Projection): { said: ThreadMessageItem[
     const run = runs.find((r) => (runId ? r.id === runId : r.userMessageId === id));
     if (!text || run?.status === 'rolled_back' || (role === 'user' && gone(run?.status) && !run?.startedAt)) return [];
     const written = message.createdAt ?? message.updatedAt;
-    // The end of the one it had waited for is when it was sent.
-    const own = runs.find((r) => r.userMessageId === id) ?? run;
-    const begun = role === 'user' && own ? own.startedAt ?? own.completedAt : written;
+    // The end of the one it had waited for is when it was sent; if the working run took it first, fall back to that run.
+    const own = runs.find((r) => r.userMessageId === id);
+    const begun = role === 'user' && (own || run)
+      ? own?.startedAt ?? own?.completedAt ?? (run && run !== own && run.status !== 'queued' ? run.startedAt ?? run.completedAt ?? written : null)
+      : written;
     return [{
       waits: !begun,
       added: message.delegatedCompletion !== undefined || message.workflowScript !== undefined,

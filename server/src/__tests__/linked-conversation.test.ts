@@ -195,9 +195,17 @@ describe('The conversation of a thread on another machine', () => {
   it('shows a message that was sent into a run that worked, also when it had waited first or began the run anew', async () => {
     const t3 = await anotherMachine();
     const { messages, runs } = hold(t3, 'launch', 3);
-    messages.push({ ...said('blue', 'user', 'Make it blue.', 4.05), runId: 'run:launch:3' }, { ...said('stop', 'user', 'No, green.', 4.25), runId: 'run:launch:3' });
-    // The run of its own that the first one waited for was over when it was sent, and T3 names the second one as what the run works on.
-    runs.push({ id: 'run:launch:4', status: 'cancelled', startedAt: null, completedAt: at(4.15), userMessageId: 'blue' });
+    messages.push(
+      { ...said('blue', 'user', 'Make it blue.', 4.05), runId: 'run:launch:3' },
+      { ...said('teal', 'user', 'Or teal.', 4.08), runId: 'run:launch:3' },
+      { ...said('stop', 'user', 'No, green.', 4.25), runId: 'run:launch:3' }
+    );
+    // The run of its own that the first one waited for was over when it was sent, the second's queued run has not closed yet,
+    // and T3 names the third one as what the run works on.
+    runs.push(
+      { id: 'run:launch:4', status: 'cancelled', startedAt: null, completedAt: at(4.15), userMessageId: 'blue' },
+      { id: 'run:launch:5', status: 'queued', startedAt: null, completedAt: null, userMessageId: 'teal' }
+    );
     runs[2].userMessageId = 'stop';
     t3.state.window = 8;
     const d = await dusk(t3);
@@ -206,7 +214,7 @@ describe('The conversation of a thread on another machine', () => {
     // The first look reads T3's parts, and the next one only its newest messages.
     for (let look = 0; look < 2; look++) {
       const { messages: shown } = await readBack(d, '@studio/launch');
-      expect(texts(shown).slice(-7)).toEqual(['Turn 3 please.', 'Turn 3, part 1.', 'Make it blue.', 'Turn 3, part 2.', 'No, green.', 'Turn 3, part 3.', 'Turn 3, part 4.']);
+      expect(texts(shown).slice(-8)).toEqual(['Turn 3 please.', 'Or teal.', 'Turn 3, part 1.', 'Make it blue.', 'Turn 3, part 2.', 'No, green.', 'Turn 3, part 3.', 'Turn 3, part 4.']);
       expect(shown.filter((m) => m.role === 'user').every((m) => m.deliveryState === 'sent')).toBe(true);
       expect(shown).toHaveLength(messages.length);
     }
@@ -645,6 +653,66 @@ describe('The conversation of a thread on this computer', () => {
     const { messages: shown } = await readBack(d, 'launch');
     expect(texts(shown)).toEqual(texts(messages.filter((m) => m.id !== 'u9')));
     expect(t3.state.talk).toEqual([]);
+  });
+
+  it('places a waited message by workStartedAt, loads legacy runs schemas, refuses run-less earlier pages, and attributes legacy receipts by written time', async () => {
+    const messages: Said[] = [
+      { ...said('u0', 'user', 'Start.', 0), runId: 'run:0' },
+      { ...said('u-early', 'user', 'resume', 1), createdBy: 'agent', runId: 'run:1' },
+      { ...said('a-1', 'assistant', 'Working 1.', 2), runId: 'run:1' },
+      { ...said('a-2', 'assistant', 'Working 2.', 3), runId: 'run:1' },
+      { ...said('a-3', 'assistant', 'Working 3.', 4), runId: 'run:1' },
+      { ...said('a-4', 'assistant', 'Working 4.', 5), runId: 'run:1' },
+      { ...said('u-wait', 'user', 'resume', 1.5), createdBy: 'agent', runId: 'run:2' },
+      { ...said('a-5', 'assistant', 'Reply to waited.', 22), runId: 'run:2' },
+    ];
+    const runs: Run[] = [
+      { id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(0.5), userMessageId: 'u0' },
+      { id: 'run:1', status: 'completed', startedAt: at(1), completedAt: at(19), userMessageId: 'u-early' },
+      { id: 'run:2', status: 'completed', startedAt: null, workStartedAt: at(20), completedAt: at(25), userMessageId: 'u-wait' } as Run,
+    ];
+    const own = ownHistory();
+    own.hold(listed('launch', 'Launch the site'), messages, runs);
+    const d = await dusk(null, database(), own.config);
+    // Legacy receipt written at minute 0.8 matches u-early (written at 1), not u-wait (written at 1.5, begun at 20).
+    d.store.recordDispatchedReply(
+      'launch', 'card-legacy', (await import('../collectors/t3.js')).hashReplyText('resume'), at(0.8), null
+    );
+    // First page of 4 holds a-3, a-4, u-wait (at workStartedAt=20, before a-5 at 22), and a-5.
+    const page1 = await read(d, 'launch', undefined, 4);
+    expect(page1.messages.map((m) => [m.id, m.createdAt, m.writtenAt ?? null, m.sentByOperator ?? false])).toEqual([
+      ['a-3', at(4), null, false],
+      ['a-4', at(5), null, false],
+      ['u-wait', at(20), at(1.5), false],
+      ['a-5', at(22), null, false],
+    ]);
+    const page2 = await read(d, 'launch', page1.messages[0], 4);
+    expect(page2.messages.find((m) => m.id === 'u-early')?.sentByOperator).toBe(true);
+    // If the runs query fails on an earlier cursor page, refuse the split read instead of duplicating or skipping waited rows.
+    own.breaks(' AS queue_held');
+    const brokenPage2 = await d.call('GET', `/threads/launch/messages?limit=4&before=${encodeURIComponent(page1.messages[0].createdAt)}&beforeId=${encodeURIComponent(page1.messages[0].id)}`);
+    expect(brokenPage2.status).toBe(502);
+    own.works();
+    // On a legacy runs schema (without run_id/payload_json), the timeline still loads cleanly instead of failing.
+    own.change('DROP TABLE orchestration_v2_projection_runs; CREATE TABLE orchestration_v2_projection_runs (provider_instance_id TEXT, provider TEXT, status TEXT, requested_at TEXT, thread_id TEXT, completed_at TEXT);');
+    const legacy = await read(d, 'launch', undefined, 4);
+    expect(legacy.messages).toHaveLength(4);
+  });
+
+  it('keeps the active run and recent messages even behind hundreds of queued wishes', async () => {
+    const messages: Said[] = [{ ...said('u0', 'user', 'Long build.', 0), runId: 'run:0' }];
+    const runs: Run[] = [{ id: 'run:0', status: 'running', startedAt: at(0), completedAt: null, userMessageId: 'u0' }];
+    for (let i = 1; i <= 420; i++) {
+      const id = `q${i}`;
+      messages.push({ ...said(id, 'user', `Queued wish ${i}.`, i / 10), runId: `run:q${i}` });
+      runs.push({ id: `run:q${i}`, status: 'queued', startedAt: null, completedAt: null, userMessageId: id });
+    }
+    const own = ownHistory();
+    own.hold(listed('queue', 'Busy queue'), messages, runs);
+    const d = await dusk(null, database(), own.config);
+    const page = await read(d, 'queue', undefined, 10);
+    expect(page.activeRun?.runId).toBe('run:0');
+    expect(page.messages.map((m) => m.id)).toEqual(Array.from({ length: 10 }, (_, k) => `q${411 + k}`));
   });
 
   it('is on a card that is up to date while its history reader works, whether the link is there or not', async () => {
