@@ -1,9 +1,10 @@
 import type { Store } from '../db.js';
 import type { CardStateSnapshot, InboxCard } from '../types.js';
+import { allItems, asksOf } from '../asks/laid.js';
 import { asksInPassing } from '../collectors/reports.js';
 import { classifyDefaultAction, tellUnread } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';
-import { extractDecisionProgress } from './decisions.js';
+import { extractDecisionProgress, hashDecisionItem } from './decisions.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
 type Reason = NonNullable<InboxCard['resolutionReason']>;
@@ -20,8 +21,15 @@ export function trackedPullRequests(raw: unknown): PullRequestState[] {
   });
 }
 
-function asks(card: Candidate): string[] {
-  return card.items.length ? card.items.map((item) => item.ask) : [card.summary];
+/**
+ * What a card asks, also what only a plan found. One without a list of items asks what its summary says, and where a plan found just that
+ * it says so in those words, like a card of the same ask that nobody has read.
+ */
+export function asks(card: Candidate): string[] {
+  const items = allItems(card);
+  if (!items.length) return [card.summary];
+  const own = card.items.length ? null : hashDecisionItem(asksOf(card)[0]);
+  return items.map(({ ask, mark }) => (own && mark === own ? card.summary : ask));
 }
 
 const PR_DEADLINE_TZ = '(?:pkt|utc|gmt|est|edt|pst|pdt|cst|cdt|bst|ist|cet|cest)';
@@ -445,13 +453,13 @@ export function canSafelySupersede(older: Candidate, newer: Candidate): boolean 
   const prioRank: Record<string, number> = { urgent: 3, high: 2, normal: 1, low: 0 };
   if ((prioRank[older.priority] ?? 1) > (prioRank[newer.priority] ?? 1)) return false;
   const olderIrreversible =
-    older.items.some((item) => !item.reversible) ||
+    allItems(older).some((item) => !item.reversible) ||
     !classifyDefaultAction(priorText, priorText).reversible;
   if (olderIrreversible) {
     // Never let an unrelated ask (e.g. a logo approval) supersede an irreversible or
     // production/database request: require matching risk class AND shared concrete domain nouns.
     const newerIrreversible =
-      newer.items.some((item) => !item.reversible) ||
+      allItems(newer).some((item) => !item.reversible) ||
       !classifyDefaultAction(currentText, currentText).reversible;
     if (!newerIrreversible) return false;
     const olderDomain = [...tokens(priorText)].filter((t) => !GENERIC_SUPERSEDE_WORDS.has(t));

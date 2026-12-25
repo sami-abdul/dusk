@@ -2238,6 +2238,21 @@ describe('durable client request IDs', () => {
     expect(await timeline()).toMatchObject([{ id: 'before' }, { id: 'foreign', dispatchedCardId: 'sibling' }]);
   });
 
+  it('retries once when an older message in the same words waited until after the first try', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    send.mockResolvedValueOnce(lost).mockResolvedValueOnce({ ok: true, stdout: '{"messageId":"retry"}', stderr: '' });
+    const [action] = cardSends;
+    expect((await submit(action)).statusCode).toBe(502);
+    echo(db, 'before', send.mock.calls[0][2], Date.parse(now));
+    const begun = new Date(Date.now() + 1000).toISOString();
+    db.prepare("INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, status, requested_at, payload_json) VALUES ('run', ?, 'running', ?, ?)")
+      .run(threadId, new Date(now).toISOString(), JSON.stringify({ userMessageId: 'before', startedAt: begun }));
+    expect(await timeline()).toMatchObject([{ id: 'before', createdAt: new Date(now).toISOString(), begunAt: begun }]);
+    expect((await submit(retryOf(action))).json()).toMatchObject({ ok: true, messageId: 'retry' });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['two echoes', 'two receipts'])('refuses an ambiguous retry with %s', async (conflict) => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();

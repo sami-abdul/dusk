@@ -208,6 +208,7 @@ export class LinkedCards {
       this.asks.forget(environmentId);
       this.store.answers.forgetThreads(scoped(environmentId, ''));
       this.store.asksRead.forgetThreads(scoped(environmentId, ''));
+      this.store.forgetPrunedThreads(scoped(environmentId, ''));
       // The threads of this computer have no machine in their names. From now on only the reader hears how its own questions end.
       for (const { threadId, requestId } of isLocal ? this.store.answers.typed() : []) {
         const card = threadId.startsWith('@') ? null : this.store.getCardByAsk(threadId, requestId);
@@ -249,7 +250,7 @@ export class LinkedCards {
     // What the history reader said on the card is of the approval before this one.
     let words = this.words(ask, threadId, card && isNewUnderItsId(ask, card) ? null : card);
     const read = this.read(ask);
-    if (read?.answered) words.metadata.answeredDecisions = read.answered;
+    if (read?.answered) Object.assign(words.metadata, { answeredDecisions: read.answered, ...(read.askReading && { askReading: read.askReading }) });
     if (read?.closed) words.metadata.closedByWords = read.closed;
     // The person had answered all of it before the agent asked, so nobody hears of it.
     const settled = doneByWords(words);
@@ -322,6 +323,7 @@ export class LinkedCards {
       id: this.store.getCardById(ask.id) ? undefined : ask.id,
       metadata: { ...(card && !askedAgain && card.askMessageId === words.askMessageId ? otherFacts(card) : {}), ...words.metadata },
     }, { card, askedAgain });
+    if (filed.pruned) return this.done(ask, null);
     this.asks.filed(ask.id, filed.card.id);
     if (settled && (filed.card.status === 'open' || filed.card.status === 'snoozed')) {
       this.store.updateCardStatus(filed.card.id, 'done', { resolutionNote: settled.resolutionNote, resolvedAt: read!.closed!.at });
@@ -353,13 +355,13 @@ export class LinkedCards {
   }
 
   /** Whether the card of an open ask does not say yet what the person's words settled of it. It can show fewer items than the ask has. */
-  isBehind(ask: StoredAsk, { answered, closed }: WordsRead): boolean {
+  isBehind(ask: StoredAsk, { answered, closed, askReading }: WordsRead): boolean {
     const card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
     if (card?.status !== 'open' && card?.status !== 'snoozed') return false;
     if (closed || !answered) return closed !== null;
     const { items, revisions, moved } = extractDecisionProgress(card);
     const isNew = (index: string) => !items[index] && !revisions[index];
-    const said = extractDecisionProgress({ ...card, metadata: { answeredDecisions: answered } }, this.asShown(ask).items);
+    const said = extractDecisionProgress({ ...card, metadata: { askReading, answeredDecisions: answered } }, this.asShown(ask).items);
     return Object.keys(said.items).some(isNew) || Object.keys(said.moved ?? {}).some((index) => isNew(index) && !moved?.[index]);
   }
 
@@ -494,8 +496,12 @@ export class LinkedCards {
    */
   isInFront(id: string, newer?: Pick<AskInput, 'kind' | 'askAt' | 'content'>): boolean {
     const ask = this.asks.get(id);
-    if (!ask?.cardId) return true;
+    if (!ask) return true;
     const isAnew = Boolean(newer && newer.kind === 'request' && newer.content.signIn === undefined && time(newer.askAt) > time(ask.askAt));
+    if (!ask.cardId) {
+      const probe = newer ? { ...ask, ...newer } : ask;
+      return !this.store.isPrunedAskPutAway(this.words(probe, this.threadOf(ask), null));
+    }
     const card = this.store.getCardById(ask.cardId);
     if (!card) return isAnew;
     if (card.status === 'hidden') return false;

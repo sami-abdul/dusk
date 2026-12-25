@@ -69,6 +69,18 @@ describe('whose a repository and a project is', () => {
     }
   });
 
+  it('gives nobody a tracker because one task in another one was named by the way', () => {
+    const shop = row('linear:linearProjects', 'Northwind', null, [['NW-1', 'Menu']]);
+    const { accountOf } = know(life([['northwind/app', 'Fix the menu'], ['contoso/www', 'Fix the footer', ['PLA-1']], ['fabrikam/lab', 'Fix the lamp']], [shop, row('linear:linearProjects', 'Platform', null, [['PLA-1', 'Icon']]), rota]));
+    expect([accountOf('Platform'), accountOf('Rota')]).toEqual(['contoso', null]);
+  });
+
+  it('says it by the name that the settings file has for a group', () => {
+    const { owners, at, accountOf } = know(clients({ own: true }));
+    expect(['Wiki', 'Agents', 'Boiler Shop'].map(accountOf)).toEqual(['fabrikam-labs', 'fabrikam-labs', 'boiler-shop']);
+    expect(owners.ownerOf(at('Agents', 'fabrikam-labs/api'))).toBe('fabrikam-labs');
+  });
+
   it.each<[what: string, given: WorkFacts, expected: string | null]>([
     ['nobody when a project there is called after a client whose agents work beside the person', life(
       [['northwind/website', 'Fix the menu'], ['contoso/www', 'Fix the footer', [], { by: 'agent' }]], [rota, row('plane:planeProjects', 'Contoso', null, [['CON-1', 'Photos']])],
@@ -97,8 +109,8 @@ describe('whose a thread is', () => {
     expect([...owners.of(by('Launch: Orbit'))]).toEqual([]);
   });
 
-  it('is not of a group of T3 that only says when', () => {
-    const { owners, by } = know(life([['misc', 'Patient app', [], { group: 'Urgent' }], ['misc', 'Tiles', [], { group: 'Kitchen' }]]));
+  it.each(['Urgent', 'In progress', 'To do', 'On hold', 'This week', 'High priority', 'Follow up', 'Not started', 'Sprint 12', 'December', 'Q3'])('is not of a group of T3 that only says when: %s', (group) => {
+    const { owners, by } = know(life([['misc', 'Patient app', [], { group }], ['misc', 'Tiles', [], { group: 'Kitchen' }]]));
     expect([...owners.of(by('Patient app'))]).toEqual([]);
     expect([...owners.of(by('Tiles'))]).toEqual(['kitchen']);
   });
@@ -132,6 +144,41 @@ describe('whose a thread is', () => {
     // With the project of that task it has something in common.
     expect(owners.areTwo(by('Boiler prices'), at('Wiki'))).toBe(false);
     expect(owners.areOthers(by('Boiler prices'), at('Wiki'))).toBe(true);
+  });
+});
+
+describe('the one owner of a row', () => {
+  it('is known when all of it is theirs, and is nobody when a part of it is not', () => {
+    const { owners, at, by } = know(clients());
+    const all = (...some: Things[]): Things => ({ threads: some.flatMap(({ threads }) => [...threads]), places: some.flatMap(({ places }) => [...places]) });
+    expect(owners.ownerOf(all(by('Fabrikam: Wiki'), at('Wiki', 'fabrikam-labs/platform')))).toBe('fabrikam-labs');
+    // The person's own account says nothing against it, and nothing by itself.
+    expect(owners.ownerOf(at('fabrikam-labs/api', 'danareyes/rocket'))).toBe('fabrikam-labs');
+    expect(owners.ownerOf(at('danareyes/rocket'))).toBeNull();
+    expect(owners.ownerOf(at('fabrikam-labs/api', 'boiler-shop/api'))).toBeNull();
+    // Linear holds the work for several, and nobody says whose the "Rocket" is.
+    expect(owners.ownerOf(at('boiler-shop/api', 'Rocket'))).toBeNull();
+    // "Launch" is a kind of work, not an owner.
+    expect(owners.ownerOf(by('Launch: Security'))).toBeNull();
+    expect(owners.namesOf('fabrikam-labs')).toEqual(['Fabrikam', 'fabrikam-labs']);
+  });
+
+  it('takes a word before titles for the whole account only when it works in several places there', () => {
+    const one = know(life([['fl-care/app', 'Doorman: Bells'], ['fl-care/app', 'Doorman: Locks'], ['fl-care/site', 'Fix the footer']]));
+    expect(one.owners.namesOf('fl-care')).toEqual(['fl-care']);
+    expect(one.owners.productsOf('fl-care')).toEqual(['Doorman']);
+    const several = know(life([['fl-care/app', 'Fabrikam: Booking'], ['fl-care/wiki', 'Fabrikam: Wiki']]));
+    expect(several.owners.namesOf('fl-care')).toEqual(['Fabrikam', 'fl-care']);
+    expect(several.owners.productsOf('fl-care')).toEqual([]);
+  });
+
+  it('keeps the owner of a repository when only one title there begins with another word', () => {
+    const { owners, by } = know(life([
+      ['fabrikam-labs/app', 'Fabrikam: Booking'], ['fabrikam-labs/app', 'Fabrikam: Wiki'],
+      ['fabrikam-labs/app', 'Kitchen: Tiles'], ['fabrikam-labs/app', 'Garden: Beds'], ['fabrikam-labs/app', 'Garden: Shed'],
+    ]));
+    expect(owners.ownerOf(by('Kitchen: Tiles'))).toBe('fabrikam-labs');
+    expect(owners.ownerOf(by('Garden: Beds'))).toBe('garden');
   });
 });
 
@@ -186,7 +233,93 @@ describe('two owners', () => {
     expect(owners.areTwo(at('Rocket'), at('Boiler Shop'))).toBe(true);
   });
 
+  it('are not tied by a folder or a repository of the person\'s own', () => {
+    const { owners, at, by } = know(life([
+      ['danareyes/home', 'Northwind: Offer'], ['danareyes/home', 'Contoso: Offer'],
+      ['misc', 'Northwind: Prices'], ['misc', 'Contoso: Prices'],
+    ]));
+    const all = (...some: Things[]): Things => ({ threads: some.flatMap(({ threads }) => [...threads]), places: some.flatMap(({ places }) => [...places]) });
+    expect(owners.areTied(all(by('Northwind: Offer'), at('danareyes/home')), all(by('Contoso: Offer'), at('danareyes/home')))).toBe(false);
+    expect(owners.areTwo(all(by('Northwind: Offer'), at('danareyes/home')), all(by('Contoso: Offer'), at('danareyes/home')))).toBe(true);
+    expect(owners.areTied(all(by('Northwind: Prices'), at('misc')), all(by('Contoso: Prices'), at('misc')))).toBe(false);
+    expect(owners.areTwo(all(by('Northwind: Prices'), at('misc')), all(by('Contoso: Prices'), at('misc')))).toBe(true);
+    // Nor does a pull request in the person's own repository tie another client there to a project.
+    const served = know(life([
+      ['danareyes/home', 'Northwind: Offer', ['NW-1']], ['danareyes/home', 'Contoso: Offer'],
+    ], [row('linear:linearProjects', 'Billing', null, [['NW-1', 'Offer']])]));
+    expect(served.owners.areTied(all(served.by('Contoso: Offer'), served.at('danareyes/home')), served.at('Billing'))).toBe(false);
+  });
+
   it.each([['Northwind', 'northwind-labs', true], ['Acme', 'acme-health', true], ['PCC', 'patient-care-centre', true], ['Launch', 'lauder', false], ['Fabrikam', 'boiler-shop', false]])('%s and %s: %s', (one, other, expected) => {
     expect(isOneOwner(one.toLowerCase().split(' '), other.split('-'))).toBe(expected);
+  });
+
+  it('requires positive single-owner evidence without elimination guesses, repo-slug matches, or mixed-PR threads', () => {
+    // Unowned Plane project when only one external account exists: findLeft guesses fl-care, positiveOwnerOf stays null.
+    const single = know(life([['fl-care/app', 'Booking']], [row('plane:planeProjects', 'Garden beds', null, [['GB-1', 'Plant herbs']])]));
+    expect(single.accountOf('Garden beds')).toBe('fl-care');
+    expect(single.owners.positiveOwnerOf(single.at('Garden beds'))).toBeNull();
+    // Conflicting known accounts are never joined by a repository slug.
+    const slug = know(life([['fl-care/contoso-export', 'Export'], ['contoso/returns', 'Returns']]));
+    expect(slug.owners.areOne(slug.at('contoso/returns'), slug.at('fl-care/contoso-export'))).toBe(false);
+    expect(slug.owners.areOthers(slug.at('contoso/returns'), slug.at('fl-care/contoso-export'))).toBe(true);
+    expect(slug.owners.positiveOwnerOf(slug.at('contoso/returns'))).toBe('contoso');
+    expect(slug.owners.positiveOwnerOf(slug.at('fl-care/contoso-export'))).toBe('fl-care');
+    // A loose thread with pull requests in two distinct external accounts has no single positive owner.
+    const mixedPr = know(facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('misc', 'Why is this slow?', { pulls: [['fl-care/app', 1, 'Speed'], ['contoso/shop', 1, 'Sync']] }),
+      ])],
+    }));
+    expect(mixedPr.owners.positiveOwnerOf(mixedPr.by('Why is this slow?'))).toBeNull();
+    // A project served only by the person's own repository does not inherit the client that owns the rest of the tracker.
+    const ownProject = know(life([
+      ['danareyes/garden', 'Plan beds', ['GAR-1', 'GAR-2', 'GAR-3']],
+      ['northwind/app', 'Northwind: App', ['APP-1', 'APP-2', 'APP-3', 'APP-4', 'APP-5', 'APP-6', 'APP-7', 'APP-8', 'APP-9', 'APP-10']],
+    ], [
+      row('plane:planeProjects', 'Garden', null, [['GAR-1', 'Beds'], ['GAR-2', 'Seeds'], ['GAR-3', 'Fence']]),
+      row('plane:planeProjects', 'App', null, Array.from({ length: 10 }, (_, i) => [`APP-${i + 1}`, `Task ${i + 1}`] as [string, string])),
+    ]));
+    expect(ownProject.owners.positiveOwnerOf(ownProject.at('Garden'))).toBeNull();
+    expect(ownProject.owners.positiveOwnerOf(ownProject.at('App'))).toBe('northwind');
+    // A kind-of-work prefix ("Launch:") or T3 group ("Rollout") does not prove a client, even when most threads using it are that client's.
+    const kind = know(facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('w', 'wiki', 'fl-care/wiki'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Launch: Booking', { made: 20 }),
+        thread('b', 'Launch: Billing', { made: 20 }),
+        thread('w', 'Wiki', { made: 20 }),
+        thread('misc', 'Launch: Garden site', { made: 2 }),
+        thread('a', 'Deploy app', { made: 20, group: 'Rollout' }),
+        thread('b', 'Deploy billing', { made: 20, group: 'Rollout' }),
+        thread('misc', 'Garden rollout', { made: 2, group: 'Rollout' }),
+        thread('misc', 'Fl care notes', { made: 2, group: 'Fl care' }),
+      ])],
+    }));
+    expect(kind.owners.ownerOf(kind.by('Launch: Garden site'))).toBeNull();
+    expect(kind.owners.positiveOwnerOf(kind.by('Launch: Garden site'))).toBeNull();
+    expect(kind.owners.ownerOf(kind.by('Launch: Booking'))).toBe('fl-care');
+    expect(kind.owners.positiveOwnerOf(kind.by('Launch: Booking'))).toBe('fl-care');
+    expect(kind.owners.ownerOf(kind.by('Garden rollout'))).toBeNull();
+    expect(kind.owners.positiveOwnerOf(kind.by('Garden rollout'))).toBeNull();
+    // A T3 group called after the account itself still counts for that account.
+    expect(kind.owners.ownerOf(kind.by('Fl care notes'))).toBe('fl-care');
+    expect(kind.owners.positiveOwnerOf(kind.by('Fl care notes'))).toBe('fl-care');
+    // Status/time prefixes ("Urgent:", "Blocked:", "Follow up:", etc.) never prove a client or rename its group.
+    const status = know(facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Urgent: Booking', { made: 20 }),
+        thread('b', 'Urgent: Billing', { made: 20 }),
+        thread('misc', 'Urgent: Garden site', { made: 2 }),
+      ])],
+    }));
+    expect(status.owners.ownerOf(status.by('Urgent: Garden site'))).toBeNull();
+    expect(status.owners.positiveOwnerOf(status.by('Urgent: Garden site'))).toBeNull();
+    expect(status.owners.namesOf('fl-care')).toEqual(['fl-care']);
   });
 });

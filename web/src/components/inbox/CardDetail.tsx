@@ -104,7 +104,7 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
     id: item.id,
     side: operator ? 'out' : 'in',
     sender: operator ? 'You' : item.role === 'assistant' ? 'Agent' : 'System',
-    sentAt: item.createdAt,
+    sentAt: item.begunAt ?? item.createdAt,
     text: item.text,
     truncated: item.truncated,
     delivery: operator ? (item.deliveryState === 'queued' ? 'queued' : 'read') : undefined,
@@ -764,7 +764,14 @@ export function CardDetail({
         expectedDraftContact,
         expectedDraftChannel,
         expectedDraftBody,
-        expectedBodyHash: sha256Hex(expectedDraftBody),
+        expectedBodyHash:
+          typeof card.metadata.draftBody === 'string'
+            ? (typeof card.metadata.sourceDraftBodyHash === 'string'
+                ? card.metadata.sourceDraftBodyHash
+                : sha256Hex(expectedDraftBody))
+            : (typeof card.metadata.sourceTextHash === 'string'
+                ? card.metadata.sourceTextHash
+                : sha256Hex(expectedDraftBody)),
         markDone: true,
         confirmSent: true,
         confirmNotDelivered,

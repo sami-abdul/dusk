@@ -76,6 +76,7 @@ export const workspaceDefinitionSchema = workspaceSummarySchema.extend({
 
 export const needsOperatorItemSchema = z.object({
   itemNumber: z.number().optional(),
+  sharesNumber: z.literal(true).optional(),
   ask: z.string(),
   context: nullableText.optional(),
   beside: nullableText.optional(),
@@ -90,6 +91,9 @@ export const needsOperatorItemSchema = z.object({
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
+  mark: z.string().optional(),
+  after: z.number().optional(),
+  sourceHash: z.string().optional(),
   askedBefore: z.object({ messageId: z.string(), at: nullableText }).optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
@@ -106,6 +110,7 @@ const cardRequestSchema: z.ZodType<CardRequest> = z.object({
   project: z.string(),
   state: z.enum(['starting', 'working', 'asks', 'answered', 'failed', 'away']),
   ask: z.lazy(() => inboxCardSchema).optional(),
+  closedAsk: z.lazy(() => inboxCardSchema).optional(),
 });
 
 export const inboxCardSchema = z.object({
@@ -221,6 +226,7 @@ export const threadMessageItemSchema = z.object({
   dispatchedAskMessageId: nullableText.optional(),
   dispatchedRequestId: nullableText.optional(),
   createdAt: z.string(),
+  begunAt: z.string().optional(),
   writtenAt: z.string().optional(),
   finishedAt: z.string().optional(),
   text: z.string(),
@@ -274,6 +280,7 @@ export const commsMessageSchema = z.object({
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
   reactions: z.array(commsReactionSchema).optional(),
+  recipientRole: z.enum(['to', 'cc']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -317,6 +324,8 @@ export const commsItemSchema = z.object({
   subject: z.string(),
   preview: z.string(),
   fullText: z.string(),
+  sourceBodyHash: z.string().optional(),
+  missingLinks: z.boolean().optional(),
   messages: z.array(commsMessageSchema).optional(),
   sourceFile: nullableText,
   threadId: nullableText,
@@ -633,6 +642,8 @@ export const cardReplyRequestSchema = z.object({
     context: z.string().nullable().optional(),
     defaultAction: z.string().optional().default(''),
     deadlinePkt: z.string().nullable().optional(),
+    /** Of an item that the page showed in the words of a plan. */
+    mark: z.string().max(64).optional(),
   })).max(64).optional(),
   expectedItemHashes: z.array(z.string()).max(64).optional(),
   attachments: z

@@ -3,9 +3,10 @@ import { ASKED_AGAIN } from '../activity.js';
 import { createLanesAdapter } from '../adapters/lanes.js';
 import { localHistoryState } from '../adapters/t3-history.js';
 import type { LanesAdapter } from '../adapters/types.js';
-import { itemsOf } from '../answers/question.js';
+import { hasItems, itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
 import { asksForSomething, theirAsk, type AskedAt } from '../collectors/t3.js';
+import { cleanMaskedCard, cleanMaskedText, eligibleThread, hasMaskedLink } from '../collectors/t3-sign-in-links.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
@@ -1987,7 +1988,7 @@ export class EnvironmentAggregator {
       const left: Aside[] = closer && !(now && closedByWords(now)) ? [...asides, { id: closer, at: null }] : [...asides];
       const { by, wroteAt } = ask.closure ?? {};
       // More than one message can have settled it, each a part, and those from before it was opened again are not looked at here.
-      const isSettled = now?.status === 'done' && now.items.length > 0 && itemsOf(now).every(({ index }) => extractDecisionProgress(now).items[index]);
+      const isSettled = now?.status === 'done' && hasItems(now) && itemsOf(now).every(({ index }) => extractDecisionProgress(now).items[index]);
       const none = isSettled ? ours : [...ours, ...left];
       const isNone = by ? none.some(({ id }) => id === by)
         : ask.resolutionNote === 'answered_in_t3' ? none.some(({ at }) => at === time(wroteAt)) : this.store.everyReplyLeftOpen(key, ask.askId);
@@ -2321,10 +2322,22 @@ export class EnvironmentAggregator {
    * reader hides parts of it, so the link's words go first, and only those take an answer.
    */
   private withWords(card: InboxCard, { environmentId, threadId }: Pick<LinkedSource, 'environmentId' | 'threadId'>): InboxCard {
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    const held = this.lookup(environmentId, threadId);
+    if (!linkedSource(card)) {
+      const eligible = Boolean(
+        adapter?.paired && adapter.host.enabled && held &&
+        !held.row.archivedAt && !held.row.deletedAt && !held.row.parentThreadId && !held.row.lineage?.parentThreadId && !held.row.isAgents &&
+        eligibleThread(this.config, threadId, held.row.title)
+      );
+      const liveTitle = eligible ? held!.row.title : null;
+      const latest = eligible ? held!.row.latestVisibleMessage : null;
+      const liveBody = latest && latest.role === 'assistant' && card.askMessageId && latest.id === card.askMessageId ? latest.text : null;
+      card = cleanMaskedCard(card, liveTitle, liveBody);
+    }
     const signIn = card.status === 'open' || card.status === 'snoozed' ? signInOf(card) : null;
     if (!signIn) return card;
-    const adapter = this.hosts.get(environmentId)?.adapter;
-    const now = this.lookup(environmentId, threadId)?.signIns.get(signIn.id);
+    const now = held?.signIns.get(signIn.id);
     const kept = signIn.kind === 'machine' ? null : !adapter?.paired ? 'not_connected' : adapter.canReply ? null : 'read_only';
     const isAway = signIn.kind === 'secret' && !kept && !adapter?.spoke;
     const t3SignIn: CardSignIn = { ...signIn, ...(now && { words: now.words }), ...(kept ? { kept } : now?.form && { form: now.form }), ...(isAway && { isAway }) };
@@ -2495,7 +2508,11 @@ export class EnvironmentAggregator {
       const w = asleep.has(stored.threadId) ? waitingOn(stored, cards) : stored;
       const key = scoped(localId, w.threadId);
       const current = byId.get(key);
-      const original = { ...w, ...localMeta(w.threadId) };
+      const heldStream = local?.paired && local.host.enabled ? here?.threads.get(w.threadId) : undefined;
+      const liveTitle = heldStream && !heldStream.row.archivedAt && !heldStream.row.deletedAt && !heldStream.row.parentThreadId && !heldStream.row.lineage?.parentThreadId && !heldStream.row.isAgents && eligibleThread(this.config, w.threadId, heldStream.row.title)
+        ? heldStream.row.title : null;
+      const title = hasMaskedLink(w.title) ? cleanMaskedText(w.title, liveTitle) : w.title;
+      const original = { ...w, ...(title !== w.title && { title }), ...localMeta(w.threadId) };
       // The store's thread is the one listed, so the stream's copy of its run is dropped whatever
       // this device's status. Only the live overlay waits for this device to be online.
       if (current) delete activeRunsByThread[key];

@@ -1,5 +1,6 @@
 import { sha1Hex, type ClosedByWords, type MovedDecision, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { lineThatMovesIt, movesAway, movingWords, namesDay } from '@dusk/shared/moves';
+import { allItems, laidOn, type LaidReading } from '../asks/laid.js';
 import type { Store } from '../db.js';
 import { keeping } from '../long-texts.js';
 import { extractDecisionProgress, placesBefore } from '../services/decisions.js';
@@ -7,7 +8,7 @@ import { closedByThread } from '../t3-host/linked-source.js';
 import { askOfReply } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
 import { draftWentOut, isDraftNote, numberedAnswers, onlyAnswer } from './numbered.js';
-import { answerQuestion, beginning, checked, itemsOf, momentOn, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
+import { answerQuestion, beginning, checked, hasItems, itemsOf, momentOn, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
 import { AnswerReadings, isPutOffBy, OLDEST_MS, type Reading, type Verdict } from './readings.js';
 
 /** What a person wrote to the agent, as T3 holds it. `text` as T3 shows it, with the line above it that is none of theirs. */
@@ -45,6 +46,8 @@ export type OpenAsk = Pick<InboxCard, 'threadId' | 'askMessageId' | 'askCreatedA
    * open the card again. Once the agent has gone on, they talk about something else.
    */
   said?: string;
+  /** Holds what a plan read of it, as its card has that. */
+  metadata?: InboxCard['metadata'];
 };
 
 export interface WordsRead {
@@ -56,6 +59,8 @@ export interface WordsRead {
   words: Map<string, 'read' | 'wait' | 'rules'>;
   /** What is settled so far or moved to another day, for `metadata.answeredDecisions` of this ask, or null. */
   answered: (StoredAnsweredDecisionsState & { revisions: Record<string, string> }) | null;
+  /** What a plan had read of the ask, for `metadata.askReading` beside that: the items that only a plan found are answered too. */
+  askReading?: LaidReading;
   /** Nothing of the ask is open any more. For `metadata.closedByWords`. */
   closed: ClosedByWords | null;
   /** The person moved an item of it to another day, so it stays open until then, whatever the word rules or a DONE of the agent say. */
@@ -149,7 +154,7 @@ const asKept = (text: string, verdict = UNSAID): Verdict => ({ ...verdict, words
 /** Whether words put an item off. A line that holds it is none of these, since it leaves the item as it stands. */
 const putsOff = (verdict: Verdict) => isPutOffBy(verdict) && verdict.words !== '';
 /** Whether a card stays for words that move something or put it off, without a row that says to which day. */
-const isKeptBy = (card: Pick<InboxCard, 'items'>, verdict: Verdict) => putsOff(verdict) && !(verdict.day && card.items.length);
+const isKeptBy = (card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>, verdict: Verdict) => putsOff(verdict) && !(verdict.day && hasItems(card));
 
 /** An item as it is put to the plan. `settledBy`: earlier words of the person had settled it, or a button. Only a move takes back what a button answered. */
 type AskedItem = AskItem & { settledBy: string | null; isPressed?: true };
@@ -327,7 +332,7 @@ export class AnswerReader {
    * Whether an answer to this ask can be read at all. A question of T3 itself has a form of its own, and a run that failed without
    * a word to the person asks nothing.
    */
-  private isAnswerable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
+  private isAnswerable(ask: OpenAsk): boolean {
     return Boolean(ask.threadId && ask.askMessageId) && !ask.metadata?.t3RuntimeRequest && (ask.kind !== 'failed_run' || ask.items.length > 0);
   }
 
@@ -335,8 +340,8 @@ export class AnswerReader {
    * Whether a plan may read an answer to this ask now. What a person writes to a draft of a message is about its text, and a button
    * says that it went out. So a plan reads that only when it `moves` the ask to another day, or when the ask has more than the draft.
    */
-  isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }, moves: boolean): boolean {
-    if (!this.isAnswerable(ask) || (ask.kind === 'outbound_draft' && ask.items.length < 2 && !moves)) return false;
+  isReadable(ask: OpenAsk, moves: boolean): boolean {
+    if (!this.isAnswerable(ask) || (ask.kind === 'outbound_draft' && allItems(ask).length < 2 && !moves)) return false;
     // A reader of T3 asks for every open ask, one after the other.
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
@@ -391,7 +396,7 @@ export class AnswerReader {
    * nobody can read them. The only item of a card then has its answer.
    */
   waitsForMove(card: InboxCard): boolean {
-    return this.isReadable(card, true) || (this.isAnswerable(card) && card.items.length > 1);
+    return this.isReadable(card, true) || (this.isAnswerable(card) && itemsOf(card).length > 1);
   }
 
   /** How many items of a card are open. A card with several never closes by the word rules while a plan can read. */
@@ -499,7 +504,8 @@ export class AnswerReader {
    * first: each one after it, and each one before it that the agent had not read when it wrote the ask. Starts the reading
    * of a message that nobody has read.
    */
-  look(ask: OpenAsk, words: readonly PersonsWords[]): WordsRead {
+  look(asked: OpenAsk, words: readonly PersonsWords[]): WordsRead {
+    const ask = this.asOnCard(asked);
     const how: WordsRead['words'] = new Map();
     const read: Reading[] = [];
     const [only, ...others] = itemsOf(ask);
@@ -565,7 +571,7 @@ export class AnswerReader {
     }
     const sum = this.sum(ask, read);
     const keepsOpen = sum.keepsOpen || (isMoving && !sum.closed);
-    return { words: how, ...sum, keepsOpen, closed: sum.closed ?? (keepsOpen ? null : repeated) };
+    return { words: how, ...sum, keepsOpen, closed: sum.closed ?? (keepsOpen ? null : repeated), askReading: laidOn(ask) };
   }
 
   /** Whether anything that the person wrote in this thread was read, or is kept as gone. */
@@ -606,7 +612,8 @@ export class AnswerReader {
    * Whether an answer from a card says something of this ask that nobody has read: a version before this one sent it, and left
    * its lines with the numbers of the items to the agent.
    */
-  isMissed(ask: OpenAsk, words: PersonsWords): boolean {
+  isMissed(asked: OpenAsk, words: PersonsWords): boolean {
+    const ask = this.asOnCard(asked);
     if (!this.isAnswerable(ask) || this.readings.has(ask.threadId!, words.messageId) || this.goingOf(ask.threadId!, words).length) return false;
     const said = this.numberedOf(ask, words, null);
     // Its card knows what was put on Hold there.
@@ -876,12 +883,12 @@ export class AnswerReader {
           revisions[index] = reading.writtenAt;
         }
         isPutOff ||= verdict !== undefined && isPutOffBy(verdict);
-        if (verdict?.settled === 'moved' && verdict.day && ask.items.length) moved[index] = movedBy(verdict, reading.messageId, mark, reading.writtenAt);
+        if (verdict?.settled === 'moved' && verdict.day && hasItems(ask)) moved[index] = movedBy(verdict, reading.messageId, mark, reading.writtenAt);
         if (verdict?.settled !== 'yes' || settled.has(index)) continue;
         settled.add(index);
         delete moved[index];
         last = reading;
-        if (!ask.items.length) continue;
+        if (!hasItems(ask)) continue;
         items[index] = { choice: verdict.choice ?? 'override', text: verdict.words, answeredAt: reading.writtenAt, itemHash: mark, itemNumber: number,
           ...(verdict.choice ? {} : { by: 'words' as const }), said: reading.messageId };
         revisions[index] = reading.writtenAt;
@@ -889,7 +896,7 @@ export class AnswerReader {
     }
     const hasDays = Object.keys(moved).length > 0;
     return {
-      answered: ask.items.length && (last || hasDays) ? { askMessageId: ask.askMessageId ?? null, items, revisions, ...(hasDays ? { moved } : {}) } : null,
+      answered: hasItems(ask) && (last || hasDays) ? { askMessageId: ask.askMessageId ?? null, items, revisions, ...(hasDays ? { moved } : {}) } : null,
       closed: last && settled.size === all.length ? { at: last.writtenAt, writtenAt: last.writtenAt, words: this.shown(last), said: last.messageId } : null,
       keepsOpen: isPutOff && settled.size < all.length,
     };
@@ -965,6 +972,14 @@ export class AnswerReader {
     const one = this.start(ask, words, null);
     if (!one) this.leaveToRules(name);
     return one ? waiting(one) : 'rules';
+  }
+
+  /** An ask as a reader of T3 has it, with what a plan read of it. The card of the same words knows that. */
+  private asOnCard(ask: OpenAsk): OpenAsk {
+    if (!ask.threadId || !ask.askMessageId || !this.deps.store.asksRead.get(ask.threadId, ask.askMessageId)) return ask;
+    const card = this.cardOf(ask);
+    const askReading = card?.body === ask.body ? laidOn(card) : undefined;
+    return askReading ? { ...ask, metadata: { ...ask.metadata, askReading } } : ask;
   }
 
   /** The card that shows an ask now. */
@@ -1350,7 +1365,7 @@ export class AnswerReader {
     const open = all.filter((item) => !items[item.index]);
     const settled = open.filter((item) => said[item.mark]?.settled === 'yes');
     const back = again.filter((item) => items[item.index]);
-    const moved = card.items.length ? all.filter((item) => said[item.mark]?.settled === 'moved' && said[item.mark].day && (!items[item.index] || back.includes(item))) : [];
+    const moved = hasItems(card) ? all.filter((item) => said[item.mark]?.settled === 'moved' && said[item.mark].day && (!items[item.index] || back.includes(item))) : [];
     // They move something that a button had answered, and nobody could read to which day.
     const isKept = all.some((item) => items[item.index] && said[item.mark]?.settled === 'unsure' && said[item.mark].keeps && isNewer(item));
     const isAll = settled.length === open.length && !back.length && !isKept;
@@ -1372,7 +1387,7 @@ export class AnswerReader {
     const { store } = this.deps;
     const by = closedByWords(card)!;
     const progress = extractDecisionProgress(card);
-    for (const { index, number, mark } of card.items.length ? itemsOf(card) : []) {
+    for (const { index, number, mark } of hasItems(card) ? itemsOf(card) : []) {
       if (!again.some((item) => item.index === index)) {
         const answeredAt = progress.revisions[index] ?? new Date(closedAt(card)).toISOString();
         progress.items[index] ??= { choice: 'override', text: by.words, answeredAt, itemHash: mark, itemNumber: number, by: 'words', said: by.said };
@@ -1389,7 +1404,7 @@ export class AnswerReader {
         if (id) store.replyLeavesOpen(card.threadId!, id, card.askMessageId!);
       }
       this.openAgain(card, at);
-      store.updateCardMetadata(card.id, { ...metadata, ...(card.items.length ? { answeredDecisions: progress } : {}) });
+      store.updateCardMetadata(card.id, { ...metadata, ...(hasItems(card) ? { answeredDecisions: progress } : {}) });
       store.reconcileWorkstreamsFromOpenCards();
       store.recordAudit({
         action: 'answer_read', targetType: 'card', targetId: card.id, summary: `Open again after what you wrote or pressed: ${store.getCardById(card.id)?.title ?? card.title}`,
@@ -1408,7 +1423,7 @@ export class AnswerReader {
     // When they answered is when they wrote it, and what a press is held against. An item never goes back to an earlier answer.
     const newest = Math.max(0, ...[...settled, ...back].map((item) => Date.parse(progress.revisions[item.index] ?? '') || 0));
     const at = new Date(Math.max(Date.parse(one.writtenAt), newest + 1)).toISOString();
-    for (const { index, number, mark, words } of card.items.length ? settled : []) {
+    for (const { index, number, mark, words } of hasItems(card) ? settled : []) {
       progress.items[index] = { choice: 'override', text: words, answeredAt: at, itemHash: mark, itemNumber: number, by: 'words', said: messageId };
       progress.revisions[index] = at;
       if (progress.legacyPending) progress.legacyPending = progress.legacyPending.filter((pending) => pending !== index);
@@ -1433,7 +1448,7 @@ export class AnswerReader {
       }
       if (then === 'open') this.openAgain(card, one.sentAt);
       store.updateCardMetadata(card.id, {
-        ...metadata, ...(card.items.length && settled.length + back.length + moved.length ? { answeredDecisions: progress } : {}),
+        ...metadata, ...(hasItems(card) && settled.length + back.length + moved.length ? { answeredDecisions: progress } : {}),
         ...(then === 'close' ? { closedByWords: { at: new Date().toISOString(), writtenAt: one.writtenAt, words, said: messageId } satisfies ClosedByWords } : {}),
       });
       store.reconcileWorkstreamsFromOpenCards();

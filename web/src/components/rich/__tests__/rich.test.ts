@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { NeedsOperatorItem } from '@/lib/types';
 import {
   detectNumericColumns,
   filterRows,
@@ -185,6 +186,14 @@ describe('agent message text helpers', () => {
     expect(askWords(body, [name, colour, day])).toBe('The import runs.');
     for (const listed of [[], [name, day], [name, colour, { ...day, defaultAction: 'Use Friday.' }], [name, colour]]) expect(askWords(body, listed)).toBe(body);
     expect(askWords(`${body}\n\nAlso, could you look at the March bill?`, [name, colour, day])).toBe('The import runs.\n\nAlso, could you look at the March bill?');
+  });
+
+  it('keeps a line that a question read by a plan does not show', () => {
+    const body = 'The list is ready.\n\nNEEDS YOU\nNeeds operator: Switch the shop to it?\nI then tell all 400 subscribers.\nDefault: wait';
+    const read = (wrote?: string) => [{ ask: 'Shall the shop switch to the list?', context: 'It is ready.\nI then tell all 400 subscribers.', defaultAction: '',
+      reading: { about: 'It is ready.', ...(wrote && { wrote }) } as NonNullable<NeedsOperatorItem['reading']> }];
+    expect(askWords(body, read())).toBe(body);
+    expect(askWords(body, read('Switch the shop to it?\nI then tell all 400 subscribers.'))).toBe('The list is ready.');
   });
 
   it('knows the closing word from one in an example or in the middle of a text', () => {

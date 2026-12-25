@@ -74,9 +74,9 @@ describe('The question', () => {
     expect(question.asked).toMatch(/^….*the end$/s);
   });
 
-  it('counts by itself where two items have one number', () => {
-    const items = itemsOf({ items: [item('A', '', { itemNumber: 1 }), item('B', '', { itemNumber: 1 })], summary: '', recommendedDefault: null });
-    expect(items.map(({ number }) => number)).toEqual([1, 2]);
+  it('counts on by itself where two items have one number', () => {
+    const numbers = (...given: number[]) => itemsOf({ items: given.map((itemNumber) => item(`Number ${itemNumber}`, '', { itemNumber })), summary: '', recommendedDefault: null }).map(({ number }) => number);
+    expect([numbers(1, 1), numbers(2, 2, 3), numbers(4, 7)]).toEqual([[2, 3], [4, 5, 3], [4, 7]]);
   });
 
   it('is one item for an ask without a list', () => {
@@ -151,6 +151,61 @@ describe('The answer of a plan', () => {
     expect(settled('yes, the password is hunter', { 1: 'yes' })).toEqual({});
     expect(settled('publish it when the password is gone. blue', { 1: 'publish it', 2: 'blue' })).toEqual({ 2: 'blue' });
     expect(settled('the code is 829133', { 1: 'the code is [code]' })).toEqual({ 1: 'the code is [code]' });
+  });
+
+  it('settles an item with what stands beside a part that only speaks of a password', () => {
+    for (const [words, part] of [['go on without the old orders, the password is lost', 'go on without the old orders'], ['The password is gone, skip it', 'skip it'],
+      ['Das Passwort habe ich nicht mehr, mach ohne die Bestellungen weiter', 'mach ohne die Bestellungen weiter'], ['take the blue one (the pin is hunter)', 'take the blue one'],
+      ['send it - my password is still hunter', 'send it'], ['Password: hunter, take the blue one', 'take the blue one'],
+      ['Take the blue one. The password is hunter.', 'Take the blue one'], ['the password is hunter! take the blue one', 'take the blue one'],
+      ['accept all defaults, the password is lost', 'accept all defaults'], ['use the default, the password is lost', 'use the default']]) {
+      expect(safeWords(words)).toContain('[left out]');
+      expect([words, settled(words, { 1: part })]).toEqual([words, { 1: part }]);
+      // A plan copies more than it needs at times.
+      expect([words, settled(words, { 1: safeWords(words) })]).toEqual([words, { 1: part }]);
+    }
+    expect(settled('Skip it, the password is gone.', { 1: 'skip it, the password is [left out].' })).toEqual({ 1: 'Skip it' });
+    expect(settled('Yes. The password is gone.', { 1: 'yes. the password is [left out].' })).toEqual({});
+    // What hangs on the word that was left out, non-independent password fragments, and bare assent/refusal.
+    for (const [words, part] of [['when the password is gone, publish it', 'publish it'], ['publish it, but only if the password is gone', 'publish it'],
+      ['tell Dana that the password is hunter, publish it', 'publish it'], ['Publish it, password permitting', 'Publish it'],
+      ['Publish it when (and only when) the password is gone', 'Publish it'], ['If, by chance, the password is lost, publish it', 'publish it'],
+      ['Publish it, as the password is lost', 'Publish it'], ['The password is lost, so publish it', 'publish it'],
+      ['Publish it, the password is lost unless Dana confirms', 'Publish it'], ['Publish it if (the password is gone)', 'Publish it'],
+      ['Publish it on one condition - the password is gone', 'Publish it'], ['Publish it in case (the password is gone)', 'Publish it'],
+      ['The password is gone, in that case publish it', 'publish it'], ['Veröffentliche es unter einer Bedingung - das Passwort ist weg', 'Veröffentliche es'],
+      ['Das Passwort ist weg, in dem Fall veröffentliche es', 'veröffentliche es'], ['Publish it, provided (the password is gone)', 'Publish it'],
+      ['yes please, the password is hunter', 'yes please'], ['ok, my pin is hunter', 'ok'],
+      ['Yup, the password is lost', 'Yup'], ['Nah, the password is lost', 'Nah'],
+      ['Sounds good, the password is lost', 'Sounds good'], ["It's fine, the password is lost", "It's fine"],
+      ['Of course, the password is gone', 'Of course'], ['Go ahead, the password is gone', 'Go ahead'],
+      ['Got it, the password is gone', 'Got it'], ['No problem, the password is gone', 'No problem'],
+      ['Here you go, the password is gone', 'Here you go'], ['Makes sense, the password is gone', 'Makes sense'],
+      ['Natürlich, das Passwort ist weg', 'Natürlich'], ['Alles klar, das Passwort ist weg', 'Alles klar']]) {
+      expect(safeWords(words)).toContain('[left out]');
+      expect([words, settled(words, { 1: part })]).toEqual([words, {}]);
+      expect([words, settled(words, { 1: safeWords(words) })]).toEqual([words, {}]);
+    }
+    expect(settled('send it, the password is gone', { 1: 'send it, the password is' })).toEqual({});
+    // A trimmed quote must stay inside the same unquoted occurrence and item line.
+    expect(settled('> Publish it, the password is lost\nI have not decided whether to publish it', { 1: 'Publish it, the password is [left out]' })).toEqual({});
+    expect(settled('1. Publish it, the password is lost\n2. I have not decided whether to publish it', { 2: 'Publish it, the password is [left out]' })).toEqual({});
+    // An item asking for a password, code or secret itself never settles from a sentence with a word left out,
+    // while another item on the same card can settle with an explicit answer beside an independent password statement.
+    const mixed = itemsOf({ items: [item('Which colour?'), item('Send me the shop password so I can go on'), item('Give me the code from your phone')], summary: '', recommendedDefault: null });
+    const askMixed = (words: string) => answerQuestion(mixed.map((one) => ({ ...one, settledBy: null })), 'Ready.', [], words)!;
+    const settleMixed = (words: string, quotes: Record<number, string>) => {
+      const reading: AnswerReading = { asksBack: false, items: Object.entries(quotes).map(([number, quote]) => ({ number: Number(number), settled: 'yes', words: quote })) };
+      return Object.fromEntries([...checked(askMixed(words), reading)].filter(([, { settled }]) => settled === 'yes').map(([number, { words }]) => [number, words]));
+    };
+    expect(settleMixed('take the blue one, the password is lost', { 1: 'take the blue one', 2: 'take the blue one', 3: 'take the blue one' })).toEqual({ 1: 'take the blue one' });
+    expect(settleMixed('go on without the old orders, the password is lost', { 2: 'go on without the old orders' })).toEqual({});
+    expect(settleMixed('Of course, the password is gone', { 1: 'Of course', 2: 'Of course' })).toEqual({});
+    // Putting a password item off to a named day still keeps it open under that day.
+    const movedRead = checked(askMixed('the password is at home, I look on Monday'), {
+      asksBack: false, items: [{ number: 2, settled: 'moved', words: 'I look on Monday', day: '2026-12-28', time: '' }],
+    });
+    expect(movedRead.get(2)).toMatchObject({ settled: 'moved', words: 'I look on Monday', day: '2026-12-28' });
   });
 
   it('settles nothing with a sentence that asks something', () => {

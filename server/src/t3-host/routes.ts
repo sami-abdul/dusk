@@ -15,6 +15,7 @@ import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage, withoutT3 } from
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
 import { readT3Approval } from '../collectors/t3-runtime-requests.js';
+import { eligibleThread, type LocalLinkSource } from '../collectors/t3-sign-in-links.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
@@ -177,6 +178,82 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentAwaits = (card) => aggregate.awaits(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
+  const eligibleLocal = (id: string) => {
+    const adapter = localAdapter();
+    if (!adapter?.paired || !adapter.host.enabled) return null;
+    const held = aggregate.lookup(adapter.host.id, id);
+    if (!held || held.row.archivedAt || held.row.deletedAt || held.row.parentThreadId || held.row.lineage?.parentThreadId || held.row.isAgents) return null;
+    if (!eligibleThread(config, id, held.row.title)) return null;
+    return { adapter, held };
+  };
+  const localLinks: LocalLinkSource = {
+    paired: () => localAdapter()?.paired === true,
+    threadTitle(id: string): string | null {
+      return eligibleLocal(id)?.held.row.title ?? null;
+    },
+    cachedMessageText(id: string, messageId: string): string | null {
+      const found = eligibleLocal(id);
+      if (!found) return null;
+      const { adapter, held } = found;
+      const latest = held.row.latestVisibleMessage;
+      if (latest && latest.role === 'assistant' && latest.id === messageId) return latest.text;
+      const mark = held.evidence.marks.find((m) => m.id === messageId && m.agent && typeof m.text === 'string' && m.text.length > 0);
+      if (mark?.text) return mark.text;
+      const cached = adapter.conversation(id).cachedMessage(messageId);
+      return cached && cached.role === 'assistant' ? cached.text : null;
+    },
+    async messageTexts(id: string, messageIds: readonly string[], budgetMs = 3_000): Promise<{ texts: Map<string, string>; timedOut: boolean }> {
+      const texts = new Map<string, string>();
+      const uniqueIds = [...new Set(messageIds)];
+      if (uniqueIds.length === 0) return { texts, timedOut: false };
+      const found = eligibleLocal(id);
+      if (!found) return { texts, timedOut: false };
+      const { adapter } = found;
+      const missingIds: string[] = [];
+      for (const messageId of uniqueIds) {
+        const cached = localLinks.cachedMessageText?.(id, messageId) ?? null;
+        if (cached !== null) {
+          texts.set(messageId, cached);
+        } else {
+          missingIds.push(messageId);
+        }
+      }
+      if (missingIds.length === 0) return { texts, timedOut: false };
+      if (adapter.status !== 'online' && adapter.status !== 'degraded') return { texts, timedOut: true };
+      const boundedMs = Math.max(1, budgetMs);
+      const conv = adapter.conversation(id);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const result = await Promise.race([
+          conv.messagesByIds(missingIds, boundedMs),
+          new Promise<{ texts: null; timedOut: true }>((resolve) => {
+            timer = setTimeout(() => resolve({ texts: null, timedOut: true }), boundedMs + 250);
+            timer.unref();
+          }),
+        ]);
+        if (result.texts) {
+          for (const [msgId, entry] of result.texts) {
+            if (entry.role === 'assistant') texts.set(msgId, entry.text);
+          }
+          return { texts, timedOut: result.timedOut };
+        }
+        for (const msgId of missingIds) {
+          const entry = conv.cachedMessage(msgId);
+          if (entry && entry.role === 'assistant') texts.set(msgId, entry.text);
+        }
+        return { texts, timedOut: true };
+      } catch {
+        for (const msgId of missingIds) {
+          const entry = conv.cachedMessage(msgId);
+          if (entry && entry.role === 'assistant') texts.set(msgId, entry.text);
+        }
+        return { texts, timedOut: true };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+  };
+  sync.localLinks = localLinks;
   const planChecks = new PlanChecks(deps.store, config);
   sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
   sync.environmentCheckPlan = async (machine, plan) => {
@@ -1352,6 +1429,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** Whether this device is connected with its own T3, also while that one does not answer. */
     localPaired: () => localAdapter()?.paired === true,
+    localLinks,
     /**
      * A thread as T3 has it now, for a draft in it. It fails with why the thread cannot be read, and with `toSend`
      * also with why no note can go there. Only a 503 passes by itself.

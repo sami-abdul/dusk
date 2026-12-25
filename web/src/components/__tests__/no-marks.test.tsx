@@ -25,6 +25,7 @@ import { WorkList } from '@/components/workstreams/WorkList';
 import { WorkPanel } from '@/components/workstreams/WorkPanel';
 import { WorkPulls } from '@/components/workstreams/WorkPulls';
 import { WorkRow } from '@/components/workstreams/WorkRow';
+import { safeHttpUrl } from '@/lib/api';
 import { aboutFromPage } from '@/lib/comms-about';
 import { buildThreads, searchPeople } from '@/lib/comms-people';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -275,5 +276,15 @@ describe('no mark shows', () => {
   it('and the test finds every kind of them', () => {
     for (const line of MESSAGE.split('\n').filter((one) => /[*_~`#>|[\]-]/.test(one) && !/^(?:pnpm|\||```)/.test(one))) expect(marksIn(`<p>${line}</p>`), line).toHaveLength(1);
     expect(marksIn('<p title="**a**"><code>**a**</code>5 - 3, 2 * 3, snake_case, a|b</p>')).toEqual(['**a**']);
+  });
+
+  it('never turns a masked address into a clickable link', () => {
+    expect(safeHttpUrl('https://linear.[masked:high-entropy]')).toBeNull();
+    expect(safeHttpUrl('https://linear.app/acme/issue/LFG-1')).toBe('https://linear.app/acme/issue/LFG-1');
+    const html = draw(<MarkdownText content="[LFG-1](https://linear.app/acme/%5Bmasked:high-entropy%5D)" />);
+    expect(html).toContain('LFG-1');
+    expect(html).not.toContain('<a ');
+    const plain = draw(<MarkdownText content="See https://linear.[masked:high-entropy] now" />);
+    expect(plain).not.toContain('<a ');
   });
 });
