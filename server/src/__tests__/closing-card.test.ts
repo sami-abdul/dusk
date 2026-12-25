@@ -18,8 +18,7 @@ function card(text: string, threadId = 'thread-1') {
 
 describe('The card of an agent\'s closing lines', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(AT));
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(AT) });
   });
   afterEach(() => {
     vi.useRealTimers();

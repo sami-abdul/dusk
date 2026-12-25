@@ -306,11 +306,11 @@ describe('masked link safety and restoration', () => {
 
     // 1. Unpaired: snapshot shows clean words + sourceHash; SQLite stays raw; /decide & /reply return 200.
     const ownUnpaired = ownHistory();
-    ownUnpaired.hold(listed('lfg', maskedTitle), [said('ask-1', 'assistant', maskedBody, 1)]);
+    ownUnpaired.hold(listed('ship-nw', maskedTitle), [said('ask-1', 'assistant', maskedBody, 1)]);
     const unpaired = await dusk(null, database(), { ...ownUnpaired.config, t3CliBin });
     await unpaired.sync.syncNow();
     const snapUnpaired = (await unpaired.call('GET', '/snapshot')).body;
-    const cardUnpaired = snapUnpaired.cards.find((c: InboxCard) => c.threadId === 'lfg') as InboxCard;
+    const cardUnpaired = snapUnpaired.cards.find((c: InboxCard) => c.threadId === 'ship-nw') as InboxCard;
     expect(cardUnpaired.threadTitle).toBe('Ship NW-1');
     expect(cardUnpaired.title).toBe('Ship NW-1: Approve NW-1 for release?');
     expect(cardUnpaired.summary).toBe('Approve NW-1 for release?');
@@ -320,7 +320,7 @@ describe('masked link safety and restoration', () => {
     expect(cardUnpaired.body).toContain('Ready on NW-1 and NW-2.');
     expect(cardUnpaired.body).toContain('Also see Private and https://github.com/acme/[masked:high-entropy].');
     expect(cardUnpaired.body).not.toContain('do-not-reveal');
-    expect(snapUnpaired.workstreams.find((w: { threadId: string }) => w.threadId === 'lfg')?.title).toBe('Ship NW-1');
+    expect(snapUnpaired.workstreams.find((w: { threadId: string }) => w.threadId === 'ship-nw')?.title).toBe('Ship NW-1');
 
     // Stored SQLite row still holds raw masked source text (never mutated in storage).
     const rawUnpaired = unpaired.store.getCardById(cardUnpaired.id)!;
@@ -352,13 +352,13 @@ describe('masked link safety and restoration', () => {
     const userMasked = `User typed ${MASKED_LINEAR}`;
     const userWhole = `User typed ${LINEAR_1}`;
     const t3 = await anotherMachine('studio', 'Studio');
-    t3.hold(listed('lfg', wholeTitle), [
+    t3.hold(listed('ship-nw', wholeTitle), [
       said('old-1', 'assistant', olderWhole, 0),
       said('usr-1', 'user', userWhole, 0),
       said('ask-1', 'assistant', wholeBody, 1),
     ]);
     const ownPaired = ownHistory('studio');
-    ownPaired.hold(listed('lfg', maskedTitle), [
+    ownPaired.hold(listed('ship-nw', maskedTitle), [
       said('old-1', 'assistant', olderMasked, 0),
       said('usr-1', 'user', userMasked, 0),
       said('ask-1', 'assistant', maskedBody, 1),
@@ -367,14 +367,14 @@ describe('masked link safety and restoration', () => {
     await paired.shows(wholeTitle);
     await paired.sync.syncNow();
     const snapPaired = (await paired.call('GET', '/snapshot')).body;
-    const cardPaired = snapPaired.cards.find((c: InboxCard) => c.threadId === 'lfg') as InboxCard;
+    const cardPaired = snapPaired.cards.find((c: InboxCard) => c.threadId === 'ship-nw') as InboxCard;
     expect(cardPaired.threadTitle).toBe(wholeTitle);
     expect(cardPaired.summary).toBe(`Approve [NW-1](${LINEAR_1}) for release?`);
     expect(cardPaired.items[0].ask).toBe(`Approve [NW-1](${LINEAR_1}) for release?`);
     expect(cardPaired.body).toContain(`Ready on [NW-1](${LINEAR_1}) and [NW-2](${LINEAR_2}).`);
     expect(cardPaired.body).toContain('Also see Private and https://github.com/acme/dusk/pull/42.');
     expect(cardPaired.body).not.toContain('do-not-reveal');
-    expect(snapPaired.workstreams.find((w: { threadId: string }) => w.threadId === 'lfg')?.title).toBe(wholeTitle);
+    expect(snapPaired.workstreams.find((w: { threadId: string }) => w.threadId === 'ship-nw')?.title).toBe(wholeTitle);
 
     // SQLite NEVER persists restored URLs!
     const rawPaired = paired.store.getCardById(cardPaired.id)!;
@@ -384,14 +384,14 @@ describe('masked link safety and restoration', () => {
 
     // Timeline and single-message endpoints restore safe assistant links (including older messages via messagesByIds)
     // while refusing secret URLs and NEVER restoring user messages via localLinks.
-    const tlPaired = (await paired.call('GET', '/threads/lfg/messages')).body.messages;
+    const tlPaired = (await paired.call('GET', '/threads/ship-nw/messages')).body.messages;
     expect(tlPaired.find((m: { id: string }) => m.id === 'old-1')?.text).toBe(olderWhole);
     expect(tlPaired.find((m: { id: string }) => m.id === 'usr-1')?.text).toBe(userMasked);
     const tlAsk = tlPaired.find((m: { id: string }) => m.id === 'ask-1');
     expect(tlAsk.text).toContain(`Ready on [NW-1](${LINEAR_1}) and [NW-2](${LINEAR_2}).`);
     expect(tlAsk.text).toContain('Also see Private and https://github.com/acme/dusk/pull/42.');
     expect(tlAsk.text).not.toContain('do-not-reveal');
-    const singlePaired = (await paired.call('GET', '/threads/lfg/messages/ask-1')).body.message;
+    const singlePaired = (await paired.call('GET', '/threads/ship-nw/messages/ask-1')).body.message;
     expect(singlePaired.text).toContain(`[NW-1](${LINEAR_1})`);
     expect(singlePaired.text).not.toContain('do-not-reveal');
 
