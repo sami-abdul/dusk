@@ -142,12 +142,27 @@ function statusOf(
   return { line: restingLine(newest), since: null, tone: 'calm' };
 }
 
+/** The operator's newest standing reaction on somebody else's message in this conversation. */
+function lastOwnReaction(item: CommsItem | undefined) {
+  const messages = item?.messages ?? [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].isOperator) continue;
+    const reaction = messages[i].reactions?.findLast((r) => r.by === 'you');
+    if (reaction) return reaction;
+  }
+  return null;
+}
+
 /** Why nobody has the next move. */
 function restingLine(item: CommsItem | undefined): string {
   if (!item) return 'Nobody waits for an answer.';
   if (item.linkedReply?.answer) return `You answered. ${BRAND.name} sees only messages here that mention you.`;
   if (item.state === 'archived') return 'This is closed. Nobody waits for an answer.';
   switch (item.waitReason) {
+    case 'operator_reacted': {
+      const reaction = lastOwnReaction(item);
+      return reaction ? `You reacted with ${reaction.emoji}. Nobody waits for you.` : 'You reacted. Nobody waits for you.';
+    }
     case 'acknowledged': return 'Their last message needs no answer.';
     case 'handled_by_team': return 'Your team answered. Nobody waits for you.';
     case 'for_someone_else': return 'The last message was for somebody else. Nobody waits for you.';
@@ -157,6 +172,7 @@ function restingLine(item: CommsItem | undefined): string {
     case 'bridge_stub': return `${BRAND.name} cannot show the last message, such as a photo or a voice note. Open the app to see it.`;
     case 'unparsed': return `${BRAND.name} cannot tell who wrote last.`;
     case 'resolved_by_reconciler': return 'This was answered already. Nobody waits for you.';
+    case 'dismissed': return 'You dismissed this. Nobody waits for you.';
     default: return 'Nobody waits for an answer.';
   }
 }
@@ -270,7 +286,7 @@ function askedOfThem(
     // Newest first, so the first one says whether the thread is over. "Thanks", a sticker and a word to somebody else answer nothing.
     // An answer in a Slack channel may not have reached Dusk.
     const open = !isSlackChannel(item) &&
-      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else'].includes(item.waitReason ?? ''));
+      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else', 'dismissed', 'operator_reacted'].includes(item.waitReason ?? ''));
     const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;

@@ -10,7 +10,7 @@ Dusk runs on your own computer, without an account. The people and projects in t
 
 - A Mac, or a computer with Linux. On Windows it may run inside [WSL](https://learn.microsoft.com/windows/wsl/install), which nobody has tried yet.
 - [Node.js](https://nodejs.org/en/download) 24 or newer.
-- T3 Code, to see your own threads. Dusk also opens without it and shows a sample inbox.
+- [T3 Code](https://t3.codes/download), the free app that runs your coding agents. Setup helps you get it. Without it Dusk shows what waits for you in the tools you connect.
 - 700 MB of free space, and internet access while Dusk installs.
 
 You need no git, no compiler and no administrator rights.
@@ -38,8 +38,8 @@ The command builds Dusk and starts it, which takes a few minutes. It ends with t
 
 Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 
-1. Dusk connects to T3 Code.
-2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself.
+1. Dusk connects to T3 Code. When you have none yet, this step gets it, and Dusk connects by itself once you have opened it.
+2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself. Setup leaves this step out while no T3 Code is on this computer.
 3. You connect the tools you use: GitHub, GitLab, Linear, Jira, Plane, Slack, Missive and, on a Mac, WhatsApp.
 4. Dusk shows what you work on, sorted into groups. You rename, move or merge what is not right, and dismiss what is over.
 5. You choose how Dusk alerts you in this browser, with or without a sound, and when.
@@ -86,7 +86,7 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 |---|---|
 | You install or update Dusk | It fetches its code from GitHub and packages from npm. |
 | T3 Code links other computers | Their threads come to Dusk and your replies go to them, directly or through T3 Connect. |
-| You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool once or twice a minute what waits on you, and marks nothing as read. A message to a person leaves only after you confirm it. |
+| You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool once or twice a minute what waits on you, and marks nothing as read. While you have Dusk open, it also asks GitHub how the pull requests on your threads stand. A message to a person leaves only after you confirm it. |
 | You open a thread on `app.t3.codes`, T3's page on the web | Its address holds the IDs of the computer and the thread, nothing from inside it. Dusk uses that page on a phone, where T3's app takes the thread from it, on a computer that does not reach your T3, or when you choose it. |
 | You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add. What you write to the maintenance agent goes there too, with the recent turns of that chat, the sentences you asked it to remember, and the titles and state of your cards (plus the text of the open one or one it looks into, without links or keys). |
 | You turn on alerts | The title and the first words go to your phone or browser, encrypted, through the service its maker runs for alerts. |

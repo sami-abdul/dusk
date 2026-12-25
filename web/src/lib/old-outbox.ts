@@ -26,13 +26,16 @@ function takeOver(cardId: string, { id, createdAt, delivery, timedOut, outgoingT
   const { text, expectedAskMessageId, lane, attachments, decisions = [], itemNumbers, clientRequestId } = payload;
   const about = { expectedAskMessageId, lane, attachments };
   const mayHaveArrived = timedOut || delivery === 'sending';
+  const pressedAt = Date.parse(createdAt) || 0;
+  const at = Math.max(pressedAt, (outgoing().at(-1)?.at ?? 0) + 1);
   putBack({
     id: clientRequestId ?? id,
     cardId,
     title: '',
     machine: null,
     ask: `${expectedAskMessageId ?? ''}/`,
-    at: Math.max(Date.parse(createdAt) || 0, (outgoing().at(-1)?.at ?? 0) + 1),
+    at,
+    ...(pressedAt > 0 && at > pressedAt && { pressedAt }),
     text: outgoingText,
     draft: JSON.stringify({ askMessageId: expectedAskMessageId, note: text, numbers: itemNumbers }),
     request: decisions.length > 0 ? { to: 'decide', options: { ...about, decisions } } : { to: 'reply', message: text, options: about },

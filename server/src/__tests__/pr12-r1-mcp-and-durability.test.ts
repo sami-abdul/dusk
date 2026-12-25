@@ -751,13 +751,14 @@ if (args[0] === 'mcp' && args.includes('--json')) {
   });
 
   it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('revokes the issued session before exiting on %s', async (signal) => {
-    // An install already in use may ask T3 for the catalog. Its T3 folder is empty and it has no t3
-    // command, so starting it reaches no real T3.
+    // An install already in use may ask T3 for the catalog. Its T3 folder holds nothing but T3's name for
+    // it and it has no t3 command, so starting it reaches no real T3.
     const dbPath = file('in-use.sqlite');
     const db = new DatabaseSync(dbPath);
     db.exec("CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO kv_meta VALUES ('last_synced_at', '2026-12-20T00:00:00.000Z')");
     db.close();
     fs.mkdirSync(file('t3-empty'), { recursive: true });
+    fs.writeFileSync(path.join(file('t3-empty'), 'environment-id'), 'fixture');
     const configOverride = { apiToken: null, t3DataDir: file('t3-empty'), t3CliBin: file('no-t3'), t3HistoryBin: file('no-reader') };
     // Signal only the child. It uses the real Fastify lifecycle and a synthetic MCP session.
     const code = `
@@ -1344,7 +1345,8 @@ describe('individual decisions from two tabs', () => {
   it('asks again when the default to wait becomes another one, on its way out and also later', async () => {
     const { card, store, post, send, current, answers } = await decisionsFixture();
     const ask = 'Merge pull request 214?';
-    const asked = (defaultNote: string) => ({ ...card, sourceRef: `t3:${card.threadId}`, items: [{ ...card.items[0], itemNumber: 1, ask, defaultNote }] });
+    // An agent that names another default writes it in the message, so its text is another one too.
+    const asked = (defaultNote: string) => ({ ...card, sourceRef: `t3:${card.threadId}`, body: `${ask}\n\nDefault: ${defaultNote}`, items: [{ ...card.items[0], itemNumber: 1, ask, defaultNote }] });
     const agentSays = (words: string) => {
       vi.spyOn(t3, 'checkLiveT3ThreadAskState').mockResolvedValue({ status: 'open', ask: { bodyText: '', block: { items: asked(words).items } } } as never);
       return store.upsertCard(asked(words)).card;

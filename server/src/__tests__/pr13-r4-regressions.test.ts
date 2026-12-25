@@ -220,7 +220,7 @@ describe('Paired-machine asks after Codex R4', () => {
   });
 });
 
-describe('Mixed triage cards while Plane cannot be read', () => {
+describe('Cards of due tasks while Plane cannot be read', () => {
   type CollectedItem = Awaited<ReturnType<typeof trackers.collectLinearTrackers>>['items'][number];
   const tracked = (source: 'linear' | 'plane', id: string, issueKey: string, title: string, due: string): CollectedItem => ({
     id, source, workspace: 'visible', issueKey, title, stateName: 'Todo', stateGroup: 'unstarted', priority: 'high',
@@ -250,10 +250,10 @@ describe('Mixed triage cards while Plane cannot be read', () => {
     expect(hide.statusCode).toBe(200);
     return server;
   }
-  const triage = (store: Store, workspace: string) => store.listCards()
-    .filter((c) => c.kind === 'tracker_triage' && c.workspace === workspace);
+  const triage = (store: Store, group: string) => store.listCards()
+    .filter((c) => c.kind === 'tracker_triage' && c.groupId === group);
 
-  /** Day 1: a snoozed card holds a Linear issue and a Plane work item. Day 2: the issue moved to the hidden workspace and Plane answers 429. */
+  /** Day 1: a card with a Linear issue and one with a Plane work item are put off. Day 2: the issue moved to the hidden workspace and Plane answers 429. */
   async function nextDayDuringPlaneOutage(beforeDay2?: (store: Store) => void) {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(DAY_1);
@@ -264,9 +264,10 @@ describe('Mixed triage cards while Plane cannot be read', () => {
     const linear = vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [issue], error: null });
     const plane = vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [workItem], error: null });
     await sync.syncNow(false);
-    const [mixed] = triage(store, 'visible');
-    expect([...mixed.metadata.trackerItemIds as string[]].sort()).toEqual(['linear:issue-1', 'plane:project-1:item-1']);
-    store.updateCardStatus(mixed.id, 'snoozed', { snoozedUntil: new Date(Date.now() + 60 * 60_000).toISOString() });
+    const cards = triage(store, 'visible');
+    expect(cards.map((c) => c.metadata.trackerItemIds).sort()).toEqual([['linear:issue-1'], ['plane:project-1:item-1']]);
+    for (const { id } of cards) store.updateCardStatus(id, 'snoozed', { snoozedUntil: new Date(Date.now() + 60 * 60_000).toISOString() });
+    const ofPlane = cards.find((c) => c.sender === 'Plane')!;
 
     vi.setSystemTime(DAY_2);
     linear.mockResolvedValue({
@@ -275,43 +276,36 @@ describe('Mixed triage cards while Plane cannot be read', () => {
     plane.mockResolvedValue({ items: [], error: 'Plane API error 429' });
     beforeDay2?.(store);
     const snapshot = await sync.syncNow(false);
-    return { store, snapshot, mixed };
+    return { store, snapshot, ofPlane };
   }
 
-  it('closes yesterday\'s mixed card for today\'s Plane card, so the moved Linear issue never shows twice or at all', async () => {
-    const { store, snapshot, mixed } = await nextDayDuringPlaneOutage();
-    // Not on an open card, and not on the closed one the Done list shows either.
+  it('closes yesterday\'s Plane card for today\'s, and the moved Linear issue shows nowhere', async () => {
+    const { store, snapshot, ofPlane } = await nextDayDuringPlaneOutage();
+    // Not on an open card, and not on a closed one that the Done list shows either.
     const shown = JSON.stringify(snapshot.cards);
     expect(shown).not.toContain('WEB-1');
     expect(shown).not.toContain('Ship the layout');
     const open = snapshot.cards.filter((c) => c.kind === 'tracker_triage' && c.status !== 'done');
-    expect(open.map((c) => [c.workspace, c.status, c.metadata.trackerItemIds])).toEqual([
+    expect(open.map((c) => [c.groupId, c.status, c.metadata.trackerItemIds])).toEqual([
       ['visible', 'open', ['plane:project-1:item-1']],
     ]);
-    expect(open[0].id).not.toBe(mixed.id);
-    expect(store.getCardById(mixed.id)).toMatchObject({
+    expect(open[0].id).not.toBe(ofPlane.id);
+    expect(store.getCardById(ofPlane.id)).toMatchObject({
       status: 'done', resolutionNote: 'all_due_items_cleared', snoozedUntil: null,
       metadata: { trackerItemIds: ['plane:project-1:item-1'] },
     });
-    expect(triage(store, 'hidden').map((c) => [c.status, c.metadata.trackerItemIds])).toEqual([['open', ['linear:issue-1']]]);
+    expect(triage(store, 'hidden').map((c) => [c.status, c.metadata.trackerItemIds]).sort())
+      .toEqual([['done', ['linear:issue-1']], ['open', ['linear:issue-1']]]);
   });
 
-  it('keeps on a mixed card that today\'s cards do not replace only its Plane items, written again without the Linear issue', async () => {
+  it('keeps yesterday\'s Plane card while no card of today has its item', async () => {
     // Today's card leaves the Plane item out, so the old card is the only one that holds it.
-    const { store, snapshot, mixed } = await nextDayDuringPlaneOutage((store) => {
+    const { snapshot, ofPlane } = await nextDayDuringPlaneOutage((store) => {
       store.db.prepare(`UPDATE tracker_items SET owner_bucket = 'others' WHERE id = ?`).run('plane:project-1:item-1');
     });
-    const shown = JSON.stringify(snapshot.cards);
-    expect(shown).not.toContain('WEB-1');
-    expect(shown).not.toContain('Ship the layout');
-    const kept = store.getCardById(mixed.id)!;
-    expect(kept).toMatchObject({
-      status: 'open', title: '1 tracker item due (1 overdue)', summary: 'OPS-7: Renew the certificate',
-      sender: 'Plane', channel: 'Plane', metadata: { trackerItemIds: ['plane:project-1:item-1'] },
-    });
-    expect(kept.body).toMatch(/^- \[OPS-7\] Renew the certificate \(Todo, due \d{4}-\d{2}-\d{2}\)$/);
-    expect(kept.items.map((item) => item.ask)).toEqual(['OPS-7: Renew the certificate (Todo)']);
-    expect(snapshot.cards.filter((c) => c.kind === 'tracker_triage').map((c) => c.id)).toEqual([mixed.id]);
+    const shown = snapshot.cards.filter((c) => c.kind === 'tracker_triage');
+    expect(shown).toMatchObject([{ id: ofPlane.id, status: 'open', summary: 'OPS-7: Renew the certificate', sender: 'Plane', channel: 'Plane' }]);
+    expect(shown[0].items.map((item) => item.ask)).toEqual(['OPS-7: Renew the certificate (Todo)']);
   });
 });
 

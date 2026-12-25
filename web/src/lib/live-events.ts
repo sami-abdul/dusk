@@ -30,9 +30,10 @@ export function notifyPageAlert(rawData: string): void {
   } catch {
     return;
   }
-  const { id, cardIds } = alert ?? {};
+  const { id, cardIds, days } = alert ?? {};
   if (typeof id !== 'string' || !Array.isArray(cardIds)) return;
-  for (const listener of pageAlertListeners) listener({ id, cardIds: cardIds.filter((card) => typeof card === 'string') });
+  const whole = { id, cardIds: cardIds.filter((card) => typeof card === 'string'), ...(days && typeof days === 'object' && { days: Object.fromEntries(Object.entries(days).filter(([, day]) => typeof day === 'string')) }) };
+  for (const listener of pageAlertListeners) listener(whole);
 }
 
 /**

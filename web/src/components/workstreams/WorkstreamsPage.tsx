@@ -11,33 +11,41 @@ import { useCommsLayout } from '@/components/comms/useCommsLayout';
 import { WorkRowBones } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
+import { useHandIn, useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { lastMoveAt } from '@/lib/card-moves';
-import { waitsAs } from '@/lib/card-request';
+import { linkedCard, waitsAs } from '@/lib/card-request';
+import { finishedCardId } from '@/lib/finished-card';
 import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
+import { useArrived } from '@/lib/outgoing';
 import { closeChat, openChat, showsNow, useMaintenanceChat } from '@/lib/maintenance-chat';
 import { spring } from '@/lib/springs';
-import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamsAnswer } from '@/lib/types';
+import type {
+  ContextVisibilityEntry, DismissedWorkstream, FinishedWork, FoundWorkstream, InboxCard, WorkGroup, WorkPlace, WorkstreamNeed, WorkstreamsAnswer,
+} from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { typedContext } from '@/lib/work-context-typed';
 import { PANEL_COLUMN } from '@/lib/work-panel-width';
 import {
-  describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, placeName, renameWork, restoreWork, type WorkChange,
+  answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, placeName, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
-  WORK_TABS, contentsOf, countWork, firstToShow, listWork, orderOf, partShown, partsOf, rowsInOrder, shownWork, takeIn, type PanelPart, type WorkTab,
+  WORK_TABS, contentsOf, countWork, firstToShow, inTab, listWork, orderOf, partShown, partsOf, rests, rowsInOrder, shownWork, stopsIn, takeIn, type PanelPart, type WorkTab,
 } from '@/lib/workstreams-list';
+import { needsInOrder, nextLineOf, noNeedYet, onTheirClock } from '@/lib/workstreams-need';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
-import { waitingIn, waitingOf, withKept } from './asks';
+import { needsBeside, putOffIn, waitingIn, waitingOf, withKept, type PutOff } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
+import { LeftWordsNote } from './LeftWordsNote';
 import { PanelEdge, usePanelWidth } from './PanelEdge';
 import type { AsksFromApp } from './WorkAsks';
 import { WorkItems } from './WorkItems';
 import { WorkList } from './WorkList';
 import { WorkMenu, type OpenMenu, type WorkAct } from './WorkMenu';
 import { WorkNotes } from './WorkNotes';
+import { NextUp } from './NextUp';
 import { PanelTitle, WorkPanel } from './WorkPanel';
 import { FOLD_MS } from './Fold';
 import { FOUND_NAME } from './WorkRow';
@@ -45,6 +53,7 @@ import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useFilterBack } from './useFilterBack';
 import { useSteadyOrder } from './useSteadyOrder';
+import { useWordsBack, type LeftWords } from './useWordsBack';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
@@ -85,13 +94,15 @@ export function forgetWorkPageForTest(tab: WorkTab = 'all'): void {
   left = { ...START, tab };
 }
 
+/** The rows keep their places by another way, so of the hook for a list of cards this one takes only the clock. */
+const NO_CARDS: readonly InboxCard[] = [];
 const same = (a: Chosen | null, b: Chosen | null) => a?.kind === b?.kind && a?.id === b?.id;
-const LINES = '[data-work-row], [data-work-loose]';
-const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
+const LINES = '[data-work-row], [data-work-group-need], [data-work-loose]';
+const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-group-need]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
 /** The mouse has to rest on a row before what it holds is read. Crossing the list reads nothing. */
 const REST_MS = 90;
 const lineOf = (list: HTMLElement | null, { kind, id }: Chosen) =>
-  list?.querySelector<HTMLElement>(kind === 'work' ? `[data-work-row="${CSS.escape(id)}"]` : `[data-work-group-line="${CSS.escape(id)}"]`) ?? null;
+  list?.querySelector<HTMLElement>((kind === 'work' ? ['row'] : ['group-line', 'group-need']).map((line) => `[data-work-${line}="${CSS.escape(id)}"]`).join()) ?? null;
 /** The room that the foot of the list got so that nothing moves under the mouse. */
 const roomUnder = (foot: HTMLElement) => parseFloat(foot.style.paddingBottom) || 0;
 /** Takes it away again as far as it is out of sight. */
@@ -103,11 +114,14 @@ const giveBackRoom = (list: HTMLElement) => {
 };
 /** The one whose line has the focus in it. */
 const focusedLine = (): Chosen | null => {
-  const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line]')?.dataset;
-  return line?.workRow ? { kind: 'work', id: line.workRow } : line?.workGroupLine ? { kind: 'group', id: line.workGroupLine } : null;
+  const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line], [data-work-group-need]')?.dataset;
+  const group = line?.workGroupLine ?? line?.workGroupNeed;
+  return line?.workRow ? { kind: 'work', id: line.workRow } : group ? { kind: 'group', id: group } : null;
 };
-const focusLine = (list: HTMLElement | null, one: Chosen) =>
-  lineOf(list, one)?.querySelector<HTMLElement>('.work-name, .work-group-name')?.focus({ preventScroll: true });
+const focusLine = (list: HTMLElement | null, one: Chosen) => {
+  const line = lineOf(list, one);
+  (line?.querySelector<HTMLElement>('.work-name, .work-group-name') ?? line)?.focus({ preventScroll: true });
+};
 
 export interface WorkstreamsPageProps extends WorkJump {
   work: Omit<FoundWork, 'answer'> & { answer: WorkstreamsAnswer };
@@ -134,13 +148,21 @@ export function WorkstreamsPage({
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
-  const { answer } = changes;
+  const arrivals = useArrived();
   const layout = useCommsLayout();
   const phone = layout === 'phone';
   const wide = layout === 'wide';
   /** The chat with the maintenance agent lies where the panel is, and gives the place back on closing. */
   const chatOver = useMaintenanceChat((chat) => chat.open) && !phone;
   const listRef = useRef<HTMLDivElement>(null);
+  /** The time by which every row has its place and its day. It moves nothing under a hand on the list. */
+  const { nowMs: listMs, onHand } = useSteadyPlaces(NO_CARDS, nowMs);
+  const hand = useHandIn(onHand);
+  /** What the person wrote to is with its agent as soon as T3 has the words, before the server's list says so. */
+  const answer = useMemo(() => {
+    const told = answered(new Set(arrivals.flatMap(({ piece }) => piece ?? [])))(changes.answer);
+    return { ...told, groups: told.groups.map((one) => needsInOrder(one, listMs)), workstreams: told.workstreams.map((one) => onTheirClock(one, listMs)) };
+  }, [changes.answer, arrivals, listMs]);
   const hoverRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLElement>(null);
   const searchRef = useRef<{ focus: () => void }>(null);
@@ -151,16 +173,25 @@ export function WorkstreamsPage({
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState(left.chosen);
   const [asked, setAsked] = useState(left.part);
+  /** What the person pressed "Needs you" for, until the panel has opened it. A question that they had put off shows with the others from then on. */
+  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> & { putOff: PutOff | null; press: number } | null>(null);
+  /** How often they did, so that a second press on the same place counts as one. */
+  const pressed = useRef(0);
   /** The one whose tasks show under its row. */
   const [open, setOpen] = useState(left.open);
   /** Every way to another one goes through here, so that none of them hides what was typed and is not saved. */
   const choose = useCallback((one: Chosen | null, part = beginsWith(one)) => {
     setChosen(one);
     setAsked(part);
+    setNeeded(null);
   }, []);
   const [quiet, setQuiet] = useState(left.quiet);
   /** The panel where it is not a column: over the page, or a page of its own on a phone. */
   const [side, setSide] = useState(false);
+  /** What looked good last, as long as that can be taken back. */
+  const [looked, setLooked] = useState<{ key: number; card: string } | null>(null);
+  /** Each press on "Looks good" has a number, and here is the newest of every workstream. */
+  const presses = useRef({ count: 0, newest: new Map<string, number>() });
   const [slid, setSlid] = useState(false);
   const [moving, setMoving] = useState(false);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -175,7 +206,7 @@ export function WorkstreamsPage({
   const groupId = workspaceFilter === 'all' ? null : workspaceFilter;
   const filterBack = useFilterBack(workspaceFilter, contexts, onWorkspaceFilter);
   const shown = useMemo(() => shownWork(answer, groupId), [answer, groupId]);
-  const counts = useMemo(() => countWork(shown.rows), [shown]);
+  const counts = useMemo(() => countWork(shown, listMs), [shown, listMs]);
   const searched = words.trim() !== '';
   const inside = searched ? details.work : undefined;
   const today = todayKey(nowMs);
@@ -189,12 +220,12 @@ export function WorkstreamsPage({
     ...shown.groups.filter(({ loose }) => loose.tasks + loose.pullRequests > 0).map(({ id }) => ({ kind: 'group' as const, id })),
   ], [shown]);
   const unread = searched ? details.missing(every) : 0;
-  const order = useSteadyOrder(
-    () => orderOf(listWork(shown, { tab, query: words, inside, without })),
-    // While a search is still read, what it finds comes in by the way
-    { of: `${tab} ${groupId} ${words}`, open: (wide || side) && unread === 0, nowMs },
+  const { order, letGo: goHome } = useSteadyOrder(
+    () => orderOf(listWork(shown, { tab, query: words, nowMs: listMs, inside, without })),
+    // While a search is still read, what it finds comes in by the way. At midnight every row goes under its new day.
+    { of: `${tab} ${groupId} ${todayKey(listMs)} ${words}`, open: (wide || side || looked !== null) && unread === 0, nowMs },
   );
-  const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without, order }), [shown, tab, words, inside, without, order]);
+  const sections = useMemo(() => listWork(shown, { tab, query: words, nowMs: listMs, inside, without, order }), [shown, tab, words, listMs, inside, without, order]);
   // What came in since keeps the place that it got, also once it is answered
   useEffect(() => {
     if (order) takeIn(order, sections);
@@ -204,13 +235,19 @@ export function WorkstreamsPage({
   const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
   const groupOf = (id: string) => answer.groups.find((one) => one.id === id);
   const looking = lookingWords(answer.finding);
-  /** Nothing was found so far, in any group. */
-  const nothing = answer.workstreams.length === 0 && answer.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
+  /** The line of a group for what it needs the person for, also once they have dealt with that. */
+  const hasLine = ({ id, nextNeeded }: WorkGroup) => Boolean(nextNeeded || order?.needs.has(id));
+  /** Nothing was found so far, in any group. Until the first look is over every question is in no workstream, and that look matters more. */
+  const nothing = answer.workstreams.length === 0
+    && answer.groups.every((one) => one.loose.tasks + one.loose.pullRequests === 0 && (answer.finding.foundAt === null || !hasLine(one)));
+  /** Then an empty page asks for no thread in it. */
+  const noT3 = answer.finding.reason === 'no_t3';
 
-  const row = chosen?.kind === 'work' ? shown.rows.find(({ id }) => id === chosen.id) : undefined;
-  const group = chosen?.kind === 'group' ? shown.groups.find(({ id }) => id === chosen.id) : undefined;
-  const first = row || group || phone ? null : firstToShow(sections);
-  const current = useMemo<Chosen | null>(() => (row || group ? chosen : first ? { kind: 'work', id: first } : null), [row, group, chosen, first]);
+  const isShown = chosen !== null && (chosen.kind === 'work' ? shown.rows : shown.groups).some(({ id }) => id === chosen.id);
+  const first = useMemo(() => (isShown || phone ? null : firstToShow(sections, listMs)), [isShown, phone, sections, listMs]);
+  const current: Chosen | null = isShown ? chosen : first;
+  const panelRow = current?.kind === 'work' ? shown.rows.find(({ id }) => id === current.id) : undefined;
+  const group = current?.kind === 'group' ? shown.groups.find(({ id }) => id === current.id) : undefined;
   // The one that is shown stays shown, also when the next answer puts another one first
   useEffect(() => {
     if (current && !same(current, chosen)) choose(current);
@@ -218,21 +255,30 @@ export function WorkstreamsPage({
   useEffect(() => {
     left = { ...left, tab, chosen: current, part: asked, open, quiet };
   }, [tab, current, asked, open, quiet]);
-  const panelRow = row ?? shown.rows.find(({ id }) => id === first);
   const part = asked && asked.of === (group ?? panelRow)?.id ? asked.part : null;
   /** The questions that wait where the panel is, from the cards that the app holds. One that was answered is gone at once. */
   const held = asks?.snapshot.cards;
   const place = group?.id ?? panelRow?.id;
   const before = useRef({ place, ids: new Set<string>() });
+  const putOff = needed?.putOff;
   const waiting = useMemo(() => {
     if (!held) return [];
-    const now = group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
-    return before.current.place === place ? withKept(now, before.current.ids, held) : now;
-  }, [held, place, group, panelRow, answer.workstreams]);
+    const now = group ? waitingIn(group, answer, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+    const open = before.current.place === place ? withKept(now, before.current.ids, held) : now;
+    const later = putOff && !open.some(({ id }) => id === putOff.id) && putOffIn(held, putOff);
+    return later ? [...open, later] : open;
+  }, [held, place, group, panelRow, answer, putOff]);
   useEffect(() => {
     before.current = { place, ids: new Set(waiting.map(({ id }) => id)) };
   }, [place, waiting]);
-  const parts = panelRow ? partsOf({ ...panelRow, asks: waiting.length }, details.work(panelRow.id)) : [];
+  const reopened = putOff ? held?.some(({ id, status }) => id === putOff.id && status === 'open') : false;
+  useEffect(() => {
+    if (reopened) setNeeded((now) => (now?.putOff ? { ...now, putOff: { ...now.putOff, reopened } } : now));
+  }, [reopened]);
+  const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, round, again: work.again, spare: looked?.card });
+  const parts = panelRow
+    ? partsOf({ ...panelRow, asks: waiting.length, beside: needsBeside(panelRow, waiting, held ?? []) }, details.work(panelRow.id))
+    : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && !chatOver && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
   const latest = useRef({ wide, current, parts, pullsShown });
@@ -435,7 +481,7 @@ export function WorkstreamsPage({
   const showTab = (next: WorkTab) => {
     setTab(next);
     if (listRef.current) listRef.current.scrollTop = 0;
-    const stays = next === 'all' || row?.standing === next;
+    const stays = next === 'all' || (panelRow && inTab(panelRow, next));
     if (!stays && !phone) {
       choose(null);
       setOpen(null);
@@ -454,7 +500,7 @@ export function WorkstreamsPage({
     if (!wide) showSide();
     if (phone) return;
     // Among the quiet ones it would stay behind their line
-    if ('standing' in to && to.standing === 'quiet') setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
+    if ('standing' in to && rests(to)) setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
     setArriving(true);
   });
   useEffect(() => {
@@ -494,8 +540,11 @@ export function WorkstreamsPage({
     }
     if (wentTo.current === wanted) return;
     const there = waiting.some(({ id }) => id === wanted) ? current : null;
-    const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
-    const groupHolder = there || holder || !held ? undefined : shown.groups.find((g) => waitingIn(g, answer.workstreams, held).some(({ id }) => id === wanted));
+    const card = held?.find(({ id }) => id === wanted);
+    const own = card ? waitsAs(card) : [wanted];
+    const isIn = ({ askCards }: Pick<FoundWorkstream, 'askCards'>) => own.some((id) => askCards.includes(id));
+    const holder = there ? undefined : shown.rows.find(isIn);
+    const groupHolder = there || holder || !held ? undefined : shown.groups.find((g) => waitingIn(g, answer, held).some(({ id }) => id === wanted));
     if (there || holder || groupHolder) {
       wentTo.current = wanted;
       choose(holder ? { kind: 'work', id: holder.id } : groupHolder ? { kind: 'group', id: groupHolder.id } : there, null);
@@ -503,8 +552,8 @@ export function WorkstreamsPage({
       return;
     }
     // Already known to live in a hidden or filtered-out workstream: drop it instead of jumping when the filter clears.
-    if (answer.workstreams.some(({ askCards }) => askCards.includes(wanted))) onWanted?.();
-  }, [choose, wanted, onWanted, waiting, current, shown, held, answer.workstreams, scope, wide, side]);
+    if (answer.workstreams.some(isIn)) onWanted?.();
+  }, [choose, wanted, onWanted, waiting, current, shown, held, answer, scope, wide, side]);
 
   // ---- By keyboard ----
   /** Leaves a question for the line that it belongs to. */
@@ -523,22 +572,33 @@ export function WorkstreamsPage({
   }, []);
   /** The one with the focus, or else the one that is chosen. */
   const aimed = () => focusedLine() ?? current;
-  const goTo = (id: string) => {
-    const one: Chosen = { kind: 'work', id };
-    if (!phone) choose(one);
+  const goTo = (one: Chosen) => {
+    if (!phone) {
+      if (one.kind === 'group') chooseNeed(one);
+      else choose(one);
+    }
     focusLine(listRef.current, one);
-    lineOf(listRef.current, one)?.querySelector<HTMLElement>('.work-row')?.scrollIntoView({ block: 'nearest' });
+    const line = lineOf(listRef.current, one);
+    (line?.querySelector<HTMLElement>('.work-row') ?? line)?.scrollIntoView({ block: 'nearest' });
   };
   const listed = rowsInOrder(sections, quiet);
+  const stops = stopsIn(sections, quiet);
+  /** Where the chosen one stood when it was last in the list, for a step from one that has left it. */
+  const stood = useRef(0);
+  const stands = stops.findIndex((one) => same(one, current));
+  useEffect(() => {
+    if (stands >= 0) stood.current = stands;
+  }, [stands]);
   const step = (by: 1 | -1) => {
-    if (covered || listed.length === 0) return;
+    if (covered || stops.length === 0) return;
     const from = aimed();
-    const at = listed.findIndex(({ id }) => from?.kind === 'work' && id === from.id);
+    const at = stops.findIndex((one) => same(one, from));
     // The name of a group stands above its first row
-    const above = from?.kind === 'group' ? rowsInOrder(sections.slice(0, Math.max(0, sections.findIndex(({ id }) => id === from.id))), quiet).length : 0;
-    // The first press on a page where nobody chose anything goes to the first row
+    const part = sections.findIndex(({ id }) => from?.kind === 'group' && id === from.id);
+    const above = part >= 0 ? stopsIn(sections.slice(0, part), quiet).length : from ? stood.current : 0;
+    // The first press on a page where nobody chose anything goes to the first line
     const to = at >= 0 ? at + by : by < 0 ? above - 1 : above;
-    goTo(listed[Math.max(0, Math.min(listed.length - 1, to))].id);
+    goTo(stops[Math.max(0, Math.min(stops.length - 1, to))]);
   };
 
   // ---- What the person changes ----
@@ -600,7 +660,7 @@ export function WorkstreamsPage({
     const at = listed.findIndex((one) => one.id === id);
     const next = at < 0 ? undefined : listed[at + 1] ?? listed[at - 1];
     void changes.make({ ...change, ...goingTo(next ? { kind: 'work', id: next.id } : null, open === id ? null : open) });
-    if (next && !phone) goTo(next.id);
+    if (next && !phone) goTo({ kind: 'work', id: next.id });
   };
   // Where the page shows one group, what moves to another leaves the list
   const move = (own: FoundWorkstream, change: WorkChange) => (groupId === null ? void changes.make(change) : leave(own, change));
@@ -626,8 +686,29 @@ export function WorkstreamsPage({
       arrived: ({ workstreams }) => {
         const back = workstreams.find(({ id }) => id === one.id);
         // Among the quiet ones it would come back behind their line
-        if (back?.standing === 'quiet') setQuiet((now) => new Set(now).add(back.groupId));
+        if (back && rests(back)) setQuiet((now) => new Set(now).add(back.groupId));
         if (back && !phone) choose({ kind: 'work', id: one.id });
+      },
+    });
+  };
+
+  /** Its row stays where it is until the note has gone, and Undo with it. Then it goes where it belongs. */
+  const approve = ({ id }: FoundWorkstream, piece: FinishedWork) => {
+    const key = ++presses.current.count;
+    presses.current.newest.set(id, key);
+    const free = () => setLooked((now) => (now?.key === key ? null : now));
+    setLooked({ key, card: finishedCardId(piece) });
+    void changes.make({
+      ...looksGood(piece),
+      undone: free,
+      over: () => {
+        const go = () => {
+          free();
+          // With another piece of it off the list since, its row waits until that one is over
+          if (presses.current.newest.get(id) === key) goHome(id);
+        };
+        if (commit.current) commit.current(go);
+        else go();
       },
     });
   };
@@ -657,7 +738,7 @@ export function WorkstreamsPage({
       arrived: (changed) => {
         change.arrived?.(changed);
         // Among the quiet ones it would stand behind their line
-        if (there && changed.workstreams.some(({ id, standing }) => id === changed.made && standing === 'quiet')) setQuiet((now) => new Set(now).add(into.id));
+        if (there && changed.workstreams.some((one) => one.id === changed.made && rests(one))) setQuiet((now) => new Set(now).add(into.id));
       },
       undone: () => {
         if (there) undone?.();
@@ -691,7 +772,7 @@ export function WorkstreamsPage({
       // Where the page shows one group, the other one may stand in none that is shown
       if (!shown.rows.some((one) => one.id === into.id)) return leave(own, mergeWork(own, into));
       void changes.make({ ...mergeWork(own, into), ...goingTo({ kind: 'work', id: into.id }, open === own.id ? null : open) });
-      if (!phone) goTo(into.id);
+      if (!phone) goTo({ kind: 'work', id: into.id });
     } else if (what.do === 'dismiss') {
       const into = what.how.why === 'duplicate' ? workOf(what.how.of) : undefined;
       leave(own, dismissWork(own, what.how, into, new Date(nowMs).toISOString()));
@@ -700,14 +781,46 @@ export function WorkstreamsPage({
       if (into) bring(what.place, into);
     } else if (what.do === 'alone') apart(own, what.place);
   };
-  /** Goes into the question that is open there. False when none waits. */
+  /** Shows what the person is needed for there next, or what is finished and waits for their look. `asked` is something else that they are needed for there. */
+  const chooseNeed = (one: Chosen, asked?: WorkstreamNeed) => {
+    const need = asked ?? (one.kind === 'work' ? workOf(one.id) : groupOf(one.id))?.nextNeeded ?? null;
+    choose(one, { of: one.id, part: need ? 'needs' : 'done' });
+    const its = need?.card && held ? linkedCard(held, need.card) : undefined;
+    const later = its?.status === 'snoozed' ? its : null;
+    pressed.current += 1;
+    setNeeded(need && { ...need, putOff: later ? { id: later.id, until: later.snoozedUntil } : null, press: pressed.current });
+  };
+  const openNeed = (one: Chosen, need?: WorkstreamNeed) => {
+    chooseNeed(one, need);
+    if (!wide) showSide();
+  };
+  /** The line over the list also names what this tab or this search leaves out. */
+  const openNext = (one: Chosen, need: WorkstreamNeed) => {
+    if (!phone && !lineOf(listRef.current, one)) {
+      setQuery('');
+      setTab('needs_you');
+    }
+    openNeed(one, need);
+    if (!phone) setArriving(true);
+  };
+  /** That tab begins with what is overdue. */
+  const openOverdue = () => {
+    setQuery('');
+    showTab('needs_you');
+  };
+  /** Goes into the question that is open there, or to the words about what is finished. False when neither waits. */
   const answerIn = (one: Chosen, own: FoundWorkstream | undefined): boolean => {
-    if (!held || (own ? waitingOf(own.askCards, held) : waitingIn(one, answer.workstreams, held)).length === 0) return false;
+    if (!held) return false;
+    const asks = (own ? waitingOf(own.askCards, held) : waitingIn(one, answer, held)).length > 0;
+    if (!asks && !own?.finished.length) return false;
+    // What is finished comes before a question that has time, unless the panel shows that one just now
+    const later = shown.rows.some(({ id, standing }) => id === one.id && standing === 'done') && !(same(one, current) && partShown(parts, part) === 'needs');
+    const done = own !== undefined && own.finished.length > 0 && (!asks || later);
     flushSync(() => {
-      choose(one, null);
+      choose(one, { of: one.id, part: done ? 'done' : 'needs' });
       needSide();
     });
-    document.querySelector<HTMLElement>('[data-work-ask-card]')?.focus({ preventScroll: true });
+    document.querySelector<HTMLElement>(done ? '[data-work-done-foot] textarea' : '[data-work-ask-card]')?.focus({ preventScroll: true });
     return true;
   };
   /** A letter for the chosen one. The menus that it opens hang from its line. */
@@ -729,10 +842,12 @@ export function WorkstreamsPage({
     return true;
   };
   // The lines of the list are drawn only when their own work changed, so what they call stays the same
-  const lineActs = useRef({ openMenu, rename });
-  lineActs.current = { openMenu, rename };
+  const lineActs = useRef({ openMenu, rename, openNeed });
+  lineActs.current = { openMenu, rename, openNeed };
   const onMenu = useCallback((one: Chosen, at: HTMLElement | Point) => lineActs.current.openMenu(one, at), []);
   const onNamed = useCallback((one: Chosen, name: string | null, byKey: boolean) => lineActs.current.rename(one, name, byKey), []);
+  const onNeed = useCallback((one: Chosen) => lineActs.current.openNeed(one), []);
+  const none = useMemo(() => noNeedYet(answer.finding), [answer.finding]);
   useWorkKeys({
     step,
     search: () => searchRef.current?.focus(),
@@ -771,6 +886,8 @@ export function WorkstreamsPage({
   useWorkBack(everyRow, nowMs);
 
   // ---- The parts ----
+  /** The card of what was pressed is open, so another one can be. */
+  const hasOpened = useCallback(() => setNeeded((now) => now && { ...now, card: null }), []);
   const retry = () => current && ask(current);
   const panelName = current?.kind === 'group' ? `About ${group?.name ?? ''}` : panelRow ? `About ${panelRow.name}` : 'About';
   const titleFor = (one: Chosen, name: string, under: string) => (
@@ -791,7 +908,18 @@ export function WorkstreamsPage({
   const contextFor = (one: Chosen, { name, context }: WorkGroup | FoundWorkstream, about?: string | null) => (
     <ContextField {...one} name={name} value={context} about={about} asked={same(writing, one)} onAsked={() => setWriting(null)} onSave={(text, was) => changes.make(describeWork(one.kind, one.id, text, was))} />
   );
-  const questions = { cards: waiting, asks: asks && { ...asks, keysEnabled: asks.keysEnabled && (wide || sideShown) }, onLeave: backToLine };
+  const questions = {
+    cards: waiting,
+    needed: needed?.about,
+    press: needed?.press,
+    onPutOff: current ? (need: WorkstreamNeed) => openNeed(current, need) : undefined,
+    asks: asks && { ...asks, ...(needed?.card && { wanted: linkedCard(waiting, needed.card)?.id ?? needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
+    onLeave: backToLine,
+  };
+  /** They wait where their box was, and the row leads there. Without either of them they stand over the list. */
+  const inPanel = wide || side ? panelRow?.id : undefined;
+  const notesOf = (words: readonly LeftWords[]) => (words.length > 0 ? words.map((one) => <LeftWordsNote key={one.cardId} left={one} onDrop={dropUnsent} />) : null);
+  const unsentElsewhere = notesOf(unsent.filter(({ of }) => of === null || (of !== inPanel && !listed.some(({ id }) => id === of))));
   const panel = current?.kind === 'group' && group ? (
     <GroupPanel
       key={`group:${group.id}`}
@@ -822,6 +950,8 @@ export function WorkstreamsPage({
       part={part}
       onPart={(next) => setAsked({ of: panelRow.id, part: next })}
       {...questions}
+      onGood={(piece) => approve(panelRow, piece)}
+      left={inPanel && notesOf(unsent.filter(({ of }) => of === inPanel))}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}
@@ -835,7 +965,7 @@ export function WorkstreamsPage({
   const everyGroup = onWorkspaceFilter && (() => onWorkspaceFilter('all'));
 
   /** Nothing is listed in any tab, and the page says so with the way back at its foot. */
-  const allAway = counts.all === 0 && shown.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
+  const allAway = counts.all === 0 && shown.groups.every(({ loose, nextNeeded }) => loose.tasks + loose.pullRequests === 0 && !nextNeeded);
 
   const empty = () => {
     if (searched) {
@@ -857,6 +987,7 @@ export function WorkstreamsPage({
     // The tabs leave out what belongs to no workstream, and that is no work that is hidden
     if (tab !== 'all' && !allAway) {
       const [title, line] = tab === 'needs_you' ? ['Nothing needs you', 'Work that needs you comes up here on its own.']
+        : tab === 'done' ? ['Nothing to look at', 'What an agent has finished comes up here until you have looked at it.']
         : tab === 'waiting' ? ['Nothing stands still', 'Work that cannot go on without somebody else comes up here.'] : ['Nothing moves right now', 'Work that goes on without you comes up here.'];
       return (
         <CenterState data-work-empty={tab} icon={ListChecks} tone={tab === 'needs_you' ? 'ok' : 'quiet'} title={title} line={line}>
@@ -882,6 +1013,9 @@ export function WorkstreamsPage({
   const notes = (
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
+  /** It stays in sight while the list scrolls. A phone has no room for that. */
+  const nextLine = nothing || shown.groups.length === 0 ? null : nextLineOf({ ...shown, finding: answer.finding }, listMs);
+  const nextUp = nextLine && <NextUp line={nextLine} onOverdue={openOverdue} onNext={openNext} />;
   const unsorted = looking || nothing ? 0 : answer.unsorted;
   // Once nothing is listed the field of the search is gone, so what was typed in it holds nothing back
   const foot = (tab === 'all' || allAway) && (nothing || !searched) && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
@@ -912,7 +1046,7 @@ export function WorkstreamsPage({
         onTab={showTab}
         query={query}
         onQuery={search}
-        onSearched={() => listed[0] && goTo(listed[0].id)}
+        onSearched={() => stops[0] && goTo(stops[0])}
         searchRef={searchRef}
         checkedAt={answer.tools.configured.length > 0 ? answer.tools.syncedAt : undefined}
         nowMs={nowMs}
@@ -925,86 +1059,95 @@ export function WorkstreamsPage({
         panel={phone || wide || !current ? null : { label: panelName, open: sideShown, onPress: () => (sideShown ? closeSide() : needSide()) }}
       />
       <div className="relative flex min-h-0 flex-1">
-        <div
-          ref={listRef}
-          inert={covered}
-          id={`${WORK_TAB_PREFIX}-panel-${WORK_TABS.indexOf(tab)}`}
-          role={nothing ? undefined : 'tabpanel'}
-          aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
-          data-work-list
-          onScroll={({ currentTarget: list }) => {
-            giveBackRoom(list);
-            left = { ...left, scroll: list.scrollTop };
-          }}
-          className="work-list relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
-        >
-          {notes}
-          {nothing ? looking ? (
-            <div data-work-first aria-hidden className="pt-9">
-              {Array.from({ length: 6 }, (_, at) => <WorkRowBones key={at} />)}
-            </div>
-          ) : (
-            <CenterState
-              data-work-empty="nothing"
-              icon={ListChecks}
-              tone="quiet"
-              title={gone.length > 0 ? 'No workstream is left' : 'No workstreams yet'}
-              line={gone.length > 0 ? 'What you dismissed stands below. New work comes up here on its own.' : answer.tools.configured.length > 0
-                ? 'Start a thread in T3, or an issue or a pull request, and your work comes up here.'
-                : 'Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.'}
-            >
-              {answer.tools.configured.length === 0 && onOpenConnectors && (
-                <Button type="button" size="default" variant="primary" leadingIcon={Plug} onClick={() => onOpenConnectors(null)}>Connect a tool</Button>
-              )}
-              <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={work.asking} disabled={work.asking || offline} onClick={work.sort}>{answer.finding.state === 'never' ? 'Look now' : 'Look again'}</Button>
-            </CenterState>
-          ) : sections.length === 0 ? empty() : (
-            <WorkList
-              sections={sections}
-              groupName={groupName}
-              chosen={phone ? null : current}
-              open={phone ? null : open}
-              pulls={pullsShown}
-              phone={phone}
-              unfolded={quiet}
-              moving={moving}
-              nowMs={nowMs}
-              hoverRef={hoverRef}
-              held={menu?.from === 'row' ? menu : null}
-              naming={naming?.from === 'row' ? naming : null}
-              drags={drags}
-              onMenu={onMenu}
-              onNamed={onNamed}
-              typedName={typedName}
-              onOpen={openWork}
-              onFold={foldWork}
-              onPulls={openPulls}
-              onOpenGroup={openGroup}
-              onNear={near}
-              onUnfold={unfold}
-            >
-              {opened && (
-                <WorkItems
-                  key={opened.id}
-                  inside={details.work(opened.id)}
-                  counts={opened.counts}
-                  failed={details.failed({ kind: 'work', id: opened.id })}
-                  onRetry={() => ask({ kind: 'work', id: opened.id })}
-                  nowMs={nowMs}
-                />
-              )}
-            </WorkList>
-          )}
-          {!nothing && sections.length > 0 && unread > 0 && (
-            <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">Looking in more tasks and pull requests.</p>
-          )}
-          {!nothing && sections.length > 0 && unread === 0 && lost > 0 && (
-            <p role="status" data-work-search-lost={lost} className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
-              Some tasks and pull requests could not be read.
-              <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(every)}>Try again</Button>
-            </p>
-          )}
-          {foot}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {!phone && nextUp}
+          <div
+            ref={listRef}
+            inert={covered}
+            id={`${WORK_TAB_PREFIX}-panel-${WORK_TABS.indexOf(tab)}`}
+            role={nothing ? undefined : 'tabpanel'}
+            aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
+            data-work-list
+            {...hand}
+            onScroll={({ currentTarget: list }) => {
+              giveBackRoom(list);
+              left = { ...left, scroll: list.scrollTop };
+            }}
+            className="work-list relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
+          >
+            {phone && nextUp}
+            {notes}
+            {unsentElsewhere && <div className="mx-0.5 mt-1.5 grid gap-1.5">{unsentElsewhere}</div>}
+            {nothing ? looking ? (
+              <div data-work-first aria-hidden className="pt-9">
+                {Array.from({ length: 6 }, (_, at) => <WorkRowBones key={at} />)}
+              </div>
+            ) : (
+              <CenterState
+                data-work-empty="nothing"
+                icon={ListChecks}
+                tone="quiet"
+                title={gone.length > 0 ? 'No workstream is left' : 'No workstreams yet'}
+                line={gone.length > 0 ? 'What you dismissed stands below. New work comes up here on its own.' : answer.tools.configured.length > 0
+                  ? `Start ${noT3 ? '' : 'a thread in T3, or '}an issue or a pull request, and your work comes up here.`
+                  : `${noT3 ? 'Connect' : 'Start a thread in T3, or connect'} GitHub, Linear or Plane, and your work comes up here.`}
+              >
+                {answer.tools.configured.length === 0 && onOpenConnectors && (
+                  <Button type="button" size="default" variant="primary" leadingIcon={Plug} onClick={() => onOpenConnectors(null)}>Connect a tool</Button>
+                )}
+                <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={work.asking} disabled={work.asking || offline} onClick={work.sort}>{answer.finding.state === 'never' ? 'Look now' : 'Look again'}</Button>
+              </CenterState>
+            ) : sections.length === 0 ? empty() : (
+              <WorkList
+                sections={sections}
+                groupName={groupName}
+                chosen={phone ? null : current}
+                open={phone ? null : open}
+                pulls={pullsShown}
+                phone={phone}
+                unfolded={quiet}
+                unsent={unsent}
+                none={none}
+                moving={moving}
+                nowMs={listMs}
+                hoverRef={hoverRef}
+                held={menu?.from === 'row' ? menu : null}
+                naming={naming?.from === 'row' ? naming : null}
+                drags={drags}
+                onMenu={onMenu}
+                onNamed={onNamed}
+                typedName={typedName}
+                onOpen={openWork}
+                onFold={foldWork}
+                onPulls={openPulls}
+                onNeed={onNeed}
+                onOpenGroup={openGroup}
+                onNear={near}
+                onUnfold={unfold}
+              >
+                {opened && (
+                  <WorkItems
+                    key={opened.id}
+                    inside={details.work(opened.id)}
+                    counts={opened.counts}
+                    failed={details.failed({ kind: 'work', id: opened.id })}
+                    onRetry={() => ask({ kind: 'work', id: opened.id })}
+                    nowMs={nowMs}
+                  />
+                )}
+              </WorkList>
+            )}
+            {!nothing && sections.length > 0 && unread > 0 && (
+              <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">Looking in more tasks and pull requests.</p>
+            )}
+            {!nothing && sections.length > 0 && unread === 0 && lost > 0 && (
+              <p role="status" data-work-search-lost={lost} className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
+                Some tasks and pull requests could not be read.
+                <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(every)}>Try again</Button>
+              </p>
+            )}
+            {foot}
+          </div>
         </div>
         {WORK_TABS.map((key, index) => key !== tab && <div key={key} id={`${WORK_TAB_PREFIX}-panel-${index}`} role="tabpanel" aria-labelledby={`${WORK_TAB_PREFIX}-tab-${index}`} hidden />)}
         {wide && !nothing && (

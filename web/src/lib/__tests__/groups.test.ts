@@ -59,10 +59,9 @@ describe('the name of a group beside a row', () => {
     expect(nameOf({ workspace: 'services', groupId: 'group_s' })).toBeNull();
   });
 
-  it('names each group once that several rows stand in, and those of the tasks a card counts', () => {
+  it('names each group once that several rows stand in', () => {
     const at = (groupId: string | null) => ({ workspace: 'services', groupId });
     expect(nameOf(at('group_h'), at('group_n'), at('group_h'), at(null))).toBe('Harbor, Northwind');
-    expect(nameOf({ workspace: 'services', groupId: null, taskGroups: { a: 'group_n', b: 'group_h', c: 'group_n', d: null } })).toBe('Northwind, Harbor');
   });
 
   it('says nothing while there is only one', () => {

@@ -353,6 +353,8 @@ export interface PlannerDeps {
    * null when plans may run. While it names a reason the planner offers no plan.
    */
   profileProblem?: () => string | null;
+  /** Whether there is no T3 on this computer. Every plan is one of its, so then there is none to list or to ask about. */
+  withoutT3?: () => boolean;
   now?: () => number;
   /** The T3 profile the folder on disk names now. T3's answer is reused only for the same profile. */
   profile?: () => string;
@@ -502,7 +504,7 @@ export class MaintenancePlanner {
 
   /** Every plan the T3 on this computer has on, with the room left, for Health. Never throws. */
   async plans(options: { fresh?: boolean } = {}): Promise<T3Plans> {
-    if (this.deps.profileProblem?.()) return { plans: [], live: false };
+    if (this.deps.profileProblem?.() || this.deps.withoutT3?.()) return { plans: [], live: false };
     const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
     return { plans: buildT3Plans({ providers: catalog.providers, t3, connected, subscriptions, now: (this.deps.now ?? Date.now)() }), live };
   }
@@ -515,9 +517,10 @@ export class MaintenancePlanner {
    */
   async candidates(
     options: { fresh?: boolean; inUse?: () => MaintenanceModelConfig | null } = {}
-  ): Promise<ReturnType<typeof buildMaintenanceCandidates> & { notes: string[]; live: boolean }> {
+  ): Promise<ReturnType<typeof buildMaintenanceCandidates> & { notes: string[]; live: boolean; noT3?: true }> {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], leftOut: [], notes: [refused], live: false };
+    if (this.deps.withoutT3?.()) return { candidates: [], leftOut: [], notes: [], live: false, noT3: true };
     const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
     // Nothing starts on a plan that is off, or whose program T3 did not find.
     const on = catalog.providers.filter((entry) => !entry.unused && !isOff(entry, t3?.find((p) => p.instanceId === entry.providerInstanceId)));
@@ -564,6 +567,6 @@ export async function listTidyingPlans(
   options: { fresh?: boolean } = {}
 ): Promise<TidyingPlans> {
   const profile = read.profile();
-  const { candidates, leftOut, notes } = await planner.candidates({ ...options, inUse: read.inUse });
-  return { candidates: rankPlans(candidates), leftOut, inUse: read.inUse(), profile, notes };
+  const { candidates, leftOut, notes, noT3 } = await planner.candidates({ ...options, inUse: read.inUse });
+  return { candidates: rankPlans(candidates), leftOut, inUse: read.inUse(), profile, notes, ...(noT3 && { noT3 }) };
 }

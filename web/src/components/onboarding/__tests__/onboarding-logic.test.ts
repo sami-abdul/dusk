@@ -10,10 +10,13 @@ import {
   flowReducer,
   initialFlowState,
   newerChoices,
+  isSetUp,
   preferencesPatch,
   rebasePatch,
   PLAN_SEEN_MS,
   savedPlace,
+  screenBeside,
+  screensOf,
   startStep,
   takeNewer,
   tidyingAnswer,
@@ -171,6 +174,10 @@ describe('the tidying step', () => {
     expect(tidyingOffer(noPlans())).toEqual({ kind: 'none', leftOut: [] });
     expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.', leftOut: [] });
     expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null, leftOut: [] });
+    // T3 went away again while the step was open. That is no list that could not be read.
+    const gone = ready({ maintenance: { candidates: [], inUse: null, profile: 'local', notes: [], noT3: true } });
+    expect(tidyingOffer(gone)).toEqual({ kind: 'no_t3', leftOut: [] });
+    expect(tidyingAnswer({ scan: gone, pick: null, prefs: defaultOnboardingPreferences() })).toEqual({ kind: 'later', key: 'later' });
   });
 
   it('keeps the plans read before when a later read fails, says so, and never says then that there are none', () => {
@@ -262,6 +269,50 @@ describe('the tidying step', () => {
     expect(canOpen(at({ scan: noPlans(), later: true }), TOOLS_STEP)).toBe(true);
     // Past the step, every screen reached is open.
     expect(canOpen(at({ step: TOOLS_STEP }), 6)).toBe(true);
+  });
+});
+
+describe('setup without T3 on this computer', () => {
+  const at = (step: number, hasT3 = false): FlowState => initialFlowState(defaultOnboardingPreferences(), step, true, hasT3);
+
+  it('has every screen but the one for the plan, and the ones beside it are neighbours', () => {
+    expect(screensOf(at(1))).toEqual([1, 2, 4, 5, 6]);
+    expect(screensOf(at(1, true))).toEqual([1, 2, 3, 4, 5, 6]);
+    const beside = (from: number, by: 1 | -1, hasT3: boolean) => screenBeside(at(from, hasT3), from, by);
+    expect([beside(2, 1, false), beside(TOOLS_STEP, -1, false)]).toEqual([TOOLS_STEP, 2]);
+    expect([beside(2, 1, true), beside(TOOLS_STEP, -1, true)]).toEqual([TIDYING_STEP, TIDYING_STEP]);
+    // There is nothing before the first and nothing after the last.
+    expect([beside(1, -1, false), beside(6, 1, false)]).toEqual([1, 6]);
+  });
+
+  it('keeps the screen for the plan while somebody stands on it, and leaves it out after that', () => {
+    const open = flowReducer(at(TIDYING_STEP, true), { type: 't3', hasT3: false });
+    expect(screensOf(open)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect([screenBeside(open, TIDYING_STEP, 1), screenBeside(open, TIDYING_STEP, -1)]).toEqual([TOOLS_STEP, 2]);
+    const next = flowReducer(open, { type: 'go', step: TOOLS_STEP });
+    expect([screensOf(next), screenBeside(next, TOOLS_STEP, -1)]).toEqual([[1, 2, 4, 5, 6], 2]);
+  });
+
+  it('goes by what the server says, and asks for a plan where an earlier one says nothing', () => {
+    expect((['ready', 'not_opened', 'not_installed', undefined] as const).map(isSetUp)).toEqual([true, false, false, true]);
+    const left = (t3?: 'ready' | 'not_opened' | 'not_installed') =>
+      startStep(stateDto({ status: 'in_progress', currentStep: 3, environment: { localT3Detected: false, hostLabel: 'x', ...(t3 && { t3 }) } }), true);
+    expect(left('ready')).toBe(TIDYING_STEP);
+    expect([left('ready'), left(), left('not_opened'), left('not_installed')]).toEqual([TIDYING_STEP, TIDYING_STEP, 2, 2]);
+  });
+
+  it('opens later screens from the ones before the plan without an answer about one', () => {
+    const back = { ...at(2), furthest: 6 };
+    expect([TOOLS_STEP, WORK_STEP, 6].map((step) => canOpen(back, step))).toEqual([true, true, true]);
+    // T3 turned up since, so its plan is asked for first.
+    expect(canOpen({ ...back, hasT3: true, scan: ready() }, TOOLS_STEP)).toBe(false);
+  });
+
+  it('leaves the person on their screen when another window settled the plan', () => {
+    const ours = { ...at(6), prefs: agreeing(codexPick), pick: codexPick };
+    const none = { maintenanceModel: null, maintenanceConsent: null };
+    expect(takeNewer(ours, none)).toMatchObject({ step: 6, prefs: none });
+    expect(takeNewer({ ...ours, hasT3: true }, none)).toMatchObject({ step: TIDYING_STEP, prefs: none });
   });
 });
 

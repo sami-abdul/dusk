@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   computeQuestionsHash, hashDecisionItem, legacyHashDecisionItem,
-  matchesDraftBodyHash, normalizeDraftReceiptBodyHash, normalizeRuntimeQuestions, sha1Hex, sha256Hex,
+  matchesDraftBodyHash, normalizeDraftReceiptBodyHash, normalizeRuntimeQuestions, putOffWords, sha1Hex, sha256Hex,
   simpleTextHash,
 } from '../index.js';
 
@@ -54,6 +54,12 @@ describe('decision hashes', () => {
     expect(hashDecisionItem({ ...item, context: 'Build 43' })).not.toBe(base);
     expect(hashDecisionItem({ ...item, defaultAction: 'Wait' })).not.toBe(base);
   });
+});
+
+it('names the day on which the operator comes back to what they put off', () => {
+  expect(putOffWords('2026-12-29')).toBe('Not now, I come back to this on Tuesday 29 December. Do not act on this yet.');
+  expect(putOffWords('2027-01-04')).toBe('Not now, I come back to this on Monday 4 January. Do not act on this yet.');
+  for (const none of [undefined, null, '', 'soon']) expect(putOffWords(none)).toBe('Not now. Do not act on this yet.');
 });
 
 describe('question hashes', () => {

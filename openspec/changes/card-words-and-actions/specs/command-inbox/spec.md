@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Per-Decision Matrix with Persisted Drafts
-For an open card with decision items the Inbox SHALL show one row per item with the exact ask and the exact proposed default (`Agent will: ...`, `Agent will, once you approve: ...` for an irreversible default, `The default is: ...` or `Once you approve: ...` for one that only answers the question, `Default: ...` with the agent's own words for one that names no step, such as `wait`, or `The agent waits for your answer` without a default). It SHALL offer per row only the choices the server accepts: first `Approve default` on every row whose text gives a default, also when the default is to wait or cannot be undone; `Done` on every row that names something to do, also beside a default and before `Approve`, and not on a question nor where the first step is only to say or to choose something, with a tooltip saying the agent is told while the card header's `Done` says the agent is not told; `Approve` where the agent waits for a yes, called `Go ahead` beside `Approve default`; `Something else` beside a default and else `Answer`, both with inline text; and `Not now`. `Approve default` on the only open item SHALL send at one press when the default can be undone or nothing happens by it. The Inbox SHALL offer `Approve all defaults` when two or more open items have such a default: it SHALL send them at one press when every open item has one and no row holds words of the operator, and else only choose them. It SHALL keep the draft with the card's reply box in the browser, one copy for every open window, SHALL show the words that go out before they do, and SHALL send through `POST /api/cards/:id/decide` with `expectedAskMessageId` on every call and `expectedDefaultAction` on every `default` and `approve` choice.
+For an open card with decision items the Inbox SHALL show one row per item with the exact ask and the exact proposed default (`Agent will: ...`, `Agent will, once you approve: ...` for an irreversible default, `The default is: ...` or `Once you approve: ...` for one that only answers the question, `Default: ...` with the agent's own words for one that names no step, such as `wait`, or `The agent waits for your answer` without a default). It SHALL offer per row only the choices the server accepts: first `Approve default` on every row whose text gives a default, also when the default is to wait or cannot be undone; `Done` on every row that names something to do, also beside a default and before `Approve`, and not on a question nor where the first step is only to say or to choose something, with a tooltip saying the agent is told while the card header's `Done` says the agent is not told; `Approve` where the agent waits for a yes, called `Go ahead` beside `Approve default`; `Something else` beside a default and else `Answer`, both with inline text; and `Not now`, which asks until when. An item that the picked plan has read SHALL offer the answers of that reading in place of `Done`, `Approve` and `Go ahead` (`ask-stands-alone`). With one open item in view a press on an answer SHALL send it, except for an answer that reaches somebody or cannot be taken back, for a yes to an item that no plan has read, and while the reply box holds something: then the press only chooses it. The Inbox SHALL offer `Approve all defaults` when two or more open items have a default that can be undone or by which nothing happens: it SHALL send them at one press when every open item has one and neither a row nor the reply box holds anything of the operator, and else only choose them. It SHALL keep the draft with the card's reply box in the browser, one copy for every open window, SHALL show the words that go out before they do, and SHALL send through `POST /api/cards/:id/decide` with `expectedAskMessageId` on every call and `expectedDefaultAction` on every `default` and `approve` choice.
 
 #### Scenario: Mixed card sends one default and one override
 - **WHEN** a card has item 1 with a reversible default and item 2 with no default, and the operator chooses `Approve default` on item 1 and types an answer on item 2
@@ -18,11 +18,11 @@ For an open card with decision items the Inbox SHALL show one row per item with 
 
 #### Scenario: Something was added after the default was not sent
 - **WHEN** `Approve default` did not go out, the operator writes a note, attaches a file or picks a lane, and presses it again
-- **THEN** nothing goes out, the note, the files and the lane stay in the box, and a notice points to `Edit` on the earlier message, which brings both together
+- **THEN** the default is chosen and nothing goes out at that press, the note, the files and the lane stay in the box, and `Send` shows all that goes out together
 
 #### Scenario: Irreversible default needs explicit approval
 - **WHEN** an item has a default that cannot be undone
-- **THEN** the row says `Agent will, once you approve: ...`, its `Approve default` goes out with Send and not at one press, and `Approve all defaults` leaves that row unselected
+- **THEN** the row says `Agent will, once you approve: ...`, its `Approve default` goes out with a second press, and `Approve all defaults` leaves that row unselected
 
 #### Scenario: A step of the operator
 - **WHEN** an agent asks the operator to sign in somewhere or do a task outside Dusk and gives no default
@@ -32,7 +32,7 @@ For an open card with decision items the Inbox SHALL show one row per item with 
 
 #### Scenario: A task that names the word to say after it
 - **WHEN** an agent asks `file the request above, then reply "filed" here`
-- **THEN** the row offers `Done`, the line beside Send shows `Done: "filed"` before it goes, or `1. Done: "filed"` for one of several, and the agent reads the same
+- **THEN** the row offers `Done`, the card shows `Done: "filed"` before it goes, or `1. Done: "filed"` for one of several, and the agent reads the same
 - **AND** another server that reads the thread takes that step as done
 
 #### Scenario: An order that the agent would carry out after a yes
@@ -45,4 +45,4 @@ For an open card with decision items the Inbox SHALL show one row per item with 
 
 #### Scenario: Keyboard triage on a multi-decision card
 - **WHEN** an open card has two or more pending decisions and focus is outside text fields
-- **THEN** `1`-`9` focus a row, `D` chooses its first answer, and nothing where only words answer it, `O` opens the field for an answer, `H` chooses `Not now`, `⇧D` selects every safe default, and only `⌘↵` sends
+- **THEN** `1`-`9` focus a row, `D` chooses its first answer, and nothing where only words answer it, `O` opens the field for an answer, `H` opens the menu of `Not now`, `⇧D` selects every safe default, and only `⌘↵`, or `↵` in the reply box, sends

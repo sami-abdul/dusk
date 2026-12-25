@@ -815,8 +815,15 @@ function threadRows(nowMs, mediaPath) {
     '4. Run `pnpm migrate` on production',
     '',
     'NEEDS YOU',
-    'Needs operator: four decisions on `prod-db-cutover`, listed on the card.',
-    'Default: I hold the cutover until you answer.',
+    'Needs operator:',
+    '1. Approve `prod-db-cutover` before 18:00 PKT',
+    '2. Pick the maintenance banner wording',
+    '3. Keep the old replica after the cutover?',
+    '4. Who is on call during the window?',
+    'Default:',
+    '1. Run the production cutover at 22:00 PKT',
+    '2. Show "Scheduled maintenance, back by 22:30 PKT"',
+    '3. Keep it for 7 days, then review retention',
   ].join('\n');
 
   const reportAsk = [
@@ -910,6 +917,7 @@ function threadRows(nowMs, mediaPath) {
       ],
       // More than a screen of a phone, so what stands at its end is out of sight from its beginning.
       'thread-e2e-banner': Array.from({ length: 24 }, (_, i) => agent(`msg-ban-${i + 1}`, (40 - i) * MINUTE, `Sketch ${i + 1} of the banner is ready.`)),
+      'thread-e2e-packages': Array.from({ length: 24 }, (_, i) => agent(`msg-pac-${i + 1}`, (40 - i) * MINUTE, `Part ${i + 1} of the nightly build is done.`)),
     },
     cutoverAsk,
     reportAsk,
@@ -1480,7 +1488,7 @@ export async function bootSyntheticApp(options = {}) {
     media: path.join(tmpRoot, 'media'),
     bin: path.join(tmpRoot, 'bin'),
     wattson: path.join(tmpRoot, 'wattson'),
-    // An empty T3 folder, so the run never reads the T3 installed on this machine.
+    // A T3 folder of its own, so the run never reads the T3 installed on this machine.
     t3: path.join(tmpRoot, 't3', 'userdata'),
   };
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
@@ -1528,6 +1536,9 @@ export async function bootSyntheticApp(options = {}) {
       { ...FIXTURE.workspaces[1], trackerSources: ['plane'] },
     ],
   };
+
+  // T3 writes its ID there when it is opened first. Without it this would be a computer that has no T3.
+  fs.writeFileSync(path.join(dirs.t3, 'environment-id'), config.t3EnvironmentId);
 
   const { createApp } = await import(pathToFileURL(distIndex).href);
   const { collectVaultComms } = await import(pathToFileURL(distComms).href);
@@ -1579,6 +1590,7 @@ export async function bootSyntheticApp(options = {}) {
   return {
     app,
     store,
+    sync,
     environments,
     baseUrl,
     tmpRoot,

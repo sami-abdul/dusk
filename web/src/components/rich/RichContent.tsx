@@ -5,6 +5,7 @@ import { settleMarks, sourceOf, type MarkNode } from '@dusk/shared/markdown';
 import { markdownLimits, MAX_MARKDOWN_CHARS, pageSteps, TooMuchMarkdown } from '@dusk/shared/markdown-limits';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
+import { siteOf } from '@/lib/api';
 import { createRetryableLazy } from '@/lib/chunk-recovery';
 import { cn } from '@/lib/utils';
 import { CodeFrame } from './CodeFrame';
@@ -13,9 +14,9 @@ import type HtmlPreviewComponent from './HtmlPreview';
 import { childElements, codeLanguage, hastText, isElement } from './hast';
 import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
-import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
+import { localPathFromUrl, remarkInOneDirection, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
-import { fileNameOf, looksLikeHtmlDocument } from './text';
+import { fileNameOf, looksLikeHtmlDocument, separateDefaults } from './text';
 
 export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
   chunkName: 'CsvTable',
@@ -46,6 +47,12 @@ function HtmlPreview(props: ComponentProps<typeof HtmlPreviewComponent>) {
 
 /** The machine that has the files a message names, or null when they are on this computer, which can show them. */
 export const FilesOn = createContext<string | null>(null);
+
+/**
+ * Set around words that ask a person to sign in. They stay words: a page or a table in them shows as its text, and a file
+ * as its path. Each link says whose page it opens, whatever its own words are.
+ */
+export const PlainWords = createContext(false);
 
 /**
  * Which addresses survive, and in what form. Web and mail links pass as written. A local
@@ -79,10 +86,12 @@ function RawPreviewFallback({ content, kind }: { content: string; kind: string }
 
 /** A fenced block: a table for CSV, a preview for HTML, the code frame for everything else. */
 function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
+  const isPlain = useContext(PlainWords);
   const codeElement = node ? childElements(node, 'code')[0] : undefined;
   const code = (codeElement ? hastText(codeElement) : node ? hastText(node) : '').replace(/\n$/, '');
   const lang = codeLanguage(codeElement);
 
+  if (isPlain) return <CodeFrame code={code} lang={lang} />;
   if (lang === 'csv' || lang === 'tsv') {
     const rawFallback = <RawPreviewFallback content={code} kind={lang} />;
     return (
@@ -184,6 +193,7 @@ function LocalFileCard({ path, kind }: { path: string; kind: string }) {
  */
 function MediaGroup({ node }: ExtraProps) {
   const machine = useContext(FilesOn);
+  const isPlain = useContext(PlainWords);
   const blocks: ReactNode[] = [];
   let images: RichImage[] = [];
   let away = 0;
@@ -195,27 +205,27 @@ function MediaGroup({ node }: ExtraProps) {
   for (const child of node?.children ?? []) {
     if (!isElement(child)) continue;
     const source = String(child.properties?.src ?? '');
-    const elsewhere = machine !== null && (child.tagName === 'local-file' || source.startsWith('/'));
-    if (elsewhere) away += 1;
-    if (child.tagName === 'img' && !elsewhere) {
-      images.push({
-        source,
-        alt: typeof child.properties?.alt === 'string' ? child.properties.alt : undefined,
-      });
-    } else if (child.tagName === 'local-file' || elsewhere) {
+    const isFile = child.tagName === 'local-file' || source.startsWith('/');
+    const isPath = isFile && (isPlain || machine !== null);
+    if (isFile && machine !== null) away += 1;
+    if (child.tagName === 'img' && !isPath) {
+      const alt = typeof child.properties?.alt === 'string' ? child.properties.alt : undefined;
+      if (isPlain) blocks.push(<p key={`link-${blocks.length}`}><InlineImage src={source} alt={alt} /></p>);
+      else images.push({ source, alt });
+    } else if (isFile) {
       flush();
       blocks.push(
         <LocalFileCard
           key={`file-${blocks.length}`}
           path={String(child.properties?.dataPath ?? source)}
-          kind={elsewhere ? 'elsewhere' : String(child.properties?.dataKind ?? '')}
+          kind={isPath ? 'path' : String(child.properties?.dataKind ?? '')}
         />
       );
     }
   }
   flush();
   return (
-    <div data-media-group className="not-typeset flex flex-col gap-2">
+    <div data-media-group className={cn('flex flex-col gap-2', !isPlain && 'not-typeset')}>
       {blocks}
       {away > 0 && (
         <p data-files-elsewhere className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
@@ -241,16 +251,16 @@ function InlineFile({ path, label }: { path: string; label?: string }) {
 /** An image that could not be lifted to a card (inside a heading or a table cell, or after many others): a link to it. */
 function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
   const machine = useContext(FilesOn);
-  const saysWhere = useContext(LinksSayWhere);
+  const isPlain = useContext(PlainWords);
   const image = resolveImage({ source: String(src ?? ''), alt: alt ?? undefined });
-  if (machine !== null && image.source.startsWith('/')) {
+  if ((isPlain || machine !== null) && image.source.startsWith('/')) {
     return <InlineFile path={image.source} label={image.alt === image.name ? undefined : image.alt} />;
   }
   if (!image.src) return <span>{image.alt}</span>;
+  if (isPlain) return <NamedLink href={image.src}>{image.alt || image.name}</NamedLink>;
   return (
     <a href={image.src} target="_blank" rel="noopener noreferrer" data-inline-image>
       {image.alt || image.name}
-      {saysWhere && image.host && ` (${image.host})`}
     </a>
   );
 }
@@ -260,31 +270,39 @@ function InlineLocalFile({ node }: ExtraProps) {
   return <InlineFile path={String(dataPath ?? '')} label={dataLabel ? String(dataLabel) : undefined} />;
 }
 
-/** Set around words that ask a person to sign in: each link in them says whose page it opens, whatever its own words are. */
-export const LinksSayWhere = createContext(false);
+/** The site that a link leads to, or the mail address, and whether its words are only its address. Null when a name stands before its host. */
+function whereTo(href: string, words: string): { site: string; isAddress: boolean } | null {
+  if (!URL.canParse(href)) return null;
+  const to = new URL(href);
+  if (to.username || to.password) return null;
+  if (!to.host) return { site: to.pathname, isAddress: words.replace(/^mailto:/i, '') === to.pathname };
+  const spelled = /^www\./i.test(words) ? `http://${words}` : words;
+  return { site: siteOf(to), isAddress: URL.canParse(spelled) && new URL(spelled).href === to.href };
+}
 
-/** The host that a link leads to, or the mail address, and whether its words are only its address. */
-function whereTo(href: string, words: string): { host: string; isAddress: boolean } {
-  try {
-    const { host, pathname, href: whole } = new URL(href);
-    if (!host) return { host: pathname, isAddress: words.replace(/^mailto:/i, '') === pathname };
-    const spelled = /^www\./i.test(words) ? `http://${words}` : words;
-    return { host, isAddress: URL.canParse(spelled) && new URL(spelled).href === whole };
-  } catch {
-    return { host: href, isAddress: false };
-  }
+/**
+ * A link that says whose page it opens. The address of a sign-in page is long, and what it goes on with after the host tells
+ * a person nothing. The words and the site always stand together in this order, in whatever direction the text around them is read.
+ */
+function NamedLink({ href, words = '', children }: { href: string; words?: string; children: ReactNode }) {
+  const to = whereTo(href, words);
+  if (!to) return <bdi>{children}</bdi>;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" title={href} dir="ltr" className="[unicode-bidi:isolate]">
+      {!to.isAddress && <><bdi>{children}</bdi> </>}
+      <bdi dir="ltr">{to.isAddress ? to.site : `(${to.site})`}</bdi>
+    </a>
+  );
 }
 
 /** Links leave the app in a new tab. Anything that is not a web or mail address is plain text. */
 function Anchor({ href, node, children }: ComponentProps<'a'> & ExtraProps) {
-  const saysWhere = useContext(LinksSayWhere);
+  const isPlain = useContext(PlainWords);
   if (!href || !/^(https?:\/\/|mailto:)/i.test(href)) return <span>{children}</span>;
-  const { host, isAddress } = whereTo(href, node ? hastText(node) : '');
-  // The address of a sign-in page is long, and what it goes on with after the host tells a person nothing.
-  const words = !saysWhere || !host ? children : isAddress ? host : <>{children} ({host})</>;
+  if (isPlain) return <NamedLink href={href} words={node ? hastText(node) : ''}>{children}</NamedLink>;
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" title={saysWhere ? href : undefined}>
-      {words}
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
     </a>
   );
 }
@@ -327,13 +345,17 @@ const remarkLimits = (length: number) =>
     (data.fromMarkdownExtensions ??= []).unshift(tree);
   };
 
+const PLUGINS = [remarkGfm, remarkSettledMarks, remarkLocalMedia];
+/** For `PlainWords`. A mark that nothing closes stays there as it is, since the address of a link can stand behind it. */
+const PLAIN_PLUGINS = [remarkGfm, remarkInOneDirection, remarkLocalMedia];
+
 /** A text read as Markdown, or null when that takes too much. */
-export function readMarkdown(source: string): ReactNode {
+export function readMarkdown(source: string, isPlain = false): ReactNode {
   if (source.length > MAX_MARKDOWN_CHARS) return null;
   try {
     // A plain function: called here, what it throws is caught here.
     return Markdown({
-      children: source, remarkPlugins: [remarkGfm, remarkSettledMarks, remarkLocalMedia, remarkLimits(source.length)], components: COMPONENTS, urlTransform,
+      children: source, remarkPlugins: [...(isPlain ? PLAIN_PLUGINS : PLUGINS), remarkLimits(source.length)], components: COMPONENTS, urlTransform,
     });
   } catch (error) {
     if (error instanceof TooMuchMarkdown) return null;
@@ -343,7 +365,7 @@ export function readMarkdown(source: string): ReactNode {
 
 /** A component of its own, so that `MessageBoundary` catches what fails in it. */
 function MarkdownOrAsWritten({ source, text }: { source: string; text: string }) {
-  return readMarkdown(source) ?? <AsWritten text={text} />;
+  return readMarkdown(source, useContext(PlainWords)) ?? <AsWritten text={text} />;
 }
 
 /**
@@ -393,7 +415,7 @@ export const RichContent = memo(function RichContent({ content, className, compa
       className={cn('typeset ci-prose min-w-0', compact && 'typeset-compact ci-prose-compact', className)}
     >
       <MessageBoundary text={text}>
-        {asWritten ? <AsWritten text={text} links /> : <MarkdownOrAsWritten source={sourceOf(text)} text={text} />}
+        {asWritten ? <AsWritten text={text} links /> : <MarkdownOrAsWritten source={separateDefaults(sourceOf(text))} text={text} />}
       </MessageBoundary>
     </div>
   );

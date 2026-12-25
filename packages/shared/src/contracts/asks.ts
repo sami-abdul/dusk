@@ -4,18 +4,21 @@
  * The plan only points: at the words of the message that hold an ask, an answer or a default, and at the place in the
  * thread where a text stands. Code checks that they are there, cuts them out, and writes what a button says and sends.
  * Only `title`, `ask` and `about` are the plan's own words: plain text of one line, with no link, and with no number or
- * address that the thread does not hold. A reading that breaks these rules is thrown away, and the card stays as the
- * rules made it.
+ * address that the thread does not hold. What does not hold is left out, and an ask that the rules found and the plan
+ * says nothing about stays on the card in the words of the rules.
  */
 
 import type { Priority } from '../types.js';
+import type { Needed } from './needed.js';
 
 /**
  * What an answer sets off, as far as the plan can tell. `here`: work that can be taken back. `outside`: it reaches a
- * person, money or an access. `final`: it cannot be taken back. `unsure` counts as `outside`.
+ * person, money, an access or what is live. `final`: it cannot be taken back. `unsure` counts as `outside`.
  */
 export const ANSWER_EFFECTS = ['none', 'here', 'outside', 'final', 'unsure'] as const;
 export type AnswerEffect = (typeof ANSWER_EFFECTS)[number];
+/** Whether the plan says that the press for it asks once more. It can say so where the rules do not, and takes none of theirs away. */
+export const asksTwice = (effect: AnswerEffect): boolean => effect !== 'none' && effect !== 'here';
 
 /** What goes to the agent for an answer that needs no words of its own. */
 export const PLAIN_ANSWERS = { yes: 'Yes.', no: 'No.', yesToAll: 'Yes to all.', noToAll: 'No to all.', done: 'Done.' } as const;
@@ -24,7 +27,7 @@ export const PLAIN_ANSWERS = { yes: 'Yes.', no: 'No.', yesToAll: 'Yes to all.', 
 export interface OfferedAnswer {
   /**
    * On the button: the agent's own words for this answer, up to 40 characters and cut at the end of a word, or "Yes",
-   * "No", "Yes to all", "No to all", "Done" or "I sent it".
+   * "No", "Yes to all", "No to all". Something that the person does themselves has "Done", whatever it sends.
    */
   label: string;
   /** What the agent gets, word for word. It stands beside the button when the label does not say all of it. */
@@ -38,10 +41,12 @@ export interface OfferedAnswer {
   confirm: boolean;
   /** It says that the person sent the message in `brings`. Only with this one can the text be changed first. */
   sent?: true;
+  /** It says the same as the default, as "email" does beside "email, from tomorrow on". The card has one button for both. */
+  asDefault?: true;
 }
 
 /** What the agent does when nobody answers. Its button is "Approve default". */
-export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent'> {
+export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent' | 'asDefault'> {
   /** The agent's own words for it, as they stand in the message. */
   does: string;
   /** It only waits. Approving that leaves things as they are, and the item is answered all the same. */
@@ -95,13 +100,19 @@ export interface AskItem {
   kind: AskItemKind;
   /** The number the message gives it. Null when it gives none: the agent knows no other, so the card shows none. */
   number: number | null;
+  /** Another item has the same number, so an answer names this one by its words too. */
+  sharesNumber?: true;
   /** The message asks for more than this, as the plan or the rules see it, so an answer says which item it is for. */
   oneOfSeveral: boolean;
   /** What it is about, in one or two sentences that stand alone, or ''. */
   about: string;
-  /** The words of the message it was read from. No two items of a card have the same `itemPrefix`. */
+  /** The words of the message it was read from. */
   quote: string;
-  /** It wants words or a value, which no button can give. */
+  /** `ask` shares no word with `quote`, so a page shows `quote` beside it: a plan can speak of another matter than its place. */
+  reworded?: true;
+  /** Which one it is of those with the same words, from 1 on, so that no two items of a card have the same `itemPrefix`. */
+  nth?: number;
+  /** It wants words or a value, which no button can give, also beside something to do: "Press it and tell me if it is any good." */
   open: boolean;
   /** Up to four, in the order of the message. */
   answers: OfferedAnswer[];
@@ -125,5 +136,29 @@ export interface AskReading {
   at: string;
 }
 
+/**
+ * `metadata.askRead`: what the picked plan read of a card that shows the items of the rules. They keep their words, their place
+ * and their answers, and only get the day on which they are needed.
+ */
+export interface AskRead {
+  /** The ask it was read for. The card may show a newer one. */
+  askMessageId: string | null;
+  at: string;
+  /** The plan that read it, as the person knows it from T3. */
+  by: string;
+  /** False when nothing of it waits for the person. */
+  needsYou: boolean;
+  /** By the index of the item. */
+  needed: Record<string, NeededItem>;
+}
+/** When one of its items is needed, also as the rules write a deadline. */
+export interface NeededItem extends Needed {
+  itemHash: string;
+  deadlinePkt: string | null;
+  deadlineAt: string | null;
+  /** The person gave this day and took it back, so the item has it no more, and no later reading gives it that one again. */
+  takenBack?: true;
+}
+
 /** How long the buttons of a card wait for its reading. After that they show what the rules know. */
-export const ASK_READ_WAIT_MS = 8000;
+export const ASK_READ_WAIT_MS = 20_000;

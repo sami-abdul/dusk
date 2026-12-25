@@ -1,5 +1,7 @@
+import { text } from 'node:stream/consumers';
 import { act, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { prerenderToNodeStream } from 'react-dom/static';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared';
 import { signInLine, type CardSignIn, type SignInWords } from '@dusk/shared/t3-sign-ins';
@@ -27,6 +29,8 @@ const WORDS: SignInWords = {
 };
 const ONE = { name: null, label: 'Paint samples', placeholder: null, isHidden: true, isOptional: false };
 const ASKED: CardSignIn = { id: 'item-1', kind: 'secret', label: 'Paint samples', words: WORDS };
+/** The same where T3 takes the answer from here. */
+const TAKES: CardSignIn = { ...ASKED, form: { mark: 'a'.repeat(64), isReadable: true } };
 const without = (words?: Partial<SignInWords>): CardSignIn => ({ ...ASKED, words: words && { ...WORDS, ...words } });
 
 /** The card as the server sends it: read over the link to "Studio", or by this computer's own history reader. */
@@ -78,11 +82,94 @@ async function page(card: InboxCard): Promise<string> {
 const words = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/\s+/g, ' ');
 const bubble = (html: string) => html.split('data-chat-variant="ask"')[1]!.split('data-chat-variant=')[0]!;
 const dock = (html: string) => html.split('data-detail-dock')[1]!;
+/** The foot of a card that has nothing there, which hides it. */
+const NOTHING = /^="true" class="[^"]*has-\[&gt;div:empty\]:hidden[^"]*"><div class="[^"]*"><\/div>/;
 /** What stands of the request itself, away or not. */
 const request = (signIn: CardSignIn, { online = true, source = {} as Partial<Source> } = {}) =>
-  show(<T3SignIn card={signInCard('link', signIn, {}, source)} signIn={signIn} online={online} />);
+  show(<T3SignIn card={signInCard('link', signIn, {}, source)} signIn={signIn} online={online} onSnapshot={() => {}} />);
 
-describe.each(['link', 'reader'] as const)('the card of a sign-in that T3 asks for, by the %s', (where) => {
+describe.each(['link', 'reader'] as const)('the card of a sign-in that is answered here, by the %s', (where) => {
+  it('has its fields under what T3 says of it, and nothing at the foot', async () => {
+    const html = await page(signInCard(where, TAKES));
+    const place = where === 'link' ? 'T3 on Studio' : 'T3';
+    expect(words(bubble(html))).toMatch(new RegExp(`Sign-in: Paint samples The shop needs the sample list .*Code KLMN-4821 Copy code Open signin.example.com Email Password Team \\(optional\\) `
+      + `${place} keeps it in a private file that this agent can read. ${BRAND.name} passes it on and keeps nothing of it. Save securely Decline`));
+    expect(bubble(html)).not.toMatch(/data-sign-in-fields|data-answer-blocked/);
+    expect(dock(html)).toMatch(NOTHING);
+    expect(html).not.toMatch(/data-answer-in-t3|data-prompt-composer|data-decision-panel|<textarea/);
+    expect(words(html)).not.toMatch(/is working|working for/i);
+  });
+
+  it('has them on a phone too, with room under the last button', async () => {
+    const wide = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ ...wide(query), matches: query === PHONE_QUERY })) as typeof window.matchMedia;
+    const html = await page(signInCard(where, TAKES));
+    expect(bubble(html).match(/<input/g)).toHaveLength(3);
+    expect(html).toContain('pb-[max(16px,env(safe-area-inset-bottom))]');
+    expect(dock(html)).toMatch(NOTHING);
+  });
+
+  it('only shows what is asked for while it is put off, and has no other field that somebody could take for the right one', async () => {
+    const html = await page(signInCard(where, TAKES, { status: 'snoozed', snoozedUntil: at(59) }));
+    expect(words(bubble(html))).toContain('T3 asks for Email');
+    expect(words(dock(html))).toMatch(/Status: Snoozed .*Reopen/);
+    expect(html).not.toMatch(/<input|<textarea|data-sign-in-form|data-prompt-composer/);
+  });
+
+  it.each([['saved_in_dusk', 'Done · answered here, saved in T3'], ['declined_in_dusk', 'Done · declined here'], ['saved_in_t3', 'Done · saved in T3'],
+    ['t3_request_withdrawn', 'Closed · T3 stopped asking before it got an answer']])('cannot be opened again after T3 is done with it: %s', async (resolutionNote, said) => {
+    const html = await page(signInCard(where, without(), { status: 'done', resolutionNote, resolvedAt: at(20) }));
+    expect(words(html)).toContain(`Status: ${said}`);
+    expect(words(dock(html))).not.toContain('Reopen');
+  });
+
+  it('can be opened again after a person marked it as done, while T3 still waits', async () => {
+    expect(words(dock(await page(signInCard(where, without(), { status: 'done', resolutionNote: 'marked_done_in_inbox', resolvedAt: at(20) }))))).toContain('Reopen');
+  });
+});
+
+it('keeps the fields of a sign-in while its machine is away, and says that nothing can go out', () => {
+  const html = request(TAKES, { source: { stale: true } });
+  expect(words(html)).toContain('Studio cannot be reached right now. You can answer this once it is back.');
+  expect(html.match(/<input/g)).toHaveLength(3);
+  expect(html.match(/<button[^>]*disabled=""[^>]*data-sign-in-(?:save|decline)|<button[^>]*data-sign-in-(?:save|decline)[^>]*disabled=""/g)).toHaveLength(2);
+  expect(words(request(TAKES, { online: false }))).toContain(`${BRAND.name} cannot be reached right now. You can answer this once it is back.`);
+});
+
+it('does the same while the T3 on this computer is away, whose card the history reader still has', async () => {
+  const html = bubble(await page(signInCard('reader', { ...TAKES, isAway: true })));
+  expect(words(html)).toContain('T3 cannot be reached right now. You can answer this once it is back. Save securely Decline');
+  expect(html.match(/<input/g)).toHaveLength(3);
+  expect(html.match(/<button[^>]*disabled=""[^>]*data-sign-in-(?:save|decline)|<button[^>]*data-sign-in-(?:save|decline)[^>]*disabled=""/g)).toHaveLength(2);
+  // When that T3 was away from the start, nothing here knows yet how to answer it.
+  const early = bubble(await page(signInCard('reader', { ...ASKED, isAway: true })));
+  expect(words(early)).toMatch(/Sign-in: Paint samples T3 cannot be reached right now\. The rest shows here once it is back\. The shop needs the sample list .*T3 asks for Email/);
+  expect(early).not.toContain('<input');
+  // What cannot be shown here at all does not come with it either.
+  const partly = words(bubble(await page(signInCard('reader', { ...ASKED, isAway: true, words: { ...WORDS, isWhole: false } }))));
+  expect(partly).toContain('T3 cannot be reached right now. The shop');
+  expect(partly).toContain('Not all of it can be shown here. T3 shows the rest.');
+  expect(words(bubble(await page(signInCard('reader', { ...TAKES, isAway: true }, { status: 'snoozed', snoozedUntil: at(59) }))))).not.toContain('cannot be reached');
+});
+
+describe('a sign-in that T3 takes no answer to from here', () => {
+  it('says that its machine may only be read', async () => {
+    const html = await page(signInCard('link', { ...ASKED, kept: 'read_only' }));
+    expect(words(dock(html))).toContain('Studio can be read, but not answered from here. Allow answers in Connections , or answer it in T3. Open in T3');
+    expect(dock(html)).toContain('href="?view=settings&amp;tab=connections"');
+    expect(words(bubble(html))).toContain('T3 asks for Email');
+    expect(html).not.toMatch(/<input|data-sign-in-form/);
+  });
+
+  it('says that this computer is not connected, or may only be read', async () => {
+    expect(words(dock(await page(signInCard('reader', { ...ASKED, kept: 'not_connected' })))))
+      .toContain(`Connect the computer that runs ${BRAND.name} in Connections to answer it here, or answer it in T3. Open in T3`);
+    expect(words(dock(await page(signInCard('reader', { ...ASKED, kept: 'read_only' })))))
+      .toContain(`T3 on the computer that runs ${BRAND.name} can be read, but not answered from here. Allow answers in Connections , or answer it in T3.`);
+  });
+});
+
+describe.each(['link', 'reader'] as const)('the card of a sign-in that is answered in T3, by the %s', (where) => {
   it('shows all that T3 shows of it, and leads to T3 for the answer', async () => {
     const html = await page(signInCard(where));
     expect(words(bubble(html))).toMatch(new RegExp('Sign-in: Paint samples The shop needs the sample list .*Open signin.example.com and enter the code.*Say yes.*Come back.*'
@@ -142,7 +229,7 @@ describe('the words of a sign-in', () => {
   it('name the host of each page they lead to, whatever the agent calls it', () => {
     const html = request(without({ url: 'https://signin.example.com.pages.example:8443/in', reason:
       `See https://signin.example.com, www.example.com or [signin.example.com](https://pages.example/in?as=you), then write to paint@example.com.` }));
-    expect(words(html)).toContain('See signin.example.com , www.example.com or signin.example.com (pages.example) , then write to paint@example.com .');
+    expect(words(html)).toContain('See signin.example.com , http://www.example.com or signin.example.com (pages.example) , then write to paint@example.com .');
     expect(words(html)).toContain('Open signin.example.com.pages.example:8443');
     // So do a picture that is only a link, and a mail address.
     expect(words(request(without({ reason: '# ![Sign in at example.com](https://pages.example/in.png)\n\nWrite to [paint@example.com](mailto:other@pages.example).' }))))
@@ -151,6 +238,42 @@ describe('the words of a sign-in', () => {
     expect(words(request(without({ url: 'https://ex\u0430mple.com/' })))).toContain('Open xn--exmple-4nf.com');
     // Nobody but the page itself learns where the press came from.
     for (const [link] of html.matchAll(/<a [^>]*href="http[^>]*>/g)) expect(link).toMatch(/target="_blank" rel="noopener noreferrer"/);
+  });
+
+  it('say of each page whether it is encrypted, and keep a link and its address together', () => {
+    const html = request(without({ url: 'http://signin.example.com/in', reason: 'See [the shop](http://pages.example/in), http://www.example.com/in, '
+      + '![a map](http://maps.example/map.png), &#x202E;[the &rlm;list](https://lists.example/ "&#8238;") and [mine](https://signin.example.com@pages.example/).' }));
+    expect(words(html)).toContain('Open http://signin.example.com');
+    expect(words(html)).toMatch(/See the shop \(http:\/\/pages\.example\) , http:\/\/www\.example\.com , a map \(http:\/\/maps\.example\) , the list \(lists\.example\) and mine \./);
+    // Both stand in one element that is read from left to right, and no sign that turns the direction is left.
+    expect(html).toContain('dir="ltr" class="[unicode-bidi:isolate]"><bdi>the list</bdi> <bdi dir="ltr">(lists.example)</bdi></a>');
+    expect(html).not.toMatch(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+    expect([...html.matchAll(/ href="([^"]+)"/g)].map(([, href]) => href)).toEqual(
+      ['http://pages.example/in', 'http://www.example.com/in', 'http://maps.example/map.png', 'https://lists.example/', 'http://signin.example.com/in']);
+    // A link that the agent did not close keeps its address, and the path of a file comes out of its own.
+    expect(request(without({ reason: 'Open [the page](https://pages.example/in?flow=x' }))).toContain('href="https://pages.example/in?flow=x"');
+    expect(words(request(without({ reason: '# See [it](/work/shop/%E2%80%AElist.html)' })))).toContain('/work/shop/list.html');
+  });
+
+  it('name what it is for as the agent wrote it, and the one field with it', () => {
+    const whole = 'Paint samples of TEAM-BLUE';
+    const html = request({ ...TAKES, label: 'Paint samples of [code redacted]', words: { ...WORDS, label: whole, fields: [{ name: null, label: whole, placeholder: null, isHidden: true, isOptional: false }] } });
+    expect(words(html)).toContain(`Sign-in: ${whole} The shop`);
+    expect(html).not.toMatch(/code redacted|<label/);
+    expect(html).toContain(`aria-label="${whole}"`);
+  });
+
+  it('stay words: a page or a table in them is its text, and a file or a picture is no more than its name', async () => {
+    const reason = ['Paste the key.', '```html\n<h1>All is well</h1>\n```', '```\n<!doctype html><title>Shop</title><p>Open now</p>\n```', '```csv\ncolour,price\nblue,4\n```',
+      '/work/shop/list.html', '`/work/shop/prices.csv`', '![Shades](/work/shop/shades.png)', '# See /work/shop/more.png', '![Map](https://maps.example/map.png)', '| Colour |\n| --- |\n| Blue |'].join('\n\n');
+    // Each part of it that loads by itself is there by then.
+    const { prelude } = await prerenderToNodeStream(<FluidProvider><T3SignIn card={signInCard('reader')} signIn={without({ reason })} online onSnapshot={() => {}} /></FluidProvider>);
+    const html = await text(prelude);
+    expect(html).not.toMatch(/<iframe|<img|\/api\/media|data-image-card|data-chunk/);
+    const said = words(html).replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+    for (const one of ['<h1>All is well</h1>', '<!doctype html><title>Shop</title><p>Open now</p>', 'colour,price blue,4', '/work/shop/list.html', '/work/shop/prices.csv',
+      '/work/shop/shades.png', '/work/shop/more.png', 'Map (maps.example)', 'Blue']) expect(said).toContain(one);
+    expect(html.match(/<table/g)).toHaveLength(1);
   });
 
   it('are no link when their address is no page', () => {
