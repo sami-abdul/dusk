@@ -25,6 +25,8 @@ import { PageAlerts, type Asked } from './page-alerts.js';
 export const ALERT_CONTACT = brandLink('source') ?? brandLink('website') ?? 'mailto:alerts@example.com';
 /** How long a push service may take over one alert. */
 const SEND_TIMEOUT_MS = 10_000;
+/** How long the server waits for the push services when it stops. */
+const STOP_WAITS_MS = 2_000;
 /**
  * Google does not know a browser yet in the first seconds after it signed up, and says that it is gone.
  * So that answer counts only for a browser that signed up longer ago than this.
@@ -249,6 +251,9 @@ export class PushService {
   private readonly daysAlertSince: string;
   /** When an earlier version last looked, or null without one, and its cards that nobody had been told of yet, such as in the quiet hours. */
   private readonly before: { lookedAt: string | null; untold: string[] };
+  /** What the push services are asked now, until the answers are noted. */
+  private readonly going = new Set<Promise<void>>();
+  private isStopped = false;
   /** The open pages, which hear of a card first. */
   readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
 
@@ -474,8 +479,12 @@ export class PushService {
     this.store.markPushSent(pushKey(card), card.id);
   }
 
-  /** Whether a card still asks what it asked when it was read, for the same day. One that is made anew for each page is not in the store. */
+  /**
+   * Whether a card still asks what it asked when it was read, for the same day. One that is made anew for each page is not in the store.
+   * Once the server stops nobody is told any more, also not by a page, and the next start alerts for it.
+   */
   private stillWaits({ id, askCreatedAt, day }: Asked): boolean {
+    if (this.isStopped) return false;
     const now = this.store.getCardById(id);
     if (!now) return true;
     const asks = askDay(now, Date.now(), this.quietHours());
@@ -596,7 +605,7 @@ export class PushService {
     // with a later sync, also if that changes while this one waits.
     const reachedNobody = !this.reachesSomebody(cards);
     await this.recheck();
-    if (reachedNobody || !this.reachesSomebody(cards)) return false;
+    if (this.isStopped || reachedNobody || !this.reachesSomebody(cards)) return false;
 
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. Only one of them gets the claim.
@@ -604,32 +613,56 @@ export class PushService {
       const claim = this.store.claimPush(one.keys, one.id);
       return claim ? [{ one, claim }] : [];
     });
-    let told: readonly News[] = [];
+    const untold = new Set(claims);
+    /** Notes it at the first one who heard, since the server can stop while another push service takes its time. */
+    const heard = (told: readonly News[]) => {
+      // A note that cannot be written holds up nothing else, and is not tried again and again with an alert each time.
+      const now = claims.filter((claimed) => told.includes(claimed.one) && untold.delete(claimed));
+      for (const { claim } of now) this.store.settlePush(claim, true);
+    };
     try {
-      if (claims[0]?.one === cards[0]) told = await this.tell(claims.map(({ one }) => one), !isQuietAt(this.quietHours(), nowDate));
+      if (claims[0]?.one === cards[0]) await this.tell(claims.map(({ one }) => one), !isQuietAt(this.quietHours(), nowDate), heard);
     } finally {
-      // What nobody heard of goes with a later pass. It is given back first, so that a note that cannot be written holds up none of it.
-      for (const { one, claim } of claims) if (!told.includes(one)) this.store.settlePush(claim, false);
-      for (const { one, claim } of claims) if (told.includes(one)) this.store.settlePush(claim, true);
+      // What nobody heard of goes with a later pass.
+      for (const { claim } of untold) this.store.settlePush(claim, false);
     }
-    return told.length > 0;
+    return untold.size < claims.length;
   }
 
-  /** Tells the open pages and the browsers of these cards. Returns the ones that somebody heard of. */
-  private async tell(cards: readonly News[], mayRing: boolean): Promise<readonly News[]> {
+  /** Tells the open pages and the browsers of these cards, and says which ones somebody `heard` of. */
+  private async tell(cards: readonly News[], mayRing: boolean, heard: (told: readonly News[]) => void): Promise<void> {
     const pages = await this.openPages.tell(cards, mayRing);
     // Somebody can deal with a card while the pages answer.
     const due = cards.filter((one) => this.stillWaits(one));
-    if (due.length === 0) return [];
+    if (due.length === 0) return;
     const subs = this.browsersFor(...due);
-    const outcomes = await Promise.all(subs.filter(({ endpoint }) => !pages.inUse.has(endpoint)).map(async (sub) => {
+    const sent = Promise.all(subs.filter(({ endpoint }) => !pages.inUse.has(endpoint)).map(async (sub) => {
       const rings = sub.sound && mayRing && this.openPages.takesTurn(sub.endpoint, due);
       const outcome = await this.deliver(sub, this.alertFor(due, !rings));
-      if (rings && outcome !== 'sent') this.openPages.givesTurnBack(sub.endpoint, due);
-      return outcome;
+      if (outcome === 'sent') heard(due);
+      else if (rings) this.openPages.givesTurnBack(sub.endpoint, due);
     }));
-    const reached = outcomes.includes('sent') || pages.inUse.size > 0 || (subs.length === 0 && pages.answered);
-    return reached ? due : [];
+    // It never fails, since nobody may be waiting for it.
+    const noted: Promise<void> = sent.then(() => {}, () => {}).finally(() => this.going.delete(noted));
+    this.going.add(noted);
+    if (pages.inUse.size > 0 || (subs.length === 0 && pages.answered)) heard(due);
+    await sent;
+  }
+
+  /** The server stops, and no alert starts any more. */
+  stop(): void {
+    this.isStopped = true;
+  }
+
+  /**
+   * Waits until the push services have answered and that is noted. Without the note the next start alerts for the same ask again.
+   * One that does not answer holds up nothing for longer than `STOP_WAITS_MS`.
+   */
+  async settled(): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<void>((done) => { timer = setTimeout(done, STOP_WAITS_MS); });
+    await Promise.race([Promise.all(this.going), late]);
+    clearTimeout(timer);
   }
 
   /** What a browser is sent. `silent` is always named: Safari on a Mac rings only when it is told not to be, and others ring when it is left out. */

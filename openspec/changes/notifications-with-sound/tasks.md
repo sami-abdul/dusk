@@ -9,6 +9,7 @@
 - [x] 2.2 The system's notification goes to the browsers that are left, silent unless the choice and the hour say otherwise
 - [x] 2.3 What a person did themself is no news
 - [x] 2.4 An alert that is on its way when the server stops goes out after its next start
+- [x] 2.5 One that a push service takes while the server stops is noted, so that the next start sends no second one
 
 ## 3. The browser
 

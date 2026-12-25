@@ -6446,6 +6446,7 @@ export async function createApp(opts?: {
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
     outgoing.stop();
+    push.stop?.();
     answers.close();
     asks.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
@@ -6468,7 +6469,7 @@ export async function createApp(opts?: {
   app.addHook('onClose', async () => {
     automation.close();
     await scheduledRun;
-    await outgoing.settled();
+    await Promise.all([outgoing.settled(), push.settled?.()]);
     await sync.close();
     await connectorRuntime.signIn.sessions.close();
     voice.close();

@@ -107,6 +107,19 @@ describe('open pages', () => {
     expect(sent.map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
   });
 
+  it('do nothing with a card when the server stops before all of them have answered, and the next start alerts for it', async () => {
+    signUp(PHONE);
+    open = [{ browser: LAPTOP, inUse: true, sound: 'ready' }, { asleep: true }];
+    const card = cardOf('a');
+    store.upsertCard(card);
+    const done = push.notifyForCard(card);
+    await vi.advanceTimersByTimeAsync(1_000);
+    push.stop();
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect([await done, told[0].verdicts, sent]).toEqual([false, [{ due: [], sound: null, notified: false }], []]);
+    expect(push.wouldNotify(card)).toBe(true);
+  });
+
   it('hear whether a notification comes in their browser: none of a card from before it was signed up, nor where the last one was refused', async () => {
     const before = cardOf('before');
     signUp(PHONE);
@@ -396,6 +409,34 @@ describe('a running copy', () => {
     // This time it arrived.
     await startAgain();
     expect(server.push.wouldNotify(server.store.getCardById('a')!)).toBe(false);
+  });
+
+  it('notes what the first browser hears of while it stops, so the next start sends no second alert', async () => {
+    const startAgain = async () => {
+      await server.app.close();
+      server = await start(path.join(dir, 'inbox.sqlite'));
+    };
+    await startAgain();
+    for (const browser of [LAPTOP, PHONE]) await signUp(browser);
+    file('a');
+    // One push service takes a moment, and the other never answers.
+    vi.mocked(webpush.sendNotification).mockImplementationOnce(() => new Promise((done) => setTimeout(done, 200, took)))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    await server.sync.syncNow();
+    await vi.waitFor(() => expect(alerted()).toEqual(['a', 'a']));
+    await startAgain();
+    await server.sync.syncNow();
+    expect(server.push.wouldNotify(server.store.getCardById('a')!)).toBe(false);
+    expect(alerted()).toHaveLength(2);
+  });
+
+  it('starts no alert once it stops', async () => {
+    await signUp(LAPTOP);
+    file('a');
+    server.push.stop();
+    await server.sync.syncNow();
+    await new Promise((done) => setTimeout(done, 100));
+    expect(alerted()).toEqual([]);
   });
 
   it('does not alert for what the person raised or brought back themself', async () => {
