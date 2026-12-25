@@ -1,4 +1,3 @@
-import { READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import { hashReplyText } from '../collectors/t3.js';
 import { holdsDraft, judgeDraft, type CheckedDraft, type DraftCheck, type LaterMessage } from '../collectors/thread-drafts.js';
 import { asBegun, emptyEvidence, isTakenBack, noteRead, takenBackBy, time, type MessageMark, type ThreadEvidence } from './asks.js';
@@ -76,20 +75,7 @@ export class ThreadRead {
     });
     const { archivedAt, deletedAt } = this.live.thread ?? {};
     const live = stands(source ?? { id: sourceMessageId ?? '', runId: null, writtenAt: createdAt });
-    // Earlier progress messages keep text: null in ThreadEvidence; read their live text from this projection when present,
-    // and treat scrolled-out progress messages for draft_read_ as out of sight rather than empty.
-    const liveSource = source && source.text === null
-      ? this.live.messages.find((m) => m.id === source.id)
-      : undefined;
-    const sourceWords = !source
-      ? null
-      : source.text !== null
-        ? wordsOf(source)
-        : liveSource
-          ? { text: liveSource.text, drafts: source.drafts }
-          : draft.id?.startsWith(READ_DRAFT_PREFIX)
-            ? null
-            : wordsOf(source);
-    return judgeDraft(draft, { words: sourceWords, live: live && !archivedAt && !deletedAt }, rows.reverse());
+    // Out of sight, nobody knows its words. A message that is there and has none of the agent's drafts lost this one.
+    return judgeDraft(draft, { words: source ? wordsOf(source) : null, live: live && !archivedAt && !deletedAt }, rows.reverse());
   }
 }
