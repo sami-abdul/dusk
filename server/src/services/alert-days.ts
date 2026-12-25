@@ -20,7 +20,9 @@ export interface AskDay {
   names: string;
   /** When that alert goes out, in milliseconds. */
   alertsAt: number;
-  /** It is still to come, so the ask alerts then and not before. */
+  /** The day is not here yet. */
+  isLater: boolean;
+  /** The alert is still to come, so the ask alerts then and not before. */
   waits: boolean;
   /** The quiet hours would hold that alert until the deadline is near. So the ask alerts as it comes. */
   isLate: boolean;
@@ -55,15 +57,18 @@ export function askDay(card: InboxCard, now: number, quietHours: QuietHoursConfi
   const { heading, item, asksNow } = whenCardNeeded(askedForItsDay(card, now), now, personTimeZone() ?? undefined);
   if (!item || item.isNow) return null;
   const { atMs, day, is } = item;
-  if (is === 'from' && atMs !== null) return { names: new Date(atMs).toISOString(), alertsAt: atMs, waits: atMs > now && !asksNow, isLate: false };
+  if (is === 'from' && atMs !== null) {
+    const isLater = atMs > now && !asksNow;
+    return { names: new Date(atMs).toISOString(), alertsAt: atMs, isLater, waits: isLater, isLate: false };
+  }
   const clock = (time: string, days = 0) => momentOf(Date.parse(`${day.iso}T${time}:00Z`) + days * DAY_MS);
   const isLater = heading.standing === 'later';
   const morning = clock(DAY_BEGINS);
-  if (atMs === null) return { names: day.iso, alertsAt: morning, waits: isLater, isLate: false };
+  if (atMs === null) return { names: day.iso, alertsAt: morning, isLater, waits: isLater, isLate: false };
   const lastCall = atMs - NOTICE_MS;
   const isHeld = (time: number) => card.priority !== 'urgent' && isQuietAt(quietHours, new Date(time));
   const isEarly = atMs < clock(EARLY_UNTIL) || (isHeld(morning) && isHeld(lastCall));
   const alertsAt = isEarly ? clock(EVENING, -1) : morning;
   const isLate = isHeld(alertsAt) && isHeld(lastCall);
-  return { names: day.iso, alertsAt, waits: isLater && alertsAt > now && !isLate, isLate };
+  return { names: day.iso, alertsAt, isLater, waits: isLater && alertsAt > now && !isLate, isLate };
 }

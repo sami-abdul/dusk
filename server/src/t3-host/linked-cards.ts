@@ -406,7 +406,9 @@ export class LinkedCards {
       const gaveWay = before.resolutionNote === 'superseded_in_t3' || before.resolutionNote === ASKED_AGAIN;
       if (!gaveWay && !(before.status === 'open' && card.fingerprint === nextInLine)) return false;
       if (before.kind === 'plain') return isInPassing(ask) && asksAllOf(words.items, card.items);
-      return asksInPassing(card) && goesOnWith(words, before.content, asksInPassing(words)) && !this.read(before)?.keepsOpen;
+      // A question in plain words says nothing of the other points of a report, so both have a card then.
+      const goesOn = ask.kind === 'plain' ? asksAllOf(words.items, card.items) : goesOnWith(words, before.content, asksInPassing(words));
+      return asksInPassing(card) && goesOn && !this.read(before)?.keepsOpen;
     };
     return (cards ?? this.store.listThreadCards(this.threadOf(ask), 'waiting'))
       .filter((card) => (card.status === 'open' || card.status === 'snoozed') && (card.id === own?.id || isTaken(card)))

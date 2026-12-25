@@ -430,10 +430,13 @@ export class PushService {
     // A computer can sleep from the move on until that day, before a look at the cards noted that this one waits.
     const isMovedTo = ({ day: date, at, movedAt }: (typeof moves)[number]) =>
       (date === day!.names || (at !== null && Date.parse(at) === Date.parse(day!.names))) && Date.parse(movedAt) < day!.alertsAt;
-    // Nor may anybody have looked at one that came for a later day while the server was off.
+    // Nor may anybody have looked at one that came for a later day while the server was off. What an agent asks in passing is silent as
+    // it comes, so there the alert for a later day also goes out when that was due before the ask came.
+    const inPassing = goesOn(card);
+    const asked = Date.parse(card.askCreatedAt);
     const cameBefore = () => {
-      const then = asks.some(isTaken) || moves.length > 0 ? null : askDay(card, Date.parse(card.askCreatedAt), this.quietHours());
-      return Boolean(then?.waits) && then!.names === day!.names;
+      const then = asks.some(isTaken) || moves.length > 0 ? null : askDay(card, asked, this.quietHours());
+      return Boolean(inPassing ? then?.isLater : then?.waits) && then!.names === day!.names;
     };
     // What the person opened again or gave another day themself is no news to them. A later question on the same card is.
     const isKnownSince = (time: number) => [card.reopenedAt ?? '', ...moves.map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= time);
@@ -441,14 +444,16 @@ export class PushService {
     const sinceUpdate = Math.max(Date.parse(this.daysAlertSince), this.isFoundLate(card) ? Date.parse(this.before.lookedAt!) : 0);
     const wasMissed = () => day!.alertsAt >= sinceUpdate && (moves.some(isMovedTo) || cameBefore());
     if (day && (asks.some((key) => isTaken(waitsKey(day.names, key))) || wasMissed())) {
-      if (day.alertsAt <= nowDate.getTime()) {
-        if (days.some(isTaken) || isKnownSince(day.alertsAt)) return null;
-        const since = new Date(day.alertsAt).toISOString();
-        return { ...askedForItsDay(card, nowDate.getTime()), askCreatedAt: since, day: day.names, keys: [...days, ...asks.filter((key) => !isTaken(key))] };
+      const isDue = day.alertsAt <= nowDate.getTime();
+      if (isDue || (inPassing && day.isLate)) {
+        const since = Math.max(isDue ? day.alertsAt : 0, asked);
+        if (days.some(isTaken) || isKnownSince(since)) return null;
+        return { ...askedForItsDay(card, nowDate.getTime()), askCreatedAt: new Date(since).toISOString(), day: day.names,
+          keys: [...days, ...asks.filter((key) => !isTaken(key))] };
       }
       if (!day.isLate) return null;
     }
-    if (isKnownSince(Date.parse(card.askCreatedAt)) || this.isFoundLate(card)) return null;
+    if (isKnownSince(asked) || this.isFoundLate(card)) return null;
     // One that tells of itself because its day would be too late says nothing more on that day.
     return asks.some(isTaken) ? null : { ...card, keys: day?.isLate ? [...asks, ...days] : asks };
   }

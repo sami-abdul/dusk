@@ -120,6 +120,20 @@ describe('an ask for a later day', () => {
       expect([await look(), await look(`${TUESDAY}T20:00:00Z`)]).toEqual([[], []]);
     });
 
+    it.each<[string, string, QuietHoursConfig]>([
+      ['was due an hour before it came', '19:00', NEVER],
+      ['was due then, and the quiet hours hold this one until the morning', '23:00', NIGHT],
+      ['would be held by the quiet hours until it is too late', '15:00', { ...NIGHT, start: '17:00' }],
+    ])('alerts once for tomorrow at 08:00 when the alert for that %s', async (_what, at, hours) => {
+      quietHours = hours;
+      vi.setSystemTime(new Date(`2026-12-28T${at}:00Z`));
+      asks('RUNNING', [[COLOUR, null], [LIST, on(TUESDAY, '08:00')]]);
+      const told = (when: string) => [`New site: ${LIST}: Needed ${when} 08:00. ${LIST}`];
+      expect([await look(), await look(`${TUESDAY}T08:00:00Z`)]).toEqual(at === '23:00' ? [[], told('today,')] : [told('tomorrow by'), []]);
+      startAgain();
+      expect([await look(), await look(`${TUESDAY}T12:00:00Z`)]).toEqual([[], []]);
+    });
+
     it.each<[string, string[], string[]]>([['RUNNING', [`New site: ${SIGN_IN}: ${SIGN_IN}`], []], ['DONE', [], DUE]])(
       'alerts for a sign-in beside it under %s as any card does that asks for now and for later', async (state, first, then) => {
         asks(state, [[LIST, on(TUESDAY)], [SIGN_IN, null]], { kind: 'auth_grant' });

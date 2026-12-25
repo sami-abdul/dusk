@@ -47,6 +47,7 @@ Wishes from before the first start with the rule for `DONE` are not shown, so th
 - **A draft that waits for a yes.** Section 13 says what takes its place.
 - **What T3 itself asks, and a failed run without a point.** Such a failure takes only the place of another one.
 - **A question in plain words**, by the rules of section 12.
+- **Any question, while the newer one shows no card**: the person had dismissed the same words or has them in Later, or a rule of theirs hides them. The agent would wait otherwise, and nothing on the list would say so. This holds on this computer. Over the link the older question still gives way.
 
 A question takes the place only of what was asked before it. When the newest message is deleted in T3 its card closes, and the question that had given way to it stays closed. Its line in Recent activity brings it back.
 
@@ -71,7 +72,7 @@ The day that a plan read for a point goes on with the point to the next report, 
 ### 6. Alerts
 As it comes, a card under `RUNNING` alerts only for a sign-in or a grant, whatever priority a rule gives it. A new sign-in on a card that was already there alerts as well. The alert names the sign-in, also when another point stands first, because the agent waits for nothing else. Rejected: the sign-in as the heading of the card, because an answer quotes that heading. A card under `DONE` is silent as it comes. A `NEEDS YOU` that takes over a report's card alerts like any other.
 
-On the day that such a question names it alerts once, by the rules of `alert-on-its-day`. The other points of a report did not alert, so they say nothing then either, and the alert names what has come to its day. Rejected: silence on that day too, because a person who sees "by Tuesday" on Friday counts on hearing of it. A report with a sign-in alerts for that at once, and like any card that asks for something now it does not alert again. A day from before the update stays silent when only the update found the question.
+On the day that such a question names it alerts once, by the rules of `alert-on-its-day`. The other points of a report did not alert, so they say nothing then either, and the alert names what has come to its day. What comes in the evening for 08:00 tomorrow is too late for that, so it alerts as it comes. What comes on its own day stays silent. Rejected: silence on that day too, because a person who sees "by Tuesday" on Friday counts on hearing of it. A report with a sign-in alerts for that at once, and like any card that asks for something now it does not alert again. A day from before the update stays silent when only the update found the question.
 
 The first start with this version finds asks that earlier ones could not read, such as the list below an empty line, and they can be days old. They alert nobody. What an earlier version last read tells them from an ask that came while the app was off for the update, which is news. A card that was there and had yet to alert, such as at the end of the quiet hours, still does. Rejected: holding back only what stands under `RUNNING`, because the old lists under `NEEDS YOU` would then all alert at once.
 
@@ -105,7 +106,7 @@ The page compares them with the card's decisions. It leaves them out only when e
 A list below `Default:` starts with its own numbers. Before, Markdown went on counting from the list above it.
 
 ### 12. A question in plain words on the same thread
-Only the connection to T3 reads those. The agent stopped for such a question, so what it asks without stopping never stands in front of it, and both have a card. "Yes" typed in T3 is for the one it stopped for.
+Only the connection to T3 reads those. The agent stopped for such a question, so what it asks without stopping never stands in front of it, and both have a card. The question takes the card of a report only when it asks every point there, or the others would be gone. "Yes" typed in T3 is for the one it stopped for.
 
 A report that asks something takes the question's place, because it says what is open now. A `DONE` with a wish takes only the place of a question from its own run. Rejected: of any question, as a `NEEDS YOU` does, because a schedule or another agent can lead to that `DONE`. The question would be gone without an answer, and the quiet wish would be all that is left. When a report or a wish asks what the question asked, the question's card goes on with it. Rejected: a new card, because it would lose the snooze, and the link in the alert would lead to a closed card.
 

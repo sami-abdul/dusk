@@ -1076,6 +1076,24 @@ describe('A question in plain words and what the agent asks without stopping for
       expect((await d.feed()).cards.map(({ items, priority: now }) => [items[0].ask, now])).toEqual([[LOGO, 'normal']]), { timeout: 5000 });
   });
 
+  it('has a card beside a report that asks it and more, so that nothing of the report goes', async () => {
+    const t3 = await anotherMachine();
+    const report: Run = { says: [LINES('RUNNING', SUMMARY, LOGO)] };
+    hold(t3, ran('page', 'New start page', report));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    hold(t3, ran('page', 'New start page', report, { by, says: [QUESTION] }));
+    t3.drop();
+    await open(d, 'page', 'page');
+    await later();
+    expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'open' });
+    expect((await d.feed()).cards.map(({ items }) => items.map((item) => item.ask)).sort((a, b) => a.length - b.length)).toEqual([[SUMMARY], [SUMMARY, LOGO]]);
+    // The next report says what is open now.
+    hold(t3, ran('page', 'New start page', report, { by, says: [QUESTION] }, { by, says: [LINES('RUNNING', SUMMARY, LOGO)] }));
+    t3.drop();
+    await open(d, 'page');
+  });
+
   it.each<[string, Run[], (string | null)[]]>([
     ['after it', [ASKED, { by, says: [LINES('DONE', SUMMARY)] }], []],
     ['before it', [{ says: [LINES('DONE', SUMMARY)] }, { by, says: [QUESTION] }], ['page-1-1']],

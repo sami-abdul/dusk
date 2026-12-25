@@ -173,6 +173,16 @@ describe('the card of a report', () => {
     expect(asks(planAsk(first, [stored(first, { items: [first.items[1]] })], talk([agent(first)])))).toEqual([DAY, LIST]);
   });
 
+  it('leaves out for good what was dealt with, also beside a point that says the same and one word more', () => {
+    const message = found('m2', 'RUNNING', 'Approve the production deploy.', 'Approve the production deploy rollback.');
+    const [, more] = message.items;
+    // Another version may have taken other words from the message.
+    for (const its of [more, { ...more, ask: 'The production deploy rollback: approve it.' }]) {
+      const card = stored(message, { items: [its], metadata: { ...message.metadata, reportedAt: AT } });
+      expect(asks(planAsk(message, [card], talk([agent(message)])))).toEqual([more.ask]);
+    }
+  });
+
   it('comes back when its thread had closed it', () => {
     for (const note of ['superseded_in_t3', 'answered_in_t3']) {
       const card = done(first, note);
@@ -276,6 +286,12 @@ describe('what the person dealt with', () => {
     expect(asks(planAsk(third, [moved], talk([...turns, agent(third, 'r1')], { [card.id]: 1 }), [moved]))).toEqual([LIST]);
     // The next run had the answer and asks all the same.
     expect(asks(planAsk(third, [moved], talk([...turns, agent(third, 'r3')], { [card.id]: 1 }), [moved]))).toEqual([DAY, LIST]);
+  });
+
+  it('stays away as well when the answer went out on a second try, which keeps the time of the first', () => {
+    const card = stored(first, { metadata: { ...first.metadata, ...answers('m1', { 0: [first.items[0], '2026-12-01T08:00:09.000Z'] }) } });
+    const turns = [agent(first, 'r1'), person('p1', 'r2'), agent(next, 'r1')];
+    expect(asks(planAsk(next, [card], talk(turns, { [card.id]: 1 }), [card]))).toEqual([LIST_AGAIN]);
   });
 
   it('closes the card when nothing else is left on it', () => {

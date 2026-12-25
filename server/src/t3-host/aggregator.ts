@@ -779,7 +779,8 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
   // What the agent went on after before a person first connected this machine is old, and closes by the old rule.
   const { doneRuleFrom = Infinity } = state.evidence;
   const connectedAt = time(adapter.host.firstAddedAt ?? adapter.host.addedAt);
-  const question = openPlainAsk({ ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, connectedAt) });
+  const since = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, connectedAt) };
+  const question = openPlainAsk(since);
   if (question?.plain) {
     const { ask: summary, offer } = question.plain;
     asks.push(make('plain', question.id, question.finishedAt, {
@@ -792,7 +793,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
     return make(mark.passing!, mark.id, mark.finishedAt, { cardKind: 'decision', summary: items[0].ask, body: mark.text!, items,
       priority: mark.passing === 'report' ? 'normal' : 'low', ...wrote(mark) });
   };
-  const passing = openInPassing(state.evidence, (mark) => weigh(inPassing(mark)));
+  const passing = openInPassing(since, (mark) => weigh(inPassing(mark)));
   const waitsBefore = closing && saysNothingNew(closing.closing) && [question, ...passing].some((mark) => mark && mark.at < closing.at);
   return [...asks.filter(({ askId }) => !waitsBefore || askId !== closing.id), ...passing.map(inPassing)];
 }

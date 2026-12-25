@@ -182,6 +182,16 @@ describe('a DONE closes only the card it answers, on a linked machine too', { ti
     expect(cardOf(again, size).status).toBe('open');
   });
 
+  it('shows what a report asks although such an old question, which has no card, asked the same', async () => {
+    const { t3, inbox } = await studio({ addedAt: at(5), before: (one) => { one.otherAgent('Go on.'); one.agent(DONE); one.goesOn(4); } });
+    await looks(t3, inbox);
+    expect(await inbox.linked()).toEqual([]);
+    const report = t3.agent(`Still at it.\n\n${block('RUNNING', COLOUR)}`);
+    await inbox.shows(COLOUR);
+    await looks(t3, inbox);
+    expect(cardOf(inbox, report)).toMatchObject({ status: 'open', metadata: { closingState: 'RUNNING' } });
+  });
+
   it('shows a later run that fails beside the question, and keeps the question when that is answered', async () => {
     const { t3, inbox } = await studio();
     await inbox.shows(COLOUR);

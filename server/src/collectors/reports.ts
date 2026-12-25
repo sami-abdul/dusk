@@ -292,6 +292,9 @@ function nearness(newer: NeedsOperatorItem, older: NeedsOperatorItem): number {
   return share >= 1 / 3 ? share : 0;
 }
 
+/** The same question of the same message. Another version may take other words from it. */
+const sameIn = (item: NeedsOperatorItem, its: NeedsOperatorItem) => (hashDecisionItem(item) === hashDecisionItem(its) ? 2 : likeness(item, its));
+
 /** What became of each older question among the newer ones, the most alike first. Null for one that is gone. */
 function partners(older: readonly (NeedsOperatorItem | null)[], newer: readonly NeedsOperatorItem[],
   score: (newer: NeedsOperatorItem, older: NeedsOperatorItem) => number): (NeedsOperatorItem | null)[] {
@@ -362,8 +365,9 @@ function dealtWithBy(found: NewCard, its: readonly InboxCard[], cards: readonly 
     now = partners(now, found.items, sameness);
     points.forEach(({ item, answeredAt, said: messageId }, i) => {
       const isOpen = fate === 'open' && !answeredAt;
-      // An answer goes out right after the time that the card keeps for it.
-      const answer = answeredAt ? said.get(card.id)?.find(({ sentAt }) => sentAt >= answeredAt) : undefined;
+      // An answer goes out right after the time that the card keeps for it. One that went out on a second try has the time of the first.
+      const sent = answeredAt ? said.get(card.id) : undefined;
+      const answer = sent?.find(({ sentAt }) => sentAt >= answeredAt!) ?? sent?.at(-1);
       const keeps = answeredAt ? !hadRead(turns, answer?.at ?? -1, at) : isOpen ? !its.includes(card) : fate === 'put away';
       for (const one of new Set([now[i], ...(isOpen || answeredAt ? found.items.filter((other) => sameness(other, item) > 0) : [])])) {
         // Whoever dealt with a question did not deal with more than it asked. While it is open, the person still gets there.
@@ -448,7 +452,9 @@ export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk,
     const isLeftOut = shown.metadata.reportedAt === undefined && shown.status !== 'hidden' && !showedAll(shown.items, found.items);
     if (isShut(shown) && !isLeftOut) return { items: [], ...without(shown) };
     const elsewhere = isLeftOut ? dealtWithBy(found, [shown, ...takes], cards.filter((card) => card !== shown), talk) : [];
-    const kept = found.items.filter((item, i) => shown.items.some((its) => repeats(item, its)) || (isLeftOut && !elsewhere[i]));
+    // Each point there is one of the message, so what was left out stays out, however much another point is like it.
+    const stands = partners(shown.items, found.items, sameIn);
+    const kept = found.items.filter((item, i) => stands.includes(item) || (isLeftOut && !elsewhere[i]));
     // What a plan closed stays closed, also when it says there that the agent asked again: it had read that a newer card has it.
     const back = closedByThread(shown) !== null ||
       (!shown.metadata.closedByReading && ['superseded_in_t3', ASKED_AGAIN, IN_T3].includes(shown.resolutionNote ?? ''));

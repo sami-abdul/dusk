@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Tier-1 Filtered Web Push Notifications
-The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert as it comes only when it is a sign-in or a grant, and the alert SHALL name that one. An ask under `DONE` SHALL NOT alert as it comes. One that names a day SHALL alert on that day like any other, and the alert SHALL name it alone when others beside it name no day. An ask that an earlier version had read past without a card, or had put away because its thread had more than ten, SHALL NOT alert after the update. One of a linked machine that was away until the update SHALL alert when an earlier version would have shown it.
+The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert as it comes only when it is a sign-in or a grant, and the alert SHALL name that one. An ask under `DONE` SHALL NOT alert as it comes. One that names a day SHALL alert on that day like any other, and the alert SHALL name it alone when others beside it name no day. Where the alert for a later day would be too late by then, it SHALL alert as it comes. An ask that an earlier version had read past without a card, or had put away because its thread had more than ten, SHALL NOT alert after the update. One of a linked machine that was away until the update SHALL alert when an earlier version would have shown it.
 
 #### Scenario: Routine turn completion emits no push notification
 - **WHEN** a T3 thread completes a run with status `DONE` or `RUNNING` and no unresolved human blocker
@@ -18,6 +18,10 @@ The system SHALL manage local VAPID Web Push subscriptions and send push notific
 #### Scenario: What a report needs on a later day
 - **WHEN** an agent closes with `RUNNING` on Friday, asks for a colour, and below that for the price list by Tuesday
 - **THEN** nothing alerts on Friday or with the reports after it, and one alert on Tuesday at 09:00 names the price list
+
+#### Scenario: A report for early tomorrow
+- **WHEN** an agent asks under `RUNNING` at 19:00 for something by 08:00 tomorrow
+- **THEN** that alerts at once, and not again
 
 #### Scenario: A question gets urgent
 - **WHEN** an agent asks something under `RUNNING` and later asks the same under `NEEDS YOU`
@@ -57,7 +61,7 @@ A thread SHALL have at most one open question that its agent stopped for, the ne
 
 A question that gives way SHALL close with the reason that the agent asked again on a newer card. It SHALL keep its message and its points, and nothing SHALL alert. Recent activity SHALL say so in one line for each thread, with Undo.
 
-A card that the operator opened again, a card in Later, one with a point that the operator moved to another day, a draft that waits, what T3 itself asks, and a failed run that asks nothing SHALL stay beside a newer question. The one with a moved point SHALL give way once the agent stops for all that is open there, and to no report or wish. A card that is back from Later SHALL give way only to a question from after that time. A card opened again SHALL go on with the question that the agent stops for when that asks all of its points again. A question SHALL NOT take the place of one that was asked after it.
+A card that the operator opened again, a card in Later, one with a point that the operator moved to another day, a draft that waits, what T3 itself asks, and a failed run that asks nothing SHALL stay beside a newer question. The one with a moved point SHALL give way once the agent stops for all that is open there, and to no report or wish. A card that is back from Later SHALL give way only to a question from after that time. A card opened again SHALL go on with the question that the agent stops for when that asks all of its points again. A question SHALL NOT take the place of one that was asked after it. On this computer a question that shows no card SHALL NOT take the place of one that does: one in the words of a card that the operator had dismissed or has in Later, or one that a rule of theirs hides.
 
 #### Scenario: Twelve requests in a row
 - **WHEN** an agent ends twelve messages with `NEEDS YOU`, the first asking for "Merge 1" and the last for "Merge 12"
@@ -87,6 +91,10 @@ A card that the operator opened again, a card in Later, one with a point that th
 #### Scenario: A question in Later
 - **WHEN** the operator snoozed a question, the agent stops for something else, and then the time of the first is over
 - **THEN** both are open, until the agent asks something after that
+
+#### Scenario: Words that the operator had dismissed
+- **WHEN** the operator dismissed "Merge 12", the agent stops for the price list, and then once more for "Merge 12" in the same words
+- **THEN** the price list is still open and takes an answer
 
 #### Scenario: A point under another day
 - **WHEN** the operator moved a point of a question or of a report to Tuesday, the agent then asks something else, and its next report names the point again

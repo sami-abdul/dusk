@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { showNewestPutAway } from '../services/asked-again.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { pushKey } from '../services/push.js';
 import { lines, onALinkedMachine, onThisComputer, SIDES, talk, type Point, type Side } from './fixtures/both-sides.js';
@@ -298,6 +299,42 @@ describe('a card in Later', { timeout: 60_000 }, () => {
   });
 });
 
+describe.each([['on this computer', false], ['in the quick reading of this computer', true]])('a question that has no card, %s', { timeout: 60_000 }, (_where, quick) => {
+  happens(() => onThisComputer({ quick }));
+  const seen = () => asks(waiting().filter(({ status }) => status === 'open'));
+
+  it.each<[string, () => unknown]>([
+    ['the person had dismissed', () => side.dusk.store.updateCardStatus(only().id, 'hidden')],
+    ['they have in Later', () => snoozes(only())],
+    ['a rule of theirs hides', () => side.dusk.store.addRule({ ruleType: 'suppress', matchField: 'keyword', matchValue: 'merge 12', priorityOverride: null, reason: '', active: true })],
+  ])('takes no place of another when it comes in words that %s', async (_what, puts) => {
+    await stops(MERGE(12));
+    await puts();
+    await stops(LIST);
+    const said = activity().length;
+    await stops(MERGE(12));
+    expect(seen()).toEqual([[LIST]]);
+    await changesNothing();
+    expect(activity()).toHaveLength(said);
+    // Dusk looks at the thread once more before the answer goes out.
+    await decides(waiting().find(({ items }) => items[0].ask === LIST)!, LIST);
+    expect([side.sent().at(-1), seen()]).toEqual([expect.stringContaining('Yes, do it.'), []]);
+  });
+
+  it('leaves the card of a report as it was, and the next one that has a card does not', async () => {
+    await stops(MERGE(12));
+    side.dusk.store.updateCardStatus(only().id, 'hidden');
+    await reports([MERGE(12), LOGO]);
+    expect(seen()).toEqual([[LOGO]]);
+    await stops(MERGE(12));
+    expect(seen()).toEqual([[LOGO]]);
+    await changesNothing();
+    await stops(LOGO);
+    expect(seen()).toEqual([[LOGO]]);
+    expect(waiting().at(-1)!.metadata.closingState).toBe('NEEDS YOU');
+  });
+});
+
 describe('on this computer', { timeout: 60_000 }, () => {
   let here: Awaited<ReturnType<typeof onThisComputer>>;
   happens(async () => (here = await onThisComputer()));
@@ -337,6 +374,15 @@ describe('on this computer', { timeout: 60_000 }, () => {
     expect(asks()).toEqual([]);
     expect(ends().at(-1)).toEqual([MERGE(14), expect.stringMatching(new RegExp(`${note}|answered_in_t3`))]);
     await changesNothing();
+  });
+
+  it.each(['no_operator_action_needed', 'superseded_duplicate'])('opens the newest one put away beside a later card that asked nothing, and closed as %s', async (note) => {
+    for (let n = 1; n <= 12; n += 1) await stops(MERGE(n));
+    asBefore();
+    const later = all().at(-1)!;
+    here.dusk.store.updateCardStatus(later.id, 'done', { resolutionNote: note });
+    showNewestPutAway(here.dusk.store);
+    expect(asks(waiting()).at(-1)).toEqual([MERGE(11)]);
   });
 
   it('opens the newest one put away also when hundreds of messages came after it', async () => {

@@ -998,6 +998,7 @@ export class SyncEngine {
               answers: evalInput.answers,
               workspace: evalInput.workspace,
               waiting: evalInput.waiting,
+              rules: evalInput.rules,
               nameDrafts: draftNames(tid, (threadId) => this.store.threadDrafts(threadId)),
             });
           } catch (error) {

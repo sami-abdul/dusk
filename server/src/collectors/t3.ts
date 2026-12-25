@@ -2769,11 +2769,10 @@ const ASK_MARKERS = ['*Draft for*', '*NEEDS YOU*', '*FAILED*', '*DONE*', '*Needs
 
 /**
  * A message that may ask something of the person. Under RUNNING and DONE only the line says so, and most
- * of those say "none".
+ * of those say "none", "nothing" or "not needed".
  */
-const MAY_ASK_SQL = `(payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%'
-  OR (payload_json GLOB '*Needs operator*' AND payload_json NOT GLOB '*Needs operator: [Nn]o[nt]*'
-    AND payload_json NOT GLOB '*Needs operator:[*][*] [Nn]o[nt]*'))`;
+const MAY_ASK_SQL = `(payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%' OR (payload_json GLOB '*Needs operator*'${
+  ['', '[*][*]'].flatMap((mark) => ['none', 'not[h ]'].map((word) => ` AND payload_json NOT GLOB '*Needs operator:${mark} [Nn]${word.slice(1)}*'`)).join('')}))`;
 
 /** Leaves out T3's own threads for what agents hand on. They can be most of all threads, and nothing in them is an ask. */
 export const listedThreadSql = (id: string) => NON_ROOT_THREAD_PREFIXES.map((prefix) => `${id} NOT LIKE '${prefix}%'`).join(' AND ');
@@ -4372,6 +4371,8 @@ export interface CardMark {
   hadAll?: (items: readonly NeedsOperatorItem[]) => boolean;
   /** It was the card of what the agent asked in passing, which leaves out what another card asks. */
   isReport?: boolean;
+  /** The person dismissed it, or a rule of theirs hides it, so a later message in the same words has no card either. */
+  isHidden?: boolean;
 }
 
 /** A card that the person put to Later. Nothing that the agent asked up to `until` takes its place. */
@@ -4402,6 +4403,8 @@ export interface ThreadReadingRules {
   waiting?: readonly (PersonsWords & { own: boolean; sentFor?: string | null })[];
   /** Names the thread's drafts as this inbox keeps them. */
   nameDrafts?: NameDrafts;
+  /** The rules of the person that are active. A question that one hides takes no other's place. */
+  rules?: readonly PreferenceRule[];
 }
 
 export interface StoredCardForEval {
@@ -5517,10 +5520,28 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     card.cardId === ask.cardId || (card.askMessageId !== null && ask.mergedMessageIds.has(card.askMessageId)));
   /** Whether the person moved this ask, or an item of it, to another day. It waits for that day then, whatever the agent does until it asks anew. */
   const isPutOff = (ask: EvaluatedThreadAsk): boolean => answers?.isPutOff({ threadId, askMessageId: ask.messageId }) === true;
-  /** Whether a newer question leaves this one alone: the person opened it again, or had put it to Later until after that, or to another day. */
+  const cardOf = (said: ClosingAsk, { bodyText: text, messageId, createdAt }: EvaluatedThreadAsk) =>
+    closingCard(said, { threadId, threadTitle, threadLink: null, workspace, text, messageId, createdAt, buriedTurns: 0 });
+  /**
+   * Whether a question that the agent stopped for shows no card: the person dismissed the same words before, or has them in Later, or
+   * a rule hides it. It takes the place of nothing then, or the agent would wait and nothing in the list would say so.
+   */
+  const isUnseen = (ask: EvaluatedThreadAsk): boolean => {
+    if (isPassing(ask)) return false;
+    const isItsWords = (card: { fingerprint: string; askMessageId: string | null }) => card.fingerprint === ask.dedupKey && card.askMessageId !== ask.messageId;
+    const said = saidByIdx.get(ask.msgIdx);
+    return Boolean(args.cardMarks?.some((mark) => mark.isHidden && isItsWords(mark)) ||
+      args.laterCards?.some((card) => !(ask.createdAtMs > card.until) && isItsWords(card)) || (said && args.rules?.length &&
+        evaluateCardWithRules(cardOf(said, ask), [...args.rules]).status === 'hidden'));
+  };
+  /**
+   * Whether a newer question leaves this one alone: the person opened it again, or had put it to Later until after that, or to another
+   * day, or sees this one and not the newer one.
+   */
   const isKept = (ask: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean => {
     const later = laterCardOf(ask);
-    return ask.openedAtMs !== undefined || (later !== undefined && !(newer.createdAtMs > later.until)) || isPutOff(ask);
+    return ask.openedAtMs !== undefined || (later !== undefined && !(newer.createdAtMs > later.until)) || isPutOff(ask) ||
+      (isUnseen(newer) && !isUnseen(ask));
   };
   /** Whether a question stood when this one was asked. A card whose message is gone from T3 can be newer than all that is read here. */
   const stoodBefore = (ask: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean =>
@@ -5898,12 +5919,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const more = { finishedAt: messages[ask.msgIdx]?.msg_updated_at, said: closedWith(ask) };
     const said = saidByIdx.get(ask.msgIdx);
     if (said) {
-      return {
-        ...closingCard(said, {
-          threadId, threadTitle, threadLink: null, workspace, text: ask.bodyText, messageId: ask.messageId, createdAt: ask.createdAt, buriedTurns: 0,
-        }),
-        ...more,
-      };
+      return { ...cardOf(said, ask), ...more };
     }
     const card = storedCards?.find(({ id }) => id === ask.cardId);
     return {
@@ -6593,8 +6609,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const isBack = (ask: EvaluatedThreadAsk): boolean =>
       ask.openedAtMs !== undefined && !hasDraft(ask) && !isInPassing(asked) && asksAllOf(asked.items, ask.items);
     /** What is asked again here, in whatever words. It keeps its card, unless that is left alone. */
-    const before = others.filter((ask) => isBack(ask) || (isPassing(ask) && !isPutOff(ask) && (ask.dedupKey === passingKey || !isKept(ask, asked)) &&
-      goesOnWith(asked, ask, isPassing(asked))));
+    const before = isUnseen(asked) ? [] : others.filter((ask) => isBack(ask) || (isPassing(ask) && !isPutOff(ask) &&
+      (ask.dedupKey === passingKey || !isKept(ask, asked)) && goesOnWith(asked, ask, isPassing(asked))));
     const replaced = others.filter((ask) => !before.includes(ask) && givesWay(ask, asked));
     // What stays open and asks all of it already leaves no question that would need a card of its own.
     const asking = !isPassing(asked) ? [] : others.filter((ask) => !before.includes(ask) && !replaced.includes(ask) &&
@@ -8674,6 +8690,7 @@ async function readT3History(
       answers: options?.answers,
       workspace,
       waiting: wordsThatWait(apart.filter(({ reach }) => reach === 'waits'), dispatchedRepliesByThread.get(th.thread_id)),
+      rules: options?.rules,
     };
     const evalResult = await evaluateT3ThreadAsksAsync({
       threadId: th.thread_id,

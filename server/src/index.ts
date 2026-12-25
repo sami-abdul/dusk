@@ -1207,6 +1207,7 @@ export async function createApp(opts?: {
       laterCards: store.laterCards(card.threadId).get(card.threadId),
       answers,
       nameDrafts: draftNames(card.threadId, (threadId) => store.threadDrafts(threadId)),
+      rules: store.listRules(),
     };
     let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
     try {

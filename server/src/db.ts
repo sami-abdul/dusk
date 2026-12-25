@@ -99,6 +99,9 @@ const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWord
 
 /** How a card closed that was a double, or that seemed to the rules to ask nothing. It does not say that its ask had an answer. */
 const SAYS_NOTHING_OF_ASK = ['superseded_duplicate', 'no_operator_action_needed'];
+/** Whether a card closed that way. Where a plan had read it, it did say something. */
+export const saysNothingOfAsk = ({ status, resolutionNote, metadata }: Pick<InboxCard, 'status' | 'resolutionNote' | 'metadata'>): boolean =>
+  status === 'done' && SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') && !metadata.closedByReading;
 
 /** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
 function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>) {
@@ -1643,7 +1646,8 @@ export class Store {
       const its = { cardId: id, fingerprint, askMessageId, ...(SAYS_NOTHING_OF_ASK.includes(resolutionNote ?? '') && !isRead ? {} : { shows }) };
       const hadAll = (items: readonly NeedsOperatorItem[]) => showedAll(this.getCardById(id)?.items ?? [], items);
       if (reopenedAt) note(threadId, { ...its, at: reopenedAt, open: true });
-      note(threadId, { ...its, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', isReport, hadAll, ...(said ? { said } : {}) });
+      note(threadId, { ...its, at: closedAt, open: false, thisMessageOnly: resolutionNote === 'pr_closed', isHidden: status === 'hidden', isReport, hadAll,
+        ...(said ? { said } : {}) });
     }
     for (const card of [...this.listCards('open'), ...this.listCards('snoozed')]) {
       if (!card.threadId || !card.reopenedAt) continue;

@@ -1,6 +1,6 @@
 import { ASKED_AGAIN, cardCount } from '../activity.js';
 import { asksInPassing } from '../collectors/reports.js';
-import type { Store } from '../db.js';
+import { saysNothingOfAsk, type Store } from '../db.js';
 import type { CardStatus, InboxCard } from '../types.js';
 import { pushKey } from './push.js';
 
@@ -56,7 +56,7 @@ export function showNewestPutAway(store: Store): void {
     for (const { id: threadId } of threads) {
       const asked = store.listThreadCards(threadId).filter((card) => !card.metadata.t3RuntimeRequest);
       for (const card of asked.filter(({ resolutionNote }) => resolutionNote === PUT_AWAY)) {
-        const since = asked.filter((other) => askedAt(other) > askedAt(card) && takesPlaceOf(other, card));
+        const since = asked.filter((other) => askedAt(other) > askedAt(card) && takesPlaceOf(other, card) && !saysNothingOfAsk(other));
         if (since.length) store.countAsAskedAgain(card.id, since.reduce((a, b) => (askedAt(b) < askedAt(a) ? b : a)).askCreatedAt);
         else {
           store.updateCardStatus(card.id, 'open');
