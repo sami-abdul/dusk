@@ -130,9 +130,9 @@ describe('Send', () => {
   it('sends expectedItemHashes and expectedTextHash from raw source hashes when links were cleaned for display', async () => {
     const rawHash = 'a'.repeat(64);
     const cleaned = here({
-      body: 'Approve LFG-1?',
+      body: 'Approve NW-1?',
       items: [{
-        ask: 'Approve LFG-1?', defaultAction: 'Ship LFG-1', hasDefault: true, reversible: true,
+        ask: 'Approve NW-1?', defaultAction: 'Ship NW-1', hasDefault: true, reversible: true,
         deadlinePkt: null, sourceHash: '0123456789abcdef',
       }, { ...item('Which day?'), sourceHash: 'in these words', mark: 'of the question' }, { ...item('Who made it?'), sourceHash: 'in these words', mark: 'found', after: 0 }],
       metadata: { sourceTextHash: rawHash },
