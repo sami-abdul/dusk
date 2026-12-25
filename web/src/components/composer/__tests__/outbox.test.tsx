@@ -539,6 +539,8 @@ it('lets the person decide about what an earlier version of the page had not sen
     { id: 'opt-4', cardId: 'card-1', stopped: true, mayHaveArrived: true },
   ]);
   expect(outgoing()[1].at).toBeGreaterThan(outgoing()[0].at);
+  // Its time gives its place, and each says when the person pressed Send.
+  expect(outgoing().map(({ at, pressedAt = at }) => new Date(pressedAt).toISOString())).toEqual(Array(3).fill('2026-12-20T02:00:00.000Z'));
   expect(kept.has('command-inbox:outbox:v1')).toBe(false);
   await show(here({ items }));
   await edit(outgoing()[0]);

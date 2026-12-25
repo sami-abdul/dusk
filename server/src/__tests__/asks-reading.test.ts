@@ -325,7 +325,8 @@ describe('what the rules found in the message', () => {
 
   it.each([
     'What is the password of the till?', 'What is the API key for the shop?', 'Give me the token of the test shop.', 'Can you sign in to the bank once more?', 'Which code did the bank send you, the 6-digit code?',
-    'Send me the credentials for the printer.', 'Wie sind die Zugangsdaten?',
+    'Send me the credentials for the printer.', 'Wie sind die Zugangsdaten?', 'What is the code from the text message?', 'Type the code from your bank app.', 'Paste the Stripe key here.', 'What is the client secret?',
+    'Your phone shows a code, which one is it?',
   ])('stays until the person settles it, when it is about an access: %s', (ask) => {
     const thread = conversation(ask, 'I look at the page meanwhile, all is done.', ['person', 'It is in the drawer.']);
     const gone = (says: (at: At) => Partial<Guess>) => read(thread, (at) => ({ guesses: [{ guess: 1, is: 'settled', line: 0, ...says(at) }] }), { rules: [rule(ask)], card: 0 }).gone;
@@ -334,7 +335,7 @@ describe('what the rules found in the message', () => {
   });
 
   it('goes by the agent\'s word when it only speaks of a sign-in page or of tokens', () => {
-    for (const ask of ['Shall I make the sign-in page green?', 'It took 5,000 tokens, shall I go on?', 'Which key visual do you like?']) {
+    for (const ask of ['Shall I make the sign-in page green?', 'It took 5,000 tokens, shall I go on?', 'Which key visual do you like?', 'Shall I merge the code for the app?', 'Shall I give the page a new key colour?']) {
       const thread = conversation(ask, 'All of it is done.');
       expect(read(thread, (at) => ({ guesses: [{ guess: 1, is: 'settled', line: at('All of it')[0] }] }), { rules: [rule(ask)], card: 0 }).gone).toHaveLength(1);
     }
@@ -560,6 +561,9 @@ describe('when the person is needed', () => {
   it('is the word of whoever names it, also when the other one speaks of it too', () => {
     const thread = conversation(asked, ['person', 'Fine, the posters are here.'], 'I need them by Tuesday.');
     expect(needed(thread, (at) => when([...at('I need them'), ...at('Fine, the')], 'Tue')).needed).toMatchObject({ day: '2026-12-29', saidBy: 'agent', messageId: 'message-2' });
+    // An "ok" of the person names no day of its own, and theirs could move the ask to a later one.
+    const agreed = conversation(asked, 'I need them by Tuesday.', ['person', 'Ok, thanks.']);
+    expect(needed(agreed, (at) => when([...at('Ok, thanks'), ...at('I need them')], 'Tue')).needed).toBeUndefined();
   });
 
   it('is counted from the message that names the day, not from the present moment', () => {

@@ -373,7 +373,7 @@ it('gives a day no more that the person took back, and gives the next one that t
   const card = await shop(box, [moved]);
   await box.says((at) => day(at, 'Move the page'));
   expect(box.now(card).items[1].needed).toMatchObject({ day: '2026-12-29', saidBy: 'person', messageId: 'message-1' });
-  box.asks.takeDayOff(card.id, 1);
+  box.asks.takeDayOff(card.id, 1, '2026-12-29');
   expect(box.now(card).items).toEqual(card.items);
   box.thread('shop', [ASK, moved, 'I look at the menu meanwhile.']);
   await box.look();
@@ -383,6 +383,23 @@ it('gives a day no more that the person took back, and gives the next one that t
   await box.look();
   await box.says((at) => day(at, 'On Tuesday then'));
   expect(box.now(card).items[1].needed).toMatchObject({ day: '2026-12-29', messageId: 'message-3' });
+});
+
+it('gives a day no more that the person took back, also when the agent says it once more', async () => {
+  const box = inbox();
+  const said: Said[] = [['person', 'Move the page to Tuesday.'], 'Fine, I ask again on Tuesday.'];
+  const card = await shop(box, said);
+  await box.says((at) => day(at, 'Fine, I ask'));
+  expect(box.now(card).items[1].needed).toMatchObject({ day: '2026-12-29', saidBy: 'agent' });
+  // Another day of the agent is its own, and stays.
+  box.asks.takeDayOff(card.id, 1, '2026-12-31');
+  expect(box.now(card).items[1].needed).toBeDefined();
+  box.asks.takeDayOff(card.id, 1, '2026-12-29');
+  expect(box.now(card).items).toEqual(card.items);
+  box.thread('shop', [ASK, ...said, 'The menu is done, the page comes on Tuesday.']);
+  await box.look();
+  await box.says((at) => day(at, 'The menu is done'));
+  expect([box.now(card).items, box.asked.length]).toEqual([card.items, 2]);
 });
 
 it('reads a new card before all that lay there', async () => {
