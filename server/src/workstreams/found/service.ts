@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { msUntilNextMidnight } from '@dusk/shared/when-needed';
 import type { Store } from '../../db.js';
 import { listContexts } from '../../contexts/service.js';
@@ -10,14 +11,15 @@ import type {
 import { personTimeZone, personToday } from '../../person-time.js';
 import type { Finished } from '../finished/finished.js';
 import type { SourceSnapshot } from '../service.js';
-import { brought, dismissed, restored, sayOf } from './changes.js';
+import { brought, broughtThread, dismissed, restored, say, sayOf } from './changes.js';
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
-import { newId, type KeptWorkstream } from './kept.js';
+import { joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
 import { plainKey } from './names.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
+import type { PlaceShare } from './shares.js';
 import { detailOf, looseOf, placeIdOf, refsOf, showRows, type Asked } from './shown.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
 import { nextOf, type Now } from './standing.js';
@@ -60,8 +62,163 @@ export class NotListedError extends Error {
 }
 const goneWorkstream = () => new NotListedError('This workstream is no longer in the list. Reload to see where it went.');
 const gonePlace = () => new NotListedError('This repository or project is no longer in the list. Reload to see where it went.');
+const goneThread = () => new NotListedError('This thread is no longer in the list. Reload to see where it went.');
+const goneTask = () => new NotListedError('This task is no longer in the list. Reload to see where it went.');
 const goneGroup = () => new NotListedError('This group is no longer in the list. Reload to see the groups there are.');
 const nothingToUndo = () => new NotListedError('This can no longer be taken back.');
+
+/** Something that can move into a workstream or make a new one. */
+export type WorkMoveItem =
+  | { kind: 'place'; id: string }
+  | { kind: 'thread'; ref: string }
+  | { kind: 'task'; id: string };
+
+/** What a workstream held of one moved place, task or thread before it moved elsewhere. */
+export interface ItemSlice {
+  workstreamId: string;
+  brought?: (PlaceShare & { from?: string[] })[];
+  ownPlaces?: PlaceShare[];
+  broughtThreads?: { ref: string; from?: string[] }[];
+  ownThread?: true;
+}
+
+/** One moved place, task or thread, to put back without touching anything else. */
+export type MovedItemRevert =
+  | { kind: 'place'; targetId: string; placeKey: string; taskId?: string; slices: ItemSlice[] }
+  | { kind: 'thread'; targetId: string; ref: string; slices: ItemSlice[] };
+
+/** One change of a workstream or group as JSON, to take back after a restart or after other changes. */
+export type WorkstreamRevert =
+  | { kind: 'workstream_name'; id: string; before: string | null; after: string | null }
+  | { kind: 'workstream_context'; id: string; before: string | null; after: string | null }
+  | { kind: 'workstream_pinned'; id: string; before: boolean; after: boolean }
+  | { kind: 'workstream_group'; id: string; before: string | null; after: string }
+  | { kind: 'dismiss'; id: string; before: Given | null; at: string }
+  | { kind: 'restore'; id: string; before: Given; after: Given | null }
+  | { kind: 'move_items'; moves: MovedItemRevert[] }
+  | { kind: 'new_workstream'; id: string; moves: MovedItemRevert[]; after: { name: string; group: string; context: string | null; pinned: boolean } }
+  | { kind: 'new_group'; id: string; before: { givenName: string | null; context: string | null } | null; after: { givenName: string | null; context: string | null; hidden: boolean } }
+  | { kind: 'group_name'; id: string; before: string | null; after: string }
+  | { kind: 'group_context'; id: string; before: string | null; after: string | null }
+  | { kind: 'group_hidden'; id: string; before: boolean; after: boolean };
+
+function stripPlace(all: readonly (PlaceShare & { from?: string[] })[] | undefined, key: string, taskId?: string): (PlaceShare & { from?: string[] })[] | undefined {
+  if (!all?.length) return undefined;
+  const rest = all.flatMap((one) => {
+    if (placeKey(one) !== key) return [one];
+    if (!taskId) return [];
+    const left = one.tasks?.filter((id) => id !== taskId) ?? [];
+    return left.length ? [{ ...one, tasks: left }] : [];
+  });
+  return rest.length ? rest : undefined;
+}
+
+function mergeBrought(all: readonly (PlaceShare & { from?: string[] })[] | undefined, add: readonly (PlaceShare & { from?: string[] })[] | undefined): (PlaceShare & { from?: string[] })[] | undefined {
+  if (!add?.length) return all ? [...all] : undefined;
+  const next = [...(all ?? [])];
+  for (const item of add) {
+    const key = placeKey(item);
+    const at = next.findIndex((one) => placeKey(one) === key);
+    if (at < 0) next.push(item);
+    else if (item.part?.by === 'chosen') {
+      const had = next[at];
+      next[at] = { ...had, tasks: [...new Set([...(had.tasks ?? []), ...(item.tasks ?? [])])], from: [...new Set([...(had.from ?? []), ...(item.from ?? [])])] };
+    } else next[at] = item;
+  }
+  return next.length ? next : undefined;
+}
+
+function hasBroughtPlace(one: KeptWorkstream, key: string, taskId?: string): boolean {
+  return (one.given?.brought ?? []).some((place) => placeKey(place) === key && (!taskId || place.tasks?.includes(taskId)));
+}
+
+/** Snapshots what each kept workstream held of this place or task before it moved. */
+export function snapshotPlace(kept: readonly KeptWorkstream[], key: string, taskId?: string): ItemSlice[] {
+  const pick = <T extends PlaceShare>(all: readonly T[] | undefined): T[] => (all ?? []).flatMap((one) => {
+    if (placeKey(one) !== key) return [];
+    if (!taskId) return [one];
+    return one.tasks?.includes(taskId) ? [{ ...one, tasks: [taskId] }] : [];
+  });
+  return kept.flatMap((one): ItemSlice[] => {
+    const broughtPlaces = pick(one.given?.brought);
+    const ownPlaces = pick(one.given?.own?.places);
+    return broughtPlaces.length || ownPlaces.length
+      ? [{ workstreamId: one.id, ...(broughtPlaces.length && { brought: broughtPlaces }), ...(ownPlaces.length && { ownPlaces }) }]
+      : [];
+  });
+}
+
+/** Snapshots what each kept workstream held of this thread before it moved. */
+export function snapshotThread(kept: readonly KeptWorkstream[], ref: string): ItemSlice[] {
+  return kept.flatMap((one): ItemSlice[] => {
+    const broughtThreads = (one.given?.broughtThreads ?? []).filter((item) => item.ref === ref);
+    const ownThread = one.given?.own?.threads.includes(ref) || false;
+    return broughtThreads.length || ownThread
+      ? [{ workstreamId: one.id, ...(broughtThreads.length && { broughtThreads }), ...(ownThread && { ownThread: true as const }) }]
+      : [];
+  });
+}
+
+function leadsBack(kept: readonly KeptWorkstream[], sourceId: string, targetId: string): boolean {
+  const byId = new Map(kept.map((one) => [one.id, one]));
+  let at: KeptWorkstream | undefined = byId.get(targetId);
+  for (const seen = new Set<string>([sourceId]); at; ) {
+    if (seen.has(at.id)) return true;
+    seen.add(at.id);
+    const nextId = at.given?.dismissed?.of;
+    if (!nextId) return false;
+    at = byId.get(nextId);
+  }
+  return false;
+}
+
+function revertOneMove(kept: readonly KeptWorkstream[], move: MovedItemRevert): readonly KeptWorkstream[] | string {
+  const target = kept.find(({ id }) => id === move.targetId);
+  if (!target) return 'It was moved elsewhere since.';
+  if (target.given?.dismissed) return 'The workstream it moved to was dismissed since.';
+  if (move.kind === 'place') {
+    if (!hasBroughtPlace(target, move.placeKey, move.taskId)) return 'It was moved elsewhere since.';
+  } else if (!(target.given?.broughtThreads ?? []).some((item) => item.ref === move.ref)) {
+    return 'It was moved elsewhere since.';
+  }
+  const byWorkstream = new Map(move.slices.map((slice) => [slice.workstreamId, slice]));
+  return kept.map((one) => {
+    let next = one;
+    if (one.id === move.targetId) {
+      if (move.kind === 'place') {
+        const leftOwn = next.given?.own ? { ...next.given.own, places: stripPlace(next.given.own.places, move.placeKey, move.taskId) ?? [] } : undefined;
+        next = say(next, {
+          brought: stripPlace(next.given?.brought, move.placeKey, move.taskId) ?? null,
+          ...(leftOwn && { own: leftOwn.threads.length || leftOwn.places.length ? leftOwn : null }),
+        });
+      } else {
+        const rest = (next.given?.broughtThreads ?? []).filter((item) => item.ref !== move.ref);
+        const leftOwn = next.given?.own ? { ...next.given.own, threads: next.given.own.threads.filter((key) => key !== move.ref) } : undefined;
+        next = say(next, {
+          broughtThreads: rest.length ? rest : null,
+          ...(leftOwn && { own: leftOwn.threads.length || leftOwn.places.length ? leftOwn : null }),
+        });
+      }
+    }
+    const slice = byWorkstream.get(one.id);
+    if (!slice) return next;
+    const moreBrought = mergeBrought(next.given?.brought, slice.brought);
+    const moreThreads = slice.broughtThreads?.length
+      ? [...(next.given?.broughtThreads ?? []).filter((item) => !slice.broughtThreads!.some((add) => add.ref === item.ref)), ...slice.broughtThreads]
+      : next.given?.broughtThreads;
+    const own = slice.ownPlaces?.length || slice.ownThread
+      ? {
+        threads: slice.ownThread ? [...new Set([...(next.given?.own?.threads ?? []), ...(move.kind === 'thread' ? [move.ref] : [])])] : [...(next.given?.own?.threads ?? [])],
+        places: slice.ownPlaces?.length ? joinPlaces([...(next.given?.own?.places ?? []), ...slice.ownPlaces]) : [...(next.given?.own?.places ?? [])],
+      }
+      : next.given?.own;
+    return say(next, {
+      ...(moreBrought !== next.given?.brought && { brought: moreBrought ?? null }),
+      ...(moreThreads !== next.given?.broughtThreads && { broughtThreads: moreThreads?.length ? moreThreads : null }),
+      ...(own !== next.given?.own && { own }),
+    });
+  });
+}
 
 /** What the person asked for cannot be done as things are. Nothing of it is kept. */
 class RefusedError extends Error {
@@ -189,6 +346,52 @@ export class FoundWorkstreams {
     return this.finder.now.rows.flatMap(({ share }) => (share?.tasks.some(({ issue }) => taskKeys.has(issue.issueKey)) ? share.threads.map(({ ref }) => ref) : []));
   }
 
+  /** The threads of one workstream, as `machine:thread`. */
+  threadsOf(id: string): string[] {
+    return this.finder.now.rows.find(({ one }) => one.id === id)?.share?.threads.map(({ ref }) => ref) ?? [];
+  }
+
+  /**
+   * The name of the workstream that a thread or a task stands in: threads by `machine:thread`, tasks by `tracker:key`. One in a
+   * hidden group has no name here, because a thread or a task of it can stand in a group that shows too.
+   */
+  names(): { threads: ReadonlyMap<string, string>; tasks: ReadonlyMap<string, string> } {
+    const hidden = new Set(this.groups().filter((group) => group.hidden).map(({ id }) => id));
+    const names = new Map(this.workstreams().filter(({ groupId }) => !hidden.has(groupId)).map(({ id, name }) => [id, name]));
+    const rows = this.finder.now.rows.flatMap(({ one, share }) => {
+      const name = names.get(one.id);
+      return name && share ? [{ name, share }] : [];
+    });
+    return {
+      threads: new Map(rows.flatMap(({ name, share }) => share.threads.map(({ ref }) => [ref, name] as const))),
+      tasks: new Map(rows.flatMap(({ name, share }) => share.tasks.map(({ tracker, issue }) => [`${tracker}:${issue.issueKey}`, name] as const))),
+    };
+  }
+
+  /** Read-only view of the current list and stored state, for the maintenance agent's hand. */
+  inspect() {
+    const { kept, rows, list, sight } = this.finder.now;
+    const sortedHomes = sight && list
+      ? new Map([...sight.sorted.homes].flatMap(([place, key]) => (list.ids.has(key) ? [[place, list.ids.get(key)!] as const] : [])))
+      : new Map<string, string>();
+    return {
+      groups: this.groups(),
+      workstreams: this.workstreams(),
+      dismissed: this.dismissed(),
+      kept,
+      rows,
+      work: list?.work ?? null,
+      heads: list?.heads ?? new Map<string, string>(),
+      homes: list?.homes ?? new Map<string, string>(),
+      sortedHomes,
+      loose: list?.loose ?? new Map<string, ReturnType<typeof looseOf>>(),
+      filing: this.filing(),
+      storedGroups: this.saved.groups(),
+      hiddenGroups: this.saved.hiddenGroups(),
+      configured: this.configured(),
+    };
+  }
+
   /** What belongs to a group and to none of its workstreams. */
   groupDetail(id: string): WorkGroupDetail {
     const now = this.now();
@@ -262,6 +465,292 @@ export class FoundWorkstreams {
       };
       return { kept: brought([...kept, made], made.id, place, from), made: made.id };
     });
+  }
+
+  /** Moves a single thread (in a workstream or loose in a group) into another workstream or a new one. */
+  moveThread(ref: string, to: WorkPlaceMove): WorkstreamsChanged {
+    return this.apply(['moveThread', ref, to], () => {
+      const { kept, rows, list } = this.finder.now;
+      const exists = Boolean(list?.work.threads.has(ref) || rows.some(({ one }) => one.threads.includes(ref)));
+      if (!exists) throw goneThread();
+      const holders = rows.filter(({ one, share }) => one.threads.includes(ref) || share?.threads.some((t) => t.own && t.ref === ref));
+      const from = holders.map(({ one }) => one.id);
+      const fromGroups = holders.length ? holders.map(({ one }) => one.group) : list?.heads.has(ref) ? [list.heads.get(ref)!] : [];
+      if ('workstreamId' in to) return { kept: broughtThread(kept, this.target(to.workstreamId, fromGroups).id, ref, from) };
+      const group = this.groupOf(to)!.id;
+      this.checkName(to.newName, group);
+      const made: KeptWorkstream = {
+        id: newId(), name: to.newName, namedBy: 'rule', group, threads: [], places: [], seenAt: new Date().toISOString().slice(0, 10), shown: null, given: { name: to.newName, group, stays: true },
+      };
+      return { kept: broughtThread([...kept, made], made.id, ref, from), made: made.id };
+    });
+  }
+
+  /** Moves one or more single tracker tasks into a workstream or a new one. */
+  moveTasks(taskIds: readonly string[], to: WorkPlaceMove): WorkstreamsChanged {
+    return this.apply(['moveTasks', taskIds, to], () => {
+      const { kept, rows, list } = this.finder.now;
+      if (!taskIds.length) throw goneTask();
+      const resolved = taskIds.map((taskId) => {
+        const task = list?.work.tasks.get(taskId);
+        if (!task) throw goneTask();
+        const holders = rows.filter(({ share }) => share?.tasks.some((t) => t.id === taskId));
+        const from = holders.map(({ one }) => one.id);
+        const home = list?.homes.get(task.place);
+        const fromGroups = holders.length ? holders.map(({ one }) => one.group) : home ? [home] : [];
+        return { task, from, fromGroups };
+      });
+      const allGroups = resolved.flatMap(({ fromGroups }) => fromGroups);
+      let next = kept;
+      let targetId: string;
+      let madeId: string | undefined;
+      if ('workstreamId' in to) {
+        targetId = this.target(to.workstreamId, allGroups).id;
+      } else {
+        const group = this.groupOf(to)!.id;
+        this.checkName(to.newName, group);
+        const made: KeptWorkstream = {
+          id: newId(), name: to.newName, namedBy: 'rule', group, threads: [], places: [], seenAt: new Date().toISOString().slice(0, 10), shown: null, given: { name: to.newName, group, stays: true },
+        };
+        next = [...kept, made];
+        targetId = made.id;
+        madeId = made.id;
+      }
+      for (const { task, from } of resolved) {
+        next = brought(next, targetId, { id: task.place, part: { by: 'chosen', text: null }, tasks: [task.id] }, from);
+      }
+      return { kept: next, ...(madeId && { made: madeId }) };
+    });
+  }
+
+  /** Makes a new workstream with this name in this group, optionally moving places, threads and tasks into it at once. */
+  createWorkstream(name: string, to: Pick<WorkstreamChange, 'groupId' | 'newGroup'>, items: readonly WorkMoveItem[] = []): WorkstreamsChanged {
+    return this.apply(['createWorkstream', name, to, items, newId()], () => {
+      const { kept, rows, list } = this.finder.now;
+      const hidden = this.saved.hiddenGroups();
+      const steps: (
+        | { kind: 'place'; place: PlaceShare; from: string[]; groups: string[] }
+        | { kind: 'thread'; ref: string; from: string[]; groups: string[] }
+      )[] = [];
+      for (const item of items) {
+        if (item.kind === 'place') {
+          const holders = rows.flatMap(({ one }) => one.places.filter((share) => placeIdOf(share, one) === item.id).map((place) => ({ place, id: one.id, group: one.group })));
+          if (!holders.length) throw gonePlace();
+          steps.push({ kind: 'place', place: holders[0].place, from: holders.map(({ id }) => id), groups: holders.map(({ group }) => group) });
+        } else if (item.kind === 'thread') {
+          const exists = Boolean(list?.work.threads.has(item.ref) || rows.some(({ one }) => one.threads.includes(item.ref)));
+          if (!exists) throw goneThread();
+          const holders = rows.filter(({ one, share }) => one.threads.includes(item.ref) || share?.threads.some((t) => t.own && t.ref === item.ref));
+          const groups = holders.length ? holders.map(({ one }) => one.group) : list?.heads.has(item.ref) ? [list.heads.get(item.ref)!] : [];
+          steps.push({ kind: 'thread', ref: item.ref, from: holders.map(({ one }) => one.id), groups });
+        } else {
+          const task = list?.work.tasks.get(item.id);
+          if (!task) throw goneTask();
+          const holders = rows.filter(({ share }) => share?.tasks.some((t) => t.id === item.id));
+          const home = list?.homes.get(task.place);
+          const groups = holders.length ? holders.map(({ one }) => one.group) : home ? [home] : [];
+          steps.push({ kind: 'place', place: { id: task.place, part: { by: 'chosen', text: null }, tasks: [task.id] }, from: holders.map(({ one }) => one.id), groups });
+        }
+      }
+      const picked = this.groupOf(to);
+      const fallback = steps.flatMap(({ groups }) => groups).find((id) => !hidden.has(id));
+      const group = picked?.id ?? fallback;
+      if (!group) throw new RefusedError('Pick a group for the new workstream.', 400);
+      this.checkName(name, group);
+      const made: KeptWorkstream = {
+        id: newId(), name, namedBy: 'rule', group, threads: [], places: [], seenAt: new Date().toISOString().slice(0, 10), shown: null, given: { name, group, stays: true },
+      };
+      let next: readonly KeptWorkstream[] = [...kept, made];
+      for (const step of steps) {
+        next = step.kind === 'place' ? brought(next, made.id, step.place, step.from) : broughtThread(next, made.id, step.ref, step.from);
+      }
+      return { kept: next, made: made.id, ...(picked?.isNew && { madeGroup: group }) };
+    });
+  }
+
+  /**
+   * Takes back one earlier change of the person's, also after a restart and after other changes.
+   * Returns null when undone, or a plain sentence explaining why it stays as it is.
+   */
+  revert(edit: WorkstreamRevert): string | null {
+    const beforeHidden = this.saved.hiddenGroups();
+    let wrote = false;
+    let problem: string | null = null;
+    this.wholly(() => {
+      const { kept } = this.finder.now;
+      const updateKept = (next: readonly KeptWorkstream[]) => {
+        this.finder.change(next);
+        this.last = null;
+      };
+      if (edit.kind === 'workstream_name') {
+        const one = kept.find(({ id }) => id === edit.id);
+        if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
+        if ((one.given?.name ?? null) !== edit.after) { problem = 'It has another name by now.'; return; }
+        const call = edit.before ?? one.name;
+        const group = one.given?.group ?? one.group;
+        if (this.workstreams().some((other) => other.id !== edit.id && other.groupId === group && isSame(other.name, call))) {
+          problem = 'Another workstream in this group has that name now.';
+          return;
+        }
+        updateKept(sayOf(kept, edit.id, { name: edit.before }));
+        return;
+      }
+      if (edit.kind === 'workstream_context') {
+        const one = kept.find(({ id }) => id === edit.id);
+        if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
+        if ((one.given?.context ?? null) !== edit.after) { problem = 'Its context changed since, and stays as it is.'; return; }
+        updateKept(sayOf(kept, edit.id, { context: edit.before }));
+        wrote = true;
+        return;
+      }
+      if (edit.kind === 'workstream_pinned') {
+        const one = kept.find(({ id }) => id === edit.id);
+        if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
+        if (Boolean(one.given?.pinned) !== edit.after) { problem = edit.after ? 'It is unpinned already.' : 'It is pinned already.'; return; }
+        updateKept(sayOf(kept, edit.id, { pinned: edit.before ? true : null }));
+        return;
+      }
+      if (edit.kind === 'workstream_group') {
+        const one = kept.find(({ id }) => id === edit.id);
+        if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
+        if ((one.given?.group ?? null) !== edit.after) { problem = 'It was moved elsewhere since.'; return; }
+        const targetGroup = edit.before ?? one.group;
+        const isHidden = this.saved.hiddenGroups().has(targetGroup);
+        const exists = this.groups().some(({ id }) => id === targetGroup)
+          || this.saved.groups().some(({ id }) => id === targetGroup)
+          || this.configured().some(({ id }) => id === targetGroup);
+        if (isHidden || !exists) { problem = 'Its previous group is hidden or no longer there.'; return; }
+        const call = one.given?.name ?? one.name;
+        if (this.workstreams().some((other) => other.id !== edit.id && other.groupId === targetGroup && isSame(other.name, call))) {
+          problem = 'Another workstream in its previous group has this name now.';
+          return;
+        }
+        updateKept(sayOf(kept, edit.id, { group: edit.before }));
+        return;
+      }
+      if (edit.kind === 'dismiss') {
+        const one = kept.find(({ id }) => id === edit.id);
+        if (!one || one.given?.dismissed?.at !== edit.at) { problem = 'It is back in the list already, or changed since.'; return; }
+        const targetGroup = edit.before?.group ?? one.group;
+        const call = edit.before?.name ?? one.name;
+        const clash = edit.before?.name !== undefined && this.workstreams().some((other) => other.id !== edit.id && other.groupId === targetGroup && isSame(other.name, call));
+        const restoredGiven = edit.before ? (clash ? (({ name: _drop, ...rest }) => rest)(edit.before) : { ...edit.before }) : undefined;
+        const needsStay = !this.finder.now.sight && !one.shown && !restoredGiven?.stays;
+        const finalGiven = needsStay ? { ...restoredGiven, stays: true as const } : restoredGiven;
+        const next = kept.map((item) => {
+          if (item.id !== edit.id) return item;
+          const { given: _old, ...base } = item;
+          return finalGiven && Object.keys(finalGiven).length ? { ...base, given: finalGiven } : base;
+        });
+        updateKept(next);
+        return;
+      }
+      if (edit.kind === 'restore') {
+        const one = kept.find(({ id }) => id === edit.id);
+        if (!one || one.given?.dismissed) { problem = 'It is already dismissed.'; return; }
+        if (!isDeepStrictEqual(one.given ?? null, edit.after)) {
+          problem = 'It was changed since, so it stays in the list.';
+          return;
+        }
+        const mergeTarget = edit.before.dismissed?.why === 'duplicate' ? edit.before.dismissed.of : undefined;
+        if (mergeTarget) {
+          if (!kept.some(({ id }) => id === mergeTarget)) { problem = 'The workstream it was merged into is no longer there.'; return; }
+          if (leadsBack(kept, edit.id, mergeTarget)) { problem = 'That workstream was merged into this one since, so this stays in the list.'; return; }
+        }
+        const next = kept.map((item) => (item.id === edit.id ? { ...item, given: edit.before } : item));
+        updateKept(next);
+        return;
+      }
+      if (edit.kind === 'move_items') {
+        let next: readonly KeptWorkstream[] = kept;
+        for (const move of [...edit.moves].reverse()) {
+          const out = revertOneMove(next, move);
+          if (typeof out === 'string') { problem = out; return; }
+          next = out;
+        }
+        updateKept(next);
+        return;
+      }
+      if (edit.kind === 'new_workstream') {
+        const made = kept.find(({ id }) => id === edit.id);
+        if (!made || made.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
+        if (kept.some((one) => one.given?.dismissed?.of === edit.id)) { problem = 'Another workstream was merged into it since, so it stays.'; return; }
+        if ((made.given?.name ?? made.name) !== edit.after.name
+          || (made.given?.group ?? made.group) !== edit.after.group
+          || (made.given?.context ?? null) !== edit.after.context
+          || Boolean(made.given?.pinned) !== edit.after.pinned) {
+          problem = 'It was changed since, so it stays.';
+          return;
+        }
+        const allowedPlaces = new Set(edit.moves.flatMap((m) => (m.kind === 'place' ? [m.taskId ? `${m.placeKey}:${m.taskId}` : m.placeKey] : [])));
+        const allowedThreads = new Set(edit.moves.flatMap((m) => (m.kind === 'thread' ? [m.ref] : [])));
+        const extraPlace = (made.given?.brought ?? []).some((place) => {
+          const key = placeKey(place);
+          return place.part?.by === 'chosen' ? (place.tasks ?? []).some((id) => !allowedPlaces.has(`${key}:${id}`)) : !allowedPlaces.has(key);
+        });
+        const extraThread = (made.given?.broughtThreads ?? []).some(({ ref }) => !allowedThreads.has(ref));
+        if (extraPlace || extraThread) { problem = 'Other things were moved into it since, so it stays.'; return; }
+        let next: readonly KeptWorkstream[] = kept;
+        for (const move of [...edit.moves].reverse()) {
+          const out = revertOneMove(next, move);
+          if (typeof out === 'string') { problem = out; return; }
+          next = out;
+        }
+        updateKept(next.filter(({ id }) => id !== edit.id));
+        return;
+      }
+      if (edit.kind === 'new_group') {
+        const used = this.workstreams().some(({ groupId }) => groupId === edit.id)
+          || this.dismissed().some(({ groupId }) => groupId === edit.id)
+          || kept.some(({ given }) => given?.group === edit.id);
+        if (used) { problem = 'Workstreams stand in this group now, so it stays.'; return; }
+        const stored = this.saved.groups().find(({ id }) => id === edit.id);
+        const isHidden = this.saved.hiddenGroups().has(edit.id);
+        if ((stored?.givenName ?? null) !== edit.after.givenName
+          || (stored?.context ?? null) !== edit.after.context
+          || isHidden !== edit.after.hidden) {
+          problem = 'This group was changed since, so it stays.';
+          return;
+        }
+        this.saved.restoreGroup(edit.id, edit.before);
+        this.last = null;
+        return;
+      }
+      if (edit.kind === 'group_name') {
+        const stored = this.saved.groups().find(({ id }) => id === edit.id);
+        if ((stored?.givenName ?? null) !== edit.after) { problem = 'It has another name by now.'; return; }
+        const fallback = stored?.foundName ?? this.configured().find(({ id }) => id === edit.id)?.label ?? '';
+        const target = edit.before ?? fallback;
+        if (target && this.groups().some((other) => other.id !== edit.id && isSame(other.name, target))) {
+          problem = 'Another group has that name now.';
+          return;
+        }
+        this.saved.restoreGroup(edit.id, { givenName: edit.before, context: stored?.context ?? null });
+        this.last = null;
+        return;
+      }
+      if (edit.kind === 'group_context') {
+        const group = this.groups().find(({ id }) => id === edit.id);
+        if (!group) { problem = 'This group is no longer in the list.'; return; }
+        if (group.context !== edit.after) { problem = 'Its context changed since, and stays as it is.'; return; }
+        const isConfigured = this.configured().some(({ id }) => id === edit.id);
+        this.saved.describeGroup(edit.id, edit.before, isConfigured);
+        this.last = null;
+        wrote = true;
+        return;
+      }
+      if (edit.kind === 'group_hidden') {
+        const isHidden = this.saved.hiddenGroups().has(edit.id);
+        if (isHidden !== edit.after) { problem = edit.after ? 'It is shown already.' : 'It is hidden already.'; return; }
+        this.saved.hideGroup(edit.id, edit.before);
+        this.last = null;
+      }
+    });
+    if (problem !== null) return problem;
+    this.follow(beforeHidden);
+    if (wrote) this.finder.wrote();
+    this.announce();
+    return null;
   }
 
   /** Finished work looks good to the person, so it waits no longer. Nobody hears of it. What is over already stays as it is. */

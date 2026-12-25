@@ -1,5 +1,5 @@
 import type { ProviderCatalogEntry } from './services/provider-catalog.js';
-import type { AuditEntry, CardStatus, InboxCard, PreferenceRule } from './types.js';
+import type { AuditEntry, CardStatus, InboxCard, PreferenceRule, Priority } from './types.js';
 
 type Named = Pick<InboxCard, 'title' | 'threadTitle'> | null;
 
@@ -10,6 +10,12 @@ const PRESSED: Record<CardStatus, string> = { done: 'Done', hidden: 'Hidden', sn
 
 /** What Recent activity says of a press that moved cards. The press comes first, because a long title gets cut. */
 export const pressed = (status: CardStatus, what: string) => `${PRESSED[status]}: ${what}`;
+
+/** What it says of words on a card that had the app itself do something with it. The words or the time stand below. */
+export const youAsked = (to: Exclude<CardStatus, 'open'> | Priority, title: string) => {
+  const what = { snoozed: 'to snooze', done: 'to close', hidden: 'to hide', urgent: '', high: '', normal: '', low: '' }[to] || `for ${to} priority`;
+  return `You asked ${what}: ${title}`;
+};
 
 /** What it says of a rule that hides cards, by the thread, the sender or the words that it goes by. */
 export const alwaysHides = ({ matchField, matchValue, matchName }: PreferenceRule) =>
