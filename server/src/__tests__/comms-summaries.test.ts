@@ -611,7 +611,8 @@ describe('what comes back', () => {
   });
 
   it.each([
-    'Pay at https://pay.example now', 'Pay at pay.example/now', 'Pay on pay.example now', 'Pay at 192.0.2.7:8080/now', 'Write to billing@pay.example', 'Write to lee@northwind.example',
+    'Pay at https://pay.example now', 'Pay at [the invoice page](https://pay.example/now)', 'Pay on pay.**example** now',
+    'Pay at pay.example/now', 'Pay on pay.example now', 'Pay at 192.0.2.7:8080/now', 'Write to billing@pay.example', 'Write to lee@northwind.example',
     'Pay on northwind.co', 'Call 06.12.10.55.67', 'Call 0170 555 66 77 to pay', 'Call 0170/5556677', 'Call +1 (555) 123-4567', 'Call 0170 – 555 66 77', 'Call +49 30 555 66 78',
   ])('throws an answer away that says “%s”, which no message does', async (words) => {
     agree();
