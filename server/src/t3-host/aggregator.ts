@@ -16,11 +16,11 @@ import { extractDecisionProgress } from '../services/decisions.js';
 import { askAlias } from '../services/push.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
-import { howApprovalEnded, type KeptApproval } from './approvals.js';
+import { howApprovalEnded, isClaudeDriver, matchesSibling, resolvedApprovalKind } from './approvals.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
-import { approvalLine, isApprovalKind } from '@dusk/shared/t3-approvals';
+import { approvalLine, combineApprovalVersion, isT3ApprovalKind } from '@dusk/shared/t3-approvals';
 import { questionsText } from '@dusk/shared/t3-asks';
 import { signInLine, signInOf, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
@@ -42,8 +42,8 @@ import type { T3ProviderLimits } from './provider-limits.js';
 import { headline, howItEnded, keep, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from './questions.js';
 import { askOfReply } from './reply-ids.js';
 import {
-  says, type ApprovalItem, type Failure, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type QuestionItem,
-  type Run, type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent,
+  says, type ActionItem, type ApprovalItem, type Failure, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider,
+  type QuestionItem, type Run, type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
 import type { MachineWork, WorkList, WorkThread } from './work-list.js';
 
@@ -79,7 +79,9 @@ type Thread = {
   /** Questions whose words were ambiguous when a later occurrence arrived and need a fresh read from T3. */
   rereadQuestions: Set<string>;
   /** Which words its approvals have, by the ID of the request. */
-  approvals: Map<string, Pick<KeptApproval, 'itemId' | 'version'>>;
+  approvals: Map<string, ApprovalItem>;
+  /** Recent tool/action entries of the thread (hashes & coordinates only, never plaintext), for pairing with approvals. */
+  actions: Map<string, ActionItem>;
   /** The sign-ins it waits for, by their ID. Their words are here alone, and are never stored. */
   signIns: Map<string, SignIn>;
   /** Those of which T3 said what they ask, or was asked it, since it sent its whole list. */
@@ -352,6 +354,12 @@ function mayChangeCards(event: StreamEvent, before: string | null, state: Thread
   const certain = (is: unknown) => (is ? 'certain' : null);
   if (event.type === 'snapshot' || event.type === 'runtime-request.updated' || event.type === 'question.updated' ||
       event.type === 'approval.updated' || event.type === 'sign-in.updated' || event.type === 'sign-in.gone') return 'certain';
+  if (event.type === 'approval-sibling.updated') {
+    return certain(state && [...state.requests.keys()].some((id) => {
+      const approval = state.approvals.get(id);
+      return approval && matchesSibling(approval, event.item);
+    }));
+  }
   if (event.type === 'thread.removed') return certain(before !== null);
   if (event.type === 'run.updated' && !well.has(event.run.status)) return 'certain';
   // Something else than a message. Right after one, it can be the step by which the history reader takes that message
@@ -437,6 +445,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     // An agent's thread comes in anew each time T3 waits for a person there.
     again: existing?.again ?? new Set(row.isAgents && pending ? [pending.id] : []),
     ends: existing?.ends ?? new Map(), questions, rereadQuestions, approvals: existing?.approvals ?? new Map(),
+    actions: existing?.actions ?? new Map(),
     signIns: existing?.signIns ?? new Map(), readSignIns: existing?.readSignIns ?? new Set(),
     unnamedSignIns: existing?.unnamedSignIns ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), takenBack: existing?.takenBack ?? new Set(), read: existing?.read ?? false,
@@ -496,9 +505,31 @@ function waitFor(state: Thread, request: Pending) {
   state.requests.set(request.id, request);
 }
 
+/** How many recent sibling action entries a thread keeps for pairing with pending approvals. */
+const ACTION_LIMIT = 64;
+
 /** Takes in which words an approval has. That tells afterwards what an answer was for. */
-function hearApproval(state: Thread, { id, requestId, version }: ApprovalItem) {
-  state.approvals.set(requestId, { itemId: id, version });
+function hearApproval(state: Thread, item: ApprovalItem) {
+  state.approvals.set(item.requestId, item);
+}
+
+/** Takes in a sibling tool/action entry (no plaintext), returning whether it matches a pending approval on this thread. */
+function hearAction(state: Thread, item: ActionItem): boolean {
+  state.actions.delete(item.id);
+  state.actions.set(item.id, item);
+  while (state.actions.size > ACTION_LIMIT) state.actions.delete(state.actions.keys().next().value!);
+  return [...state.requests.keys()].some((id) => {
+    const approval = state.approvals.get(id);
+    return approval !== undefined && matchesSibling(approval, item);
+  });
+}
+
+/** The newest sibling tool/action entry matching an approval in the same turn, or null. */
+function findAction(state: Thread, approval: ApprovalItem): ActionItem | null {
+  if (!approval.nativeId) return null;
+  let found: ActionItem | null = null;
+  for (const action of state.actions.values()) if (matchesSibling(approval, action)) found = action;
+  return found;
 }
 
 /** Question entry statuses that say the form is already over. */
@@ -660,6 +691,9 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     state.wrong = standing([...state.wrong.filter(({ id }) => id !== event.failure.id), event.failure]);
     return touched([]);
   }
+  if (event.type === 'approval-sibling.updated') {
+    return touched(hearAction(state, event.item) ? [event.threadId] : []);
+  }
   state.news = ++lastNews;
   if (event.type === 'conversation.updated') return touched([]);
   if (event.type === 'projection') {
@@ -707,6 +741,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
         ?? (current && !current.userOnly && !late && (end === -Infinity || time(current.createdAt) <= end) ? time(current.createdAt) : null);
       if (itemAt !== null) hear(state, item, false, itemAt);
     }
+    for (const item of projection.turnItems?.actions ?? []) hearAction(state, item);
     for (const item of projection.turnItems?.approvals ?? []) if (!passed.has(item.requestId)) hearApproval(state, item);
     // When a run started does not change, so even a late read says it. Nor does a run come back once it was taken back.
     const older = late || (event.sequence ?? Infinity) < said.run;
@@ -833,8 +868,8 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
  * `isInFront` says of an ask whether others wait behind its card, `onWords` what the person's words are for it, and `isKept`
  * whether they moved it to another day.
  */
-function liveAsks(adapter: T3HostAdapter, state: Thread, isInFront: (id: string, newer?: AskInput) => boolean, onWords: (ask: AskInput) => Weighed,
-  isKept: (ask: AskInput) => boolean, extraAsides: (ask: AskInput) => readonly Aside[] = () => []): AskInput[] {
+function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state: Thread, isInFront: (id: string, newer?: AskInput) => boolean,
+  onWords: (ask: AskInput) => Weighed, isKept: (ask: AskInput) => boolean, extraAsides: (ask: AskInput) => readonly Aside[] = () => []): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -843,11 +878,19 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isInFront: (id: string,
   });
   const asks: AskInput[] = [...state.requests.values()].map((request) => {
     const inAgents = row.isAgents ? { inAgents: true } : {};
-    if (isApprovalKind(request.kind)) {
-      const { id: requestId, kind } = request;
+    if (isT3ApprovalKind(request.kind)) {
+      const { id: requestId } = request;
+      const entry = state.approvals.get(requestId);
+      const action = entry ? findAction(state, entry) : null;
+      const driver = entry?.driver ?? providers.find((one) => one.instanceId === row.providerInstanceId)?.driver ?? null;
+      const kind = resolvedApprovalKind(request.kind, driver, action?.type ?? null);
+      const requestVersion = entry?.version ?? null;
+      const version = requestVersion ? combineApprovalVersion(requestVersion, action?.version ?? null) : null;
+      const waitsForAction = request.kind === 'command' && isClaudeDriver(driver) && !action;
       const summary = approvalLine(kind);
       return make('request', requestId, request.createdAt, { cardKind: 'auth_grant', summary, body: summary, items: [], priority: 'high',
-        approval: { requestId, kind, itemId: null, version: null, ...state.approvals.get(requestId) }, ...inAgents });
+        approval: { requestId, kind, itemId: entry?.id ?? null, siblingId: action?.id ?? null, requestVersion, version },
+        ...(waitsForAction ? { waitsForAction: true } : {}), ...inAgents });
     }
     const signIn = state.signIns.get(request.id);
     if (signIn) {
@@ -1439,7 +1482,7 @@ export class EnvironmentAggregator {
         const own = storedById.get(ask.id);
         return own ? this.notFor(own) : [];
       };
-      const found = liveAsks(host.adapter, state, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const found = liveAsks(host.adapter, host.providers, state, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1542,7 +1585,7 @@ export class EnvironmentAggregator {
         const isUnsaid = (ask.content.question === null && !hasWords) || ask.content.approval?.version === null;
         const before = isUnsaid ? stored.find(({ id, askAt }) => id === ask.id && !(time(ask.askAt) > time(askAt)))?.content : undefined;
         if (before?.question) ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
-        if (before?.approval) ask.content = { ...ask.content, approval: before.approval };
+        if (before?.approval) ask.content = { ...ask.content, summary: before.summary, body: before.body, approval: before.approval };
         // Of a sign-in only its line is known from before.
         const line = ask.content.signIn === null ? stored.find(({ id }) => id === ask.id)?.content : undefined;
         if (line?.signIn) ask.content = { ...line, title: ask.content.title, threadTitle: ask.content.threadTitle };
@@ -1736,7 +1779,7 @@ export class EnvironmentAggregator {
       const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
       const { question, approval } = ask.content;
       const note = end.userOnly ? signInEnd(end.status ?? '')
-        : approval ? howApprovalEnded(end, tried, approvals.get(ask.askId)?.version ?? approval.version) : howItEnded(end, tried);
+        : approval ? howApprovalEnded(end, tried, approvals.get(ask.askId)?.version ?? approval.requestVersion ?? approval.version) : howItEnded(end, tried);
       this.asks.over(ask.id, note, told(question?.questions ?? [], end.answers ?? {}));
       if (ask.kind === 'request' && end.status && end.status !== 'resolved') {
         this.store.answers.noteWritten(this.keyOf(environmentId, threadId), ask.askId, '');

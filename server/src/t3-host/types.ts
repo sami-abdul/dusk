@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { approvalVersion, type ApprovalAnswer } from '@dusk/shared/t3-approvals';
+import { approvalVersion, siblingVersion, type ApprovalAnswer } from '@dusk/shared/t3-approvals';
 import { readQuestions, type T3Answers } from '@dusk/shared/t3-asks';
 import { inOneDirection, type CardSignIn, type SignInField, type SignInForm, type SignInWords } from '@dusk/shared/t3-sign-ins';
 import {
@@ -225,10 +225,48 @@ export const questionItem = z.object({
 }).transform(({ id, requestId, questions, status, questionAnswer }) => ({
   id, requestId, questions, status: status ?? null, answers: questionAnswer?.answers ?? null }));
 export type QuestionItem = z.infer<typeof questionItem>;
+const nativeRef = z.object({ driver: z.string().nullish(), nativeId: z.string().nullish() }).nullish().catch(null);
+/** Turn item types that are never the sibling action of an approval. */
+const NON_ACTION_ITEMS = new Set([
+  'approval_request', 'user_input_request', 'secret_request', 'link_request',
+  'user_message', 'assistant_message', 'reasoning', 'error', 'notification', 'system_notice',
+  'checkpoint', 'plan', 'todo_list', 'fork', 'handoff', 'context_compaction',
+]);
 /** The entry with what an agent asks leave for. The words are only named here, and are read when a person looks. */
-export const approvalItem = z.object({ id: threadId, type: z.literal('approval_request'), requestId: threadId }).passthrough()
-  .transform(({ id, requestId, ...said }) => ({ id, requestId, version: approvalVersion(requestId, said) }));
+export const approvalItem = z.object({
+  id: threadId, type: z.literal('approval_request'), requestId: threadId,
+  requestKind: z.string().nullish().catch(null),
+  runId: z.string().nullish().catch(null),
+  providerTurnId: z.string().nullish().catch(null),
+  nativeItemRef: nativeRef,
+}).passthrough().transform(({ id, requestId, requestKind, runId, providerTurnId, nativeItemRef, ...said }) => ({
+  id, requestId, requestKind: requestKind ?? null,
+  driver: nativeItemRef?.driver?.trim() || null,
+  nativeId: nativeItemRef?.nativeId?.trim() || null,
+  runId: runId ?? null,
+  providerTurnId: providerTurnId ?? null,
+  version: approvalVersion(requestId, { ...said, requestKind }),
+}));
 export type ApprovalItem = z.infer<typeof approvalItem>;
+/**
+ * The sibling entry of the same turn that holds what the agent is about to run, call, or change. Only its ID, kind,
+ * turn link, and version hash are kept here; the words themselves stay in T3 until a person opens the card.
+ */
+export const actionItem = z.object({
+  id: threadId, type: z.string().refine((kind) => !NON_ACTION_ITEMS.has(kind)),
+  runId: z.string().nullish().catch(null),
+  providerTurnId: z.string().nullish().catch(null),
+  nativeItemRef: z.object({ driver: z.string().nullish(), nativeId: z.string().min(1) }),
+}).passthrough().transform((raw) => ({
+  id: raw.id,
+  type: raw.type,
+  driver: raw.nativeItemRef.driver?.trim() || null,
+  nativeId: raw.nativeItemRef.nativeId.trim(),
+  runId: raw.runId ?? null,
+  providerTurnId: raw.providerTurnId ?? null,
+  version: siblingVersion(raw),
+}));
+export type ActionItem = z.infer<typeof actionItem>;
 /** What an entry of a thread says of a question or an approval, or null for any other entry. */
 export const askedItem = (raw: unknown): QuestionItem | ApprovalItem | null => questionItem.safeParse(raw).data ?? approvalItem.safeParse(raw).data ?? null;
 const session = z.object({ id: z.string(), cwd: z.string() });
@@ -340,7 +378,7 @@ export const projection = z.object({
   thread: shellThread.pick({
     id: true, title: true, archivedAt: true, settledAt: true, deletedAt: true,
     createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true, handoff: true,
-  }).optional(),
+  }).extend({ providerInstanceId: z.string().nullish().catch(undefined) }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
   /** The agents' sessions, each with the folder it works in. */
@@ -368,10 +406,24 @@ export const followed = projection.extend({
   turnItems: z.array(z.unknown()).transform((items) => {
     // The agent's own steps are thousands in a long thread, and trying to read one as something else takes its time.
     const ofType = (...types: string[]) => items.filter((one) => types.includes(String((one as { type?: unknown } | null)?.type)));
+    const approvals = ofType('approval_request').flatMap((one) => approvalItem.safeParse(one).data ?? []);
+    const wantedIds = new Set(approvals.map((one) => one.nativeId).filter((one): one is string => Boolean(one)));
+    const actions: ActionItem[] = [];
+    // Keep every action matching an approval in the snapshot plus the newest few in case an approval follows right after.
+    const tailStart = Math.max(0, items.length - 32);
+    for (let i = 0; i < items.length; i += 1) {
+      const one = items[i] as { type?: unknown; nativeItemRef?: { nativeId?: unknown } } | null;
+      if (!one || typeof one.type !== 'string' || NON_ACTION_ITEMS.has(one.type)) continue;
+      const nativeId = typeof one.nativeItemRef?.nativeId === 'string' ? one.nativeItemRef.nativeId : null;
+      if (!nativeId || (i < tailStart && !wantedIds.has(nativeId))) continue;
+      const parsed = actionItem.safeParse(one).data;
+      if (parsed) actions.push(parsed);
+    }
     return {
       wrong: ofType('error').flatMap((one) => failure.safeParse(one).data ?? []),
       questions: ofType('user_input_request').flatMap((one) => questionItem.safeParse(one).data ?? []),
-      approvals: ofType('approval_request').flatMap((one) => approvalItem.safeParse(one).data ?? []),
+      approvals,
+      actions,
       signIns: ofType('secret_request', 'link_request').flatMap((one) => signInItem.safeParse(one).data ?? []),
     };
   }).optional().catch(undefined),
@@ -421,6 +473,7 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
   z.object({ type: z.literal('question.updated'), threadId, item: z.custom<QuestionItem>() }),
   z.object({ type: z.literal('approval.updated'), threadId, item: z.custom<ApprovalItem>() }),
+  z.object({ type: z.literal('approval-sibling.updated'), threadId, item: z.custom<ActionItem>() }),
   z.object({ type: z.literal('sign-in.updated'), threadId, item: z.custom<SignIn>(), sequence }),
   // T3 has no sign-in by that ID any more, so nobody can say how it ended.
   z.object({ type: z.literal('sign-in.gone'), threadId, id: threadId }),

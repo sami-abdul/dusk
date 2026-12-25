@@ -1,12 +1,12 @@
 import { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion } from '@dusk/shared/decisions';
-import { approvalLine, approvalVersion, isApprovalKind, type Approval } from '@dusk/shared/t3-approvals';
+import { approvalLine, approvalVersion, combineApprovalVersion, isT3ApprovalKind, siblingVersion, type Approval } from '@dusk/shared/t3-approvals';
 import { readQuestions } from '@dusk/shared/t3-asks';
 import { signInLine, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { lineOf, withoutLongRuns } from '../long-texts.js';
-import { approvalNow, howApprovalEnded, type KeptApproval } from '../t3-host/approvals.js';
+import { approvalNow, howApprovalEnded, linkOfRawItem, resolvedApprovalKind, type KeptApproval } from '../t3-host/approvals.js';
 import { NOT_PENDING } from '../t3-host/asks.js';
 import { headline, howItEnded, keep, questionOf, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
 import { withoutCodes } from '../t3-host/sign-ins.js';
@@ -40,10 +40,12 @@ interface RuntimeRow {
   questions_json: string | null;
   /** The whole entry of an approval. Only which words it has is taken from it. */
   approval_json: string | null;
+  /** The sibling entry of the same turn with the real command, tool input, or file change. Only its kind and hash are kept. */
+  sibling_json: string | null;
 }
 const REQUEST_COLUMNS = [
   'thread_id', 'run_id', 'thread_title', 'turn_item_id', 'request_id', 'type', 'status', 'created_at', 'label', 'reason', 'url',
-  'placeholder', 'fields_json', 'request_kind', 'questions_json', 'approval_json',
+  'placeholder', 'fields_json', 'request_kind', 'questions_json', 'approval_json', 'sibling_json',
 ] as const satisfies readonly (keyof RuntimeRow)[];
 
 type RuntimeRequest = { turnItemId: string; status: RequestStatus } & (
@@ -73,6 +75,26 @@ const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
 const ANSWERS_SQL = "json_extract(i.payload_json, '$.questionAnswer.answers')";
 /** How a sign-in stands. The status of its entry is the same for one that was declined and one whose agent was stopped. */
 const SECRET_SQL = "json_extract(i.payload_json, '$.secretStatus')";
+/**
+ * The sibling entry of an approval in the same turn, matched inside SQLite before `t3-history` masks high-entropy
+ * tool IDs. Uses only columns present on every T3 and test schema (`thread_id`, `turn_item_id`, `type`, `payload_json`).
+ */
+const SIBLING_SQL = `(
+  SELECT s.payload_json
+  FROM orchestration_v2_projection_turn_items s
+  WHERE s.thread_id = i.thread_id
+    AND s.turn_item_id != i.turn_item_id
+    AND s.type != 'approval_request'
+    AND json_extract(i.payload_json, '$.nativeItemRef.nativeId') IS NOT NULL
+    AND json_extract(s.payload_json, '$.nativeItemRef.nativeId') = json_extract(i.payload_json, '$.nativeItemRef.nativeId')
+    AND COALESCE(json_extract(s.payload_json, '$.runId'), '') = COALESCE(json_extract(i.payload_json, '$.runId'), '')
+    AND COALESCE(json_extract(s.payload_json, '$.providerTurnId'), '') = COALESCE(json_extract(i.payload_json, '$.providerTurnId'), '')
+    AND (json_extract(i.payload_json, '$.nativeItemRef.driver') IS NULL
+         OR json_extract(s.payload_json, '$.nativeItemRef.driver') IS NULL
+         OR json_extract(s.payload_json, '$.nativeItemRef.driver') = json_extract(i.payload_json, '$.nativeItemRef.driver'))
+  ORDER BY COALESCE(json_extract(s.payload_json, '$.ordinal'), 0) DESC, s.turn_item_id DESC
+  LIMIT 1
+)`;
 
 function text(value: unknown, limit = 4000): string {
   return typeof value === 'string' ? withoutLongRuns(value.trim().slice(0, limit)) : '';
@@ -120,9 +142,18 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     // What the agent wrote stays in T3, and the card reads it there when a person looks.
     const requestKind = text(row.request_kind, 200) || null;
     request = { turnItemId, requestId, type, requestKind, status };
-    if (isApprovalKind(requestKind)) {
+    if (isT3ApprovalKind(requestKind)) {
       const said = parsed(row.approval_json);
-      approval = { requestId, itemId: turnItemId, kind: requestKind, version: said === null ? null : approvalVersion(requestId, record(said)) };
+      const sibling = parsed(row.sibling_json);
+      const saidObj = said === null ? null : record(said);
+      const siblingObj = sibling === null ? null : record(sibling);
+      const driver = saidObj ? linkOfRawItem(saidObj)?.driver ?? null : null;
+      const siblingType = typeof siblingObj?.type === 'string' ? siblingObj.type : null;
+      const kind = resolvedApprovalKind(requestKind, driver, siblingType);
+      const requestVersion = saidObj === null ? null : approvalVersion(requestId, saidObj);
+      const version = requestVersion === null ? null : combineApprovalVersion(requestVersion, siblingObj ? siblingVersion(siblingObj) : null);
+      const siblingId = typeof siblingObj?.id === 'string' ? siblingObj.id : null;
+      approval = { requestId, itemId: turnItemId, siblingId, kind, requestVersion, version };
     }
     summary = body = approval ? approvalLine(approval.kind) : 'Waits for your approval in T3';
   }
@@ -222,7 +253,8 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
         json_extract(i.payload_json, '$.fields') AS fields_json,
         json_extract(i.payload_json, '$.requestKind') AS request_kind,
         json_extract(i.payload_json, '$.questions') AS questions_json,
-        CASE i.type WHEN 'approval_request' THEN i.payload_json END AS approval_json
+        CASE i.type WHEN 'approval_request' THEN i.payload_json END AS approval_json,
+        CASE i.type WHEN 'approval_request' THEN ${SIBLING_SQL} END AS sibling_json
       FROM orchestration_v2_projection_threads t
       CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
@@ -353,8 +385,12 @@ export async function lookupT3RuntimeRequest(
 export async function readT3Approval(config: RuntimeConfig, threadId: string, requestId: string, itemId: string
 ): Promise<{ isOver: boolean; approval: Approval | null }> {
   if (!isValidThreadId(threadId) || !validItemId(itemId)) return { isOver: true, approval: null };
-  const { rows: [row], error } = await runT3Sql<{ thread_title: string; status: string; approval_json: string; folder: string | null }>(config,
-    `SELECT t.title AS thread_title, r.status, i.payload_json AS approval_json, json_extract(s.payload_json, '$.cwd') AS folder
+  const { rows: [row], error } = await runT3Sql<{
+    thread_title: string; status: string; approval_json: string; sibling_json: string | null; folder: string | null;
+  }>(config,
+    `SELECT t.title AS thread_title, r.status, i.payload_json AS approval_json,
+        ${SIBLING_SQL} AS sibling_json,
+        json_extract(s.payload_json, '$.cwd') AS folder
       FROM orchestration_v2_projection_turn_items i
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
       JOIN orchestration_v2_projection_runtime_requests r ON r.runtime_request_id = json_extract(i.payload_json, '$.requestId')
@@ -365,7 +401,11 @@ export async function readT3Approval(config: RuntimeConfig, threadId: string, re
   if (!row || !eligibleThread(config, threadId, row.thread_title)) return { isOver: true, approval: null };
   // The reader can take T3's name of the request for a token.
   const said = { ...record(parsed(row.approval_json)), requestId };
-  return { isOver: row.status !== 'pending', approval: approvalNow({ id: requestId, createdAt: '' }, said, row.folder) };
+  const sibling = parsed(row.sibling_json);
+  return {
+    isOver: row.status !== 'pending',
+    approval: approvalNow({ id: requestId, createdAt: '' }, said, row.folder, sibling, { trustedSibling: true }),
+  };
 }
 
 function readAnswers(json: string | null | undefined): Record<string, unknown> | null {

@@ -226,7 +226,7 @@ export class LinkedCards {
     if (!machine) return 0;
     // One that T3 asks anew has a card that is done, and its words come right after too.
     const since = !ask.cardId ? ask.createdAt : this.store.getCardById(ask.cardId)?.status === 'done' ? ask.updatedAt : null;
-    const isUnread = ask.content.question === null || ask.content.signIn === null;
+    const isUnread = ask.content.question === null || ask.content.signIn === null || ask.content.waitsForAction === true;
     const wait = isUnread && since ? time(since) + WORDS_WAIT_MS - Date.now() : 0;
     if (wait > 0) return wait;
     const threadId = this.threadOf(ask);
@@ -605,7 +605,10 @@ export class LinkedCards {
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
-      return { ...card, threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
+      const summary = content.approval ? content.summary : card.summary;
+      const body = content.approval ? content.body : card.body;
+      const title = content.approval ? `${threadTitle}: ${summary}` : card.title;
+      return { ...card, threadTitle, title, summary, body, workspace: classifyWorkspace(this.config, content.threadTitle),
         priority: card.basePriority, status: 'open',
         metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}),
           ...(content.approval ? { t3Approval: content.approval } : {}),

@@ -21,7 +21,7 @@ import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import { clientName, computerName } from '../this-computer.js';
 import type { InboxCard, RuntimeConfig, T3Project } from '../types.js';
-import { answerApproval, answerQuestion, versionOf, type AnswerWay } from './answer-request.js';
+import { answerApproval, answerQuestion, requestVersionOf, versionOf, type AnswerWay } from './answer-request.js';
 import { answerSignIn } from './answer-sign-in.js';
 import { isSameTriedApproval, type KeptApproval } from './approvals.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
@@ -1572,22 +1572,24 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * What an agent asks leave for, as T3 has it just now. It is for the person who looks at the card, and is kept nowhere.
      * While this computer has no link to its own T3, its history reader says it, which hides tokens, and nothing goes out.
      */
-    async approval(card: InboxCard, { requestId, itemId }: KeptApproval): Promise<ApprovalNow> {
+    async approval(card: InboxCard, { requestId, itemId, siblingId = null }: KeptApproval): Promise<ApprovalNow> {
       const { environmentId, threadId, adapter } = askerOf(card);
       if (environmentId === config.t3EnvironmentId && adapter?.status !== 'online' && itemId !== null && t3HistoryAvailable(config)) {
         const { isOver, approval } = await readT3Approval(config, threadId, requestId, itemId);
         return { approval, kept: isOver ? 'over' : !adapter?.paired ? 'not_connected' : adapter.canReply ? 'away' : 'read_only', tried: null };
       }
       return overLink(card, async ({ adapter: machine, news }) => {
-        const now = await machine.request(threadId, requestId, itemId);
+        const now = await machine.request(threadId, requestId, itemId, siblingId);
         const isOver = now?.status !== 'pending';
         // It is news for the card too.
         if (now && isOver && card.status !== 'done') news({ type: 'runtime-request.updated', threadId, request: now });
+        else if (now && !isOver && now.sibling && now.sibling.id !== siblingId) news({ type: 'approval-sibling.updated', threadId, item: now.sibling });
         const tried = now && deps.store.answers.get<ApprovalAnswer>(card.threadId!, requestId);
         return {
           approval: now?.approval ?? null,
           kept: isOver ? 'over' : !machine.canReply ? 'read_only' : now.responseCapability?.type === 'not_resumable' ? 'gone' : null,
-          tried: !isOver && tried && now?.approval && isSameTriedApproval(tried.mark, { version: versionOf(now), mark: now.approval.mark })
+          tried: !isOver && tried && now?.approval
+            && isSameTriedApproval(tried.mark, { requestVersion: requestVersionOf(now), version: versionOf(now), mark: now.approval.mark })
             ? tried.drafts : null,
         };
       }, 'read from');

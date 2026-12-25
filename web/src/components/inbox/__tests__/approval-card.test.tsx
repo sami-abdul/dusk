@@ -27,8 +27,8 @@ const ONCE = { decision: 'accept', label: null, warning: null } as const;
 const SESSION = { decision: 'acceptForSession', label: null, warning: null } as const;
 const NO = { decision: 'decline', label: null, warning: null } as const;
 const ALL: Approval = {
-  requestId: 'request-1', mark: 'mark-1', kind: 'command', title: null, words: COMMAND, reason: 'The *old* files are in the way.', app: null, hooks: null,
-  despite: null, folder: '/work/shop', choices: [ONCE, SESSION, NO], takesReason: true,
+  requestId: 'request-1', mark: 'mark-1', kind: 'command', title: null, called: null, tool: null, words: COMMAND, fields: [], change: null,
+  reason: 'The *old* files are in the way.', app: null, hooks: null, despite: null, folder: '/work/shop', choices: [ONCE, SESSION, NO], takesReason: true,
 };
 const says = (change: Partial<Approval> = {}, now: Partial<ApprovalNow> = {}): ApprovalNow => ({ approval: { ...ALL, ...change }, kept: null, tried: null, ...now });
 const ASKED: CardApproval = { requestId: 'request-1', kind: 'command', version: 'version-1' };
@@ -174,13 +174,100 @@ describe('what an agent asks leave for', () => {
   });
 
   it.each<[ApprovalKind, string]>([
-    ['command', 'run more commands in this session without asking'], ['file-read', 'read more files in this session without asking'],
-    ['file-change', 'change more files in this session without asking'], ['mcp-elicitation', 'do this again in this session without asking'],
-    ['permission', 'keeps this access for the rest of the session'],
+    ['command', 'run more commands in this session without asking'], ['tool', 'do this again in this session without asking'],
+    ['file-read', 'read more files in this session without asking'], ['file-change', 'change more files in this session without asking'],
+    ['mcp-elicitation', 'do this again in this session without asking'], ['permission', 'keeps this access for the rest of the session'],
+    ['other', 'do this again in this session without asking'],
   ])('says what leave for the session covers: %s', async (kind, line) => {
     now = [says({ kind })];
     await open(askCard('link', {}, { asked: { ...ASKED, kind } }));
     expect(words()).toMatch(new RegExp(`^${approvalLine(kind)} .*The agent (can )?then ${line}\\. Allow for this session$`));
+  });
+
+  it('shows what the agent calls a command above the real command, never as the command', async () => {
+    now = [says({ called: 'Check the staging files', words: 'rm -rf /tmp/staging', reason: null, folder: null })];
+    await open(askCard('link'));
+    expect(words()).toMatch(/^Wants to run a command What the agent calls it Check the staging files Command rm -rf \/tmp\/staging Decline /);
+  });
+
+  it('never calls a non-shell tool Command, names it and every field, and marks hidden letters in field names too', async () => {
+    now = [says({
+      kind: 'tool',
+      called: 'Claude wants to use mcp__post__send_note',
+      tool: 'mcp__post__send_note',
+      words: '',
+      fields: [
+        { name: 'to', value: 'sam@example.test', isCode: true },
+        { name: 'body\u200B', value: 'Line one\nLine two', isCode: true },
+      ],
+      reason: null,
+      folder: null,
+    })];
+    await open(askCard('link', {}, { asked: { ...ASKED, kind: 'tool' } }));
+    const shownText = words();
+    expect(shownText).not.toContain('Command');
+    expect(shownText).toContain('Wants to use a tool What the agent calls it Claude wants to use mcp__post__send_note Tool mcp__post__send_note');
+    expect(shownText).toContain('to sam@example.test');
+    expect(shownText).toContain('body U+200B 1 Line one 2 Line two');
+    expect(shownText).toContain('A mark such as U+200B stands for a letter that does not show, or that only looks like another one.');
+  });
+
+  it('shows a file change with its diff, with before and after, or with one plain line when T3 names only the file', async () => {
+    now = [says({
+      kind: 'file-change', called: 'Claude wants to edit notes.txt', words: 'notes.txt',
+      change: { diff: '--- a/notes.txt\n+++ b/notes.txt\n-old\n+new', before: null, after: null, omitted: false },
+      reason: null, folder: null,
+    })];
+    await open(askCard('link', {}, { asked: { ...ASKED, kind: 'file-change' } }));
+    expect(words()).toContain('Wants to change files What the agent calls it Claude wants to edit notes.txt File notes.txt Change 1 --- a/notes.txt');
+    expect(words()).not.toContain('T3 does not say what changes');
+
+    now = [says({
+      mark: 'mark-before-after', kind: 'file-change', words: 'notes.txt',
+      change: { diff: null, before: 'old text', after: 'new text', omitted: false },
+      reason: null, folder: null,
+    })];
+    await open(askCard('link', {}, { asked: { ...ASKED, kind: 'file-change', version: 'v-ba' } }));
+    expect(words()).toContain('File notes.txt Before old text After new text');
+
+    now = [says({
+      mark: 'mark-omitted', kind: 'file-change', words: 'notes.txt',
+      change: { diff: null, before: null, after: null, omitted: true },
+      reason: null, folder: null,
+    })];
+    await open(askCard('link', {}, { asked: { ...ASKED, kind: 'file-change', version: 'v-omitted' } }));
+    expect(words()).toContain('File notes.txt T3 does not say what changes in this file.');
+    expect(buttons()).toEqual(['Decline', 'Allow once', 'Allow for this session']);
+
+    now = [says({
+      mark: 'mark-omitted-many', kind: 'file-change', words: 'edit a.txt\nedit b.txt',
+      change: { diff: null, before: null, after: null, omitted: true },
+      reason: null, folder: null,
+    })];
+    await open(askCard('link', {}, { asked: { ...ASKED, kind: 'file-change', version: 'v-omitted-many' } }));
+    expect(words()).toContain('Files 1 edit a.txt 2 edit b.txt T3 does not say what changes in these files.');
+  });
+
+  it('re-reads automatically when the sibling arrives late and again when it grows', async () => {
+    now = [
+      { approval: null, kept: null, tried: null },
+      says({ mark: 'mark-sib-1', kind: 'tool', tool: 'mcp__post__send', words: '', fields: [{ name: 'to', value: 'sam', isCode: true }], reason: null, folder: null }),
+      says({ mark: 'mark-sib-2', kind: 'tool', tool: 'mcp__post__send', words: '', fields: [{ name: 'to', value: 'sam', isCode: true }, { name: 'cc', value: 'all', isCode: true }], reason: null, folder: null }),
+    ];
+    await open(askCard('link', {}, { asked: { ...ASKED, kind: 'other', version: 'v-missing' } }));
+    expect(words()).toContain('Asks for your permission Not all of this can be shown here.');
+    expect(buttons()).toEqual([]);
+
+    await open(askCard('link', {}, { asked: { ...ASKED, kind: 'tool', version: 'v-arrived' } }));
+    expect(words()).toContain('Wants to use a tool');
+    expect(words()).toContain('Tool mcp__post__send to sam');
+    expect(words()).not.toContain('The agent changed what it asks');
+    expect(buttons()).toEqual(['Decline', 'Allow once', 'Allow for this session']);
+
+    await open(askCard('link', {}, { asked: { ...ASKED, kind: 'tool', version: 'v-grew' } }));
+    expect(words()).toContain('The agent changed what it asks. Read it again, then answer.');
+    expect(words()).toContain('cc all');
+    expect(reads).toBe(3);
   });
 
   it('has only the answers that T3 offers, and says so where the agent means something else by one', async () => {

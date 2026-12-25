@@ -16,22 +16,34 @@ export interface ApprovalAnswer {
 }
 
 /**
- * What the list, a title and an alert say of an approval, by T3's name of its kind. An alert shows on a locked phone, so
- * none of them says what the agent wrote.
+ * What the list, a title and an alert say of an approval, by its kind. An alert shows on a locked phone, so
+ * none of them says what the agent wrote. A tool that is not a shell command is never called a command.
  */
 const WANTS = {
   command: 'Wants to run a command',
+  tool: 'Wants to use a tool',
   'file-read': 'Wants to read a file',
   'file-change': 'Wants to change files',
   'mcp-elicitation': 'Asks for your permission',
   permission: 'Wants more access',
+  other: 'Asks for your permission',
 } as const;
+/** The approval kinds T3 itself writes on a request. */
+export const T3_APPROVAL_KINDS = ['command', 'file-read', 'file-change', 'mcp-elicitation', 'permission'] as const;
+export type T3ApprovalKind = (typeof T3_APPROVAL_KINDS)[number];
+export const isT3ApprovalKind = (kind: unknown): kind is T3ApprovalKind =>
+  typeof kind === 'string' && (T3_APPROVAL_KINDS as readonly string[]).includes(kind);
 export type ApprovalKind = keyof typeof WANTS;
 export const isApprovalKind = (kind: unknown): kind is ApprovalKind => typeof kind === 'string' && Object.hasOwn(WANTS, kind);
 export const approvalLine = (kind: ApprovalKind): string => WANTS[kind];
 
 /** What an entry of T3 says of an approval. */
 const WORDS = ['requestKind', 'title', 'prompt', 'reason', 'appName', 'fullAccessOverride', 'pushHooks', 'options'] as const;
+/** What the sibling entry of the same turn says of what the agent is about to do. */
+const SIBLING_WORDS = [
+  'type', 'input', 'description', 'toolName', 'title', 'fileName', 'operation', 'changes', 'diffStr', 'oldStr', 'newStr', 'patterns', 'pattern',
+  'additions', 'deletions',
+] as const;
 
 /** The same value with the fields of each record in one order, and without the empty ones. */
 const inOrder = (value: unknown): unknown => (Array.isArray(value) ? value.map(inOrder)
@@ -39,9 +51,23 @@ const inOrder = (value: unknown): unknown => (Array.isArray(value) ? value.map(i
     ? Object.entries(value).filter(([, one]) => one !== null && one !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, one]) => [name, inOrder(one)])
     : value);
 
+/** Names what the sibling entry of an approval says, without keeping any of its words. */
+export const siblingVersion = (sibling: Readonly<Record<string, unknown>>): string =>
+  sha256Hex(JSON.stringify(inOrder(Object.fromEntries(SIBLING_WORDS.map((name) => [name, sibling[name]])))));
+
+/** Joins the names of an approval entry and its sibling entry, so a change to either changes the card's version. */
+export const combineApprovalVersion = (requestVersion: string, actionVersion: string | null | undefined): string =>
+  (actionVersion ? sha256Hex(JSON.stringify([requestVersion, actionVersion])) : requestVersion);
+
 /** Names what the agent wrote, also when a card cannot show it. The next step of an approval has the same ID and other words. */
-export const approvalVersion = (requestId: string, said: Readonly<Record<string, unknown>>): string =>
-  sha256Hex(JSON.stringify([requestId, inOrder(Object.fromEntries(WORDS.map((name) => [name, said[name]])))]));
+export const approvalVersion = (
+  requestId: string,
+  said: Readonly<Record<string, unknown>>,
+  sibling?: Readonly<Record<string, unknown>> | null,
+): string => {
+  const base = sha256Hex(JSON.stringify([requestId, inOrder(Object.fromEntries(WORDS.map((name) => [name, said[name]])))]));
+  return sibling ? combineApprovalVersion(base, siblingVersion(sibling)) : base;
+};
 
 /** One answer that T3 offers. The two texts are the agent's. */
 export interface ApprovalChoice {
@@ -49,6 +75,22 @@ export interface ApprovalChoice {
   /** What the agent calls this choice, where that says more than a plain yes or no. */
   label: string | null;
   warning: string | null;
+}
+
+/** One field that goes to a tool, in the agent's exact words. */
+export interface ApprovalField {
+  name: string;
+  value: string;
+  isCode?: boolean;
+}
+
+/** What changes in the file(s) of a file-change approval, as far as T3 says. */
+export interface ApprovalChange {
+  diff: string | null;
+  before: string | null;
+  after: string | null;
+  /** True when T3 names only the file(s) and says nothing of what changes in them. */
+  omitted: boolean;
 }
 
 /** An approval as T3 has it now. Every text in it is the agent's, letter by letter. */
@@ -60,8 +102,16 @@ export interface Approval {
   kind: ApprovalKind;
   /** What some agents say on top of the words, such as which of their rules this is about, or the title they give their own request. */
   title: string | null;
-  /** What the agent wants to do. */
+  /** What T3's own prompt or description calls the action, when it differs from what is actually about to happen. */
+  called: string | null;
+  /** The tool's name, when this is a tool rather than a shell command. */
+  tool: string | null;
+  /** What the agent wants to do: the command, file path(s), query, or raw tool input when not a record of fields. */
   words: string;
+  /** What goes to the tool, field by field, when its input is a record. */
+  fields: ApprovalField[];
+  /** What changes in the file(s), when this is a file change. */
+  change: ApprovalChange | null;
   reason: string | null;
   /** The app that asks through the agent. */
   app: string | null;

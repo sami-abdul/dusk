@@ -33,9 +33,10 @@ export interface AnswerWay {
 
 /** How a person answers one kind of request. */
 interface Kind<Got> {
-  /** T3's ID of the request, and of the entry with its words, once T3 sent that. */
+  /** T3's ID of the request, of the entry with its words, and of any sibling action entry. */
   requestId: string;
   itemId: string | null;
+  siblingId?: string | null;
   /**
    * What goes out to what T3 asks just now, with what the agent then got, or null when that is not what the card shows.
    * `mark` names the words, and `name` the answer.
@@ -57,7 +58,7 @@ interface Kind<Got> {
  */
 async function answerRequest<Got>(way: AnswerWay, kind: Kind<Got>): Promise<Got> {
   const { adapter, machine, threadId, cardThreadId, tried, news } = way;
-  const { requestId, itemId } = kind;
+  const { requestId, itemId, siblingId = null } = kind;
   const earlier = tried.get(cardThreadId, requestId);
   let sent = null as { got: Got } | null;
   let isNew = false;
@@ -81,6 +82,7 @@ async function answerRequest<Got>(way: AnswerWay, kind: Kind<Got>): Promise<Got>
       const going = kind.compose(now);
       if (!going) {
         if (now.item) news('version' in now.item ? { type: 'approval.updated', threadId, item: now.item } : { type: 'question.updated', threadId, item: now.item });
+        if (now.sibling) news({ type: 'approval-sibling.updated', threadId, item: now.sibling });
         throw new HostError(whyClosed(REWORDED, machine), 409);
       }
       const noted = tried.note(cardThreadId, { requestId, mark: going.mark }, going.chosen, going.name);
@@ -89,10 +91,10 @@ async function answerRequest<Got>(way: AnswerWay, kind: Kind<Got>): Promise<Got>
       isOut = true;
       sent = { got: going.got };
       return { commandId: noted.commandId, answer: going.answer };
-    });
+    }, siblingId);
     // T3 says yes to an ID that it took before too, and does nothing then. Only its own record tells whether it still waits.
     if (isOut && !isNew) {
-      const now = await adapter.request(threadId, requestId, itemId).catch(() => { throw new UnknownOutcome(NO_WORD, 503); });
+      const now = await adapter.request(threadId, requestId, itemId, siblingId).catch(() => { throw new UnknownOutcome(NO_WORD, 503); });
       if (now?.status === 'pending') {
         tried.settle(cardThreadId, requestId);
         if (kind.waitsOnSame(now)) throw new HostError(ASKED_AGAIN, 409);
@@ -106,7 +108,7 @@ async function answerRequest<Got>(way: AnswerWay, kind: Kind<Got>): Promise<Got>
       if (isNew) tried.forget(cardThreadId, requestId);
       throw error;
     }
-    const now = await adapter.request(threadId, requestId, itemId).catch(() => undefined);
+    const now = await adapter.request(threadId, requestId, itemId, siblingId).catch(() => undefined);
     const stillWaiting = now?.status === 'pending' && kind.waitsOnSame(now);
     // A T3 that stops breaks off what it was doing without a reason, and may have taken the answer before that.
     const isBrokenOff = error.said === undefined && !stillWaiting;
@@ -151,29 +153,34 @@ export function answerQuestion(way: AnswerWay, question: KeptQuestion, byReader:
   });
 }
 
-/** Names the words that an approval has just now, when T3 still has them. */
-export const versionOf = ({ item }: Pick<RequestNow, 'item'>): string | null => (item && 'version' in item ? item.version : null);
+/** Names the `approval_request` entry alone, which stays fixed after resolution even when the sibling entry gains a diff or output. */
+export const requestVersionOf = ({ item }: Pick<RequestNow, 'item'>): string | null => (item && 'version' in item ? item.version : null);
+
+/** Names the combined words of an approval and its sibling entry, matching `CardApproval.version`. */
+export const versionOf = ({ cardVersion, item }: Pick<RequestNow, 'cardVersion' | 'item'>): string | null =>
+  cardVersion ?? requestVersionOf({ item });
 
 /** Sends what a person said to an approval, and returns the note that its card closes with. `mark` names what their page showed. */
-export function answerApproval(way: AnswerWay, { requestId, itemId }: Pick<KeptApproval, 'requestId' | 'itemId'>, mark: string,
+export function answerApproval(way: AnswerWay, { requestId, itemId, siblingId = null }: Pick<KeptApproval, 'requestId' | 'itemId' | 'siblingId'>, mark: string,
   answer: ApprovalAnswer): Promise<string> {
   const name = approvalAnswerMark(answer);
   return answerRequest<string>(way, {
-    requestId, itemId,
+    requestId, itemId, siblingId,
     compose(now) {
       const { approval } = now;
-      const version = versionOf(now);
+      const requestVersion = requestVersionOf(now);
+      const cardVersion = versionOf(now);
       if (approval && isAskedAgain(mark, approval.mark)) throw new HostError(ASKED_ONCE_MORE, 409);
-      if (approval?.mark !== mark || version === null) return null;
+      if (approval?.mark !== mark || requestVersion === null || cardVersion === null) return null;
       if (!approval.choices.some(({ decision }) => decision === answer.decision) || (answer.feedback && !approval.takesReason)) {
         throw new HostError('T3 does not offer this answer.', 400);
       }
-      const triedMark = approvalTriedMark(version, approval.mark);
-      const got = howApprovalEnded({ status: 'resolved', createdAt: now.createdAt, ...answer }, { mark: triedMark, answers: name }, version);
+      const triedMark = approvalTriedMark(requestVersion, cardVersion, approval.mark);
+      const got = howApprovalEnded({ status: 'resolved', createdAt: now.createdAt, ...answer }, { mark: triedMark, answers: name }, requestVersion);
       return { answer, mark: triedMark, chosen: answer, name, got };
     },
     over(now, earlier) {
-      const note = howApprovalEnded(now, earlier, versionOf(now));
+      const note = howApprovalEnded(now, earlier, requestVersionOf(now));
       // Another page may have sent what T3 has, and the person chose something else here.
       return note.endsWith('_in_dusk') && earlier?.answers === name ? { got: note } : { note };
     },

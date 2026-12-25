@@ -3,7 +3,7 @@ import { REPLY_MAX_CHARS } from '@dusk/shared';
 import {
   approvalLine, type Approval, type ApprovalAnswer, type ApprovalDecision, type ApprovalKind, type ApprovalNow, type CardApproval,
 } from '@dusk/shared/t3-approvals';
-import { AgentWords } from '@/components/inbox/AgentWords';
+import { AgentInline, AgentWords } from '@/components/inbox/AgentWords';
 import { FIELD, NotSent } from '@/components/inbox/QuestionForm';
 import { AnswerInT3, sourceOf, useOutOfReach } from '@/components/inbox/T3Question';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
@@ -17,17 +17,19 @@ import { answerDraftKey, clearScopedDraft, readScopedDraft, writeScopedDraft } f
 import type { DashboardSnapshot, InboxCard, ReplyFailure } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-/** What the agent's words are, by the kind of an approval. */
+/** What the agent's words are, by the kind of an approval. A non-shell tool is never called "Command". */
 const WORDS: Record<ApprovalKind, string> = {
-  command: 'Command', 'file-read': 'File', 'file-change': 'Change', 'mcp-elicitation': 'Request', permission: 'Access',
+  command: 'Command', tool: 'Input', 'file-read': 'File', 'file-change': 'File', 'mcp-elicitation': 'Request', permission: 'Access', other: 'Request',
 };
 /** What leave for the session covers. Each agent decides itself what it takes for the same. */
 const FROM_THEN_ON: Record<ApprovalKind, string> = {
   command: 'The agent can then run more commands in this session without asking.',
+  tool: 'The agent can then do this again in this session without asking.',
   'file-read': 'The agent can then read more files in this session without asking.',
   'file-change': 'The agent can then change more files in this session without asking.',
   'mcp-elicitation': 'The agent can then do this again in this session without asking.',
   permission: 'The agent then keeps this access for the rest of the session.',
+  other: 'The agent can then do this again in this session without asking.',
 };
 /** Why an agent with full access asks all the same. */
 const DESPITE = {
@@ -42,13 +44,36 @@ const namesOf = (decision: ApprovalDecision, { choices }: Pick<Approval, 'choice
   decline: ['Decline', 'Declined'] as const,
 })[decision];
 
+interface Saying {
+  name: string;
+  /** True when `name` itself came from the agent (for example, a tool input field name) and must neutralize hidden letters. */
+  isAgentName?: boolean;
+  text: string;
+  isCode?: boolean;
+  /** Show even when `text` is empty (for example, a file cleared to empty content). */
+  allowEmpty?: boolean;
+  /** Plain explanation shown right below this item (not agent text). */
+  note?: string;
+}
+
 /** All that the agent and its T3 say of an approval, one after the other, each under the name of what it is. */
-function sayingsOf(approval: Approval, machine: string | undefined): { name: string; text: string; isCode?: boolean }[] {
-  const { app, title, kind, words, hooks, folder, reason, choices } = approval;
-  return [
+function sayingsOf(approval: Approval, machine: string | undefined): Saying[] {
+  const { app, title, called, tool, kind, words, fields, change, hooks, folder, reason, choices } = approval;
+  const actionLabel = tool ? 'Input' : kind === 'file-change' && words.includes('\n') ? 'Files' : WORDS[kind];
+  const fileOmittedNote = change?.omitted
+    ? `T3 does not say what changes in ${words.includes('\n') ? 'these files' : 'this file'}.`
+    : undefined;
+  const items: (Omit<Saying, 'text'> & { text: string | null })[] = [
     { name: 'App', text: app },
     { name: 'Title', text: title },
-    { name: WORDS[kind], text: words, isCode: kind !== 'mcp-elicitation' },
+    { name: 'What the agent calls it', text: called },
+    { name: 'Tool', text: tool, isCode: true },
+    ...(fields.length
+      ? fields.map(({ name, value, isCode }) => ({ name, isAgentName: true, text: value, isCode: isCode ?? true, allowEmpty: true }))
+      : [{ name: actionLabel, text: words, isCode: kind !== 'mcp-elicitation', note: fileOmittedNote }]),
+    ...(change?.diff ? [{ name: 'Change', text: change.diff, isCode: true }] : []),
+    ...(change && !change.diff && change.before !== null && change.before !== '' ? [{ name: 'Before', text: change.before, isCode: true }] : []),
+    ...(change && !change.diff && change.after !== null ? [{ name: 'After', text: change.after, isCode: true, allowEmpty: true }] : []),
     ...(hooks ? [
       { name: 'Branch', text: hooks.branch, isCode: true },
       ...hooks.files.map((file) => ({ name: 'Hook file', text: file, isCode: true })),
@@ -61,12 +86,13 @@ function sayingsOf(approval: Approval, machine: string | undefined): { name: str
       { name: `“${namesOf(decision, approval)[0]}” in the words of the agent`, text: label },
       { name: `Warning for “${namesOf(decision, approval)[0]}”`, text: warning },
     ]),
-  ].filter((one): one is { name: string; text: string; isCode?: boolean } => Boolean(one.text));
+  ];
+  return items.filter((one): one is Saying => one.text !== null && (one.allowEmpty || one.text !== ''));
 }
 
 /** What stands above the answers. The history of T3 on this computer says all of it too, and offers none. */
-const saidIn = ({ kind, title, words, reason, app, hooks, despite, folder }: Approval) =>
-  JSON.stringify([kind, title, words, reason, app, hooks, despite, folder]);
+const saidIn = ({ kind, title, called, tool, words, fields, change, reason, app, hooks, despite, folder }: Approval) =>
+  JSON.stringify([kind, title, called, tool, words, fields, change, reason, app, hooks, despite, folder]);
 
 interface Read {
   /** The approval, and which words of it, that this was read for. */
@@ -215,12 +241,13 @@ function Whole({ card, approval, now, away, again, onAnswer }: {
     <div ref={startRef} />
     {approval.despite && <p className="text-[var(--ink-secondary)]">{DESPITE[approval.despite]}</p>}
     <dl className="space-y-3">
-      {sayings.map(({ name, text, isCode }, at) => <div key={at}>
-        <dt className={cn('mb-1', NOTE)}>{name}</dt>
+      {sayings.map(({ name, isAgentName, text, isCode, note }, at) => <div key={at}>
+        <dt className={cn('mb-1', NOTE)}>{isAgentName ? <AgentInline text={name} /> : name}</dt>
         <dd><AgentWords text={text} isCode={isCode} /></dd>
+        {note && <p data-file-change-omitted className={cn('mt-1.5', NOTE)}>{note}</p>}
       </div>)}
     </dl>
-    {sayings.some(({ text }) => hasCodes(text)) && <p data-letter-codes className={NOTE}>
+    {sayings.some(({ name, isAgentName, text }) => (isAgentName && (name.includes('\n') || hasCodes(name))) || hasCodes(text)) && <p data-letter-codes className={NOTE}>
       A mark such as U+200B stands for a letter that does not show, or that only looks like another one.
     </p>}
     {card.status === 'open' && (now.kept || !approval.choices.length ? <Kept card={card} now={now} again={again} />
@@ -255,9 +282,10 @@ export function T3Approval({ card, asked, online, onSnapshot }: {
       throw failed;
     });
   const isOpen = card.status === 'open';
+  const shownKind = approval?.kind ?? asked.kind;
   // The conversation around it is read out as it grows, and a command can be long.
-  return <div data-approval={asked.kind} aria-live="off" className="space-y-3 text-[13px] leading-[19px] text-[var(--ink)]">
-    <p className="text-[14px] leading-[20px]" style={{ fontVariationSettings: '"wght" 600' }}>{approvalLine(asked.kind)}</p>
+  return <div data-approval={shownKind} aria-live="off" className="space-y-3 text-[13px] leading-[19px] text-[var(--ink)]">
+    <p className="text-[14px] leading-[20px]" style={{ fontVariationSettings: '"wght" 600' }}>{approvalLine(shownKind)}</p>
     {isOpen && news && <p role="alert" className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">{news}</p>}
     {now && approval ? <Whole key={approval.mark} card={card} approval={approval} now={now} away={away} again={again} onAnswer={answer} />
       : now ? isOpen && <Kept card={card} now={now} again={again} />

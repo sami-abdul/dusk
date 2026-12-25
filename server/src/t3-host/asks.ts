@@ -88,6 +88,8 @@ export interface AskContent {
   question?: KeptQuestion | null;
   /** For an approval that T3 waits on: which one it is, and which words it has. */
   approval?: KeptApproval;
+  /** True while a Claude `command` request is still waiting for its sibling entry so we do not alert with the wrong kind. */
+  waitsForAction?: boolean;
   /** For a sign-in that T3 waits on: which one it is. Its words are never stored. Null while T3 has only named it. */
   signIn?: Omit<CardSignIn, 'words'> | null;
 }

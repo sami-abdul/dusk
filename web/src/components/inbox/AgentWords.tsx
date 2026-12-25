@@ -10,6 +10,14 @@ const Line = ({ text, isCode }: { text: string; isCode: boolean }) => piecesOf(t
   piece.name ? <Fragment key={at}>{piece.isForeign && piece.text}<Mark name={piece.name} /></Fragment>
     : piece.isRtl && isCode ? <bdi key={at}>{piece.text}</bdi> : piece.text));
 
+/** An agent-supplied label (such as a tool field name) shown inline, with hidden letters and line breaks marked. */
+export function AgentInline({ text }: { text: string }) {
+  const parts = text.split('\n');
+  return <span dir="ltr" className="font-mono [overflow-wrap:anywhere]">
+    {parts.map((part, at) => <Fragment key={at}>{at > 0 && <Mark name="U+000A" />}<Line text={part} isCode /></Fragment>)}
+  </span>;
+}
+
 /**
  * What an agent wrote, letter by letter and to its end, in a frame that nothing else on a card has. It is no Markdown, so
  * nothing in it can look like a link or a button. `isCode`: a command, a file or a folder. Its lines have numbers, so that

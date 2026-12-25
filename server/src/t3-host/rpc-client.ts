@@ -3,12 +3,13 @@ import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
+import { linkOfRawItem, matchesSibling, siblingItemIds } from './approvals.js';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, approvalItem, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven,
+  AuthError, HostError, UnknownOutcome, actionItem, approvalItem, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven,
   project, projection, provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession,
   type Dispatch, type Ending, type NewThreadSettings, type RequestAnswer, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
@@ -707,6 +708,8 @@ export class RpcClient {
       if (approval) return { type: 'approval.updated', threadId: id, item: approval };
       const signIn = signInItem.safeParse(payload).data;
       if (signIn) return { type: 'sign-in.updated', threadId: id, item: signIn, sequence };
+      const action = actionItem.safeParse(payload).data;
+      if (action) return { type: 'approval-sibling.updated', threadId: id, item: action };
       const update = step.safeParse(payload).data;
       // Of the agent's steps only its messages show, and the text of one that it still writes comes as the message itself.
       if (update?.type === 'user_message' || (update?.type === 'assistant_message' && update.status !== 'running')) {
@@ -833,17 +836,34 @@ export class RpcClient {
   }
 
   /**
-   * What T3 has of its requests in a thread just now, and the entry with the words of one, as T3 keeps it. `itemId` names
-   * that entry. Without it only the requests are read. An agent goes on to its next step under the same IDs, so the words
-   * are read last: read first, they could be those of a step that is over, beside the next one that waits.
+   * What T3 has of its requests in a thread just now, the entry with the words of one, and its sibling tool/action entry
+   * when the approval refers to one. `itemId` names the approval entry and `siblingId` any already-known sibling entry.
+   * An agent goes on to its next step under the same IDs, so the entries are read after the request list: read first,
+   * they could be those of a step that is over, beside the next one that waits.
    */
-  async request(id: string, itemId: string | null) {
+  async request(id: string, itemId: string | null, siblingId: string | null = null) {
     const thread = threadId.parse(id);
-    const live = await this.call('orchestration.getThreadProjection', {
+    const live = projection.parse(await this.call('orchestration.getThreadProjection', {
       threadId: thread, fields: ['runtimeRequests', 'runs', 'providerSessions'], omitCheckpointFiles: true,
-    }, { waits: SLOW_WAITS });
-    const entry = itemId && await this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS });
-    return { live: projection.parse(live), entry: itemId ? z.object({ item: z.unknown() }).parse(entry).item : null };
+    }, { waits: SLOW_WAITS }));
+    const rawEntry = itemId && await this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS });
+    const entry = itemId ? z.object({ item: z.unknown() }).parse(rawEntry).item : null;
+    let sibling: unknown = null;
+    const entryLink = linkOfRawItem(entry);
+    if (entryLink?.type === 'approval_request' && entryLink.nativeId) {
+      const runProvider = entryLink.runId ? live.runs.find((one) => one.id === entryLink.runId)?.providerInstanceId : undefined;
+      const providerInstanceId = runProvider ?? live.thread?.providerInstanceId ?? null;
+      for (const candidateId of siblingItemIds(entry, siblingId, providerInstanceId)) {
+        const rawSibling = await this.call('orchestration.getTurnItem', { threadId: thread, itemId: candidateId }, { waits: SLOW_WAITS });
+        const found = z.object({ item: z.unknown() }).parse(rawSibling).item;
+        const foundLink = linkOfRawItem(found);
+        if (foundLink && matchesSibling(entryLink, foundLink)) {
+          sibling = found;
+          break;
+        }
+      }
+    }
+    return { live, entry, sibling };
   }
 
   /**
