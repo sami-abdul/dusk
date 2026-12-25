@@ -2041,6 +2041,48 @@ async function main() {
       equal(said.toSpliced(2, 1),
         [['1. Done.', 'Move the others to Tuesday next week.'], ['2. Move to Tuesday next week'], ['2. Done.', '3. Done.', 'Move the first one to Tuesday after all.'],
           ['1. Done.', 'Move the standup to Tuesday too.']], 'and all of the others, word for word');
+
+      // An agent works on a card of due tasks, and what it asks stands in that card.
+      const { sync, environments, store } = synthetic;
+      const [at, own] = [new Date().toISOString(), { threadId: 'thread-e2e-due', threadTitle: 'Move the first one', threadLink: 't3-thread://v2/env-e2e/thread-e2e-due' }];
+      const { card: due } = store.upsertCard({
+        ...card, id: undefined, fingerprint: 'e2e_due', kind: 'tracker_triage', source: 'tracker', title: '2 tracker items due', summary: 'STU-1 and STU-2 are due', body: 'STU-1 and STU-2 are due', items: [],
+        threadId: null, threadTitle: null, threadLink: null, sender: 'Linear', askMessageId: null, metadata: { trackerItemIds: ['linear:e2e-1', 'linear:e2e-2'] },
+      });
+      const { startedThread } = environments;
+      environments.startedThread = (id, thread) => (thread !== own.threadId ? startedThread.call(environments, id, thread) : {
+        machine: { environmentId: 'env-e2e', environmentName: 'This device', environmentKind: 'desktop', activeRoute: 'local', stale: false, linkOut: 'app' },
+        title: own.threadTitle, there: true, run: 'over', runId: 'run-due',
+      });
+      sync.requests.kept.keep({
+        cardIds: [due.id], press: 'press-due', words: 'Move the first one', text: '', environmentId: 'env-e2e', machine: 'This device', projectId: 'project-e2e', project: 'Studio', plan: null,
+        worktree: false, threadId: own.threadId, messageId: 'msg-due-1', told: ['linear:e2e-1', 'linear:e2e-2'], askedAt: at, startedAt: at, run: 'over', runId: 'run-due', runAt: at,
+      });
+      const { card: ask } = store.upsertCard({
+        ...card, ...own, id: undefined, fingerprint: 'e2e_due_ask', title: 'Move the first one', summary: 'Which one is the first?', body: 'Two things before I move it.',
+        items: [item(1, 'Which one is the first?', 'The older one'), item(2, 'Does Dana know about it?')], askMessageId: 'msg-due-2',
+      });
+      const threads = store.listWorkstreams();
+      store.replaceWorkstreams([...threads, { ...threads[0], id: own.threadId, threadId: own.threadId, title: own.threadTitle, threadLink: own.threadLink }]);
+      const isDue = `document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(due.id)}`;
+      const openInDue = (number, label) => until(`${isDue} && document.querySelector('[data-decision-panel]')?.getAttribute('data-open-count') === '${number}'`, label);
+      await browser.navigate(synthetic.baseUrl);
+      await openCard(due.id);
+      await openInDue(2, 'what the agent asks stands in the card of due tasks');
+      await write('the older one, and yes');
+      await cdp.type('One more');
+      await settle([1, 2], 'the older one, and yes');
+      await openInDue(0, 'it stays there while the person writes on');
+      equal([store.getCardById(ask.id).status, await field()], ['done', [true, 'One more']], 'although the words have closed it');
+      await cdp.press('a', { ctrl: true });
+      await cdp.press('Backspace');
+      await until(`${isDue} && !document.querySelector('[data-decision-panel]')`, 'it goes once they are done, and the card stays');
+      await waitText('Your answer settled this question', 'the notice');
+      await cdp.clickText('Undo');
+      await openInDue(2, 'Undo puts it back into the card');
+      equal([store.getCardById(ask.id).status, store.getCardById(due.id).status], ['open', 'open'], 'and both are open');
+      environments.startedThread = startedThread;
+      store.replaceWorkstreams(threads);
     });
 
     // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are, and given right there ──

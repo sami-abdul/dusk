@@ -1044,6 +1044,24 @@ export class Store {
     ];
   }
 
+  /** The newest asks of these threads that a plan closed (by words or reading), also outside the 60-card cap or hidden groups. */
+  listPlanClosedAsks(threadIds: readonly string[], limit = 10): InboxCard[] {
+    if (!threadIds.length) return [];
+    const placeholders = threadIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM cards
+         WHERE status = 'done'
+           AND thread_id IN (${placeholders})
+           AND (json_extract(metadata_json, '$.closedByWords') IS NOT NULL
+             OR json_extract(metadata_json, '$.closedByReading') IS NOT NULL)
+         ORDER BY ${CLOSED_AT} DESC, ask_created_at DESC, id DESC
+         LIMIT ?`
+      )
+      .all(...threadIds, limit) as { id: string }[];
+    return this.keptCards.list(idsOf(rows));
+  }
+
   /**
    * Deletes the cards that were closed long ago. The card of a connected account's item stays until the
    * item has been missing for as long, as the next read that lists it would file it anew. A list that
