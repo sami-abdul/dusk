@@ -1577,7 +1577,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * What an agent asks leave for, as T3 has it just now. It is for the person who looks at the card, and is kept nowhere.
      * While this computer has no link to its own T3, its history reader says it, which hides tokens, and nothing goes out.
      */
-    async approval(card: InboxCard, { requestId, itemId, siblingId = null }: KeptApproval): Promise<ApprovalNow> {
+    async approval(card: InboxCard, { requestId, itemId, siblingId = null, version = null }: KeptApproval): Promise<ApprovalNow> {
       const { environmentId, threadId, adapter } = askerOf(card);
       if (environmentId === config.t3EnvironmentId && adapter?.status !== 'online' && itemId !== null && t3HistoryAvailable(config)) {
         const { isOver, approval } = await readT3Approval(config, threadId, requestId, itemId);
@@ -1588,7 +1588,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         const isOver = now?.status !== 'pending';
         // It is news for the card too.
         if (now && isOver && card.status !== 'done') news({ type: 'runtime-request.updated', threadId, request: now });
-        else if (now && !isOver && now.sibling && now.sibling.id !== siblingId) news({ type: 'approval-sibling.updated', threadId, item: now.sibling });
+        else if (now && !isOver && now.sibling && (now.sibling.id !== siblingId || (now.cardVersion && now.cardVersion !== version))) {
+          news({ type: 'approval-sibling.updated', threadId, item: now.sibling });
+        }
         const tried = now && deps.store.answers.get<ApprovalAnswer>(card.threadId!, requestId);
         return {
           approval: now?.approval ?? null,

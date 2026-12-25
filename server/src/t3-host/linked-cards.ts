@@ -605,9 +605,10 @@ export class LinkedCards {
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
-      const summary = content.approval ? content.summary : card.summary;
-      const body = content.approval ? content.body : card.body;
-      const title = content.approval ? `${threadTitle}: ${summary}` : card.title;
+      const updatesApproval = Boolean(content.approval && card.metadata.t3Approval);
+      const summary = updatesApproval ? content.summary : card.summary;
+      const body = updatesApproval ? content.body : card.body;
+      const title = updatesApproval ? `${threadTitle}: ${summary}` : card.title;
       return { ...card, threadTitle, title, summary, body, workspace: classifyWorkspace(this.config, content.threadTitle),
         priority: card.basePriority, status: 'open',
         metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}),

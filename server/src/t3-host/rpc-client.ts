@@ -297,13 +297,13 @@ export class RpcClient {
           this.resting.clear();
           this.askOpeners();
         }, heartbeatMs).unref();
+        this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
+          (data) => this.catalog(data));
         this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => {
           this.spokeAt = Date.now();
           this.options.onList?.(data, !this.shellReady);
           this.shell(data);
         });
-        this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
-          (data) => this.catalog(data));
       });
       socket.on('message', (data) => {
         if (socket !== this.socket) return;

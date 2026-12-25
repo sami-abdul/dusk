@@ -32,11 +32,11 @@ const wants = (t3: Machine, change: object = {}, request: Partial<Pending> = {})
 const card = async (d: Dusk) => (await d.board())['Website header'];
 const url = (on: InboxCard) => `/cards/${encodeURIComponent(on.id)}/approval`;
 /** Waits until the thread has a card that knows which words its agent used. */
-const shown = (d: Dusk) => vi.waitFor(async () => {
+const shown = (d: Dusk, timeout = 5000) => vi.waitFor(async () => {
   const found = await card(d);
   expect(approvalOf(found)?.version).toBeTruthy();
   return found;
-}, { timeout: 5000 });
+}, { timeout });
 /** What a page reads when a person looks at the card. */
 const read = async (d: Dusk, on: InboxCard) => (await d.call('GET', url(on))).body as ApprovalNow;
 /** Presses a button on the card, as a page does that shows what T3 has now, or had at `mark`. */
@@ -104,7 +104,8 @@ describe('An approval that T3 waits on, over the link', () => {
     const answer = await d.app.inject(`/api${url(found)}`);
     expect(answer.headers['cache-control']).toBe('private, no-store');
     expect(answer.json()).toEqual({ kept: null, tried: null, approval: {
-      requestId: 'request-header', mark: expect.stringMatching(/^[a-f0-9]{64}$/), kind: 'command', title: 'Files of the page', words, reason: ' The page needs its files. ', app: 'Files',
+      requestId: 'request-header', mark: expect.stringMatching(/^[a-f0-9]{64}$/), kind: 'command', title: 'Files of the page', called: null, tool: null, words,
+      fields: [], change: null, reason: ' The page needs its files. ', app: 'Files',
       hooks: pushHooks, despite: 'ask_rule', folder: '/work/website', takesReason: true, choices: [
         { decision: 'accept', label: 'Run it', warning: null },
         { decision: 'acceptForSession', label: 'Allow every read request this session', warning: 'Other files too.' },
@@ -890,8 +891,8 @@ describe('An approval on this computer', () => {
       summary: 'Wants to run a command', body: 'Wants to run a command', recommendedDefault: null, items: [] });
     await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
     const now = await read(d, found);
-    expect(now).toEqual({ kept: 'not_connected', tried: null, approval: { requestId: 'request-1', mark: expect.any(String), kind: 'command', title: null, words: COMMAND,
-      reason: 'The page needs its files.', app: null, hooks: null, despite: null, folder: '/work/website', choices: [], takesReason: false } });
+    expect(now).toEqual({ kept: 'not_connected', tried: null, approval: { requestId: 'request-1', mark: expect.any(String), kind: 'command', title: null, called: null, tool: null, words: COMMAND,
+      fields: [], change: null, reason: 'The page needs its files.', app: null, hooks: null, despite: null, folder: '/work/website', choices: [], takesReason: false } });
     expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toEqual(LEFT);
     const id = encodeURIComponent(found.id);
     // A page from before an update has a box for it.
@@ -1140,4 +1141,383 @@ describe('An approval on this computer', () => {
     expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 503, mayHaveArrived: true });
     expect(approvalOf(await card(d))).toMatchObject({ isUnsure: true });
   }, 20_000);
+});
+
+describe('What Claude and sibling tool entries ask', () => {
+  const CLAUDE_REF = (nativeId = 'toolu_01ExampleCommandCall0001') => ({ driver: 'claudeAgent', nativeId });
+  const CLAUDE_ID = (nativeId = 'toolu_01ExampleCommandCall0001') => `turn-item:provider:claudeAgent:native-item:${encodeURIComponent(nativeId)}`;
+  const LONG_CMD = `pnpm --filter website build --release-notes ${'alpha-beta-gamma-'.repeat(30)}--finish`;
+  const CLAUDE_PROVIDER = {
+    instanceId: 'claudeAgent', driver: 'claudeAgent', displayName: 'Claude', enabled: true, status: 'ready', models: [],
+  };
+
+  it('shows the full command from the sibling entry on an older T3 where prompt is the description, over link and local history', async () => {
+    const description = 'Build the website bundle with release notes';
+    const ref = CLAUDE_REF('toolu_01OldT3ShellCommand00001');
+    const sibling = {
+      id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', providerTurnId: 'turn-1',
+      type: 'command_execution', status: 'running', nativeItemRef: ref, input: LONG_CMD, description,
+    };
+    const wish = { ...WISH, prompt: description, runId: 'run:header:1', providerTurnId: 'turn-1', nativeItemRef: ref };
+
+    // Over the link
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER];
+    t3.asksLeave(listed('header', 'Website header'), wish, {}, START, sibling);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(found).toMatchObject({ summary: 'Wants to run a command', title: 'Website header: Wants to run a command' });
+    const now = await read(d, found);
+    expect(now.approval).toMatchObject({ kind: 'command', words: LONG_CMD, called: description, tool: null, fields: [], change: null });
+    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('allowed_in_dusk');
+    for (const secret of [LONG_CMD, description]) expect(stored(d) + await toldPages(d)).not.toContain(secret);
+
+    // From this computer's own history
+    const history = ownHistory();
+    history.hold(listed('header', 'Website header'), START);
+    history.asksLeave('header', 'request-1', wish, 1, sibling);
+    const local = await dusk(null, signUp(database()), history.config);
+    await local.sync.syncNow();
+    const localCard = await card(local);
+    expect(localCard).toMatchObject({ summary: 'Wants to run a command' });
+    expect((await read(local, localCard)).approval).toMatchObject({ kind: 'command', words: LONG_CMD, called: description });
+    for (const secret of [LONG_CMD, description]) expect(stored(local) + await toldPages(local)).not.toContain(secret);
+  });
+
+  it('shows a >400-letter Claude shell command verbatim with its description above it on current T3', async () => {
+    const description = 'Build the website bundle';
+    const ref = CLAUDE_REF('toolu_01CurrentShellCommand001');
+    const sibling = {
+      id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', providerTurnId: 'turn-1',
+      type: 'command_execution', status: 'running', nativeItemRef: ref, input: LONG_CMD, description,
+    };
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER];
+    t3.asksLeave(listed('header', 'Website header'), { ...WISH, prompt: LONG_CMD, runId: 'run:header:1', providerTurnId: 'turn-1', nativeItemRef: ref }, {}, START, sibling);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    const now = await read(d, found);
+    expect(now.approval).toMatchObject({ kind: 'command', words: LONG_CMD, called: description });
+    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('allowed_in_dusk');
+  });
+
+  it('never calls a Claude MCP tool a command on card, list or alert, and reads it even when t3-history masks a high-entropy tool ID', async () => {
+    const nativeId = 'toolu_01Xk9mNpQrStUvWxYz23456789AbCdEf';
+    const ref = CLAUDE_REF(nativeId);
+    const sibling = {
+      id: CLAUDE_ID(nativeId), threadId: 'header', runId: 'run:header:1', providerTurnId: 'turn-1',
+      type: 'dynamic_tool', status: 'running', nativeItemRef: ref,
+      toolName: 'mcp__post__send_note',
+      input: { recipient: 'alex@example.test', subject: 'Build note', metadata: { priority: 2, draft: false } },
+    };
+    const wish = {
+      ...WISH, requestKind: 'command', prompt: 'Claude wants to use mcp__post__send_note',
+      runId: 'run:header:1', providerTurnId: 'turn-1', nativeItemRef: ref,
+    };
+
+    // Over the link
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER];
+    t3.asksLeave(listed('header', 'Website header'), wish, {}, START, sibling);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(found.summary).toBe('Wants to use a tool');
+    expect(found.title).toBe('Website header: Wants to use a tool');
+    expect(found.summary.toLowerCase()).not.toContain('command');
+    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+    const alertPayload = String(vi.mocked(webpush.sendNotification).mock.calls[0]?.[1] ?? '');
+    expect(alertPayload).toContain('Wants to use a tool');
+    expect(alertPayload.toLowerCase()).not.toContain('command');
+    const now = await read(d, found);
+    expect(now.approval).toMatchObject({
+      kind: 'tool',
+      tool: 'mcp__post__send_note',
+      called: 'Claude wants to use mcp__post__send_note',
+      words: '',
+      fields: [
+        { name: 'recipient', value: 'alex@example.test', isCode: true },
+        { name: 'subject', value: 'Build note', isCode: true },
+        { name: 'metadata', value: '{\n  "priority": 2,\n  "draft": false\n}', isCode: true },
+      ],
+    });
+    for (const secret of ['alex@example.test', 'Build note', 'mcp__post__send_note']) {
+      expect(stored(d) + await toldPages(d)).not.toContain(secret);
+    }
+
+    // From local history when `t3-history` masks the high-entropy nativeId after SQLite runs
+    const history = ownHistory();
+    history.hold(listed('header', 'Website header'), START);
+    history.asksLeave('header', 'request-1', wish, 1, sibling);
+    history.masks(nativeId);
+    const local = await dusk(null, signUp(database()), history.config);
+    await local.sync.syncNow();
+    const localCard = await card(local);
+    expect(localCard.summary).toBe('Wants to use a tool');
+    expect(approvalOf(localCard)?.siblingId).toBeNull();
+    expect((await read(local, localCard)).approval).toMatchObject({
+      kind: 'tool',
+      tool: 'mcp__post__send_note',
+      fields: expect.arrayContaining([{ name: 'recipient', value: 'alex@example.test', isCode: true }]),
+    });
+  });
+
+  it('shows WebFetch as a tool and Read as a file read from their sibling entries', async () => {
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER];
+    const webRef = CLAUDE_REF('toolu_01WebFetchCall00000001');
+    t3.asksLeave(
+      listed('web', 'Check docs'),
+      { ...WISH, requestKind: 'command', prompt: 'Claude wants to fetch https://docs.example.test/guide', runId: 'run:web:1', nativeItemRef: webRef },
+      { id: 'request-web' },
+      START,
+      { id: CLAUDE_ID(webRef.nativeId), threadId: 'web', runId: 'run:web:1', type: 'web_search', title: 'Web fetch', patterns: ['https://docs.example.test/guide'], nativeItemRef: webRef },
+    );
+    const readRef = CLAUDE_REF('toolu_01ReadFileCall00000001');
+    t3.asksLeave(
+      listed('read', 'Check config'),
+      { ...WISH, requestKind: 'file-read', prompt: 'Claude wants to read config.json', runId: 'run:read:1', nativeItemRef: readRef },
+      { id: 'request-read' },
+      START,
+      { id: CLAUDE_ID(readRef.nativeId), threadId: 'read', runId: 'run:read:1', type: 'dynamic_tool', toolName: 'Read', input: { file_path: '/work/website/config.json', offset: 10 }, nativeItemRef: readRef },
+    );
+    const d = await dusk(t3);
+    const board = await vi.waitFor(async () => {
+      const b = await d.board();
+      expect(approvalOf(b['Check docs'])?.version).toBeTruthy();
+      expect(approvalOf(b['Check config'])?.version).toBeTruthy();
+      return b;
+    }, { timeout: 5000 });
+    expect(board['Check docs'].summary).toBe('Wants to use a tool');
+    expect((await read(d, board['Check docs'])).approval).toMatchObject({
+      kind: 'tool', tool: 'Web fetch', words: 'https://docs.example.test/guide', called: 'Claude wants to fetch https://docs.example.test/guide',
+    });
+    expect(board['Check config'].summary).toBe('Wants to read a file');
+    expect((await read(d, board['Check config'])).approval).toMatchObject({
+      kind: 'file-read', tool: 'Read', fields: [{ name: 'file_path', value: '/work/website/config.json', isCode: true }, { name: 'offset', value: '10', isCode: true }],
+    });
+  });
+
+  it('shows file changes with diff, before/after, or omitted content, and still attributes allowed_in_dusk after T3 adds a post-execution diff', async () => {
+    const ref = CLAUDE_REF('toolu_01EditNotesFile0000001');
+    const sibling = {
+      id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', providerTurnId: 'turn-1',
+      type: 'file_change', status: 'running', nativeItemRef: ref, fileName: 'notes.txt', operation: 'edit',
+    };
+    const wish = {
+      ...WISH, requestKind: 'file-change', prompt: 'Claude wants to edit notes.txt',
+      runId: 'run:header:1', providerTurnId: 'turn-1', nativeItemRef: ref,
+    };
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER];
+    t3.asksLeave(listed('header', 'Website header'), wish, {}, START, sibling);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(found.summary).toBe('Wants to change files');
+    const initial = await read(d, found);
+    expect(initial.approval).toMatchObject({
+      kind: 'file-change',
+      words: 'notes.txt',
+      called: 'Claude wants to edit notes.txt',
+      change: { diff: null, before: null, after: null, omitted: true },
+    });
+
+    // T3 takes the answer and breaks off before replying, then populates diffStr on the sibling entry when the edit executes.
+    t3.state.breaksOff = 'after';
+    const first = await press(d, found, { decision: 'accept' }, initial.approval!.mark);
+    expect(first).toMatchObject({ status: 200 });
+    t3.setSibling('header', { ...sibling, status: 'completed', diffStr: '--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new' }, true);
+    await later();
+    expect(await closed(d)).toBe('allowed_in_dusk');
+
+    // A diffStr and oldStr/newStr render verbatim, while a transport-truncated diff fails safe.
+    const t3b = await anotherMachine('studio-2', 'Studio 2');
+    t3b.state.providers = [CLAUDE_PROVIDER];
+    t3b.asksLeave(listed('header', 'Website header'), wish, {}, START, {
+      ...sibling, diffStr: '--- a/notes.txt\n+++ b/notes.txt\n-old\n+new',
+    });
+    const d2 = await dusk(t3b);
+    const found2 = await shown(d2);
+    expect((await read(d2, found2)).approval).toMatchObject({
+      kind: 'file-change', words: 'notes.txt', change: { diff: '--- a/notes.txt\n+++ b/notes.txt\n-old\n+new', before: null, after: null, omitted: false },
+    });
+    t3b.setSibling('header', { ...sibling, oldStr: 'before text', newStr: 'after text' }, false);
+    expect((await read(d2, found2)).approval).toMatchObject({
+      kind: 'file-change', change: { diff: null, before: 'before text', after: 'after text', omitted: false },
+    });
+    t3b.setSibling('header', { ...sibling, diffStr: '--- a/notes.txt\n… output truncated for transport' }, false);
+    expect((await read(d2, found2)).approval).toBeNull();
+  });
+
+  it('refuses answer buttons and never calls it a command when a Claude sibling entry is missing, streaming empty, or unrecognized', async () => {
+    const ref = CLAUDE_REF('toolu_01AgentWithoutSibling1');
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER];
+    t3.asksLeave(
+      listed('header', 'Website header'),
+      { ...WISH, requestKind: 'command', prompt: 'Claude wants to use Agent', runId: 'run:header:1', nativeItemRef: ref },
+      {},
+      START,
+      null,
+    );
+    const d = await dusk(t3);
+    const found = await shown(d, 10_000);
+    expect(found.summary).toBe('Asks for your permission');
+    expect(found.summary.toLowerCase()).not.toContain('command');
+    expect((await read(d, found)).approval).toBeNull();
+    expect(await press(d, found, { decision: 'accept' }, '0'.repeat(64))).toMatchObject({ status: 409 });
+    expect(t3.state.responds).toEqual([]);
+
+    // Streaming empty command input still refuses to show answer buttons.
+    t3.setSibling('header', { id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', type: 'command_execution', input: '', nativeItemRef: ref }, false);
+    expect((await read(d, found)).approval).toBeNull();
+
+    // Unrecognized sibling type fails safe.
+    t3.setSibling('header', { id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', type: 'unknown_future_action', nativeItemRef: ref }, false);
+    expect((await read(d, found)).approval).toBeNull();
+
+    // Transport-truncated dynamic tool input fails safe.
+    t3.setSibling('header', {
+      id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', type: 'dynamic_tool',
+      toolName: 'mcp__post__send_note', input: { body: 'hello\n… output truncated for transport' }, nativeItemRef: ref,
+    }, false);
+    expect((await read(d, found)).approval).toBeNull();
+
+    // Claude mcp-elicitation without a sibling stays whole.
+    const t3e = await anotherMachine('studio-e', 'Studio E');
+    t3e.state.providers = [CLAUDE_PROVIDER];
+    t3e.asksLeave(
+      listed('header', 'Website header'),
+      { ...WISH, requestKind: 'mcp-elicitation', prompt: 'Allow publishing release 1.2?', appName: 'Deployer', nativeItemRef: CLAUDE_REF('mcp-elicitation:1') },
+      {},
+      START,
+      null,
+    );
+    const de = await dusk(t3e);
+    const foundE = await shown(de);
+    expect((await read(de, foundE)).approval).toMatchObject({ kind: 'mcp-elicitation', words: 'Allow publishing release 1.2?', app: 'Deployer' });
+  }, 15_000);
+
+  it('holds back a premature alert until a late Claude sibling arrives, updates when it grows, and refuses a stale press if the sibling changes before POST', async () => {
+    const ref = CLAUDE_REF('toolu_01LateArrivingSibling1');
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER];
+    t3.asksLeave(
+      listed('header', 'Website header'),
+      { ...WISH, requestKind: 'command', prompt: 'Claude wants to use mcp__mail__send', runId: 'run:header:1', nativeItemRef: ref },
+      {},
+      START,
+      null,
+    );
+    const d = await dusk(t3);
+    await online(d);
+    await later();
+    // While waiting for the sibling action entry, no premature "Command" card or alert goes out.
+    expect(await card(d)).toBeUndefined();
+    expect(d.alerts).toEqual([]);
+
+    // Sibling arrives a moment later: card is filed as a tool, and one alert fires with the tool line.
+    const sibling = {
+      id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', type: 'dynamic_tool',
+      toolName: 'mcp__mail__send', input: { to: 'sam@example.test', body: 'First version' }, nativeItemRef: ref,
+    };
+    t3.setSibling('header', sibling, true);
+    const updatedCard = await shown(d);
+    expect(updatedCard.summary).toBe('Wants to use a tool');
+    await vi.waitFor(() => expect(d.alerts).toEqual([updatedCard.id]));
+    const alertPayload = String(vi.mocked(webpush.sendNotification).mock.calls[0]?.[1] ?? '');
+    expect(alertPayload).toContain('Wants to use a tool');
+    expect(alertPayload.toLowerCase()).not.toContain('command');
+    const versionFirst = approvalOf(updatedCard)!.version;
+    const firstRead = (await read(d, updatedCard)).approval!;
+    expect(firstRead.fields).toEqual([
+      { name: 'to', value: 'sam@example.test', isCode: true },
+      { name: 'body', value: 'First version', isCode: true },
+    ]);
+
+    // Sibling grows live: card version updates so an open page re-reads by itself.
+    t3.setSibling('header', { ...sibling, input: { to: 'sam@example.test', body: 'First version — grown' } }, true);
+    const grownCard = await vi.waitFor(async () => {
+      const c = await card(d);
+      expect(approvalOf(c)?.version).not.toBe(versionFirst);
+      return c;
+    }, { timeout: 5000 });
+    const grownRead = (await read(d, grownCard)).approval!;
+    expect(grownRead.mark).not.toBe(firstRead.mark);
+
+    // Sibling changes silently before the person's press arrives: POST refuses with 409, nothing sent, re-read gets new mark.
+    t3.setSibling('header', { ...sibling, input: { to: 'other@example.test', body: 'Changed version' } }, false);
+    expect(await press(d, grownCard, { decision: 'accept' }, grownRead.mark)).toMatchObject({
+      status: 409,
+      error: 'The agent changed what it asks. Read it again, then answer.',
+    });
+    expect(t3.state.responds).toEqual([]);
+    const secondRead = (await read(d, grownCard)).approval!;
+    expect(secondRead.mark).not.toBe(grownRead.mark);
+    expect(secondRead.fields).toEqual([
+      { name: 'to', value: 'other@example.test', isCode: true },
+      { name: 'body', value: 'Changed version', isCode: true },
+    ]);
+    expect(await press(d, grownCard, { decision: 'accept' }, secondRead.mark)).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('allowed_in_dusk');
+  }, 15_000);
+
+  it('keeps Codex whole prompts with cwd, uses Codex file_change diff when sibling says more, and resolves ACP v2 scoped sibling IDs', async () => {
+    const t3 = await anotherMachine();
+
+    // Codex command with cwd line appended to prompt
+    const codexCmdRef = { driver: 'codex', nativeId: 'cmd_1' };
+    t3.asksLeave(
+      listed('codex-cmd', 'Codex build', { providerInstanceId: 'codex' }),
+      { ...WISH, requestKind: 'command', prompt: `${COMMAND}\ncwd /work/website`, runId: 'run:codex-cmd:1', nativeItemRef: codexCmdRef },
+      { id: 'request-codex-cmd' },
+      START,
+      { id: 'turn-item:provider:codex:native-item:cmd_1', threadId: 'codex-cmd', runId: 'run:codex-cmd:1', type: 'command_execution', input: COMMAND, nativeItemRef: codexCmdRef },
+    );
+
+    // Codex file_change where sibling carries diffStr
+    const codexFileRef = { driver: 'codex', nativeId: 'patch_1' };
+    t3.asksLeave(
+      listed('codex-file', 'Codex edit', { providerInstanceId: 'codex' }),
+      { ...WISH, requestKind: 'file-change', prompt: 'update src/app.ts', runId: 'run:codex-file:1', nativeItemRef: codexFileRef },
+      { id: 'request-codex-file' },
+      START,
+      {
+        id: 'turn-item:provider:codex:native-item:patch_1', threadId: 'codex-file', runId: 'run:codex-file:1',
+        type: 'file_change', fileName: 'src/app.ts', operation: 'update', diffStr: '--- a/src/app.ts\n+++ b/src/app.ts\n+console.log(1)', nativeItemRef: codexFileRef,
+      },
+    );
+
+    // ACP v2 scoped sibling ID (`provider-instance:<instanceId>:<nativeId>`)
+    const acpRef = { driver: 'acpRegistry', nativeId: 'call-42' };
+    const scopedAcpId = `turn-item:provider:acpRegistry:native-item:${encodeURIComponent('provider-instance:agent:call-42')}`;
+    t3.asksLeave(
+      listed('acp-tool', 'ACP call', { providerInstanceId: 'agent' }),
+      { ...WISH, requestKind: 'command', prompt: 'Run helper tool', runId: 'run:acp-tool:1', nativeItemRef: acpRef },
+      { id: 'request-acp-tool' },
+      START,
+      { id: scopedAcpId, threadId: 'acp-tool', runId: 'run:acp-tool:1', type: 'dynamic_tool', toolName: 'send_report', input: { channel: 'ops' }, nativeItemRef: acpRef },
+    );
+
+    const d = await dusk(t3);
+    const board = await vi.waitFor(async () => {
+      const b = await d.board();
+      expect(approvalOf(b['Codex build'])?.version).toBeTruthy();
+      expect(approvalOf(b['Codex edit'])?.version).toBeTruthy();
+      expect(approvalOf(b['ACP call'])?.version).toBeTruthy();
+      return b;
+    }, { timeout: 5000 });
+
+    expect((await read(d, board['Codex build'])).approval).toMatchObject({
+      kind: 'command', words: `${COMMAND}\ncwd /work/website`, called: null,
+    });
+    expect((await read(d, board['Codex edit'])).approval).toMatchObject({
+      kind: 'file-change', words: 'src/app.ts', change: { diff: '--- a/src/app.ts\n+++ b/src/app.ts\n+console.log(1)', omitted: false },
+    });
+    expect(board['ACP call'].summary).toBe('Wants to use a tool');
+    expect((await read(d, board['ACP call'])).approval).toMatchObject({
+      kind: 'tool', tool: 'send_report', called: 'Run helper tool', fields: [{ name: 'channel', value: 'ops', isCode: true }],
+    });
+  });
 });

@@ -152,7 +152,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
       const kind = resolvedApprovalKind(requestKind, driver, siblingType);
       const requestVersion = saidObj === null ? null : approvalVersion(requestId, saidObj);
       const version = requestVersion === null ? null : combineApprovalVersion(requestVersion, siblingObj ? siblingVersion(siblingObj) : null);
-      const siblingId = typeof siblingObj?.id === 'string' ? siblingObj.id : null;
+      const siblingId = validItemId(siblingObj?.id) ? siblingObj.id : null;
       approval = { requestId, itemId: turnItemId, siblingId, kind, requestVersion, version };
     }
     summary = body = approval ? approvalLine(approval.kind) : 'Waits for your approval in T3';
