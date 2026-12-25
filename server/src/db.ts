@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { beforeNextDraft, draftIdsOf } from '@dusk/shared/drafts';
+import { sentWords } from '@dusk/shared/decisions';
+import { beforeNextDraft, draftIdsOf, READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import { asCut, beforeCut, CUT_MARK, LIST_CUT } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
@@ -2534,6 +2535,72 @@ export class Store {
   }
 
   /**
+   * Settles any open or snoozed card item whose plan-read brought message shares this Comms draft.
+   * On confirmation (`approved_sent`), marks the matching item answered and closes the card once no
+   * other item waits. On archive (`onlyAsk`), closes the card only when that draft is its sole open item.
+   */
+  settleBroughtDraftOnCards(
+    item: CommsItem,
+    action: 'approved_sent' | 'archive',
+    resolutionNote: string,
+    { onlyAsk = false, resolvedAt }: { onlyAsk?: boolean; resolvedAt?: string } = {}
+  ): void {
+    if (!item.threadId || item.direction !== 'outbound_draft') return;
+    const rows = this.db.prepare(
+      `SELECT * FROM cards WHERE thread_id = ? AND workspace = ? AND status IN ('open', 'snoozed')`
+    ).all(item.threadId, item.workspace);
+    const nowIso = resolvedAt ?? new Date().toISOString();
+    let changed = false;
+    for (const row of rows) {
+      const card = this.rowToCard(row);
+      if (card.items.length === 0) continue;
+      const progress = extractDecisionProgress(card);
+      const matched: number[] = [];
+      for (let i = 0; i < card.items.length; i += 1) {
+        if (progress.items[i]) continue;
+        const brings = card.items[i]?.reading?.brings;
+        if (!brings?.length) continue;
+        const fits = brings.some((brought) => {
+          if (brought.what !== 'message') return false;
+          if (brought.draftId) return brought.draftId === item.id;
+          if (item.sourceMessageId && brought.messageId !== item.sourceMessageId) return false;
+          return sameWords(item.fullText, brought.text) || sameStart(item.fullText, brought.text);
+        });
+        if (fits) matched.push(i);
+      }
+      if (matched.length === 0) continue;
+      const openIndices = card.items.map((_, index) => index).filter((index) => !progress.items[index]);
+      if (action === 'archive') {
+        if (onlyAsk && openIndices.some((index) => !matched.includes(index))) continue;
+        this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt: nowIso });
+        changed = true;
+        continue;
+      }
+      for (const index of matched) {
+        const cardItem = card.items[index]!;
+        const msg = cardItem.reading?.brings.find((b) => b.what === 'message');
+        progress.items[index] = {
+          choice: 'offered',
+          text: msg ? sentWords(msg.to, msg.text) : 'Confirmed sent.',
+          answeredAt: nowIso,
+          itemHash: hashDecisionItem(cardItem),
+          itemNumber: cardItem.itemNumber ?? index + 1,
+        };
+        progress.revisions[index] = nowIso;
+        if (progress.moved) delete progress.moved[index];
+        if (progress.held) delete progress.held[index];
+      }
+      this.updateCardMetadata(card.id, { ...card.metadata, answeredDecisions: progress });
+      const stillOpen = card.items.some((_, index) => !progress.items[index]);
+      if (!stillOpen) {
+        this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt: nowIso });
+      }
+      changed = true;
+    }
+    if (changed) this.reconcileWorkstreamsFromOpenCards();
+  }
+
+  /**
    * These cards were closed or opened again. The drafts a card shows go with it: closed with a closed
    * card, waiting again with an open one, whatever answered them before. A confirmed draft stays confirmed.
    */
@@ -2541,10 +2608,29 @@ export class Store {
     const forgetAnswer = this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = NULL WHERE answered_draft_id = ?');
     for (const id of cardIds) {
       const card = this.getCardById(id);
-      if (card?.kind !== 'outbound_draft') continue;
+      if (!card) continue;
+      const linked = new Set<string>(card.kind === 'outbound_draft' ? draftIdsOf(card.metadata) : []);
+      if (card.threadId) {
+        const drafts = this.threadDrafts(card.threadId);
+        for (const item of card.items) {
+          for (const brought of item.reading?.brings ?? []) {
+            if (brought.what !== 'message') continue;
+            if (brought.draftId) linked.add(brought.draftId);
+            else {
+              const found = drafts.find(
+                (d) =>
+                  d.sourceMessageId === brought.messageId &&
+                  (sameWords(d.fullText, brought.text) || sameStart(d.fullText, brought.text))
+              );
+              if (found) linked.add(found.id);
+            }
+          }
+        }
+      }
+      if (linked.size === 0) continue;
       const closed = card.status === 'done' || card.status === 'hidden';
       let answered = false;
-      for (const draftId of draftIdsOf(card.metadata)) {
+      for (const draftId of linked) {
         const draft = this.getCommsById(draftId);
         if (draft?.direction !== 'outbound_draft') continue;
         if (draft.state === (closed ? 'pending_review' : 'archived')) {
@@ -3108,6 +3194,7 @@ export class Store {
     // A draft waits as long as the card of its message does.
     const waiting = new Map([...this.listCards('open'), ...this.listCards('snoozed')].map((c) => [c.askMessageId, c]));
     for (const row of rows) {
+      if (row.id.startsWith(READ_DRAFT_PREFIX)) continue;
       const held = this.isDraftHeld(row.id);
       if (finishedDraftIds.has(row.id) && !held) {
         this.updateCommsState(row.id, 'archived');
@@ -3143,6 +3230,25 @@ export class Store {
         this.replacedDrafts.set(row.id, row.thread_id);
       }
     }
+  }
+
+  /**
+   * Archives plan-read Comms drafts (`draft_read_*`) that are no longer referenced by any open or
+   * snoozed card item, while leaving held drafts untouched until the operator finishes with them.
+   */
+  retireUnreferencedReadDrafts(activeIds: ReadonlySet<string>): number {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND id LIKE ?`
+      )
+      .all(`${READ_DRAFT_PREFIX}%`) as { id: string }[];
+    let archived = 0;
+    for (const { id } of rows) {
+      if (activeIds.has(id) || this.isDraftHeld(id)) continue;
+      this.updateCommsState(id, 'archived');
+      archived += 1;
+    }
+    return archived;
   }
 
   /**

@@ -21,7 +21,7 @@ import { useSendAtOnce } from '@/components/composer/useSendAtOnce';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { MachineAway, useMachineAway } from '@/components/environments/MachineAway';
-import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
+import { answeredElsewhere, hasBroughtMessage, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
@@ -443,7 +443,7 @@ export function CardDetail({
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
   };
-  const isDraftCard = card.kind === 'outbound_draft';
+  const isDraftCard = card.kind === 'outbound_draft' && !hasBroughtMessage(card);
   /**
    * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
    * machine's card, those of a message with several, and one that is cut off. Null for the one draft of any other card,

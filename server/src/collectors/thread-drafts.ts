@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DraftLaterActivity } from '@dusk/shared';
-import { MAX_DRAFT_WORDS } from '@dusk/shared/drafts';
+import { MAX_DRAFT_WORDS, READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import { asCut, beforeCut, isCut } from '@dusk/shared/long-text';
 import { normalizeCommsChannel } from '../db.js';
 import { readableText, withoutLongBlanks, withoutLongRuns } from '../long-texts.js';
@@ -330,6 +330,7 @@ export function waitingDrafts(
 
 /** A draft that is about to be confirmed or changed. */
 export interface CheckedDraft {
+  id?: string | null;
   threadId: string;
   /** Null for a draft stored before the inbox kept its source. */
   sourceMessageId: string | null;
@@ -351,9 +352,19 @@ interface MessageWords {
 }
 const draftsOf = ({ text, drafts }: MessageWords): readonly DraftBlock[] => drafts ?? draftsIn(text);
 
+const withoutQuotes = (text: string): string =>
+  text.replace(/\r\n/g, '\n').split('\n').map((line) => line.replace(/^\s*(?:>\s*)+/, '')).join('\n').trim().replace(/\s+/g, ' ');
+
+/** Whether a message's text (including Markdown quote blocks) still holds these words verbatim. */
+const holdsPlainText = (messageText: string, draftText: string): boolean => {
+  const needle = withoutQuotes(draftText);
+  return needle.length > 0 && withoutQuotes(messageText).includes(needle);
+};
+
 /** Whether a message holds this draft. */
 export const holdsDraft = (message: MessageWords, draft: Omit<CheckedDraft, 'threadId' | 'sourceMessageId'>): boolean =>
-  draftsOf(message).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? '')));
+  draftsOf(message).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? ''))) ||
+  (Boolean(draft.id?.startsWith(READ_DRAFT_PREFIX)) && holdsPlainText(message.text, String(draft.fullText ?? '')));
 
 /**
  * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:

@@ -33,9 +33,14 @@ export function answeredElsewhere({ metadata }: InboxCard, typed: boolean): Sour
   return source && (source.request || (source.readOnly && !typed)) ? source : null;
 }
 
+/** Whether a card's plan reading already shows a message to a person inside its decision items. */
+export const hasBroughtMessage = (card: Pick<InboxCard, 'askReading' | 'items'>): boolean =>
+  Boolean(card.askReading) && card.items.some((item) => item.reading?.brings.some((b) => b.what === 'message'));
+
 /**
  * Whether a card that is answered here has its questions below it, each to decide by itself. A draft has a bar of
- * its own, and what T3 itself asks has its form.
+ * its own unless the reading shows the message inside its questions, and what T3 itself asks has its form.
  */
 export const listsDecisions = (card: InboxCard): boolean =>
-  card.status === 'open' && card.items.length > 0 && cardFace(card).agent && card.kind !== 'outbound_draft' && !asksInT3(card);
+  card.status === 'open' && card.items.length > 0 && cardFace(card).agent &&
+  (card.kind !== 'outbound_draft' || hasBroughtMessage(card)) && !asksInT3(card);

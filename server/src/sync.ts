@@ -53,6 +53,7 @@ import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
 import { namesOf } from './comms/own-messages.js';
+import { attachMessageLinks, contactEmailOfItem, syncBroughtDrafts } from './comms/message-for-person.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
@@ -2417,6 +2418,12 @@ export class SyncEngine {
 
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
+    syncBroughtDrafts(
+      this.store,
+      [...this.store.listCards('open'), ...this.store.listCards('snoozed')],
+      this.people.list(new Set()),
+      (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined)
+    );
     this.store.pruneOldResolvedCards(30);
     this.store.pruneAwayDrafts(90);
     // The page says how old it is when T3 could not be read for some minutes.
@@ -2570,7 +2577,15 @@ export class SyncEngine {
       voiceStatus: this.adapters.voice.getStatus(),
       ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
-    const state = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    const baseState = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    const commsById = new Map(baseState.comms.map((item) => [item.id, item]));
+    const linkedCards = attachMessageLinks(
+      baseState.cards,
+      baseState.people ?? [],
+      (threadId) => this.store.threadDrafts(threadId),
+      (itemId) => contactEmailOfItem(commsById.get(itemId) ?? this.store.getCommsById(itemId) ?? undefined)
+    );
+    const state = linkedCards === baseState.cards ? baseState : { ...baseState, cards: linkedCards };
     return this.requests?.show(state) ?? state;
   }
 }
