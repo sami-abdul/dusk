@@ -13,6 +13,7 @@ import { historyReadWithin, localHistoryReadable, localHistoryState } from '../a
 import { t3AppInstalled, t3InstallState, t3NotAnsweringMessage, withoutT3 } from '../adapters/t3-install.js';
 import { endT3Session, listT3Links, t3SessionId } from '../adapters/t3-links.js';
 import { checkLocalHistory, t3WrittenAt } from '../collectors/t3.js';
+import type { LocalLinkSource } from '../collectors/t3-sign-in-links.js';
 import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
@@ -176,6 +177,43 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentAwaits = (card) => aggregate.awaits(card);
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
+  const localLinks: LocalLinkSource = {
+    paired: () => localAdapter()?.paired === true,
+    threadTitle(id: string): string | null {
+      const adapter = localAdapter();
+      if (!adapter?.paired || !adapter.host.enabled) return null;
+      return aggregate.lookup(adapter.host.id, id)?.row.title ?? null;
+    },
+    cachedMessageText(id: string, messageId: string): string | null {
+      const adapter = localAdapter();
+      if (!adapter?.paired || !adapter.host.enabled) return null;
+      const latest = aggregate.lookup(adapter.host.id, id)?.row.latestVisibleMessage;
+      return latest && latest.id === messageId ? latest.text : null;
+    },
+    async messageText(id: string, messageId: string): Promise<string | null> {
+      const adapter = localAdapter();
+      if (!adapter?.paired || !adapter.host.enabled || (adapter.status !== 'online' && adapter.status !== 'degraded')) return null;
+      const held = aggregate.lookup(adapter.host.id, id);
+      if (!held) return null;
+      if (held.row.latestVisibleMessage?.id === messageId) return held.row.latestVisibleMessage.text;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const msg = await Promise.race([
+          adapter.conversation(id).message(messageId),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 3_000);
+            timer.unref();
+          }),
+        ]);
+        return msg?.text ?? null;
+      } catch {
+        return null;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+  };
+  sync.localLinks = localLinks;
   const planChecks = new PlanChecks(deps.store, config);
   sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
   sync.environmentCheckPlan = async (machine, plan) => {
@@ -1315,6 +1353,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** Whether this device is connected with its own T3, also while that one does not answer. */
     localPaired: () => localAdapter()?.paired === true,
+    localLinks,
     /**
      * A thread as T3 has it now, for a draft in it. It fails with why the thread cannot be read, and with `toSend`
      * also with why no note can go there. Only a 503 passes by itself.

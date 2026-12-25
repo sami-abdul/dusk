@@ -11,7 +11,7 @@ import { withoutCodes } from '../t3-host/sign-ins.js';
 import { signInItem, type SignIn } from '../t3-host/types.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
 import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL, withT3KeptReads } from './t3.js';
-import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
+import { cleanMaskedCard, cleanMaskedText, eligibleThread, hasMaskedLink, restoreThreadLinks, safeRequestUrl, stripMaskedMarkdownLinks, type LocalLinkSource } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
 export { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion };
@@ -196,7 +196,7 @@ async function restoreRequestLinks(config: RuntimeConfig, rows: RuntimeRow[]): P
 }
 
 /** Every question, approval and sign-in T3 itself waits for a person in, also in a thread that an agent opened. */
-export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<RuntimeCollection> {
+export async function collectT3RuntimeRequests(config: RuntimeConfig, localLinks?: LocalLinkSource): Promise<RuntimeCollection> {
   const rows = new Map<string, RuntimeRow>();
   const exclusions = buildSqlExclusionClauses(config, 't.title');
   let previousLastId: string | undefined;
@@ -245,7 +245,19 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
   }
   const active = [...rows.values()];
   await restoreRequestLinks(config, active);
-  const cards = active.map((row) => toCard(config, row));
+  for (const row of active) {
+    if (hasMaskedLink(row.thread_title)) {
+      row.thread_title = cleanMaskedText(row.thread_title, localLinks?.threadTitle(row.thread_id));
+    }
+    if (row.type !== 'secret_request') {
+      if (row.prompt && hasMaskedLink(row.prompt)) row.prompt = stripMaskedMarkdownLinks(row.prompt);
+      if (row.reason && hasMaskedLink(row.reason)) row.reason = stripMaskedMarkdownLinks(row.reason);
+    }
+  }
+  const cards = active.map((row) => {
+    const card = toCard(config, row);
+    return row.type === 'secret_request' ? card : cleanMaskedCard(card, localLinks?.threadTitle(row.thread_id));
+  });
   return { cards, activeRuntimeRequestIds: activeRuntimeRequestIds(cards), error: null };
 }
 

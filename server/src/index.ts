@@ -4697,7 +4697,7 @@ export async function createApp(opts?: {
       const { activeRun, partial, messages } = timeline;
       if (partial) missing();
       const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
-      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
+      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing, environments.localLinks), activeRun };
     }));
     reply.header('Cache-Control', 'private, no-store');
     if (conversation) return { ok: true, threadId, ...conversation };
@@ -4712,7 +4712,7 @@ export async function createApp(opts?: {
     const read = await fromHistory(threadId, () => ifAllowed(threadId, () => getThreadSingleMessage(config, threadId, messageId)));
     const message = read === null
       ? await environments.conversation(threadId).message(messageId)
-      : read && (await restoreTimelineLinks(config, threadId, [read]))[0];
+      : read && (await restoreTimelineLinks(config, threadId, [read], undefined, environments.localLinks))[0];
     if (!message) {
       return reply.code(404).send({ error: 'Message not found' });
     }

@@ -856,7 +856,7 @@ export function nextMondayLocalDate(nowMs = Date.now()): string {
 }
 
 export function safeHttpUrl(raw: string | null | undefined): string | null {
-  if (!raw) return null;
+  if (!raw || /(?:\[|%5b)masked:/i.test(raw)) return null;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {

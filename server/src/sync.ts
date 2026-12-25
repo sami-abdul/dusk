@@ -52,6 +52,7 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { cleanMaskedCard, type LocalLinkSource } from './collectors/t3-sign-in-links.js';
 import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
@@ -188,6 +189,8 @@ export class SyncEngine {
   }));
   /** How T3 and each machine in Connections stand now. */
   environmentHealth?: () => T3Health;
+  /** Whole text from this device's own T3 over its paired connection, when paired with itself. */
+  localLinks?: LocalLinkSource;
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
   /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
@@ -542,8 +545,14 @@ export class SyncEngine {
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
     const keptBy = this.answers?.keptBy(card);
+    let base = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
+    if (base.threadId && !base.metadata?.environment) {
+      const liveTitle = this.localLinks?.threadTitle(base.threadId) ?? null;
+      const liveBody = base.askMessageId ? this.localLinks?.cachedMessageText?.(base.threadId, base.askMessageId) ?? null : null;
+      base = cleanMaskedCard(base, liveTitle, liveBody);
+    }
     const shown = {
-      ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
+      ...base, ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
     };
     // The page asks for a second press exactly where the server wants one.
     return shown.items.length === 0 ? shown : {
@@ -1349,7 +1358,7 @@ export class SyncEngine {
   /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
   private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
     this.t3ReadFrom = new Date().toISOString();
-    const requests = collectT3RuntimeRequests(this.config);
+    const requests = collectT3RuntimeRequests(this.config, this.localLinks);
     // What was typed since a question that still waits, and what led to a DONE since, can lie before the newest messages.
     const readUntil = this.t3ReadUntil();
     for (const [threadId, askedAt] of this.store.oldestOpenT3Asks()) {
@@ -1377,6 +1386,7 @@ export class SyncEngine {
         answeredThreads: this.store.answeredThreads(),
         insists,
         answers: this.answers,
+        localLinks: this.localLinks,
       }
     );
     const runtime = await requests;

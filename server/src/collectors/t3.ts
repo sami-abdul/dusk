@@ -35,6 +35,7 @@ import {
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
+import { cleanMaskedCard, cleanMaskedText, hasMaskedLink, type LocalLinkSource } from './t3-sign-in-links.js';
 import { asCut, beforeCut, CUT_MARK, isCut } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
@@ -4558,6 +4559,8 @@ export interface CollectFromT3Options {
   insists?: boolean;
   /** Reads the person's own words. It also hears which of them reached the agent, and which never did. */
   answers?: Pick<AnswerReader, 'from' | 'gone' | 'isGone' | 'isMissed' | 'isPutOff' | 'look' | 'reached'>;
+  /** Whole text from this device's own T3 over its paired connection, when paired with itself. */
+  localLinks?: LocalLinkSource;
 }
 
 export interface DispatchedReplyRecord {
@@ -8628,7 +8631,9 @@ async function readT3History(
     } catch {
       // ignore
     }
-    const workspace = classifyWorkspace(config, th.title, 'thread');
+    const wholeTitle = hasMaskedLink(th.title) ? options?.localLinks?.threadTitle(th.thread_id) ?? null : null;
+    const threadTitle = hasMaskedLink(th.title) ? cleanMaskedText(th.title, wholeTitle) : th.title;
+    const workspace = classifyWorkspace(config, threadTitle, 'thread');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
 
     const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
@@ -8733,11 +8738,31 @@ async function readT3History(
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock; fingerprint: string; read?: WordsRead }[] = evalResult.unresolvedAsks
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
       .map((a) => ({ idx: a.msgIdx, block: a.block, fingerprint: a.dedupKey, read: a.read }));
+    const draftStart = draftComms.length;
     draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, { nameDrafts, doneRuleFrom }, {
       waiting: () => (options?.storedDrafts?.(th.thread_id) ?? []).filter((draft) => draft.state === 'pending_review' && draft.sourceMessageId),
       isGone: (draft) => filterMeta.goneByThread.get(th.thread_id)?.has(messageKey(draft.sourceMessageId, draft.createdAt)!) ?? false,
       isAsked: (messageId) => options?.isAsked?.(th.thread_id, messageId) ?? false,
     }));
+    const wholeMsgCache = new Map<string, string | null>();
+    const wholeMessage = async (messageId: string): Promise<string | null> => {
+      if (!options?.localLinks) return null;
+      if (wholeMsgCache.has(messageId)) return wholeMsgCache.get(messageId)!;
+      const found = await options.localLinks.messageText(th.thread_id, messageId);
+      wholeMsgCache.set(messageId, found);
+      return found;
+    };
+    for (let di = draftStart; di < draftComms.length; di++) {
+      const draft = draftComms[di];
+      if (!hasMaskedLink(draft.fullText) && !hasMaskedLink(draft.preview) && !hasMaskedLink(draft.subject)) continue;
+      const whole = draft.sourceMessageId ? await wholeMessage(draft.sourceMessageId) : null;
+      draftComms[di] = {
+        ...draft,
+        ...(draft.subject ? { subject: cleanMaskedText(draft.subject, whole) } : {}),
+        preview: cleanMaskedText(draft.preview, whole),
+        fullText: cleanMaskedText(draft.fullText, whole),
+      };
+    }
 
     const blockedOnMeSummary: string[] = [];
     const waitingOnOthersSummary: string[] = [];
@@ -8753,17 +8778,36 @@ async function readT3History(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const ask = { ...readClosingAsk(th.thread_id, askMsg.text ?? '', entry.block, askMsg.drafts), fingerprint: entry.fingerprint };
+      const askHasMasked = hasMaskedLink(askMsg.text) || Boolean(askMsg.drafts?.some((d) => hasMaskedLink(d.body)));
+      const wholeBody = askHasMasked ? await wholeMessage(askMsg.message_id) : null;
+      const cleanAskText = askHasMasked ? cleanMaskedText(askMsg.text ?? '', wholeBody) : (askMsg.text ?? '');
+      const cleanBlock = askHasMasked
+        ? {
+            ...entry.block,
+            items: entry.block.items.map((item) => ({
+              ...item,
+              ask: cleanMaskedText(item.ask, wholeBody),
+              context: item.context ? cleanMaskedText(item.context, wholeBody) : item.context,
+              beside: item.beside ? cleanMaskedText(item.beside, wholeBody) : item.beside,
+              defaultAction: cleanMaskedText(item.defaultAction, wholeBody),
+              defaultNote: item.defaultNote ? cleanMaskedText(item.defaultNote, wholeBody) : item.defaultNote,
+            })),
+          }
+        : entry.block;
+      const cleanDrafts = askHasMasked && askMsg.drafts
+        ? askMsg.drafts.map((d) => (hasMaskedLink(d.body) ? { ...d, body: cleanMaskedText(d.body, wholeBody) } : d))
+        : askMsg.drafts;
+      const ask = { ...readClosingAsk(th.thread_id, cleanAskText, cleanBlock, cleanDrafts), fingerprint: entry.fingerprint };
       if (seenFingerprints.has(ask.fingerprint)) continue;
       seenFingerprints.add(ask.fingerprint);
 
-      candidates.push({
+      const built = {
         ...closingCard(ask, {
           threadId: th.thread_id,
-          threadTitle: th.title,
+          threadTitle,
           threadLink,
           workspace,
-          text: askMsg.text ?? '',
+          text: cleanAskText,
           messageId: askMsg.message_id,
           createdAt: askMsg.created_at,
           buriedTurns,
@@ -8788,7 +8832,8 @@ async function readT3History(
           ...(entry.read?.answered && { answeredDecisions: entry.read.answered }),
           ...(entry.read?.closed && { closedByWords: entry.read.closed }),
         },
-      });
+      };
+      candidates.push(cleanMaskedCard(built, wholeTitle, wholeBody));
     }
 
     const closures =
@@ -8907,7 +8952,7 @@ async function readT3History(
     workstreams.push({
       id: `ws_${th.thread_id}`,
       workspace,
-      title: th.title,
+      title: threadTitle,
       threadId: th.thread_id,
       threadLink,
       status: wsStatus,
