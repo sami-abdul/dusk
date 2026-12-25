@@ -244,7 +244,12 @@ export class FakeServices {
   }
 
   private answerLinear({ body }: FakeRequest): FakeReply {
-    const { query, variables } = JSON.parse(body) as { query: string; variables?: { after?: string; id?: string; input?: Row } };
+    const { query, variables } = JSON.parse(body) as {
+      query: string; variables?: { after?: string; id?: string; input?: Row; filter?: { state: { type: { nin: string[] } } } };
+    };
+    // Issues in these kinds of state are left out when the query says so.
+    const leftOut = variables?.filter?.state.type.nin ?? JSON.parse(/\bnin: (\[[^\]]*\])/.exec(query)?.[1] ?? '[]') as string[];
+    const listed = (all: unknown[]) => all.filter((one) => !leftOut.includes(((one as Row | null)?.state as Row | null)?.type as string));
     if (/\bissue\(/.test(query)) return { body: { data: { issue: { team: { states: { nodes: [{ id: 'state-done', type: 'completed' }] } } } } } };
     if (/\bissueUpdate\(/.test(query)) {
       const { stateId, ...fields } = variables?.input ?? {};
@@ -259,17 +264,18 @@ export class FakeServices {
     };
     // Workstreams asks for everybody's issues in one list, with their labels and what their project is for.
     if (/\bquery TrackerIssues\b/.test(query)) {
-      const all = [...this.linear.mine, ...this.linear.team].map((one) => {
+      const { nodes, pageInfo } = page(listed([...this.linear.mine, ...this.linear.team]), variables?.after, 50);
+      const whole = nodes.map((one) => {
         const issue = one as Row | null;
         const project = issue?.project as Row | null | undefined;
         return issue && { labels: page([]), ...issue, ...(typeof project?.id === 'string' ? { project: { initiatives: page([]), ...project } } : {}) };
       });
-      return { body: { data: { issues: page(all, variables?.after, 50) } } };
+      return { body: { data: { issues: { nodes: whole, pageInfo } } } };
     }
     const data: Row = {};
     if (/\bviewer\b/.test(query)) data.viewer = this.linear.viewer;
-    if (/\bmyIssues\b/.test(query)) data.myIssues = page(this.linear.mine, variables?.after);
-    if (/\bteamIssues\b/.test(query)) data.teamIssues = page(this.linear.team);
+    if (/\bmyIssues\b/.test(query)) data.myIssues = page(listed(this.linear.mine), variables?.after);
+    if (/\bteamIssues\b/.test(query)) data.teamIssues = page(listed(this.linear.team));
     return { body: { data } };
   }
 

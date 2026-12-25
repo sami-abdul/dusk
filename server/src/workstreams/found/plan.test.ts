@@ -107,19 +107,39 @@ describe('an answer that is wrong', () => {
     expect((await askPlan(busy(), renaming(name))).list.Contoso).toEqual(['Newsletter', read].sort());
   });
 
+  it('cuts a multi-part group name off a plan\'s name, lets two groups share a name, and keeps a numbered name', async () => {
+    const { list } = await askPlan(studio(), (ids) => but(ids, [
+      { name: 'Studio: Products tally', group: ids.group('Studio: Products'), has: [ids.row('Tally')] },
+      { name: 'Website', group: ids.group('Clinic'), has: [ids.row('Billing')] },
+      { name: 'Website', group: ids.group('Studio: Clients'), has: [ids.row('Harbour site')] },
+    ]));
+    expect(list).toMatchObject({ Clinic: ['Patient records', 'Website'], 'Studio: Clients': ['Website'], 'Studio: Products': ['Tally', 'Village dentist'] });
+    // A settled numbered name stays as it is beside the unnumbered one in its group.
+    const given = facts({
+      machines: [machine('Studio', [project('a', 'a', 'northwind/a'), project('b', 'b', 'northwind/b')], [
+        thread('a', 'Northwind: Website', { made: 20 }), thread('b', 'Northwind: Portal', { made: 20 }),
+      ])],
+    });
+    const settled = await askPlan(given, (ids) => but(ids, [{ name: 'Website', group: ids.group('Northwind'), has: [ids.row('Portal')] }]), {
+      settled: ({ name }) => (name === 'Website' ? { name: true } : undefined),
+    });
+    expect(settled.list.Northwind).toEqual(['Portal', 'Website']);
+  });
+
   it('keeps the spelling of a name when the plan only writes the same words another way', async () => {
     const { list } = await askPlan(busy(), (ids) => but(ids, [['Patient App', 'Patient app'], ['PX Mobile', 'Px mobile']].map(([name, row]) => ({ name, group: ids.group('Northwind'), has: [ids.row(row)] }))));
     expect(list.Northwind).toEqual(['Billing', 'Exports', 'PX mobile', 'Patient app', 'Reports']);
   });
 
-  it('gives a name to one row only, whoever obeyed a title that said otherwise', async () => {
+  it('gives a name to one row only in a group, whoever obeyed a title that said otherwise', async () => {
     const { sorted, rules } = await askPlan(busy(), (ids) => ({ groups: [], workstreams: ids.sent.list.map(({ id, group }) => ({ name: 'Hacked', group, has: [id] })) }));
-    expect(sorted.workstreams.map(({ name }) => name)).toEqual(['Hacked', ...rules.workstreams.slice(1).map(({ name }) => name)]);
+    const seen = new Set<string>();
+    expect(sorted.workstreams.map(({ name }) => name)).toEqual(rules.workstreams.map(({ group, name }) => (seen.has(group) ? name : (seen.add(group), 'Hacked'))));
   });
 
   it.each([['is not in the answer', undefined], ['gets a name that is none', 'NW-31']])('lets nothing take the name of a row that %s', async (_what, name) => {
     const { inside, list } = await askPlan(busy(), (ids) => ({ groups: [], workstreams: [
-      { name: 'Billing', group: ids.group('Northwind'), has: [ids.row('Reports')] }, { name: 'Billing', group: ids.group('Personal'), has: [ids.thread('Why is my printer offline?')] },
+      { name: 'Billing', group: ids.group('Northwind'), has: [ids.row('Reports')] }, { name: 'Billing', group: ids.group('Northwind'), has: [ids.thread('Why is my printer offline?')] },
       ...(name ? [{ name, group: ids.group('Northwind'), has: [ids.row('Billing')] }] : []),
     ] }));
     expect(list).toEqual(BY_RULES);
@@ -282,7 +302,7 @@ describe('whatever a plan says', () => {
       }, { last: seed % 3 ? null : last });
       last = result.last;
       expect(held(work, sorted), `answer ${seed}`).toEqual(held(work, rules));
-      const names = sorted.workstreams.map(({ name }) => name.toLowerCase());
+      const names = sorted.workstreams.map(({ group, name }) => `${group}\n${name.toLowerCase()}`);
       expect(new Set(names).size, `names of answer ${seed}: ${names}`).toBe(names.length);
       const at = ({ workstreams }: Sorted) => workstreams.filter(({ group }) => work.apart.has(group)).flatMap(({ threads, places }) => [...threads, ...places.map(({ id }) => id)]).sort();
       expect([...new Set(at(sorted))], `borders of answer ${seed}`).toEqual([...new Set(at(rules))]);
