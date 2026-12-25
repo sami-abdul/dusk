@@ -35,7 +35,7 @@ const isUnsaved = (one: One) => unsavedIn(one) !== null;
 
 const NO_WORK: WorkstreamsAnswer = {
   groups: [], workstreams: [], dismissed: [], unsorted: 0,
-  finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: [] },
+  finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, unread: true, missing: [] },
   tools: { configured: [], syncedAt: null, unavailable: [] },
 };
 

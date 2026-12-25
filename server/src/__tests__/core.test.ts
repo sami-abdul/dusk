@@ -21,13 +21,13 @@ import {
   isActionableHealthIssue,
   isTrackerAuthError,
 } from '../collectors/health.js';
+import { isBareNothing } from '../collectors/closing-lines.js';
 import {
   classifyDefaultAction,
   extractDraftBlocks,
   findDispatchedMessageIndices,
   hashReplyText,
   inferCardKindAndPriority,
-  isNoOpAsk,
   normalizeOpenPullRequests,
   parseClosingBlock,
   parseDeadlineToIso,
@@ -302,7 +302,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
         decisions: [{ index: 0, choice, expectedDefaultAction: defaultAction }],
       }, '');
       expect(compose('approve')).toMatchObject({ ok: false, status: 400 });
-      expect(compose('default')).toMatchObject(/^n\/a|^no default|^not applicable/i.test(defaultAction)
+      expect(compose('default')).toMatchObject(/^(?:none|nothing)$|^n\/a|^no default|^not applicable/i.test(defaultAction)
         ? { ok: false, status: 400 }
         : { ok: true, allResolved: true, message: expect.stringMatching(/^Your default is fine: .+[^.]\. Leave it so and ask again only when something changes\.$/) });
     } finally {
@@ -385,21 +385,6 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     const secondOutage = store.upsertCard(alertInput);
     expect(secondOutage.isNew).toBe(true);
     expect(secondOutage.card.status).toBe('open');
-    store.close();
-  });
-
-  it('auto-resolves tracker_triage cards when all due items clear', () => {
-    const store = new Store(':memory:');
-    const trackerCard = store.upsertCard({
-      ...baseCardInput(),
-      fingerprint: 'fp_tracker_ws1',
-      kind: 'tracker_triage',
-      threadId: null,
-    });
-    expect(trackerCard.card.status).toBe('open');
-
-    store.resolveStaleTrackerCards(new Set());
-    expect(store.getCardById(trackerCard.card.id)!.status).toBe('done');
     store.close();
   });
 
@@ -968,23 +953,17 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-18T12:00:00.000Z') });
     onTestFinished(() => { vi.useRealTimers(); });
 
-    // 1. No-op Needs operator lines require a clause boundary; real asks starting with None/Nothing/No action stay intact
-    expect(isNoOpAsk('None; the growth thread stays fully autonomous.')).toBe(true);
-    expect(isNoOpAsk('None right now; wait roughly 10 minutes for transcript.')).toBe(true);
-    expect(isNoOpAsk('No action needed right now.')).toBe(true);
-    expect(isNoOpAsk('nothing unless you want #234 at 09:00; press Retry before 08:15.')).toBe(false);
-    expect(isNoOpAsk('None, but run `aws sso login` before 10:00 so the deploy can continue')).toBe(false);
-    expect(isNoOpAsk('None of the three PRs pass CI, choose which to revert.')).toBe(false);
-    expect(isNoOpAsk('None of the migrations applied; pick rollback or retry.')).toBe(false);
-    expect(isNoOpAsk('Nothing could build because the lockfile is corrupt.')).toBe(false);
-    expect(isNoOpAsk('No action was taken because deployment timed out.')).toBe(false);
+    // 1. Only a bare "none" needs nothing. Whatever says more stays an ask, also when it begins with None/Nothing/No action
+    for (const bare of ['None.', 'None right now', 'No action needed right now.']) expect(isBareNothing(bare), bare).toBe(true);
+    for (const more of [
+      'None; the growth thread stays fully autonomous.', 'None right now; wait roughly 10 minutes for transcript.', 'nothing unless you want #234 at 09:00; press Retry before 08:15.',
+      'None, but run `aws sso login` before 10:00 so the deploy can continue', 'None of the three PRs pass CI, choose which to revert.', 'None of the migrations applied; pick rollback or retry.',
+      'Nothing could build because the lockfile is corrupt.', 'No action was taken because deployment timed out.',
+    ]) expect(isBareNothing(more), more).toBe(false);
 
-    const noOpBlock = parseClosingBlock(
-      'Status update.\n\nNEEDS YOU\nNeeds operator: None; rollout is on track.\nDefault: continue monitoring.'
-    );
-    expect(noOpBlock).not.toBeNull();
-    expect(noOpBlock!.hadExplicitAskLine).toBe(true);
-    expect(noOpBlock!.items).toHaveLength(0);
+    const asked = (words: string) => parseClosingBlock(`Status update.\n\nNEEDS YOU\nNeeds operator: ${words}\nDefault: continue monitoring.`);
+    expect(asked('None right now.')).toMatchObject({ hadExplicitAskLine: true, items: [] });
+    expect(asked('None; rollout is on track.')).toMatchObject({ hadExplicitAskLine: true, items: [{ ask: 'None; rollout is on track.' }] });
 
     // 2. Outbound asks without **Draft for** still classify as outbound_draft and never become reversible defaults,
     // while passive channel mentions and internal engineering asks stay decision / pr_review
@@ -1106,7 +1085,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       ...baseCardInput(),
       fingerprint: 'fp_legacy_noop',
       threadId: 'thread-noop',
-      summary: 'None; waiting for CI to finish.',
+      summary: 'None for now.',
     }).card;
     const failedRunCard = store.upsertCard({
       ...baseCardInput(),
@@ -1115,7 +1094,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       threadId: 'thread-failed',
       summary: 'Nothing: lockfile parse error.',
     }).card;
-    expect(store.resolveNoOpOpenT3Cards(isNoOpAsk)).toBe(1);
+    expect(store.resolveNoOpOpenT3Cards(isBareNothing)).toBe(1);
     expect(store.getCardById(legacyNoOp.id)!.status).toBe('done');
     expect(store.getCardById(failedRunCard.id)!.status).toBe('open');
     expect(store.getCardById(currentAsk.id)!.status).toBe('open');

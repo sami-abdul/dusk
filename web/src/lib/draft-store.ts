@@ -360,6 +360,19 @@ function isDraftKey(key: string): boolean {
   return key.startsWith(DRAFT_PREFIX) || key.startsWith('ci.draft.') || key.startsWith(STAGED_PREFIX);
 }
 
+/** The cards whose ID begins like this and that hold something typed, chosen or attached, open or not. */
+export function cardsWithDrafts(prefix: string): string[] {
+  const starts = ['ci.draft.', STAGED_PREFIX];
+  const keys = [...unsavedDrafts.keys(), ...[...stagedAttachmentsByCard.keys()].map((id) => STAGED_PREFIX + id)];
+  try {
+    const { sessionStorage: storage } = window;
+    for (let i = 0; i < storage.length; i += 1) keys.push(storage.key(i) ?? '');
+  } catch {
+    // A browser that blocks its storage keeps nothing in it.
+  }
+  return [...new Set(keys.flatMap((key) => starts.filter((start) => key.startsWith(start + prefix)).map((start) => key.slice(start.length))))];
+}
+
 /** Include cards that are no longer mounted, even after an explicit page reload. */
 export function hasUnsentComposerInput(): boolean {
   if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size || holdsUnstored() || holdsFiles()) return true;

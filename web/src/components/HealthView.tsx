@@ -11,6 +11,7 @@ import {
 } from '@/components/health/health-words';
 import { useHealthReads, type HealthReads } from '@/components/health/useHealthReads';
 import { PlanLogo, ToolLogo } from '@/components/logos/Logo';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
@@ -110,11 +111,11 @@ function Words({ title, tag, line }: { title: string; tag?: string; line?: strin
   return (
     <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
       <p className="text-[13.5px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 560' }}>
-        {title}
+        <InlineMarkdown plainLinks text={title} />
         {/* The space keeps a screen reader from joining the two. */}
         {tag && <> <span className="ml-1 text-[12px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 420' }}>{tag}</span></>}
       </p>
-      {line && <p className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{line}</p>}
+      {line && <p className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]"><InlineMarkdown plainLinks text={line} /></p>}
     </div>
   );
 }
@@ -183,7 +184,7 @@ function Machines({ t3, lost, nowMs, onManage }: { t3: T3Health; lost: boolean; 
   );
 }
 
-/** What the agents of this computer check on their own. Only a computer with their kit has any. */
+/** What the agents of this computer check on their own, and what no press here changes. */
 function MoreChecks({ rows, nowMs }: { rows: HealthCheck[]; nowMs: number }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
@@ -323,7 +324,7 @@ export function HealthPage({ snapshot, lostSince, syncing = false, onCheckNow, o
         )}
 
         {more.length > 0 && <MoreChecks rows={more} nowMs={nowMs} />}
-        {line && <p data-health-host className="px-1 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">{line}</p>}
+        {line && <p data-health-host className="px-1 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]"><InlineMarkdown plainLinks text={line} /></p>}
       </div>
     </div>
   );

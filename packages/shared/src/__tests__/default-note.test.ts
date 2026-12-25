@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  agreesToWait, doneAnswerText, doneReplyWord, isPlainQuestion, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords,
+  agreesToWait, doneAnswerText, doneReplyWord, isPlainQuestion, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords, whatComesThen,
 } from '../index.js';
 
 describe('what a default says when it proposes no action', () => {
@@ -181,7 +181,7 @@ describe('a default that names no step, which a person can agree with', () => {
   const read = (line: string) => ownDefault({ hasDefault: false, defaultAction: '', defaultNote: line });
 
   it.each([
-    'wait', 'None.', 'hold it', 'do nothing', 'no change', 'Make no changes.', 'take no action, the old rule stays', 'leave it open',
+    'wait', 'hold it', 'do nothing', 'no change', 'Make no changes.', 'take no action, the old rule stays', 'leave it open',
     'wait, because a sent message cannot be taken back', 'none, I wait for you', 'none, I will wait for your answer', 'none, main is red',
     'none. I will not send anything without you.', 'none, I hold the merge until you answer', 'wait, because only you can sign in',
     'None (nothing is published until you say so).', 'none, merge is blocked by a red test', 'wait, I send nothing without your word',
@@ -214,6 +214,7 @@ describe('a default that names no step, which a person can agree with', () => {
   ])('does more than rest with "%s"', (line) => expect(read(line)).toEqual({ text: line, rests: false }));
 
   it.each([
+    'none', 'None.', 'NONE!', 'nothing', 'Nothing.',
     'n/a', 'N/A.', 'tbd', 'no default', 'undecided', 'to be decided', '', '  ',
     'no default, because a sent message cannot be taken back', 'No default: I use the small plan at 18:00',
   ])('is not there with "%s"', (line) => expect(read(line)).toBeNull());
@@ -227,4 +228,15 @@ describe('a default that names no step, which a person can agree with', () => {
     expect(agreesToWait('wait.', 2)).toBe('Item 2: your default is fine: wait. Leave it so and ask again only when something changes.');
     expect(agreesToWait('none, main is red', null)).toBe('Your default is fine: none, main is red. Leave it so and ask again only when something changes.');
   });
+});
+
+describe('what comes after a step of the person', () => {
+  it.each<[string, string[]]>([
+    ['Read the page and tell me. Then I publish it, and you are done.', ['I publish it, and you are done.']],
+    ['Sign in so I can deploy it.', ['I deploy it.']],
+    ['Open the shop for me to deploy it.\nThat lets us send the letter.', ['I deploy it.', 'I send the letter.']],
+    ['Read the page. After that all customers get it.', ['all customers get it.']],
+    ['Press Publish in the shop, then tell me.', []],
+    ['I need you to sign in. I cannot do that for you, and I asked Dana when I can start.', []],
+  ])('is found in "%s"', (text, then) => expect(whatComesThen(text)).toEqual(then));
 });

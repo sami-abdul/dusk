@@ -30,7 +30,7 @@ import { environmentNameSchema } from '@dusk/shared/schemas';
 import type { Approval } from '@dusk/shared/t3-approvals';
 import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
 import { BASE_SCOPES, HostError, MACHINE_SCOPES, UnknownOutcome, askedItem, dispatchPayload, environmentId, pairingCredential, routeOrder,
-  type ApprovalItem, type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Project,
+  type ApprovalItem, type AuthSession, type Descriptor, type Dispatch, type Ending, type Environment, type HostStatus, type Patch, type Project,
   type Projection, type QuestionItem, type RequestAnswer, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type SignIn,
   type StreamEvent } from './types.js';
 
@@ -303,7 +303,7 @@ export class T3HostAdapter {
   }
 
   private address(route: Route) {
-    return target(route.origin!, route.kind, this.config.allowInsecureLan);
+    return target(route.origin!, route.kind, this.config.allowInsecureLan, route.unencrypted);
   }
 
   /** This device, or another T3 on it. It is reached over the loopback and needs no other route. */
@@ -843,6 +843,12 @@ export class T3HostAdapter {
   async read(id: string): Promise<Projection> {
     if (!this.client?.ready || !this.connected) throw offline();
     return this.client.timeline(id);
+  }
+
+  /** How a thread came to its newest message, and what changed on the way, as T3 says just now. */
+  async ending(id: string): Promise<Ending> {
+    if (!this.client?.ready || !this.connected) throw offline();
+    return this.client.ending(id);
   }
 
   /**

@@ -259,3 +259,32 @@ export function createHarness() {
     cleanup,
   };
 }
+
+type Asked = { message_id: string; thread_id: string };
+
+/**
+ * A newer question of a thread takes the place of the one before it. A person who still needs that one opens its card
+ * again, and then both wait side by side. This has Dusk read what the agents wrote one message after the other, and opens
+ * every card that closed that way again, `at` a time before what the test does next.
+ */
+export async function sideBySide(
+  { projection, store, syncEngine }: { projection: DatabaseSync; store: Store; syncEngine: SyncEngine }, at: string
+): Promise<void> {
+  const said = projection.prepare(
+    "SELECT message_id, thread_id FROM orchestration_v2_projection_messages WHERE role = 'assistant' ORDER BY created_at").all() as Asked[];
+  const moves = projection.prepare('UPDATE orchestration_v2_projection_messages SET thread_id = ? WHERE message_id = ?');
+  const ofThread = new Map<string, Asked[]>();
+  for (const message of said) ofThread.set(message.thread_id, [...(ofThread.get(message.thread_id) ?? []), message]);
+  const steps = Math.max(...[...ofThread.values()].map((messages) => messages.length));
+  for (const { message_id, thread_id } of said) moves.run(`not yet in ${thread_id}`, message_id);
+  for (let step = 0; step < steps; step += 1) {
+    for (const [threadId, messages] of ofThread) if (messages[step]) moves.run(threadId, messages[step].message_id);
+    await syncEngine.syncNow(false);
+  }
+  const replaced = store.listCards('done').filter((card) => card.resolutionNote === 'asked_again_later');
+  store.restoreCardStates(replaced.map(({ id }) => ({ id, status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null })));
+  store.movedByHand(replaced.map(({ id }) => id));
+  const opened = store.db.prepare('UPDATE cards SET reopened_at = ? WHERE id = ?');
+  for (const { id } of replaced) opened.run(at, id);
+  await syncEngine.syncNow(false);
+}

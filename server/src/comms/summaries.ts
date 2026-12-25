@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { clipLine, commsDisplayName } from '@dusk/shared/comms-people';
+import { plainWords } from '@dusk/shared/markdown';
 import { ownWords, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
+import { cutText } from '../long-texts.js';
 import { EARLIER_QUIET_ZONE } from '../onboarding/quiet-hours.js';
 import { personOffsetMs, personTimeZone } from '../person-time.js';
 import {
@@ -148,7 +150,7 @@ const pointsSchema = z.array(z.object({ text: z.string(), messages: z.array(z.nu
 const jsonPoints = arrayOf(objectSchema({ text: stringSchema, messages: arrayOf({ type: 'integer' }), covers: arrayOf(stringSchema) }));
 type Answer = { summary: string; needNothing: string[] } & Record<Side, z.infer<typeof pointsSchema>>;
 
-const oneLine = (text: string, max: number) => clipLine(clipLine(text, Infinity).replace(/ ?— ?/g, ', '), max);
+const oneLine = (text: string, max: number) => clipLine(plainWords(cutText(text, 2_000)).replace(/ ?— ?/g, ', '), max);
 
 /** The question to a plan about one person's messages, and what its answer has to look like. `open` is what Dusk found itself. */
 function questionAbout({ chats, isGroup, state }: Covered, team: string[], open: Record<Side, readonly FoundPoint[]>) {
@@ -208,9 +210,9 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
     prompt: prompt(INSTRUCTION, { group: isGroup, conversations, found }),
     schema: objectSchema({ summary: stringSchema, waitingOnYou: jsonPoints, waitingOnThem: jsonPoints, needNothing: arrayOf(stringSchema) }),
     validator: z.object({ summary: z.string().trim().min(1), waitingOnYou: pointsSchema, waitingOnThem: pointsSchema, needNothing: z.array(z.string()) }).strict()
-      // As they are shown, so a very long answer costs no time.
-      .refine(({ summary }) => !isMadeUp(oneLine(summary, TEXT_CHARS)))
-      .refine(({ waitingOnYou, waitingOnThem }) => ![...waitingOnYou, ...waitingOnThem].some(({ text }) => isMadeUp(oneLine(text, POINT_CHARS)))),
+      // Checked both raw (before links drop) and as shown (after marks come out), capped at 2,000 chars.
+      .refine(({ summary }) => !isMadeUp(cutText(summary, 2_000)) && !isMadeUp(oneLine(summary, TEXT_CHARS)))
+      .refine(({ waitingOnYou, waitingOnThem }) => ![...waitingOnYou, ...waitingOnThem].some(({ text }) => isMadeUp(cutText(text, 2_000)) || isMadeUp(oneLine(text, POINT_CHARS)))),
     toSummary(answer: Answer, madeBy: string, now: number): KeptSummary {
       const [onYou, onThem] = [toPoints('waitingOnYou', answer), toPoints('waitingOnThem', answer)];
       return {

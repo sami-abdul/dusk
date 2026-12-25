@@ -18,7 +18,7 @@ They part at the store. Everything after it follows from that.
 3. **Each table keeps what it knows.** `environment_asks` still decides from T3's messages whether an ask is open. Those rules are reviewed and stay. The row in `cards` keeps what the person did. News goes one way, from the ask to the row: opened, reworded, closed.
 4. **One reply path, two ways out.** The card routes ask one object for a thread's messages, its state, and to send. It picks the link or this computer's own functions by the thread. The message ID sent to T3 comes from the card and the browser's request ID, so a second try is the same message to T3, and T3 drops the copy.
 
-Rejected: a second table for what a person did to a linked ask. Every route, list, alert and rule would need a second version, which is the fault we have now. Rejected for now: the history reader's rule of several open asks per thread for linked threads. A linked thread shows the latest one, as today.
+Rejected: a second table for what a person did to a linked ask. Every route, list, alert and rule would need a second version, which is the fault we have now. Rejected: the history reader's rule of that time for linked threads, several open asks for each thread. A linked thread shows the latest one, and since `asks-under-running-and-done` a thread of this computer does too.
 
 ## The conversation of a linked card
 
@@ -44,8 +44,9 @@ Rejected: a copy of the conversation in Dusk's database, because it would put th
 - A row found by its words, with another message, is a question asked again. It stays one card. It opens as a new ask when the person had finished the earlier one, and stays as it is while it is open, snoozed or hidden. It always names the message that is open now, so a hidden card that a person opens again takes an answer.
 - Clocks of two machines are never compared to decide this.
 - An answered card counts as finished since its answer went out, by this computer's clock, and for a repeated try since the first one. The agent may ask the same again before Dusk has written the answer down.
-- A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it.
+- A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it. So does one that they opened again although a rule hides it: it stays open, with its time and without an alert.
 - One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run stopped and why.
+- An ask that lists nothing is headed by the first words above its closing lines, or else by how its agent ended, such as "The run stopped". The name of its thread is no part of it, since a person can change that. The history reader finds the card of such an ask by its message.
 - A report that says FAILED asks like any other closing block, by the history reader's rule, also when T3 says that its run ended well. It waits for the end of its run, since T3 may still call that run failed. Then the report is that failure's card, and it closes when a later run goes well.
 
 ## Why a run failed
@@ -58,7 +59,9 @@ T3 says it twice: the thread itself has an entry right before its run ends, and 
 - A reason belongs to one run, and is gone once T3 tries that run again. T3 calls the entry of the earlier try cancelled, so one that it calls failed is always of the latest. A row that T3 sent before the run ended does not bring back the earlier reason.
 - An older T3 whose list never says why says it in the thread alone. The stored card keeps that reason after a restart, as long as the run has the same end.
 - When the agent ended with a report or a question, those words stay the card's, and the reason stands below them.
+- On this computer the history reader files that report or question, and it does not know the reason. The link says it on the reader's card while it is open. A run without a word of its agent is no ask that the reader could find, so the link files its card, after the time that every ask waits for the reader.
 - A plan that is used up names the time its limit ends. When T3 has the agent go on by itself then, nobody has to do anything, so that card has a normal priority and says "Goes on by itself" in place of "Needs you". When the agent has not gone on two minutes after that time, the card needs the person after all.
+- A run that stopped without an ask leaves the person with "and now?". The box says it: "A reply starts the agent again". It does not while the limit that stopped the run still holds, since that would stop the agent again.
 
 Rejected: showing the class or the code that T3 gives with a reason, because "provider_error" tells a person nothing that the reason does not.
 

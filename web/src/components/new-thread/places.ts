@@ -1,7 +1,7 @@
 import { BRAND, inGroup, type DashboardSnapshot, type MachineHealth, type T3Project } from '@dusk/shared';
 import { onDuskComputer } from '@/lib/dusk-computer';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
-import { resolveWorkstreamEffort } from '../composer/ModelEffortPicker';
+import { reconcileSelectionWithCatalog, resolveWorkstreamEffort } from '../composer/ModelEffortPicker';
 import { machineWords } from '../health/health-words';
 
 /*
@@ -135,6 +135,13 @@ export function t3Plan(project: T3Project | null, plans: ProviderCatalogEntry[])
     providerId: plan.providerId, model: defaultModel,
     ...resolveWorkstreamEffort({ activeProvider: defaultProvider, activeModel: defaultModel, activeOptions: defaultOptions }, plans),
   } : null;
+}
+
+/** A picked plan as the list has it now. The choice goes back to where it was before when it is gone. */
+export function stillListed(picked: ModelEffortSelection | null, plans: ProviderCatalogEntry[]): ModelEffortSelection | null {
+  if (!picked) return null;
+  const { providerRemoved, providerId, model, effort, effortOptionId } = reconcileSelectionWithCatalog(plans, picked);
+  return providerRemoved || !model ? null : { providerId, model, effort, effortOptionId };
 }
 
 const LAST_KEY = 'ci.last-start';

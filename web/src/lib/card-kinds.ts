@@ -1,4 +1,5 @@
 import { isHostAlert } from '@dusk/shared';
+import { takesRequest } from '@dusk/shared/card-requests';
 import { plainWords } from '@dusk/shared/markdown';
 import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { InboxCard } from '@/lib/types';
@@ -23,11 +24,13 @@ export interface CardFace {
   /** What the card is, in plain words. */
   kind: string;
   /**
-   * Whether an agent waits behind the card. Only an agent reads an answer or a note, and only an agent can use a tool,
-   * so without one the card has no questions to decide, no reply box and no tip to connect something.
+   * Whether an agent waits behind the card. Only an agent reads an answer, and only an agent can use a tool, so without
+   * one the card has no questions to decide and no tip to connect something.
    */
   agent: boolean;
-  /** Where the link of the card leads when that is not its thread in T3: "on GitHub", "in Linear". */
+  /** Whether the card has a box: its agent reads what is typed there, or one starts with it. */
+  box: boolean;
+  /** Where the link of the card leads while that is not a thread in T3: "on GitHub", "in Linear". */
   place: string | null;
 }
 
@@ -45,14 +48,15 @@ export function cardFace(
         : card.kind === 'pr_review' && !PULL_REQUEST.test(asked) ? KIND_WORDS.decision
           : service ?? KIND_WORDS[card.kind],
     agent: card.threadId !== null,
-    place: service && `${ON_IT.has(service) ? 'on' : 'in'} ${service}`,
+    box: card.threadId !== null || takesRequest(card),
+    place: service && card.threadId === null ? `${ON_IT.has(service) ? 'on' : 'in'} ${service}` : null,
   };
 }
 
 /** The line a card is known by: the ask's summary (preferring remaining open items after partial answers), or the title for system cards. */
 export function cardHeadline(
   card: Pick<InboxCard, 'kind' | 'source' | 'title' | 'summary' | 'metadata'> &
-    Partial<Pick<InboxCard, 'askMessageId' | 'items'>>
+    Partial<Pick<InboxCard, 'askMessageId' | 'items' | 'askReading'>>
 ): string {
   if (isHostAlert(card) || card.kind === 'tracker_triage' || card.kind === 'linked_item') return card.title;
   const total = card.items?.length ?? 0;
@@ -66,6 +70,7 @@ export function cardHeadline(
       return remaining[0].ask;
     }
   }
+  if (card.askReading) return card.askReading.title;
   return card.summary;
 }
 

@@ -56,9 +56,8 @@ export function readReplyLock(itemId: string): ReplyLock | null {
   try {
     const raw = window.localStorage.getItem(PREFIX + itemId);
     if (!raw) {
-      memory.delete(itemId);
       known.delete(itemId);
-      return null;
+      return memory.get(itemId) ?? null;
     }
     const before = known.get(itemId);
     if (before?.raw === raw) return before.lock;
@@ -149,14 +148,17 @@ export function subscribeReplyLocks(listener: () => void): () => void {
 
 /** Locks of conversations that are answered or gone say nothing any more. */
 export function pruneReplyLocks(stillWaiting: (itemId: string) => boolean): void {
+  const stale = new Set<string>();
+  for (const itemId of memory.keys()) {
+    if (!stillWaiting(itemId)) stale.add(itemId);
+  }
   try {
-    const stale: string[] = [];
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i);
-      if (key?.startsWith(PREFIX) && !stillWaiting(key.slice(PREFIX.length))) stale.push(key.slice(PREFIX.length));
+      if (key?.startsWith(PREFIX) && !stillWaiting(key.slice(PREFIX.length))) stale.add(key.slice(PREFIX.length));
     }
-    stale.forEach(unlockReply);
   } catch {
     // Nothing stored
   }
+  stale.forEach(unlockReply);
 }

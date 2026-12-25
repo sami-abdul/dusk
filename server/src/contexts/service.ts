@@ -1,10 +1,9 @@
 import { isHostAlert } from '@dusk/shared/alerts';
-import { withDueItems } from '../collectors/tracker-triage.js';
 import { workspaceContextName } from '../config.js';
 import type { Store } from '../db.js';
 import type {
-  ContextVisibilityEntry, ContextVisibilityState, ContextVisibilityUpdate, InboxCard, PreferenceRule, RuntimeConfig,
-  TrackerItem, TrackerWorkstream, WorkspaceDefinition,
+  ContextVisibilityEntry, ContextVisibilityState, ContextVisibilityUpdate, InboxCard, RuntimeConfig, TrackerWorkstream,
+  WorkspaceDefinition,
 } from '../types.js';
 import type { Filing } from '../workstreams/found/filing.js';
 import { Grouping, type GroupOf, type GroupSources } from './grouping.js';
@@ -54,28 +53,6 @@ export function cardsForView(cards: readonly InboxCard[], hiddenGroups: Readonly
   });
 }
 
-/** The due tasks that a card counts, and those of them that the app shows: the ones of no hidden group. */
-function tasksOn({ metadata, taskGroups = {} }: InboxCard, hiddenGroups: ReadonlySet<string>) {
-  const all = Array.isArray(metadata.trackerItemIds) ? metadata.trackerItemIds.map(String) : [];
-  return { all, shown: all.filter((id) => !isHidden({ groupId: taskGroups[id] }, hiddenGroups)) };
-}
-
-/**
- * A card that counts due tasks, as the app shows it: without the tasks of hidden groups, also those that are done by
- * now. Null when each of its tasks is hidden.
- */
-export function dueCardForView(
-  card: InboxCard, tasks: ReadonlyMap<string, TrackerItem>, hiddenGroups: ReadonlySet<string>, rules: PreferenceRule[]
-): InboxCard | null {
-  const { all, shown } = tasksOn(card, hiddenGroups);
-  if (shown.length === all.length) return card;
-  if (shown.length === 0) return null;
-  return {
-    ...withDueItems(card, shown, shown.flatMap((id) => tasks.get(id) ?? []), rules),
-    taskGroups: Object.fromEntries(Object.entries(card.taskGroups ?? {}).filter(([id]) => shown.includes(id))),
-  };
-}
-
 class UnknownGroupError extends Error {
   readonly statusCode = 400;
   constructor() {
@@ -102,7 +79,7 @@ export class ContextService {
   private settings: { workspaces: readonly WorkspaceDefinition[]; contextOf: ReadonlyMap<string, string> } | null = null;
 
   constructor(
-    private readonly store: Store,
+    store: Store,
     private readonly config: Pick<RuntimeConfig, 'workspaces' | 't3EnvironmentId'>,
     sources: () => GroupSources | null = settingsOnly(config)
   ) {
@@ -157,26 +134,6 @@ export class ContextService {
         ? new Map([[change.contextId, change.hidden]])
         : new Map(known.map((id) => [id, change.hiddenContextIds.includes(id)]))
     );
-  }
-
-  /**
-   * Takes the due tasks of hidden groups off a card that the person puts away. They saw none of them on it, and what
-   * is not on it comes up once its group is shown. Returns the card as it is then.
-   */
-  dropHiddenTasks(card: InboxCard): InboxCard {
-    const { all, shown } = tasksOn(card, this.hiddenGroups());
-    if (shown.length === 0 || shown.length === all.length) return card;
-    this.store.keepTrackerItems(card.id, shown);
-    return this.store.getCardById(card.id)!;
-  }
-
-  /**
-   * The group in which the person sees a card. One of due tasks of several groups stands in none, and they see it under
-   * the group of each task that is shown, so the first of those counts for it.
-   */
-  groupSeen(card: InboxCard): string | null {
-    const { shown } = tasksOn(card, this.hiddenGroups());
-    return card.groupId ?? shown.map((id) => card.taskGroups?.[id]).find(Boolean) ?? null;
   }
 
   /** The groups in the order of the page, each with the workspaces of the settings file it is made of. */

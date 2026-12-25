@@ -269,7 +269,9 @@ describe('a time without a zone is the person\'s own', () => {
 
   it.each([
     'at 18:00 est. 30 minutes', 'at 18:00 (est. 30 minutes)', 'at 18:00 +10 minutes', 'at 18:00 -10%', 'at 18:00, UTC is fine too',
-    'at 18:00 Europe/Nowhere', 'at 18:00 WAT',
+    'at 18:00 Europe/Nowhere', 'at 18:00 WAT', 'at 18:00 Nowhere', 'at 18:00 Istanbulite',
+    // Somebody, or a place that does something then.
+    'at 18:00 Stanley', 'at 18:00 London needs it', 'at 18:00 New York wakes up',
   ])('reads no zone in: %s', (when) => {
     expect(due('Europe/Berlin', when)).toBe('2026-12-23T17:00:00.000Z');
   });
@@ -311,6 +313,21 @@ describe('a time without a zone is the person\'s own', () => {
     ['at 5pm est', '5pm est', '2026-12-23T22:00:00.000Z'],
     ['at 5 pm et', '5 pm et', '2026-12-23T22:00:00.000Z'],
     ['at `22:00` **PKT**', '22:00 PKT', TONIGHT],
+    ['at 20:30 Istanbul', '20:30 Istanbul', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 in Istanbul', '20:30 in Istanbul', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 istanbul time', '20:30 istanbul time', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 (Istanbul)', '20:30 Istanbul', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 Istanbul or later', '20:30 Istanbul', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 Istanbul for the reviews', '20:30 Istanbul', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 Istanbul please', '20:30 Istanbul', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 Istanbul, then it closes', '20:30 Istanbul', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 Istanbul unless you say no', '20:30 Istanbul', '2026-12-23T17:30:00.000Z'],
+    ['at 20:30 TRT', '20:30 TRT', '2026-12-23T17:30:00.000Z'],
+    ['at 5 pm New York', '5 pm New York', '2026-12-23T22:00:00.000Z'],
+    ['at 18:00 Washington DC', '18:00 Washington DC', '2026-12-23T23:00:00.000Z'],
+    ['at 18:00 in S\u00e3o Paulo', '18:00 in S\u00e3o Paulo', '2026-12-23T21:00:00.000Z'],
+    ['at 18:00 Stanley time', '18:00 Stanley time', '2026-12-23T21:00:00.000Z'],
+    ['17:00-19:00 London', '17:00-19:00 London', '2026-12-23T17:00:00.000Z'],
   ])('keeps the zone it names: %s', (when, label, expected) => {
     setPersonTimeZone('Europe/Berlin');
     expect(itemDeadline('Which banner goes up?', `the winter one ${when}`, asked)).toEqual({ deadlinePkt: label, deadlineAt: expected });
@@ -391,9 +408,22 @@ describe('a time without a zone is the person\'s own', () => {
     expect(read('The winter one goes up at 5:00 p.m. Did Dana see it?').deadlineAt).toBe('2026-12-23T16:00:00.000Z');
   });
 
+  it.each(['UTC', 'Asia/Tokyo', 'America/New_York'])('reads the time of a city as the moment there, whoever reads it and on a computer in %s', (computer) => {
+    vi.stubEnv('TZ', computer);
+    try {
+      for (const zone of ['Asia/Karachi', 'Europe/Istanbul', 'America/Los_Angeles', null]) {
+        expect(due(zone, 'by 20:30 Istanbul')).toBe('2026-12-23T17:30:00.000Z');
+        expect(due(zone, 'by tomorrow 09:00 Istanbul')).toBe('2026-12-24T06:00:00.000Z');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('takes the summer clock of a place in summer', () => {
     expect(due('Europe/Berlin', 'at 5pm ET', '2026-07-01T12:00:00.000Z')).toBe('2026-07-01T21:00:00.000Z');
     expect(due('Asia/Tokyo', 'at 18:00 Europe/Berlin', '2026-07-01T12:00:00.000Z')).toBe('2026-07-01T16:00:00.000Z');
+    expect(due('Asia/Tokyo', 'at 18:00 London', '2026-07-01T12:00:00.000Z')).toBe('2026-07-01T17:00:00.000Z');
   });
 
   it('takes a short name that means two zones as the person\'s own where they live', () => {

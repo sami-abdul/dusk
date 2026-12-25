@@ -343,8 +343,9 @@ describe('One press connects a machine', () => {
     await vi.waitFor(() => expect(lists.mock.settledResults.at(-1)?.type).toBe('rejected'), PATIENT);
     expect(await dusk.map()).toMatchObject({ looking: true, machines: [{ environmentId: 'laptop' }] });
 
-    // After that it is gone.
+    // After that it is gone. The last look may have started one more run, and the time moves on only after its end.
     rmSync(d.cli);
+    await vi.waitFor(() => expect(lists.mock.settledResults).toHaveLength(lists.mock.calls.length), PATIENT);
     later(31_000);
     await vi.waitFor(async () => {
       expect((await dusk.map()).looking).toBe(true);
@@ -617,17 +618,74 @@ describe('Where a code goes', () => {
     const pair = () => dusk.call('POST', '/pair', { mode: 'direct', link: TAILSCALE + '/pair#token=' + studio.code });
     expect(await pair()).toEqual({ status: 502, body: { error: 'T3 did not answer. Check that the machine is on and T3 is open there, then try again.' } });
     d.onTailscale.mockReturnValue(new Set());
+    const off = 'That address is on Tailscale, which does not run on this device. Turn it on or install it, then try again.';
     expect(await pair()).toEqual({ status: 503, body: { repeat: true,
-      error: 'That address is on Tailscale, which does not run on this device. Turn it on or install it, then try again.' } });
+      error: `${off} Or link that machine in T3 here, under Settings, Environments. That works over T3 Connect too.` } });
+    // Without a T3 here nothing could link to it.
+    rmSync(d.dir, { recursive: true });
+    rmSync(d.cli);
+    expect((await pair()).body.error).toBe(off);
     // The network leads there another way, and the machine proves itself over https.
     await d.net.lead(TAILSCALE, studio);
     expect((await pair()).status).toBe(200);
   });
 
+  describe('on a home network that is not encrypted', () => {
+    const HOME = 'http://192.168.1.20:3773', OTHER = 'http://192.168.1.21:3773';
+    const asks = { status: 400, body: { unencrypted: true,
+      error: 'Use an https, Tailscale or T3 Connect address. Plain http on a local network would show the code to others on it.' } };
+    const linkTo = (origin: string, { code }: StandIn) => `${origin}/pair#token=${code}`;
+
+    it('goes nowhere before the person says yes, and then to that one address, also after a restart', async () => {
+      const d = await desk();
+      const studio = await standInT3('studio', cleanup);
+      for (const origin of [HOME, OTHER]) await d.net.lead(origin, studio);
+      const first = await d.open();
+      first.secrets.push(studio.secrets);
+      const pair = (more: object) => first.call('POST', '/pair', { mode: 'direct', ...more });
+      expect(await pair({ link: linkTo(HOME, studio) })).toEqual(asks);
+      expect(await pair({ url: HOME, code: studio.code })).toEqual(asks);
+      expect(d.net.tried(HOME)).toBe(0);
+      expect(studio.state.paths).toEqual([]);
+
+      expect((await pair({ link: linkTo(HOME, studio), unencrypted: true })).status).toBe(200);
+      await first.until('studio', 'connected');
+      expect((await first.environment('studio'))?.routes).toMatchObject([{ kind: 'lan', origin: HOME, unencrypted: true }]);
+      // The next link asks again, for the same machine too.
+      expect(await pair({ link: linkTo(OTHER, studio) })).toEqual(asks);
+      await first.close();
+
+      const next = await d.open();
+      await next.until('studio', 'connected');
+      expect((await next.reply('studio')).status).toBe(200);
+      expect(d.net.tried(OTHER)).toBe(0);
+    });
+
+    it('goes to no other address of that kind which T3 names later, and forgets the yes with the address', async () => {
+      const d = await desk();
+      const studio = await standInT3('studio', cleanup);
+      for (const origin of [HOME, OTHER, LAN]) await d.net.lead(origin, studio);
+      const first = await d.open();
+      await first.press('laptop');
+      await first.until('laptop', 'connected');
+      expect((await first.call('POST', '/pair', { mode: 'direct', link: linkTo(HOME, studio), unencrypted: true })).status).toBe(200);
+      await first.until('studio', 'connected');
+      await first.close();
+      // It has another address now, and T3 here links to it.
+      await d.net.lead(HOME, { port: 1 });
+      d.laptop.linkTo(studio, [OTHER, LAN]);
+      const next = await d.open();
+      await next.until('studio', 'connected');
+      const { routes } = (await next.environment('studio'))!;
+      expect(routes).toMatchObject([{ kind: 'lan', origin: LAN }]);
+      expect(routes[0]).not.toHaveProperty('unencrypted');
+      expect(d.net.tried(OTHER)).toBe(0);
+    });
+  });
+
   describe('in a link that works only on the machine it was made on', () => {
     const CLOSED = 1024;
-    const elsewhere = `Link that machine in T3 here, under Settings, Environments, and ${BRAND.name} lists it. ` +
-      'Or turn on Tailscale HTTPS there, under Settings, Sharing & access, and make a new link.';
+    const elsewhere = 'Link that machine in T3 here, under Settings, Environments, and it shows up by itself, also over T3 Connect.';
     const says = `This link only works on the machine it was made on. ${elsewhere}`;
     /** What the server answers to such a link, for a machine's row or for none. */
     const answer = async (dusk: Awaited<ReturnType<Awaited<ReturnType<typeof desk>>['open']>>, link: string, environmentId?: string) => {
@@ -743,7 +801,7 @@ describe('A machine that cannot be connected says why', () => {
     ['whose link has ended', { status: 'expired' },
       { state: 'refused', reason: 'The link to it in T3 has ended. Link it again there, or pair it with a link.', fix: 'link' }],
     ['with no address that can be used', { urls: ['http://192.168.1.20:3773'] },
-      { state: 'refused', reason: `T3 has no address for it that ${BRAND.name} can use. Turn on Tailscale on both machines, then pair it with a link.`, fix: 'link' }],
+      { state: 'refused', reason: `T3 has no address for it that ${BRAND.name} can use. Turn on T3 Connect there and link it again in T3, or turn on Tailscale on both machines and pair it with a link.`, fix: 'link' }],
   ];
   it.each(cases)('one %s', async (_name, { asleep, hereOff, hereOld, ...link }, expected) => {
     const d = await desk();

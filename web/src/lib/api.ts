@@ -4,7 +4,7 @@ import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { Approval, ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
-import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
 /** What a 401 means for the page. */
 export interface Refusal {
@@ -40,6 +40,11 @@ export class ApiError extends Error {
   laterActivity?: DraftLaterActivity;
   /** What the server says of a reply or a decision that did not go through. Missing when the answer was not its own. */
   outcome?: Omit<ReplyFailure, 'error'>;
+  /**
+   * Set when a pairing link leads over a home network that is not encrypted. Nothing was sent there.
+   * Repeating the request with `unencrypted: true` sends it.
+   */
+  unencrypted?: boolean;
   /** Set for a 401. */
   refusal?: Refusal;
   constructor(
@@ -333,6 +338,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
     let messageId: string | undefined;
     let laterActivity: DraftLaterActivity | undefined;
     let outcome: ApiError['outcome'];
+    let unencrypted = false;
     if (contentType.includes('application/json')) {
       try {
         const err = (await res.json()) as {
@@ -343,6 +349,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           messageId?: string;
           code?: string;
           laterActivity?: unknown;
+          unencrypted?: boolean;
         } & Partial<ReplyFailure>;
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
@@ -351,7 +358,11 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           uncertainConfirmation = err.uncertainConfirmation === true;
           if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
-          outcome = { repeat: err.repeat === true, mayHaveArrived: err.mayHaveArrived === true, isOver: err.isOver === true };
+          outcome = {
+            repeat: err.repeat === true, mayHaveArrived: typeof err.mayHaveArrived === 'boolean' ? err.mayHaveArrived : undefined,
+            isOver: err.isOver === true, ...(err.needsEdit === true && { needsEdit: true }),
+          };
+          unencrypted = err.unencrypted === true;
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
           }
@@ -363,6 +374,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
     const error = new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
     if (laterActivity) error.laterActivity = laterActivity;
     error.outcome = outcome;
+    error.unencrypted = unencrypted;
     if (res.status === 401) error.refusal = refusalOf(res);
     throw error;
   }
@@ -373,6 +385,13 @@ export type { DecisionChoice, DecisionSelection } from '@dusk/shared';
 
 export interface ReplyAttachment {
   path: string;
+}
+
+/** Where words on a card that no thread waits behind start an agent. Without a plan T3 picks one. */
+export interface AgentStart {
+  environmentId: string;
+  projectId: string;
+  plan?: PlanChoice;
 }
 
 export interface ExpectedReplyItem {
@@ -488,6 +507,10 @@ export const api = {
       sendAnyway?: string;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
+      /** On a card that no thread waits behind: where the words start an agent. */
+      start?: AgentStart;
+      /** The tasks that such a card showed, by ID. */
+      tasks?: string[];
       clientRequestId?: string;
       /** How long ago the person sent it. What they have written to the agent since then counts more. */
       waitedMs?: number;
@@ -521,6 +544,8 @@ export const api = {
           : {}),
         ...(opts.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         attachments: opts.attachments ?? [],
+        ...(opts.start ? { start: opts.start } : {}),
+        ...(opts.tasks ? { tasks: opts.tasks } : {}),
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
         waitedMs: opts.waitedMs,
       }),
@@ -628,11 +653,14 @@ export const api = {
       }),
     }).then(assertMutationResult),
 
-  /** Gives an item its old day back. Takes the move that the person sees, so another one stays. */
-  undoMove: (id: string, index: number, { day, messageId }: Pick<Needed, 'day' | 'messageId'>) =>
+  /**
+   * Gives an item its old day back, or with the message alone says that its words move nothing. Takes what the person sees, so that
+   * another move stays.
+   */
+  undoMove: (id: string, seen: { messageId: string | null } & Partial<{ index: number } & Pick<Needed, 'day'>>) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/undo-move`, {
       method: 'POST',
-      body: JSON.stringify({ index, day, messageId }),
+      body: JSON.stringify(seen),
     }).then(assertMutationResult),
 
   batchSetCardStatus: (
