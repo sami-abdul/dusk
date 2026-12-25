@@ -314,6 +314,7 @@ describe('A card of a paired machine', () => {
     const text = 'NEEDS YOU\nNeeds operator: Choose the header\nDefault: the plain one on 2027-06-01 at 18:00';
     const history = ownHistory();
     history.hold(...waiting('here', 'Here', text));
+    history.hold(...waiting('now', 'Now'));
     const t3 = await anotherMachine('laptop', 'Laptop');
     t3.hold(...waiting('there', 'There', text));
     const dbPath = database();
@@ -321,8 +322,9 @@ describe('A card of a paired machine', () => {
     const d = await dusk(null, dbPath, history.config);
     cleanup.push(() => setPersonTimeZone(null));
     await d.sync.syncNow();
-    await have(d, 'Here', 'There');
-    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+    await have(d, 'Here', 'There', 'Now');
+    // Both are for the first of June and alert on that day, wherever the person is. The one that asks now shows that alerts come.
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
     for (const [zone, due] of [['Europe/Berlin', '2027-06-01T16:00:00.000Z'], ['America/New_York', '2027-06-01T22:00:00.000Z']]) {
       setPersonTimeZone(zone);
       await check(d);
@@ -330,7 +332,7 @@ describe('A card of a paired machine', () => {
       expect([Here.dueAt, There.dueAt], zone).toEqual([due, due]);
       expect([Here.items[0].deadlineAt, There.items[0].deadlineAt], zone).toEqual([due, due]);
     }
-    expect(d.alerts).toHaveLength(2);
+    expect(d.alerts).toEqual([(await d.board()).Now.id]);
   });
 });
 
