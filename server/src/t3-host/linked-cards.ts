@@ -274,7 +274,8 @@ export class LinkedCards {
       this.leave(plan, result);
       if (!plan.link) return this.done(ask, null);
       words = withItems(words, plan.items);
-      Object.assign(words.metadata, { reportedAt: words.askCreatedAt, ...(plan.answeredBefore ? { answeredBefore: plan.answeredBefore } : {}) });
+      const { answeredBefore, askRead } = plan;
+      Object.assign(words.metadata, { reportedAt: words.askCreatedAt, ...(answeredBefore ? { answeredBefore } : {}), ...(askRead ? { askRead } : {}) });
       card = plan.link.card;
       // The same message comes back as it was, so its snooze holds.
       askedAgain = plan.link.askedAgain && card?.askMessageId !== words.askMessageId;

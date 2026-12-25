@@ -167,8 +167,10 @@ describe('the card of a report', () => {
   });
 
   it('keeps its questions while it shows that very message', () => {
-    const card = stored(first, { items: [first.items[1]] });
+    const card = stored(first, { items: [first.items[1]], metadata: { ...first.metadata, reportedAt: AT } });
     expect(asks(planAsk(first, [card], talk([agent(first)])))).toEqual([LIST]);
+    // A version before this rule may have left the other question out.
+    expect(asks(planAsk(first, [stored(first, { items: [first.items[1]] })], talk([agent(first)])))).toEqual([DAY, LIST]);
   });
 
   it('comes back when its thread had closed it', () => {
@@ -203,7 +205,7 @@ describe('the card of a report', () => {
 
   it('keeps what was answered on it while it shows that very message', () => {
     const answeredBefore = [{ item: first.items[0], answeredAt: AT }];
-    const card = stored(first, { items: [first.items[1]], metadata: { ...first.metadata, answeredBefore } });
+    const card = stored(first, { items: [first.items[1]], metadata: { ...first.metadata, reportedAt: AT, answeredBefore } });
     expect(planAsk(first, [card], talk([agent(first)]))).toMatchObject({ items: [first.items[1]], answeredBefore });
   });
 

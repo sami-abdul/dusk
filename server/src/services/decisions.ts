@@ -80,7 +80,7 @@ export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, press
 type OnCard = Pick<NeedsOperatorItem, 'ask'> & Partial<Pick<NeedsOperatorItem, 'context' | 'defaultAction'>>;
 
 /** The words of a text without its marks, between two spaces. */
-const plain = (text: string | null | undefined): string => ` ${(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+export const plain = (text: string | null | undefined): string => ` ${(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 /** Whether a card said these words with one of its questions, such as a point that has a question of its own since. */
 const stoodIn = ({ ask, context, defaultAction }: OnCard, words: string): boolean =>
   words.trim() !== '' && [ask, context, defaultAction].some((text) => plain(text).includes(words));

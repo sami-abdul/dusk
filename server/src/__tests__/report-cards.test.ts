@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AskRead, NeededItem } from '@dusk/shared/types';
+import { hashDecisionItem } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
 import { lines, onALinkedMachine, onThisComputer, SIDES, talk, type Point, type Side } from './fixtures/both-sides.js';
 
@@ -174,6 +176,72 @@ describe.each(SIDES)('the card of what an agent asks while it goes on, %s', { ti
     await post(only(), 'decide', { decisions: [{ index: 0, choice: 'default' }] });
     expect(side.dusk.store.getCardById(card.id)?.status).toBe('done');
     expect(side.sent().map((text) => text.split('\n')[0])).toEqual([`[Re: ${LIST}]`, `[Re: ${DAY}]`]);
+  });
+});
+
+describe.each(SIDES)('the day on which a question is needed, once a plan has read it, %s', { timeout: 60_000 }, (_where, make) => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-01T09:00:00.000Z'), shouldAdvanceTime: true }); });
+  happens(make);
+  afterEach(() => { vi.useRealTimers(); });
+
+  const [THURSDAY, WORDS] = ['2026-12-03', 'The workshop can wait until Thursday.'];
+  /** A plan has read of the only card when its first question is needed. */
+  const reads = (more: Partial<NeededItem> = {}, needsYou = true) => {
+    const { id, askMessageId, items, metadata } = only();
+    const day: NeededItem = {
+      is: 'from', day: THURSDAY, at: null, quote: WORDS, messageId: askMessageId!, saidBy: 'agent', deadlinePkt: null, deadlineAt: null, itemHash: hashDecisionItem(items[0]), ...more };
+    const askRead: AskRead = { askMessageId: askMessageId!, at: new Date().toISOString(), by: 'Claude', needsYou, needed: { 0: day } };
+    side.dusk.store.updateCardMetadata(id, { ...metadata, askRead });
+    expect(days()).toEqual([[DAY, more.takenBack ? undefined : THURSDAY], [LIST, undefined]]);
+  };
+  const days = () => only().items.map((item) => [item.ask, item.needed?.day]);
+  const NO_DAYS = [[LIST_AGAIN, undefined], [DAY_AGAIN, undefined]];
+
+  it('stays with the question from report to report until a plan has read the next one', async () => {
+    await reports([DAY, LIST], { words: `The import goes on. ${WORDS}` });
+    reads();
+    await reports([LIST_AGAIN, DAY_AGAIN], { words: 'Half of it is in.\n\n**The workshop** can wait until Thursday.' });
+    for (const again of [side.read, side.restart, side.read]) {
+      await again();
+      expect(days()).toEqual([[LIST_AGAIN, undefined], [DAY_AGAIN, THURSDAY]]);
+    }
+  });
+
+  it('goes when the next report does not say it, says it on another day, or asks something else', async () => {
+    for (const [words, hours, points, expected] of [
+      ['Half of it is in.', 1, [LIST_AGAIN, DAY_AGAIN], NO_DAYS],
+      [WORDS, 24, [LIST_AGAIN, DAY_AGAIN], NO_DAYS],
+      [WORDS, 1, [LIST_AGAIN, LOGO], [[LIST_AGAIN, undefined], [LOGO, undefined]]],
+    ] as const) {
+      await reports([DAY, LIST], { words: WORDS });
+      reads();
+      side.passes(hours * 60);
+      await reports([...points], { words });
+      expect(days()).toEqual(expected);
+    }
+  });
+
+  it('stays when another message says it, and stays away when the person took it back', async () => {
+    const said = await types('Ask me about the workshop on Thursday.');
+    await reports([DAY, LIST]);
+    reads({ saidBy: 'person', messageId: said, quote: 'on Thursday' });
+    side.passes(24 * 60);
+    await reports([LIST_AGAIN, DAY_AGAIN]);
+    expect(days()).toEqual([[LIST_AGAIN, undefined], [DAY_AGAIN, THURSDAY]]);
+    await reports([DAY, LIST]);
+    reads({ takenBack: true });
+    await reports([LIST_AGAIN, DAY_AGAIN]);
+    expect(days()).toEqual(NO_DAYS);
+    expect(only().metadata.askRead).toMatchObject({ askMessageId: only().askMessageId, needed: { 1: { day: THURSDAY, takenBack: true } } });
+  });
+
+  it('leaves a card quiet of which a plan read that nothing waits, unless a question is new', async () => {
+    await reports([DAY, LIST]);
+    reads({}, false);
+    await reports([LIST_AGAIN, DAY_AGAIN]);
+    expect(only().metadata.askRead).toMatchObject({ needsYou: false });
+    await reports([LIST, DAY, LOGO]);
+    expect(only().metadata.askRead).toMatchObject({ needsYou: true });
   });
 });
 

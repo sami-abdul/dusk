@@ -1,7 +1,9 @@
 import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
+import type { AskRead, NeededItem } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
 import { keeping } from '../long-texts.js';
-import { extractValidAnsweredDecisions, showedAll } from '../services/decisions.js';
+import { personToday } from '../person-time.js';
+import { extractValidAnsweredDecisions, hashDecisionItem, plain, showedAll } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { isSignIn } from './closing-card.js';
@@ -372,6 +374,29 @@ function dealtWithBy(found: NewCard, its: readonly InboxCard[], cards: readonly 
   return found.items.map((item) => verdicts.get(item) ?? null);
 }
 
+// ---- When it is needed ----
+
+const dayOf = ({ askCreatedAt }: Pick<InboxCard, 'askCreatedAt'>) => personToday(new Date(askCreatedAt));
+
+/**
+ * The days that a plan read for the questions of a card, for those that a newer message asks again. They hold until a plan has read
+ * that one too. A day that the older message named holds where the newer one says it in the same words on the same day, because
+ * "tomorrow" moves on. One that the person took back stays known as that.
+ */
+function daysFor(found: NewCard, items: readonly NeedsOperatorItem[], card: InboxCard): AskRead | null {
+  const { askMessageId } = found;
+  const read = card.metadata.askRead as AskRead | undefined;
+  if (!read || !askMessageId || read.askMessageId !== card.askMessageId) return null;
+  const holds = ({ takenBack, messageId, quote }: NeededItem) => takenBack || messageId !== card.askMessageId ||
+    (dayOf(found) === dayOf(card) && plain(found.body).includes(plain(quote)));
+  const again = partners(card.items, items, sameness);
+  const needed = again.flatMap((item, i) => {
+    const day = item && read.needed[i];
+    return day && holds(day) ? [[items.indexOf(item), { ...day, itemHash: hashDecisionItem(item) }] as const] : [];
+  });
+  return { ...read, askMessageId, needsYou: read.needsYou || items.some((item) => !again.includes(item)), needed: Object.fromEntries(needed) };
+}
+
 // ---- Which card shows the rest ----
 
 /** Whether a newer message asks everything again that an older one asked. */
@@ -396,6 +421,8 @@ export interface Plan {
   retired?: InboxCard;
   /** What its card keeps of answers that the agent did not know when it wrote this. */
   answeredBefore?: Answered[];
+  /** What a plan read of the same questions, until it has read this message. */
+  askRead?: AskRead;
 }
 
 /**
@@ -450,8 +477,10 @@ export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk,
   });
   const before = partners(own.items, items, nearness);
   const isNew = (item: NeedsOperatorItem) => !before.includes(item) && (own.status === 'snoozed' || isSignIn(item));
+  const isOpen = fateOf(own, talk) === 'open';
+  const askRead = isOpen ? daysFor(found, items, own) : null;
   return {
-    items, link: { card: own, askedAgain: fateOf(own, talk) !== 'open' || items.some(isNew) }, ...without(own),
-    ...(named && named !== own ? { retired: named } : {}), ...(answeredBefore.length ? { answeredBefore } : {}),
+    items, link: { card: own, askedAgain: !isOpen || items.some(isNew) }, ...without(own), ...(named && named !== own ? { retired: named } : {}),
+    ...(answeredBefore.length ? { answeredBefore } : {}), ...(askRead ? { askRead } : {}),
   };
 }

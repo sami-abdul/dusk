@@ -786,6 +786,7 @@ export class SyncEngine {
           ...card.metadata,
           ...(asksInPassing(card) ? { reportedAt: card.askCreatedAt } : {}),
           ...(plan?.answeredBefore ? { answeredBefore: plan.answeredBefore } : {}),
+          ...(plan?.askRead ? { askRead: plan.askRead } : {}),
         },
       }, plan?.link);
       if (changed) filed = true;

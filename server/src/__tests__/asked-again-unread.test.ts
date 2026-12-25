@@ -182,7 +182,7 @@ async function sync() {
   await server.sync.syncNow(true);
 }
 /** The person closes a card by hand, or opens it again. */
-async function sets(card: InboxCard, status: 'open' | 'done') {
+async function sets(card: InboxCard, status: 'open' | 'done' | 'hidden') {
   const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`, payload: { status } });
   expect(res.statusCode, res.body).toBe(200);
 }
