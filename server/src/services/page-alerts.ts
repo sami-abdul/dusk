@@ -19,7 +19,8 @@ interface Said extends PageAlertAnswer {
   decide: (verdict: PageAlertVerdict) => void;
 }
 
-type Asked = Pick<InboxCard, 'id' | 'kind' | 'askCreatedAt'>;
+/** What an alert tells of. With a `day` it is not the ask that is new but its day, or its time, that has come. */
+export type Asked = Pick<InboxCard, 'id' | 'kind' | 'askCreatedAt'> & { day?: string };
 type OpenPages = Pick<LivePages, 'size' | 'openSince' | 'send'>;
 
 /** What the server knows once the pages answered. */
@@ -109,7 +110,7 @@ export class PageAlerts {
   private async run(round: Round): Promise<Heard> {
     await new Promise((joined) => setTimeout(joined, JOIN_MS));
     this.next = null;
-    const said = await this.ask(round.alerts.flat().map(({ id }) => id));
+    const said = await this.ask(round.alerts.flat());
     const verdicts = new Map<Said, PageAlertVerdict>();
     try {
       const alerts = round.alerts.map((cards) => cards.filter(this.waits)).filter(({ length }) => length > 0);
@@ -127,7 +128,7 @@ export class PageAlerts {
     return { inUse: new Set(said.filter(({ inUse }) => inUse).map(({ browser }) => browser)), answered: said.length > 0 };
   }
 
-  private async ask(cardIds: string[]): Promise<Said[]> {
+  private async ask(cards: readonly Asked[]): Promise<Said[]> {
     const pages = this.pages!.size;
     const said: Said[] = [];
     if (pages === 0) return said;
@@ -143,7 +144,8 @@ export class PageAlerts {
           done();
         },
       };
-      this.pages!.send('alert', { id, cardIds });
+      const days = Object.fromEntries(cards.flatMap((card) => (card.day ? [[card.id, card.day]] : [])));
+      this.pages!.send('alert', { id, cardIds: cards.map((card) => card.id), ...(Object.keys(days).length > 0 ? { days } : {}) });
     });
     this.open = null;
     return said;

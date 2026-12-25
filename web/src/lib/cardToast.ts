@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { RUN_STOPPED } from '@dusk/shared';
+import { ALL_ANSWERED, RUN_STOPPED } from '@dusk/shared';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cardHeadline } from './card-kinds';
@@ -30,8 +30,8 @@ export type CardToastOptions = Omit<ToastOptions<ReactNode>, 'data'> & {
   data?: Record<string, unknown>;
 };
 
-/** What the server calls a card whose agent gave it no words of its own: how its thread stands. An earlier version said "Run failed". */
-const STATE = new RegExp(`^(${RUN_STOPPED}(: .+)?|Run failed|(Reply|Sign-in|Approval) requested|(Input requested|Review .+) in T3)$`);
+/** What the server calls a card that has no words of its own: how its thread or the card stands. An earlier version said "Run failed". */
+const STATE = new RegExp(`^(${RUN_STOPPED}(: .+)?|${ALL_ANSWERED}|Run failed|(Reply|Sign-in|Approval) requested|(Input requested|Review .+) in T3)$`);
 
 /**
  * The card a toast is about, under the headline its row in the list has. Where that is only a state, as "The

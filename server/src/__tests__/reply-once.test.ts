@@ -1,7 +1,7 @@
 import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hashReplyText, matchDispatchedReplies } from '../collectors/t3.js';
+import { hashReplyText, matchDispatchedReplies, parseClosingBlock } from '../collectors/t3.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
 import { askOfReply, forAsk, isSameReply, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
@@ -27,10 +27,11 @@ const filed = (t3: FakeT3, over: Partial<InboxCard> = {}): never => ({
 const item = (ask: string, defaultAction: string) => ({ ask, defaultAction, hasDefault: true, reversible: true, deadlinePkt: null });
 
 describe('An answer to a card of this device is one message in T3', () => {
-  async function laptop(over: Partial<InboxCard> = {}, options: { history?: boolean; cli?: string; scopes?: string[]; kit?: string } = {}) {
-    const t3 = await fakeT3('laptop', 'Pick a colour');
+  /** `text`: what the agent wrote, when the card has the questions that stand in it. */
+  async function laptop(over: Partial<InboxCard> = {}, { text, ...options }: { history?: boolean; cli?: string; scopes?: string[]; kit?: string; text?: string } = {}) {
+    const t3 = await fakeT3('laptop', 'Pick a colour', text);
     const inbox = await startInbox(t3, { own: true, ...options });
-    const { card } = inbox.store.upsertCard(filed(t3, over));
+    const { card } = inbox.store.upsertCard(filed(t3, { ...(text && { body: text, items: parseClosingBlock(text)!.items }), ...over }));
     const reply = (message: string, clientRequestId?: string, more: object = {}) =>
       inbox.post(`/api/cards/${card.id}/reply`, { message, clientRequestId, expectedAskMessageId: card.askMessageId, ...more });
     const decide = (index: number, clientRequestId: string) => inbox.post(`/api/cards/${card.id}/decide`, {
@@ -571,17 +572,19 @@ describe('An answer to a card of this device is one message in T3', () => {
   });
 
   it.each([
-    ['a question back', { message: 'What does that cost?' }, 'reply'],
-    ['an answer to one of two items', { decisions: [{ index: 0, choice: 'default', expectedAsk: 'Pick a colour' }] }, 'decide'],
-  ])('leaves the ask open for the link to this device too after %s, which keeps the card once its history cannot be read', async (_what, body, route) => {
-    const { t3, inbox, card } = await laptop({ items: [item('Pick a colour', 'use blue'), item('Pick a size', 'use large')] });
+    ['a question back', { message: 'What does that cost?' }, 'reply', 'Pick a colour'],
+    ['an answer to one of two items', { decisions: [{ index: 0, choice: 'default', expectedAsk: 'Pick a colour' }] }, 'decide', 'Pick a size'],
+  ])('leaves the ask open for the link to this device too after %s, which keeps the card once its history cannot be read', async (_what, body, route, waits) => {
+    const { t3, inbox, card } = await laptop({}, {
+      text: 'Ready for you.\n\nNEEDS YOU\nNeeds operator:\n1. Pick a colour\n2. Pick a size\nDefault:\n1. use blue\n2. use large',
+    });
     expect(await inbox.post(`/api/cards/${card.id}/${route}`, { ...body, clientRequestId: 'r-1' })).toMatchObject({ status: 200, ok: true });
     await later();
     await inbox.close();
     const next = await startInbox(t3, { own: true, reads: false, dbPath: inbox.dbPath });
     next.store.db.prepare('UPDATE environment_asks SET card_due = 1').run();
     t3.agent('Nothing at all.');
-    await next.shows('Pick a colour');
+    await next.shows(waits);
     expect(next.store.getCardById(card.id)?.status).toBe('open');
   });
 

@@ -76,6 +76,8 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 You get an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. You also get one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
 
+What you are needed for on a later day says nothing until then. It alerts on that day at 09:00, or at the time from which you are needed. What you have to do before 10:00 alerts at 18:00 on the evening before. Several of one morning are one alert that names them.
+
 They are off in a browser until you choose **Notifications** or **Notifications with sound** there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
 
 While you work in Dusk, a new card shows as a notice at the top right, with **Open**. While Dusk is closed or out of view, your browser or phone shows a notification. With sound, Dusk plays one short sound, once for several cards that come together, and never in your quiet hours. Press **Play it** to hear the sound.
@@ -100,6 +102,6 @@ Browsers let a page record only on the computer Dusk runs on, or where the addre
 
 ## Groups
 
-A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Choose a group on the left, and every screen keeps to it.
+A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Due tasks have one card for each tracker in each group, so what you do with the card of one client leaves the tasks of the others as they are. Choose a group on the left, and every screen keeps to it.
 
 You choose in Settings which groups you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#groups) says how to make your own.
