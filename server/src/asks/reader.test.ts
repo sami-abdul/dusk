@@ -30,7 +30,7 @@ const askCard = (over: Partial<InboxCard> = {}): never => ({
   snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, ...over,
 }) as never;
 
-const NO_ANSWERS: AskReaderDeps['answers'] = { hasRead: () => false, isPutOff: () => false, tookBack: () => false };
+const NO_ANSWERS: AskReaderDeps['answers'] = { hasRead: () => false, isPutOff: () => false, keptBy: () => undefined, tookBack: () => false };
 /** The reader over an inbox of its own, with threads that the test writes. */
 function inbox(over: Partial<AskReaderDeps> = {}) {
   const store = new Store(':memory:');
@@ -327,6 +327,19 @@ it.each<[what: string, card: Partial<InboxCard>, says: Parameters<Inbox['says']>
   await box.says(says);
   expect(box.now(card)).toMatchObject({ status: 'open' });
   expect(progress(box.now(card))).toBeUndefined();
+});
+
+it('folds what is settled on a card that words of the person keep open, and leaves the card to them', async () => {
+  const [{ mark: itemHash }] = itemsOf(askCard());
+  const at = '2026-12-24T14:05:00.000Z';
+  const box = inbox({ answers: { ...NO_ANSWERS, keptBy: () => ({ messageId: 'message-1', quote: 'Move the review to Friday.' }) } });
+  // They pressed an answer to the first one, and wrote these words beside it.
+  const card = await shop(box, ['Both are done.'], { metadata: { answeredDecisions: {
+    askMessageId: 'message-0', items: { 0: { choice: 'override', text: 'Green.', answeredAt: at, itemHash, itemNumber: 1 } }, revisions: { 0: at },
+  } } });
+  await box.says(BOTH);
+  expect(box.now(card).status).toBe('open');
+  expect(Object.values(progress(box.now(card))!.items).map(({ text }) => text)).toEqual(['Green.', 'Both are done.']);
 });
 
 it.each(['in their words', 'with a press'])('leaves only the item that was put off %s, and folds the other one', async (how) => {

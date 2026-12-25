@@ -96,6 +96,27 @@ it('keeps the open one open when another one comes in above it, and when the per
   expect(card()?.card.id).toBe('three');
 });
 
+it('gives no line another place while a hand is in the list', async () => {
+  const hand = (name: string, event: object = {}) => press(withData(view.now(), 'data-work-ask-list'), name, event);
+  const order = () => lines().map(({ card: { id } }) => id);
+  // The words of the person gave the first one another day.
+  const moved = { ...one, items: [{ ...one.items[0], needed: { day: '2026-12-29', at: null, is: 'by', quote: 'Tuesday', messageId: 'm1', saidBy: 'person' } as const }] };
+  view = await mount(asks([one, two, three]));
+  vi.useFakeTimers();
+  try {
+    await hand('onPointerMove', { pointerType: 'mouse' });
+    await view.again(asks([moved, two, three]));
+    expect(order()).toEqual(['one', 'two', 'three']);
+    expect(lines()[0].card).toBe(moved);
+    await hand('onPointerLeave');
+    await act(async () => void vi.advanceTimersByTime(500));
+    expect(order()).toEqual(['two', 'three', 'one']);
+    expect(card()?.card.id).toBe('one');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('opens the one that Undo brought back, and says so', async () => {
   const onWanted = vi.fn();
   view = await mount(asks([one, two, done(three)]));

@@ -67,8 +67,9 @@ export class CardRequests {
   /** The tasks on a card without those of a hidden group, in the order of the app. With `seen`, only those that the person saw. */
   tasksOn(card: InboxCard, seen?: readonly string[]): TrackerItem[] {
     const hidden = this.deps.hiddenGroups();
-    const shown = new Set(idsOn(card).filter((id) => (!seen || seen.includes(id)) && !isHidden({ groupId: card.taskGroups?.[id] }, hidden)));
-    return this.deps.store.listTrackerItems().filter(({ id }) => shown.has(id));
+    if (isHidden(card, hidden)) return [];
+    const shown = new Set(idsOn(card).filter((id) => !seen || seen.includes(id)));
+    return this.deps.store.listTrackerItems().filter((item) => shown.has(item.id) && !isHidden(item, hidden));
   }
 
   /**
