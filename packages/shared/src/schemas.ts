@@ -146,6 +146,7 @@ export const inboxCardSchema = z.object({
   request: cardRequestSchema.optional(),
   start: z.object({ environmentId: z.string(), projectId: nullableText }).nullable().optional(),
   reading: z.object({ since: z.string() }).optional(),
+  keptBy: z.object({ messageId: z.string(), quote: z.string() }).optional(),
   askReading: askReadingSchema.optional(),
   askReadSince: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
@@ -714,10 +715,13 @@ export const takeDefaultRequestSchema = z.object({
 })
 .optional();
 
-/** `POST /api/cards/:id/undo-move`. It names the move that the person saw, by the day and the message of its `needed`. */
+/**
+ * `POST /api/cards/:id/undo-move`. It names the move that the person saw, by the day and the message of its `needed`, or the message
+ * alone for the words of `keptBy`.
+ */
 export const undoMoveRequestSchema = z.object({
-  index: z.number().int().min(0),
-  day: z.string(),
+  index: z.number().int().min(0).optional(),
+  day: z.string().optional(),
   messageId: nullableText,
 });
 

@@ -363,7 +363,7 @@ export function sayAnswered(closed: Answered[], show: Show, unsent = false): voi
   const said = excerptOf(plainWords(words), 140);
   const line = unsent ? 'What you had begun to write is still there.' : undefined;
   if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line });
-  else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”.`) });
+  else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”${/[.!?]$/.test(said) ? '' : '.'}`) });
 }
 
 /** Gives a card another priority and says so. */

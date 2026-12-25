@@ -3353,7 +3353,8 @@ export async function createApp(opts?: {
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
-      const body = withTypedAnswers(card, pressed);
+      const typed = withTypedAnswers(card, pressed);
+      const body = { ...typed, mayMove: typed.mayMove === true && answers.waitsForMove(card) };
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;
@@ -3431,7 +3432,7 @@ export async function createApp(opts?: {
             selectedIndices: body.decisions.map(({ index }) => index),
             defaultsTaken,
             checkAllItems: body.decisions.length === 0,
-            rejectAppendedItems: composed.allResolved,
+            rejectAppendedItems: composed.allResolved || body.mayMove,
           }))
         ) {
           return reply;
@@ -3452,11 +3453,21 @@ export async function createApp(opts?: {
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
       }
-      // What the person typed beside their buttons is read for the items that nothing else answers. When T3 had the first try and
-      // the connection broke, nobody has read it yet.
-      if (body.toRead?.length && !(arrived && answers.hasRead(card, retry?.messageId ?? ids.messageId))) {
-        const pressed = card.items.map((_, index) => index).filter((index) => !body.toRead!.includes(index));
-        words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), { closes: false, close: () => {} }, pressed);
+      // What the person typed beside their buttons is read for the items that nothing else answers, and for all of them when it may
+      // move something. When T3 had the first try and the connection broke, nobody has read it yet.
+      if ((body.toRead?.length || body.mayMove) && !(arrived && answers.hasRead(card, retry?.messageId ?? ids.messageId))) {
+        const answered = composed.nextAnsweredDecisions.items;
+        words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), {
+          // Without a plan the button has answered the only item.
+          closes: body.mayMove && body.markDone !== false && card.items.length === 1,
+          close: (messageId, at) => {
+            store.replyLeavesOpen(card.threadId!, messageId, null);
+            finish(card, note, at);
+          },
+        }, {
+          toRead: body.toRead ?? [], mayMove: body.mayMove, movesOne: (body.moved?.length ?? 0) > 0,
+          pressed: Object.fromEntries(body.decisions.map(({ index }) => [index, answered[index]?.text ?? null])),
+        });
       }
       if (source && !arrived) {
         const { words: message, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
@@ -3920,12 +3931,21 @@ export async function createApp(opts?: {
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
-  /** The person takes back the day that their own words gave an item. The words are with the agent already. */
+  /**
+   * The person takes back the day that their own words gave an item, or says that words which keep the card open move nothing. The
+   * words are with the agent already.
+   */
   app.post('/api/cards/:id/undo-move', async (req, reply) => {
     const { id } = req.params as { id: string };
     const { index, day, messageId } = undoMoveRequestSchema.parse(req.body);
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (index === undefined) {
+      if (inFlightCardMutations.has(id)) return reply.code(409).send({ error: 'An answer to this card is on its way. Try again in a moment.' });
+      if (!messageId || !answers.movedNothing(card, messageId)) return reply.code(409).send({ error: 'These words do not keep the card open any more.' });
+      store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `You moved nothing: ${card.title}`, detail: null });
+      return { ok: true, snapshot: sync.emitSnapshot() };
+    }
     const needed = card.items[index]?.needed;
     if (needed?.saidBy !== 'person' || needed.day !== day || needed.messageId !== messageId) {
       return reply.code(409).send({ error: 'This item changed. Refresh before you take the day off it.' });
