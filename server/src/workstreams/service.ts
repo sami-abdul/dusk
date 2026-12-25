@@ -134,6 +134,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const warn = deps.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
   let sources: ReadonlyMap<WorkstreamSource, Source> = new Map();
   let githubChanged = false;
+  let stopped = false;
   /** The pull requests that the GitHub CLI sees, beside those of a connected account. */
   const cli: Line & { prs: GitHubPr[]; whole: ReadonlySet<string>; pendingOpen?: OpenPulls } = {
     ...untried, prs: [], whole: new Set(),
@@ -274,7 +275,10 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       // Asking again changes nothing for one that waits for the person, and its own row says so.
       if (!read) throw new TrackerReadError('The account waits for a new sign-in', 'signed_out');
       const { fault, restMs = 0, tasks, open, ...brought } = await read(one.kept);
-      if (tasks && name !== 'github' && sources.get(name) === one) wholeTasks.follow(name, one.account, tasks);
+      if (stopped) return;
+      tune();
+      if (sources.get(name) !== one) return;
+      if (tasks && name !== 'github') wholeTasks.follow(name, one.account, tasks);
       const { kept } = one;
       // An issue that a list cut short leaves out may still be open, so the last whole list stands a while.
       if (!brought.partial || !kept || kept.partial || now() - kept.at >= WHOLE_LIST_MS) {
@@ -285,6 +289,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       Object.assign(one, { isWhole: !brought.partial, isCold: false, freshUntil: now() + CACHE_MS, restsUntil });
       if (fault) warn('Tracker source read in part', { tracker: name, reason: reasonOf(fault) });
     } catch (err) {
+      if (stopped) return;
       tune();
       // Not a word of an account that is gone. The one there now has not been tried.
       if (sources.get(name) !== one) return;
@@ -343,7 +348,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     one.running ??= one.load().finally(() => {
       const wasLate = one.isLate;
       Object.assign(one, { running: undefined, isLate: false, isPressed: false });
-      if (!wasLate) return;
+      if (!wasLate || stopped) return;
       snapshot = undefined;
       tune();
       // The account may be gone by now, and then there is no news.
@@ -419,7 +424,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     tune();
     for (const one of lines()) one.isPressed = true;
     snapshot = undefined;
-    return read(() => true, !sources.size);
+    return read(() => true, true);
   }
 
   /** The tracker's own name for the account, without where it reads, which one that waits for a new key no longer says. */
@@ -458,7 +463,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       tune();
       return wholeTasks.whole(places);
     },
-    stop: () => wholeTasks.stop(),
+    stop: () => { stopped = true; wholeTasks.stop(); },
     /** Whether a source that has nothing to show yet waits to be asked again. */
     coolingDown: () => lines().some(({ isCold }) => isCold),
   };

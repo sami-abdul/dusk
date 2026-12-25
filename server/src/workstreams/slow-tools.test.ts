@@ -136,6 +136,24 @@ describe('a slow tool', () => {
     expect(onRead).not.toHaveBeenCalled();
     expect(await page()).toEqual({ shows: ['Issue 1'], unavailable: [], tookMs: 100 });
   });
+
+  it('tells open windows right away when Check now is pressed while every tool is already running late', async () => {
+    await page();
+    const goPlane = hold('plane');
+    const goLinear = hold('linear');
+    const gh = Promise.withResolvers<string>();
+    runGh.mockReturnValueOnce(gh.promise);
+    await pass(CACHE_MS + MOMENT_MS);
+    expect(await page()).toEqual({ shows: ['Issue 1', 'Work item 1'], unavailable: [], tookMs: 100 });
+    onRead.mockClear();
+    expect(await page(true)).toEqual({ shows: ['Issue 1', 'Work item 1'], unavailable: [], reading: ['plane', 'linear', 'github'], tookMs: 100 });
+    expect(onRead).toHaveBeenCalled();
+    goPlane();
+    goLinear();
+    gh.resolve(noPulls);
+    await pass(0);
+    expect(await page()).toEqual({ shows: ['Issue 1', 'Work item 1'], unavailable: [], tookMs: 100 });
+  });
 });
 
 describe('a tool that fails', () => {
