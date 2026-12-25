@@ -6,7 +6,7 @@ it('puts each message under its heading, the newest last, and leaves out a headi
   const checkout = matter('task:nw-1', 'Checkout in one step', { abouts: ['task:nw-1', 'pull:214'] });
   const [gifts, search] = [matter('pull:209', 'Gift cards'), matter('pull:300', 'Search', { waits: [wait('Mira', 'pull:300')] })];
   const said = [message('c', 'pull:214', 'It is ready', { at: ago(1) }), message('b', 'task:nw-1', 'How far is it?', { at: ago(5) })];
-  expect(headingsOf({ messages: said, matters: [checkout, gifts, search] }).map(({ matter: { title }, said }) => [title, said.map(({ id }) => id)]))
+  expect(headingsOf({ messages: said, matters: [checkout, gifts, search], people: [] }).map(({ matter: { title }, said }) => [title, said.map(({ id }) => id)]))
     .toEqual([['Checkout in one step', ['b', 'c']], ['Search', []]]);
 });
 

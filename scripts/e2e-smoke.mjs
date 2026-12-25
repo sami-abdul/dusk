@@ -1228,6 +1228,60 @@ async function main() {
       await untilWork('Payments,Accessibility', 'the list as the server has it');
     });
 
+    await section('workstreams: what was said and reminders', async () => {
+      const hour = 3_600_000;
+      const ago = (hours) => new Date(Date.now() - hours * hour).toISOString();
+      synthetic.store.upsertCommsItem({
+        id: 'comm_e2e_work_msg',
+        workspace: 'ws-alpha',
+        channel: 'Slack',
+        direction: 'waiting_external',
+        state: 'waiting',
+        waitReason: 'operator_replied',
+        conversationKey: 'e2e:morgan-vale',
+        sourceMessageId: 'e2e-mv-2',
+        lastInboundAt: ago(2),
+        lastActivityAt: ago(2),
+        contact: 'Morgan Vale',
+        subject: 'Morgan Vale',
+        preview: 'Also check pay-42 before we ship.',
+        fullText: 'Also check pay-42 before we ship.',
+        messages: [
+          { id: 'e2e-mv-1', sender: 'Morgan Vale', isOperator: false, sentAt: ago(20), text: 'Is PAY-43 still on track for Friday?' },
+          { id: 'e2e-mv-2', sender: 'Morgan Vale', isOperator: false, sentAt: ago(2), text: 'Also check pay-42 before we ship.' },
+        ],
+        sourceFile: null,
+        threadId: null,
+        threadLink: null,
+        createdAt: ago(20),
+        updatedAt: ago(2),
+      });
+      await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments');
+      await until(`Boolean(document.querySelector('[data-work-part-tab="messages"]'))`, 'the Messages tab appears', 12_000);
+      await cdp.pointerClick('[data-work-part-tab="messages"]', 'Messages tab');
+      await until(`document.querySelector('[data-work-part="messages"]')?.innerText.includes('Is PAY-43 still on track for Friday?')`, 'a message about PAY-43 stands in the panel');
+      await until(`Boolean(document.querySelector('[data-said-no]')) && Boolean(document.querySelector('[data-said-yes]'))`, 'a proposed message asks whether it belongs');
+
+      await cdp.pointerClick('[data-said-no]', 'No on the proposed message');
+      await until(`!document.querySelector('[data-said-no]')`, 'saying No takes it off');
+      await waitText('Taken off', 'with an undo notice');
+      await cdp.press('z', { ctrl: true });
+      await until(`Boolean(document.querySelector('[data-said-no]'))`, 'Undo brings it back');
+
+      await cdp.pointerClick('[data-said-yes]', 'Yes on the proposed message');
+      await until(`!document.querySelector('[data-said-yes]')`, 'saying Yes keeps it without asking again');
+
+      const beforeSent = synthetic.sentMessages().length;
+      await until(`Boolean(document.querySelector('[data-said-waits="Morgan"] [data-work-remind]'))`, 'a reminder button stands beside Morgan');
+      await cdp.pointerClick('[data-said-waits="Morgan"] [data-work-remind]', 'Write a reminder');
+      await until(`Boolean(document.querySelector('[data-comms-detail]')) && document.body.innerText.includes('Cache receipt previews')`, 'a reminder opens as a draft in Comms');
+      equal(synthetic.sentMessages().length, beforeSent, 'writing a reminder sends nothing by itself');
+
+      synthetic.store.db.prepare("DELETE FROM comms_items WHERE id = 'comm_e2e_work_msg' OR (direction = 'outbound_draft' AND contact = 'Morgan Vale')").run();
+      await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+      await untilWork('Payments,Accessibility', 'back to Workstreams after messages');
+    });
+
     // ── 12. Health ──
     await section('health', async () => {
       // The search of the app starts a thread, too

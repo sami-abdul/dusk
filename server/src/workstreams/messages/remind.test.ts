@@ -72,4 +72,11 @@ describe('a reminder', () => {
     Object.assign(list!.work, { apart: new Set([talks.group('Northwind')]) });
     expect(write(PULL, 'Theo')).toMatchObject({ channel: 'Other' });
   });
+
+  it('goes into a group conversation when the person writes only there', () => {
+    talks.chat('#shop', [['Theo Nakamura', 'I will check it soon', 10], ['You', 'Thanks!', 20]], { group: 'Acme' });
+    const draft = write(PULL, 'Theo');
+    expect(draft).toMatchObject({ channel: 'Slack', contact: '#shop', direction: 'outbound_draft', state: 'pending_review', groupId: talks.group('Acme') });
+    expect(draft.fullText).toBe(`Hi Theo, could you review “Return policy page” (#214)? It has waited since today.\n${URL}`);
+  });
 });

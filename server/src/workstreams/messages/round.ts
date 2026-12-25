@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto';
 import { clipLine } from '@dusk/shared/comms-people';
 import { isDeepStrictEqual } from 'node:util';
+import { loose } from '../../asks/words.js';
 import { each, type Slices } from '../found/slices.js';
-import type { Contacts } from './contacts.js';
 import type { Entry, MessageLog } from './log.js';
-import type { Matters, Named, Waiting } from './matters.js';
+import type { Matters, Named } from './matters.js';
 import type { Draft, Note, NotedTalk, Notes } from './notes.js';
-import { proposedFor } from './propose.js';
-import { lineOf, signsIn } from './signs.js';
+import { lineOf } from './signs.js';
 import type { Said, Talk } from './talks.js';
 
 /*
@@ -15,10 +14,6 @@ import type { Said, Talk } from './talks.js';
  * round takes a while with thousands of conversations, and all of it is written down at the end.
  */
 
-const DAY = 86_400_000;
-/** How far back a message may speak of what waits when nobody knows since when it does, and at most. */
-const LATELY_MS = 14 * DAY;
-const LONG_AGO_MS = 30 * DAY;
 const TITLE_CHARS = 80;
 
 export interface Known {
@@ -40,14 +35,15 @@ export interface News {
   drop: Set<string>;
 }
 
-const timeOf = (at: string | null) => (at ? Date.parse(at) || 0 : 0);
 const idOf = (message: string, about: string) => createHash('sha1').update(`${message}\n${about}`).digest('hex').slice(0, 20);
-const isYes = ({ link, said }: Entry) => said === 'confirmed' || (link === 'certain' && said === null);
+const isYes = ({ link, said }: Entry) => said === 'confirmed' || ((link === 'certain' || link === 'read') && said === null);
 /** A thread that got a task goes on to its pull request, and never back. */
 const stepOf = (about: string) => ['thread:', 'task:', 'pull:'].findIndex((start) => about.startsWith(start));
 
 /** A message under a matter where it did not stand yet. */
-export const entryOf = (said: Said, talk: Talk, { about, link, why, words, thread = null }: Omit<Reason, 'link'> & Pick<Entry, 'link'>, draft: string | null): Entry => ({
+export const entryOf = (
+  said: Said, talk: Pick<Talk, 'id' | 'chat' | 'group' | 'channel'>, { about, link, why, words, thread = null }: Omit<Reason, 'link'> & Pick<Entry, 'link'>, draft: string | null,
+): Entry => ({
   id: idOf(said.key, about), message: said.key, about, link, said: null, why, words, draft, thread, out: said.out, who: said.who, text: lineOf(said.text, words), at: said.at,
   channel: talk.channel, item: talk.id, chat: talk.chat, group: talk.group,
 });
@@ -94,7 +90,7 @@ export function* holding(known: Known, ids: Iterable<string>, isNews: (id: strin
       const answered = note.answers ? (now.get(note.answers) ?? log.of(note.answers)).filter(isYes) : [];
       const found = reasonsFor(note, noted!, draft, stand, answered, known);
       if (!stand.length && !found.length) continue;
-      const next = nextOf({ stand, found, draft: draft?.id ?? null, isNews: isNews(id), read: () => read(note.key), known });
+      const next = nextOf({ stand, found, group: noted!.group, draft: draft?.id ?? null, isNews: isNews(id), read: () => read(note.key), known });
       now.set(note.key, next);
       for (const entry of next) if (!stand.includes(entry)) news.put.set(entry.id, entry);
       for (const entry of stand) if (!next.some((one) => one.id === entry.id)) news.drop.add(entry.id);
@@ -115,14 +111,21 @@ const later = (about: string, now: string | undefined) => (now && stepOf(now) > 
 interface Standing {
   stand: readonly Entry[];
   found: readonly Reason[];
+  group: string | null;
   draft: string | null;
   isNews: boolean;
   read: () => { said: Said; talk: Talk } | undefined;
   known: Known;
 }
 
+const stillQuotes = (entry: Entry, fresh: { said: Said; talk: Talk }): boolean => {
+  if (!entry.words) return true;
+  const hay = entry.why.includes('from its subject') ? (fresh.talk.mailSubject ?? '') : fresh.said.text;
+  return loose(hay).text.includes(loose(entry.words).text);
+};
+
 /** Where a message stands from now on. What the person said of it holds, and those that are as they were are the same objects. */
-function nextOf({ stand, found, draft, isNews, read, known: { log, matters } }: Standing): Entry[] {
+function nextOf({ stand, found, group, draft, isNews, read, known: { log, matters } }: Standing): Entry[] {
   const isSure = found.some(({ link }) => link === 'certain');
   const left = new Set(found);
   const next: Entry[] = [];
@@ -130,12 +133,14 @@ function nextOf({ stand, found, draft, isNews, read, known: { log, matters } }: 
   for (const entry of [...stand].sort((a, b) => Number(b.said !== null) - Number(a.said !== null))) {
     const reason = [...left].find(({ about, thread }) => (thread && thread === entry.thread) || about === entry.about);
     if (reason) left.delete(reason);
-    // Asked once, it stays a question until something is sure. What nobody can say now, as a tool is away, stays as it was.
-    else if (!entry.said && (entry.link === 'proposed' ? isSure : entry.link && matters.isComplete)) continue;
+    // Asked once, it stays a question until something is sure. A plan reading gives way to certainty or a move to another group.
+    if (!entry.said && (reason?.link ?? entry.link) === 'proposed' && isSure) continue;
+    if (!reason && !entry.said && (entry.link === 'proposed' ? isSure : entry.link === 'read' ? isSure || entry.group !== group : entry.link && matters.isComplete)) continue;
     const { link, why, words, thread = null } = reason ?? entry;
     const isLess = link === 'proposed' && entry.link === 'certain' && !matters.isComplete;
     const same = { ...entry, ...(isLess ? {} : { link, why, words, thread }), draft, about: later(entry.about, reason?.about) };
     const fresh = isNews || same.words !== entry.words ? read() : undefined;
+    if (!reason && !entry.said && entry.link === 'read' && fresh && !stillQuotes(entry, fresh)) continue;
     const now = fresh ? { ...entryOf(fresh.said, fresh.talk, same, draft), id: entry.id, said: entry.said, at: entry.at } : same;
     next.push(isDeepStrictEqual(now, entry) ? entry : now);
   }
@@ -149,24 +154,4 @@ function nextOf({ stand, found, draft, isNews, read, known: { log, matters } }: 
     next.push({ ...entryOf(fresh.said, fresh.talk, reason, draft), said });
   }
   return next;
-}
-
-/** What nobody named, but can be about something that waits on whoever wrote it or gets it. */
-export function* proposing({ log, matters, read }: Pick<Known, 'log' | 'matters' | 'read'>, contacts: Contacts, news: News, now: number): Slices<void> {
-  const sinceOf = ({ since }: Waiting) => Math.max(timeOf(since) || now - LATELY_MS, now - LONG_AGO_MS);
-  const isKnown = new Set([...news.put.values()].map(({ message }) => message));
-  for (const { id, lastAt, waitsFor } of contacts.chatsAbout(matters.waits)) {
-    const oldest = lastAt < now - LONG_AGO_MS;
-    const talk = oldest ? null : read(id);
-    for (const said of talk?.said ?? []) {
-      const at = timeOf(said.at);
-      if (at < now - LONG_AGO_MS || isKnown.has(said.key) || log.of(said.key).length) continue;
-      const waits = waitsFor(said).filter((one) => sinceOf(one) <= at);
-      const best = waits.length ? proposedFor(said.text, signsIn(said.text), waits, matters) : null;
-      if (!best) continue;
-      const entry = entryOf(said, talk!, { ...best, link: 'proposed', words: null }, null);
-      news.put.set(entry.id, entry);
-    }
-    yield;
-  }
 }

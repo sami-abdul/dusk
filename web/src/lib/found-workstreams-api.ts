@@ -1,6 +1,6 @@
 import { apiFetch, type CardReplyResult, type ReplyAttachment } from './api';
 import type {
-  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkMessageChange, WorkMessagesAnswer, WorkPlaceMove, WorkReminderMade, WorkReminderMake,
+  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkMessageChange, WorkMessagesAnswer, WorkPersonChange, WorkPlaceMove, WorkReminderMade, WorkReminderMake,
   WorkstreamChange, WorkstreamDismiss, WorkstreamMerge, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
 } from './types';
 
@@ -72,12 +72,15 @@ export const undoWorkstreams = (undo: string) => send('POST', at('undo'), { undo
 /** What was said about what is in a workstream. */
 export async function readWorkMessages(id: string, signal?: AbortSignal): Promise<WorkMessagesAnswer> {
   const answer = await apiFetch<WorkMessagesAnswer>(at(id, 'messages'), { signal });
-  if (![answer?.messages, answer?.matters].every(Array.isArray)) throw new Error('Incomplete answer from the server');
+  if (![answer?.messages, answer?.matters, answer?.people].every(Array.isArray)) throw new Error('Incomplete answer from the server');
   return answer;
 }
 /** Says that a message is about something, or that it is not, or takes that back. */
 export const changeWorkMessage = (id: string, change: WorkMessageChange) =>
   apiFetch<{ ok: true }>(at('messages', id), { method: 'PATCH', body: JSON.stringify(change) });
+/** Says whether a tool login is this sender in Comms, or takes that back. */
+export const changeWorkPerson = (id: string, change: WorkPersonChange) =>
+  apiFetch<{ ok: true }>(at('people', id), { method: 'PATCH', body: JSON.stringify(change) });
 /** Writes the draft of a reminder, or finds the one that is still open. Only the person sends it. */
 export const writeReminder = (id: string, who: WorkReminderMake) =>
   apiFetch<WorkReminderMade>(at(id, 'reminders'), { method: 'POST', body: JSON.stringify(who) });

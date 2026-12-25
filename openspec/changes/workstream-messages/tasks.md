@@ -14,14 +14,14 @@
 People seldom write a key, a link or a title to each other, so part 1 finds little by itself. It stays as the first look, and as all there is without a plan.
 
 - [x] 3.1 The agreement: words in Settings for what goes out, and a mark that the person agreed to it. Nothing goes out before that
-- [ ] 3.2 One question for one group: its workstreams with their open tasks and what waits on whom, titles only, and the new messages with their senders
-- [ ] 3.3 The answer for each message: the workstream, the task if the words say which, and a few words of the message as proof. Code checks all three
-- [ ] 3.4 A message with a workstream and no task stands under the workstream
-- [ ] 3.5 Each message is read once, by the hash of its words. At first the last 30 days, the newest first, within a bound for each hour
-- [ ] 3.6 What the plan found stands without a question, and "Not about this" takes it away for good, with Undo. The questions that rules make today go
-- [ ] 3.7 Who is who: a sender in a group conversation and a login on GitHub, proposed by the plan and asked of the person once. A reminder can go into that conversation
-- [ ] 3.8 The proposal and the spec say all of this
-- [ ] 3.9 Made-up examples with the right answer beside each, some of which try to trick the plan
+- [x] 3.2 One question for one group: its workstreams with their open tasks and what waits on whom, titles only, and the new messages with their senders
+- [x] 3.3 The answer for each message: the workstream, the task if the words say which, and a few words of the message as proof. Code checks all three
+- [x] 3.4 A message with a workstream and no task stands under the workstream
+- [x] 3.5 Each message is read once, by the hash of its words. At first the last 30 days, the newest first, within a bound for each hour
+- [x] 3.6 What the plan found stands without a question, and "Not about this" takes it away for good, with Undo. The questions that rules make today go
+- [x] 3.7 Who is who: a sender in a group conversation and a login on GitHub, proposed by the plan and asked of the person once. A reminder can go into that conversation
+- [x] 3.8 The proposal and the spec say all of this
+- [x] 3.9 Made-up examples with the right answer beside each, some of which try to trick the plan
 
 ## 4. What the person does
 

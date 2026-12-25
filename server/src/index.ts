@@ -2570,7 +2570,7 @@ export async function createApp(opts?: {
     profileProblem: () => t3ProfileProblem(config),
     withoutT3: () => withoutT3(config),
   });
-  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
+  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms, workMessages);
   planAtOnce = new PlanAtOnce({ config, store, automation });
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   sync.tidyingUpdatedAt = () => automation.updatedAt;

@@ -111,73 +111,40 @@ describe('what is certain', () => {
 });
 
 describe('what is proposed', () => {
-  const SAYS = 'I look at the return policy tomorrow';
+  const SAYS = 'It only happens on ios-18';
 
-  it('is what somebody says about something that waits on them, with the words that both share', async () => {
-    talks.chat(THEO, [[THEO, SAYS], [THEO, 'Thanks, see you on Monday'], ['You', 'Great, the policy for returns is long']]);
-    talks.chat('Omar Haddad', [['Omar Haddad', SAYS]]);
-    expect(await talks.said('Returns')).toEqual([
-      '214 | to Theo Nakamura: Great, the policy for returns is long | proposed: Both say “returns” and “policy”',
-      '214 | Theo Nakamura: I look at the return policy tomorrow | proposed: Both say “return” and “policy”',
-    ]);
-  });
-
-  it('is only what they say themselves in a group', async () => {
-    talks.chat('#shop', [[THEO, SAYS, 1], ['Lee Park', 'The return policy is on my list too', 2], ['You', 'The return policy is long', 3]]);
-    expect(await talks.said('Returns')).toHaveLength(1);
-  });
-
-  it('is what somebody says of a review or a number, as long as only one can be meant', async () => {
-    const lines = [[THEO, 'The review comes tomorrow, sorry', 1], [THEO, '#214 is long', 2], [THEO, 'PR 214 in backend is long', 3]] as const;
-    talks.chat(THEO, lines);
-    expect(await talks.said('Returns')).toEqual(['214 | Theo Nakamura: #214 is long | proposed: Says #214', '214 | Theo Nakamura: The review comes tomorrow, sorry | proposed: Speaks of a review']);
-    await open(work({ pulls: [waitsOn('theo-n', 'acme/shop', 214, 'Return policy page'), waitsOn('theo-n', 'acme/shop', 215, 'Size table')] }));
-    talks.chat(THEO, lines);
-    expect(await talks.said('Returns')).toEqual(['214 | Theo Nakamura: #214 is long | proposed: Says #214']);
-  });
-
-  it('is nothing when two things fit equally well, and the pull request when it is one of a task', async () => {
-    await open(work({ pulls: [waitsOn('theo-n', 'acme/shop', 214, 'Return policy photos'), waitsOn('theo-n', 'acme/shop', 215, 'Return policy mail')] }));
-    talks.chat(THEO, [[THEO, SAYS]]);
+  it('does not guess from shared words or a bare mention of a review without a plan', async () => {
+    talks.chat(THEO, [[THEO, 'I look at the return policy tomorrow'], [THEO, 'The review comes tomorrow, sorry'], [THEO, '#214 is long']]);
     expect(await talks.said('Returns')).toEqual([]);
-    talks.chat(THEO, [[THEO, SAYS, 1], [THEO, 'The photos for the return policy are nice', 2]]);
-    expect(await talks.said('Returns')).toHaveLength(1);
   });
 
-  it('is asked once, and never again after a no', async () => {
-    talks.chat(THEO, [[THEO, SAYS, 1]]);
+  it('is asked once for a word that looks like a key, and never again after a no', async () => {
+    talks.chat('Omar Haddad', [['Omar Haddad', SAYS, 1]]);
     await talks.messages.caughtUp();
-    const [message] = talks.shown('Returns');
+    const [message] = talks.shown('Rota');
+    expect(message).toMatchObject({ link: 'proposed', why: 'Says “ios-18”' });
     talks.messages.change(message.id, { link: 'not_about_it' });
-    expect(await talks.said('Returns')).toEqual([]);
-    talks.chat(THEO, [[THEO, SAYS, 1], [THEO, 'Hello?', 2]]);
-    await talks.look({ board: [...clients().board, reviews([waitsOn('theo-n', 'acme/shop', 216, 'Return policy, second part')])] });
-    expect(await talks.said('Returns')).toEqual([]);
+    expect(await talks.said('Rota')).toEqual([]);
+    talks.chat('Omar Haddad', [['Omar Haddad', SAYS, 1], ['Omar Haddad', 'Hello?', 2]]);
+    await talks.look();
+    expect(await talks.said('Rota')).toEqual([]);
 
     talks.messages.change(message.id, { asFound: true });
-    expect(talks.shown('Returns')).toEqual([message]);
+    expect(talks.shown('Rota')).toEqual([message]);
     talks.messages.change(message.id, { link: 'confirmed' });
-    expect(talks.shown('Returns')).toEqual([{ ...message, link: 'confirmed' }]);
-    // It holds when nothing waits any more, and after a restart.
-    await talks.look(work({ pulls: [pull('acme/shop', 214, 'Return policy page')] }));
+    expect(talks.shown('Rota')).toEqual([{ ...message, link: 'confirmed' }]);
+    // It holds after a restart.
     talks.stop();
     talks.open();
-    expect(talks.shown('Returns')).toEqual([{ ...message, link: 'confirmed' }]);
+    expect(talks.shown('Rota')).toEqual([{ ...message, link: 'confirmed' }]);
   });
 
   it('gives way as soon as something is certain', async () => {
-    talks.chat(THEO, [[THEO, SAYS, 1]]);
-    expect(await talks.said('Returns')).toHaveLength(1);
-    talks.chat(THEO, [[THEO, `${SAYS}, and at ENG-12`, 1]], { group: 'Acme' });
-    expect(await talks.said('Returns')).toEqual([]);
+    talks.chat('Omar Haddad', [['Omar Haddad', SAYS, 1]]);
+    expect(await talks.said('Rota')).toHaveLength(1);
+    talks.chat('Omar Haddad', [['Omar Haddad', `${SAYS}, and at ENG-12`, 1]], { group: 'Acme' });
+    expect(await talks.said('Rota')).toEqual([]);
     expect(await talks.said('Gift cards')).toHaveLength(1);
-  });
-
-  it('is nothing from before it waited', async () => {
-    await open(work({ threads: [thread('shop', 'Acme: Returns', { id: 'returns', moved: 1, pulls: [['acme/shop', 214, 'Return policy page']] })] }));
-    talks.chat(THEO, [[THEO, SAYS, -2 * 24 * 60], [THEO, SAYS, -60]]);
-    expect(talks.found.detail(talks.workstream('Returns')).waits).toMatchObject([{ on: 'Theo', since: at(-24 * 60) }]);
-    expect((await talks.said('Returns')).length).toBe(1);
   });
 });
 
@@ -185,13 +152,13 @@ it('takes nothing over the border of a group that is kept apart, on either side'
   for (const name of ['Northwind', 'Acme']) {
     await open();
     Object.assign(talks.found.work().list!.work, { apart: new Set([talks.group(name)]) });
-    const lines = [[THEO, `${PULL} is good`], [THEO, 'I look at the return policy tomorrow'], ['You', 'Is #214 in acme/shop yours?']] as const;
+    const lines = [[THEO, `${PULL} is good`], ['You', 'Is #214 in acme/shop yours?']] as const;
     talks.chat(THEO, lines, { id: 'n', group: 'Northwind' });
     talks.chat('#clinic', lines, { id: 'c', group: 'Northwind' });
     expect(await talks.said('Returns')).toEqual([]);
     // The same in a chat of Acme's own.
     talks.chat(THEO, lines, { id: 'a', group: 'Acme' });
-    expect(await talks.said('Returns')).toHaveLength(3);
+    expect(await talks.said('Returns')).toHaveLength(2);
   }
 });
 

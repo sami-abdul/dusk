@@ -20,6 +20,7 @@ import type { AboutDeps } from '../comms/about.js';
 import { namesOf } from '../comms/own-messages.js';
 import { summarizeWhoWaits } from '../comms/summaries.js';
 import { isHidden } from '../contexts/service.js';
+import type { MessagesPlan, ReadOutcome } from '../workstreams/messages/reading.js';
 import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
 import type { NotAsked } from './ask-at-once.js';
 import {
@@ -168,6 +169,7 @@ interface TaskContext {
   /** The plan of this run is the one that the person picked, and not one that takes its place this time. */
   isPicked: boolean;
   comms?: AboutDeps;
+  workMessages?: { readByPlan: (plan: MessagesPlan) => Promise<ReadOutcome> };
   /**
    * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
    * The fixed rules read all. Ask before a row is read, because that brings its group up to date.
@@ -386,7 +388,9 @@ export class AutomationService {
     /** Picks the subscription each run uses. Without it, runs use the saved one as it is. */
     private readonly planner?: MaintenancePlanner,
     /** The people in Comms and their summaries. Without it, none are written. */
-    private readonly comms?: AboutDeps
+    private readonly comms?: AboutDeps,
+    /** Finds what was said about the person's workstreams. Without it, none are read. */
+    private readonly workMessages?: { readByPlan: (plan: MessagesPlan) => Promise<ReadOutcome> }
   ) {
     ({ state: this.state, picks: this.picks, undecided: this.undecided } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
@@ -864,6 +868,7 @@ export class AutomationService {
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
           permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
+          workMessages: this.workMessages,
           isPicked: basis?.provider === settings.provider && basis.model === settings.model,
           mayRead: () => this.mayRead(),
         });
@@ -1238,9 +1243,13 @@ async function summarizeComms({ config, settings, planName, signal, permit, byHa
 }
 
 /** Reads nothing without a plan, and nothing with one that only takes the picked one's place. */
-async function readMessages({ isPicked }: TaskContext): Promise<TaskResult> {
+async function readMessages({ config, settings, planName, signal, permit, byHand, isPicked, mayRead, workMessages }: TaskContext): Promise<TaskResult> {
   if (!isPicked) return ended('', '', WAITS_FOR_PICKED);
-  return { summary: '' };
+  if (!workMessages) return { summary: '' };
+  return workMessages.readByPlan({
+    name: planName, id: `${settings.provider} ${settings.model}`, permit, byHand, mayRead: (row) => mayRead()(row), signal,
+    ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
+  });
 }
 
 /**

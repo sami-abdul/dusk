@@ -30,6 +30,11 @@ button.said-who:focus-visible::after { outline: 2px solid var(--brand); outline-
 .said-ask { position: relative; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; padding-top: 5px; color: var(--ink); font-size: 12px; line-height: 17px; }
 .said-ask > div { display: flex; gap: 4px; }
 
+/* A tool login that the plan believes is a sender in Comms, asked once */
+.said-person { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 7px 8px; border-radius: 9px; outline: 1px dashed var(--hairline-strong); outline-offset: -1px; color: var(--ink); font-size: 12.5px; line-height: 18px; }
+.said-person code { font-family: var(--font-mono); font-size: 11.5px; padding: 1px 4px; border-radius: 4px; background: var(--surface-subtle); }
+.said-person > div { display: flex; gap: 4px; }
+
 /* Somebody it waits on */
 .said-wait { display: flex; align-items: center; gap: 6px; padding: 2px 0 2px 6px; color: var(--ink-secondary); font-size: 12.5px; line-height: 18px; }
 .said-wait > span:nth-child(2) { flex: 1; min-width: 0; }

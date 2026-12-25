@@ -1,4 +1,4 @@
-import { workMessageChangeSchema, workReminderMakeSchema } from '@dusk/shared/schemas';
+import { workMessageChangeSchema, workPersonChangeSchema, workReminderMakeSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance } from 'fastify';
 import type { WorkMessages } from './service.js';
 
@@ -17,6 +17,10 @@ export function registerWorkMessagesRoutes(app: FastifyInstance, messages: WorkM
   });
   app.patch(`${url}/messages/:id`, async (req) => {
     messages.change(idOf(req), workMessageChangeSchema.parse(req.body));
+    return { ok: true };
+  });
+  app.patch(`${url}/people/:id`, async (req) => {
+    messages.changePerson(idOf(req), workPersonChangeSchema.parse(req.body));
     return { ok: true };
   });
   app.post(`${url}/:id/reminders`, async (req) => messages.remind(idOf(req), workReminderMakeSchema.parse(req.body)));

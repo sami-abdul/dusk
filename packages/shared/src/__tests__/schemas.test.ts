@@ -7,7 +7,7 @@ import {
   type ActiveRunInfo, type AskItem, type AskReading, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type FinishedReport, type FoundWorkstream, type FoundWorkstreamDetail, type WorkBuild, type WorkBuildsAnswer, type WorkGroup, type WorkGroupDetail, type WorkMessagesAnswer,
-  type WorkModule, type WorkPlace, type WorkReview, type WorkstreamNeed, type WorkstreamsAnswer, type WorkstreamsChanged,
+  type WorkModule, type WorkPersonMatch, type WorkPlace, type WorkReview, type WorkstreamNeed, type WorkstreamsAnswer, type WorkstreamsChanged,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PageAlertAnswer, type PairRequest, type PreferenceRule, type RouteHint,
   type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
@@ -67,6 +67,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.workGroupSchema>>().toEqualTypeOf<WorkGroup>();
     expectTypeOf<Out<typeof schemas.workGroupDetailSchema>>().toEqualTypeOf<WorkGroupDetail>();
     expectTypeOf<Out<typeof schemas.workMessagesAnswerSchema>>().toEqualTypeOf<WorkMessagesAnswer>();
+    expectTypeOf<Out<typeof schemas.workPersonMatchSchema>>().toEqualTypeOf<WorkPersonMatch>();
     expectTypeOf<Out<typeof schemas.workModuleSchema>>().toEqualTypeOf<WorkModule>();
     expectTypeOf<Out<typeof schemas.workPlaceSchema>>().toEqualTypeOf<WorkPlace>();
     expectTypeOf<Out<typeof schemas.workspaceDefinitionSchema>>().toEqualTypeOf<WorkspaceDefinition>();
@@ -212,10 +213,17 @@ describe('the builds of a workstream', () => {
   });
 
   it.each([
-    [{ about: threadBuild(`studio:${'t'.repeat(512)}`) }, true], [{ link: 'confirmed' }, true], [{ link: 'not_about_it' }, true],
+    [{ about: threadBuild(`studio:${'t'.repeat(512)}`) }, true], [{ link: 'confirmed' }, true], [{ link: 'not_about_it' }, true], [{ asFound: true }, true],
     [{ about: 'workstream' }, true], [{ about: 'NW-131' }, false], [{ link: 'certain' }, false], [{ about: '' }, false], [{ about: aboutTask({ id: 'nw-131' }), link: 'confirmed' }, false],
   ])('get a message or lose it as the person says: %j', (body, right) => {
     expect(schemas.workMessageChangeSchema.safeParse(body).success).toBe(right);
+  });
+
+  it.each([
+    [{ same: true }, true], [{ same: false }, true], [{ asFound: true }, true],
+    [{ same: true, asFound: true }, false], [{ asFound: false }, false], [{}, false],
+  ])('confirm or reject a login match: %j', (body, right) => {
+    expect(schemas.workPersonChangeSchema.safeParse(body).success).toBe(right);
   });
 
   it('show a message on one line, whichever way its tool breaks one', () => {

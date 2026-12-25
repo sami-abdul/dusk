@@ -15,12 +15,12 @@ import { forgetWorkMessagesForTest, useWorkMessages } from '../useWorkMessages';
 
 vi.mock('@/lib/found-workstreams-api');
 vi.mock('@/components/liquid-glass/glass-toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() } }));
-const [read, change, write] = [vi.mocked(api.readWorkMessages), vi.mocked(api.changeWorkMessage), vi.mocked(api.writeReminder)];
+const [read, change, changePerson, write] = [vi.mocked(api.readWorkMessages), vi.mocked(api.changeWorkMessage), vi.mocked(api.changeWorkPerson), vi.mocked(api.writeReminder)];
 
 const gifts = matter('pull:209', 'Gift cards', { ref: '#209' });
-const asked = message('asked', 'pull:209', 'Which return policy do gift cards have?', { link: 'proposed', why: 'Both say “gift” and “cards”' });
+const asked = message('asked', 'pull:209', 'Which return policy do gift cards have?', { link: 'proposed', why: 'Says “gift-209”' });
 const named = message('named', 'pull:209', 'I look at #209 on Friday.', { at: ago(1) });
-const some: WorkMessagesAnswer = { messages: [named, asked], matters: [gifts] };
+const some: WorkMessagesAnswer = { messages: [named, asked], matters: [gifts], people: [] };
 
 let page: EventTarget & { hidden: boolean };
 const open: { unmount: () => Promise<void> }[] = [];
@@ -41,6 +41,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   read.mockResolvedValue(some);
   change.mockResolvedValue({ ok: true });
+  changePerson.mockResolvedValue({ ok: true });
 });
 afterEach(async () => {
   for (const view of open.splice(0)) await view.unmount();
@@ -52,7 +53,7 @@ describe('what was read', () => {
     const view = await use();
     await settle();
     expect([links(view), view.now().any]).toEqual([['named certain', 'asked proposed'], true]);
-    read.mockResolvedValue({ messages: [named], matters: [gifts] });
+    read.mockResolvedValue({ messages: [named], matters: [gifts], people: [] });
     await act(async () => notifyWorkstreamsFound());
     await settle();
     expect(links(view)).toEqual(['named certain']);
@@ -63,17 +64,17 @@ describe('what was read', () => {
   });
 
   it('has nothing to show while nobody said anything and nothing waits', async () => {
-    read.mockResolvedValue({ messages: [], matters: [] });
+    read.mockResolvedValue({ messages: [], matters: [], people: [] });
     const view = await use();
     await settle();
     expect(view.now()).toMatchObject({ any: false, failed: false });
     // Somebody it waits on can be reminded, also before the first message
-    read.mockResolvedValue({ messages: [], matters: [{ ...gifts, waits: [wait('Theo', 'pull:209')] }] });
+    read.mockResolvedValue({ messages: [], matters: [{ ...gifts, waits: [wait('Theo', 'pull:209')] }], people: [] });
     await act(async () => notifyWorkstreamsFound());
     await settle();
     expect(view.now().any).toBe(true);
     // What is on the page does not go away under somebody's hands
-    read.mockResolvedValue({ messages: [], matters: [] });
+    read.mockResolvedValue({ messages: [], matters: [], people: [] });
     await act(async () => notifyWorkstreamsFound());
     await settle();
     expect(view.now().any).toBe(true);
@@ -163,6 +164,22 @@ describe('what the person says of a message', () => {
       ['This could not be kept', { id: 'workstreams', description: 'This message is no longer here. Reload to see what is.', action: undefined, onDismiss: expect.any(Function) }],
     ]);
   });
+
+  it('confirms or rejects a person match once, with Undo', async () => {
+    const match = { id: 'p1', login: 'jd-dev', sender: 'Dana Reyes' };
+    read.mockResolvedValue({ messages: [], matters: [gifts], people: [match] });
+    const view = await use();
+    await settle();
+    expect(view.now().answer?.people).toEqual([match]);
+    read.mockResolvedValue({ messages: [], matters: [gifts], people: [] });
+    await act(async () => view.now().sayPerson!(match, true));
+    await settle();
+    expect([view.now().answer?.people, changePerson.mock.calls]).toEqual([[], [['p1', { same: true }]]]);
+    read.mockResolvedValue({ messages: [], matters: [gifts], people: [match] });
+    await act(async () => void beside.undo!());
+    await settle();
+    expect([view.now().answer?.people, changePerson.mock.calls.at(-1)]).toEqual([[match], ['p1', { asFound: true }]]);
+  });
 });
 
 const text = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(/<[^>]+>/g, '|').replaceAll('&amp;', '&').replaceAll('&#x27;', "'").replaceAll(/[| ]*\|[| ]*/g, '|');
@@ -173,7 +190,7 @@ const draw = (answer: WorkMessagesAnswer | null, more: Partial<ComponentProps<ty
 
 describe('the part of the panel', () => {
   it('has the messages under what they are about, with who, where, when, and the way to its page', () => {
-    const html = draw({ messages: [named, message('told', 'pull:209', 'Could you look at the gift cards?', { direction: 'out', at: ago(50) })], matters: [gifts] });
+    const html = draw({ messages: [named, message('told', 'pull:209', 'Could you look at the gift cards?', { direction: 'out', at: ago(50) })], matters: [gifts], people: [] });
     expect(text(html)).toContain('|Gift cards|#209|You to Theo|Slack, Tuesday|Could you look at the gift cards?|Theo|Slack, 1 hour ago|I look at #209 on Friday.|');
     expect(html).toContain('href="https://example.com/pull:209"');
     expect(html).toContain('aria-label="Theo, Slack, 1 hour ago. Open in Comms"');
@@ -182,12 +199,18 @@ describe('the part of the panel', () => {
 
   it('asks about one that only seems to belong there', () => {
     const html = draw(some);
-    expect(text(html)).toContain('|Which return policy do gift cards have?|Is it about this? Both say “gift” and “cards”.|Yes|No|');
+    expect(text(html)).toContain('|Which return policy do gift cards have?|Is it about this? Says “gift-209”.|Yes|No|');
     expect(html.match(/data-link="proposed"/g)).toHaveLength(1);
   });
 
+  it('asks once whether a waiting login is a sender in Comms', () => {
+    const html = draw({ messages: [], matters: [gifts], people: [{ id: 'p1', login: 'jd-dev', sender: 'Dana Reyes' }] }, { sayPerson: () => {} });
+    expect(text(html)).toContain('|Is|jd-dev|Dana Reyes?|Yes|No|');
+    expect(html).toContain('data-said-person="p1"');
+  });
+
   it('keeps the older ones behind one line, but never a single one', () => {
-    const many = (count: number) => ({ messages: Array.from({ length: count }, (_, at) => message(`m${at}`, 'pull:209', `Message ${at}.`, { at: ago(at) })), matters: [gifts] });
+    const many = (count: number) => ({ messages: Array.from({ length: count }, (_, at) => message(`m${at}`, 'pull:209', `Message ${at}.`, { at: ago(at) })), matters: [gifts], people: [] });
     expect(text(draw(many(4)))).toMatch(/\|Message 3\.\|.*\|Message 0\.\|/);
     const html = text(draw(many(6)));
     expect(html).toContain('|3 earlier|');
@@ -196,19 +219,19 @@ describe('the part of the panel', () => {
   });
 
   it('says who it waits on, with the way to a reminder', () => {
-    const html = draw({ messages: [], matters: [{ ...gifts, waits: [wait('Theo', 'pull:209', { since: ago(72) })] }] });
+    const html = draw({ messages: [], matters: [{ ...gifts, waits: [wait('Theo', 'pull:209', { since: ago(72) })] }], people: [] });
     expect(text(html)).toContain('|Waits on Theo since Monday|Write a reminder|');
     expect(html).toContain('aria-label="Write a reminder to Theo"');
   });
 
   it('opens nothing for a message whose conversation is gone, and makes no link of a strange address', () => {
-    const html = draw({ messages: [{ ...named, conversation: null }], matters: [{ ...gifts, url: 'javascript:alert(1)' }] });
+    const html = draw({ messages: [{ ...named, conversation: null }], matters: [{ ...gifts, url: 'javascript:alert(1)' }], people: [] });
     expect(html).not.toContain('Open in Comms');
     expect(html).not.toContain('javascript:');
   });
 
   it('says when nothing is left, and when it could not be read', () => {
-    expect(text(draw({ messages: [], matters: [] }))).toContain('|No message is left here.|');
+    expect(text(draw({ messages: [], matters: [], people: [] }))).toContain('|No message is left here.|');
     expect(text(draw(null, { failed: true }))).toContain('|The messages could not be read.|Try again|');
     expect(text(draw(some, { failed: true }))).toContain('|This is from before. It could not be read again.|Try again|');
   });

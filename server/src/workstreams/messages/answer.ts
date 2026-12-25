@@ -1,5 +1,5 @@
-import type { WorkMatter, WorkMessage, WorkMessagesAnswer } from '@dusk/shared/types';
-import type { Entry } from './log.js';
+import type { WorkMatter, WorkMessage, WorkMessagesAnswer, WorkPersonMatch } from '@dusk/shared/types';
+import type { Entry, PersonLink } from './log.js';
 import { WHOLE, type Matter, type Matters, type Waiting } from './matters.js';
 
 /** One mail can come over two accounts, a moment apart. */
@@ -13,7 +13,14 @@ const newestFirst = (a: Entry, b: Entry) => timeOf(b.at) - timeOf(a.at) || a.id.
 const pageUrl = (url: string | null) => (url && /^https?:\/\/[^\s/]/i.test(url) ? url : null);
 
 /** What the page shows of one workstream: all that was said about what is in it, and what stands over that. */
-export function answerOf(workstream: string, entries: Iterable<Entry>, matters: Matters, where: Whereabouts, hidden: ReadonlySet<string>): WorkMessagesAnswer {
+export function answerOf(
+  workstream: string,
+  entries: Iterable<Entry>,
+  matters: Matters,
+  where: Whereabouts,
+  hidden: ReadonlySet<string>,
+  people: readonly PersonLink[] = [],
+): WorkMessagesAnswer {
   const over = (matter: Matter) => matters.over(matter, workstream);
   const its = [...entries].filter(({ about }) => matters.get(about)?.places.includes(workstream));
   // The channel brings most messages that were sent as a draft by itself.
@@ -37,15 +44,24 @@ export function answerOf(workstream: string, entries: Iterable<Entry>, matters: 
     const its = headOf(waiting.matter).waits;
     if (!its.has(waiting.called)) its.set(waiting.called, waiting);
   }
+  const waitingLogins = new Set(waits.map(({ on }) => on.toLowerCase()));
+  const workGroup = matters.get(`${WHOLE}${workstream}`)?.group ?? null;
+  const scope = matters.isApart(workGroup) ? workGroup : '';
+  const confirmed = new Set(people.filter((one) => one.scope === scope && one.said === 'yes').map((one) => one.login.toLowerCase()));
+  const shownPeople: WorkPersonMatch[] = people
+    .filter((one) => one.scope === scope && one.said === null && waitingLogins.has(one.login.toLowerCase()) && !confirmed.has(one.login.toLowerCase()))
+    .filter((one, idx, arr) => arr.findIndex((other) => other.login.toLowerCase() === one.login.toLowerCase()) === idx)
+    .map(({ id, login, sender }) => ({ id, login, sender }));
   return {
     messages: messages.map((entry): WorkMessage => ({
       id: entry.id, about: aboutOf(entry.about), channel: entry.channel, direction: entry.out ? 'out' : 'in', person: entry.who || null, text: entry.text, at: entry.at,
-      conversation: where(entry)?.id ?? null, url: null, link: entry.said === 'confirmed' ? 'confirmed' : entry.link ?? 'confirmed', why: entry.why,
+      conversation: where(entry)?.id ?? null, url: null, link: entry.said === 'confirmed' ? 'confirmed' : entry.link === 'read' ? 'certain' : entry.link ?? 'confirmed', why: entry.why,
     })),
     matters: [...heads.values()].map(({ matter: { title, ref, url }, abouts, waits }): WorkMatter => ({
       abouts: [...abouts], title: title || ref || '', ref, url: pageUrl(url),
       waits: [...waits.values()].map(({ matter, called, kind, since }) => ({ on: called, kind, text: matter.title, ref: matter.ref, since, url: pageUrl(matter.url), about: matter.about })),
     })),
+    people: shownPeople,
   };
 }
 

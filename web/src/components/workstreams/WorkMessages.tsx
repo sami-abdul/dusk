@@ -62,9 +62,9 @@ function SaidLine({ message, title, index, register, held, nowMs, onOpen, onMenu
       <div className="min-w-0">
         <div className="said-top">
           {conversation
-            ? <button type="button" className="said-who" aria-label={`${who}, ${where}. Open in Comms`} onClick={() => onOpen(conversation)}>{who}</button>
+            ? <button type="button" className="said-who" aria-label={`${who}, ${where}. Open in Comms`} title={fullMoment(at) || undefined} onClick={() => onOpen(conversation)}>{who}</button>
             : <span className="said-who">{who}</span>}
-          <time className="said-when" dateTime={at} title={fullMoment(at)}>{where}</time>
+          <time className="said-when" dateTime={at} title={fullMoment(at) || undefined}>{where}</time>
         </div>
         <p className="said-text">{text}</p>
         {link === 'proposed' && (
@@ -168,12 +168,13 @@ export interface WorkMessagesProps extends WorkSaid {
 }
 
 /** What was said about a workstream over every channel, under the task or the pull request that it is about. */
-export function WorkMessages({ workstream, answer, failed, again, say, nowMs, onOpen }: WorkMessagesProps) {
+export function WorkMessages({ workstream, answer, failed, again, say, sayPerson, nowMs, onOpen }: WorkMessagesProps) {
   const ref = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(ref, { axis: 'y' });
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   if (!answer) return failed ? <PanelFailed onRetry={again}>The messages could not be read.</PanelFailed> : null;
   const headings = headingsOf(answer);
+  const people = answer.people ?? [];
 
   const lineOf = (id: string) => ref.current?.querySelector<HTMLElement>(`[data-said="${CSS.escape(id)}"]`);
   /** The focus stays near what was pressed, once that is gone. */
@@ -203,7 +204,20 @@ export function WorkMessages({ workstream, answer, failed, again, say, nowMs, on
   return (
     <div ref={ref} {...hover.handlers} tabIndex={-1} data-work-messages={answer.messages.length} className="relative outline-none">
       <FluidHoverHighlight hover={hover} className="rounded-[9px]" />
-      {headings.length === 0 && <p className="px-2 pt-3 text-[13px] leading-[19px] text-[var(--ink-tertiary)]">No message is left here.</p>}
+      {people.length > 0 && sayPerson && (
+        <ul className="space-y-1.5 pt-2.5" aria-label="Confirm people">
+          {people.map((person) => (
+            <li key={person.id} className="said-person" data-said-person={person.id} role="group" aria-label={`Is ${person.login} ${person.sender}?`}>
+              <p>Is <code>{person.login}</code> {person.sender}?</p>
+              <div>
+                <Button type="button" variant="secondary" data-person-yes onClick={() => sayPerson(person, true)}>Yes</Button>
+                <Button type="button" variant="ghost" data-person-no onClick={() => sayPerson(person, false)}>No</Button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {headings.length === 0 && people.length === 0 && <p className="px-2 pt-3 text-[13px] leading-[19px] text-[var(--ink-tertiary)]">No message is left here.</p>}
       <FirstFew of={headings} few={FEW_HEADINGS} className={MORE_IN_PANEL}>
         {(shown) => shown.map(({ matter, said }) => {
           const from = index;

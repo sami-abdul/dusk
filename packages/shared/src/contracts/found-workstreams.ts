@@ -480,12 +480,23 @@ export interface WorkMatter {
   waits: WorkstreamWait[];
 }
 
+/** A login that a tool waits on and a sender in Comms that the plan believes is the same person, asked once. */
+export interface WorkPersonMatch {
+  id: string;
+  /** As the tool names them, such as a GitHub login. */
+  login: string;
+  /** As Comms calls them. */
+  sender: string;
+}
+
 /** `GET /api/workstreams/:id/messages` */
 export interface WorkMessagesAnswer {
   /** The newest first. */
   messages: WorkMessage[];
   /** What they are about, the one with the newest message first, and then what waits on somebody without a message yet. */
   matters: WorkMatter[];
+  /** Tool logins that wait here and may be somebody who wrote in Comms, each asked of the person once. */
+  people: WorkPersonMatch[];
 }
 
 /**
@@ -493,6 +504,9 @@ export interface WorkMessagesAnswer {
  * the message stands where Dusk found it, also one that they took off a matter.
  */
 export type WorkMessageChange = { about: string } | { link: 'confirmed' | 'not_about_it' } | { asFound: true };
+
+/** `PATCH /api/workstreams/people/:id`. Says whether a tool login is this sender in Comms, or takes that back. */
+export type WorkPersonChange = { same: boolean } | { asFound: true };
 
 /** `POST /api/workstreams/:id/reminders`: writes a draft to one of those that a matter waits on. */
 export interface WorkReminderMake {

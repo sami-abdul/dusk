@@ -7,7 +7,7 @@ import {
   type DismissedWorkstream, type FinishedReport, type FinishedWork, type FoundPullRequest, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail,
   type WorkAgent, type WorkBuild, type WorkBuildChange, type WorkBuildCounts, type WorkBuildsAnswer, type WorkGroup, type WorkGroupChange, type WorkGroupDetail,
   type WorkGroupMake, type WorkHold, type WorkMatter,
-  type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
+  type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPersonChange, type WorkPersonMatch, type WorkPlace, type WorkPlaceMove, type WorkProgress,
   type WorkReminderMade, type WorkReminderMake, type WorkReview, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge, type WorkstreamNeed,
   type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo, type WorkstreamWait,
 } from './found-workstreams.js';
@@ -221,7 +221,17 @@ export const workMatterSchema = z.object({
   waits: z.array(workstreamWaitSchema),
 }) satisfies z.ZodType<WorkMatter>;
 
-export const workMessagesAnswerSchema = z.object({ messages: z.array(workMessageSchema), matters: z.array(workMatterSchema) }) satisfies z.ZodType<WorkMessagesAnswer>;
+export const workPersonMatchSchema = z.object({
+  id: z.string().min(1).max(200),
+  login: oneLine.min(1),
+  sender: oneLine.min(1),
+}) satisfies z.ZodType<WorkPersonMatch>;
+
+export const workMessagesAnswerSchema = z.object({
+  messages: z.array(workMessageSchema),
+  matters: z.array(workMatterSchema),
+  people: z.array(workPersonMatchSchema),
+}) satisfies z.ZodType<WorkMessagesAnswer>;
 
 export const workReminderMadeSchema = z.object({ conversation: z.string() }) satisfies z.ZodType<WorkReminderMade>;
 
@@ -341,6 +351,11 @@ export const workMessageChangeSchema = z.union([
   z.object({ link: z.enum(['confirmed', 'not_about_it']) }).strict(),
   z.object({ asFound: z.literal(true) }).strict(),
 ]) satisfies z.ZodType<WorkMessageChange>;
+
+export const workPersonChangeSchema = z.union([
+  z.object({ same: z.boolean() }).strict(),
+  z.object({ asFound: z.literal(true) }).strict(),
+]) satisfies z.ZodType<WorkPersonChange>;
 
 export const workReminderMakeSchema = z.object({ about: aboutId, to: id }).strict() satisfies z.ZodType<WorkReminderMake>;
 

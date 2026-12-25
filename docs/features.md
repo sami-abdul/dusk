@@ -60,7 +60,7 @@ Press a line, and the panel at the side shows what needs you there. You answer i
 
 When an agent has finished something for you to look at or try, the line says **Done** in bright green, what is finished and how to look at it. A green dot at **Workstreams** in the sidebar tells you from any screen, without an alert. The panel has the link and what the agent wrote, and two ways on. **Looks good** takes it off the list and sends nothing to anybody. What you write under **Say what to change** goes to the agent. It also leaves the list when you write in that thread, when the agent asks you something, and after 14 days.
 
-The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
+The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **Messages** in the panel lists what was said about each task, pull request or workstream across Slack, WhatsApp and mail, and stays after the task is done. Press a message to open it in **Comms**, or choose **Not about this** in its menu to take it off with Undo. Wherever the panel says something waits on somebody else, **Write a reminder** drafts a message in the conversation where you last wrote to them (or a group chat where they write), and only you send it. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
 
 With GitHub connected, the pull requests that wait on you are here too, also without Linear or Plane. [Settings](settings.md#workstreams) says how to connect them.
 
@@ -70,7 +70,7 @@ You put the list in order with the menu behind the three dots, with a key or by 
 
 Under **Context** you write what a workstream or a group is about and what belongs to it. Dusk reads that when it sorts, and it counts more than what Dusk found.
 
-Without a plan, Dusk sorts by repository and project. The plan you pick for tidying in Settings can sort and name your work too, once you agree to that.
+Without a plan, Dusk sorts by repository and project, and **Messages** lists what keys, links and thread drafts name by themselves. The plan you pick for tidying in Settings can sort and name your work once you agree to that, and when you turn on **Find what was said about your work** it also reads recent messages of one group at a time to place them under your workstreams and tasks and propose which GitHub login belongs to which sender in Comms.
 
 ## Health
 

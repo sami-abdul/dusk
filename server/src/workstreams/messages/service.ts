@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { WorkMessageChange, WorkMessagesAnswer, WorkReminderMade, WorkReminderMake } from '@dusk/shared/types';
+import type { WorkMessageChange, WorkMessagesAnswer, WorkPersonChange, WorkReminderMade, WorkReminderMake } from '@dusk/shared/types';
 import type { CommsPeople } from '../../comms/people.js';
 import { threadAt } from '../../contexts/grouping.js';
 import type { Store } from '../../db.js';
@@ -10,10 +10,11 @@ import { Contacts } from './contacts.js';
 import { MessageLog, type Entry } from './log.js';
 import { Matters, WHOLE } from './matters.js';
 import { Notes } from './notes.js';
+import { MessageReader, type MessagesPlan, type ReadOutcome } from './reading.js';
 import { reminderFor } from './remind.js';
-import { entryOf, holding, proposing, type Known, type News } from './round.js';
+import { entryOf, holding, type Known, type News } from './round.js';
 import { signsIn } from './signs.js';
-import { talkOf, type Talk } from './talks.js';
+import { talkOf } from './talks.js';
 
 /*
  * Finds what was said about the person's work, and keeps it. It reads each stored conversation once and remembers only
@@ -47,8 +48,7 @@ export interface MessagesDependencies {
 export class WorkMessages {
   private readonly log: MessageLog;
   private readonly notes = new Notes();
-  /** The conversations with those that something waits on, with their words. */
-  private near: ReadonlyMap<string, Talk> = new Map();
+  private readonly reader: MessageReader;
   /** What changed since the last round. All of it before the first one. */
   private news: Set<string> | 'all' = 'all';
   /** Conversations that are gone, until the log has let go of them. */
@@ -65,6 +65,16 @@ export class WorkMessages {
   constructor(private readonly deps: MessagesDependencies) {
     const { db } = deps.store;
     this.log = new MessageLog(deps.store);
+    this.reader = new MessageReader({
+      store: deps.store,
+      log: this.log,
+      people: deps.people,
+      hiddenGroups: deps.hiddenGroups,
+      listNow: () => deps.found.work().list,
+      mattersNow: () => this.matters(),
+      letGo: () => this.letGo(),
+      changed: deps.changed,
+    });
     const said = ['channel', 'direction', 'state', 'contact', 'subject', 'full_text', 'messages_json', 'conversation_key', 'linked_reply_json', 'group_id'];
     const all = (row: string) => said.map((column) => `${row}.${column}`).join(', ');
     db.function('work_said', (id) => {
@@ -104,10 +114,16 @@ export class WorkMessages {
     while (this.hasNews() && !this.isFailed);
   }
 
+  /** Asks the picked plan what recent conversations are about, after catching up with certain links. */
+  async readByPlan(plan: MessagesPlan): Promise<ReadOutcome> {
+    await this.caughtUp();
+    return this.reader.read(plan);
+  }
+
   /** All that was said about what is in a workstream. */
   answer(id: string): WorkMessagesAnswer {
     this.letGo();
-    return answerOf(id, this.log.entries.values(), this.matters(), this.whereabouts(), this.deps.hiddenGroups());
+    return answerOf(id, this.log.entries.values(), this.matters(), this.whereabouts(), this.deps.hiddenGroups(), [...this.log.people.values()]);
   }
 
   /** What the person says of a message. */
@@ -128,9 +144,20 @@ export class WorkMessages {
     this.deps.changed();
   }
 
+  /** What the person says of a proposed login-to-sender match. */
+  changePerson(id: string, change: WorkPersonChange): void {
+    this.letGo();
+    const link = this.log.people.get(id);
+    if (!link) throw new NotListedError('This match is no longer here. Reload to see what is.');
+    const said = 'same' in change ? (change.same ? 'yes' : 'no') : null;
+    this.log.save({ people: [{ ...link, said }] });
+    this.deps.changed();
+  }
+
   /** Writes the draft of a reminder, or finds the one that is still open. The person sends it. */
   remind(workstream: string, { about, to }: WorkReminderMake): WorkReminderMade {
     const { store, found, people, hiddenGroups, workspaceOf } = this.deps;
+    this.letGo();
     const matters = this.matters();
     const matter = matters.get(about);
     if (!matter?.places.includes(workstream)) throw new NotListedError('That task or pull request is no longer in this workstream. Reload to see where it went.');
@@ -140,9 +167,12 @@ export class WorkMessages {
     if (!waiting) throw new RefusedError(`This does not wait on ${to} any more.`);
     const open = [...this.log.reminders].find(([id, one]) => one.about === about && one.person === to && store.getCommsById(id)?.state === 'pending_review');
     if (open) return { conversation: open[0] };
-    const chats = new Contacts(found.work().list!, matters, people, hiddenGroups()).chatsWith(waiting.on, matter.group);
+    const contacts = new Contacts(found.work().list!, matters, people, hiddenGroups(), store, (scope, login) => this.log.confirmedSender(scope, login));
+    const chats = contacts.chatsWith(waiting.on, matter.group);
     const [chat] = chats.sort((a, b) => timeOf(b.yoursAt) - timeOf(a.yoursAt) || b.lastContact - a.lastContact);
-    const draft = reminderFor(waiting, chat ? store.getCommsById(chat.row.itemId) : null, workspaceOf(matter.group));
+    const confirmedName = contacts.confirmedName(waiting.on, matter.group);
+    const addressed = confirmedName ? { ...waiting, called: confirmedName } : waiting;
+    const draft = reminderFor(addressed, chat ? store.getCommsById(chat.itemId) : null, workspaceOf(matter.group));
     store.transaction(() => {
       store.upsertCommsItem(draft);
       const group = chat?.groupId ?? matter.group;
@@ -161,7 +191,7 @@ export class WorkMessages {
     if (matter.about === entry.about) return this.log.save({ put: [{ ...entry, said: 'confirmed' }] });
     const there = this.log.of(entry.message).find(({ about }) => about === matter.about);
     const { item, chat, group, channel, out, who, text, at, draft } = entry;
-    const talk = { id: item, chat, group, channel, subject: null, said: [], draft: null };
+    const talk = { id: item, chat, group, channel };
     const moved = there ?? entryOf({ key: entry.message, out, who, text, at }, talk, { about: matter.about, link: null, why: 'You put it here', words: null }, draft);
     this.log.save({ put: [{ ...entry, said: 'not_about_it' }, { ...moved, said: 'confirmed' }], matters: [matter] });
     if (!matters.get(matter.about)) this.last = null;
@@ -231,7 +261,7 @@ export class WorkMessages {
   }
 
   private *takeIn(): Slices<void> {
-    const { store, found, people, device, hiddenGroups } = this.deps;
+    const { store, found, device } = this.deps;
     const { list, kept } = found.work();
     if (!list) return;
     this.letGo();
@@ -246,23 +276,16 @@ export class WorkMessages {
     yield* each(ids, (id) => this.notes.take(id, read(id), signsIn, (message) => this.log.of(message).length > 0), 5);
     const known: Known = { log: this.log, notes: this.notes, matters, read, threadOf: ({ thread, link }) => threadAt(thread!, link, device()).join(':') };
     const isOther = this.heldTo?.list !== list || this.heldTo.kept !== kept;
-    const near = new Map<string, Talk>();
-    const nearby = (id: string) => {
-      const talk = near.get(id) ?? (isNews(id) ? undefined : this.near.get(id)) ?? read(id);
-      if (talk) near.set(id, talk);
-      return talk;
-    };
     for (;;) {
       const { version } = this.log;
       const next = yield* holding(known, isOther ? [...this.notes.ids] : ids, isNews);
-      if (matters.waits.length) yield* proposing({ ...known, read: nearby }, new Contacts(list, matters, people, hiddenGroups()), next, Date.now());
       this.letGo();
       // Meanwhile the person said something, or took a chat out.
       if (version !== this.log.version) continue;
       this.write(matters, next, isOther);
       break;
     }
-    [this.near, this.heldTo] = [near, { list, kept }];
+    this.heldTo = { list, kept };
   }
 
   private write(matters: Matters, { put, drop }: News, isOther: boolean): void {

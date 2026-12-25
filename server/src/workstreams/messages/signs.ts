@@ -77,7 +77,8 @@ const plain = (text: string) => text.slice(0, READ_CHARS)
   .replace(/!?\[([^[\]\n]{1,499})\]\([^)\s]{0,999}\)/gu, '$1').replace(/^[ \t]*(?:```|~~~).*$/gmu, '')
   .replace(/^[ \t]*(?:#{1,6}|[-*+>])[ \t]+/gmu, '').replace(/\*\*|__|~~|`/gu, '')
   .replace(/(?<![\p{L}\p{N}*_])([*_])(?=\S)([^*_\n]*\S)\1(?![\p{L}\p{N}*_])/gu, '$2')
-  // Signs that nobody sees can turn the order of the letters around.
+  // Signs that nobody sees can hide words or turn the order of the letters around.
+  .replace(/[\u00ad\u200b\u200e\u200f\u2060-\u2064\ufeff]/gu, '')
   .replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, ' ');
 
 /** How much of a message the log keeps. The whole of it is in Comms. */

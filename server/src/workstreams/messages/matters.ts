@@ -39,7 +39,7 @@ export interface Waiting extends Pick<WorkstreamWait, 'kind' | 'since'> {
   called: string;
 }
 
-export type Link = Exclude<WorkMessage['link'], 'confirmed'>;
+export type Link = Exclude<WorkMessage['link'], 'confirmed'> | 'read';
 export interface Named {
   about: string;
   link: Link;
