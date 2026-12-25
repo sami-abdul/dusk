@@ -109,6 +109,7 @@ import {
   matchesPendingQuestion,
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
+import { inOrder } from './t3-host/conversation.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
@@ -532,6 +533,109 @@ async function attributeTimelinePage(
     if (batch.messages.length < 40) break;
   }
   return markOperatorMessages(history, receipts).slice(-page.length);
+}
+
+/** Labels held messages that waited before this page by their written time, merging overlapping receipt windows so each is walked once. */
+async function attributeHeldMessages(
+  config: RuntimeConfig, threadId: string, held: ThreadMessageItem[], receipts: DispatchedReplyRecord[],
+  missing: () => void
+): Promise<ThreadMessageItem[]> {
+  if (!receipts.length || !held.length) return held;
+  const exactReceipts = receipts.filter((r) => r.messageId);
+  const exactIds = new Set(exactReceipts.map((r) => r.messageId!));
+  const legacyReceipts = receipts.filter((r) => !r.messageId);
+  const resolved = new Map<string, ThreadMessageItem>();
+  const pending: { item: ThreadMessageItem; ms: number; floor: number }[] = [];
+
+  for (const item of held) {
+    if (item.role !== 'user' || item.createdBy !== 'agent' || exactIds.has(item.id) || !legacyReceipts.length) {
+      resolved.set(item.id, markOperatorMessages([item], exactReceipts)[0]);
+      continue;
+    }
+    const ms = Date.parse(item.createdAt);
+    const hash = hashReplyText(item.text);
+    if (!Number.isFinite(ms)) {
+      resolved.set(item.id, item);
+      continue;
+    }
+    let floor = Infinity;
+    for (let i = legacyReceipts.length - 1; i >= 0; i--) {
+      const r = legacyReceipts[i];
+      if (r.messageHash !== hash) continue;
+      const from = r.createdAtMs;
+      const to = r.draftId ? Infinity : r.createdAtMs + DISPATCH_MATCH_MS;
+      if (from <= ms && to >= Math.min(ms, floor)) floor = Math.min(floor, from);
+    }
+    if (!Number.isFinite(floor)) {
+      resolved.set(item.id, item);
+      continue;
+    }
+    pending.push({ item, ms, floor });
+  }
+
+  if (pending.length) {
+    // Walk newest-first so nearby echoes reuse already-fetched 40-row history batches even when their
+    // individual receipt windows do not overlap, then match non-failed segments in written order.
+    pending.sort((a, b) => inOrder(b.item, a.item));
+    const segments: { history: ThreadMessageItem[]; items: ThreadMessageItem[]; failed: boolean; reachedStart: boolean }[] = [];
+    for (const entry of pending) {
+      let seg = segments.at(-1);
+      if (!seg || seg.failed || inOrder(entry.item, seg.history[0]) < 0) {
+        seg = { history: [entry.item], items: [entry.item], failed: false, reachedStart: false };
+        segments.push(seg);
+      } else {
+        seg.items.push(entry.item);
+      }
+      while (!seg.failed && !seg.reachedStart && Date.parse(seg.history[0].createdAt) >= entry.floor) {
+        const { createdAt, id } = seg.history[0];
+        const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
+        if (!batch || batch.partial) missing();
+        if (!batch || batch.messages.some((m) => m.id === id)) {
+          seg.failed = true;
+          break;
+        }
+        seg.history.unshift(...batch.messages);
+        if (batch.messages.length < 40) seg.reachedStart = true;
+      }
+    }
+    const orderedSegments = segments.reverse();
+    const okHistory: ThreadMessageItem[] = [];
+    const seen = new Set<string>();
+    for (const seg of orderedSegments) {
+      if (seg.failed) continue;
+      for (const m of seg.history) {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          okHistory.push(m);
+        }
+      }
+    }
+    okHistory.sort(inOrder);
+    const byId = new Map(markOperatorMessages(okHistory, receipts).map((m) => [m.id, m]));
+    for (const seg of orderedSegments) {
+      if (seg.failed) {
+        for (const item of seg.items) resolved.set(item.id, markOperatorMessages([item], exactReceipts)[0]);
+        continue;
+      }
+      for (const item of seg.items) {
+        const matched = byId.get(item.id);
+        resolved.set(
+          item.id,
+          matched
+            ? {
+                ...item,
+                ...(matched.sentByOperator ? { sentByOperator: true } : {}),
+                ...(matched.dispatchedCardId !== undefined ? { dispatchedCardId: matched.dispatchedCardId } : {}),
+                ...(matched.dispatchedAskMessageId !== undefined ? { dispatchedAskMessageId: matched.dispatchedAskMessageId } : {}),
+                ...(matched.dispatchedRequestId !== undefined ? { dispatchedRequestId: matched.dispatchedRequestId } : {}),
+              }
+            : markOperatorMessages([item], exactReceipts)[0]
+        );
+      }
+    }
+  }
+
+  return held.map((item) => resolved.get(item.id) ?? item);
 }
 
 class ClientRequestStorageError extends Error {}
@@ -4653,20 +4757,31 @@ export async function createApp(opts?: {
     const read = () => getThreadTimelineMessagesWithMeta(config, threadId, MOST_TO_READ);
     const local = await fromHistory(threadId, () => ifAllowed(threadId, read));
     const linked = local ? null : environments.conversation(threadId);
-    const page = local ?? await linked!.page(MOST_TO_READ);
+    const linkedPage = linked ? await linked.forReading(MOST_TO_READ) : null;
+    const page = local ?? linkedPage!;
+    const unknownWritten = linkedPage?.unknownWritten;
+    const receiptAtById = new Map(
+      receipts.filter((r) => r.messageId).map((r) => [r.messageId!, new Date(r.createdAtMs).toISOString()])
+    );
     const named = local ? await attributeTimelinePage(config, threadId, page.messages, MOST_TO_READ, receipts, () => {})
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? await linked.message(askMessageId) : await getThreadSingleMessage(config, threadId, askMessageId);
-    const messages = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const raw = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const messages = [...raw].sort((a, b) =>
+      inOrder({ createdAt: a.writtenAt ?? a.createdAt, id: a.id }, { createdAt: b.writtenAt ?? b.createdAt, id: b.id })
+    );
     const newest = messages.at(-1);
-    const isRunning = Boolean(page.activeRun) && Date.now() - Date.parse(newest?.createdAt ?? '') < STANDS_STILL_MS;
+    const isRunning = Boolean(page.activeRun) && Date.now() - Date.parse(newest ? (newest.writtenAt ?? newest.createdAt) : '') < STANDS_STILL_MS;
     // The agent may still be writing its newest one, and a message that was read is not read again.
     const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
     if (isCut) messages.pop();
     return {
-      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
-        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: createdAt,
+      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
+        id,
+        by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
+        text,
+        at: role === 'user' && unknownWritten?.has(id) ? (receiptAtById.get(id) ?? null) : (writtenAt ?? createdAt),
       })),
       isRunning, isCut,
     };
@@ -4692,12 +4807,18 @@ export async function createApp(opts?: {
     const receipts = store.getRecentDispatchedReplies(null, stored).get(stored) ?? [];
     const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
     const conversation = await fromHistory(threadId, () => sync.conversations.get(threadId, which, async (missing) => {
-      const timeline = await ifAllowed(threadId, () => getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId));
+      const timeline = await ifAllowed(threadId, () =>
+        getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId, { includeHeld: true })
+      );
       if (typeof timeline === 'string') return timeline;
-      const { activeRun, partial, messages } = timeline;
+      const { activeRun, partial, messages, held } = timeline;
       if (partial) missing();
       const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
-      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
+      const restored = await restoreTimelineLinks(config, threadId, attributed, missing);
+      if (!held?.length) return { messages: restored, activeRun };
+      const attributedHeld = await attributeHeldMessages(config, threadId, held, receipts, missing);
+      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missing);
+      return { messages: restored, held: restoredHeld, activeRun };
     }));
     reply.header('Cache-Control', 'private, no-store');
     if (conversation) return { ok: true, threadId, ...conversation };
@@ -6309,6 +6430,7 @@ export async function createApp(opts?: {
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
     outgoing.stop();
+    push.stop?.();
     answers.close();
     asks.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
@@ -6331,7 +6453,7 @@ export async function createApp(opts?: {
   app.addHook('onClose', async () => {
     automation.close();
     await scheduledRun;
-    await outgoing.settled();
+    await Promise.all([outgoing.settled(), push.settled?.()]);
     await sync.close();
     await connectorRuntime.signIn.sessions.close();
     voice.close();
