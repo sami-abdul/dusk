@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it } from 'vitest';
 import { putOffWords } from '@dusk/shared/decisions';
 import { numberedAnswers, withTypedAnswers } from '../answers/numbered.js';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp, parseClosingBlock } from '../collectors/t3.js';
@@ -6,6 +7,9 @@ import { personToday } from '../person-time.js';
 import { heldUntil, validateAndComposeDecisions, wordsAskOnceMore, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
+import { anotherMachine, cleanUp, database, DONE, dusk, listed, ownHistory, said } from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
 
 // A Dusk on another computer reads the same thread and has no record of what this one sent. There the words alone
 // say whether a question is answered, so whoever changes them here has to know that they are still understood.
@@ -293,5 +297,170 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
     }
     expect(classifyDefaultAction('Pick 1', '1. Delete the production database\n2. Keep it').reversible).toBe(false);
     expect(classifyDefaultAction('Pick 2', '1. Delete the production database\n2. Keep it').reversible).toBe(true);
+  });
+
+  it('does not treat descriptive third-person "wait/waiting" in an answer as a deferral, while keeping true deferrals open', async () => {
+    for (const answer of [
+      'Offline mode, because people wait for it.',
+      'Offline mode, because customers are waiting for it.',
+      'Offline mode, because people are still waiting for it.',
+      'Offline mode, users have been waiting on this since October.',
+      'Offline mode, waiting for sync annoys people.',
+      'Offline mode, because it should wait for the network.',
+      'Ship it, the team is waiting for it.',
+      'Fix checkout first, buyers keep waiting on the payment step.',
+      'Fix the worker waiting for a lock.',
+      'Retry the jobs waiting on the queue.',
+      'Tell customers to wait for v2.',
+      'Tell customers to wait for v2.1.',
+      'Fix checkout, customers have to wait on the spinner.',
+      'Blue. People are waiting for it.',
+      'Ship v2.1, because people wait for it.',
+      'Ship v2.1. People are waiting for it.',
+      'Use the zero-wait queue.',
+    ]) {
+      expect(isGeneralFollowUp(answer), `answer should close: ${answer}`).toBe(false);
+    }
+
+    for (const deferral of [
+      'Wait.',
+      'Wait a bit.',
+      'Wait for me.',
+      'Wait for my approval.',
+      'Please wait for my decision.',
+      'Currently waiting for approval.',
+      'The team is waiting on Dana.',
+      'I need you to wait for Dana.',
+      'Let me wait for Dana.',
+      "I'd say wait for Dana.",
+      'We should probably wait for the audit.',
+      'This will have to wait for legal.',
+      'This one can wait for now.',
+      "It's better to wait for legal.",
+      "I'll be waiting for the contract.",
+      'Oh wait a minute',
+      'Hmm… wait for me.',
+      'Thanks for the list\nWait for Dana',
+      'please, wait',
+      'hold on, wait until Tuesday',
+      'actually, wait',
+      '   wait a minute',
+      'still waiting on finance',
+      "let's wait on that",
+      'better wait',
+      'Offline mode, wait for Dana.',
+      'Offline mode, we should wait for legal.',
+      "Offline mode, because I'm waiting on Dana.",
+      'Offline mode, because this can wait for now.',
+      'Offline mode, because people wait for it. Wait.',
+      'Offline mode, because people wait for it. I will wait.',
+      'Tell customers to wait for v2. Wait.',
+      'Blue, wait until tomorrow.',
+      'Yes, wait until tomorrow.',
+      'I will wait for approval.',
+      'I will wait for the team before choosing Paper.',
+      'We are still waiting on legal.',
+      'Still waiting for confirmation.',
+      'Keep waiting.',
+      'Will wait for Bob.',
+      'This can wait until Monday.',
+      'Can you wait for my review?',
+      'Hold on and wait for me.',
+      'Need to wait on finance.',
+      'Waiting on Sarah.',
+      "I'm blocked, the team is waiting on the client.",
+      "We're blocked because the team is waiting on feedback.",
+      "Can't decide yet, the team is waiting on the vendor.",
+      "I'm undecided because the team is waiting on feedback.",
+      "Don't know, the team is waiting on the client.",
+      'Nothing yet, the team is waiting on the client.',
+      "I'll check, the team is waiting on the numbers.",
+      'Blocked because the team is waiting on feedback.',
+      "Don't deploy because it has to wait for the vendor.",
+      'Offline mode, because it can wait for next week.',
+      'Offline mode, because the team is waiting on dana.',
+      "I'm blocked because the team is waiting on QA.",
+      'Stuck, the team is waiting for it.',
+      'Hard to say, people are waiting for it.',
+      'Quick update, the team is waiting for it.',
+      'No word yet, the team is waiting for it.',
+      "I'm blocked, the team is waiting for it.",
+      'Offline mode, because the team should wait for it.',
+      'Offline mode, because it can wait for the network.',
+      'Offline mode, waiting for approval annoys people.',
+      'Fix the task waiting on dana.',
+      'Tell the team to wait for dana.',
+      "We aren't sure, the team is waiting for it.",
+      "We aren't ready yet, because it should wait for sync.",
+      "It isn't ready yet, because it should wait for the network.",
+      "I haven't checked yet, the team is waiting for it.",
+      "Dana hasn't replied yet, the team is waiting for it.",
+      'Dana has not replied yet, the team is waiting for it.',
+      'We should check first, the team is waiting for it.',
+      'Still working on it, the team is waiting for it.',
+      'Still reviewing, the team is waiting for it.',
+      'Awaiting approval, the team is waiting for it.',
+      'Postpone this, because it should wait for sync.',
+      'Delay this, because it should wait for sync.',
+      'Just a sec, the team is waiting for it.',
+      'Let us check first, the team is waiting for it.',
+      "Offline mode, because people are waiting for it already but I'm undecided.",
+      "Offline mode, waiting for the network is why we can't ship yet.",
+      "Offline mode, because people wait for it. We aren't ready yet.",
+      "Tell customers to wait for v2, I'm undecided.",
+      `${'*'.repeat(4000)}, because people wait for it.`,
+      `Blocked ${'*'.repeat(4000)}x, because people wait for it.`,
+    ]) {
+      expect(isGeneralFollowUp(deferral), `deferral should keep open: ${deferral}`).toBe(true);
+    }
+
+    const dotStart = performance.now();
+    expect(isGeneralFollowUp(`Tell customers to wait for v1${'.'.repeat(50_000)}x`)).toBe(true);
+    expect(performance.now() - dotStart).toBeLessThan(500);
+
+    // End-to-end: answering a single-question Default: none card over the paired link while the
+    // local reader is broken closes the card immediately and keeps it closed after DONE + recovery.
+    const askText = [
+      'I have the layout ready, and I cannot tell which one you want people to remember.',
+      '',
+      'NEEDS YOU',
+      'Needs operator: What is the one thing the January newsletter should announce?',
+      'Default: none',
+    ].join('\n');
+    const replyText = 'Offline mode, because people wait for it.';
+    const t3 = await anotherMachine('studio', 'Studio');
+    t3.hold(listed('news', 'January newsletter'), [said('ask-1', 'assistant', askText, 1)]);
+    const own = ownHistory('studio');
+    own.hold(listed('news', 'January newsletter'), [said('ask-1', 'assistant', askText, 1)]);
+    const app = await dusk(t3, database(), { ...own.config, t3EnvironmentId: 'studio' });
+    await app.shows('January newsletter');
+    await app.sync.syncNow();
+
+    // Break the local reader so Dusk hands the card to the paired link, then answer with markDone: true.
+    own.breaks();
+    await app.environments.checkLocal();
+    const beforeCard = (await app.board())['January newsletter'];
+    expect(beforeCard.status).toBe('open');
+    const res = await app.call('POST', `/cards/${encodeURIComponent(beforeCard.id)}/reply`, {
+      message: replyText,
+      markDone: true,
+      expectedAskMessageId: beforeCard.askMessageId,
+      clientRequestId: randomUUID(),
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.keptOpen).toBe(false);
+    expect((await app.board())['January newsletter'].status).toBe('done');
+
+    // Agent replies DONE and local reader recovers: the card stays closed.
+    const afterMessages = [
+      said('ask-1', 'assistant', askText, 1),
+      said('user-1', 'user', replyText, 2),
+      said('done-1', 'assistant', DONE, 3),
+    ];
+    t3.hold(listed('news', 'January newsletter'), afterMessages);
+    own.hold(listed('news', 'January newsletter'), afterMessages);
+    own.works();
+    await app.sync.syncNow();
+    expect((await app.board())['January newsletter'].status).toBe('done');
   });
 });
