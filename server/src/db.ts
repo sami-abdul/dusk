@@ -30,7 +30,7 @@ import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
 import { AskReadings } from './asks/readings.js';
-import { contactCompatible, findDraftForMessage, readDraftId } from './comms/message-for-person.js';
+import { findDraftForMessage } from './comms/message-for-person.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -1058,7 +1058,17 @@ export class Store {
       .run({ cutoff });
     this.answers.prune(retentionDays);
     this.asksRead.prune(retentionDays);
-    this.db.prepare('DELETE FROM dismissed_read_drafts WHERE archived_at < ?').run(cutoff);
+    this.db
+      .prepare(
+        `DELETE FROM dismissed_read_drafts
+         WHERE archived_at < ?
+           AND NOT EXISTS (
+             SELECT 1 FROM comms_items c
+             JOIN cards k ON k.thread_id = c.thread_id
+             WHERE c.id = dismissed_read_drafts.id AND k.status IN ('open', 'snoozed')
+           )`
+      )
+      .run(cutoff);
     // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }
@@ -1288,6 +1298,11 @@ export class Store {
   isReadDraftArchivedByOperator(draftId: string): boolean {
     if (!draftId.startsWith(READ_DRAFT_PREFIX)) return false;
     return Boolean(this.db.prepare('SELECT 1 FROM dismissed_read_drafts WHERE id = ?').get(draftId));
+  }
+
+  /** Whether this draft is currently tucked away for a paired machine that is turned off. */
+  isDraftAway(draftId: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM away_drafts WHERE id = ?').get(draftId));
   }
 
   /**
@@ -2696,6 +2711,9 @@ export class Store {
       `SELECT * FROM cards WHERE thread_id = ? AND workspace = ? AND status IN ('open', 'snoozed')`
     ).all(item.threadId, item.workspace);
     const threadDrafts = this.threadDrafts(item.threadId);
+    const matchableDrafts = threadDrafts.map((d) =>
+      d.id === item.id && d.state === 'approved' ? { ...d, state: 'pending_review' as const } : d
+    );
     const nowIso = resolvedAt ?? new Date().toISOString();
     let changed = false;
     const closedCardIds: string[] = [];
@@ -2706,12 +2724,7 @@ export class Store {
       const matchesBrought = (brought: NonNullable<InboxCard['items'][number]['reading']>['brings'][number]): boolean => {
         if (brought.what !== 'message') return false;
         if (brought.draftId) return brought.draftId === item.id;
-        if (card.threadId && item.id === readDraftId(card.threadId, card.askMessageId ?? null, brought)) return true;
-        if (item.sourceMessageId && brought.messageId !== item.sourceMessageId) return false;
-        return (
-          (sameWords(item.fullText, brought.text) || sameStart(item.fullText, brought.text)) &&
-          contactCompatible(item.contact, brought.to)
-        );
+        return card.threadId ? findDraftForMessage(card, brought, matchableDrafts)?.id === item.id : false;
       };
       const matched: number[] = [];
       for (let i = 0; i < card.items.length; i += 1) {

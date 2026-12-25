@@ -203,9 +203,14 @@ export function contactCompatible(draftContact: string, to: string | null): bool
   return Boolean(toGiven && draftSingle && toGiven === draftSingle);
 }
 
+const withoutHidden = (value: string): string => value.replace(/[\u00ad\u200b\u202a-\u202e\u2060-\u2069\ufeff]/g, '');
+
 /** Whether a Comms draft holds the same text as a brought message. */
-const textMatches = (draftText: string, messageText: string): boolean =>
-  sameWords(draftText, messageText) || sameStart(draftText, messageText);
+const textMatches = (draftText: string, messageText: string): boolean => {
+  const a = withoutHidden(draftText);
+  const b = withoutHidden(messageText);
+  return sameWords(a, b) || sameStart(a, b);
+};
 
 /**
  * Whether an already-approved draft belongs to an earlier ask rather than this newer card asking again.
@@ -254,7 +259,10 @@ export function findDraftForMessage(
   const legacy = threadDrafts.filter((d) => !d.id.startsWith(READ_DRAFT_PREFIX) && !d.sourceMessageId);
   return (
     legacy.find(
-      (d) => !isApprovedForEarlierAsk(d, card) && textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to)
+      (d) =>
+        !isApprovedForEarlierAsk(d, card) &&
+        sameWords(withoutHidden(d.fullText), withoutHidden(message.text)) &&
+        contactCompatible(d.contact, message.to)
     ) ?? null
   );
 }
@@ -331,15 +339,18 @@ export function syncBroughtDrafts(
         const existing = findDraftForMessage(card, brought, threadDraftsOf(card.threadId));
         if (existing) {
           if (existing.id.startsWith(READ_DRAFT_PREFIX)) {
-            if (existing.state === 'archived' && !store.isReadDraftArchivedByOperator(existing.id)) {
-              store.updateCommsState(existing.id, 'pending_review');
-              existing.state = 'pending_review';
+            if (!store.isDraftAway(existing.id)) {
+              if (existing.state === 'archived' && !store.isReadDraftArchivedByOperator(existing.id)) {
+                store.updateCommsState(existing.id, 'pending_review');
+                existing.state = 'pending_review';
+              }
+              activeReadDraftIds.add(existing.id);
             }
-            activeReadDraftIds.add(existing.id);
           }
           continue;
         }
         const id = readDraftId(card.threadId, card.askMessageId ?? null, brought);
+        if (store.isDraftAway(id)) continue;
         const chat = findCommsForMessage(brought.to, brought.via, getPeople(), {
           workspace: card.workspace,
           groupId: card.groupId ?? null,

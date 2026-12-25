@@ -156,6 +156,8 @@ export class SyncEngine {
    * nor one that `notifyTogether` is about to tell of.
    */
   environmentShows?: (card: InboxCard) => boolean;
+  /** Whether a card belongs to an active (non-disabled, non-T3-snoozed) machine/thread, ignoring startup alert batching. */
+  environmentCardShown?: (card: InboxCard) => boolean;
   /** Whether the machine of a card has yet to say how the card stands, since this start or since it is back. */
   environmentAwaits?: (card: InboxCard) => boolean;
   /** Paired machines that must be connected again, as cards that alert. They are not stored. */
@@ -411,9 +413,12 @@ export class SyncEngine {
   /** Keeps plan-read message drafts in Comms in sync with open and snoozed cards. */
   reconcileBroughtDrafts(): void {
     try {
+      const cards = [...this.store.listCards('open'), ...this.store.listCards('snoozed')].filter(
+        (card) => this.environmentCardShown?.(card) ?? true
+      );
       syncBroughtDrafts(
         this.store,
-        [...this.store.listCards('open'), ...this.store.listCards('snoozed')],
+        cards,
         () => this.people.all(new Set()),
         (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined)
       );

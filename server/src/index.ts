@@ -3565,35 +3565,68 @@ export async function createApp(opts?: {
         const hasNoteOrFiles = Boolean(body.note?.trim()) || (body.attachments?.length ?? 0) > 0;
         if (unsentDecisions.length === 0 && !hasNoteOrFiles) {
           // Every pressed item's draft was already confirmed in Comms; settle the card locally without notifying T3 again.
+          const latest = store.getCardById(card.id);
+          if (!latest) return reply.code(404).send({ error: 'Card not found' });
+          if (latest.metadata.t3RuntimeRequest) return rejectNativeDecision(latest);
+          if (!stillShows(latest, card)) {
+            return reply.code(409).send({
+              error: 'This question changed or was closed meanwhile. Look at it again before you send.',
+              dispatchFailedBeforeDelivery: true,
+            });
+          }
+          const validatedNow = extractDecisionProgress(card);
+          const currentNow = extractDecisionProgress(latest);
+          for (const { index } of body.decisions) {
+            if (currentNow.revisions[index] !== validatedNow.revisions[index] && !isPressedAfter(currentNow.items[index], known)) {
+              const stale = staleDecisionError(latest.items[index].itemNumber ?? index + 1, currentNow.items[index]);
+              return reply.code(stale.status).send({ error: stale.error });
+            }
+          }
+          const merged = mergeDecisionProgress(latest, body, currentNow, composed.nextAnsweredDecisions);
           const settleAt = new Date(pressMs).toISOString();
+          const settleNote = composed.message.slice(0, 140);
           const closedBySharedDraft = new Set<string>();
           let resolvedNow = false;
           store.transaction(() => {
-            const latest = store.getCardById(card.id);
-            if (latest && !latest.metadata.t3RuntimeRequest) {
-              store.updateCardMetadata(card.id, {
-                ...latest.metadata,
-                answeredDecisions: composed.nextAnsweredDecisions,
+            store.updateCardMetadata(card.id, {
+              ...latest.metadata,
+              answeredDecisions: merged.nextAnsweredDecisions,
+            });
+            if (merged.allResolved) {
+              store.updateCardStatus(card.id, 'done', {
+                resolutionNote: settleNote,
+                resolvedAt: settleAt,
               });
-              if (composed.allResolved) {
-                store.updateCardStatus(card.id, 'done', {
-                  resolutionNote: composed.message.slice(0, 140),
-                  resolvedAt: settleAt,
-                });
-                resolvedNow = true;
-              }
+              resolvedNow = true;
+            }
+            if (card.threadId && body.clientRequestId) {
+              store.recordDispatchedReply(
+                card.threadId,
+                card.id,
+                hashReplyText(composed.message),
+                settleAt,
+                null,
+                expectedAskMsgId,
+                body.clientRequestId,
+                ids.messageId
+              );
             }
             for (const draft of sentBroughtDrafts) {
               const latestDraft = store.getCommsById(draft.id);
               if (!latestDraft) continue;
               for (const pairedId of store.findPairedOutboundDraftCardIds(latestDraft)) closedBySharedDraft.add(pairedId);
-              store.closeDraftCards(latestDraft, composed.message.slice(0, 140), { resolvedAt: settleAt });
-              for (const otherId of store.settleBroughtDraftOnCards(latestDraft, 'approved_sent', composed.message.slice(0, 140), { resolvedAt: settleAt })) {
+              store.closeDraftCards(latestDraft, settleNote, { resolvedAt: settleAt });
+              for (const otherId of store.settleBroughtDraftOnCards(latestDraft, 'approved_sent', settleNote, { resolvedAt: settleAt })) {
                 closedBySharedDraft.add(otherId);
               }
             }
             store.reconcileWorkstreamsFromOpenCards();
+            if (decideRequestKey) {
+              reserveRequest(decideRequestKey);
+              recordOutcome(decideRequestKey, 'confirmed');
+            }
           });
+          answers.notePress(card, null, composed.message, settleAt, body.decisions.map(({ index }) => index));
           if (source && resolvedNow) environments.answered(source);
           for (const otherId of closedBySharedDraft) {
             if (otherId === card.id) continue;
@@ -3601,6 +3634,13 @@ export async function createApp(opts?: {
             const otherSource = other?.status === 'done' ? linkedSource(other) : null;
             if (otherSource) environments.answered(otherSource);
           }
+          store.recordAudit({
+            action: 'card_decide',
+            targetType: 'card',
+            targetId: card.id,
+            summary: resolvedNow ? sentFrom.decide(card) : `Answered in part: ${card.title}`,
+            detail: composed.message.slice(0, 280),
+          });
           return {
             ok: true,
             allResolved: resolvedNow,
@@ -3610,13 +3650,10 @@ export async function createApp(opts?: {
             snapshot: sync.emitSnapshot(),
           };
         }
-        // Other items or a note still need to go to T3: compose only those for T3 so the already-confirmed draft is not sent twice.
-        if (unsentDecisions.length > 0) {
-          const toSend = validateAndComposeDecisions(card, { ...body, decisions: unsentDecisions }, uploadsDir, known);
-          if (toSend.ok) composed.message = toSend.message;
-        } else if (body.note?.trim()) {
-          composed.message = body.note.trim();
-        }
+        // Other items, a note, or attached files still need to go to T3: compose only those so the confirmed draft is not sent twice.
+        const toSend = validateAndComposeDecisions(card, { ...body, decisions: unsentDecisions }, uploadsDir, known);
+        if (!toSend.ok) return reply.code(toSend.status).send({ error: toSend.error });
+        composed.message = toSend.message;
       }
       const pendingSentDrafts = sentBroughtDrafts.filter((draft) => draft.state !== 'approved');
       if (!arrived && pendingSentDrafts.length > 0) {

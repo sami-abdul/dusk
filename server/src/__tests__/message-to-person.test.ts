@@ -610,6 +610,7 @@ describe('card and Comms two-way sync for a plan-read message', () => {
     expect(studio.state.answers).toHaveLength(0);
 
     // Pressing "I sent it" with the confirmed text settles the item locally with 200 and sends nothing to T3.
+    const reqId = randomUUID();
     const settleRes = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/decide`, {
       decisions: [
         {
@@ -620,7 +621,7 @@ describe('card and Comms two-way sync for a plan-read message', () => {
           expectedPriorAnsweredAt: null,
         },
       ],
-      clientRequestId: randomUUID(),
+      clientRequestId: reqId,
       expectedAskMessageId: card.askMessageId,
     });
     expect(settleRes).toMatchObject({ status: 200, body: { ok: true, messageId: null } });
@@ -630,6 +631,37 @@ describe('card and Comms two-way sync for a plan-read message', () => {
     expect((afterSettle.metadata.answeredDecisions as { items: Record<string, { choice: string }> }).items['0']?.choice).toBe(
       'offered'
     );
+
+    // Retrying the exact same clientRequestId on a single-item card that closed via already-approved settle returns 200.
+    const single = await setupLinkedDusk(false);
+    single.d.store.updateCommsState(single.draftId, 'approved');
+    const singleReqId = randomUUID();
+    const firstTry = await single.d.call('POST', `/cards/${encodeURIComponent(single.card.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'offered', offered: 0, reading: READING.id, expectedPriorAnsweredAt: null }],
+      clientRequestId: singleReqId,
+      expectedAskMessageId: single.card.askMessageId,
+    });
+    expect(firstTry).toMatchObject({ status: 200, body: { ok: true, allResolved: true, messageId: null } });
+    expect(single.d.store.getCardById(single.card.id)?.status).toBe('done');
+    const retryAfterDrop = await single.d.call('POST', `/cards/${encodeURIComponent(single.card.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'offered', offered: 0, reading: READING.id, expectedPriorAnsweredAt: null }],
+      clientRequestId: singleReqId,
+      expectedAskMessageId: single.card.askMessageId,
+    });
+    expect(retryAfterDrop).toMatchObject({ status: 200, body: { ok: true } });
+    expect(single.studio.state.answers).toHaveLength(0);
+
+    // When a note accompanies an already-approved item, only the note goes to T3 (composed via validateAndComposeDecisions).
+    const withNote = await setupLinkedDusk(false);
+    withNote.d.store.updateCommsState(withNote.draftId, 'approved');
+    const noteRes = await withNote.d.call('POST', `/cards/${encodeURIComponent(withNote.card.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'offered', offered: 0, reading: READING.id, expectedPriorAnsweredAt: null }],
+      note: 'Also please check the footer.',
+      clientRequestId: randomUUID(),
+      expectedAskMessageId: withNote.card.askMessageId,
+    });
+    expect(noteRes).toMatchObject({ status: 200, body: { dispatchedMessage: 'Also please check the footer.' } });
+    expect(withNote.studio.state.answers).toHaveLength(1);
   });
 
   it('waits until all brought messages on a single item are confirmed in Comms before settling that item', async () => {
@@ -965,5 +997,40 @@ describe('card and Comms two-way sync for a plan-read message', () => {
     });
     expect(() => d.sync.reconcileBroughtDrafts()).not.toThrow();
     expect(warn).toHaveBeenCalled();
+  });
+
+  it('keeps snoozed operator-archived read drafts across 30-day pruning, ignores unrelated legacy drafts, and keeps away machine drafts out of Comms', async () => {
+    const { d, card, draftId, msg } = await setupLinkedDusk(false);
+
+    // Archiving an unrelated legacy draft (sourceMessageId: null) in the same thread must NOT close the card.
+    const legacyDraft = makeDraft({
+      id: 'draft_legacy_old',
+      threadId: card.threadId,
+      threadLink: card.threadLink,
+      sourceMessageId: null,
+      contact: 'Nora Stein',
+      fullText: msg.text,
+    });
+    d.store.upsertCommsItem(legacyDraft);
+    const archLegacy = await d.call('POST', `/comms/${encodeURIComponent(legacyDraft.id)}/confirm`, { action: 'archive' });
+    expect(archLegacy.status).toBe(200);
+    expect(d.store.getCardById(card.id)?.status).toBe('open');
+
+    // Moving a paired machine's draft to away_drafts keeps it out of comms_items across reconcileBroughtDrafts.
+    expect(d.store.takeDraftsAway('studio')).toBeGreaterThan(0);
+    expect(d.store.getCommsById(draftId)).toBeNull();
+    d.sync.reconcileBroughtDrafts();
+    expect(d.store.getCommsById(draftId)).toBeNull();
+    expect(d.store.bringDraftsBack('studio')).toBeGreaterThan(0);
+    expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
+
+    // An operator-archived draft_read_ on a card snoozed for >30 days is NOT pruned or revived by sync.
+    d.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: new Date(Date.now() + 45 * 86_400_000).toISOString() });
+    d.store.updateCommsState(draftId, 'archived');
+    d.store.markReadDraftArchivedByOperator(draftId, new Date(Date.now() - 45 * 86_400_000).toISOString());
+    d.store.pruneOldResolvedCards(30);
+    expect(d.store.isReadDraftArchivedByOperator(draftId)).toBe(true);
+    d.sync.reconcileBroughtDrafts();
+    expect(d.store.getCommsById(draftId)?.state).toBe('archived');
   });
 });

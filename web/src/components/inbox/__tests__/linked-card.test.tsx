@@ -298,6 +298,8 @@ describe('the card of a paired machine', () => {
       const html = page(card, [readDraft]);
       expect(html).toContain('data-decision-panel');
       expect(html).not.toMatch(/data-draft-editor|data-draft-confirm/);
+      // The ask bubble strips the formatted draft block because DecisionPanel already shows it.
+      expect(askOf(html)[0]).not.toContain('Draft for Dana Reyes');
 
       // When a multi-draft outbound_draft card brings only the first draft in its reading, the second still renders its confirm box.
       const secondDraft = draftItem({ id: 'draft_omar_other', contact: 'Omar Lindt', threadId: '@studio/colours', text: 'Hi Omar, shipping is booked.' });

@@ -550,17 +550,23 @@ export function CardDetail({
   const firstOnItsWay = starting !== undefined && starting.id === request?.press;
   const chat = useMemo(() => {
     const messages = timeline.messages.filter((message) => message.id !== answerId);
+    const shownDrafts = [
+      ...(listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : []),
+      ...(broughtOnCard
+        ? ask.items.flatMap((item) => item.reading?.brings.filter((b) => b.what === 'message').map((b) => b.text) ?? [])
+        : []),
+    ];
     const talk = asksNothing(card) ? messages.map(toChatMessage) : buildCardChat(asked, messages, {
       askFullText,
       draftText: isDraftCard && !listed ? draftText : null,
-      shownDrafts: listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
+      shownDrafts,
       linked,
       listed: showDecisions,
       inT3,
       from: card.threadId ? undefined : cardSource(card),
     });
     return request || asksNothing(card) ? withCard(card, talk, !firstOnItsWay && (messages.length === 0 || earlier === 'none')) : talk;
-  }, [card, asked, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]);
+  }, [card, asked, ask, broughtOnCard, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]);
   const shownMessages = useMemo(
     () => (request ? [...timeline.messages, { id: request.messageId }] : timeline.messages),
     [request, timeline.messages]
