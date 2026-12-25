@@ -15,14 +15,15 @@ import { brought, broughtThread, dismissed, restored, say, sayOf } from './chang
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
 import { claimsHiddenWork } from './hidden.js';
-import { joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
-import { endsOf } from './lay.js';
+import { isTracker, joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
+import { endsOf, type Laid } from './lay.js';
 import { plainKey } from './names.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
 import { placing } from './said.js';
-import { picks, type PlaceShare } from './shares.js';
+import { holdTasks, type PlaceShare } from './shares.js';
+import { atOnce } from './slices.js';
 import { detailOf, looseOf, placeIdOf, refsOf, showRows, type Asked } from './shown.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
 import { nextOf, type Now } from './standing.js';
@@ -291,14 +292,25 @@ function leadsBack(kept: readonly KeptWorkstream[], sourceId: string, targetId: 
 
 const groupOfKept = (one: KeptWorkstream) => one.given?.group ?? one.shown?.groupId ?? one.group;
 
-function revertOneMove(
+/** Whether `move.slices` restores an exclusive claim on its visible source(s), so nothing can leak back into a hidden group. */
+const hasExclusiveSlice = (move: MovedItemRevert): boolean => move.slices.some((slice) => Boolean(
+  slice.brought?.length
+  || slice.broughtThreads?.length
+  || slice.ownThread
+  || slice.ownPlaces?.some((place) => isTracker(place) && place.part?.by !== 'chosen' && !place.given),
+));
+
+interface AppliedMove {
+  move: MovedItemRevert;
+  movedPlace: (PlaceShare & { from?: string[] }) | undefined;
+  fromIds: string[];
+}
+
+function applyOneMoveRevert(
   kept: readonly KeptWorkstream[],
   move: MovedItemRevert,
   hidden: ReadonlySet<string>,
-  sight: Stand['sight'],
-  list: Stand['list'],
-  groups: readonly StoredGroup[],
-): readonly KeptWorkstream[] | string {
+): { kept: readonly KeptWorkstream[]; applied: AppliedMove } | string {
   const target = kept.find(({ id }) => id === move.targetId);
   if (!target) return 'It was moved elsewhere since.';
   if (target.given?.dismissed) return 'The workstream it moved to was dismissed since.';
@@ -322,6 +334,11 @@ function revertOneMove(
   const movedPlace = move.kind === 'place'
     ? (target.given?.brought ?? []).find((place) => placeKey(place) === move.placeKey && (!move.taskId || place.tasks?.includes(move.taskId)))
     : undefined;
+  const fromIds = move.kind === 'place'
+    ? (target.given?.brought ?? [])
+      .filter((place) => placeKey(place) === move.placeKey && (!move.taskId || place.tasks?.includes(move.taskId)))
+      .flatMap((place) => place.from ?? [])
+    : (target.given?.broughtThreads ?? []).filter((item) => item.ref === move.ref).flatMap((item) => item.from ?? []);
   const byWorkstream = new Map(move.slices.map((slice) => [slice.workstreamId, slice]));
   const nextKept = kept.map((one) => {
     let next = one;
@@ -359,23 +376,45 @@ function revertOneMove(
       ...(own !== next.given?.own && { own }),
     });
   });
-  if (hidden.size > 0 && !move.slices.length) {
-    const fromIds = move.kind === 'place'
-      ? (target.given?.brought ?? [])
-        .filter((place) => placeKey(place) === move.placeKey && (!move.taskId || place.tasks?.includes(move.taskId)))
-        .flatMap((place) => place.from ?? [])
-      : (target.given?.broughtThreads ?? []).filter((item) => item.ref === move.ref).flatMap((item) => item.from ?? []);
+  return { kept: nextKept, applied: { move, movedPlace, fromIds } };
+}
+
+/** Verifies once on the true post-undo `finalKept` that no non-exclusive move lands in a hidden group. */
+function checkPostUndoHidden(
+  finalKept: readonly KeptWorkstream[],
+  preKept: readonly KeptWorkstream[],
+  moves: readonly AppliedMove[],
+  hidden: ReadonlySet<string>,
+  sight: Stand['sight'],
+  list: Stand['list'],
+  groups: readonly StoredGroup[],
+): string | null {
+  if (!hidden.size) return null;
+  const toCheck = moves.filter(({ move }) => !hasExclusiveSlice(move));
+  if (!toCheck.length) return null;
+  const endOf = endsOf(preKept);
+  for (const { fromIds } of toCheck) {
     for (const fromId of fromIds) {
-      const source = kept.find(({ id }) => id === fromId);
+      const source = preKept.find(({ id }) => id === fromId);
       if (!source) continue;
       const destination = source.given?.dismissed?.why === 'duplicate' ? endOf(source) : source;
       if (hidden.has(groupOfKept(destination)) || Boolean(destination.given?.dismissed?.group && hidden.has(destination.given.dismissed.group))) {
         return 'The workstream it came from is in a hidden group.';
       }
     }
-    if (!sight) return 'Still loading your work list. Try again in a moment.';
-    const after = placing(sight, { kept: nextKept, groups });
-    const allLaid = [...after.overlay.listed, ...after.overlay.hidden];
+  }
+  if (!sight) return 'Still loading your work list. Try again in a moment.';
+  const after = placing(sight, { kept: finalKept, groups });
+  const allLaid = [...after.overlay.listed, ...after.overlay.hidden];
+  let taskHolders: Map<string, { laid: Laid }[]> | null = null;
+  const holdersOfTasks = () => {
+    if (!taskHolders) {
+      const holders = allLaid.flatMap((laid) => laid.parts.map((part) => ({ ...part, laid })));
+      taskHolders = atOnce(holdTasks(sight.work, holders));
+    }
+    return taskHolders;
+  };
+  for (const { move, movedPlace } of toCheck) {
     if (move.kind === 'thread') {
       const landedHead = after.heads.get(move.ref);
       if (landedHead && hidden.has(landedHead)) return 'The group it came from is hidden.';
@@ -394,8 +433,9 @@ function revertOneMove(
     } else if (move.taskId) {
       const task = sight.work.tasks.get(move.taskId);
       const barePlace = task?.place ?? movedPlace?.id ?? move.placeKey;
-      const landedRows = allLaid.filter((laid) =>
-        after.things.get(laid)!.places.some((place) => (task ? place.id === task.place && picks(place, task) : place.id === barePlace && !place.part)));
+      const landedRows = task
+        ? [...new Set((holdersOfTasks().get(task.id) ?? []).map(({ laid }) => laid))]
+        : allLaid.filter((laid) => after.things.get(laid)!.places.some((place) => place.id === barePlace && !place.part));
       if (landedRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
       if (!landedRows.length) {
         const home = after.homes.get(barePlace) ?? list?.rest;
@@ -403,9 +443,13 @@ function revertOneMove(
       }
     } else {
       const barePlace = movedPlace?.id ?? move.placeKey;
-      const landedRows = allLaid.filter((laid) =>
-        after.things.get(laid)!.places.some((place) => placeKey(place) === move.placeKey
-          || (place.part?.by !== 'chosen' && place.id === barePlace && (!movedPlace?.part || !place.part))));
+      const exactRows = allLaid.filter((laid) =>
+        after.things.get(laid)!.places.some((place) => placeKey(place) === move.placeKey));
+      const landedRows = exactRows.length
+        ? exactRows
+        : movedPlace?.part
+          ? allLaid.filter((laid) => after.things.get(laid)!.places.some((place) => place.id === barePlace && !place.part))
+          : [];
       if (landedRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
       if (!landedRows.length) {
         const home = after.homes.get(barePlace) ?? list?.rest;
@@ -413,7 +457,7 @@ function revertOneMove(
       }
     }
   }
-  return nextKept;
+  return null;
 }
 
 /** What the person asked for cannot be done as things are. Nothing of it is kept. */
@@ -897,11 +941,15 @@ export class FoundWorkstreams {
         const hidden = this.saved.hiddenGroups();
         const groups = this.saved.groups();
         let next: readonly KeptWorkstream[] = kept;
+        const applied: AppliedMove[] = [];
         for (const move of [...edit.moves].reverse()) {
-          const out = revertOneMove(next, move, hidden, this.finder.now.sight, this.finder.now.list, groups);
+          const out = applyOneMoveRevert(next, move, hidden);
           if (typeof out === 'string') { problem = out; return; }
-          next = out;
+          next = out.kept;
+          applied.push(out.applied);
         }
+        const hiddenProblem = checkPostUndoHidden(next, kept, applied, hidden, this.finder.now.sight, this.finder.now.list, groups);
+        if (hiddenProblem) { problem = hiddenProblem; return; }
         if (!checkStamp()) return;
         updateKept(next);
       } else if (edit.kind === 'new_workstream') {
@@ -926,17 +974,22 @@ export class FoundWorkstreams {
         const hidden = this.saved.hiddenGroups();
         const groups = this.saved.groups();
         let next: readonly KeptWorkstream[] = kept;
+        const applied: AppliedMove[] = [];
         for (const move of [...edit.moves].reverse()) {
-          const out = revertOneMove(next, move, hidden, this.finder.now.sight, this.finder.now.list, groups);
+          const out = applyOneMoveRevert(next, move, hidden);
           if (typeof out === 'string') { problem = out; return; }
-          next = out;
+          next = out.kept;
+          applied.push(out.applied);
         }
+        const finalKept = next.filter(({ id }) => id !== edit.id);
+        const hiddenProblem = checkPostUndoHidden(finalKept, kept, applied, hidden, this.finder.now.sight, this.finder.now.list, groups);
+        if (hiddenProblem) { problem = hiddenProblem; return; }
         if (!checkStamp()) return;
         if (edit.refBaseline !== undefined && this.saved.versionOf(`ws:${edit.id}:refs`) !== edit.refBaseline) {
           problem = 'Other workstream changes happened since, so this stays as it is.';
           return;
         }
-        updateKept(next.filter(({ id }) => id !== edit.id));
+        updateKept(finalKept);
       } else if (edit.kind === 'new_group') {
         const used = this.workstreams().some(({ groupId }) => groupId === edit.id)
           || this.dismissed().some(({ groupId }) => groupId === edit.id)
