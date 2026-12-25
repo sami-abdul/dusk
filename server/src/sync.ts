@@ -65,7 +65,7 @@ import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
-import { isDecisionItemSensitive } from './services/decisions.js';
+import { isDecisionItemSensitive, withSecondPresses, wordsAskOnceMore } from './services/decisions.js';
 import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
@@ -539,7 +539,15 @@ export class SyncEngine {
     const shown = {
       ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
     };
-    return shown.items.length === 0 ? shown : { ...shown, items: shown.items.map((item) => ({ ...item, sensitive: isDecisionItemSensitive(item) })) };
+    // The page asks for a second press exactly where the server wants one.
+    return shown.items.length === 0 ? shown : {
+      ...shown,
+      items: shown.items.map((item) => ({
+        ...item,
+        sensitive: isDecisionItemSensitive(item),
+        ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item) }),
+      })),
+    };
   }
 
   /** Says that what the app shows may have changed. Nothing is built here: nobody may be looking. */

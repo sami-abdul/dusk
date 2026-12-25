@@ -1,3 +1,5 @@
+import type { AskItem } from '@dusk/shared';
+import { askedWords } from '@dusk/shared/decisions';
 import { formatReplyContextSummary } from '@dusk/shared/reply-context';
 import { describe, expect, it } from 'vitest';
 import type { OpenAsk } from '../answers/reader.js';
@@ -83,6 +85,15 @@ describe('A line above an answer that does not say from which card it came', () 
     const asks = [asked('older', 10, BANK, whole?.('first') ?? first), newer(COLOUR, second)];
     expect(meant(quoting(quote, '2. Move to Tuesday next week.'), asks)).toEqual({ older: 'none, kept', newer: 'none' });
     expect(meant(quoting(quote, '2. Done.'), asks)).toEqual({ older: 'none', newer: 'none' });
+  });
+
+  it('may mean an item that a plan read, in the words of the agent and not in the sentence of the plan', () => {
+    const quote = 'Tell me "browser" or "email" for the reviews, and whether customers may see the new page before the release goes out.';
+    const { at, ask } = newer('Where should the reviews go?', COLOUR);
+    const read: AskedAt = { at, ask: { ...ask, items: ask.items.map((item, index) => (index ? item : { ...item, reading: { quote } as AskItem })) } };
+    const line = formatReplyContextSummary(askedWords(read.ask.items[0]));
+    expect(line).toMatch(/^Tell me 'browser' or 'email' for the reviews, .*\.\.\.$/);
+    for (const words of WORDS) expect(meant(quoting(line, words), [OLDER, read])).toEqual({ older: 'none', newer: kept(words) });
   });
 });
 

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { askedWords } from '@dusk/shared/decisions';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { movesAway } from '@dusk/shared/moves';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
@@ -731,8 +732,8 @@ export function isGeneralFollowUp(message: string): boolean {
     return true;
   }
   const unquoted = stripReportedSpeech(text);
-  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card.
-  if (/\bnot\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
+  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card, also with the day in it.
+  if (/\bnot\s+now(?:,\s+i\s+come\s+back\s+to\s+this\s+on\s+[\w ]{5,40})?\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
@@ -5290,7 +5291,8 @@ const rowsOf = (ask: OpenAsk): string => itemsOf(ask).map(({ number, mark }) => 
 
 /** Whether the line above an answer can be about this ask: what it is called, or one of its items, or how one of them begins. */
 function mayMean(line: string, { summary, items }: OpenAsk): boolean {
-  const asked = [summary, ...items.map((item) => item.ask)];
+  // One that a plan read is quoted in the agent's own words
+  const asked = [summary, ...items.flatMap((item) => (item.reading ? [item.ask, askedWords(item)] : item.ask))];
   return asked.some((one) => isQuoteOf(line, one)) || doesHeaderName(line, asked);
 }
 

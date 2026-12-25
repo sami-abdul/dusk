@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { doneAnswerText } from '@dusk/shared/decision-policy';
+import { itemPrefix } from '@dusk/shared/decisions';
 import { movesAway } from '@dusk/shared/moves';
 import type { NeedsOperatorItem } from '../types.js';
 import { draftWentOut, numberedAnswers, onlyAnswer } from './numbered.js';
+import { itemsOf } from './question.js';
 
 const item = (ask: string, defaultAction = ''): NeedsOperatorItem =>
   ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
@@ -73,6 +75,18 @@ describe('Lines with the numbers of the items', () => {
     expect(read(`1. blue\n${defers}`)).toBeNull();
   });
 
+  it('takes "Not now" with a day for a move to that day, which nobody has to read', () => {
+    const at = '2026-12-24T18:11:00.000Z';
+    const until = 'Not now, I come back to this on Tuesday 29 December. Do not act on this yet.';
+    const moved = { words: '', day: '2026-12-29', time: null };
+    expect(numberedAnswers(FIVE, `1. blue\n3. ${until}`, at)).toEqual({ settled: new Map([[0, 'blue']]), moved: new Map([[2, moved]]), leftOpen: [2], held: [2], isWhole: true });
+    // The only thing there is has no number.
+    expect(numberedAnswers(card([item('Sign the lease')]), until, at)).toEqual({ settled: new Map(), moved: new Map([[0, moved]]), leftOpen: [0], held: [0], isWhole: true });
+    expect(numberedAnswers(FIVE, until, at)).toBeNull();
+    // What they typed for the same number counts more.
+    expect(numberedAnswers(FIVE, `3. ${until}\n\n3. Thursday`, at)).toMatchObject({ settled: new Map([[2, 'Thursday']]), moved: new Map() });
+  });
+
   describe('that move their item to another day', () => {
     const at = '2026-12-24T18:11:00.000Z';
     const moved = (text: string, asked = FIVE) => {
@@ -123,6 +137,43 @@ describe('Lines with the numbers of the items', () => {
     const asked = card([{ ...item('Which colour?'), itemNumber: 2 }, { ...item('How many seats?'), itemNumber: 4 }]);
     expect(read('2. blue\n4. 12', asked)).toEqual({ isWhole: true, 1: 'blue', 2: '12' });
     expect(read('1. blue', asked)).toBeNull();
+  });
+
+  it('takes no line for a number that two items have, and does not count them by their place', () => {
+    const asked = card([item('Which colour?'), { ...item('Which finish?'), itemNumber: 3 }, { ...item('How many seats?'), itemNumber: 3 }]);
+    expect(read('1. blue', asked)).toEqual({ isWhole: true, 1: 'blue' });
+    for (const text of ['3. matt', '2. matt', '1. blue\n3. matt']) expect(read(text, asked)).toBeNull();
+  });
+
+  const readAs = (ask: string, number: number | null, more: object = {}) => ({ ...item(ask), reading: {
+    kind: 'ask' as const, number, oneOfSeveral: true, about: '', quote: ask, open: true, answers: [], default: null, brings: [], missing: null, priority: 'normal' as const, ...more,
+  } });
+
+  it('goes by the words of the agent where an answer names its item by them, as it goes out for one without a number of its own', () => {
+    const [COLOUR, DAY] = ['Which "main" colour should the hall get, now that the old paint is off and the new one is on its way to the shop?', 'Which day for the workshop?'];
+    const there = [readAs('The colour of the hall', null, { quote: COLOUR }), readAs('The day', null, { quote: DAY }), readAs('The seats', 3, { sharesNumber: true, quote: 'How many?', nth: 2 })];
+    const names = there.map((one, index) => itemPrefix(one, index, true));
+    expect(names[0]).toMatch(/^On “Which 'main' colour should the hall get, .*\.\.\.”: $/);
+    expect(names.slice(1)).toEqual(['On “Which day for the workshop?”: ', '3, “How many?” (2): ']);
+    const text = `${names[0]}Not now, I come back to this on Tuesday 29 December. Do not act on this yet.\n${names[1]}Tuesday\n${names[2]}12`;
+    const at = '2026-12-24T18:11:00.000Z';
+    const said = { settled: new Map([[1, 'Tuesday'], [2, '12']]), moved: new Map([[0, { words: '', day: '2026-12-29', time: null }]]), leftOpen: [0], held: [0], isWhole: true };
+    expect(numberedAnswers(card(there), text, at)).toEqual(said);
+    // The rules read the same words on a computer without a plan.
+    const rules = card([item(COLOUR), item(DAY), { ...item('How many?'), itemNumber: 3 }]);
+    expect(numberedAnswers(rules, text, at)).toEqual(said);
+    // Nobody can tell which of two it is for, or it is for none here.
+    for (const items of [[item(DAY), item(DAY)], [item(COLOUR), item('Which finish?')], [item(DAY.toUpperCase())]]) expect(numberedAnswers(card(items), `${names[1]}Tuesday`, at)).toBeNull();
+    expect(numberedAnswers(card([{ ...item('How many?'), itemNumber: 2 }, item(DAY)]), `${names[2]}12`, at)).toBeNull();
+  });
+
+  it('goes by the numbers in the message where a plan has read it, also when an item has none there', () => {
+    const asked = card([readAs('Which finish?', 2), readAs('How many seats?', 3)]);
+    expect(read('2. matt\n3. 12', asked)).toEqual({ isWhole: true, 1: 'matt', 2: '12' });
+    expect(read('1. matt', asked)).toBeNull();
+    expect(read('1. matt', card([readAs('Which finish?', null), readAs('How many seats?', 3)]))).toBeNull();
+    expect(itemsOf(asked).map(({ number }) => number)).toEqual([2, 3]);
+    expect(itemsOf(card([readAs('Which finish?', null), readAs('How many seats?', 1)])).map(({ number, shown }) => [number, shown])).toEqual([[1, null], [2, 1]]);
   });
 });
 
