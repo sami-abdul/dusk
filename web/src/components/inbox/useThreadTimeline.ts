@@ -19,6 +19,8 @@ const LONGEST_WAIT_MS = 30_000;
 const ROOM_FOR_NEW = 8;
 
 interface CachedTimeline {
+  written: ThreadMessageItem[];
+  held: ThreadMessageItem[];
   messages: ThreadMessageItem[];
   activeRun: ActiveRunInfo | null;
   exhausted: boolean;
@@ -33,8 +35,44 @@ export function clearThreadTimelineCache(): void {
 
 export type TimelineState = 'idle' | 'loading' | 'ready' | 'error';
 
-function isEarlier(a: ThreadMessageItem, b: ThreadMessageItem): boolean {
+function isEarlier(a: Pick<ThreadMessageItem, 'createdAt' | 'id'>, b: Pick<ThreadMessageItem, 'createdAt' | 'id'>): boolean {
   return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
+}
+
+/** Where a message stands on screen: when the agent began with it if it waited, otherwise when it was written. */
+const shownAt = (m: Pick<ThreadMessageItem, 'createdAt' | 'begunAt'>): string => m.begunAt ?? m.createdAt;
+
+function compareShown(a: ThreadMessageItem, b: ThreadMessageItem): number {
+  const aAt = shownAt(a);
+  const bAt = shownAt(b);
+  return aAt < bAt ? -1 : aAt > bAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** Orders displayed messages by when the agent began with them and drops doubles by ID. */
+function displayMessages(written: ThreadMessageItem[], held: ThreadMessageItem[]): ThreadMessageItem[] {
+  if (held.length === 0 && !written.some((m) => m.begunAt)) return written;
+  const byId = new Map<string, ThreadMessageItem>();
+  for (const m of held) byId.set(m.id, m);
+  for (const m of written) byId.set(m.id, m);
+  return [...byId.values()].sort(compareShown);
+}
+
+/** Keeps waited messages that belong inside the loaded written window and are not already in `written`. */
+function keepHeld(
+  written: ThreadMessageItem[],
+  candidates: ThreadMessageItem[],
+  hasEarlier: boolean
+): ThreadMessageItem[] {
+  if (!candidates.length || !written.length) return [];
+  const writtenIds = new Set(written.map((m) => m.id));
+  const floor = written[0];
+  const byId = new Map<string, ThreadMessageItem>();
+  for (const m of candidates) {
+    if (writtenIds.has(m.id) || !m.begunAt) continue;
+    if (hasEarlier && isEarlier({ createdAt: m.begunAt, id: m.id }, floor)) continue;
+    byId.set(m.id, m);
+  }
+  return [...byId.values()];
 }
 
 /** More was said than the server reads back of one conversation. */
@@ -116,7 +154,12 @@ export interface ThreadTimelineControllerOptions {
     limit: number,
     before?: string,
     beforeId?: string
-  ) => Promise<{ messages: ThreadMessageItem[]; activeRun?: ActiveRunInfo | null; more?: boolean }>;
+  ) => Promise<{
+    messages: ThreadMessageItem[];
+    held?: ThreadMessageItem[];
+    activeRun?: ActiveRunInfo | null;
+    more?: boolean;
+  }>;
   onChange?: (next: TimelineSnapshotState) => void;
 }
 
@@ -135,6 +178,8 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   let snapshotActiveRun: ActiveRunInfo | null = opts.snapshotActiveRun ?? null;
   let awaitingReply = Boolean(opts.awaitingReply);
   let rawActiveRun: ActiveRunInfo | null = cached?.activeRun ?? snapshotActiveRun;
+  let written: ThreadMessageItem[] = cached?.written ?? [];
+  let held: ThreadMessageItem[] = cached?.held ?? [];
   let messages: ThreadMessageItem[] = cached?.messages ?? [];
   let state: TimelineState = !threadId ? 'idle' : cached ? 'ready' : 'loading';
   let earlier: TimelineSnapshotState['earlier'] = cached?.exhausted ? 'none' : 'more';
@@ -248,19 +293,22 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     try {
       // The endpoint caps reads at 40. Read back to the old cursor, even if a
       // burst of new rows pushed it past our old count. Publish only on success.
-      const oldest = messages[0];
-      const limit = Math.min(40, Math.max(pageSize, oldest ? messages.length + ROOM_FOR_NEW : 0));
+      const oldest = written[0];
+      const limit = Math.min(40, Math.max(pageSize, oldest ? written.length + ROOM_FOR_NEW : 0));
       const res = await fetchPage(threadId, limit);
       if (disposed || gen !== readGeneration) return;
       // The newest messages came without the ones before them. What was read from further back stays.
       if (res.more && oldest && isEarlier(oldest, res.messages[0])) throw new Error('Messages are missing in between');
       const pages = [res.messages];
+      const heldPages = res.held?.length ? [res.held] : [];
       let page = res.messages;
       let tooFar = false;
       while (page.length === limit && oldest && isEarlier(oldest, page[0])) {
         const cursor = page[0];
+        let nextRes: Awaited<ReturnType<typeof fetchPage>> | undefined;
         try {
-          page = (await fetchPage(threadId, limit, cursor.createdAt, cursor.id)).messages;
+          nextRes = await fetchPage(threadId, limit, cursor.createdAt, cursor.id);
+          page = nextRes.messages;
         } catch (err) {
           // The server does not read back that far any more, so the page goes on without the rows from there.
           tooFar = isTooLong(err);
@@ -272,6 +320,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
           throw new Error('Thread history cursor did not advance');
         }
         pages.push(page);
+        if (nextRes?.held?.length) heldPages.push(nextRes.held);
       }
       // Do not load an extra page of history on every live arrival. Keep only
       // the rows back to the previous start, plus at least one full page.
@@ -279,9 +328,12 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       const start = oldest && earlier !== 'none' ? incoming.findIndex((m) => !isEarlier(m, oldest)) : 0;
       const trim = Math.max(0, Math.min(start, incoming.length - pageSize));
       rawActiveRun = res.activeRun ?? null;
-      messages = trim ? incoming.slice(trim) : incoming;
+      const dropped = trim ? incoming.slice(0, trim) : [];
+      written = trim ? incoming.slice(trim) : incoming;
       earlier = tooFar || ((trim || page.length === limit || res.more) && earlier !== 'none') ? 'more' : 'none';
-      cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
+      held = keepHeld(written, [...heldPages.reverse().flat(), ...dropped], earlier !== 'none');
+      messages = displayMessages(written, held);
+      cache.set(threadId, { written, held, messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       state = 'ready';
       failingSince = null;
       unanswered = refused = retrying = false;
@@ -314,7 +366,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   };
 
   const loadEarlier = async (): Promise<void> => {
-    if (disposed || !threadId || earlier !== 'more' || messages.length === 0) return;
+    if (disposed || !threadId || earlier !== 'more' || written.length === 0) return;
     if (inFlight) {
       pendingEarlier = true;
       return;
@@ -325,13 +377,15 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     if (error === 'earlier' || error === 'tooLong') error = null;
     emit();
     try {
-      const cursor = messages[0];
+      const cursor = written[0];
       const res = await fetchPage(threadId, pageSize, cursor.createdAt, cursor.id);
       if (disposed || gen !== readGeneration) return;
-      messages = reconcileTimelinePage(res.messages, messages, messages.length);
+      written = reconcileTimelinePage(res.messages, written, written.length);
       earlier = res.messages.length < pageSize ? 'none' : 'more';
-      cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
-      if (res.messages.length) epoch += 1;
+      held = keepHeld(written, [...held, ...(res.held ?? [])], earlier !== 'none');
+      messages = displayMessages(written, held);
+      cache.set(threadId, { written, held, messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
+      if (res.messages.length || res.held?.length) epoch += 1;
       emit();
     } catch (err) {
       if (disposed || gen !== readGeneration) return;

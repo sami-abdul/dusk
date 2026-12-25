@@ -105,7 +105,7 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
     id: item.id,
     side: operator ? 'out' : 'in',
     sender: operator ? 'You' : item.role === 'assistant' ? 'Agent' : 'System',
-    sentAt: item.createdAt,
+    sentAt: item.begunAt ?? item.createdAt,
     text: item.text,
     truncated: item.truncated,
     delivery: operator ? (item.deliveryState === 'queued' ? 'queued' : 'read') : undefined,
