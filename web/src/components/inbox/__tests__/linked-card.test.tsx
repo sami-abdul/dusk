@@ -474,19 +474,25 @@ describe('the card of a paired machine', () => {
   it('says at once since when its machine is out of reach and what becomes of an answer', () => {
     const wide = window.matchMedia;
     const t3 = t3State();
-    const notice = (change: Partial<MachineHealth>, source: Partial<Source> = {}) => {
+    const notice = (change: Partial<MachineHealth>, source: Partial<Source> = {}, card: Partial<InboxCard> = {}) => {
       const machines = t3.machines.map((machine) => (machine.id === 'studio' ? { ...machine, ...change } : machine));
-      const [head, page] = markup(linkedCard({}, { stale: true, ...source }), { onBack() {} }, { ...t3, machines }).split('</header>');
-      expect(words(head)).toContain('Question · Work · Studio');
+      const [head, page] = markup(linkedCard(card, { stale: true, ...source }), { onBack() {} }, { ...t3, machines }).split('</header>');
+      expect(words(head)).toContain(card.kind ? 'Work · Studio' : 'Question · Work · Studio');
       return page.includes('data-machine-away') ? words(page.split('data-machine-away="true"')[1].split('</p>')[0]).replace(/^[^>]*>/, '').trim() : null;
     };
     for (const phone of [false, true]) {
       window.matchMedia = ((query: string) => ({ ...wide(query), matches: phone && query === PHONE_QUERY })) as typeof window.matchMedia;
       for (const silent of [false, true]) expect(notice({ silent, lastSuccessAt: at(12) })).toMatch(/^Studio has been out of reach since \d\d:12\. An answer waits here and goes out by itself once it is back\.$/);
       expect(notice({ silent: true })).toBe('Studio cannot be reached right now. An answer waits here and goes out by itself once it is back.');
+      // That a draft was sent is said to its T3 at once, or not at all.
+      expect(notice({ silent: true }, {}, { kind: 'outbound_draft' })).toBe('Studio cannot be reached right now. Confirm a sent draft once it is back. What you write to the agent waits here and goes out by itself then.');
       // No answer is taken here for a machine that may only be read, and none can go out before the person signs in again.
       expect(notice({ silent: true }, { readOnly: true })).toBe('Studio cannot be reached right now.');
-      expect(notice({ state: 'refused', silent: true })).toBe('Studio has to be connected again before it takes an answer. Connect it again');
+      const again = 'Studio has to be connected again before it takes an answer. Connect it again';
+      expect(notice({ state: 'refused', silent: true })).toBe(again);
+      // T3 on this computer, whose threads show all the same, lets the app in again by itself for a while.
+      const history = { state: 'history', refused: true, thisDevice: true } as const;
+      expect([notice({ ...history, silent: true }), notice({ ...history, silent: false })]).toEqual([again, expect.stringContaining('goes out by itself')]);
       // Nothing is asked on a closed card, so nobody has to know.
       expect(markup(linkedCard({ status: 'done' }, { stale: true }), { onBack() {} })).not.toContain('data-machine-away');
     }
@@ -671,9 +677,9 @@ describe('an answer to the card of a paired machine', () => {
     expect(told.mock.calls).toEqual([['Reply sent to Studio', { data: { cardId: 'card-1', cardTitle: 'Which blue do you want?' } }]]);
   });
 
-  it('shows below an ask what belongs to it, and then what stands beside it in the message', () => {
+  it('shows below an ask what belongs to it, then what stands beside it in the message, and the default at the buttons', () => {
     const ask = { ask: 'Which day?', context: 'For the party.', beside: 'The tests are green.', defaultAction: 'Monday', hasDefault: true, reversible: true, deadlinePkt: null };
-    expect(markup(linkedCard({ items: [ask] })).replace(/<[^>]+>/g, ' ')).toMatch(/Which day\?.*Monday.*For the party\..*The tests are green\./s);
+    expect(markup(linkedCard({ items: [ask] })).replace(/<[^>]+>/g, ' ')).toMatch(/Which day\?.*For the party\..*The tests are green\..*Monday.*Approve default/s);
   });
 
   it('is chosen in its list of decisions, and stands as given while it is on its way', async () => {

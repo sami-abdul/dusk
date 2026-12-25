@@ -12,13 +12,13 @@ vi.mock('@/lib/shortcut-guard', async (load) => ({ ...(await load<object>()), no
 type Field = ComponentProps<typeof InputMessage>;
 
 /** Hands the reply field of a card to `use`. `submit` says whether the text went out. */
-async function withField(use: (field: Field) => void, { submit = (): boolean => true, finger = false, dictation = false } = {}) {
+async function withField(use: (field: Field) => void, { submit = (): boolean => true, finger = false, dictation = false, note = 'Use the blue one.' } = {}) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   installSessionStorage();
   Object.assign(window, { matchMedia: () => ({ matches: finger, addEventListener() {}, removeEventListener() {} }) });
   const props = {
     card: card('card-1', 'ask-1'), snapshot: { workstreams: [], subscriptions: [], voiceStatus: { available: dictation } }, onSnapshot: () => undefined, keysEnabled: false,
-    reply: { note: 'Use the blue one.', files: [], uploads: {}, open: true, submit },
+    reply: { note, hasNote: note !== '', files: [], uploads: {}, open: true, submit },
   } as unknown as PromptComposerProps;
   let view: ReactNode;
   function Composer() {
@@ -82,6 +82,18 @@ describe('Enter in the reply field', () => {
   it('says nothing after an answer', async () => {
     await pressEnter(() => true);
     expect(notifyNothingSent).not.toHaveBeenCalled();
+  });
+
+  it('sends what is chosen above also when nothing stands in the field, and leaves words to the rule of the field itself', async () => {
+    class TextArea {}
+    vi.stubGlobal('HTMLTextAreaElement', TextArea);
+    const press = async (note: string, keys: { shiftKey?: boolean } = {}) => {
+      const submit = vi.fn(() => true);
+      const event = { key: 'Enter', target: new TextArea(), shiftKey: false, nativeEvent: { isComposing: false }, preventDefault: vi.fn(), ...keys };
+      await withField((field) => field.onKeyDown?.(event as unknown as KeyboardEvent<HTMLDivElement>), { note, submit });
+      return [submit.mock.calls.length, event.preventDefault.mock.calls.length];
+    };
+    expect([await press(''), await press('', { shiftKey: true }), await press('Use the blue one.')]).toEqual([[1, 1], [0, 0], [0, 0]]);
   });
 
   it('starts a new line for a finger, whose keyboard has no Shift for it, and still sends with Cmd', async () => {
