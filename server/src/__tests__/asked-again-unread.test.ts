@@ -860,6 +860,61 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(open()[0].askMessageId).toBe(older);
   });
 
+  it('is closed by an answer to its only item from there without a plan too, and by no words in T3', async () => {
+    await start([HALL], { reads: false });
+    const asked = open()[0].askMessageId;
+    await sends('Move it to Tuesday next week.');
+    for (const words of ['Great, thanks.', 'Yes, cancel it.']) await sends(words);
+    for (const words of ['Not yet', 'Move it to Friday next week.']) await sends(`[Re: ${HALL}]\n\n${words}`, { id: fromThere(asked) });
+    await sync();
+    expect(shown()).toEqual([{ open: [HALL], settled: {} }]);
+    await sends(`[Re: ${HALL}]\n\nYes, cancel it.`, { id: fromThere(asked) });
+    await sync();
+    expect(shown()).toEqual([]);
+  });
+
+  it('is closed at once by a button from there, and by other words only when a plan that can read finds an answer in them', async () => {
+    moves = { [HALL]: { words: 'Move it to Tuesday next week.', day: TUESDAY } };
+    await start([HALL]);
+    const asked = open()[0].askMessageId;
+    await sends('Move it to Tuesday next week.');
+    await sync();
+    moves = {};
+    await sends(`[Re: ${HALL}]\n\nApproved. But only the small one.`, { id: fromThere(asked) });
+    await sync();
+    expect([shown(), read.map(({ words }) => words)]).toEqual([[{ open: [HALL], settled: {} }], ['Move it to Tuesday next week.', 'Approved. But only the small one.']]);
+    await sends(`[Re: ${HALL}]\n\nApproved. Please proceed.`, { id: fromThere(asked) });
+    await sync();
+    expect([shown(), read]).toEqual([[], expect.objectContaining({ length: 2 })]);
+  });
+
+  it('is closed by the note from there that its draft went out, and by no wish for another text', async () => {
+    const LETTER = 'Reply to Dana Reyes about the offer';
+    const about = (starts: string) => `${starts}\n\nThis is about your Mail draft that reads "Hi Dana, it is ready.".`;
+    await start([LETTER], { reads: false });
+    const id = open()[0].askMessageId;
+    await sends(about('Revise the draft for Dana Reyes: Make it shorter'), { id: fromThere(id) });
+    await sync();
+    expect(shown()).toEqual([{ open: [LETTER], settled: {} }]);
+    await sends(about('Sent message to Dana Reyes.').replace('\n\n', ' '), { id: fromThere(id) });
+    await sync();
+    expect(shown()).toEqual([]);
+  });
+
+  it('stays when it is nothing but a message to somebody, where a plan can read, and only words that move it are read', async () => {
+    const LETTER = 'Reply to Dana Reyes about the offer';
+    moves = { [LETTER]: { words: 'Move it to Tuesday next week.', day: TUESDAY } };
+    await start([LETTER]);
+    expect(open()[0].kind).toBe('outbound_draft');
+    const { run } = await sends('Move it to Tuesday next week.');
+    await sync();
+    expect(days()).toEqual([{ [LETTER]: TUESDAY }]);
+    await agent.done(run);
+    await sync();
+    expect(days()).toEqual([{ [LETTER]: TUESDAY }]);
+    expect(read.map(({ words }) => words)).toEqual(['Move it to Tuesday next week.']);
+  });
+
   it.each([true, false])('gets no answer that does not name it in its ID, such as from an inbox that is not updated, and neither does a newer ask, where a plan can read: %s', async (reads) => {
     await start(TASKS, { reads });
     const { run } = await sends('Look at the lights too.', { by: 'agent' });
@@ -1121,6 +1176,25 @@ describe('an ask with one item that the agent repeats before it has the answer',
     expect(open()).toHaveLength(1);
     await repeats();
     expect(open()).toHaveLength(1);
+  });
+
+  it.each(['is still open here', 'was closed by hand here'])('leaves the next one open that it was writing when an answer for this one went out on another computer, which %s, also without a plan', async (how) => {
+    await start(['Send the invitations now?'], { reads: false });
+    const first = open()[0];
+    if (how === 'was closed by hand here') await sets(first, 'done');
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const began = await now();
+    // No line stands above it, so its ID alone tells which one it is for.
+    const yes = await sends('Yes', { waits: true, id: fromThere(first.askMessageId) });
+    t3.seedMessage(next('m'), 'th-1', 'assistant', `Here is where it stands.\n\n${block([HALL])}`, began, { runId: run, updatedAt: await now() });
+    setRun(run, { status: 'completed' }, await now());
+    await sync();
+    await queue.begins(yes);
+    await sync();
+    expect(shown().map((card) => card.open)).toContainEqual([HALL]);
+    await agent.done(yes.run);
+    await sync();
+    expect(shown().map((card) => card.open)).toContainEqual([HALL]);
   });
 
   it('closes with the second message in T3 while the plan still reads that the first one leaves it open', async () => {
