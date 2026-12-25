@@ -19,6 +19,10 @@ export function saidByServer(err: unknown): string {
   return err instanceof ApiError && err.isServerJsonError ? err.message : `${BRAND.name} did not answer. Try again.`;
 }
 
+/** Whether a pairing was refused because its address is on a home network and not encrypted. The form asks the person then. */
+export const asksFirst = (err: unknown) => err instanceof ApiError && err.unencrypted === true;
+/** What it asks. Nothing has been sent to that address before the answer. */
+export const NOT_ENCRYPTED = 'This network is not encrypted. Others on it could read along or use this connection. Connect anyway?';
 
 const base = '/api/environments';
 /** How long the server may take to say how the machines stand, before it counts as not answering. */
@@ -33,7 +37,8 @@ export const environmentsApi = {
   setupMap: () => apiFetch<SetupMap>(base + '/setup-map', { signal: AbortSignal.timeout(ANSWER_MS) }),
   scanTailnet: () => post<SetupMap>('/scan-tailnet'),
   /** Starts connecting machines and answers at once. The map then says how each one stands. */
-  connect: (environmentIds: readonly string[]) => post<SetupMap>('/connect', { environmentIds }, AbortSignal.timeout(ANSWER_MS)),
+  connect: (environmentIds: readonly string[], options?: { automatic?: boolean }) =>
+    post<SetupMap>('/connect', options?.automatic ? { environmentIds, automatic: true } : { environmentIds }, AbortSignal.timeout(ANSWER_MS)),
   patch: (id: string, patch: Patch) => apiFetch<{ environment: Machine }>(base + path(id), {
     method: 'PATCH', body: JSON.stringify(patch),
   }),

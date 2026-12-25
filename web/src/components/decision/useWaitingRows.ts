@@ -31,8 +31,8 @@ export interface WaitingRows {
   shown: (row: RowModel) => RowModel;
   /** The words that keep the card open, as the line above the rows shows them. */
   kept: InboxCard['keptBy'];
-  /** The next day of this row shows at once, because the person pressed Undo there. Null is for the words that keep the card open. */
-  movesNow: (index: number | null) => void;
+  /** The next day of this row shows at once, because the person pressed Undo there. Null is for the words that keep the card open. Returns a callback to cancel if the server refuses. */
+  movesNow: (index: number | null) => () => void;
   /** Whether somebody is at the questions right now: with the pointer, a finger or the keyboard, or in the menu of one. */
   isThere: () => boolean;
 }
@@ -62,7 +62,9 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   };
   // A line that comes or goes above the rows would move them.
   const [kept, setKept] = useState(keptBy);
-  const undone = useRef(new Set<number | null>());
+  /** Pending Undo presses, each stamped so a refused one only cancels itself and only lets its own state change through. */
+  const undone = useRef(new Map<number | null, { marks: Set<number>; was: string }>());
+  const marks = useRef(0);
   const hand = useRef<Hand | null>(null);
   const heights = useRef(new Map<number, number>());
   const rowOf = (index: number) => panel.current?.querySelector<HTMLElement>(`[data-decision-row][data-index="${index}"]`) ?? null;
@@ -73,10 +75,19 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     const isFree = ({ index }: RowModel) => !held && !isPicked(rowOf(index));
     const due = rows.filter((row) => {
       const before = days.get(row.index);
-      return (!before || dayOf(before) !== dayOf(row)) && (!isMove(row) || undone.current.delete(row.index) || isFree(row));
+      const rowUndo = undone.current.get(row.index);
+      const canUndo = before !== undefined && rowUndo !== undefined && rowUndo.was === moveOf(before);
+      return (!before || dayOf(before) !== dayOf(row)) && (!isMove(row) || canUndo || isFree(row));
     });
-    if (due.length > 0) setDays((before) => new Map([...before, ...due.map((row) => [row.index, row] as const)]));
-    if (kept?.messageId !== keptBy?.messageId && (undone.current.delete(null) || !held)) setKept(keptBy);
+    if (due.length > 0) {
+      for (const row of due) undone.current.delete(row.index);
+      setDays((before) => new Map([...before, ...due.map((row) => [row.index, row] as const)]));
+    }
+    const keptUndo = undone.current.get(null);
+    if (kept?.messageId !== keptBy?.messageId && (!held || (kept !== undefined && keptUndo?.was === kept.messageId))) {
+      if (keptUndo) undone.current.delete(null);
+      setKept(keptBy);
+    }
     const free = waiting.filter(isFree);
     if (free.length + over.length === 0) return;
     for (const { index } of free) heights.current.set(index, rowOf(index)?.offsetHeight ?? 0);
@@ -126,6 +137,10 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     };
   }, [cardId, panel, shown]);
 
+  useEffect(() => () => {
+    undone.current.clear();
+  }, [cardId]);
+
   return {
     settled: new Set(settled.map(({ index }) => index)),
     opened: new Map(opened.map(({ index }) => [index, folded.get(index)!])),
@@ -133,7 +148,22 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     moves: new Set(rows.filter(isMove).map(({ index }) => index)),
     shown: (row) => (isMove(row) ? { ...row, deadline: days.get(row.index)!.deadline, moved: days.get(row.index)!.moved } : row),
     kept,
-    movesNow: (index) => void undone.current.add(index),
+    movesNow: (index) => {
+      const row = index === null ? undefined : (days.get(index) ?? rows.find((one) => one.index === index));
+      const was = index === null ? kept?.messageId : (row ? moveOf(row) ?? undefined : undefined);
+      if (was === undefined) return () => undefined;
+      const mark = ++marks.current;
+      const heldNow = undone.current.get(index);
+      const entry = heldNow?.was === was ? heldNow : { marks: new Set<number>(), was };
+      entry.marks.add(mark);
+      undone.current.set(index, entry);
+      return () => {
+        const current = undone.current.get(index);
+        if (!current) return;
+        current.marks.delete(mark);
+        if (current.marks.size === 0) undone.current.delete(index);
+      };
+    },
     isThere: () => isHeld() || isPicked(panel.current),
   };
 }

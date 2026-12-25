@@ -172,4 +172,18 @@ describe('the words of a text in one line', () => {
       expect(words, text.slice(0, end)).not.toMatch(/\*[\p{L}`]|\*\*|~~|`|\]\(/u);
     }
   });
+
+  it('keeps the numbers that stand in a list, and counts when every line has 1.', () => {
+    expect(plainWords('1. Defer for now.\n\n1. Move to Tuesday.\n2. Move to Tuesday.\n3. Move to 31 Dec.'))
+      .toBe('1. Defer for now. 1. Move to Tuesday. 2. Move to Tuesday. 3. Move to 31 Dec.');
+    expect(plainWords('3. Third\n4. Fourth\n7. Seventh')).toBe('3. Third 4. Fourth 7. Seventh');
+    expect(plainWords('1. First\n1. Second\n1. Third')).toBe('1. First 2. Second 3. Third');
+    expect(plainWords('3. Same three\n3. Another three')).toBe('3. Same three 3. Another three');
+    expect(plainWords('1. Outer\n   1. Inner one\n   1. Inner again\n   2. Inner two\n3. Second\n   1. Auto one\n   1. Auto two'))
+      .toBe('1. Outer: 1. Inner one 1. Inner again 2. Inner two. 3. Second: 1. Auto one 2. Auto two');
+    expect(plainWords('1. Outer\n\n   3. Inner three\n   7. Inner seven\n\n3. Second'))
+      .toBe('1. Outer: 3. Inner three 7. Inner seven. 3. Second');
+    expect(plainWords('> 1. Defer for now.\n>\n> 1. Move to Tuesday.\n> 2. Move to Tuesday.'))
+      .toBe('1. Defer for now. 1. Move to Tuesday. 2. Move to Tuesday.');
+  });
 });

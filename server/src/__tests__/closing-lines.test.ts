@@ -184,7 +184,7 @@ describe('closing lines with the words below them', () => {
   };
   const [PRICE, HEADLINE] = ['Approve the new price', 'Say which headline you like'];
   const each = [`${PRICE} | the old price`, `${HEADLINE} | the first one`];
-  const none = [`${PRICE} | none`, `${HEADLINE} | none`];
+  const none = [`${PRICE} | -`, `${HEADLINE} | -`];
 
   it.each<[string, string, string[]]>([
     ['one text', 'Needs operator:\nApprove the new price\nand the headline.\nDefault: the old ones stay', ['Approve the new price and the headline. | the old ones stay']],
@@ -202,19 +202,19 @@ describe('closing lines with the words below them', () => {
     ['bold numbers', `Needs operator:\n\n**1.** ${PRICE}\n\n**2.** ${HEADLINE}\n\nDefault: none`, none],
     ['numbers in headings', `Needs operator:\n\n### 1. ${PRICE}\n\nIt counts from Monday.\n\n### 2. ${HEADLINE}\n\nDefault: none`, [`${none[0]} | It counts from Monday.`, none[1]]],
     ['bold', `**Needs operator:**\n- [ ] ${PRICE}\n\n**Default:**\nthe old price`, [each[0]]],
-    ['whole lines in bold', '**Needs operator: approve the new price**\n**Default: none**', ['approve the new price | none']],
+    ['whole lines in bold', '**Needs operator: approve the new price**\n**Default: none**', ['approve the new price | -']],
     ['headings', `### Needs operator:\n\n${PRICE}\n\n### Default:\n\nnone`, [none[0]]],
-    ['a list that goes on below a paragraph', `Needs operator:\n- The new price\n\nIt counts from Monday.\n\n- The headline\nDefault: none`, ['The new price | none + It counts from Monday.', 'The headline | none']],
-    ['numbers that go on below a list of something else', `Needs operator:\n1. ${PRICE}\n\nWhat it changes:\n- the footer\n- the bill\n\n2. The headline\nDefault: none`, [`${none[0]} | What it changes:\n- the footer\n- the bill`, 'The headline | none']],
+    ['a list that goes on below a paragraph', `Needs operator:\n- The new price\n\nIt counts from Monday.\n\n- The headline\nDefault: none`, ['The new price | - + It counts from Monday.', 'The headline | -']],
+    ['numbers that go on below a list of something else', `Needs operator:\n1. ${PRICE}\n\nWhat it changes:\n- the footer\n- the bill\n\n2. The headline\nDefault: none`, [`${none[0]} | What it changes:\n- the footer\n- the bill`, 'The headline | -']],
     ['a list in a list', `- Needs operator:\n  - ${PRICE}\n- Default: none`, [none[0]]],
-    ['a choice below a point', `Needs operator:\n1. Pick a headline:\n   - Red\n   - Blue\n2. ${PRICE}\nDefault: none`, ['Pick a headline: | none | - Red\n- Blue', none[0]]],
+    ['a choice below a point', `Needs operator:\n1. Pick a headline:\n   - Red\n   - Blue\n2. ${PRICE}\nDefault: none`, ['Pick a headline: | - | - Red\n- Blue', none[0]]],
     ['a point that needs nothing', `Needs operator:\n- none right now\n- ${PRICE}\nDefault: none`, [none[0]]],
     ['a default below each point, and a line above them that only counts', `Needs operator: Decisions below\n1. ${PRICE}\n   Default: the old price\n2. ${HEADLINE}\n   Default: the first one`, each],
     ['the same with one default', 'Needs operator: Decisions below\n1. The new price\n   Default: the old price\n2. The headline', ['The new price | the old price', 'The headline | -']],
     ['a line with its details below it', `Needs operator: ${PRICE}\n- it is 5 euros more\n- it starts on Monday\n  Default: the old price`, [`${each[0]} | - it is 5 euros more\n- it starts on Monday`]],
-    ['a line above points that need nothing', `Needs operator: ${PRICE}\n1. none for the code\n   Default: none\n2. none, I go on\n   Default: none`, [`${PRICE} 1. none for the code | none + 2. none, I go on\nDefault: none`]],
+    ['a line above points that need nothing', `Needs operator: ${PRICE}\n1. none for the code\n   Default: none\n2. none, I go on\n   Default: none`, [`${PRICE} 1. none for the code | - + 2. none, I go on\nDefault: none`]],
     ['the same below the label', `Needs operator:\n${PRICE}\n- none for the code\n- none, I go on\nDefault: none`, [`${none[0]} | - none for the code\n- none, I go on`]],
-    ['a list that begins on the line', `Needs operator: 1. ${PRICE}\n2. ${HEADLINE}\n3. The date\nDefault: none`, [...none, 'The date | none']],
+    ['a list that begins on the line', `Needs operator: 1. ${PRICE}\n2. ${HEADLINE}\n3. The date\nDefault: none`, [...none, 'The date | -']],
     ['a list that begins on the line, with a default each', `Needs operator: Two things: 1. ${PRICE}\nDefault: the old price\n2. ${HEADLINE}\nDefault: the first one`, each],
     ['dashes that begin on the line', `Needs operator: - ${PRICE}\n- ${HEADLINE}\nDefault: none`, none],
     ['a question right below the default of the first', `Needs operator: ${PRICE}\nDefault: the old price\n${HEADLINE}\nDefault: the first one`, each],
@@ -222,7 +222,7 @@ describe('closing lines with the words below them', () => {
       [`${PRICE} | I keep the old price on the page for now and write to the paper about it on Monday`, 'May I also drop the old page? | I keep it']],
     ['the same with no word on the line', `Needs operator:\n${PRICE}\nDefault: I keep the old price on the page for now and write to the paper about it on Monday\nMay I also drop the old page?\nDefault: I keep it`,
       [`${PRICE} | I keep the old price on the page for now and write to the paper about it on Monday`, 'May I also drop the old page? | I keep it']],
-    ['an order above points that ask', `Needs operator: ${PRICE}.\n- check the March letter\n- Which headline do you like?\nDefault: none`, [`${PRICE}. | none`, 'check the March letter | none', 'Which headline do you like? | none']],
+    ['an order above points that ask', `Needs operator: ${PRICE}.\n- check the March letter\n- Which headline do you like?\nDefault: none`, [`${PRICE}. | -`, 'check the March letter | -', 'Which headline do you like? | -']],
     ['an order above points, with a default for each of these', `Needs operator: I need your call on the letter.\n- Should it go to Anna?\n- Which headline do you like?\nDefault: 1. yes, to Anna 2. the first one`,
       ['I need your call on the letter. | -', 'Should it go to Anna? | yes, to Anna', 'Which headline do you like? | the first one']],
     ['the same with the defaults as a list', `Needs operator: ${PRICE}.\n- check the March letter\n- Which headline do you like?\nDefault:\n- I read it again\n- the first one`,
@@ -232,20 +232,20 @@ describe('closing lines with the words below them', () => {
     ['a need below a point that says "none"', 'Needs operator:\n- None.\n\nI still need your VAT number.', ['I still need your VAT number. | -']],
     ['a topic with a default of its own', `Needs operator: ${PRICE}\nDefault: the old price\n\nThe day of the letter\nDefault: Monday`, [each[0], 'The day of the letter | Monday']],
     ['a second question past a remark', `Needs operator: ${PRICE}\nDefault: the old price\n\nThe tests are green.\n\n${HEADLINE}\nDefault: the first one`, [`${each[0]} + The tests are green.`, each[1]]],
-    ['topics below a line that only says that they follow', 'Needs operator: Decisions below\n- The new price\n- The headline\nDefault: none', ['The new price | none', 'The headline | none']],
-    ['numbers below a heading', 'Needs operator: Before Friday\n1. The new price\n2. The headline\nDefault: none', ['The new price | none | Before Friday', 'The headline | none | Before Friday']],
+    ['topics below a line that only says that they follow', 'Needs operator: Decisions below\n- The new price\n- The headline\nDefault: none', ['The new price | -', 'The headline | -']],
+    ['numbers below a heading', 'Needs operator: Before Friday\n1. The new price\n2. The headline\nDefault: none', ['The new price | - | Before Friday', 'The headline | - | Before Friday']],
     ['numbers below a question', `Needs operator: ${PRICE}\n1. it is 5 euros more\n2. it starts on Monday\nDefault: none`, [`${none[0]} | 1. it is 5 euros more\n2. it starts on Monday`]],
-    ['a number before "none"', 'Needs operator:\n- 1. none\n- The headline\nDefault: none', ['The headline | none']],
+    ['a number before "none"', 'Needs operator:\n- 1. none\n- The headline\nDefault: none', ['The headline | -']],
     ['one question below "none for the code"', `Needs operator: none for the code.\n- ${PRICE}\nDefault: none`, [`${none[0]} | none for the code.`]],
     ['a list below "nothing urgent"', `Needs operator:\nNothing urgent.\n\n1. ${PRICE}\n2. ${HEADLINE}\nDefault: none`, none],
     ['a list below "none for the code"', `Needs operator: none for the code.\n\n1. ${PRICE}\n2. ${HEADLINE}\nDefault: none`, none.map((one) => `${one} | none for the code.`)],
     ['numbers of the agent behind some of the dashes', 'Needs operator:\n- Points 1 to 9 still stand\n- 10. Which clock the list uses\n- 11. Whether to pause the import\nDefault: all stays as it is',
       ['Points 1 to 9 still stand', '10. Which clock the list uses', '11. Whether to pause the import'].map((ask) => `${ask} | all stays as it is`)],
     ['numbers behind all of the dashes', `Needs operator:\n- 1. ${PRICE}\n- 2. The headline\nDefault:\n- 2. the first one\n- 1. the old price`, [each[0], 'The headline | the first one']],
-    ['a table', `Needs operator:\n| Question | Now |\n|---|:--|\n| ${PRICE} | 5 euros |\nDefault: none`, ['| Question | Now | | none', `| ${PRICE} | 5 euros | | none`]],
-    ['code alone', 'Needs operator:\n```bash\npnpm login\n```\nDefault: none', ['`pnpm login` | none']],
-    ['code below a question', `Needs operator: Run this on the Studio:\n\`\`\`bash\npnpm login\npnpm publish\n\`\`\`\nDefault: none`, ['Run this on the Studio: | none | `pnpm login`\n`pnpm publish`']],
-    ['code below a point', `Needs operator:\n- Run this on the Studio:\n  \`\`\`\n  pnpm login\n  \`\`\`\n- ${PRICE}\nDefault: none`, ['Run this on the Studio: | none | `pnpm login`', none[0]]],
+    ['a table', `Needs operator:\n| Question | Now |\n|---|:--|\n| ${PRICE} | 5 euros |\nDefault: none`, ['| Question | Now | | -', `| ${PRICE} | 5 euros | | -`]],
+    ['code alone', 'Needs operator:\n```bash\npnpm login\n```\nDefault: none', ['`pnpm login` | -']],
+    ['code below a question', `Needs operator: Run this on the Studio:\n\`\`\`bash\npnpm login\npnpm publish\n\`\`\`\nDefault: none`, ['Run this on the Studio: | - | `pnpm login`\n`pnpm publish`']],
+    ['code below a point', `Needs operator:\n- Run this on the Studio:\n  \`\`\`\n  pnpm login\n  \`\`\`\n- ${PRICE}\nDefault: none`, ['Run this on the Studio: | - | `pnpm login`', none[0]]],
   ])('ask what stands there: %s', (_how, lines, items) => {
     for (const state of ['NEEDS YOU', 'DONE']) expect(asks(lines, state), state).toMatchObject({ hadExplicitAskLine: true, items });
   });
@@ -276,9 +276,9 @@ describe('closing lines with the words below them', () => {
 
   it('ask something when a question or a request stands behind "none"', () => {
     for (const [nothing, ask] of [['Nothing now.', 'Which of the two headlines do you prefer?'], ['None.', 'Tell me which colour you want.'], ['None tonight.', 'The release waits for your word.']]) {
-      for (const state of ['RUNNING', 'DONE']) expect(asks(`Needs operator: ${nothing} ${ask}\nDefault: none`, state).items, ask).toEqual([`${ask} | none`]);
+      for (const state of ['RUNNING', 'DONE']) expect(asks(`Needs operator: ${nothing} ${ask}\nDefault: none`, state).items, ask).toEqual([`${ask} | -`]);
     }
-    expect(asks('Needs operator: None. Please say what the price is.\nDefault: none').items).toEqual(['Please say what the price is. | none']);
+    expect(asks('Needs operator: None. Please say what the price is.\nDefault: none').items).toEqual(['Please say what the price is. | -']);
   });
 
   it('ask under NEEDS YOU whatever is more than "none", and what begins with it is no new question under RUNNING and DONE', () => {

@@ -181,7 +181,7 @@ describe('a default that names no step, which a person can agree with', () => {
   const read = (line: string) => ownDefault({ hasDefault: false, defaultAction: '', defaultNote: line });
 
   it.each([
-    'wait', 'None.', 'hold it', 'do nothing', 'no change', 'Make no changes.', 'take no action, the old rule stays', 'leave it open',
+    'wait', 'hold it', 'do nothing', 'no change', 'Make no changes.', 'take no action, the old rule stays', 'leave it open',
     'wait, because a sent message cannot be taken back', 'none, I wait for you', 'none, I will wait for your answer', 'none, main is red',
     'none. I will not send anything without you.', 'none, I hold the merge until you answer', 'wait, because only you can sign in',
     'None (nothing is published until you say so).', 'none, merge is blocked by a red test', 'wait, I send nothing without your word',
@@ -214,6 +214,7 @@ describe('a default that names no step, which a person can agree with', () => {
   ])('does more than rest with "%s"', (line) => expect(read(line)).toEqual({ text: line, rests: false }));
 
   it.each([
+    'none', 'None.', 'NONE!', 'nothing', 'Nothing.',
     'n/a', 'N/A.', 'tbd', 'no default', 'undecided', 'to be decided', '', '  ',
     'no default, because a sent message cannot be taken back', 'No default: I use the small plan at 18:00',
   ])('is not there with "%s"', (line) => expect(read(line)).toBeNull());

@@ -216,6 +216,24 @@ describe('where things stand with a person', () => {
     // Answered in the app itself: the account only says that it is no longer open.
     expect(line({ waitReason: null })).toBe('Nobody waits for an answer.');
   });
+
+  it('shows open points, status quotes, drafts and calls without Markdown marks, reading each text once', () => {
+    const item = chat('Dana Reyes', ['Can you approve **the new price list** in `prices.csv`, see [the plan](https://plan.northwind.example)?']);
+    const said = about(item);
+    expect(said.status.line).toBe('They asked: “Can you approve the new price list in prices.csv, see the plan?” You have not answered.');
+    expect(texts(said.waitingOnYou)).toEqual(['Can you approve the new price list in prices.csv, see the plan?']);
+    // Marks inside code stay literal and are not read a second time when the status quotes the open point.
+    const quoted = about(chat('Ida Holm', ['Can you keep `**bold**` in the template?']));
+    expect(quoted.status.line).toBe('They asked: “Can you keep **bold** in the template?” You have not answered.');
+    expect(texts(quoted.waitingOnYou)).toEqual(['Can you keep **bold** in the template?']);
+    const pending = draft('Dana Reyes', 'Hi Dana, here is **the new price list** in `prices.csv`.', 40);
+    expect(about(pending).draft?.line).toBe('Hi Dana, here is the new price list in prices.csv.');
+    chat('Dana Reyes', ['Notes'], {
+      channel: 'Calls', state: 'waiting', waitReason: 'call', conversationKey: null, sourceFile: '2026-12-01-call.md',
+      subject: 'Dana Reyes · 2026-12-01', preview: 'Dana wants **the new price list** by `Friday`.', messages: [],
+    });
+    expect(about(item).calls.last?.line).toBe('Dana wants the new price list by Friday.');
+  });
 });
 
 describe('what you asked that they did not answer', () => {

@@ -3,7 +3,7 @@ import { BlockList, connect, isIPv4, type LookupFunction, type Socket } from 'no
 import { BRAND } from '@dusk/shared/brand';
 import { T3_ON_THE_WEB } from '@dusk/shared/types';
 import { tailscaleAddresses } from '../adapters/tailscale.js';
-import { HostError, pairingCredential, type PairRequest, type RouteKind } from './types.js';
+import { HostError, pairingCredential, Unencrypted, type PairRequest, type RouteKind } from './types.js';
 
 /*
  * Which addresses are routes to a T3, and how a connection to one is opened. Every address comes
@@ -15,6 +15,8 @@ export type Target = {
   kind: RouteKind;
   /** Plain http the user allowed on any network, so its connection is not held to Tailscale. */
   insecure?: true;
+  /** Plain http on a home network, because the person said yes to this one address. */
+  unencrypted?: true;
 };
 const lan = new BlockList();
 lan.addSubnet('10.0.0.0', 8);
@@ -44,7 +46,7 @@ const invalid = () => new HostError(
 const notALink = () => new HostError(
   'That is not a T3 pairing link. In T3 on that machine, open Settings, Sharing & access, create a pairing link and paste all of it.');
 export const badCode = () => new HostError('That pairing code is not complete. Copy it again from T3 on that machine.');
-const plaintext = () => new HostError(
+const plaintext = () => new Unencrypted(
   'Use an https, Tailscale or T3 Connect address. Plain http on a local network would show the code to others on it.');
 
 /**
@@ -78,9 +80,10 @@ export function routeKindOf(address: string): RouteKind | null {
  * Checks an address for a route. A pairing code, a session and the socket never cross a network in
  * the clear: T3 Connect and LAN addresses must be https, and plain http on Tailscale is used only
  * over this device's own Tailscale, which `socketOptions` checks on each connection.
- * `allowInsecureLan` allows plain http on either network.
+ * `allowInsecureLan` allows plain http on either network, and `unencrypted`, the person's yes to this
+ * one address, on a LAN alone.
  */
-export function target(raw: string, kind?: RouteKind, allowInsecureLan = false): Target {
+export function target(raw: string, kind?: RouteKind, allowInsecureLan = false, unencrypted?: true): Target {
   if (!/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(raw)) throw invalid();
   const url = new URL(raw);
   const route = routeKindOf(raw);
@@ -89,8 +92,9 @@ export function target(raw: string, kind?: RouteKind, allowInsecureLan = false):
   if (isIPv4(url.hostname) && !allowed(route, url.hostname)) throw invalid();
   const plain = url.protocol === 'http:' && route !== 'local';
   if (route === 't3_connect' && (plain || url.port)) throw invalid();
-  if (plain && route === 'lan' && !allowInsecureLan) throw plaintext();
-  return { origin: url.origin, kind: route, ...(plain && allowInsecureLan ? { insecure: true as const } : {}) };
+  const agreed = plain && route === 'lan' && unencrypted;
+  if (plain && route === 'lan' && !allowInsecureLan && !agreed) throw plaintext();
+  return { origin: url.origin, kind: route, ...(plain && allowInsecureLan ? { insecure: true as const } : {}), ...(agreed ? { unencrypted } : {}) };
 }
 
 /** The addresses T3 gave that this app can use, each once, in their given order. The loopback of another machine is none. */
@@ -170,5 +174,5 @@ export function directTarget(input: Extract<PairRequest, { mode: 'direct' }>, al
   if (!url || !code) throw invalid();
   const credential = pairingCredential.safeParse(code);
   if (!credential.success) throw badCode();
-  return { target: target(url, input.route, allowInsecureLan), credential: credential.data };
+  return { target: target(url, input.route, allowInsecureLan, input.unencrypted), credential: credential.data };
 }

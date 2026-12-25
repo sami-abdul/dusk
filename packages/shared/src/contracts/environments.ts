@@ -52,6 +52,8 @@ export interface EnvironmentRoute {
   /** Good checks in a row. Moving back to a better route waits for several of them. */
   successes: number;
   mode: RouteMode;
+  /** Plain http on a home network. The person said yes to it for this one address. */
+  unencrypted?: true;
 }
 
 export interface T3Environment {
@@ -106,6 +108,11 @@ export interface PairDirectRequest {
   link?: string;
   url?: string;
   code?: string;
+  /**
+   * The person said yes to an address on a home network that is not encrypted. Without it the server refuses one before it
+   * sends anything there, and says `unencrypted: true` with the reason.
+   */
+  unencrypted?: true;
 }
 
 export type PairRequest = PairLocalRequest | PairDirectRequest;
@@ -348,6 +355,10 @@ export interface SetupMapMachine {
   routes: SetupMapRoute[];
   /** The paired machine whose T3 links to this one, when this device's own T3 does not. */
   via?: string;
+  /** The person disconnected this device in Connections, so only their press connects it again. */
+  disconnected?: boolean;
+  /** This device's T3 has just started and has not answered or set up its command yet. */
+  opening?: boolean;
 }
 
 /** `GET /api/environments/setup-map`. */
