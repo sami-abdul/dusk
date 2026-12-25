@@ -6,8 +6,8 @@ import {
   savedStep, stepSavedAs, threadBuild,
   type ActiveRunInfo, type AskItem, type AskReading, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
-  type FoundWorkstream, type FoundWorkstreamDetail, type WorkBuild, type WorkBuildsAnswer, type WorkGroup, type WorkGroupDetail, type WorkMessagesAnswer,
-  type WorkModule, type WorkPlace, type WorkReview, type WorkstreamsAnswer, type WorkstreamsChanged,
+  type FinishedReport, type FoundWorkstream, type FoundWorkstreamDetail, type WorkBuild, type WorkBuildsAnswer, type WorkGroup, type WorkGroupDetail, type WorkMessagesAnswer,
+  type WorkModule, type WorkPlace, type WorkReview, type WorkstreamNeed, type WorkstreamsAnswer, type WorkstreamsChanged,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PageAlertAnswer, type PairRequest, type PreferenceRule, type RouteHint,
   type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
@@ -37,6 +37,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.dashboardSnapshotSchema>>().toEqualTypeOf<DashboardSnapshot>();
     expectTypeOf<Out<typeof schemas.environmentPatchSchema>>().toEqualTypeOf<EnvironmentPatch>();
     expectTypeOf<Out<typeof schemas.environmentRouteSchema>>().toEqualTypeOf<EnvironmentRoute>();
+    expectTypeOf<Out<typeof schemas.finishedReportSchema>>().toEqualTypeOf<FinishedReport>();
     expectTypeOf<Out<typeof schemas.foundWorkstreamSchema>>().toEqualTypeOf<FoundWorkstream>();
     expectTypeOf<Out<typeof schemas.foundWorkstreamDetailSchema>>().toEqualTypeOf<FoundWorkstreamDetail>();
     expectTypeOf<Out<typeof schemas.healthCheckSchema>>().toEqualTypeOf<HealthCheck>();
@@ -72,6 +73,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.workspaceSummarySchema>>().toEqualTypeOf<WorkspaceSummary>();
     expectTypeOf<Out<typeof schemas.workstreamSchema>>().toEqualTypeOf<Workstream>();
     expectTypeOf<Out<typeof schemas.workstreamContextUpdateSchema>>().toEqualTypeOf<WorkstreamContextUpdate>();
+    expectTypeOf<Out<typeof schemas.workstreamNeedSchema>>().toEqualTypeOf<WorkstreamNeed>();
     expectTypeOf<Out<typeof schemas.workstreamsAnswerSchema>>().toEqualTypeOf<WorkstreamsAnswer>();
     expectTypeOf<Out<typeof schemas.workstreamsChangedSchema>>().toEqualTypeOf<WorkstreamsChanged>();
   });
@@ -120,6 +122,24 @@ describe('found workstreams', () => {
     [{ why: 'duplicate' }, false], [{ why: 'wrong', of: 'shop' }, false], [{ why: 'boring' }, false], [{}, false],
   ])('are dismissed for a reason, and a duplicate names the other one: %j', (body, right) => {
     expect(schemas.workstreamDismissSchema.safeParse(body).success).toBe(right);
+  });
+});
+
+describe('when the person is needed in a workstream', () => {
+  const need: WorkstreamNeed = { what: 'File the grant', now: false, day: '2026-12-29', at: '2026-12-29T03:00:00.000Z', is: 'by', card: 'card-1', about: null, url: null };
+  const isRight = (more: object) => schemas.workstreamNeedSchema.safeParse({ ...need, ...more }).success;
+
+  it('has a day, or waits now, or holds nobody up', () => {
+    expect([{}, { at: null }, { now: true, day: null, at: null }, { day: null, at: null }].map(isRight)).toEqual([true, true, true, true]);
+  });
+
+  it('never has a moment without its day, a day for what waits now, or a day in other words', () => {
+    expect([{ day: null }, { now: true }, { now: true, at: null }, { day: 'Tue 29 Dec' }, { day: '2026-12-29T00:00:00.000Z' }, { at: '08:00' }].map(isRight)).toEqual(Array(6).fill(false));
+  });
+
+  it('says one line, and leads to a page or nowhere', () => {
+    expect([{ what: '' }, { what: 'File the grant\ntoday' }, { url: 'javascript:alert(1)' }].map(isRight)).toEqual([false, false, false]);
+    expect(isRight({ url: 'https://example.com/NW-131' })).toBe(true);
   });
 });
 

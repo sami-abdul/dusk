@@ -53,12 +53,17 @@ const contexts = (pattern: string) => ({ workspaces: [
 ] });
 
 describe('A card of a paired machine', () => {
-  it('says what the history reader\'s card for the same message says, with the same choices, default and deadline', async () => {
-    const text = [
-      'Both headers are in the folder.', '', 'NEEDS YOU',
+  it.each([
+    ['behind the words', [
       'Needs operator: 1. Choose the header: the photo or the plain one 2. Approve the text of the footer',
       'Default: 1. the plain one at 18:00 PKT 2. leave the text as it is',
-    ].join('\n');
+    ]],
+    ['in lists below them', [
+      '**Needs operator:**', '1. Choose the header: the photo or the plain one', '2. Approve the text of the footer',
+      '**Default:**', '1. the plain one at 18:00 PKT', '2. leave the text as it is',
+    ]],
+  ])('says what the history reader\'s card for the same message says, with the same choices, default and deadline: %s', async (_where, lines) => {
+    const text = ['Both headers are in the folder.', '', 'NEEDS YOU', ...lines].join('\n');
     const start = waiting('header', 'Website header', text);
     const history = ownHistory();
     history.hold(...start);
