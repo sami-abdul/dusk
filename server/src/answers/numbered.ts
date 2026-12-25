@@ -99,6 +99,46 @@ function whatLinesSay(ask: Asked, all: readonly AskItem[], lines: ReadonlyMap<nu
   return said;
 }
 
+/** What a button writes before the default that it takes, and behind one that only waits. */
+const [TAKES_DEFAULT, LEAVES_IT] = [/^(?:go with your default|approved|your default is fine): /i, /\. Leave it so and ask again only when something changes\.$/];
+/** The notes about a draft: that it went out, and what shall change in it. */
+const WENT_OUT = /^sent message to [^\n]{1,300}?\. this is about your /i;
+const ASKS_CHANGE = /^revise the draft for /i;
+
+/** Whether words are what a button on the card of an only item writes. Its default can say "I wait", so nothing is read into them. */
+function isPress({ items: [item], recommendedDefault }: Pick<InboxCard, 'items' | 'recommendedDefault'>, { ask, context, default: action }: AskItem, words: string): boolean {
+  if (/^(?:go with your default|approved\. please proceed)\.$/i.test(words)) return true;
+  const flat = (text?: string | null) => (text ?? '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+  const [first = ''] = TAKES_DEFAULT.exec(words) ?? [];
+  const taken = flat(words.slice(first.length).replace(LEAVES_IT, ''));
+  const defaults = [action, item?.defaultNote, recommendedDefault].map(flat);
+  // An agent can name the default in the item itself.
+  return taken !== '' && (first ? [...defaults, flat(ask), flat(context)].some((one) => one.includes(taken)) : defaults.includes(taken));
+}
+
+const settles = (ask: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'>, words: string): NumberedAnswers =>
+  ({ settled: new Map(itemsOf(ask).map(({ index }) => [index, safeWords(words)])), moved: new Map(), leftOpen: [], held: [], isWhole: true });
+
+/**
+ * The same for words without a number from the card of an ask with one item. Null when they could mean something else than an answer.
+ * With `isPlanAsked` only what a button writes counts, since a plan tells more of all other words.
+ */
+export function onlyAnswer(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string, isPlanAsked: boolean): NumberedAnswers | null {
+  const [only, ...others] = itemsOf(ask);
+  const words = ownWords(text);
+  if (others.length || movesAway(words) || (ask.kind === 'outbound_draft' && ASKS_CHANGE.test(words))) return null;
+  return isPress(ask, only, words) || (!isPlanAsked && isAnswer(only, words, isTheirs(ask, only))) ? settles(ask, words) : null;
+}
+
+/** Whether a message is a note about a draft, that it went out or that its text shall change. */
+export const isDraftNote = (text: string): boolean => [WENT_OUT, ASKS_CHANGE].some((note) => note.test(ownWords(text)));
+
+/** The same for the note that the draft of an ask went out, which names that ask only when nothing else there waits. */
+export function draftWentOut(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string): NumberedAnswers | null {
+  const words = ownWords(text);
+  return ask.kind === 'outbound_draft' && WENT_OUT.test(words) ? settles(ask, words) : null;
+}
+
 /** The day in a line that moves its item to an exact date and says nothing else, by the reader of dates for the words of agents. */
 function exactDay(words: string, writtenAt: string): { day: string; time: string | null } | null {
   // That one knows "31 Dec", and people write "Dec 31st" too.

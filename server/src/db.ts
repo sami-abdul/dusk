@@ -324,6 +324,9 @@ export interface DraftNote {
   change: string | null;
 }
 
+/** Names the drafts at hand, as in "Look at both drafts". "Shall I draft one for Kim too?" is another question. */
+const THE_DRAFTS = /\b(?:the|this|these|those|both|your|my|each|all|two|three)\s(?:[\w-]+\s){0,2}drafts?\b/i;
+
 /** Long enough to look at the thread and at the app the message goes out from. */
 const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
 /** Longer than a sync takes to read T3. */
@@ -2511,7 +2514,7 @@ export class Store {
     const { items: answered } = extractDecisionProgress(card);
     const left = card.items.filter((_, i) => !answered[i]);
     const aboutDrafts = left.filter(({ ask }) =>
-      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+      THE_DRAFTS.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask.replace(/\bdrafts\b/gi, 'draft'), false).kind === 'outbound_draft');
     const { drafts, waiting } = this.db.prepare(
       `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
        WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
@@ -2537,6 +2540,12 @@ export class Store {
     // A card that shows a draft asks about it, also when no question says so.
     const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
     return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
+  }
+
+  /** Whether nothing else on a card waits once this draft of it is dealt with. With `onlyAsk` it has to ask for one thing alone. */
+  isLastOfCard(card: InboxCard, draftId: string | null, onlyAsk: boolean): boolean {
+    return !draftIdsOf(card.metadata).some((id) => id !== draftId && this.isDraftWaiting(id)) &&
+      !(card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
   }
 
   /**
@@ -2567,7 +2576,7 @@ export class Store {
       const cardChannelRaw =
         typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel.trim().toLowerCase() : null;
       if (draftIds.length) {
-        if (!draftIds.includes(item.id) || draftIds.some((id) => id !== item.id && this.isDraftWaiting(id))) continue;
+        if (!draftIds.includes(item.id)) continue;
         // The card keeps the words of the first. One of the two can have masked words, when the history reader and
         // the link both brought the draft, or only its beginning.
         const first = draftIds[0] === item.id;
@@ -2579,7 +2588,7 @@ export class Store {
         if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
         if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
       }
-      if (card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card))) continue;
+      if (!this.isLastOfCard(card, item.id, onlyAsk)) continue;
       this.updateCardStatus(card.id, 'done', { resolutionNote, resolvedAt });
     }
     this.reconcileWorkstreamsFromOpenCards();

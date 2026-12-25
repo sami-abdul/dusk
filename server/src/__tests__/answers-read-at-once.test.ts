@@ -164,6 +164,17 @@ describe('What a person writes folds what it settles, at once', () => {
     expect(closedBy()).toBeUndefined();
   });
 
+  it('settles one item after the other also on a card that has a message to somebody among them', async () => {
+    const { reads, reply, now, answered } = await laptop({ kind: 'outbound_draft', items: [item('Send the email to the client'), item('Pick a colour')] });
+    expect(await reply('take the blue one')).toMatchObject({ status: 200, keptOpen: true });
+    reads.says({ 2: 'take the blue one' });
+    await soon(() => expect(answered()).toEqual([[2, 'words', 'take the blue one']]));
+    expect(now().status).toBe('open');
+    await reply('1. Done.');
+    await soon(() => expect(now().status).toBe('done'));
+    expect(reads.asked).toHaveLength(1);
+  });
+
   it('is not asked about a confirmed draft, a draft at all, or a card of no agent', async () => {
     const { reads, reply } = await laptop({ kind: 'outbound_draft', items: [] });
     await reply('Make it shorter');
@@ -404,15 +415,16 @@ describe('An item that the person moves to another day', () => {
     expect([now().status, answered().map(([number]) => number)]).toEqual(['open', [2, 3]]);
   });
 
-  it('stays for a card with one item too, where the word rules would close it', async () => {
-    for (const withPlan of [true, false]) {
-      const { reads, reply, now, days } = await laptop({ ...DUE, items: DUE.items.slice(0, 1) }, withPlan);
-      expect(await reply('Move it to Tuesday next week')).toMatchObject({ status: 200, keptOpen: true });
-      if (withPlan) reads.says({}, { moved: { 1: { words: 'Move it to Tuesday next week', day: TUESDAY } } });
-      await soon(() => expect(days()).toEqual([withPlan ? TUESDAY : null]));
-      expect(now().status).toBe('open');
-    }
-  });
+  it.each([['one item', { ...DUE, items: DUE.items.slice(0, 1) }], ['nothing but a message to somebody', { kind: 'outbound_draft' as const, items: [item('Reply to Dana Reyes about the offer')] }]])(
+    'stays for a card with %s too, where the word rules would close it', async (_what, over) => {
+      for (const withPlan of [true, false]) {
+        const { reads, reply, now, days } = await laptop(over, withPlan);
+        expect(await reply('Move it to Tuesday next week')).toMatchObject({ status: 200, keptOpen: true });
+        if (withPlan) reads.says({}, { moved: { 1: { words: 'Move it to Tuesday next week', day: TUESDAY } } });
+        await soon(() => expect(days()).toEqual([withPlan ? TUESDAY : null]));
+        expect(now().status).toBe('open');
+      }
+    });
 });
 
 describe('Words that move something, beside a button', () => {

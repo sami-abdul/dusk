@@ -5265,7 +5265,8 @@ const LINE_ABOVE_RE = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?
  * asks of the thread that are known. An answer from a card is for its ask, `sentFor`, and for the same one asked once more. That is null
  * for an ask that is not known here. Nor is it known for a message that only has the line of a card above it, since several asks can have
  * the same one. Such words are for none here, and what they move stays in each ask that may be meant. All others are for what the agent
- * asked last by then: `to` from before the one at hand, `after` from after it.
+ * asked last by then: `to` from before the one at hand, `after` from after it. An answer from the card of another one can also be from
+ * before the agent had written the one at hand to its end. That is what `isForAnother` says.
  */
 export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: readonly AskedAt[], sentFor?: string | null): PersonsWords {
   const writtenAt = Date.parse(words.at);
@@ -5277,9 +5278,10 @@ export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: read
     return !last ? words : isEarlier ? { ...words, to: last } : { ...words, after: last };
   }
   const to = sentFor ? known.find((one) => one.ask.askMessageId === sentFor)?.ask : undefined;
-  if (isEarlier) return to ? { ...words, to } : words;
   // An agent can ask the same once more before the inbox that sent the answer has heard of it.
-  if (sentFor && (ask.askMessageId === sentFor || (to && rowsOf(to) === rowsOf(ask)))) return { ...words, isForIt: true };
+  const isForIt = Boolean(sentFor) && (ask.askMessageId === sentFor || (to !== undefined && rowsOf(to) === rowsOf(ask)));
+  if (isEarlier) return { ...words, ...(to ? { to } : {}), ...(sentFor === undefined || isForIt ? {} : { isForAnother: true }) };
+  if (isForIt) return { ...words, isForIt };
   const isMaybe = !sentFor && movesAway(ownWords(words.text)) && (line === undefined || mayMean(line, ask));
   return { ...words, to, isElsewhere: true, ...(isMaybe ? { isMaybe } : {}) };
 }

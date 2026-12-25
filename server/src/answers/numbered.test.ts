@@ -3,7 +3,7 @@ import { doneAnswerText } from '@dusk/shared/decision-policy';
 import { itemPrefix } from '@dusk/shared/decisions';
 import { movesAway } from '@dusk/shared/moves';
 import type { NeedsOperatorItem } from '../types.js';
-import { numberedAnswers } from './numbered.js';
+import { draftWentOut, numberedAnswers, onlyAnswer } from './numbered.js';
 import { itemsOf } from './question.js';
 
 const item = (ask: string, defaultAction = ''): NeedsOperatorItem =>
@@ -175,4 +175,52 @@ describe('Lines with the numbers of the items', () => {
     expect(itemsOf(asked).map(({ number }) => number)).toEqual([2, 3]);
     expect(itemsOf(card([readAs('Which finish?', null), readAs('How many seats?', 1)])).map(({ number, shown }) => [number, shown])).toEqual([[1, null], [2, 1]]);
   });
+});
+
+describe('Words without a number from the card of an only item', () => {
+  const ONLY = card([item('Publish the page now?', 'I wait for your word.')]);
+
+  it.each(['Yes, publish it.', 'no', 'Approved. Please proceed.', 'Go with your default: I wait for your word.', 'Approved: I wait for your word.', 'I wait for your word.',
+    'Your default is fine: I wait for your word. Leave it so and ask again only when something changes.', '[Re: Publish the page now?]\n\nYes, publish it.',
+  ])('answer it: %j', (text) => {
+    expect(onlyAnswer(ONLY, text, false)).toMatchObject({ settled: new Map([[0, text.split('\n').at(-1)]]), isWhole: true });
+  });
+
+  it.each(['Not yet', 'What does it cost?', 'Thanks.', 'I look at it tonight', 'Move it to Friday next week.', 'Not now. Do not act on this yet.',
+    'I approve the plan. Wait for me to complete this step.', '',
+    'Approved. But ask me again before you publish it.', 'Approved: but ask me first.', 'Go with your default: only when it is free.', 'Sent message to Dana, who wants to look at it.',
+  ])('are left open when they are no plain answer: %j', (text) => {
+    expect(onlyAnswer(ONLY, text, false)).toBeNull();
+  });
+
+  it('are left to a plan that can read, all but what a button writes', () => {
+    expect(['Yes, publish it.', 'no'].map((text) => onlyAnswer(ONLY, text, true))).toEqual([null, null]);
+    for (const text of ['Approved. Please proceed.', 'Go with your default: I wait for your word.', 'Go with your default.']) expect(onlyAnswer(ONLY, text, true)).toMatchObject({ isWhole: true });
+    // The agent named its default in the item itself.
+    expect(onlyAnswer(card([item('Pick a colour, I take blue')]), 'Go with your default: I take blue', true)).toMatchObject({ isWhole: true });
+  });
+
+  it('are no more than a plan for something that the person has to do themselves', () => {
+    const theirs = card([item('Sign in to the shop once')]);
+    expect(onlyAnswer(theirs, 'ok', false)).toBeNull();
+    expect(onlyAnswer(theirs, 'Done.', false)).toMatchObject({ settled: new Map([[0, 'Done.']]) });
+  });
+
+  it('are no answer when they are a wish for another text of a draft', () => {
+    for (const ask of ['Send it', 'Shall I send it?']) {
+      expect(onlyAnswer({ ...card([item(ask)]), kind: 'outbound_draft' }, 'Revise the draft for Dana Reyes: Say Tuesday\n\nThis is about your Mail draft that reads "Hi Dana.".', false)).toBeNull();
+    }
+  });
+
+  it('say nothing of several items', () => {
+    expect(onlyAnswer(FIVE, 'Yes, all of it.', false)).toBeNull();
+  });
+});
+
+it('takes the note that a draft went out for the answer to all that its ask still asks, and no words that only begin like it', () => {
+  const NOTE = 'Sent message to Dana Reyes. This is about your Mail draft that reads "Shall we talk on Monday?".';
+  const draft = { ...card([item('Send it'), item('Pick a colour')]), kind: 'outbound_draft' as const };
+  expect(draftWentOut(draft, NOTE)).toMatchObject({ settled: new Map([[0, NOTE], [1, NOTE]]), isWhole: true });
+  expect(draftWentOut(draft, 'Sent message to Dana, who decides on Friday.')).toBeNull();
+  expect(draftWentOut(card([item('Send it')]), NOTE)).toBeNull();
 });
