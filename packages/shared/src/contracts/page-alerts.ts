@@ -8,6 +8,8 @@ export interface PageAlert {
   /** Names it in the answer. */
   id: string;
   cardIds: string[];
+  /** Which of them are not new, but their day has come: that day, or the moment from which on the person is needed, by card. */
+  days?: Record<string, string>;
 }
 
 /**
