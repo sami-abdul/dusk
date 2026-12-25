@@ -8,7 +8,7 @@ A card of due tasks or of a review takes words for an agent. Some of those words
 - When the words ask for a card change, the app applies it over the same functions as its buttons, with the same notice, Undo, and Recent activity entry (`youAsked`), and starts no agent when nothing else is wanted.
 - When an agent is also needed, only the person's own words go to T3 (never plan-invented text), with a note below the line that the app handles the card part, and the card moves only once the agent accepts.
 - `card_orders` records each press once so retries after a lost answer or Undo never double-move a card.
-- Without a picked plan, without room on it, without an answer within eight seconds, or with attached files, the words go to an agent as before, and the line above the box explains this and links to the tidying plan choice.
+- Without a picked plan, without room on it, without an answer within fifteen seconds, or with attached files, the words go to an agent as before, and the line above the box explains this and links to the tidying plan choice.
 - A retry of a card-start press checks `outOfSight` before starting an agent when the card, its project, or one of its tasks was hidden meanwhile.
 
 ## Capabilities
