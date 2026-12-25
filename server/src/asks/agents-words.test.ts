@@ -93,6 +93,10 @@ describe('below the words of a plan', () => {
     const [first, second] = agentsWords([{ ask }], rows, true);
     expect(first).toEqual({ context: expect.not.stringContaining('opening hours'), wrote: 'I send it to the printer then.' });
     expect(second).toEqual({ context: expect.stringContaining('I send it to the printer then.'), wrote: hours });
+    // Once the first one has its answer it folds to one line, and the other one shows the rest.
+    expect(wrote([{ ask }], [rows[1], rows[0]])).toEqual([ask, '']);
+    // An ask that no plan has read stands on the card as the rules have it.
+    expect(wrote([{ ask }], [rows[1]])).toEqual([hours]);
     // On a card without a list the first row stands for what the card asks.
     expect(wrote([{ ask }], rows.map((one) => ({ ...one, of: null })), false)).toEqual(['I send it to the printer then.', hours]);
   });

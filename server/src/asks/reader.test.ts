@@ -692,6 +692,18 @@ describe('what the page shows of it', () => {
     expect(shown(box, card).askReading!.id).not.toBe(askReading!.id);
   });
 
+  it('shows what the agent wrote above the whole list with the first question that waits', async () => {
+    const box = inbox();
+    const above = 'Both go to the printer tonight.';
+    const items = TWO.map((one, index) => ({ ...one, itemNumber: index + 1, context: above }));
+    const card = await shop(box, [], { items, body: `NEEDS YOU\n${above}\n1. ${TWO[0].ask}\n2. ${TWO[1].ask}` });
+    await box.says((at) => [COLOURS(at), PAGE(at)]);
+    const wrote = () => shown(box, card).items.map(({ reading }) => reading!.wrote);
+    expect(wrote()).toEqual([above, undefined]);
+    does(box, card, { index: 0, text: 'green' });
+    expect(wrote()).toEqual([undefined, above]);
+  });
+
   it('has the words of the rules where the plan says no more', async () => {
     const box = inbox();
     const items = [{ ...TWO[0], itemNumber: 1 }, { ...TWO[1], itemNumber: 2 }];

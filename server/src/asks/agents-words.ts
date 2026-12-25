@@ -98,7 +98,10 @@ const deedsIn = (text: string) => new Set(loose(toOthers(text)).text.match(/\p{L
 const withoutSignIns = (line: string) => sentencesOf(line).map(({ start, end }) => line.slice(start, end))
   .filter((one) => setsOff(one) || inferCardKindAndPriority('NEEDS YOU', one, false).kind !== 'auth_grant').join(' ');
 
-/** The agent's words for each row. `asks` are all that the rules filed, or the one ask of a card without a list, which has no row of its own. */
+/**
+ * The agent's words for each row, those first that wait. `asks` are all that the rules filed, or the one ask of a card without a list,
+ * which has no row of its own.
+ */
 export function agentsWords(asks: readonly FiledAsk[], rows: readonly PlanRow[], hasList: boolean): AgentsWords[] {
   // What stands above a list goes with each of its asks, and is shown once.
   const seen = new Set<string>();
@@ -111,8 +114,9 @@ export function agentsWords(asks: readonly FiledAsk[], rows: readonly PlanRow[],
     const isShared = (line: string) => filedOf.filter((one) => one === filed || one?.context?.split('\n').includes(line)).length > 1;
     const beyond = filed ? [filed.ask, filed.context ?? ''].map((text) =>
       without(text, [quote, ...others]).split('\n').map((line) => (isShared(line) ? withoutSignIns(line) : line)).join('\n')) : [];
-    // The first row of an ask shows what none of its rows says.
-    const shown = filed && (row.of !== null || (!hasList && index === 0)) ? filed : { ask: quote };
+    // The first row of an ask shows what none of its rows says. One that no plan has read stands on the card in the words of the rules.
+    const isRead = !hasList || rows.some(({ of }) => of !== null && asks[of] === filed);
+    const shown = filed && isRead && filedOf.indexOf(filed) === index ? filed : { ask: quote };
     const lines = (shown.context ?? '').split('\n').filter((line) => {
       const words = loose(line).text;
       const isNew = hasWords(restOf(line, [quote, ...others, ...buttons])) && !loose(about).text.includes(words) && !seen.has(words);

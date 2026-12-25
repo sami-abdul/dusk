@@ -18,6 +18,9 @@ function wordsBeside(...asked: Parameters<typeof agentsWords>): AgentsWords[] {
   if (kept.set(key, words).size > MOST_KEPT) kept.delete(kept.keys().next().value!);
   return words;
 }
+/** The places of items, those that wait before those that have an answer. */
+const waitingFirst = (places: Iterable<number>, answered: Record<string, unknown>) =>
+  [...places].sort((a, b) => Number(Boolean(answered[a])) - Number(Boolean(answered[b])));
 /** The words of the message that a button both shows and sends. */
 const buttonsOf = ({ answers }: AskItem) => answers.flatMap(({ label, says }) => (!PLAIN.has(says) && loose(says).text === loose(label).text ? [label] : []));
 
@@ -31,7 +34,8 @@ export function withReading(card: InboxCard): InboxCard {
   const own = card.items.length;
   const words = [...card.items.map((_, index) => laid.items[index]?.words), ...laid.more.map((one) => one.words)];
   const items = allItems(card).map((item, index) => (item.reading ? { ...item, mark: item.mark ?? laid.items[index].itemHash, ...words[index] } : item));
-  const read = [...items.keys()].filter((index) => items[index].reading);
+  // An item with an answer folds to one line, so what the agent wrote above a whole list goes with the first one that waits.
+  const read = waitingFirst(items.keys(), extractDecisionProgress(card).items).filter((index) => items[index].reading);
   const filed = (own ? card.items : asksOf(card)).map(({ ask, context }): FiledAsk => ({ ask, context }));
   const rows = read.map((index): PlanRow => {
     const { ask, reading } = items[index];
@@ -127,7 +131,7 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const meant = marks.map((mark) => reading.ofRules[guesses.indexOf(mark)] ?? []);
   const homes = new Map<number, number>();
   for (let index = own.length; index < all.length; index += 1) if (foundMarks.includes(marks[index])) homes.set(foundMarks.indexOf(marks[index]), index);
-  for (const index of [...all.keys()].sort((a, b) => Number(Boolean(answered[a])) - Number(Boolean(answered[b])))) {
+  for (const index of waitingFirst(all.keys(), answered)) {
     if ([...homes.values()].includes(index)) continue;
     const free = meant[index].filter((place) => !homes.has(place));
     const place = free.find((one) => !meant.some((places, other) => other !== index && places.includes(one))) ?? free[0];
