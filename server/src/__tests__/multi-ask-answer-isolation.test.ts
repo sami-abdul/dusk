@@ -483,7 +483,6 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     const evalThread = (messages: ThreadEvalMessage[]) => {
       const res = evaluateT3ThreadAsks({
         threadId: 'thread-eval',
-        threadTitle: 'Alpha Eval',
         messages,
         dispatches: new Map(),
       });
@@ -601,7 +600,6 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     // Pre-window stored card + in-window ask resolves ONLY the targeted pre-window card
     const preWindowEval = evaluateT3ThreadAsks({
       threadId: 'thread-pre',
-      threadTitle: 'Alpha Pre',
       messages: [
         {
           message_id: 'm_Paper',

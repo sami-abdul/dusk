@@ -237,13 +237,14 @@ export class LinkedCards {
     // The person had answered all of it before the agent asked, so nobody hears of it.
     const settled = doneByWords(words);
     if (settled) this.asks.answer(ask.id, { answered: true, by: read!.closed!.said });
+    const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     // T3 waits once more on a question that was answered.
     let askedAgain = ask.kind === 'request' && card?.status === 'done' && wasAnswered(card);
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
       askedAgain = card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt)));
-      const anew = card?.status === 'open' && this.failedAnew(ask, card);
+      const anew = card?.status === 'open' && status === 'open' && this.failedAnew(ask, card);
       // Another run's failure is not tied to the reader's card: it is news once the link takes that card over.
       if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, anew ? null : card.id);
       askedAgain ||= anew;
@@ -256,7 +257,6 @@ export class LinkedCards {
     else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body &&
       linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
-    const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     // An earlier version named the card by its ask.
     const byAsk = ask.id + ':' + ask.askAt;
     const alertedAs = card && !askedAgain ? [byAsk, pushKey(card)] : [byAsk];
@@ -484,8 +484,8 @@ export class LinkedCards {
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId && ask.kind !== 'plain' ? parseClosingBlock(text, writtenAt) : null;
     const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
-      ? readClosingAsk(threadId, content.threadTitle, text, block, drafts)
-      : ask.kind === 'plain' ? readPlainQuestion(threadId, content.threadTitle, text, { ask: summary, offer: Boolean(content.offer) }, drafts)
+      ? readClosingAsk(threadId, text, block, drafts)
+      : ask.kind === 'plain' ? readPlainQuestion(threadId, text, { ask: summary, offer: Boolean(content.offer) }, drafts)
         : unread(ask, summary);
     return {
       ...closingCard(said, {
@@ -527,7 +527,7 @@ function unread(ask: AskInput, summary: string): ClosingAsk {
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runFailed, failure, answeredDecisions,
+  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runId, runFailed, failure, answeredDecisions,
     changedItemIndices, remainingCount, closedByThread: before, closedByWords, ...facts } = card.metadata;
   return facts;
 }

@@ -209,6 +209,18 @@ describe('the card of a paired machine', () => {
     expect([badge(at(45), false), badge(at(45), true), badge(at(20), true)]).toEqual(['Needs you', 'Goes on by itself', 'Needs you']);
   });
 
+  it('says in the box of a run that stopped that a reply starts the agent again, unless a limit would stop it too', () => {
+    const box = (failure: object = {}, change: Partial<InboxCard> = {}) => {
+      const card = linkedCard({ kind: 'failed_run', askMessageId: null, items: [], ...change }, {}, { failure: { reason: REASON, ...failure } });
+      return /placeholder="([^"]*)"/.exec(markup(card))?.[1];
+    };
+    expect([box(), box({ limitEndsAt: at(20) })]).toEqual(Array(2).fill('A reply starts the agent again'));
+    expect(box({ limitEndsAt: at(45) })).toBe('Reply to Studio');
+    // What its agent asks for comes first, and a question whose run failed is answered as any other.
+    expect(box({}, { items: linkedCard().items })).toBe('Add a note, or answer in your own words');
+    expect(box({}, { kind: 'decision' })).toBe('Reply to Studio');
+  });
+
   it('sends an approval that T3 waits for to T3, and offers no box for it', () => {
     const asked = { requestId: 'request-1', type: 'approval_request', prompt: 'rm -r old-paint' };
     const card = linkedCard({ kind: 'auth_grant', askMessageId: null, body: 'rm -r old-paint', items: [] }, { request: true }, { t3RuntimeRequest: asked });

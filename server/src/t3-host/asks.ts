@@ -295,6 +295,34 @@ export class EnvironmentAskStore {
       .all(...args) as Row[]).map(rowToAsk);
   }
 
+  /**
+   * What T3 said of the failed runs behind a machine's open asks, by the thread and the ID of the ask
+   * (and by the message ID of an untied FAILED report held under a placeholder ask). The database picks
+   * them out itself, so that a full inbox is not read ask by ask.
+   */
+  failures(environmentId: string): Map<string, Pick<AskContent, 'runFailed' | 'failure'>> {
+    const rows = this.db.prepare(`SELECT native_thread_id AS thread, ask_id AS ask,
+      json_extract(content_json, '$.untiedReport') AS untied,
+      json_extract(content_json, '$.runFailed', '$.failure') AS told
+      FROM environment_asks WHERE environment_id = ? AND status = 'open' AND told != '[null,null]'`).all(environmentId) as {
+      thread: string; ask: string; untied: string | null; told: string;
+    }[];
+    const found = new Map<string, Pick<AskContent, 'runFailed' | 'failure'>>();
+    const note = (key: string, info: Pick<AskContent, 'runFailed' | 'failure'>) => {
+      const prior = found.get(key);
+      if (!prior) { found.set(key, info); return; }
+      const failure = info.failure?.reason ? info.failure : prior.failure ?? info.failure;
+      found.set(key, { ...(prior.runFailed || info.runFailed ? { runFailed: true } : {}), ...(failure ? { failure } : {}) });
+    };
+    for (const { thread, ask, untied, told } of rows) {
+      const [runFailed, failure] = JSON.parse(told) as [true | null, RunFailure | null];
+      const info = { ...(runFailed && { runFailed }), ...(failure && { failure }) };
+      note(thread + '/' + ask, info);
+      if (untied) note(thread + '/' + untied, info);
+    }
+    return found;
+  }
+
   /** A thread's asks that nothing shows were dealt with, oldest first: open, or only put away. */
   standing(environmentId: string, nativeThreadId: string): StoredAsk[] {
     return (this.db.prepare(`SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ?

@@ -4444,7 +4444,7 @@ export interface ThreadAskEvalResult {
 export interface T3CollectionResult {
   coverage: T3Coverage;
   pullRequestsByThread: Map<string, PullRequestState[]>;
-  cards: Omit<InboxCard, 'id' | 'updatedAt'>[];
+  cards: (Omit<InboxCard, 'id' | 'updatedAt'> & { runMessages?: { same: readonly string[]; truncated: boolean; window: readonly string[] } })[];
   workstreams: Workstream[];
   projects: T3Project[];
   projectsOk: boolean;
@@ -5517,7 +5517,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       parsed.state === 'FAILED' ||
       (parsed.state === 'NEEDS YOU' && !(parsed.hadExplicitAskLine && parsed.items.length === 0))
     ) {
-      const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed, msg.drafts);
+      const classified = readClosingAsk(threadId, msg.text, parsed, msg.drafts);
       saidByIdx.set(i, classified);
       const createdAtMs = Date.parse(msg.created_at);
       const ask: EvaluatedThreadAsk = {
@@ -5812,7 +5812,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const { role, text, drafts } = messages[i];
     const plain = role === 'assistant' && text && !parsedByIdx.has(i) ? readPlainAsk(text) : null;
     const isLast = messages.slice(i + 1).find((one) => one.role === 'user' || one.role === 'assistant')?.role !== 'assistant';
-    return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, threadTitle, text!, plain, drafts) : null;
+    return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, text!, plain, drafts) : null;
   };
   const askedByIdx = new Map<number, AskedAt | null>();
   /** What the agent asks in a message, with closing lines or without them. */
@@ -8550,7 +8550,7 @@ async function readT3History(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block, askMsg.drafts);
+      const ask = readClosingAsk(th.thread_id, askMsg.text ?? '', entry.block, askMsg.drafts);
       if (seenFingerprints.has(ask.fingerprint)) continue;
       seenFingerprints.add(ask.fingerprint);
 
@@ -8565,11 +8565,20 @@ async function readT3History(
           createdAt: askMsg.created_at,
           buriedTurns,
         }),
+        ...(entry.block.state === 'FAILED' && askMsg.run_id && {
+          runMessages: {
+            same: threadMsgs.filter((m) => m.run_id === askMsg.run_id).map((m) => m.message_id),
+            truncated: hasOlderUnscanned,
+            window: hasOlderUnscanned ? threadMsgs.map((m) => m.message_id) : [],
+          },
+        }),
         metadata: {
           activeProvider,
           activeModel,
           lane,
           closingState: entry.block.state,
+          // Tells a report that a run repeats from the same words of a later run.
+          ...(entry.block.state === 'FAILED' && askMsg.run_id && { runId: askMsg.run_id }),
           openPrCount: openPrs.length,
           pullRequests: tracked,
           ...draftFacts(askMsg.message_id, ask.drafts, nameDrafts),

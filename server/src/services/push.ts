@@ -174,7 +174,10 @@ export const runKey = (environmentId: string, threadId: string, runId: string) =
  */
 function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
   const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
-  const run = env?.runId && env.environmentId && env.threadId ? runKey(env.environmentId, env.threadId, env.runId) : null;
+  const environmentId = env ? env.environmentId : localEnvironmentId;
+  const threadId = env ? env.threadId : card.threadId;
+  const runId = env?.runId ?? (typeof card.metadata?.runId === 'string' ? card.metadata.runId : null);
+  const run = runId && environmentId && threadId ? runKey(environmentId, threadId, runId) : null;
   return [pushKey(card), askPushAlias(card, localEnvironmentId), run].filter((key) => key !== null);
 }
 

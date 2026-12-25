@@ -884,6 +884,9 @@ export function CardDetail({
   // The agent no longer waits for this one, so an opened card would close again at once.
   const over = card.status === 'done' && ((card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote
     || (inT3 && (isOverInT3(card.resolutionNote) || Boolean(question?.told?.length))));
+  const failure = asked.metadata.failure as RunFailure | undefined;
+  /** A reply gives a run that stopped a new start. While the limit that stopped it holds, that one would stop too. */
+  const startsAgain = asked.kind === 'failed_run' && face.agent && !(Date.parse(failure?.limitEndsAt ?? '') > nowMs);
   const headerDoneBusy = actions.isBusy('header:done');
   const doneTip = face.agent ? 'Closes the card here. Tells the agent nothing.' : 'Closes the card here.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
@@ -1285,9 +1288,9 @@ export function CardDetail({
               const isAsk = message.variant === 'ask';
               if (!isAsk && message.variant !== 'card') return undefined;
               const blocks: ReactNode[] = [];
-              const failure = isAsk ? (asked.metadata.failure as RunFailure | undefined) : undefined;
+              const askFailure = isAsk ? failure : undefined;
               // The words of its agent do not say that T3 stopped the run after them, nor why.
-              const reason = asked.askMessageId && failure?.reason ? clipLine(failure.reason.split('\n', 1)[0], 300) : null;
+              const reason = asked.askMessageId && askFailure?.reason ? clipLine(askFailure.reason.split('\n', 1)[0], 300) : null;
               if (isAsk && (asked.metadata.runFailed || reason)) {
                 blocks.push(
                   <p key="run-failed" data-run-failed className="mt-2 text-[12.5px] leading-[18px] text-[var(--u-urgent-ink)] [overflow-wrap:anywhere]">
@@ -1295,7 +1298,7 @@ export function CardDetail({
                   </p>
                 );
               }
-              const limit = failure && limitLine(failure, nowMs);
+              const limit = askFailure && limitLine(askFailure, nowMs);
               if (limit) {
                 blocks.push(<p key="run-limit" data-run-limit className="mt-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{limit}</p>);
               }
@@ -1644,10 +1647,10 @@ export function CardDetail({
                   ? over ? 'This card is closed' : undefined
                   : isDraftCard && listed?.length !== 0
                     ? `Ask the agent to revise ${listed && listed.length > 1 ? 'a' : 'the'} draft`
-                    : asked.kind === 'failed_run' && face.agent
-                      ? 'A reply starts the agent again'
-                      : showDecisions
-                        ? 'Add a note, or answer in your own words'
+                    : showDecisions
+                      ? 'Add a note, or answer in your own words'
+                      : startsAgain
+                        ? 'A reply starts the agent again'
                         : starting
                           ? 'Write more to the agent'
                           : agentStart

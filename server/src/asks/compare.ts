@@ -56,9 +56,9 @@ const { values: given } = parseArgs({
 /** What the rules find in one message, as a card would show it. */
 function byRules(text: string, at: string | null): NeedsOperatorItem[] {
   const block = parseClosingBlock(text, at ?? undefined);
-  if (block?.state === 'NEEDS YOU' || block?.state === 'FAILED') return readClosingAsk('t', 'T', text, block).items;
+  if (block?.state === 'NEEDS YOU' || block?.state === 'FAILED') return readClosingAsk('t', text, block).items;
   const plain = readPlainAsk(text);
-  return plain ? readPlainQuestion('t', 'T', text, plain).items : [];
+  return plain ? readPlainQuestion('t', text, plain).items : [];
 }
 
 async function fromFile(file: string): Promise<Ask[]> {

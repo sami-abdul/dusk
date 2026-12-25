@@ -336,11 +336,11 @@ function mayChangeCards(event: StreamEvent, before: string | null, state: Thread
   return certain(restsOn(state) !== before);
 }
 
-/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing, and once T3 tries the run again the reason is gone. */
-function whyIn({ status, latestRunId, lastError, usageLimitResetAt }: ShellThread, known: Why | null = null): Why | null {
-  if (status !== 'failed') return null;
-  if (lastError === undefined) return known;
-  return lastError ? { runId: latestRunId ?? null, reason: lastError, limitEndsAt: usageLimitResetAt ?? null } : null;
+/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing there, so what the thread itself said stays for that run. */
+function whyIn(row: ShellThread, existing?: Thread): Why | null {
+  if (row.status !== 'failed') return null;
+  if (row.lastError === undefined) return existing && existing.row.latestRunId === row.latestRunId ? existing.why : null;
+  return row.lastError ? { runId: row.latestRunId ?? null, reason: row.lastError, limitEndsAt: row.usageLimitResetAt ?? null } : null;
 }
 
 /** What still stands of what went wrong in a thread's runs. Only the last of it says why the latest one failed. */
@@ -354,7 +354,7 @@ const standing = (wrong: readonly Failure[]) => wrong.filter(({ stands }) => sta
 function noteWhy(state: Thread, { id, status, rootNodeId }: Run) {
   if (state.row.latestRunId !== id) return;
   const own = state.wrong.findLast(({ runId, nodeId }) => runId === id && (!nodeId || nodeId === rootNodeId));
-  state.why = status === 'failed' ? own ?? state.why : null;
+  state.why = status === 'failed' ? own ?? (state.why?.runId === id ? state.why : null) : null;
 }
 
 /**
@@ -410,7 +410,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     evidence, runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), unbegun: existing?.unbegun ?? new Map(),
     // A full list has no number, and every read after it is newer.
     unseen: isUnseen ? { sequence: Number.isFinite(sequence) ? sequence : 0, since: Date.now() } : existing?.unseen ?? null,
-    wrong: existing?.wrong ?? [], why: late ? existing.why : whyIn(row, existing?.why), said, behind,
+    wrong: existing?.wrong ?? [], why: late ? existing.why : whyIn(row, existing), said, behind,
     waitsBehind: existing?.waitsBehind ?? null,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
@@ -2166,6 +2166,8 @@ export class EnvironmentAggregator {
     // The store counted every open card, also those of machines that are off and of threads snoozed in T3.
     const away = this.store.listCards('open').filter((c) => !this.shows(c));
     const off = new Set(away.map((c) => c.id));
+    // That a run failed and why is known over the link alone, also of an ask that the history reader filed.
+    const failures = this.asks.failures(localId);
     const cards = base.cards.flatMap((c) => {
       if (off.has(c.id) || (c.status === 'snoozed' && !this.shows(c))) return [];
       const source = linkedSource(c);
@@ -2176,7 +2178,8 @@ export class EnvironmentAggregator {
       if (c.source === 'health') return [this.withPlansPage(c)];
       if (!c.threadId) return [c];
       return active && this.ownCard(c, localId)
-        ? [this.withWords({ ...c, ...localMeta(c.threadId) }, { environmentId: localId, threadId: c.threadId })] : [];
+        ? [this.withWords({ ...c, ...localMeta(c.threadId),
+          metadata: { ...c.metadata, ...failures.get(c.threadId + '/' + c.askMessageId) } }, { environmentId: localId, threadId: c.threadId })] : [];
     });
     const feed = this.feed();
     const added = cardsForView(feed.cards.filter(isHostAlert), hiddenGroups);

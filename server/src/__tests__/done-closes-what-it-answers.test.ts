@@ -35,7 +35,7 @@ function thread({ named = true, ruleFrom = 0 } = {}) {
   };
   const mark = (ask: string, open: boolean) => {
     const { message_id: askMessageId, text, created_at } = messages.find((m) => m.message_id === asked.get(ask))!;
-    const { fingerprint } = readClosingAsk('th', 'th', text!, parseClosingBlock(text!, created_at)!);
+    const { fingerprint } = readClosingAsk('th', text!, parseClosingBlock(text!, created_at)!);
     cardMarks.push({ fingerprint, askMessageId, at: now(), open });
   };
   const t = {
