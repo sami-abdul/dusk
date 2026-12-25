@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { THIS_COMPUTER } from '../own-devices.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { ReadAnswer } from '../answers/question.js';
+import type { InboxCard } from '../types.js';
 import { Store } from '../db.js';
 import { plan as answerPlan } from './fixtures/answers.js';
-import { askPlan, item, when } from './fixtures/asks.js';
+import { askPlan, item, when, type At } from './fixtures/asks.js';
 import { anotherMachine, at, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Said } from './fixtures/linked-machine.js';
 
 /** What a plan reads of an ask, on the cards of the whole app: the ones of a paired machine and those of this computer. */
@@ -26,6 +29,21 @@ const FROM_TUESDAY = { ...ASKS, text: `You can do it from Tuesday on.\n\n${NEEDS
 const TOLD: Said = { ...said('told', 'user', 'Merge it, I looked at it.', 8), createdBy: 'agent', senderThreadId: 'the-other-one' };
 const MERGED = said('merged', 'assistant', 'The branch is merged, the build is green.', 9);
 
+const TEXT = 'Hi Nora, the sign is ready. Can you print it on Monday?';
+/** Two questions in the list of the agent, a text for somebody, and a question that stands above that list. */
+const SIGN: Said = { ...ASKS, text: `The sign is ready. Shall I order the frame too?\n\nThe text for Nora:\n\n> ${TEXT}\n\nNEEDS YOU\nNeeds operator:\n1. Which colour, red or blue?\n2. Send Nora the text above.\nDefault: wait` };
+const READS = (say: At) => ({ title: 'The sign for the window', items: [
+  item(say('Shall I order the frame'), { ask: 'Shall the agent order the frame?', answers: [{ says: 'yes', effect: 'here' as const }] }),
+  item(say('Which colour'), { guesses: [1], ask: 'Which colour gets the sign?', about: 'It hangs in the window.', answers: [{ says: 'red', effect: 'here' as const }, { says: 'blue', effect: 'here' as const }] }),
+  item(say('Send Nora'), { guesses: [2], kind: 'do', ask: 'Send Nora the text for the printer.', brings: [{ what: 'message', lines: say('Hi Nora', 'Can you print'), link: 0, to: 'Nora', via: '' }] }),
+] });
+/** T3's own command on this computer, which keeps what it gets to send. */
+const COMMAND = `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.appendFileSync(__dirname + '/sent', JSON.stringify(fs.readFileSync(0, 'utf8')) + '\\n');
+process.stdout.write(JSON.stringify({ messageId: 'sent-' + Date.now() }));
+`;
+
 type Where = 'a paired machine' | 'this computer';
 
 /** T3 with one thread, whose agent asks once Dusk is there, and a plan that reads it. */
@@ -33,6 +51,8 @@ async function shop(where: Where, withPlan = true, asks: Said = ASKS, readAnswer
   const t3 = where === 'a paired machine' ? await anotherMachine() : null;
   const own = t3 ? null : ownHistory();
   const dbPath = database();
+  const command = path.join(path.dirname(dbPath), 't3');
+  writeFileSync(command, COMMAND, { mode: 0o755 });
   const plan = askPlan();
   let messages: Said[] = [];
   const row = () => {
@@ -56,7 +76,7 @@ async function shop(where: Where, withPlan = true, asks: Said = ASKS, readAnswer
     // The reader looks a moment after the last change.
     await new Promise((resolve) => { setTimeout(resolve, 600); });
   };
-  const start = (isAsked = withPlan) => dusk(t3, dbPath, own?.config, undefined, { ...(isAsked && { readAsk: plan.readAsk }), readAnswer });
+  const start = (isAsked = withPlan) => dusk(t3, dbPath, { ...own?.config, t3CliBin: command }, undefined, { ...(isAsked && { readAsk: plan.readAsk }), readAnswer });
   holds(...TASK);
   if (own) {
     // Signed up before the ask, so that this alerts it.
@@ -71,6 +91,21 @@ async function shop(where: Where, withPlan = true, asks: Said = ASKS, readAnswer
     ...plan, passes, t3,
     get inbox() { return inbox; },
     card: async () => (await inbox.board())[TITLE],
+    /** What T3 got from Dusk, in order. */
+    sent: (): string[] => t3?.state.answers.map((text) => text.replace(/^shop: /, '')) ??
+      (existsSync(path.join(command, '..', 'sent')) ? readFileSync(path.join(command, '..', 'sent'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []),
+    /** Answers questions of the card as its page does, with what it showed of each. */
+    decide: async (...answers: Record<string, unknown>[]) => d.decideOn(await d.card(), ...answers),
+    async decideOn({ id, askMessageId, items, askReading, metadata }: InboxCard, ...answers: Record<string, unknown>[]) {
+      const { revisions = {} } = (metadata.answeredDecisions ?? {}) as { revisions?: Record<string, string> };
+      const { status, body } = await inbox.call('POST', `/cards/${encodeURIComponent(id)}/decide`, { clientRequestId: randomUUID(), expectedAskMessageId: askMessageId,
+        decisions: answers.map((one) => {
+          const index = Number(one.index);
+          return { ...(one.choice === 'offered' && { reading: askReading?.id }), expectedAsk: items[index].ask, expectedContext: items[index].context ?? '', expectedPriorAnsweredAt: revisions[index] ?? null, ...one };
+        }) });
+      return status === 200 ? 'sent' : `${status}: ${body.error}`;
+    },
+    holds,
     /** Messages are written now, and Dusk hears of them. */
     async writes(...said: Said[]) {
       holds(...said.map((one, index) => {
@@ -93,6 +128,59 @@ async function shop(where: Where, withPlan = true, asks: Said = ASKS, readAnswer
 }
 
 describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that a plan reads', { timeout: 60_000 }, (where) => {
+  it('has the title, the answers and the text for somebody on its card, and what the rules missed, and each answer goes to the agent', async () => {
+    const d = await shop(where, true, SIGN);
+    // Until the plan has read it, or for twenty seconds, the page holds the buttons back.
+    expect(await d.card()).toMatchObject({ items: [{ ask: 'Which colour, red or blue?' }, { ask: 'Send Nora the text.' }], askReadSince: expect.any(String) });
+    d.says(READS);
+    await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+    const card = await d.card();
+    expect(card).toMatchObject({ status: 'open', askReading: { title: 'The sign for the window', needsYou: true, by: 'Haiku 5.5' }, items: [
+      { ask: 'Which colour gets the sign?', context: 'It hangs in the window.', reading: { quote: 'Which colour, red or blue?', number: 1, answers: [{ says: 'red' }, { says: 'blue' }] } },
+      { ask: 'Send Nora the text for the printer.', reading: { kind: 'do', number: 2, brings: [{ what: 'message', to: 'Nora', text: TEXT }], answers: [{ sent: true }] } },
+      { ask: 'Shall the agent order the frame?', after: -1, reading: { quote: 'Shall I order the frame too?', number: null, answers: [{ says: 'Yes.' }] } },
+    ] });
+    expect([card.items.length, card.askReadSince, card.metadata.askReading]).toEqual([3, undefined, undefined]);
+    // Every reader of T3 goes on with what the rules found, also after a start.
+    await d.passes();
+    await d.restarts();
+    expect((await d.card()).items).toEqual(card.items);
+    expect(d.asked).toHaveLength(1);
+
+    expect(await d.decide({ index: 0, choice: 'offered', offered: 0, reading: 'another-one' })).toBe('409: Question 1 offers other answers by now. Pick one again.');
+    expect(await d.decide({ index: 0, choice: 'offered', offered: 1 })).toBe('sent');
+    expect(await d.decide({ index: 2, choice: 'offered', offered: 0 })).toBe('sent');
+    expect((await d.card()).status).toBe('open');
+    // The reader does not take the rest for new, and the answers stay with their questions.
+    await d.passes();
+    expect(await d.decide({ index: 1, choice: 'offered', offered: 0, confirmed: true, overrideText: `${TEXT} Thank you!` })).toBe('sent');
+    expect(d.sent()).toEqual([
+      '[Re: Which colour, red or blue?]\n\n1. blue', 'On “Shall I order the frame too?”: Yes.', `2. I sent Nora this text: “${TEXT} Thank you!”`,
+    ]);
+    expect((await d.card()).status).toBe('done');
+  });
+
+  it('sends an answer that was read only while the message says what was read', async () => {
+    const d = await shop(where, true, SIGN);
+    d.says(READS);
+    await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+    // The agent writes its message anew, and another word in it changes nothing.
+    const writes = async (was: string, is: string, isHeard = true) => {
+      const now = new Date().toISOString();
+      const next = { ...SIGN, text: SIGN.text.replace(was, is), createdAt: now, updatedAt: now };
+      await (isHeard ? d.writes(next) : d.holds(next));
+    };
+    await writes('The sign is ready.', 'The new sign is ready.');
+    expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toBe('sent');
+    const shown = await d.card();
+    // On this computer nobody has told Dusk of it yet, and T3 is asked right before the answer goes out.
+    await writes('order the frame too', 'order two frames', where === 'a paired machine');
+    for (const given of [{ choice: 'offered', offered: 0 }, { choice: 'override', overrideText: 'Yes, please.' }]) {
+      expect(await d.decideOn(shown, { index: 2, ...given })).toMatch(/^409: (?:The agent changed its questions|Question 3 changed) meanwhile\./);
+    }
+    expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. red']);
+  });
+
   it('rings once it is read, closes when it was settled elsewhere, and stays closed', async () => {
     const d = await shop(where);
     const { id } = await d.card();
@@ -198,7 +286,7 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     expect(d.asked.at(-1)!.question.messages.at(-1)).toMatchObject({ id: 'fine' });
     d.says((say) => ({ guesses: [{ guess: 1, is: 'settled', line: say('Fine, nothing')[0] }] }));
     await d.passes();
-    expect(await d.card()).toMatchObject({ status: 'open', items: [{ ask: ASK }], keptBy: { quote: later } });
+    expect(await d.card()).toMatchObject({ status: 'open', items: [{ reading: { quote: ASK } }], keptBy: { quote: later } });
     await d.writes(said('go', 'user', 'Merge it now.', 10));
     answers.says({ 1: 'Merge it now.' });
     await vi.waitFor(async () => expect(await d.card()).toMatchObject({ status: 'done', resolutionNote: 'Merge it now.' }));

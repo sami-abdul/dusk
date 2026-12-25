@@ -479,6 +479,9 @@ export function validateAndComposeDecisions(
   const previous = extractDecisionProgress(card);
   let answeredAtMs = Date.now();
   for (const d of decisions) {
+    if (d.index >= card.items.length && d.expectedAsk !== undefined) {
+      return { ok: false, status: 409, error: 'The agent changed its questions meanwhile. Look at them again before you send.' };
+    }
     if (!Number.isInteger(d.index) || d.index < 0 || d.index >= card.items.length) {
       return {
         ok: false,

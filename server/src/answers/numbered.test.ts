@@ -177,7 +177,7 @@ describe('Lines with the numbers of the items', () => {
     expect(read('1. matt', asked)).toBeNull();
     expect(read('1. matt', card([readAs('Which finish?', null), readAs('How many seats?', 3)]))).toBeNull();
     expect(itemsOf(asked).map(({ number }) => number)).toEqual([2, 3]);
-    expect(itemsOf(card([readAs('Which finish?', null), readAs('How many seats?', 1)])).map(({ number, shown }) => [number, shown])).toEqual([[1, null], [2, 1]]);
+    expect(itemsOf(card([readAs('Which finish?', null), readAs('How many seats?', 1)])).map(({ number, shown }) => [number, shown])).toEqual([[2, null], [1, 1]]);
   });
 });
 

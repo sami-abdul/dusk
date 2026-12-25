@@ -46,7 +46,7 @@ const substanceOf = ({ reading }: Pick<NeedsOperatorItem, 'reading'>): string =>
 /** Whether a reading says no more of an item than the card does without it. */
 const saysNoMore = ({ ask, reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
   const { kind, number, answers, brings, missing } = reading!;
-  return kind === 'ask' && number === null && !answers.length && !brings.length && !missing && loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
+  return kind === 'ask' && number === (item.itemNumber ?? null) && !answers.length && !brings.length && !missing && loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
 };
 
 /**

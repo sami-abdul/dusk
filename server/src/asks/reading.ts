@@ -359,8 +359,8 @@ class Reader {
   private gone(rule: number, { is, line }: PlanAnswer['guesses'][number]): GoneAsk[] {
     const { isAccess, isCalledFor } = this.question;
     const binds = isAccess || isBinding(this.rules[rule]);
-    // That the agent needs the person is its own word there, and no reading takes that back.
-    if (is === 'no ask') return binds || isCalledFor ? [] : [{ rule, settledBy: null }];
+    // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
+    if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
     const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds);
     return settledBy ? [{ rule, settledBy }] : [];
   }
