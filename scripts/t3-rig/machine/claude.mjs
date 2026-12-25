@@ -249,6 +249,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     } else if (subtype === 'set_model') {
       if (typeof message.request?.model === 'string') model = message.request.model;
       respondControl(message.request_id, {});
+    } else if (subtype === 'mcp_set_servers') {
+      respondControl(message.request_id, { added: [], removed: [], errors: {} });
     } else if (typeof subtype === 'string' && subtype.includes('usage')) {
       respondControl(message.request_id, { rate_limits_available: false, rate_limits: {} });
     } else {

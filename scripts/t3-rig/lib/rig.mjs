@@ -887,10 +887,16 @@ export class Rig {
     if (approvals && by === 'command') throw new RigError("A thread that T3's command started never asks for approval in T3. Leave out --by command or --approve.");
     const client = await this.client(machine);
     const projectId = await this.project(machine, project);
-    const [instanceId, model] = claude
-      ? [await this.plan(machine, typeof claude === 'string' ? claude : 'Claude rig', { driver: 'claudeAgent' }), 'claude-sonnet-5-5']
-      : plan ? [await this.plan(machine, plan), 'gpt-5.6']
-      : ['agent', 'default'];
+    let instanceId = 'agent';
+    let model = 'default';
+    if (claude) {
+      instanceId = await this.plan(machine, typeof claude === 'string' ? claude : 'Claude rig', { driver: 'claudeAgent' });
+      const { providers = [] } = await client.call('server.getConfig', {});
+      model = providers.find((one) => one.instanceId === instanceId)?.models?.[0]?.slug ?? 'claude-sonnet-5-5';
+    } else if (plan) {
+      instanceId = await this.plan(machine, plan);
+      model = 'gpt-5.6';
+    }
     const modes = { modelSelection: { instanceId, model }, runtimeMode: approvals ? 'approval-required' : 'full-access' };
     let threadId = randomUUID();
     if (by === 'user') {
