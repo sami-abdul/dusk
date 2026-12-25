@@ -192,6 +192,13 @@ const TO_TUESDAY = Object.fromEntries([1, 2].map((number) => [number, { words: '
 describe('Lines with the numbers of the items', () => {
   const ASKED = { kind: 'decision' as const, items: FIVE.map((ask) => item(ask)) };
 
+  it.each([true, false])('closes the only question on delivery of a numbered reply without a button, with a plan: %s', async (withPlan) => {
+    const { reads, reply, now } = await laptop({ kind: 'decision', items: [item('Which colour?')] }, withPlan);
+    expect(await reply('1. blue', { markDone: true })).toMatchObject({ status: 200, keptOpen: false });
+    expect(now().status).toBe('done');
+    expect(reads.asked).toHaveLength(0);
+  });
+
   it.each([['a plan can read', true], ['none can', false]])('close the card as soon as T3 has them, where %s, and Undo brings it back', async (_plan, withPlan) => {
     const { t3, reads, reply, now, answered, closedBy, undo } = await laptop(ASKED, withPlan);
     expect(await reply(LINES.join('\n'))).toMatchObject({ status: 200, keptOpen: true });

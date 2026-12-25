@@ -89,10 +89,10 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 - **WHEN** no plan has read "Sign in. Then I deploy to production." and the person presses "Done"
 - **THEN** the strip SHALL ask once more and the server SHALL refuse "Done" without that press
 
-#### Scenario: A paid subscription
-- **WHEN** the agent proposes to renew, extend or upgrade a paid subscription
+#### Scenario: A subscription even when the agent leaves out "paid"
+- **WHEN** the agent proposes to renew, extend or upgrade a subscription, licence, membership, domain, hosting, seat, tier or plan
 - **THEN** the rules SHALL ask once more even when a plan calls the default harmless
-- **AND** renewing a token or certificate alone SHALL need no extra press
+- **AND** renewing a token, certificate or session or extending a deadline or branch alone SHALL need no extra press
 
 #### Scenario: No lets the agent deploy
 - **WHEN** the agent asks "Should I defer deploying to production?" and the person presses "No"

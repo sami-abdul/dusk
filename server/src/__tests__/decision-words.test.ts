@@ -97,7 +97,11 @@ it.each(['deploy to production', 'email the customer', 'pay the invoice', 'delet
 
 it.each([
   ['Renew the paid subscription', false], ['Extend our paid plan', false], ['Upgrade the paid tier', false],
-  ['Renew the token', true], ['Renew the certificate', true],
+  ['Renew the Sailbox subscription', false], ['Extend the domain for a year', false], ['Upgrade to the Pro plan', false],
+  ['Renew three seats', false], ['Renew our licence', false], ['Extend the license', false], ['Renew my membership', false],
+  ['Extend hosting', false], ['Renew the tier', false], ['Renew our current Sailbox team subscription', false],
+  ['Renew the token', true], ['Renew the certificate', true], ['Renew the session', true], ['Extend the deadline', true],
+  ['Extend the branch', true], ['Renew our current Sailbox team cloud subscription', true],
 ] as const)('checks whether the default spends money: %s', (defaultAction, reversible) => {
   const ask = `Shall I ${defaultAction.toLowerCase()}?`;
   expect(classifyDefaultAction(defaultAction, ask).reversible).toBe(reversible);
