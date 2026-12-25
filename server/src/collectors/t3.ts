@@ -501,34 +501,62 @@ const NO_WAIT_RE =
 /**
  * Descriptive "wait"/"waiting" inside an answer that explains why the answer was chosen
  * ("Offline mode, because people wait for it", "Ship it, the team is waiting for it",
- * "Offline mode, waiting for sync annoys people") or directs action on a third-party/technical target
- * ("Fix the worker waiting for a lock", "Tell customers to wait for v2").
- * Standalone or deferral-led "wait" always stays deferred under the main rule.
+ * "Offline mode, waiting for sync annoys people", "Offline mode, because it should wait for the network")
+ * or directs action on a technical target ("Fix the worker waiting for a lock", "Tell customers to wait for v2").
+ * Narrow allowlist of referential pronouns and runtime technical targets so real deferrals always stay open.
  */
-const DESCRIPTIVE_WAIT_OBJECT_RE =
-  /^(?:please\s+)?(?:fix|retry|restart|kill|cancel|clear|drain|flush|drop|remove|unblock|prioritize|notify|email|message|warn)\s+(?:the\s+|all\s+|any\s+|those\s+|these\s+)?[a-z][\w-]*(?:\s+[a-z][\w-]*){0,2}\s+waiting\s+(?:for|on)\s+(?!me\b|us\b|my\b|our\b|your\b|approval\b|sign[- ]?off\b|confirm(?:ation)?\b|legal\b|finance\b|review\b|audit\b|contract\b)[a-z0-9][\w-]*(?:\s+[a-z0-9][\w-]*){0,3}[.!]*$/i;
+const TECH_WAIT_TARGET_PATTERN = String.raw`(?:(?:a|an|the)\s+)?(?:network|sync(?:ing)?|lock|mutex|semaphore|queue|spinner|loader|loading(?:\s+screen)?|cache|socket|connection|reconnect(?:ion)?|payment\s+step|checkout\s+step|login\s+screen|page\s+load|cold\s+start|timeout|disk|i\/o|bandwidth|signal|wi-?fi|database|db|server\s+response|api\s+response|stream|render(?:ing)?|hydration)`;
+const DESCRIPTIVE_WAIT_OBJECT_RE = new RegExp(
+  String.raw`^(?:please\s+)?(?:fix|retry|restart|kill|clear|drain|flush|unblock|prioritize)\s+(?:the\s+|all\s+|any\s+|those\s+|these\s+)?[a-z][\w-]*(?:\s+[a-z][\w-]*){0,2}\s+waiting\s+(?:for|on)\s+${TECH_WAIT_TARGET_PATTERN}[.!]*$`,
+  'i'
+);
 const TELL_OTHER_WAIT_RE =
-  /^(?:please\s+)?(?:tell|ask|advise|remind|warn|notify)\s+(?!me\b|us\b|yourself\b)(?:the\s+|our\s+|all\s+)?[a-z][\w-]*(?:\s+[a-z][\w-]*){0,2}\s+to\s+wait\b/i;
+  /^(?:please\s+)?(?:tell|advise|remind|inform|notify)\s+(?:the\s+|our\s+|all\s+)?(?:customers|users|buyers|clients|visitors|readers|members|subscribers)\s+to\s+wait\s+(?:for|on)\s+(?:v\d[\w.-]*|(?:the\s+|a\s+|an\s+)?(?:next\s+(?:release|version|build|update)|[\w-]+\s+(?:release|version|update|launch)))[.!]*$/i;
 const NON_ANSWER_PRELUDE_RE =
   /^(?:thanks|thank\s+you|thx|cheers|hi|hey|hello|morning|good\s+(?:morning|afternoon|evening)|oh|ah|uh+|um+|hmm+|well|so|no|nope|nah|ok(?:ay)?|sure|alright|right|please|got\s+it|understood|makes\s+sense|fair\s+enough|noted|cool|great|nice|awesome|perfect|sounds\s+good)\b/i;
+const NON_ANSWER_WAIT_LEAD_RE =
+  /^(?:i['’](?:m|ll|ve|d)|we['’](?:re|ll|ve|d)|let['’]s|can['’]t|cannot|won['’]t|don['’]t|doesn['’]t|didn['’]t|shouldn['’]t|wouldn['’]t|couldn['’]t|isn['’]t|aren['’]t|haven['’]t|hasn['’]t|it['’]s|that['’]s|there['’]s|not|checking|asking|looking|thinking|reviewing|reading|comparing|depends|need\s+to|have\s+to|gotta|will|would|should|might|may|could|better|later|tomorrow|next\s+week|(?:quick|brief|short|small|just\s+an?)\s+(?:update|heads[- ]?up|note|status)|heads[- ]?up|for\s+(?:context|reference|info)|note)\b|\b(?:blocked|stuck|stalled|undecided|unsure|uncertain|unclear|unknown|nothing\s+(?:yet|from|new)|no\s+word|hard\s+to\s+say|tbd|pending|no\s+idea|no\s+clue|no\s+update|no\s+news|don['’]?t\s+know|do\s+not\s+know)\b/i;
 const WAIT_DEFERRAL_GUARD_RE =
-  /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|until\b|till\b|wait\s+a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)\b|(?:for|on)\s+(?:me|us|my|our|him|her|someone|somebody|anyone|anybody|now|approval|sign[- ]?off|confirm(?:ation)?|legal|finance|review|audit|contract|permission|green\s+light)\b|(?:for|on)\s+the\s+(?:approval|sign[- ]?off|confirm(?:ation)?|legal|finance|review|audit|contract|decision|green\s+light)\b)/i;
+  /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|until\b|till\b|before\b|wait\s+a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)\b|(?:for|on)\s+(?:me|us|my|our|him|her|someone|somebody|anyone|anybody|now|later|tomorrow|tonight|next\s+\w+|feedback|client|clients|vendor|vendors|budget|numbers|pricing|approval|sign[- ]?off|confirm(?:ation)?|legal|finance|review|audit|contract|permission|green\s+light)\b|(?:for|on)\s+the\s+(?:client|clients|vendor|vendors|feedback|budget|numbers|pricing|approval|sign[- ]?off|confirm(?:ation)?|legal|finance|review|audit|contract|decision|green\s+light)\b)/i;
 const WAIT_PROPER_NAME_RE = /\bwait(?:ing)?\s+(?:for|on)\s+[A-Z][a-z]+\b/;
-const RATIONALE_WAIT_RE =
-  /^(?:because|since|as)\s+(?:(?:the|our|all)\s+)?(?!i\b|we\b|you\b|this\b|that\b|please\b|just\b|better\b|still\b|now\b|first\b|currently\b|probably\b|really\b|let\b|maybe\b|perhaps\b|actually\b|oh\b|hmm+\b|not\b|don['’]?t\b)[a-z][\w-]*(?:\s+(?!i\b|we\b|you\b|please\b|just\b|better\b|still\b|currently\b|probably\b|really\b|let\b|not\b|don['’]?t\b|are\b|is\b|were\b|was\b|have\b|has\b|keep\b|keeps\b|can\b|could\b|should\b|will\b|would\b|may\b|might\b|must\b|need\b|needs\b)[a-z][\w-]*)?\s+(?:(?:are|is|were|was|have\s+been|has\s+been|keep|keeps|can|could|should|will|would|may|might|must|need\s+to|needs\s+to|have\s+to|has\s+to)\s+)?(?:still\s+)?wait(?:ing)?\s+(?:for|on)\b/i;
-const AUDIENCE_WAIT_RE =
-  /^(?:the\s+|our\s+|all\s+)?(?:people|users|customers|buyers|clients|visitors|readers|members|folks|everyone|everybody|team|teams|devs|developers|engineers|support|sales|ops)\s+(?:(?:are|is|were|was|have\s+been|has\s+been|keep|keeps|need\s+to|needs\s+to|have\s+to|has\s+to)\s+)?(?:still\s+)?wait(?:ing)?\s+(?:for|on)\s+(?:it|this|that|them|the\s+[a-z0-9])/i;
-const GERUND_WAIT_RE =
-  /^(?:(?:because|since|as)\s+)?waiting\s+(?:for|on)\s+(?:a\s+|an\s+|the\s+)?[a-z0-9][\w-]*(?:\s+[a-z0-9][\w-]*){0,2}\s+(?:annoys?|frustrates?|slows?|hurts?|breaks?|costs?|wastes?|kills?|takes?|makes?|causes?|feels?|is|are|was|were|keeps?|leaves?|blocks?|drives?)\b/i;
+const WAIT_CLAUSE_END_RE = /(?:,(?!\d)|\.(?=\s|$)|[;!—–\r\n]|(?<!\s)\s+-\s+)/;
+const WAIT_LEAD_SEP_RE = /(?<!\s)(?:\s*(?:,(?!\d)|\.(?=\s|$)|[;!—–])\s*|\s+-\s+|\s+(?=(?:because|since)\s+))/i;
+/** Audience waiting on the chosen option itself: "because people wait for it", "the team is waiting for it", "users have been waiting on this since October". */
+const AUDIENCE_PRONOUN_WAIT_RE =
+  /^(?:(?:because|since|as)\s+)?(?:the\s+|our\s+|all\s+)?(?:people|users|customers|buyers|clients|visitors|readers|members|folks|everyone|everybody|team|teams|devs|developers|engineers|support|sales|ops)\s+(?:(?:are|is|were|was|have\s+been|has\s+been|keep|keeps)\s+(?:still\s+)?waiting|(?:still\s+)?wait(?:s)?)\s+(?:for|on)\s+(?:it|this|that|them)(?:$|\s+(?:since\b|for\s+(?:months?|weeks?|years?|days?|a\s+while|ages|so\s+long)\b|already\b|too\b|as\s+well\b|to\s+(?:land|ship|launch|arrive|go\s+live|come\s+out)\b))/i;
+/** External users or system behavior waiting on an explicit technical/UI bottleneck: "buyers keep waiting on the payment step", "customers have to wait on the spinner", "because it should wait for the network". */
+const TECH_TARGET_WAIT_RE = new RegExp(
+  String.raw`^(?:(?:because|since|as)\s+)?(?:(?:the\s+|our\s+|all\s+)?(?:people|users|customers|buyers|clients|visitors|readers|members|folks|everyone|everybody)\s+(?:(?:are|is|were|was|have\s+been|has\s+been|keep|keeps|have\s+to|has\s+to|need\s+to|needs\s+to)\s+)?(?:still\s+)?wait(?:ing|s)?|it\s+should\s+wait)\s+(?:for|on)\s+${TECH_WAIT_TARGET_PATTERN}$`,
+  'i'
+);
+/** Gerund subject describing the pain of a technical wait: "waiting for sync annoys people". */
+const GERUND_WAIT_RE = new RegExp(
+  String.raw`^(?:(?:because|since|as)\s+)?waiting\s+(?:for|on)\s+${TECH_WAIT_TARGET_PATTERN}\s+(?:annoys?|frustrates?|slows?|hurts?|breaks?|costs?|wastes?|kills?|takes?|makes?|causes?|feels?|is|are|was|were|keeps?|leaves?|blocks?|drives?)\b`,
+  'i'
+);
 
 function isAnswerLeadForWait(lead: string): boolean {
-  const cleaned = lead.replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '').trim();
+  const cleaned = lead
+    .replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|(?<![\s.,;:!?*_`'"“‘()\[\]-])[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '')
+    .trim();
   if (!cleaned || !/[a-z0-9]/i.test(cleaned)) return false;
-  if (/[?？]/.test(lead) || LEADING_QUESTION_RE.test(cleaned) || ASKS_FIRST_RE.test(cleaned) || STATUS_OR_PROGRESS_PROMPT_RE.test(cleaned)) {
+  if (
+    /[?？]/.test(lead) ||
+    LEADING_QUESTION_RE.test(cleaned) ||
+    ASKS_FIRST_RE.test(cleaned) ||
+    STATUS_OR_PROGRESS_PROMPT_RE.test(cleaned)
+  ) {
     return false;
   }
-  if (hasReadOnlyDeferral(cleaned) || hasDecisionDeferralCue(cleaned)) return false;
-  if (isHousekeepingText(cleaned) || NON_ANSWER_LEAD_IN_RE.test(cleaned) || NON_ANSWER_PRELUDE_RE.test(cleaned)) {
+  if (hasReadOnlyDeferral(cleaned) || hasDecisionDeferralCue(cleaned) || hasDeferredClause(cleaned)) {
+    return false;
+  }
+  if (
+    isHousekeepingText(cleaned) ||
+    NON_ANSWER_LEAD_IN_RE.test(cleaned) ||
+    NON_ANSWER_PRELUDE_RE.test(cleaned) ||
+    NON_ANSWER_WAIT_LEAD_RE.test(cleaned)
+  ) {
     return false;
   }
   return true;
@@ -536,29 +564,36 @@ function isAnswerLeadForWait(lead: string): boolean {
 
 function stripDescriptiveWait(text: string): string {
   if (!text.toLowerCase().includes('wait')) return text;
-  const firstEnd = text.search(/[,;.!—–]|\s+-\s+/);
+  const firstEnd = text.search(WAIT_CLAUSE_END_RE);
   const firstClause = firstEnd < 0 ? text : text.slice(0, firstEnd);
+  const firstRest = firstEnd < 0 ? '' : text.slice(firstEnd);
   if (
     firstClause.toLowerCase().includes('wait') &&
     !WAIT_DEFERRAL_GUARD_RE.test(firstClause) &&
-    !WAIT_PROPER_NAME_RE.test(firstClause)
+    !WAIT_PROPER_NAME_RE.test(firstClause) &&
+    (!firstRest || !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(firstRest))
   ) {
     if (DESCRIPTIVE_WAIT_OBJECT_RE.test(firstClause) || TELL_OTHER_WAIT_RE.test(firstClause)) {
-      return firstClause.replace(/\bwait(?:ing)?\b/i, ' ') + (firstEnd < 0 ? '' : text.slice(firstEnd));
+      return firstClause.replace(/\bwait(?:ing)?\b/i, ' ') + firstRest;
     }
   }
-  const sep = text.match(/(?:(?<!\s)\s*[,;.!—–]\s*|\s+-\s+|\s+(?=(?:because|since)\s+))/i);
+  const sep = text.match(WAIT_LEAD_SEP_RE);
   if (!sep || sep.index === undefined || sep.index <= 0) return text;
   const lead = text.slice(0, sep.index).trim();
   const tail = text.slice(sep.index + sep[0].length).trim();
   if (!tail) return text;
-  const tailEnd = tail.search(/[,;.!—–]|\s+-\s+/);
+  const tailEnd = tail.search(WAIT_CLAUSE_END_RE);
   const tailClause = tailEnd < 0 ? tail : tail.slice(0, tailEnd);
   const tailRest = tailEnd < 0 ? '' : tail.slice(tailEnd);
   if (!tailClause.toLowerCase().includes('wait')) return text;
+  if (tailRest && TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(tailRest)) return text;
   if (!isAnswerLeadForWait(lead)) return text;
   if (WAIT_DEFERRAL_GUARD_RE.test(tailClause) || WAIT_PROPER_NAME_RE.test(tailClause)) return text;
-  if (RATIONALE_WAIT_RE.test(tailClause) || AUDIENCE_WAIT_RE.test(tailClause) || GERUND_WAIT_RE.test(tailClause)) {
+  if (
+    AUDIENCE_PRONOUN_WAIT_RE.test(tailClause) ||
+    TECH_TARGET_WAIT_RE.test(tailClause) ||
+    GERUND_WAIT_RE.test(tailClause)
+  ) {
     return lead + sep[0] + tailClause.replace(/\bwait(?:ing)?\b/i, ' ') + tailRest;
   }
   return text;
