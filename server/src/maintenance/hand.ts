@@ -34,6 +34,10 @@ export interface Hand {
    * otherwise a sentence for the person on why it stays.
    */
   takeBack(undo: unknown): string | null | Promise<string | null>;
+  /** How many concrete changes this step would make, when one thing expands to several (such as a card's tasks). */
+  count?(step: { do: string; things: readonly Named[]; to: Named | string | null }): number;
+  /** Whether a subject or destination belongs to a hidden group and must stay out of later prompts. */
+  isHidden?(thing: { kind: string; id: string; within?: string }): boolean;
 }
 
 /** A thing that has a short ID in the question. `kind` is the hand's own, such as `workstream`, `place`, `task` or `thread`. */
@@ -43,6 +47,8 @@ export interface Named {
   /** The workstream that a place stands in. Several can share one repository. */
   within?: string;
   name: string;
+  /** Context stored when this thing was shown to the plan, to refuse stale context writes. */
+  contextWas?: string | null;
 }
 
 /** Gives a thing its short ID, such as `w3`, and the same one each time. It holds for this question alone. */
@@ -62,6 +68,8 @@ export interface Wanted {
   at: Date | null;
   /** What the person wrote, for a change that holds only by their own words. */
   words: string;
+  /** Maximum concrete changes this step may perform without asking again. */
+  limit?: number;
 }
 
 /** What became of one thing, as `MaintenanceChange` shows it. */

@@ -54,7 +54,11 @@ function workstreamState(but) {
     });
   }
   const dismissed = Object.entries(DISMISSED_WORKSTREAMS).map(([id, item]) => ({ id, ...item, ...(but.dismissed?.[id] ?? {}) }));
-  return { groups, workstreams, dismissed, kept: [], rows, work: { threads: allThreads }, heads: new Map(), loose: new Map(), storedGroups: [], hiddenGroups: new Set(), configured: [] };
+  return {
+    groups, workstreams, dismissed, kept: [], rows, work: { threads: allThreads, places: new Map(), tasks: new Map() },
+    heads: new Map(), homes: new Map(), sortedHomes: new Map(), loose: new Map(),
+    filing: { groupOf: () => null, groupOfPlace: () => null }, storedGroups: [], hiddenGroups: new Set(), configured: [],
+  };
 }
 
 /** All that the agent can change. Each hand shows its part of the made-up life. */

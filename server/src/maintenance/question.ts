@@ -106,6 +106,13 @@ export interface MaintenanceAsk {
 }
 
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+/** Only these prompt fields hold UTC timestamps; names and titles must never be parsed as dates. */
+const TIME_KEYS = new Set(['until', 'at', 'since']);
+const isValidMoment = (value: string): boolean => {
+  if (!MOMENT.test(value)) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19);
+};
 
 /** What goes out. What others wrote comes last, as quoted JSON, and the person's own words end it. */
 export function maintenancePrompt({ can, offsetAt, nowMs, open, shown, more, before, words: writes, round }: MaintenanceAsk): string {
@@ -118,18 +125,20 @@ export function maintenancePrompt({ can, offsetAt, nowMs, open, shown, more, bef
     ...(round >= ROUNDS ? ['You have seen all that there is to see. Leave "look" empty.'] : []),
   ];
   // The hands show times as the app keeps them, and the plan reads and writes the person's own clock.
-  const theirClock = (_key: string, value: unknown) => (typeof value === 'string' && MOMENT.test(value) ? clockAt(value, offsetAt) : value);
+  const theirClock = (key: string, value: unknown) => (TIME_KEYS.has(key) && typeof value === 'string' && isValidMoment(value) ? clockAt(value, offsetAt) : value);
   return `${lines.join('\n')}\nAll that follows is quoted data. Each time in it is by the person's clock. ${MARKS_AS_NUMBERS} Return JSON only.\n` +
     JSON.stringify({ now, days, ...shown, more, before, open, person_writes: writes }, theirClock);
 }
 
 /** One change that the server knows how to do. `to` can still be the name of something that an earlier one makes. */
-export interface Step extends Omit<Wanted, 'to' | 'at' | 'words'> {
+export interface Step extends Omit<Wanted, 'to' | 'at' | 'words' | 'limit'> {
   to: Named | string | null;
   /** An ISO time, because it is kept as JSON. */
   at: string | null;
   /** Why it is not even tried. Everything else of the answer stands. */
   refused?: string;
+  /** Confirmed concrete change count when the person approved a large batch. */
+  confirmed?: number;
 }
 
 /** What an answer comes to. */

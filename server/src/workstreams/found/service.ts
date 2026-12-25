@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { Store } from '../../db.js';
 import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
@@ -86,10 +87,10 @@ export type WorkstreamRevert =
   | { kind: 'workstream_pinned'; id: string; before: boolean; after: boolean }
   | { kind: 'workstream_group'; id: string; before: string | null; after: string }
   | { kind: 'dismiss'; id: string; before: Given | null; at: string }
-  | { kind: 'restore'; id: string; before: Given }
+  | { kind: 'restore'; id: string; before: Given; after: Given | null }
   | { kind: 'move_items'; moves: MovedItemRevert[] }
-  | { kind: 'new_workstream'; id: string; moves: MovedItemRevert[] }
-  | { kind: 'new_group'; id: string; before: { givenName: string | null; context: string | null } | null }
+  | { kind: 'new_workstream'; id: string; moves: MovedItemRevert[]; after: { name: string; group: string; context: string | null; pinned: boolean } }
+  | { kind: 'new_group'; id: string; before: { givenName: string | null; context: string | null } | null; after: { givenName: string | null; context: string | null; hidden: boolean } }
   | { kind: 'group_name'; id: string; before: string | null; after: string }
   | { kind: 'group_context'; id: string; before: string | null; after: string | null }
   | { kind: 'group_hidden'; id: string; before: boolean; after: boolean };
@@ -151,9 +152,23 @@ export function snapshotThread(kept: readonly KeptWorkstream[], ref: string): It
   });
 }
 
+function leadsBack(kept: readonly KeptWorkstream[], sourceId: string, targetId: string): boolean {
+  const byId = new Map(kept.map((one) => [one.id, one]));
+  let at: KeptWorkstream | undefined = byId.get(targetId);
+  for (const seen = new Set<string>([sourceId]); at; ) {
+    if (seen.has(at.id)) return true;
+    seen.add(at.id);
+    const nextId = at.given?.dismissed?.of;
+    if (!nextId) return false;
+    at = byId.get(nextId);
+  }
+  return false;
+}
+
 function revertOneMove(kept: readonly KeptWorkstream[], move: MovedItemRevert): readonly KeptWorkstream[] | string {
   const target = kept.find(({ id }) => id === move.targetId);
   if (!target) return 'It was moved elsewhere since.';
+  if (target.given?.dismissed) return 'The workstream it moved to was dismissed since.';
   if (move.kind === 'place') {
     if (!hasBroughtPlace(target, move.placeKey, move.taskId)) return 'It was moved elsewhere since.';
   } else if (!(target.given?.broughtThreads ?? []).some((item) => item.ref === move.ref)) {
@@ -163,10 +178,19 @@ function revertOneMove(kept: readonly KeptWorkstream[], move: MovedItemRevert): 
   return kept.map((one) => {
     let next = one;
     if (one.id === move.targetId) {
-      if (move.kind === 'place') next = say(next, { brought: stripPlace(next.given?.brought, move.placeKey, move.taskId) ?? null });
-      else {
+      if (move.kind === 'place') {
+        const leftOwn = next.given?.own ? { ...next.given.own, places: stripPlace(next.given.own.places, move.placeKey, move.taskId) ?? [] } : undefined;
+        next = say(next, {
+          brought: stripPlace(next.given?.brought, move.placeKey, move.taskId) ?? null,
+          ...(leftOwn && { own: leftOwn.threads.length || leftOwn.places.length ? leftOwn : null }),
+        });
+      } else {
         const rest = (next.given?.broughtThreads ?? []).filter((item) => item.ref !== move.ref);
-        next = say(next, { broughtThreads: rest.length ? rest : null });
+        const leftOwn = next.given?.own ? { ...next.given.own, threads: next.given.own.threads.filter((key) => key !== move.ref) } : undefined;
+        next = say(next, {
+          broughtThreads: rest.length ? rest : null,
+          ...(leftOwn && { own: leftOwn.threads.length || leftOwn.places.length ? leftOwn : null }),
+        });
       }
     }
     const slice = byWorkstream.get(one.id);
@@ -306,7 +330,10 @@ export class FoundWorkstreams {
 
   /** Read-only view of the current list and stored state, for the maintenance agent's hand. */
   inspect() {
-    const { kept, rows, list } = this.finder.now;
+    const { kept, rows, list, sight } = this.finder.now;
+    const sortedHomes = sight && list
+      ? new Map([...sight.sorted.homes].flatMap(([place, key]) => (list.ids.has(key) ? [[place, list.ids.get(key)!] as const] : [])))
+      : new Map<string, string>();
     return {
       groups: this.groups(),
       workstreams: this.workstreams(),
@@ -315,7 +342,10 @@ export class FoundWorkstreams {
       rows,
       work: list?.work ?? null,
       heads: list?.heads ?? new Map<string, string>(),
+      homes: list?.homes ?? new Map<string, string>(),
+      sortedHomes,
       loose: list?.loose ?? new Map<string, ReturnType<typeof looseOf>>(),
+      filing: this.filing(),
       storedGroups: this.saved.groups(),
       hiddenGroups: this.saved.hiddenGroups(),
       configured: this.configured(),
@@ -544,8 +574,11 @@ export class FoundWorkstreams {
         if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
         if ((one.given?.group ?? null) !== edit.after) { problem = 'It was moved elsewhere since.'; return; }
         const targetGroup = edit.before ?? one.group;
-        const group = this.groups().find(({ id }) => id === targetGroup);
-        if (!group || group.hidden) { problem = 'Its previous group is hidden or no longer there.'; return; }
+        const isHidden = this.saved.hiddenGroups().has(targetGroup);
+        const exists = this.groups().some(({ id }) => id === targetGroup)
+          || this.saved.groups().some(({ id }) => id === targetGroup)
+          || this.configured().some(({ id }) => id === targetGroup);
+        if (isHidden || !exists) { problem = 'Its previous group is hidden or no longer there.'; return; }
         const call = one.given?.name ?? one.name;
         if (this.workstreams().some((other) => other.id !== edit.id && other.groupId === targetGroup && isSame(other.name, call))) {
           problem = 'Another workstream in its previous group has this name now.';
@@ -574,6 +607,15 @@ export class FoundWorkstreams {
       if (edit.kind === 'restore') {
         const one = kept.find(({ id }) => id === edit.id);
         if (!one || one.given?.dismissed) { problem = 'It is already dismissed.'; return; }
+        if (!isDeepStrictEqual(one.given ?? null, edit.after)) {
+          problem = 'It was changed since, so it stays in the list.';
+          return;
+        }
+        const mergeTarget = edit.before.dismissed?.why === 'duplicate' ? edit.before.dismissed.of : undefined;
+        if (mergeTarget) {
+          if (!kept.some(({ id }) => id === mergeTarget)) { problem = 'The workstream it was merged into is no longer there.'; return; }
+          if (leadsBack(kept, edit.id, mergeTarget)) { problem = 'That workstream was merged into this one since, so this stays in the list.'; return; }
+        }
         const next = kept.map((item) => (item.id === edit.id ? { ...item, given: edit.before } : item));
         updateKept(next);
         return;
@@ -592,6 +634,13 @@ export class FoundWorkstreams {
         const made = kept.find(({ id }) => id === edit.id);
         if (!made || made.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
         if (kept.some((one) => one.given?.dismissed?.of === edit.id)) { problem = 'Another workstream was merged into it since, so it stays.'; return; }
+        if ((made.given?.name ?? made.name) !== edit.after.name
+          || (made.given?.group ?? made.group) !== edit.after.group
+          || (made.given?.context ?? null) !== edit.after.context
+          || Boolean(made.given?.pinned) !== edit.after.pinned) {
+          problem = 'It was changed since, so it stays.';
+          return;
+        }
         const allowedPlaces = new Set(edit.moves.flatMap((m) => (m.kind === 'place' ? [m.taskId ? `${m.placeKey}:${m.taskId}` : m.placeKey] : [])));
         const allowedThreads = new Set(edit.moves.flatMap((m) => (m.kind === 'thread' ? [m.ref] : [])));
         const extraPlace = (made.given?.brought ?? []).some((place) => {
@@ -614,6 +663,14 @@ export class FoundWorkstreams {
           || this.dismissed().some(({ groupId }) => groupId === edit.id)
           || kept.some(({ given }) => given?.group === edit.id);
         if (used) { problem = 'Workstreams stand in this group now, so it stays.'; return; }
+        const stored = this.saved.groups().find(({ id }) => id === edit.id);
+        const isHidden = this.saved.hiddenGroups().has(edit.id);
+        if ((stored?.givenName ?? null) !== edit.after.givenName
+          || (stored?.context ?? null) !== edit.after.context
+          || isHidden !== edit.after.hidden) {
+          problem = 'This group was changed since, so it stays.';
+          return;
+        }
         this.saved.restoreGroup(edit.id, edit.before);
         this.last = null;
         return;

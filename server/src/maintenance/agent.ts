@@ -54,7 +54,6 @@ export interface NotTaken {
 }
 
 const isPromise = <T>(value: T | Promise<T>): value is Promise<T> => value instanceof Promise;
-const countOf = (steps: readonly Step[]) => steps.reduce((sum, { things, refused }) => sum + (refused ? 0 : Math.max(1, things.length)), 0);
 /** What the person may read of an error: the words of a refusal, and no more of a fault. */
 const whyNot = (error: unknown) => {
   const { statusCode } = error as { statusCode?: number };
@@ -309,28 +308,47 @@ export class MaintenanceAgent {
     return none === 'no-room' ? `${why} Send it again later.` : 'Your plan gave no answer. Send it again.';
   }
 
+  /** Whether any hand considers this subject or destination hidden. */
+  private isHiddenThing(thing: { kind: string; id: string; within?: string } | null | undefined): boolean {
+    return Boolean(thing && this.deps.hands.some((hand) => hand.isHidden?.(thing)));
+  }
+
+  /** How many concrete changes this step would make. */
+  private stepCount(step: Step): number {
+    if (step.refused) return 0;
+    return this.hands.get(step.do)?.count?.(step) ?? Math.max(1, step.things.length);
+  }
+
   /** The conversation before these words, with the short IDs of what it was about. */
   private before(answerId: string, marks: Marks, offsetAt: (at: number) => number): unknown[] {
     const turns = this.talk.turns();
-    return turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).slice(-BEFORE).map(({ words, answer, work }) => ({
-      person: cutText(withoutLinksAndKeys(words.text), 600),
-      ...(answer.text && { you: cutText(withoutLinksAndKeys(answer.text), 600) }),
-      ...(answer.question && { options: answer.question.options.map(({ label }) => label) }),
-      ...(answer.done.length && {
-        app: answer.done.slice(0, MAINTENANCE_CHANGES_MAX).map(({ id, text, until, name, state }) => {
-          const thing = work.things[id];
-          const mark = thing && marks.has(thing);
-          return [state === 'undone' ? `Taken back: ${text}` : text, until && clockAt(until, offsetAt), name && cutText(withoutLinksAndKeys(name), 120), mark && `(${mark})`].filter(Boolean).join(' ');
+    return turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).slice(-BEFORE).flatMap(({ words, answer, work }) => {
+      const visibleDone = answer.done.filter(({ id, to }) => !this.isHiddenThing(work.things[id]) && !this.isHiddenThing(work.targets?.[id]) && !this.isHiddenThing(to));
+      const hadHidden = visibleDone.length < answer.done.length
+        || this.isHiddenThing(work.about)
+        || (work.proposal?.some((step) => step.things.some((t) => this.isHiddenThing(t)) || (typeof step.to === 'object' && this.isHiddenThing(step.to))) ?? false);
+      if (hadHidden && !visibleDone.length) return [];
+      return [{
+        person: cutText(withoutLinksAndKeys(words.text), 600),
+        ...(answer.text && !hadHidden && { you: cutText(withoutLinksAndKeys(answer.text), 600) }),
+        ...(answer.question && !hadHidden && { options: answer.question.options.map(({ label }) => label) }),
+        ...(visibleDone.length && {
+          app: visibleDone.slice(0, MAINTENANCE_CHANGES_MAX).map(({ id, text, until, name, state }) => {
+            const thing = work.things[id];
+            const mark = thing && marks.has(thing);
+            return [state === 'undone' ? `Taken back: ${text}` : text, until && clockAt(until, offsetAt), name && cutText(withoutLinksAndKeys(name), 120), mark && `(${mark})`].filter(Boolean).join(' ');
+          }),
         }),
-      }),
-    }));
+      }];
+    });
   }
 
   // ---- What the answer comes to ----
 
   /** Keeps what the answer comes to before anything of it is done. */
   private take(turn: Turn, { say, steps, options, agent, opens }: Meant) {
-    const count = countOf(steps);
+    const counts = steps.map((step) => this.stepCount(step));
+    const count = counts.reduce((sum, one) => sum + one, 0);
     if (count > MAINTENANCE_CHANGES_MAX) {
       const names = steps.flatMap(({ things, refused }) => (refused ? [] : things.map(({ name }) => `“${cutText(name, 80)}”`)));
       const rest = names.length - NAMED;
@@ -338,7 +356,7 @@ export class MaintenanceAgent {
       this.save(turn, {
         text: `That would be ${count} changes at once.${which} Nothing is changed yet.`,
         question: { options: [{ id: YES, label: `Yes, make all ${count}`, hint: null }, { id: NO, label: 'No, leave it', hint: null }], picked: null, open: true },
-      }, { todo: [], proposal: steps });
+      }, { todo: [], proposal: steps.map((step, index) => ({ ...step, confirmed: counts[index] })) });
       return;
     }
     this.save(turn, {
@@ -351,43 +369,55 @@ export class MaintenanceAgent {
   /** Does the next change of an answer, and keeps that together with it. */
   private async doNext(id: string): Promise<void> {
     const step = this.talk.turn(id)!.work.todo![0];
-    const keep = (outcomes: Outcome[]) => {
+    const resolvedTarget = (made: readonly Named[]): Named | null => {
+      if (typeof step.to !== 'string') return step.to;
+      const name = step.to.trim().toLowerCase();
+      return made.findLast((one) => one.name.trim().toLowerCase() === name) ?? null;
+    };
+    const keep = (outcomes: Outcome[], target: Named | null, carried: number) => {
       const turn = this.talk.turn(id);
       // The conversation was emptied while it was done. What was done stays.
       if (!turn) return;
       const { work, answer } = turn;
       const all = outcomes.map((outcome, index) => ({ outcome, thing: outcome.made ?? (outcomes.length === step.things.length ? step.things[index] : undefined), id: crypto.randomUUID() }));
+      const added = outcomes.some(({ refused }) => !refused) ? carried : 0;
       this.save(turn, { done: [...answer.done, ...all.map(({ outcome, id: line }) => lineOf(line, outcome))] }, {
         todo: (work.todo ?? []).slice(1),
         undo: { ...work.undo, ...Object.fromEntries(all.flatMap(({ outcome, id: line }) => (outcome.undo === undefined || outcome.refused ? [] : [[line, { do: step.do, undo: outcome.undo }]]))) },
         things: { ...work.things, ...Object.fromEntries(all.flatMap(({ thing, id: line }) => (thing ? [[line, thing]] : []))) },
+        ...(target && { targets: { ...(work.targets ?? {}), ...Object.fromEntries(all.map(({ id: line }) => [line, target])) } }),
         made: [...work.made, ...outcomes.flatMap(({ made }) => made ?? [])],
+        ...(added && { doneCount: (work.doneCount ?? 0) + added }),
       });
     };
+    let target: Named | null = null;
+    let carried = 0;
     try {
       let later: Promise<Outcome[]> | undefined;
       this.deps.store.transaction(() => {
-        const got = this.carryOut(id, step);
+        target = resolvedTarget(this.talk.turn(id)!.work.made);
+        carried = this.stepCount({ ...step, to: target });
+        const got = this.carryOut(id, step, target);
         if (isPromise(got)) later = got;
-        else keep(got);
+        else keep(got, target, carried);
       });
-      if (later) keep(await later);
+      if (later) keep(await later, target, carried);
     } catch (error) {
       const why = whyNot(error);
       if (!why) this.deps.log(error);
-      keep(notDone(step, why ?? WRONG));
+      keep(notDone(step, why ?? WRONG), target, 0);
     }
     this.deps.changed();
     this.tell();
   }
 
-  private carryOut(id: string, step: Step): Outcome[] | Promise<Outcome[]> {
-    const { words, work: { made } } = this.talk.turn(id)!;
+  private carryOut(id: string, step: Step, target: Named | null): Outcome[] | Promise<Outcome[]> {
+    const { words, work, answer } = this.talk.turn(id)!;
     if (step.refused) return notDone(step, step.refused);
-    const name = typeof step.to === 'string' ? step.to.trim().toLowerCase() : null;
-    const to = typeof step.to === 'string' ? made.findLast((one) => one.name.trim().toLowerCase() === name) ?? null : step.to;
-    if (name && !to) return notDone(step, `There is no “${step.to as string}”.`);
-    return this.hands.get(step.do)!.carryOut({ ...step, to, at: step.at ? new Date(step.at) : null, words: words.text });
+    if (typeof step.to === 'string' && step.to.trim() && !target) return notDone(step, `There is no “${step.to}”.`);
+    const used = work.doneCount ?? answer.done.filter(({ state }) => state !== 'refused').length;
+    const limit = step.confirmed ?? Math.max(0, MAINTENANCE_CHANGES_MAX - used);
+    return this.hands.get(step.do)!.carryOut({ ...step, to: target, at: step.at ? new Date(step.at) : null, words: words.text, limit });
   }
 
   private async takeBack(answerId: string, line: string): Promise<void> {

@@ -18,12 +18,16 @@ export interface Work {
   agent: string;
   /** How a line is taken back, by the ID of the line, with the name of the change that made it. */
   undo: Record<string, { do: string; undo: unknown }>;
-  /** What a line is about, so that the next question can name it. */
+  /** What a line is about, so that the next question can name it or hide it when its group is hidden. */
   things: Record<string, Named>;
+  /** Where a line went (the destination workstream or group), so later prompts hide it if that destination is hidden. */
+  targets?: Record<string, Named>;
   /** What this answer made new. A later change of it can go there by name. */
   made: Named[];
   /** Changes that wait for the person's yes, because they are so many. */
   proposal: Step[] | null;
+  /** Concrete changes already executed in this turn, across steps that expand one ID into several items. */
+  doneCount?: number;
 }
 
 /** One message with what came of it. */

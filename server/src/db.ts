@@ -4847,16 +4847,48 @@ export class Store {
    */
   listRecentAudit(limit = 30, hiddenGroups: readonly string[] = []): AuditEntry[] {
     const hidden = hiddenGroups.map(() => '(?)').join(',');
+    const hiddenFoundWorkstreams: string[] = [];
+    if (hiddenGroups.length) {
+      const hiddenSet = new Set(hiddenGroups);
+      try {
+        const row = this.db.prepare('SELECT list FROM work_list WHERE id = 1').get() as { list: string } | undefined;
+        type SavedWs = { id: string; group: string; given?: { group?: string; dismissed?: { group?: string; of?: string } } };
+        const parsed = row ? JSON.parse(row.list) as { workstreams?: SavedWs[] } : null;
+        const list = parsed?.workstreams ?? [];
+        const byId = new Map(list.map((ws) => [ws.id, ws]));
+        const isHiddenWs = (ws: SavedWs): boolean => {
+          const seen = new Set<string>();
+          for (let cur: SavedWs | undefined = ws; cur && !seen.has(cur.id); cur = cur.given?.dismissed?.of ? byId.get(cur.given.dismissed.of) : undefined) {
+            seen.add(cur.id);
+            if (hiddenSet.has(cur.given?.group ?? cur.group)) return true;
+            if (cur.given?.dismissed?.group && hiddenSet.has(cur.given.dismissed.group)) return true;
+          }
+          return false;
+        };
+        for (const ws of list) if (isHiddenWs(ws)) hiddenFoundWorkstreams.push(ws.id);
+      } catch {
+        // work_list is created by FoundStore on first use; ignore when absent.
+      }
+    }
+    const hiddenWsCte = hiddenFoundWorkstreams.length
+      ? `, hidden_ws(id) AS (VALUES ${hiddenFoundWorkstreams.map(() => '(?)').join(',')})`
+      : '';
+    const hiddenWsUnion = hiddenFoundWorkstreams.length
+      ? `UNION ALL SELECT 'workstream:' || id FROM hidden_ws`
+      : '';
     const rows = this.db
       .prepare(
         hidden
-          ? `WITH hidden(id) AS (VALUES ${hidden})
+          ? `WITH hidden(id) AS (VALUES ${hidden})${hiddenWsCte}
              SELECT * FROM audit_log
              WHERE target_type || ':' || target_id NOT IN (
                SELECT 'card:' || id FROM cards
                  WHERE group_id IN hidden AND COALESCE(source_ref, '') NOT LIKE 'health:%'
                UNION ALL SELECT 'comms:' || id FROM comms_items WHERE group_id IN hidden
                UNION ALL SELECT 'tracker:' || id FROM tracker_items WHERE group_id IN hidden
+               UNION ALL SELECT 'group:' || id FROM hidden
+               UNION ALL SELECT 'workstream:' || id FROM workstreams WHERE group_id IN hidden
+               ${hiddenWsUnion}
                UNION ALL SELECT 'thread:' || thread_id FROM workstreams WHERE group_id IN hidden
                UNION ALL SELECT 'thread:' || thread_id FROM cards
                  WHERE group_id IN hidden AND thread_id IS NOT NULL
@@ -4872,7 +4904,7 @@ export class Store {
              ORDER BY created_at DESC, rowid DESC LIMIT ?`
           : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )
-      .all(...hiddenGroups, limit) as Record<string, unknown>[];
+      .all(...hiddenGroups, ...hiddenFoundWorkstreams, limit) as Record<string, unknown>[];
     return rows.map((r) => shownEntry({
       id: String(r.id),
       action: String(r.action),
