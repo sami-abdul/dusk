@@ -173,7 +173,10 @@ function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: rea
 }
 
 /** What a line of Markdown says: a link by its label, and none of the marks around the words. */
-export const wordsOf = (line: string): string => plainWords(cutText(line, 2_000));
+export const wordsOf = (line: string): string => {
+  const words = plainWords(cutText(line, 2_000));
+  return /^[*_`~\s]+$/u.test(words) ? '' : words;
+};
 export const cut = (text: string, most = STEP_CHARS) => {
   const line = wordsOf(text.trim().split('\n')[0]);
   return line.length > most ? `${line.slice(0, most).replace(/\s+\S*$/u, '')}…` : line;
