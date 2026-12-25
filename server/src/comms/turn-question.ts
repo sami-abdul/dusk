@@ -463,7 +463,19 @@ export function prepareTurnChat(
   );
   const selectedSet = new Set<TurnInputMessage>(selected);
   const omittedOpenMessage = origOpenAll.some((m) => !selectedSet.has(m));
-  const earlierOmitted = chat.messages.some((m) => m.earlierMessagesOmitted === true);
+  const openBeforeDealt =
+    origDealtAt >= 0 &&
+    chat.messages.some(
+      (m, idx) =>
+        idx < origDealtAt &&
+        !m.isOperator &&
+        !hasOwnReaction(m) &&
+        Boolean(m.id) &&
+        firstLookOpenSet.has(m.id)
+    );
+  const earlierOmitted = chat.messages.some(
+    (m, idx) => m.earlierMessagesOmitted === true && (origDealtAt < idx || openBeforeDealt)
+  );
   const isWaMac = isWhatsAppMacConversation(chat.conversationKey);
   const unansweredFrom = chat.messages.findLastIndex(countsAsUserAnswer) + 1;
   const waMacUnreadMedia =

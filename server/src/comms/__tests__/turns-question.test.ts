@@ -9,7 +9,7 @@ import { dealtWithUpTo, hasUnreadVoiceNote, isVoiceNoteText, lastOwnReactionInde
 import {
   chatTurnState, MAX_CHATS_PER_QUESTION, MAX_MESSAGE_CHARS, MAX_MESSAGES_PER_CHAT, MAX_OPEN_MESSAGES_PER_CHAT, MAX_QUESTION_CHARS,
   normalizeMediaLabels, packTurnQuestions, redactBodyIdentifiers, selectTurnMessages, turnAnswerValidator,
-  type TurnAnswer, type TurnChatInput,
+  type TurnAnswer, type TurnChatInput, type TurnInputMessage,
 } from '../turn-question.js';
 import { checkTurnAnswer, MAX_LINE_CHARS } from '../turn-reading.js';
 import { formatReport, judgeCase, loadChatsFromDb, loadMadeUpCases, validateCompareCliFlags } from '../turns-compare.js';
@@ -163,7 +163,7 @@ describe('exact first look', () => {
 });
 
 describe('turn question packing and code checks', () => {
-  const makeChat = (id: string, messages: FirstLookMessage[], patch: Partial<TurnChatInput> = {}): TurnChatInput => ({
+  const makeChat = (id: string, messages: TurnInputMessage[], patch: Partial<TurnChatInput> = {}): TurnChatInput => ({
     id,
     channel: 'WhatsApp',
     isGroup: false,
@@ -503,6 +503,106 @@ describe('turn question packing and code checks', () => {
       chats: [{ id: bClip.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only a status report.', youAuthors: [] }],
     }).get('clipped-ask')!;
     expect(resClip).toMatchObject({ waits: true, sinceId: 'c1', override: 'incomplete_evidence' });
+  });
+
+  it('only counts earlierMessagesOmitted when the open part reaches back to it', () => {
+    const buildKept40 = (ownAt: number | null): TurnInputMessage[] =>
+      Array.from({ length: 40 }, (_, i) => ({
+        ...msg(
+          `m${i}`,
+          i === ownAt ? 'Alex Morgan' : i % 2 === 0 ? 'Lee Park' : 'Dana Reyes',
+          i === ownAt ? 'Got it, done on my side.' : `Group update ${i}.`,
+          { sentAt: new Date(NOW - (45 - i) * 60_000).toISOString() }
+        ),
+        ...(i === 0 ? { earlierMessagesOmitted: true } : {}),
+      }));
+
+    // 1. Busy group: 40 kept messages, earlierMessagesOmitted on m0, own last message at 10,
+    //    29 open messages after it (all sent to the plan) -> clears on "no".
+    const busyMsgs = buildKept40(10);
+    const busyOpenIds = busyMsgs.slice(11).map((m) => m.id);
+    const busyChat = makeChat('busy-group-settled', busyMsgs, {
+      isGroup: true,
+      firstLookWaits: true,
+      firstLookOpenIds: busyOpenIds,
+    });
+    const [bBusy] = packTurnQuestions([busyChat], { now: NOW, deterministic: true });
+    expect(bBusy.chats[0].messages).toHaveLength(30);
+    expect(bBusy.chats[0].openEvidenceCut).toBe(false);
+    expect(checkTurnAnswer(bBusy, {
+      chats: [{ id: bBusy.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Group chat settled among teammates.', youAuthors: [] }],
+    }).get('busy-group-settled')).toMatchObject({ waits: false, override: null });
+
+    // 2. Same 40 kept messages without any own message in the kept 40 -> stays incomplete_evidence.
+    const noOwnMsgs = buildKept40(null);
+    const noOwnChat = makeChat('busy-group-no-own', noOwnMsgs, {
+      isGroup: true,
+      firstLookWaits: true,
+      firstLookOpenIds: noOwnMsgs.map((m) => m.id),
+    });
+    const [bNoOwn] = packTurnQuestions([noOwnChat], { now: NOW, deterministic: true });
+    expect(bNoOwn.chats[0].messages).toHaveLength(MAX_OPEN_MESSAGES_PER_CHAT);
+    expect(bNoOwn.chats[0].openEvidenceCut).toBe(true);
+    expect(checkTurnAnswer(bNoOwn, {
+      chats: [{ id: bNoOwn.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only updates.', youAuthors: [] }],
+    }).get('busy-group-no-own')).toMatchObject({ waits: true, sinceId: 'm0', override: 'incomplete_evidence' });
+
+    // 3a. Same 40 kept messages with an open first-look message before the own message (cut off) -> stays.
+    const earlierOpen40 = buildKept40(10);
+    earlierOpen40[4] = msg('m4', 'Dana Reyes', 'Can you approve the Q1 contract?', { sentAt: earlierOpen40[4].sentAt });
+    earlierOpen40[10] = msg('m10', 'Alex Morgan', 'I will check tomorrow.', { sentAt: earlierOpen40[10].sentAt });
+    const earlierCutChat = makeChat('busy-group-open-before-own', earlierOpen40, {
+      isGroup: true,
+      firstLookWaits: true,
+      firstLookOpenIds: ['m4', ...earlierOpen40.slice(11).map((m) => m.id)],
+    });
+    const [bEarlierCut] = packTurnQuestions([earlierCutChat], { now: NOW, deterministic: true });
+    expect(bEarlierCut.chats[0].openEvidenceCut).toBe(true);
+    expect(checkTurnAnswer(bEarlierCut, {
+      chats: [{ id: bEarlierCut.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only updates.', youAuthors: [] }],
+    }).get('busy-group-open-before-own')).toMatchObject({ waits: true, sinceId: 'm4', override: 'incomplete_evidence' });
+
+    // 3b. Open first-look message before the own message when ALL kept messages fit in selected
+    //     (omittedOpenMessage is false) -> earlierMessagesOmitted still holds it back.
+    const earlierOpen20: TurnInputMessage[] = Array.from({ length: 20 }, (_, i) => ({
+      ...msg(
+        `k${i}`,
+        i === 10 ? 'Alex Morgan' : 'Dana Reyes',
+        i === 4 ? 'Can you approve the Q1 contract?' : i === 10 ? 'I will check tomorrow.' : `Update ${i}.`,
+        { sentAt: new Date(NOW - (25 - i) * 60_000).toISOString() }
+      ),
+      ...(i === 0 ? { earlierMessagesOmitted: true } : {}),
+    }));
+    const earlierKeptChat = makeChat('group-open-before-own-all-selected', earlierOpen20, {
+      isGroup: true,
+      firstLookWaits: true,
+      firstLookOpenIds: ['k4', ...earlierOpen20.slice(11).map((m) => m.id)],
+    });
+    const [bEarlierKept] = packTurnQuestions([earlierKeptChat], { now: NOW, deterministic: true });
+    expect(bEarlierKept.chats[0].messages).toHaveLength(20);
+    expect(bEarlierKept.chats[0].openEvidenceCut).toBe(true);
+    expect(checkTurnAnswer(bEarlierKept, {
+      chats: [{ id: bEarlierKept.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only updates.', youAuthors: [] }],
+    }).get('group-open-before-own-all-selected')).toMatchObject({ waits: true, sinceId: 'k4', override: 'incomplete_evidence' });
+
+    // 4. Merged-row omission occurring AFTER the person's last own message -> still stays incomplete_evidence.
+    const mergedOmitted: TurnInputMessage[] = Array.from({ length: 12 }, (_, i) => ({
+      ...msg(
+        `r${i}`,
+        i === 2 ? 'Alex Morgan' : 'Dana Reyes',
+        i === 2 ? 'Done.' : `Follow-up ${i}.`,
+        { sentAt: new Date(NOW - (20 - i) * 60_000).toISOString() }
+      ),
+      ...(i === 5 ? { earlierMessagesOmitted: true } : {}),
+    }));
+    const [bMerged] = packTurnQuestions([makeChat('merged-row-omitted-after-own', mergedOmitted, {
+      isGroup: true,
+      firstLookWaits: true,
+    })], { now: NOW, deterministic: true });
+    expect(bMerged.chats[0].openEvidenceCut).toBe(true);
+    expect(checkTurnAnswer(bMerged, {
+      chats: [{ id: bMerged.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only updates.', youAuthors: [] }],
+    }).get('merged-row-omitted-after-own')).toMatchObject({ waits: true, override: 'incomplete_evidence' });
   });
 
   it('guards multi-chat batch clears of direct questions and solitary direct questions (#3)', () => {
