@@ -61,7 +61,8 @@ let now: (ApprovalNow | Response)[];
 let answers: Response[];
 let sent: unknown[];
 let reads: number;
-let kept: Map<string, string>;
+let stores: ReturnType<typeof installSessionStorage>;
+const kept = () => [...stores.shared, ...stores.own];
 let root: Root | undefined;
 let shown: DashboardSnapshot[];
 
@@ -113,7 +114,7 @@ const ok = () => json({ ok: true, snapshot: snapshotOf([]) });
 beforeEach(() => {
   clearThreadTimelineCache();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  kept = installSessionStorage();
+  stores = installSessionStorage();
   returned = new Map();
   Object.assign(reading, { isRead: true, toStart: null });
   [now, answers, sent, shown, reads] = [[says()], [], [], [], 0];
@@ -144,7 +145,7 @@ describe('what an agent asks leave for', () => {
       + 'Decline Allow once The agent can then run more commands in this session without asking. Allow for this session');
     expect(buttons()).toEqual(['Decline', 'Allow once', 'Allow for this session']);
     // None of it is in the page's own store.
-    expect([...kept.entries()].join()).not.toMatch(/old-paint|in the way/);
+    expect(kept().join()).not.toMatch(/old-paint|in the way/);
   });
 
   it('names all else that the agent and its T3 say of it', async () => {
@@ -243,7 +244,7 @@ describe('an answer to it', () => {
     answers = [ok()];
     await press('data-approve', 'decline');
     expect(sent).toEqual([{ requestId: 'request-1', mark: 'mark-1', decision: 'decline', feedback: 'Keep the red one.' }]);
-    expect([...kept.keys()]).toEqual([]);
+    expect(kept()).toEqual([]);
   });
 
   it('says when it did not go out, and reads the words again', async () => {

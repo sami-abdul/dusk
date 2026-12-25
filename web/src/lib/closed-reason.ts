@@ -69,13 +69,13 @@ export const putAwayByPerson = ({ resolutionNote }: Pick<InboxCard, 'resolutionN
   Boolean(resolutionNote && OWN_DOING.includes(resolutionNote));
 /** A note of the server's own. Any other is what the person answered. */
 const isCode = (note: string) => /^[a-z0-9]+(_[a-z0-9]+)+$/.test(note);
-/** Codes for what else a person does in the app. */
+/** Codes for what else a person does in the app, besides an answer to T3, whose code ends in `_in_dusk`. */
 const DONE_HERE = [
-  ...OWN_DOING, 'answered_in_dusk', 'all_decisions_answered', 'operator_confirmed', 'confirmed_sent_in_comms', 'draft_archived_in_comms', 'comms_closed',
+  ...OWN_DOING, 'all_decisions_answered', 'operator_confirmed', 'confirmed_sent_in_comms', 'draft_archived_in_comms', 'comms_closed',
 ];
 /** Whether a person dealt with a card in the app, in whichever window. Every other end came by itself, or from T3. */
 export const endedHere = ({ resolutionNote: note }: Pick<InboxCard, 'resolutionNote'>): boolean =>
-  Boolean(note) && !note!.startsWith(BY_AGENT) && (DONE_HERE.includes(note!) || !isCode(note!));
+  Boolean(note) && !note!.startsWith(BY_AGENT) && (DONE_HERE.includes(note!) || note!.endsWith('_in_dusk') || !isCode(note!));
 
 /** Whether what an alert was about is over, so that nothing is left to press on it. */
 export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>
