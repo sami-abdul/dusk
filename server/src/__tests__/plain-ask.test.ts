@@ -179,6 +179,7 @@ describe('What an agent asks in plain words', () => {
       items: [{
         itemNumber: 1,
         ask: archiveSentence,
+        deadlineText: `I found 14 log files older than 30 days. ${archiveSentence}`,
         objectionOnly: true,
       }],
     });

@@ -167,39 +167,49 @@ describe('The card of an agent\'s closing lines', () => {
     const dueAt = minutes === null ? null : new Date(Date.parse(AT) + minutes * 60_000).toISOString();
     expect(made).toMatchObject({ body: text, recommendedDefault: null, reversibleDefault: false, dueAt });
     expect(made.items).toMatchObject([{
-      ask: sentence.length > 280 ? expect.stringMatching(/^Unless you object.*…$/) : sentence,
+      ask: sentence,
       objectionOnly: true, hasDefault: false, defaultAction: '', reversible: false, deadlineAt: dueAt,
     }]);
     expect(made.items[0].context).toBeUndefined();
   });
 
   it.each([
-    ['Two updates: 1. Release plan: I will publish the patch in 30 minutes unless you object. 2. Which region should host the backup?',
-      'Release plan: I will publish the patch in 30 minutes unless you object.', 'Which region should host the backup?', 0, 30],
-    ['Should I publish the report? Unless you object within 2 hours, I will archive the logs.',
-      'Unless you object within 2 hours, I will archive the logs.', 'Should I publish the report?', 1, 120],
-    ['1. I will publish in 30 minutes unless you object; 2. Which region?',
-      'I will publish in 30 minutes unless you object', 'Which region?', 0, 30],
-  ] as const)('keeps the objection and the independent question in %s', (text, objection, question, index, minutes) => {
+    ['Two updates: 1. Release plan: I will publish the patch in 30 minutes unless you object. 2. Which region should host the backup?', 30],
+    ['Should I publish the report? Unless you object within 2 hours, I will archive the logs.', 120],
+    ['1. I will publish in 30 minutes unless you object; 2. Which region?', 30],
+    ['What city? I will publish in 30 minutes unless you object. 1. Which region? 2. Which currency?', 30],
+    ['I will 1. test and 2. publish the patch in 30 minutes unless you object. Should I proceed?', 30],
+    ['I will review ' + 'each draft page and '.repeat(12) + 'ship in 30 minutes unless you object. Which region?', 30],
+    ['I will (1) test and (2) publish the patch in 30 minutes unless you object. Should I proceed?', 30],
+    ['Which region? 1. Should I publish the report? 2. I will archive the logs in 30 minutes unless you object.', 30],
+    ['I will archive the logs in 30 minutes unless you object. 1. What city? 2. Which currency?', 30],
+    ['1. Should I publish the report?\n2. I will archive the logs in 30 minutes unless you object.', 30],
+    ['Unless you object within 2 hours, I will archive the logs. Can you reply within 10 minutes?', 10],
+    ['Can you reply by 15:10? I will archive the logs in 30 minutes unless you object.', 10],
+    ['I will archive the logs at 18:00 unless you object. I will release at 16:00 unless you object.', 60],
+    ['Unless you object within 2 days, I will archive the logs. I will publish in 30 minutes unless you object.', 30],
+  ] as const)('keeps one answer in the person’s words for %s', (text, minutes) => {
+    setPersonTimeZone('Asia/Karachi');
     const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
-    expect(items).toHaveLength(2);
-    expect(items[index]).toMatchObject({
-      ask: objection, objectionOnly: true, hasDefault: false, defaultAction: '',
+    expect(items).toMatchObject([{
+      ask: text, objectionOnly: true, hasDefault: false, defaultAction: '', reversible: false,
       deadlineAt: new Date(Date.parse(AT) + minutes * 60_000).toISOString(),
-    });
-    expect(items[index].context).toBeUndefined();
-    expect(items[1 - index]).toMatchObject({ ask: question, deadlineAt: null });
-    expect(items[1 - index].objectionOnly).toBeUndefined();
-    expect(isOver({ items }, Date.parse(AT) + 86_400_000)).toBe(false);
+    }]);
+    expect(items[0].context).toBeUndefined();
+    if (text.includes('?')) expect(isOver({ items }, Date.parse(AT) + 86_400_000)).toBe(false);
   });
 
-  it('keeps an objection before a numbered list and every question around it', () => {
-    const text = 'What city? I will publish in 30 minutes unless you object. 1. Which region? 2. Which currency?';
+  it('takes the earliest deadline even when it stands outside the question', () => {
+    setPersonTimeZone('Asia/Karachi');
+    const ask = 'Unless you object within 2 hours, I will archive the logs.';
+    const text = 'The deadline is 15:15 PKT. ' + ask;
     const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
-    expect(items.map((item) => item.ask)).toEqual([
-      'What city?', 'I will publish in 30 minutes unless you object.', 'Which region?', 'Which currency?',
-    ]);
-    expect(items.map((item) => !!item.objectionOnly)).toEqual([false, true, false, false]);
+    expect(items).toMatchObject([{ ask, objectionOnly: true, deadlineAt: '2026-12-21T10:15:00.000Z' }]);
+  });
+
+  it('keeps the entire sentence past the usual line limit', () => {
+    const text = 'Unless you object within 2 hours, I will archive ' + 'logs '.repeat(500) + 'and keep the originals. Which region?';
+    expect(readPlainAsk(text)?.items).toEqual([{ itemNumber: 1, ask: text, objectionOnly: true }]);
   });
 
   it('keeps two closing-line instructions and their own defaults under an options heading', () => {

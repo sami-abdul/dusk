@@ -357,12 +357,13 @@ function readSentence(raw: string): { text: string; voice: Voice }[] {
 }
 
 /** Choose a single deadline before interpreting its date, AM/PM and time zone. The times are in plain form. */
-function readDeadline(plain: string, line: Line): DeadlineReading | null {
+function readDeadline(plain: string, line: Line, found?: (token: DeadlineToken) => void): DeadlineReading | null {
   // The reason for a default is not when the agent goes on.
   const text = line === 'text' ? plain : line === 'ask' ? withoutQuotes(plain) : withoutQuotes(plain).replace(REASON, ' ');
   let best: DeadlineReading | null = null;
   let request = false;
   function consider(token: DeadlineToken, rank: number, voice: Voice) {
+    found?.(token);
     const givesWay = voice === 'offers' || (voice === 'tells' && rank < STATED);
     if (!best || (best.givesWay === givesWay ? rank > best.rank : best.givesWay)) best = { token, rank, givesWay, request };
   }
@@ -643,11 +644,15 @@ function parseRelativeAmount(rawQty: string): number | null {
 // Only the rules that found an objection window call this. A duration in ordinary closing lines keeps its old meaning.
 export function objectionDeadline(sentence: string, anchorIso?: string) {
   const anchor = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
-  let inTime: number | null = null;
+  const times: ReturnType<typeof itemDeadline>[] = [];
+  readDeadline(plainTimes(sentence), 'ask', (token) => {
+    times.push({ deadlinePkt: token.label, deadlineAt: deadlineInstant(token, anchorIso) });
+  });
+  if (times.some((time) => time.deadlinePkt === 'Now')) return { deadlinePkt: 'Now', deadlineAt: null };
   const text = withoutQuotes(sentence);
   for (const match of text.matchAll(RELATIVE_TOKEN)) {
     const prefix = wordsBefore(text, match.index);
-    const clause = prefix.split(/[,;:\u2014]/).at(-1)!;
+    const clause = prefix.split(/[,;:?!\u2014]|\.\s/).at(-1)!;
     // “I will run the cleanup” describes a future start. “The cleanup runs” describes its duration.
     if (RELATIVE_ELAPSED_CLAUSE.test(clause.replace(/\b(?:i|we)(?: will|['’]ll) run\b/gi, ''))) continue;
     const amount = parseRelativeAmount(match[2]);
@@ -658,19 +663,16 @@ export function objectionDeadline(sentence: string, anchorIso?: string) {
       if (days < 1 || days > 365) continue;
       const midnight = Date.parse(personToday(new Date(anchor)) + 'T00:00:00Z');
       const at = momentOf(midnight + days * 86_400_000 + (24 * 60 - 1) * 60_000, personOffsetMs);
-      return { deadlinePkt: personToday(new Date(at)), deadlineAt: new Date(at).toISOString() };
+      times.push({ deadlinePkt: personToday(new Date(at)), deadlineAt: new Date(at).toISOString() });
+      continue;
     }
     const ms = Math.round(amount * (unit.startsWith('h') ? 3_600_000 : 60_000));
     if (ms < 60_000 || ms > 365 * 86_400_000) continue;
-    if (match[1].toLowerCase() === 'within') {
-      inTime = anchor + ms;
-      break;
-    }
-    inTime ??= anchor + ms;
+    const time = new Date(anchor + ms);
+    times.push({ deadlinePkt: `${personToday(time)} ${personClock(anchor + ms)}`, deadlineAt: time.toISOString() });
   }
-  if (inTime === null) return itemDeadline(sentence, null, anchorIso);
-  const time = new Date(inTime);
-  return { deadlinePkt: `${personToday(time)} ${personClock(inTime)}`, deadlineAt: time.toISOString() };
+  const { dueAt, defaultDeadlinePkt } = cardDeadline(times);
+  return { deadlinePkt: defaultDeadlinePkt, deadlineAt: dueAt };
 }
 
 export function cardDeadline(items: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt'>[]) {

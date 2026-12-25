@@ -13,6 +13,8 @@ export interface PlainAskItem {
   itemNumber?: number;
   context?: string | null;
   objectionOnly?: true;
+  /** A deadline can be in a separate sentence. Only the collector reads this. */
+  deadlineText?: string;
 }
 
 export interface PlainAsk {
@@ -31,7 +33,7 @@ export interface PlainAsk {
 }
 
 /** A heading, a paragraph or one item of a list. `seen` is as long as `raw`, with fillers for what is not the agent's own words. */
-interface Part { kind: 'heading' | 'text' | 'item'; raw: string; seen: string }
+interface Part { kind: 'heading' | 'text' | 'item'; raw: string; seen: string; marker: string }
 
 /**
  * What a sentence wants of the person.
@@ -74,12 +76,15 @@ function own(line: string): string {
 /** The headings, paragraphs and list items of a message, without its code, quotes and tables. */
 function partsOf(text: string): Part[] {
   const parts: Part[] = [];
+  // A reply to an objection must keep the whole question, including long lines and numbered lists.
+  const keepWhole = HAS_OBJECTION.test(text);
   let fence: string | null = null;
   let apart = true;
   let read = 0;
+  const limit = keepWhole ? Infinity : LONGEST_PART;
   for (const whole of text.replace(/\r\n?/g, '\n').split('\n')) {
     // Its beginning says what kind of line it is, and what it asks comes last.
-    const line = whole.length <= LONGEST_LINE ? whole : `${whole.slice(0, LONGEST_LINE / 2)}. ${whole.slice(-LONGEST_LINE / 2)}`;
+    const line = keepWhole || whole.length <= LONGEST_LINE ? whole : `${whole.slice(0, LONGEST_LINE / 2)}. ${whole.slice(-LONGEST_LINE / 2)}`;
     read += whole.length + 1;
     // With more backticks behind the first ones, all of the code is in this line.
     const mark = /^\s*(`{3,}(?!.*`)|~{3,})/.exec(line)?.[1] ?? null;
@@ -89,7 +94,7 @@ function partsOf(text: string): Part[] {
     }
     if (mark) fence = mark;
     // Of a very long message its beginning and its end are read.
-    const between = read > OPENING && read < text.length - ENDING;
+    const between = !keepWhole && read > OPENING && read < text.length - ENDING;
     if (mark || between || !line.trim() || HIDDEN_LINE.test(line) || RULE_LINE.test(line)) {
       apart = true;
       continue;
@@ -103,10 +108,10 @@ function partsOf(text: string): Part[] {
     const goesOn = kind === 'text' && last && (last.kind === 'item' ? /^(?: {2,}|\t)/.test(line) : last.kind === 'text' && !apart);
     if (goesOn) {
       // What is asked comes last.
-      last.raw = `${last.raw} ${raw}`.slice(-LONGEST_PART);
-      last.seen = `${last.seen} ${own(raw)}`.slice(-LONGEST_PART);
+      last.raw = `${last.raw} ${raw}`.slice(-limit);
+      last.seen = `${last.seen} ${own(raw)}`.slice(-limit);
     } else {
-      parts.push({ kind, raw, seen: own(raw) });
+      parts.push({ kind, raw, seen: own(raw), marker });
     }
     apart = false;
   }
@@ -120,6 +125,8 @@ const END = new RegExp(`[.!?؟…।]+${BEHIND}(?=\\s|$)|[。！？]+[”’」�
 /** The marks of a question. A Japanese sentence may ask with its last syllable and end with a full stop. */
 const QUESTION = new RegExp(`(?:[?？؟][.!?]*|(?:です|ます|ません|でしょう)か。)[」』）]*${BEHIND}[.]?$`);
 
+const normalise = (text: string) => text.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+
 function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
   const sentences: Sentence[] = [];
   let from = 0;
@@ -127,9 +134,11 @@ function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
     const all = seen.slice(from, to).trim();
     if (/[\p{L}\p{N}]/u.test(all)) {
       const text = all.length <= LONGEST_SENTENCE ? all : `${all.slice(0, LONGEST_SENTENCE / 2)} ${all.slice(-LONGEST_SENTENCE / 2)}`;
+      const words = normalise(text);
+      const full = text === all ? words : normalise(all);
       sentences.push({
-        raw: raw.slice(from, to).trim(), question: QUESTION.test(text), part, act: null, objectionOnly: false,
-        words: text.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase(),
+        raw: raw.slice(from, to).trim(), question: QUESTION.test(text), part, act: null, words,
+        objectionOnly: HAS_OBJECTION.test(full) && WILL_ACT.test(full),
       });
     }
     from = to;
@@ -408,8 +417,8 @@ const OBJECTION_CLAUSE =
   "(?:\\bunless (?:you(?:'d| would| do)? (?:object\\b|stop (?:me|us)\\b|tell (?:me|us) (?:not to|otherwise)\\b|say (?:not to|otherwise|no)\\b|prefer otherwise\\b|want (?:otherwise|(?:me|us) to (?:stop|hold|wait))\\b|veto\\b|have (?:an? |any )?objections?\\b|mind\\b|disagree\\b)|(?:i|we) hear (?:otherwise|back|from you)\\b|(?:someone|somebody|anyone|anybody) (?:objects?|stops? (?:me|us)|vetoes?)\\b|there (?:is an? |are (?:any )?)?objections?\\b)" +
   "|\\bif (?:(?:i|we) (?:hear nothing|(?:don't|do not) hear (?:otherwise|back|from you))\\b|(?:nobody|no one) (?:objects?|stops? (?:me|us)|vetoes?|minds?)\\b|you (?:don't|do not) (?:object|stop (?:me|us)|tell (?:me|us) not to|say otherwise|veto|mind)\\b|there (?:is no|are no) objections?\\b))";
 /** Positive future commitment by the agent ("I will ...", "I'll ...", "We are going to ..."), never "I won't" / "I will not". */
-const WILL_ACT = "\\b(?:i|we)(?:'ll| will|(?:'m| am|'re| are) going to| plan to| intend to) (?!not\\b)";
-const OBJECTION_WINDOW = any(`${OBJECTION_CLAUSE}[^.?!]{0,120}${WILL_ACT}`, `${WILL_ACT}[^.?!]{0,160}${OBJECTION_CLAUSE}`);
+const WILL_ACT = /\b(?:i|we)(?:'ll| will|(?:'m| am|'re| are) going to| plan to| intend to) (?!not\b)/;
+const HAS_OBJECTION = new RegExp(OBJECTION_CLAUSE, 'i');
 
 /** A colon separating a lead-in from the first question of several ("I need two answers: Should ...?"), never a clock or URL. */
 const COLON_LEAD = /^((?:[^:?؟:]|:(?=\d|\/))+?)\s*[:：]\s+(\S.*)$/;
@@ -430,9 +439,6 @@ function plain(raw: string): string {
   return text.length <= LONGEST_TITLE ? text : text.slice(0, LONGEST_TITLE).replace(/\s+\S*$/, '') + ' …';
 }
 
-export const objectionTitle = (raw: string) =>
-  raw.length <= LONGEST_TITLE ? raw : raw.slice(0, LONGEST_TITLE - 2).trimEnd() + ' …';
-
 function actOf({ words, question }: Sentence, next: string, heading: boolean, before: Act | null): Act | null {
   const asked = words.replace(NOT_NEEDED, '');
   if (NEEDS.test(asked)) {
@@ -440,7 +446,6 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
     return isNone ? null : 'needs';
   }
   if (heading && !(question && ASKS_YOU.test(words))) return null;
-  if (!question && !REPORTED.test(words) && OBJECTION_WINDOW.test(words)) return 'asks';
   if (question || LEADS_LIST.test(words)) {
     // Only the person knows whether they want it, whatever the agent says of it next.
     const isForPerson = LEAVE.test(words) || TO_PERSON.test(words) || CONFIRMS.test(words);
@@ -471,15 +476,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
 /** `isDone`: the agent says that its work is done. A look at that is what it is there for, so the wish for one asks for nothing. */
 export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | null {
   const parts = partsOf(text);
-  const sentences = parts.flatMap((part, at) => {
-    const lines = sentencesOf(part, at);
-    // Separate numbered points before classifying them so a later question cannot own an objection.
-    if (!lines.some(({ words }) => OBJECTION_WINDOW.test(words))) return lines;
-    const numbered = inlineNumbered(part.kind === 'item' ? '1. ' + part.raw : part.raw);
-    if (!numbered) return lines;
-    const points = numbered.lead ? [numbered.lead, ...numbered.parts] : numbered.parts;
-    return points.flatMap((raw) => sentencesOf({ ...part, raw, seen: own(raw) }, at));
-  });
+  const sentences = parts.flatMap((part, at) => sentencesOf(part, at));
   if (!sentences.length) return null;
   /** Where the block of each part begins: a list belongs to what stands right above it. */
   const blocks: number[] = [];
@@ -492,7 +489,6 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
   /** What follows a question. "Yes: I merge it today. No: I close it." are its choices, and no answer. */
   const after = (at: number): string => {
     const below = sentences.slice(at + 1, at + 5);
-    if (sentences[at].question && below[0] && OBJECTION_WINDOW.test(below[0].words)) return '';
     const asked = below.findIndex(({ question }) => question);
     const said = new Set(below.slice(0, asked < 0 ? undefined : asked)
       .flatMap(({ words }) => (YES_OR_NO.test(words) ? YES.test(words) : [])));
@@ -505,10 +501,23 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     const order = look && MORE_THAN_LOOK.test(sentence.words);
     sentence.act = reported || (look && !order) ? null
       : actOf(sentence, after(at), parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null) ?? (order ? 'asks' : null);
-    if (sentence.act !== null && !reported && !REPORTED.test(sentence.words) && OBJECTION_WINDOW.test(sentence.words)) {
-      sentence.objectionOnly = true;
-    }
+    if (reported || REPORTED.test(sentence.words)) sentence.objectionOnly = false;
   });
+
+  // Keep the agent's own numbering. Splitting here could turn a reply to a question
+  // into an approval of the action next to it.
+  if (sentences.some((sentence) => sentence.objectionOnly)) {
+    const asking = sentences.filter((s) => s.objectionOnly || s.act !== null ||
+      (s.question && !isReported(s.part) && !REPORTED.test(s.words) && !COURTESY.test(s.words)));
+    const ask = asking.map(({ part, raw }, i) => {
+      if (asking[i - 1]?.part === part) return ' ' + raw;
+      return (i ? '\n' : '') + parts[part].marker + raw;
+    }).join('');
+    const deadlineText = parts.filter((_, i) => !isReported(i)).map((part) => part.seen).join('\n');
+    return { ask, offer: false, sure: true, items: [{
+      itemNumber: 1, ask, objectionOnly: true, ...(deadlineText !== ask && { deadlineText }),
+    }] };
+  }
 
   const leadsList = (sentence: Sentence) => parts[sentence.part].kind !== 'item' && parts[sentence.part + 1]?.kind === 'item'
     && sentence === lastOf.get(sentence.part);
@@ -529,7 +538,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     if (act === 'waits') return 1;
     if (act !== 'asks' && !(act === 'leave' && isHeldUp(sentence))) return 0;
     // Further up a question that names nobody is part of the report, unless the work stands still.
-    if (!open && part < nearEnd && !(question && (TO_PERSON.test(sentence.words) || LEAVE.test(sentence.words))) && !sentence.objectionOnly) return 0;
+    if (!open && part < nearEnd && !(question && (TO_PERSON.test(sentence.words) || LEAVE.test(sentence.words)))) return 0;
     if (act === 'leave' && !question) return 1;
     if (act === 'asks' && leadsList(sentence)) return 7;
     return part < end ? 3 : act === 'asks' ? 6 : 5;
@@ -614,16 +623,6 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     }
     return { ask: headline };
   };
-
-  // An objection has its own clock and never competes with another question for the card.
-  if (sentences.some((sentence) => sentence.objectionOnly)) {
-    const points = sentences.filter((s) => s.objectionOnly || rank(s) > 0 || (s.question && s.act !== null));
-    const items = points.map(({ raw, objectionOnly }, i): PlainAskItem => objectionOnly
-      ? { itemNumber: i + 1, ask: raw, objectionOnly: true }
-      : { itemNumber: i + 1, ask: plain(raw) });
-    const ask = items.length === 1 ? objectionTitle(items[0].ask) : inOneLine(items.map((item) => item.ask));
-    return { ask, items, offer: false, sure: true };
-  }
 
   let best: Sentence | null = null;
   for (const sentence of sentences) {

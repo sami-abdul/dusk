@@ -5,7 +5,7 @@ import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import { objectionDeadline } from './deadlines.js';
-import { objectionTitle, type PlainAsk } from './plain-ask.js';
+import type { PlainAsk } from './plain-ask.js';
 import {
   cardDeadline,
   extractDraftBlocks,
@@ -139,11 +139,11 @@ export function plainLines(plain: string | Pick<PlainAsk, 'ask' | 'items'>, anch
   const rawItems = typeof plain !== 'string' && plain.items?.length ? plain.items : [{ ask: title }];
   const items = rawItems.map((entry, idx): NeedsOperatorItem => ({
     itemNumber: entry.itemNumber ?? idx + 1,
-    ask: entry.objectionOnly ? objectionTitle(entry.ask) : entry.ask,
+    ask: entry.ask,
     ...(entry.objectionOnly && { objectionOnly: true }),
     ...(entry.context && { context: entry.context }),
     defaultAction: '', hasDefault: false, reversible: false,
-    ...(entry.objectionOnly ? objectionDeadline(entry.ask, anchorIso) : { deadlinePkt: null, deadlineAt: null }),
+    ...(entry.objectionOnly ? objectionDeadline(entry.deadlineText ?? entry.ask, anchorIso) : { deadlinePkt: null, deadlineAt: null }),
   }));
   return { state: 'NEEDS YOU', hadExplicitAskLine: true, items };
 }

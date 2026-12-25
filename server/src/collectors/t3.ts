@@ -5701,7 +5701,8 @@ const isEachDone = (steps: readonly NeedsOperatorItem[] = [], done: ReadonlySet<
 export function isOver({ kind, items = [] }: Partial<Pick<EvaluatedThreadAsk, 'kind' | 'items'>>, atMs: number): boolean {
   if (items.length === 0) return kind === 'failed_run';
   return items.every((item) =>
-    (item.hasDefault || item.objectionOnly) && (item.deadlinePkt === 'Now' || Date.parse(item.deadlineAt ?? '') <= atMs));
+    // A later DONE cannot settle a question beside the objection just because its clock ran out.
+    (item.hasDefault || (item.objectionOnly && !/[?？؟]/.test(item.ask))) && (item.deadlinePkt === 'Now' || Date.parse(item.deadlineAt ?? '') <= atMs));
 }
 
 /** Whether T3's scheduler sent this prompt. T3 names the person who made the schedule as its author. */

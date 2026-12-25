@@ -138,6 +138,23 @@ describe('A question an agent asks in plain words', () => {
     expect(await byThread(d, 'New start page')).toMatchObject({ id: card.id, status: 'done', resolutionNote: 'Publish it now.' });
   });
 
+  it('never sends a numbered approval for a mixed message from a linked machine', async () => {
+    const t3 = await anotherMachine();
+    const text = 'Which region? 1. Should I publish the report? 2. I will archive the logs in 30 minutes unless you object.';
+    t3.hold(...stopped('mixed', 'Publication', text));
+    const d = await dusk(t3);
+    await open(d, 'mixed');
+    const mixed = await byThread(d, 'Publication');
+    expect(mixed.items).toMatchObject([{ ask: text, objectionOnly: true, hasDefault: false }]);
+    const result = await d.call('POST', `/cards/${encodeURIComponent(mixed.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'approve', confirmed: true }], expectedAskMessageId: mixed.askMessageId,
+    });
+    expect(result.status).toBe(400);
+    expect(t3.state.answers).toEqual([]);
+    expect(await d.answer('mixed', 'Hold both actions.')).toEqual([200, undefined]);
+    expect(t3.state.answers).toEqual(['mixed: Hold both actions.']);
+  });
+
   it('shows an unless-you-object ask with no approval, a deadline from finish time and one alert', async () => {
     const t3 = await anotherMachine();
     const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';

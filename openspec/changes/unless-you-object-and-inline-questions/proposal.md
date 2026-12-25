@@ -6,7 +6,7 @@ When an agent says it will act unless someone objects, the person needs time to 
 
 - Show a card when an agent says it will go ahead unless the person objects. Show the time to object, measured from when the agent finished the message.
 - Let the person reply in their own words, choose Not now or close the card. The rules never turn the sentence into something the person can approve. A plan reading keeps its usual answers and checks.
-- Show each question in a paragraph separately. Keep the choices for a single question together.
+- When there is an objection, keep all the questions and the objection together in one reply box with the earliest deadline. Otherwise show each question in a paragraph separately. Keep the choices for a single question together.
 
 ## Capabilities
 
