@@ -301,7 +301,7 @@ export class T3HostAdapter {
   }
 
   private address(route: Route) {
-    return target(route.origin!, route.kind, this.config.allowInsecureLan);
+    return target(route.origin!, route.kind, this.config.allowInsecureLan, route.unencrypted);
   }
 
   /** This device, or another T3 on it. It is reached over the loopback and needs no other route. */

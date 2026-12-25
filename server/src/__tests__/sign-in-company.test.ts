@@ -44,14 +44,16 @@ describe('addresses', () => {
       const service = SIGN_IN_SERVICES[id];
       expect(serviceAddress(service.resource, service)).toBe(service.resource);
       expect(service.scopes.join(' ')).not.toMatch(/write|admin|manage|create|delete/);
-      for (const tool of Object.keys(service.tools)) expect(tool).toMatch(/^(list|get|search|atlassianUserInfo$|workitem$|member$|workspace$|project$)/i);
+      for (const tool of Object.keys(service.tools)) expect(tool).toMatch(/^(list|get|search|atlassianUserInfo$|workitem$|module$|member$|workspace$|project$)/i);
     }
   });
 
   it('a call that could change something is never sent', async () => {
     const { plane } = SIGN_IN_SERVICES;
-    expect(isReadingCall(plane, 'workitem', { action: 'list' })).toBe(true);
-    for (const [tool, args] of [['workitem', { action: 'delete' }], ['workitem', {}], ['workitem', { action: ['list'] }], ['page', { action: 'list' }], ['toString', {}], ['constructor', {}]] as const) {
+    for (const [tool, action] of [['workitem', 'list'], ['workitem', 'list_archived'], ['workitem', 'count'], ['module', 'list'], ['module', 'list_workitems']]) {
+      expect(isReadingCall(plane, tool, { action }), action).toBe(true);
+    }
+    for (const [tool, args] of [['workitem', { action: 'delete' }], ['workitem', { action: 'archive' }], ['module', { action: 'archive' }], ['module', { action: 'manage_workitems' }], ['workitem', {}], ['workitem', { action: ['list'] }], ['page', { action: 'list' }], ['toString', {}], ['constructor', {}]] as const) {
       expect(isReadingCall(plane, tool, args), tool).toBe(false);
     }
     expect(isReadingCall(linear, 'ListIssues', { action: 'delete' })).toBe(false);
