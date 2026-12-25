@@ -51,10 +51,8 @@ const chatConv = (more: Partial<CommsPersonConversation> = {}): CommsPersonConve
   account: 'operator@northwind.example',
   groupId: 'grp-northwind',
   next: 'you',
-  archived: false,
+  canSend: 'open_app',
   lastActivityAt: at(20),
-  lastLine: null,
-  waitingSince: at(15),
   ...more,
 });
 
@@ -63,9 +61,7 @@ const person = (more: Partial<CommsPerson> = {}): CommsPerson => ({
   workspace: 'work',
   name: 'Nora Stein',
   kind: 'person',
-  groupIds: ['grp-northwind'],
   next: 'you',
-  channels: ['WhatsApp'],
   lastActivityAt: at(20),
   lastLine: null,
   waitingSince: at(15),
@@ -198,13 +194,11 @@ describe('findCommsForMessage', () => {
     const noraGroup = person({
       id: 'p-nora-a',
       name: 'Nora Stein',
-      groupIds: ['grp-northwind'],
       conversations: [chatConv({ itemId: 'chat-nora-a', groupId: 'grp-northwind', channel: 'WhatsApp', channelGroup: 'WhatsApp' })],
     });
     const noraOther = person({
       id: 'p-nora-b',
       name: 'Nora Vale',
-      groupIds: ['grp-other'],
       conversations: [chatConv({ itemId: 'chat-nora-b', groupId: 'grp-other', channel: 'Email', channelGroup: 'Email' })],
     });
     const emailByItem: Record<string, string> = { 'chat-nora-b': 'nora.vale@example.test' };
@@ -233,7 +227,6 @@ describe('findCommsForMessage', () => {
     const noraSlack = person({
       id: 'p-nora-sl',
       name: 'Nora Vale',
-      channels: ['Slack'],
       conversations: [chatConv({ itemId: 'chat-nora-sl', channel: 'Slack', channelGroup: 'Slack' })],
     });
     const scope = { workspace: 'work', groupId: 'grp-northwind' };
@@ -248,7 +241,6 @@ describe('findCommsForMessage', () => {
     const otherChat = person({
       id: 'p-ben',
       name: 'Ben Park',
-      channels: ['Other'],
       conversations: [chatConv({ itemId: 'chat-ben-other', channel: 'Telegram', channelGroup: 'Other' })],
     });
     expect(findCommsForMessage('Ben Park', 'Signal', [otherChat], scope)).toBeNull();
@@ -275,7 +267,6 @@ describe('findCommsForMessage', () => {
       id: 'p-billing',
       name: '#billing',
       kind: 'group',
-      channels: ['Slack'],
       conversations: [chatConv({ itemId: 'chat-billing', channel: 'Slack', channelGroup: 'Slack' })],
     });
     expect(findCommsForMessage('#billing', 'Slack', [billing], scope)?.commsId).toBe('chat-billing');
