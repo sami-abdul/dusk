@@ -17,20 +17,24 @@ export interface WorkLineProps {
   bad?: boolean;
   /** What its tool calls it, and the way there. */
   out: { label: string; href: string | null };
+  /** Opens it right here. It leads nowhere else then. */
+  onOpen?: () => void;
   index: number;
   register: RegisterLine;
 }
 
 /** One thing that waits in a workstream: its mark, what it is, how it stands, and at the end what its tool calls it. The whole line leads there. */
-export function WorkLine({ mark, title, says, bad = false, out: { label, href }, index, register, ...data }: WorkLineProps & { [key: `data-${string}`]: string | undefined }) {
+export function WorkLine({ mark, title, says, bad = false, out: { label, href }, onOpen, index, register, ...data }: WorkLineProps & { [key: `data-${string}`]: string | undefined }) {
   const ref = useRef<HTMLDivElement>(null);
   const plainTitle = plainWords(title);
-  useRegisterFluidHoverItem(href ? register : NOTHING, index, ref);
+  useRegisterFluidHoverItem(href || onOpen ? register : NOTHING, index, ref);
+  const name = { className: 'work-line-name', ...whenCut(plainTitle) };
+  const words = <InlineMarkdown plainLinks text={title} />;
   return (
     <div ref={ref} className="work-line" {...data}>
       <span className="work-line-mark">{mark}</span>
-      {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(plainTitle)}><InlineMarkdown plainLinks text={title} /></a> : <span className="work-line-name" {...whenCut(plainTitle)}><InlineMarkdown plainLinks text={title} /></span>}
-      <span className="work-line-out"><span>{label}</span>{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>
+      {onOpen ? <button type="button" onClick={onOpen} {...name}>{words}</button> : href ? <a href={href} {...tab} {...name}>{words}</a> : <span {...name}>{words}</span>}
+      <span className="work-line-out"><span>{label}</span>{href && !onOpen && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>
       {says && <span className="work-line-says" data-bad={bad ? '' : undefined}>{says}</span>}
     </div>
   );

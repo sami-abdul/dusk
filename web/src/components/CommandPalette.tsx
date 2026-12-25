@@ -386,7 +386,7 @@ export function CommandPalette({
     // Without a word all of them would come, and leave no room for the threads and messages.
     const groupNames = new Map(work?.groups.map(({ id, name }) => [id, name]));
     const rankOf = ({ row }: WorkHit) => (workspaceFilter === 'all' || row.groupId === workspaceFilter ? 0 : 2) + (row.name.toLowerCase().includes(q) ? 0 : 1);
-    const workstreams = !q || !work || !onSelectWork ? [] : listWork(shownWork(work), { tab: 'all', query: q })
+    const workstreams = !q || !work || !onSelectWork ? [] : listWork(shownWork(work), { tab: 'all', query: q, nowMs: Date.now() })
       .flatMap(({ rows, quiet }) => [...rows, ...quiet])
       .sort((a, b) => rankOf(a) - rankOf(b))
       .map(({ row, found }): PaletteResult => ({

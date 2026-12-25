@@ -21,11 +21,13 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
-import { useDayClock, useSteadyClock } from '@/hooks/useDayClock';
+import { useDayClock } from '@/hooks/useDayClock';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { moveCards } from '@/lib/card-moves';
+import { linkedCard } from '@/lib/card-request';
 import { cardText } from '@/lib/card-search';
 import {
   peekChunkReloadCardId,
@@ -276,17 +278,6 @@ export function findReplacementCard(
   return matches.length === 1 ? matches[0] : null;
 }
 
-/**
- * The card a link names. A failed run alerts once, maybe before the agent's own report on it arrives.
- * That report then has a card of its own in place of the one the alert names, so the link opens it.
- */
-export function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefined {
-  return cards.find((c) => c.id === id) ?? cards.find((c) => {
-    const run = (c.metadata?.environment as Source | undefined)?.runId;
-    return run !== undefined && id === `${c.threadId}/failed:${run}`;
-  });
-}
-
 /** On a narrow screen the open card covers the list, and what stands in its place still leads back to it. */
 export function BackToList({ onBack }: { onBack: () => void }) {
   return (
@@ -390,7 +381,7 @@ export function InboxView({
   }, [covering]);
   const [detailBusy, setDetailBusy] = useState(false);
   const nowMs = useDayClock();
-  const [queueNowMs, onQueueHand] = useSteadyClock(nowMs);
+  const { nowMs: queueNowMs, asPlaced, asItIs, onHand: onQueueHand } = useSteadyPlaces(snapshot.cards, nowMs);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -414,10 +405,10 @@ export function InboxView({
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
-    if (statusTab === 'open') return sortOpenCards(matches, queueNowMs);
+    if (statusTab === 'open') return sortOpenCards(matches.map(asPlaced), queueNowMs).map(asItIs);
     // By the time that a row shows: the one that comes back first, and the one that was closed last.
     return matches.sort(statusTab === 'later' ? byReturn : byClosing);
-  }, [snapshot.cards, statusTab, workspaceFilter, queueNowMs]);
+  }, [snapshot.cards, statusTab, workspaceFilter, queueNowMs, asPlaced, asItIs]);
 
   const threadCardCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -446,8 +437,9 @@ export function InboxView({
   }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, groupNames]);
 
   const openSections = useMemo(
-    () => (statusTab === 'open' ? groupOpenCards(filteredCards, queueNowMs) : null),
-    [statusTab, filteredCards, queueNowMs]
+    () => (statusTab === 'open'
+      ? groupOpenCards(filteredCards.map(asPlaced), queueNowMs).map((section) => ({ ...section, cards: section.cards.map(asItIs) })) : null),
+    [statusTab, filteredCards, queueNowMs, asPlaced, asItIs]
   );
 
   // A batch selection and a thread filter belong to one group and one status tab.
@@ -643,7 +635,6 @@ export function InboxView({
   const coverageIncomplete = Boolean(
     snapshot.t3Coverage &&
       (snapshot.t3Coverage.incomplete ||
-        snapshot.t3Coverage.asksOmitted > 0 ||
         snapshot.t3Coverage.threadsOmitted > 0 ||
         snapshot.t3Coverage.messageWindowsTruncated > 0)
   );

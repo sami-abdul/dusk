@@ -6,6 +6,7 @@ import {
   countCommsPeople,
   findCommsPerson,
   groupCommsPeople,
+  hasQuestionMark,
   inGroup,
   isOnItsWay,
   isPendingDraft,
@@ -545,6 +546,7 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
       text: m.text,
       variant: comment ? 'note' : undefined,
       delivery: m.isOperator && !comment ? 'read' : undefined,
+      ...(m.reactions?.length ? { reactions: m.reactions } : {}),
     };
   });
   if (isPendingDraft(item)) return [];
@@ -762,12 +764,38 @@ export function personInFilter(
   return { ...person, conversations: [...active], next, waitingSince };
 }
 
+/**
+ * Inbound messages at the end of a conversation that still wait on the operator:
+ * stops at the last operator message and removes messages settled by the operator's own reactions
+ * (the reacted message and earlier non-question messages, keeping any earlier open question mark).
+ */
+export function openInboundMessages(item: CommsItem): CommsMessage[] {
+  const run: CommsMessage[] = [];
+  for (const message of [...(item.messages ?? [])].reverse()) {
+    if (isComment(item, message) || !message.text.trim()) continue;
+    if (message.isOperator) break;
+    run.unshift(message);
+  }
+  let lastReacted = -1;
+  for (let i = run.length - 1; i >= 0; i -= 1) {
+    if (run[i].reactions?.some((reaction) => reaction.by === 'you')) {
+      lastReacted = i;
+      break;
+    }
+  }
+  if (lastReacted < 0) return run;
+  return run.filter((message, index) => {
+    if (index > lastReacted) return true;
+    if (message.reactions?.some((reaction) => reaction.by === 'you')) return false;
+    return hasQuestionMark(message.text);
+  });
+}
+
 /** When the oldest message without an answer came. */
 export function waitingSinceOf(item: CommsItem): string | null {
   if (!isWaitingOnOperator(item)) return null;
-  const messages = (item.messages ?? []).filter((message) => !isComment(item, message));
-  let since: string | null = null;
-  for (let i = messages.length - 1; i >= 0 && !messages[i].isOperator; i -= 1) since = messages[i].sentAt ?? since;
+  const open = openInboundMessages(item);
+  const since = open.find((message) => Boolean(message.sentAt))?.sentAt ?? null;
   return since ?? item.lastInboundAt ?? item.lastActivityAt ?? item.updatedAt;
 }
 

@@ -8,6 +8,7 @@ import {
 } from '../collectors/t3.js';
 import { cardResolutions } from '../services/card-dedup.js';
 import type { CommsItem, InboxCard } from '../types.js';
+import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
 import { textRead, textReadInTurns } from './fixtures/text-read.js';
 
@@ -33,10 +34,14 @@ describe('A long thread does not hold up the page', () => {
     created_at: new Date(Date.parse('2026-12-20T00:00:00.000Z') + second * 1000).toISOString(),
     text,
   });
-  /** The asks a thread leaves open, and how many times over its whole text was read to find them. */
-  const evaluate = (messages: ThreadEvalMessage[]) => {
+  /**
+   * The asks a thread leaves open, and how many times over its whole text was read to find them. A person opened those of
+   * the first `openedAgain` messages again, so all of them wait side by side.
+   */
+  const evaluate = (messages: ThreadEvalMessage[], openedAgain?: number) => {
+    const cardMarks = openedAgain ? olderOpenedAgain('th-long', messages, openedAgain) : [];
     const { result, characters } = textRead(() =>
-      evaluateT3ThreadAsks({ threadId: 'th-long', messages, dispatches: new Map() })
+      evaluateT3ThreadAsks({ threadId: 'th-long', messages, dispatches: new Map(), cardMarks })
     );
     const length = messages.reduce((sum, m) => sum + (m.text?.length ?? 0), 0);
     return { open: result.unresolvedAsks, timesOver: characters / length };
@@ -97,8 +102,9 @@ describe('A long thread does not hold up the page', () => {
     say('user', 'Signed in to Copper.');
     say('user', 'Approved module_12.');
 
-    const { open, timesOver } = evaluate(messages);
+    const { open, timesOver } = evaluate(messages, messages.length - 3);
     const asks = open.map((a) => `${a.askText} :: ${a.bodyText.slice(0, 40)}`);
+    expect(asks).toHaveLength(47);
     expect(asks.some((s) => s.includes('alpha-gateway'))).toBe(false);
     expect(asks.some((s) => s.includes('beta-worker'))).toBe(true);
     expect(asks.some((s) => s.startsWith('Sign in to Copper.'))).toBe(false);
@@ -110,16 +116,16 @@ describe('A long thread does not hold up the page', () => {
     expect(timesOver).toBeLessThan(40);
   });
 
-  it('keeps 100 different sign-ins open, reading the thread fewer than 60 times over', () => {
+  it('shows the newest of 100 different sign-ins, reading the thread fewer than 60 times over', () => {
     const messages = Array.from({ length: 100 }, (_, i) => message(`m-${i}`, 'assistant', i,
       `${LONG_TEXT.slice(0, 2_000)}\nNEEDS YOU\nNeeds operator: Sign in to shop ${i}: https://shop-${i}.example/device\nDefault: Wait.`));
     const { open, timesOver } = evaluate(messages);
-    expect(open).toHaveLength(100);
+    expect(open.map((ask) => ask.messageId)).toEqual(['m-99']);
     // 27 times today. It was 1,070 when each new sign-in was compared with the whole text of each open one.
     expect(timesOver).toBeLessThan(60);
   });
 
-  it('reads 10 long messages beside 99 questions that a DONE left open, each fewer than 100 times over', () => {
+  it('reads 10 long messages beside 99 questions that a person opened again, each fewer than 100 times over', () => {
     const messages: ThreadEvalMessage[] = [];
     const say = (role: 'user' | 'assistant', by: string, text: string) =>
       messages.push({ ...message(`m-${messages.length}`, role, messages.length, text), created_by: by, run_id: `r-${messages.length >> 1}` });
@@ -131,7 +137,9 @@ describe('A long thread does not hold up the page', () => {
       say('user', 'user', `Please repair the lift in building ${i}. ${LONG_TEXT}`);
       say('assistant', 'agent', 'It works again.\n\nDONE');
     }
-    const { result, characters } = textRead(() => evaluateT3ThreadAsks({ threadId: 'th-long', messages, dispatches: new Map(), doneRuleFrom: 0 }));
+    const cardMarks = olderOpenedAgain('th-long', messages, 200);
+    const { result, characters } = textRead(() =>
+      evaluateT3ThreadAsks({ threadId: 'th-long', messages, dispatches: new Map(), doneRuleFrom: 0, cardMarks }));
     expect(result.unresolvedAsks).toHaveLength(99);
     // 28 times today. It was 346 when a message was read again for each of the questions.
     expect(characters / messages.reduce((sum, m) => sum + m.text!.length, 0)).toBeLessThan(100);
@@ -200,7 +208,7 @@ describe('A long thread does not hold up the page', () => {
     let clock = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => (clock += 8));
     const { result, characters, mostAtOnce } = await textReadInTurns(() =>
-      evaluateT3ThreadAsksAsync({ threadId: 'th-long', messages, dispatches: new Map() })
+      evaluateT3ThreadAsksAsync({ threadId: 'th-long', messages, dispatches: new Map(), cardMarks: olderOpenedAgain('th-long', messages) })
     );
     expect(result.unresolvedAsks.length).toBe(2);
     expect(mostAtOnce / characters).toBeLessThan(1 / 20);

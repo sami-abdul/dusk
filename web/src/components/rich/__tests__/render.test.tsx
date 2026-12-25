@@ -113,6 +113,15 @@ describe('RichContent rendering', () => {
     expect(html).toContain('data-fluid-hover-index="1"');
   });
 
+  it('starts the defaults of an agent as a list of their own', () => {
+    const html = render('RUNNING\nNeeds operator:\n1. Pick the name.\n2. Pick the day.\nDefault:\n1. Keep the old name.\n2. Use Monday.');
+    expect(html.replace(/<(?!\/?(?:ol|li|p)\b)[^>]+>/g, '').replace(/ class="[^"]*"/g, '').replace(/\n/g, '')).toBe(
+      '<p>RUNNINGNeeds operator:</p><ol><li>Pick the name.</li><li>Pick the day.</li></ol><p>Default:</p><ol><li>Keep the old name.</li><li>Use Monday.</li></ol>'
+    );
+    // An example in a code block stays as it is.
+    expect(render('```\na\nDefault:\nb\n```')).toMatch(/a\nDefault:\nb/);
+  });
+
   it('never renders raw HTML from a message as markup', () => {
     const html = render('Hello <img src=x onerror="alert(1)"> and <script>alert(2)</script>\n\n<div onclick="x()">block</div>');
     expect(html).not.toContain('<script');

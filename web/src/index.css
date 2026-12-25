@@ -253,6 +253,12 @@
   --ok-soft: rgb(46 133 64 / 0.09);
   --ok-edge: rgb(46 133 64 / 0.26);
 
+  /* Work that an agent has finished. Bright on purpose, and nothing else on the Workstreams page is green */
+  --done: #22C55E;
+  --on-done: #06301A;
+  --done-soft: rgb(34 197 94 / 0.11);
+  --done-edge: rgb(34 197 94 / 0.45);
+
   /* Chat bubbles: contact and agent on a quiet fill, the operator on a soft brand tint */
   --bubble-in: #F4F4F7;
   --bubble-out: #E4EBF8;
@@ -377,6 +383,11 @@
   --ok-ink: #6DCB84;
   --ok-soft: rgb(109 203 132 / 0.14);
   --ok-edge: rgb(109 203 132 / 0.32);
+
+  --done: #34D974;
+  --on-done: #06301A;
+  --done-soft: rgb(52 217 116 / 0.12);
+  --done-edge: rgb(52 217 116 / 0.40);
 
   --bubble-in: #2C2F34;
   --bubble-out: #2D3A50;

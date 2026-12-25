@@ -70,6 +70,10 @@ export interface OpenThread {
   place: string | null;
 }
 
+const namedIn = (threadLink: string | null | undefined) => /^t3-thread:\/\/v2\/([^/]+)\/(.+)$/.exec((threadLink ?? '').trim()) ?? [];
+/** The machine that a thread is on, as its link names it. `local` is this computer. */
+export const machineIn = (threadLink: string | null | undefined): string | undefined => namedIn(threadLink)[1];
+
 /** The words for `link` on a card. Beside `inBrowser` it names the app. */
 export const threadWords = (inBrowser: ThreadLink | null) => (inBrowser ? "Open in T3's app" : 'Open in T3');
 export const IN_THE_BROWSER = 'Open T3 in the browser';
@@ -92,7 +96,7 @@ export function openThread(
   device = thisDevice().device
 ): OpenThread {
   const url = (threadLink ?? '').trim();
-  const [, named, thread] = /^t3-thread:\/\/v2\/([^/]+)\/(.+)$/.exec(url) ?? [];
+  const [, named, thread] = namedIn(threadLink);
   if (!thread) return { ...NOWHERE, link: /^https?:\/\/[^/]/i.test(url) ? onAPage(url) : null };
   if (!t3?.openIn) return NOWHERE;
   const { here, app, machines } = t3.openIn;
@@ -118,6 +122,18 @@ export function openThread(
 
 /** What the server last said of T3, for every button that opens a thread. */
 export const T3State = createContext<T3Health | undefined>(undefined);
+
+/**
+ * What a person should know before they type a secret into this page, or null: over plain http others on its network can
+ * read along. Tailscale lets nobody do that, and on the computer the server runs on there is no network between them.
+ */
+export function readAlong(t3: T3Health | undefined, { protocol, hostname }: Partial<Pick<Location, 'protocol' | 'hostname'>> = globalThis.window?.location ?? {}): string | null {
+  if (protocol !== 'http:' || !hostname || onDuskComputer(hostname)) return null;
+  const network = networkOf(hostname, t3?.openIn?.machines ?? {});
+  if (network === 'tailscale') return null;
+  const others = 'others on the same network could read what you type here.';
+  return network || hostname.includes('.') ? `The address of this page starts with http, so ${others}` : `Unless you opened this page over Tailscale, ${others}`;
+}
 
 /** How threads open from this page. */
 export function useOpenInT3(): (threadLink: string | null | undefined) => OpenThread {
