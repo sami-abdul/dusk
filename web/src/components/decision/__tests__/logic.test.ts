@@ -1213,15 +1213,15 @@ describe('a question that the plan read', () => {
     const hash1 = 'raw-item-hash-1';
     const hash2 = 'raw-item-hash-2';
     const restoredItem = {
-      ...item('Review [LFG-2](https://linear.app/acme/issue/LFG-2/align-footer)?', {
-        defaultAction: 'Ship [LFG-2](https://linear.app/acme/issue/LFG-2/align-footer)',
+      ...item('Review [NW-2](https://linear.app/acme/issue/NW-2/align-footer)?', {
+        defaultAction: 'Ship [NW-2](https://linear.app/acme/issue/NW-2/align-footer)',
       }),
       hasDefault: true,
       reversible: true,
       sourceHash: hash1,
     };
     const fallbackItem = {
-      ...item('Review LFG-2?', { defaultAction: 'Ship LFG-2' }),
+      ...item('Review NW-2?', { defaultAction: 'Ship NW-2' }),
       hasDefault: true,
       reversible: true,
       sourceHash: hash1,

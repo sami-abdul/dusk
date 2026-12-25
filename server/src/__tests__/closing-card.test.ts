@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { isDecisionItemSensitive, remainingDecisionSummary } from '../services/decisions.js';
@@ -17,6 +17,12 @@ function card(text: string, threadId = 'thread-1') {
 }
 
 describe('The card of an agent\'s closing lines', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(AT) });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it('heads the card with the ask and offers its default', () => {
     const made = card('Both layouts are ready.\n\nNEEDS YOU\nNeeds operator: Pick layout A or B\nDefault: use layout A');
     expect(made).toMatchObject({
