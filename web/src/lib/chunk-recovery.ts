@@ -1,4 +1,4 @@
-import { lazy, useEffect, type ComponentType, type LazyExoticComponent } from 'react';
+import { createElement, lazy, useEffect, useState, type ComponentProps, type ComponentType, type LazyExoticComponent } from 'react';
 import { untilDuskAnswers } from './away';
 import { hasUnsentComposerInput } from './draft-store';
 
@@ -263,10 +263,23 @@ function open<T>(load: () => Promise<T>): Promise<T> {
   return load().finally(() => { opening -= 1; });
 }
 
-/** `React.lazy` for a part of the page that `loadAhead` loads too. */
-export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): LazyExoticComponent<T> {
-  parts.push(load);
-  return lazy(() => open(load));
+/**
+ * `React.lazy` for a part of the page that `loadAhead` loads too. One that is there already opens at once. Without this
+ * React shows the placeholder first, and keeps it for a third of a second.
+ */
+export function lazyPart<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): ComponentType<ComponentProps<T>> {
+  let there: ComponentType<any> | null = null;
+  const bring = async () => {
+    const part = await load();
+    there = part.default;
+    return part;
+  };
+  parts.push(bring);
+  const Later = lazy(() => open(bring));
+  return function Part(props) {
+    const [Now] = useState<ComponentType<any>>(() => there ?? Later);
+    return createElement(Now, props);
+  };
 }
 
 /**

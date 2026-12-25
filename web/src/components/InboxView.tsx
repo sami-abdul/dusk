@@ -33,6 +33,7 @@ import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { isPutAway, moveCards } from '@/lib/card-moves';
 import { linkedCard } from '@/lib/card-request';
 import { cardText } from '@/lib/card-search';
+import { cardToastRef } from '@/lib/cardToast';
 import {
   peekChunkReloadCardId,
   persistChunkReloadCardId,
@@ -44,6 +45,7 @@ import { onDuskComputer } from '@/lib/dusk-computer';
 import type { Source } from '@/lib/environments-api';
 import { groupNamer, resolveFilter } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import { showsNow } from '@/lib/maintenance-chat';
 import {
   ensureShortcutGuardInstalled,
   goOnTyping,
@@ -617,6 +619,10 @@ export function InboxView({
     persistChunkReloadCardId(cardOnScreenId);
   }, [cardOnScreenId]);
   useEffect(() => () => setActiveChunkRecoveryCardId(null), []);
+  // What is written to the maintenance agent meanwhile is about this card.
+  const cardName = cardOnScreenId && activeCard ? cardToastRef(activeCard).cardTitle ?? activeCard.title : null;
+  useEffect(() => showsNow(cardOnScreenId && cardName ? { kind: 'card', id: cardOnScreenId, name: cardName } : null), [cardOnScreenId, cardName]);
+  useEffect(() => () => showsNow(null), []);
 
   // An alert closes by itself, also while it is read. Another card then stands in its place, so a word says why.
   const alertOnScreen = useRef<InboxCard | null>(null);

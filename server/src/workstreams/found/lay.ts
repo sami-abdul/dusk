@@ -137,8 +137,8 @@ class Overlaying {
 
   /** Whether it is in the list also when a look finds nothing of it. One that has just come back is. */
   private stays(one: KeptWorkstream) {
-    const { dismissed, stays, pinned, context, brought } = one.given ?? {};
-    return dismissed ? this.back.has(one) : Boolean(stays || pinned || context || brought || this.held.has(one));
+    const { dismissed, stays, pinned, context, brought, broughtThreads } = one.given ?? {};
+    return dismissed ? this.back.has(one) : Boolean(stays || pinned || context || brought || broughtThreads || this.held.has(one));
   }
 
   /** Says whose each thread and place is by the person's word. What they moved by hand goes first, then what they wrote, then what one had when it left the list. */
@@ -153,6 +153,7 @@ class Overlaying {
         if (place.part?.by !== 'chosen') claim(one, place, true);
         else for (const id of place.tasks ?? []) if (work.tasks.has(id)) this.tasks.set(id, { one, isGiven: true });
       }
+      for (const { ref } of one.given?.broughtThreads ?? []) if (work.threads.has(ref) && !this.threads.has(ref)) this.threads.set(ref, one);
     }
     const naming = Map.groupBy([...mentioned].flatMap(([one, { places, tasks }]) => [...places, ...tasks.map(({ id }) => id)].map((id) => ({ id, one }))), ({ id }) => id);
     for (const [id, [{ one }, another]] of naming) {
@@ -179,8 +180,8 @@ class Overlaying {
     for (const one of this.given.kept) {
       const end = this.endOf(one);
       if (end.given?.dismissed?.why !== 'out_of_date') continue;
-      const { own, brought = [] } = one.given!;
-      for (const key of [...own?.threads ?? [], ...[...own?.places ?? [], ...brought].filter((place) => !isTracker(place)).map(({ id }) => id)]) watched.set(key, end);
+      const { own, brought = [], broughtThreads = [] } = one.given!;
+      for (const key of [...own?.threads ?? [], ...broughtThreads.map(({ ref }) => ref), ...[...own?.places ?? [], ...brought].filter((place) => !isTracker(place)).map(({ id }) => id)]) watched.set(key, end);
     }
     if (!watched.size) return;
     for (const thread of this.work.threads.values()) {

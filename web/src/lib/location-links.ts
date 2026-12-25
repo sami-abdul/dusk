@@ -20,12 +20,16 @@ export const SETTINGS_PARTS = {
   tidying: 'data-settings-tidying',
   'tidying-plan': 'data-tidying-plan',
   'tidying-parts': 'data-tidying-parts',
+  remembered: 'data-settings-remembered',
   rules: 'data-settings-rules',
   voice: 'data-settings-voice',
 } as const;
 export type SettingsPart = keyof typeof SETTINGS_PARTS;
 export type SettingsPlace = SettingsSectionId | SettingsPart;
 export const isSettingsPart = (place: SettingsPlace): place is SettingsPart => place in SETTINGS_PARTS;
+/** The place of this name, which an answer of the maintenance agent can give. One that this page does not know is the first tab. */
+export const settingsPlace = (name: string): SettingsPlace =>
+  [...SETTINGS_SECTIONS, ...(Object.keys(SETTINGS_PARTS) as SettingsPart[])].find((place) => place === name) ?? 'general';
 const VIEWS: readonly ViewId[] = ['inbox', 'workstreams', 'comms', 'health', 'settings'];
 const COMMS_TABS: readonly PeopleTab[] = ['waiting_on_you', 'drafts', 'all'];
 

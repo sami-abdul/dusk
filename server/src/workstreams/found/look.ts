@@ -225,7 +225,7 @@ export function dismissedOf(kept: readonly KeptWorkstream[]): Map<string, string
   const endOf = endsOf(kept);
   return new Map(kept.flatMap((one) => {
     const { dismissed } = endOf(one).given ?? {};
-    return dismissed ? [...one.threads, ...one.given?.own?.threads ?? []].map((ref) => [ref, dismissed.group] as const) : [];
+    return dismissed ? [...one.threads, ...one.given?.own?.threads ?? [], ...one.given?.broughtThreads?.map(({ ref }) => ref) ?? []].map((ref) => [ref, dismissed.group] as const) : [];
   }));
 }
 

@@ -50,8 +50,8 @@ async function newerFile(): Promise<string | null> {
   return given.match(/\/assets\/[^"]+\.(?:js|css)/g)?.find((file) => !own.has(file)) ?? null;
 }
 
-/** Every way to have a window or a menu open. */
-const WINDOWS = '[role="dialog"], [role="menu"], [role="listbox"], dialog[open]';
+/** Every way to have a window or a menu open, but for the chat with the maintenance agent: the new page finds that as it was. */
+const WINDOWS = '[role="dialog"]:not([data-maintenance-chat]), [role="menu"], [role="listbox"], dialog[open]';
 /** A field for words. What a person ticks or picks is done with the press, and a time saves itself. */
 const WORDS = ':read-write:not([type="time"])';
 const TOUCHES = ['pointerdown', 'touchmove', 'wheel', 'keydown'] as const;

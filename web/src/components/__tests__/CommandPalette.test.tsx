@@ -35,6 +35,7 @@ const typeWords = (value: string) => act(async () => {
 const onSelectCard = vi.fn();
 const onOpenSettings = vi.fn();
 const onSelectWork = vi.fn();
+const onOpenChat = vi.fn();
 const card = (id: string, status: InboxCard['status'], more: Partial<InboxCard> = {}) => ({
   id, status, workspace: 'work', kind: 'decision', title: id, summary: id, body: '', items: [], metadata: {}, priority: 'normal', dueAt: null,
   sender: null, threadId: null, threadTitle: null, askMessageId: null, updatedAt: '2026-12-24T09:00:00.000Z', ...more,
@@ -51,7 +52,7 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
     setOpen = change;
     tree = CommandPalette({
       open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectWork, onSelectComms: nothing,
-      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenSettings, onShowShortcuts: nothing, dark, onToggleTheme: nothing,
+      onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenChat, onOpenSettings, onShowShortcuts: nothing, dark, onToggleTheme: nothing,
     });
     return null;
   }
@@ -88,7 +89,7 @@ describe('the command palette', () => {
 
     // As on a computer without T3.
     await open([]);
-    expect(Object.keys(shown())).toEqual(['act_sync', 'act_history', 'act_settings']);
+    expect(Object.keys(shown())).toEqual(['act_sync', 'act_history', 'act_maintenance', 'act_settings']);
     await typeWords('new thread');
     expect(shown()).toEqual({});
   });
@@ -149,14 +150,18 @@ describe('the command palette', () => {
     ['tidying plan', 'settings:tidying'],
     ['automation & cleanup', 'settings:tidying'],
     ['reconcile', 'settings:tidying'],
+    ['what your plan knows', 'settings:remembered'],
+    ['remembered', 'settings:remembered'],
     ['priority & noise rules', 'settings:rules'],
     ['dictation', 'settings:voice'],
     ['machines', 'settings:connections'],
     ['connectors', 'settings:connectors'],
     ['setup', 'settings:setup'],
-    ['about', 'settings:about'],
     ['dark mode', 'act_theme'],
     ['shortcuts', 'act_shortcuts'],
+    ['maintenance agent', 'act_maintenance'],
+    ['chat', 'act_maintenance'],
+    ['something is wrong', 'act_maintenance'],
   ])('finds a command by "%s"', async (words, id) => {
     await open([site]);
     await typeWords(words);
@@ -169,8 +174,10 @@ describe('the command palette', () => {
     ['connectors', ['settings:connectors', 'Check the connectors']],
     ['open recent', ['act_history', 'Close or open recent tabs']],
     ['recent', ['Close or open recent tabs', 'act_history']],
+    ['fix', ['Fix the sale page', 'act_maintenance']],
+    ['about', ['settings:about', 'settings:remembered']],
   ])('puts a command that only mentions "%s" below what the words stand for', async (words, ids) => {
-    await open([site], ['Repair the threads', 'Check the connectors', 'Close or open recent tabs']);
+    await open([site], ['Repair the threads', 'Check the connectors', 'Close or open recent tabs', 'Fix the sale page']);
     await typeWords(words);
     expect(Object.keys(shown())).toEqual(ids);
   });
@@ -202,7 +209,7 @@ describe('the command palette', () => {
     ]));
     await open([], ['Repair the shop']);
     // All of them would leave no room for the threads
-    expect(Object.values(shown()).map(({ group: kind }) => kind)).toEqual(['Action', 'Action', 'Screen', 'Thread']);
+    expect(Object.values(shown()).map(({ group: kind }) => kind)).toEqual(['Action', 'Action', 'Action', 'Screen', 'Thread']);
     await typeWords('security');
     const lines = () => Object.values(shown()).map(({ id, group: kind, sublabel }) => [id, kind, sublabel]);
     expect(lines()).toEqual([
@@ -226,7 +233,7 @@ describe('the command palette', () => {
       card('Round the tax up?', 'open'), card('Pay the tax bill', 'snoozed'), card('Tax rounding', 'done'), card('Old tax note', 'hidden'),
     ];
     await open([], [], { cards });
-    expect(Object.values(shown()).map(({ group }) => group)).toEqual(['Action', 'Action', 'Screen', 'Needs you']);
+    expect(Object.values(shown()).map(({ group }) => group)).toEqual(['Action', 'Action', 'Action', 'Screen', 'Needs you']);
     await typeWords('tax');
     expect(Object.values(shown()).map(({ label, group }) => [label, group])).toEqual([
       ['Round the tax up?', 'Needs you'], ['Pay the tax bill', 'Later'], ['Tax rounding', 'Closed'], ['Old tax note', 'Closed'],
