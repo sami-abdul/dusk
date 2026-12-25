@@ -315,7 +315,7 @@ const SAYS_NO_MORE = new RegExp(
 /** "Two things are yours." announces a list. */
 const announces = (text: string) => text.endsWith(':') || (text.length <= 120 && !/[?\uff1f]/.test(text) && COUNTS_POINTS.test(text));
 /** "Two things:" says nothing about the points, "For the March letter:" does. */
-const worthKeeping = (text: string | null) => (text && /[\p{L}\p{N}]/u.test(text.replace(SAYS_NO_MORE, ' ')) && !saysNothing(text) ? text : null);
+export const worthKeeping = (text: string | null) => (text && /[\p{L}\p{N}]/u.test(text.replace(SAYS_NO_MORE, ' ')) && !saysNothing(text) ? text : null);
 /** "Pick one of these:" and "Which one fits:" ask one question, and the list has what one can choose. */
 const OFFERS_CHOICE =
   /\b(?:which|either|options?|one\s+of|between|choices?)\b|\b(?:pick|choose|select|take)\s+(?:an?|one|the|your|our)\b(?!\s+(?:following|[\w-]*[^\Ws]s)\b)/i;

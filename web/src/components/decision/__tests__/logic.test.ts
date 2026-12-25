@@ -1261,4 +1261,48 @@ describe('a question that the plan read', () => {
     expect(rowDraftStaleReason(changedRow, typedEntry, false)).toBe('ask_changed');
     expect(selectionFor(changedRow, 'override', { ...emptyDraft('msg_1'), rows: { 0: typedEntry } }).expectedItemHash).toBe(hash1);
   });
+
+  it('offers Approve default (with second press when destructive), own words and Not now without Done for unless-you-object asks', () => {
+    const now = Date.parse('2026-12-26T05:00:00.000Z');
+    const [destructive, reversible] = buildRowModels(card([
+      item('Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.', {
+        hasDefault: true,
+        defaultAction: 'archive them to cold storage and delete the local copies automatically',
+        reversible: false,
+        onceMore: true,
+        deadlineAt: '2026-12-26T07:00:00.000Z',
+        deadlinePkt: '2026-12-26 12:00',
+      }),
+      item("I'll keep three retries at 13:00 unless you say otherwise.", {
+        hasDefault: true,
+        defaultAction: 'keep three retries at 13:00',
+        reversible: true,
+        onceMore: false,
+        deadlineAt: '2026-12-26T08:00:00.000Z',
+        deadlinePkt: '13:00',
+      }),
+    ]));
+
+    expect(destructive.presses).toMatchObject([{ choice: 'approve', label: 'Approve default', once: 'unsure' }]);
+    expect(goesAtOnce(destructive.presses[0])).toBe(false);
+    expect(choicesFor(destructive)).toEqual(['approve', 'override', 'hold']);
+    expect(proposalLine(destructive)).toEqual({
+      lead: 'Agent will, once you approve:',
+      text: 'archive them to cold storage and delete the local copies automatically',
+    });
+    expect(rowDue(destructive, now, 'Asia/Karachi')).toEqual({
+      label: 'Due Today 12:00',
+      tone: 'soon',
+      ms: Date.parse('2026-12-26T07:00:00.000Z'),
+    });
+    expect(agentsTime(destructive)).toBeNull();
+
+    expect(reversible.presses).toMatchObject([{ choice: 'default', label: 'Approve default' }]);
+    expect(goesAtOnce(reversible.presses[0])).toBe(true);
+    expect(choicesFor(reversible)).toEqual(['default', 'override', 'hold']);
+    expect(proposalLine(reversible)).toEqual({
+      lead: 'Agent will:',
+      text: 'keep three retries at 13:00',
+    });
+  });
 });

@@ -941,7 +941,7 @@ function asksOf({ id, role, text }: Message, writtenAt: string): ReadMessage {
  * What the agent says itself in a message. What a draft asks is for the one who gets it. Of a message that was read
  * only in part nobody knows where a draft ends, so there it is what stands before them all.
  */
-const besideDrafts = ({ text, drafts }: ReturnType<typeof collected>) =>
+export const besideDrafts = ({ text, drafts }: ReturnType<typeof collected>) =>
   (drafts?.length ? (beforeCut(text) ?? text).split(DRAFT_START, 1)[0] : text.replace(DRAFT_BLOCK, ''));
 
 /**

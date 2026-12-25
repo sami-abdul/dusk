@@ -4,9 +4,11 @@ import type { ClosedByWords } from '@dusk/shared/decisions';
 import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
+import { itemDeadline } from './deadlines.js';
 import type { PlainAsk } from './plain-ask.js';
 import {
   cardDeadline,
+  classifyDefaultAction,
   extractDraftBlocks,
   fingerprintAsk,
   inferCardKindAndPriority,
@@ -132,21 +134,45 @@ export function readClosingAsk(
   return { state: block.state, kind, priority, summary, askText, fingerprint, items, drafts };
 }
 
-/** The closing lines that a question in plain words stands for: that one ask, without a default. */
-export const plainLines = (ask: string): ParsedClosingBlock => ({
-  state: 'NEEDS YOU', hadExplicitAskLine: true,
-  items: [{ itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null }],
-});
+/** The closing lines that a question in plain words stands for. */
+export function plainLines(
+  plain: string | Pick<PlainAsk, 'ask' | 'items'>,
+  anchorIso?: string
+): ParsedClosingBlock {
+  const rawItems = typeof plain === 'string'
+    ? [{ ask: plain }]
+    : plain.items?.length ? plain.items : [{ ask: plain.ask }];
+  const items = rawItems.map((entry, idx): NeedsOperatorItem => {
+    const def = entry.defaultAction ? classifyDefaultAction(entry.defaultAction, entry.ask) : null;
+    const due = itemDeadline(entry.ask, def?.hasDefault ? def.defaultAction : null, anchorIso);
+    return {
+      itemNumber: entry.itemNumber ?? idx + 1,
+      ask: entry.ask,
+      ...(entry.context ? { context: entry.context } : {}),
+      defaultAction: def?.defaultAction ?? '',
+      hasDefault: def?.hasDefault ?? false,
+      reversible: def?.reversible ?? false,
+      deadlinePkt: due.deadlinePkt,
+      deadlineAt: due.deadlineAt,
+    };
+  });
+  return { state: 'NEEDS YOU', hadExplicitAskLine: true, items };
+}
 
 /** The same for a question in plain words. An offer of more work gets the priority that never alerts. */
-export function readPlainQuestion(threadId: string, text: string, { ask, offer }: Pick<PlainAsk, 'ask' | 'offer'>,
-  drafts?: readonly DraftBlock[]): ClosingAsk {
-  const said = readClosingAsk(threadId, text, plainLines(ask), drafts);
+export function readPlainQuestion(
+  threadId: string,
+  text: string,
+  plain: Pick<PlainAsk, 'ask' | 'offer' | 'items'>,
+  drafts?: readonly DraftBlock[],
+  anchorIso?: string
+): ClosingAsk {
+  const said = readClosingAsk(threadId, text, plainLines(plain, anchorIso), drafts);
   return {
     ...said,
     // It speaks of a message to somebody, and hands over no draft that could be sent from the card.
     kind: said.kind === 'outbound_draft' && !said.drafts.length ? 'decision' : said.kind,
-    priority: offer ? 'low' : said.priority,
+    priority: plain.offer ? 'low' : said.priority,
   };
 }
 

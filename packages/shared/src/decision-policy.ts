@@ -196,7 +196,7 @@ export const agreesToWait = (text: string, itemNumber: number | null): string =>
   `${itemNumber === null ? 'Your' : `Item ${itemNumber}: your`} default is fine: ${text.replace(/[\s.]+$/, '')}. Leave it so and ask again only when something changes.`;
 
 const SUBORDINATE_CONDITION_PREFIX =
-  /^(?:(?:when(?!\s+(?:should|shall|can|could|would|will|do|does|did|is|are|was|were)\b)|if|once|after|before|while|as\s+soon\s+as|provided(?:\s+that)?|assuming(?:\s+that)?)\s+[^,?;!]+,\s*)+/i;
+  /^(?:(?:when(?!\s+(?:should|shall|can|could|would|will|do|does|did|is|are|was|were)\b)|if|unless|once|after|before|while|as\s+soon\s+as|provided(?:\s+that)?|assuming(?:\s+that)?)\s+[^,?;!]+,\s*)+/i;
 
 const POLITE_REQUEST_PREFIX =
   /^(?:(?:please|kindly)\s+)*(?:(?:(?:can|could|would|will)\s+you\s+|(?:i|we)\s+(?:still\s+|also\s+)?(?:need|want)\s+you\s+to\s+)(?:(?:please|kindly)\s+)*)?/i;
@@ -436,6 +436,9 @@ const LEADING_PLEASE_RE = /^(?:(?:please|kindly)[,:\s]+)+/i;
 const QUESTION_WORD_START_RE = new RegExp(`^${WH_WORDS}\\b`, 'i');
 /** First-step verbs that only ask the person to say or choose something, not to do a task outside Dusk. */
 const SAY_OR_CHOOSE_FIRST_STEP_RE = /^(?:say|reply|answer|tell|choose|pick|select|decide|name)\b/i;
+/** First-person future agent commitment ("I will ...", "We'll ..."): the agent acts, not the person. */
+const AGENT_FUTURE_COMMITMENT_RE =
+  /^(?:i|we)(?:['’]ll|\s+(?:will|shall|plan\s+to|intend\s+to)|(?:['’]m|\s+am|['’]re|\s+are)\s+going\s+to)\b/i;
 
 function stripAskLeadIn(sentence: string): string {
   let rest = sentence.trim().replace(/^[\s>*#_`-]+/, '');
@@ -479,5 +482,10 @@ export function isPlainQuestion(ask: string): boolean {
   const afterCondition = first.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || first;
   const body = afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
   if (!body) return false;
-  return QUESTION_WORD_START_RE.test(body) || PREP_WH_PREFIX_RE.test(body) || SAY_OR_CHOOSE_FIRST_STEP_RE.test(body);
+  return (
+    QUESTION_WORD_START_RE.test(body) ||
+    PREP_WH_PREFIX_RE.test(body) ||
+    SAY_OR_CHOOSE_FIRST_STEP_RE.test(body) ||
+    AGENT_FUTURE_COMMITMENT_RE.test(body)
+  );
 }

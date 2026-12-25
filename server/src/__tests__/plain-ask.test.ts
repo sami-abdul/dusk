@@ -167,4 +167,94 @@ describe('What an agent asks in plain words', () => {
     const told = 'I moved the old file to the archive and then went on with the next one. ';
     expect([10, 100, 1_000].map((times) => readPlainAsk(told.repeat(times) + 'Should I go on?')?.ask.endsWith('Should I go on?'))).toEqual([true, true, true]);
   });
+
+  it('finds an agent that will act unless the person objects, and extracts its default action', () => {
+    const archive = readPlainAsk(
+      'I found 14 log files older than 30 days. Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.'
+    );
+    expect(archive).toEqual({
+      ask: 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.',
+      offer: false,
+      sure: true,
+      items: [{
+        itemNumber: 1,
+        ask: 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.',
+        defaultAction: 'archive them to cold storage and delete the local copies automatically',
+      }],
+    });
+
+    const rotate = readPlainAsk('I will rotate the staging API keys in 30 minutes unless you object first.');
+    expect(rotate).toEqual({
+      ask: 'I will rotate the staging API keys in 30 minutes unless you object first.',
+      offer: false,
+      sure: true,
+      items: [{
+        itemNumber: 1,
+        ask: 'I will rotate the staging API keys in 30 minutes unless you object first.',
+        defaultAction: 'rotate the staging API keys in 30 minutes',
+      }],
+    });
+
+    const variants = [
+      ["I'll keep three retries at 13:00 unless you say otherwise.", 'keep three retries at 13:00'],
+      ['Unless you stop me within 30 minutes, I will merge the release branch.', 'merge the release branch'],
+      ['I will prune the stale snapshots in 1 hour unless you tell me not to.', 'prune the stale snapshots in 1 hour'],
+      ['Unless you veto this within 2 hours, I will publish the update.', 'publish the update'],
+      ['I will ship the patch at 18:00 unless I hear otherwise.', 'ship the patch at 18:00'],
+      ['If I hear nothing within 2 hours, I will archive the old reports.', 'archive the old reports'],
+      ['I will rotate the keys in 30 minutes if I hear nothing.', 'rotate the keys in 30 minutes'],
+      ['If nobody objects in 30 minutes, I will restart the worker.', 'restart the worker'],
+      ['I will archive the temp files in 1 hour if nobody objects.', 'archive the temp files in 1 hour'],
+    ] as const;
+    for (const [text, expectedDefault] of variants) {
+      expect(readPlainAsk(text), text).toMatchObject({
+        offer: false,
+        sure: true,
+        items: [{ itemNumber: 1, defaultAction: expectedDefault }],
+      });
+    }
+
+    expect(not('none', [
+      'The deploy fails unless you set the token.',
+      'It retries by itself unless you turn that off.',
+      "I won't touch it unless you ask.",
+      "I won't touch it unless you ask me to.",
+    ])).toEqual([]);
+  });
+
+  it('keeps all questions when several stand in one paragraph, numbered or not', () => {
+    const numbered = readPlainAsk(
+      'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?'
+    );
+    expect(numbered).toEqual({
+      ask: 'Should backups run at 02:00 or 04:00? How many daily copies should I keep, 7 or 14?',
+      offer: false,
+      sure: true,
+      items: [
+        { itemNumber: 1, ask: 'Should backups run at 02:00 or 04:00?', context: 'Before I finish the backup job, I need two answers:' },
+        { itemNumber: 2, ask: 'How many daily copies should I keep, 7 or 14?', context: 'Before I finish the backup job, I need two answers:' },
+      ],
+    });
+
+    const unnumbered = readPlainAsk(
+      'I need two answers: Should the export include archived rows? Which currency should the totals use?'
+    );
+    expect(unnumbered).toEqual({
+      ask: 'Should the export include archived rows? Which currency should the totals use?',
+      offer: false,
+      sure: true,
+      items: [
+        { itemNumber: 1, ask: 'Should the export include archived rows?' },
+        { itemNumber: 2, ask: 'Which currency should the totals use?' },
+      ],
+    });
+
+    const mixedNumbered = readPlainAsk(
+      'Before I finish the backup job, I need two answers: 1. Target backup time (02:00 or 04:00). 2. How many daily copies should I keep, 7 or 14?'
+    );
+    expect(mixedNumbered?.items).toEqual([
+      { itemNumber: 1, ask: 'Target backup time (02:00 or 04:00).', context: 'Before I finish the backup job, I need two answers:' },
+      { itemNumber: 2, ask: 'How many daily copies should I keep, 7 or 14?', context: 'Before I finish the backup job, I need two answers:' },
+    ]);
+  });
 });

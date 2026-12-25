@@ -440,4 +440,50 @@ describe('a time without a zone is the person\'s own', () => {
     expect(made.mock.calls.length).toBeLessThanOrEqual(1);
     made.mockRestore();
   });
+
+  it.each([
+    [
+      'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.',
+      'archive them to cold storage and delete the local copies automatically',
+      '2026-12-23 22:30',
+      '2026-12-23T17:30:00.000Z',
+    ],
+    [
+      'I will rotate the staging API keys in 30 minutes unless you object first.',
+      'rotate the staging API keys in 30 minutes',
+      '2026-12-23 21:00',
+      '2026-12-23T16:00:00.000Z',
+    ],
+    [
+      'Unless you stop me within an hour, I will merge the branch.',
+      'merge the branch',
+      '2026-12-23 21:30',
+      '2026-12-23T16:30:00.000Z',
+    ],
+    [
+      'I will clear the cache in half an hour unless I hear otherwise.',
+      'clear the cache in half an hour',
+      '2026-12-23 21:00',
+      '2026-12-23T16:00:00.000Z',
+    ],
+    [
+      'Unless you object within 2 days, I will archive the old exports.',
+      'archive the old exports',
+      '2026-12-25',
+      '2026-12-25T18:59:00.000Z',
+    ],
+  ])('counts a relative duration from when the message finished: %s', (ask, fallback, label, due) => {
+    expect(read(ask, fallback)).toEqual({ deadlinePkt: label, deadlineAt: due });
+  });
+
+  it.each([
+    ['I found 14 log files older than 30 days. Should I archive them?', 'none'],
+    ['The build finished in 20 minutes. Should I deploy it?', 'none'],
+    ['The job runs in 30 minutes. Should I start it?', 'none'],
+    ['The test completes within 5 minutes. Should I run it?', 'none'],
+    ['Errors spiked in the last 2 hours. Should I roll back?', 'none'],
+    ['Should I deploy in 30 minutes?', 'none'],
+  ])('reads no relative deadline in: %s / %s', (ask, fallback) => {
+    expect(read(ask, fallback)).toEqual(none);
+  });
 });

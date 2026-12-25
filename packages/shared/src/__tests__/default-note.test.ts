@@ -159,6 +159,9 @@ describe('"Done" on whatever names something to do', () => {
     'choose option 1, 2 or 3 and make it yourself or tell me to',
     'by 18:30, tell me which of the two you want',
     'Can you tell me the account?',
+    'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.',
+    'I will rotate the staging API keys in 30 minutes unless you object first.',
+    "I'll keep three retries at 13:00 unless you say otherwise.",
   ])('does not stand on "%s"', (ask) => {
     expect(isPlainQuestion(ask)).toBe(true);
   });

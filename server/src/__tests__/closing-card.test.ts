@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
+import { closingCard, readClosingAsk, readPlainQuestion } from '../collectors/closing-card.js';
+import { readPlainAsk } from '../collectors/plain-ask.js';
 import { parseClosingBlock } from '../collectors/t3.js';
-import { isDecisionItemSensitive, remainingDecisionSummary } from '../services/decisions.js';
+import { setPersonTimeZone } from '../person-time.js';
+import { askDay } from '../services/alert-days.js';
+import { isDecisionItemSensitive, remainingDecisionSummary, wordsAskOnceMore } from '../services/decisions.js';
+import { isTier1PushWorthy } from '../services/push.js';
 import type { InboxCard } from '../types.js';
 
 const AT = '2026-12-21T10:00:00.000Z';
@@ -121,5 +125,103 @@ describe('The card of an agent\'s closing lines', () => {
   it('tells long asks apart that begin with the same words', () => {
     const ask = (end: string) => `NEEDS YOU\nNeeds operator: ${'Pick one of the layouts for the welcome page '.repeat(5)}${end}\nDefault: none`;
     expect(card(ask('A')).fingerprint).not.toBe(card(ask('B')).fingerprint);
+  });
+
+  it('builds a default-action card with its second press and deadline for an unless-you-object plain ask', () => {
+    setPersonTimeZone('Asia/Karachi');
+    const plainCard = (text: string, finishedAt = AT) => {
+      const plain = readPlainAsk(text);
+      if (!plain) throw new Error(`Expected plain ask for: ${text}`);
+      const said = readPlainQuestion('thread-1', text, plain, undefined, finishedAt);
+      return {
+        ...closingCard(said, {
+          threadId: 'thread-1', threadTitle: 'Ops', threadLink: null, workspace: 'studio', text,
+          messageId: 'message-1', createdAt: finishedAt, buriedTurns: 0,
+        }),
+        id: 'card-1',
+        updatedAt: finishedAt,
+        metadata: { closingState: said.state },
+      } as InboxCard;
+    };
+
+    const archive = plainCard(
+      'I found 14 log files older than 30 days. Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.'
+    );
+    expect(archive).toMatchObject({
+      recommendedDefault: 'archive them to cold storage and delete the local copies automatically',
+      reversibleDefault: false,
+      dueAt: '2026-12-21T12:00:00.000Z',
+      defaultDeadlinePkt: '2026-12-21 17:00',
+    });
+    expect(archive.items).toMatchObject([{
+      itemNumber: 1,
+      hasDefault: true,
+      defaultAction: 'archive them to cold storage and delete the local copies automatically',
+      reversible: false,
+      deadlineAt: '2026-12-21T12:00:00.000Z',
+      deadlinePkt: '2026-12-21 17:00',
+    }]);
+    expect(wordsAskOnceMore(archive.items[0])).toBe(true);
+    const noQuiet = { enabled: false, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' };
+    expect(askDay(archive, Date.parse(AT), noQuiet)).toMatchObject({ isLater: false, waits: false });
+    expect(isTier1PushWorthy(archive, new Date(AT), noQuiet).shouldSend).toBe(true);
+
+    const rotate = plainCard('I will rotate the staging API keys in 30 minutes unless you object first.');
+    expect(rotate).toMatchObject({
+      recommendedDefault: 'rotate the staging API keys in 30 minutes',
+      reversibleDefault: false,
+      dueAt: '2026-12-21T10:30:00.000Z',
+      defaultDeadlinePkt: '2026-12-21 15:30',
+    });
+    expect(rotate.items[0]).toMatchObject({ hasDefault: true, reversible: false });
+    expect(wordsAskOnceMore(rotate.items[0])).toBe(true);
+
+    const safe = plainCard("I'll keep three retries at 13:00 unless you say otherwise.", '2026-12-21T05:00:00.000Z');
+    expect(safe).toMatchObject({
+      recommendedDefault: 'keep three retries at 13:00',
+      reversibleDefault: true,
+      dueAt: '2026-12-21T08:00:00.000Z',
+    });
+    expect(wordsAskOnceMore(safe.items[0])).toBe(false);
+
+    // Deleting, spending money, going live, and reaching a person all keep the second press.
+    for (const risky of [
+      'Unless you object within 2 hours, I will upgrade the account to the annual Pro plan for $99 per month.',
+      'I will deploy to production in 30 minutes unless you object.',
+      'Unless you tell me not to within 2 hours, I will email the customer the revised quote.',
+    ]) {
+      const made = plainCard(risky);
+      expect(made.reversibleDefault, risky).toBe(false);
+      expect(wordsAskOnceMore(made.items[0]), risky).toBe(true);
+    }
+
+    // A future day waits for its day to alert, like every ask needed by a time.
+    const future = plainCard('Unless you object within 3 days, I will archive the old reports.');
+    expect(future.dueAt).toBe('2026-12-24T18:59:00.000Z');
+    expect(askDay(future, Date.parse(AT), noQuiet)).toMatchObject({ names: '2026-12-24', isLater: true, waits: true });
+  });
+
+  it('builds one item per question when a plain paragraph asks several questions', () => {
+    for (const [text, expectedAsks] of [
+      [
+        'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?',
+        ['Should backups run at 02:00 or 04:00?', 'How many daily copies should I keep, 7 or 14?'],
+      ],
+      [
+        'I need two answers: Should the export include archived rows? Which currency should the totals use?',
+        ['Should the export include archived rows?', 'Which currency should the totals use?'],
+      ],
+    ] as const) {
+      const plain = readPlainAsk(text)!;
+      const made = closingCard(readPlainQuestion('thread-1', text, plain, undefined, AT), {
+        threadId: 'thread-1', threadTitle: 'Backups', threadLink: null, workspace: 'studio', text,
+        messageId: 'message-1', createdAt: AT, buriedTurns: 0,
+      });
+      expect(made.items.map((item) => [item.itemNumber, item.ask])).toEqual([
+        [1, expectedAsks[0]],
+        [2, expectedAsks[1]],
+      ]);
+      expect(made.dueAt).toBeNull();
+    }
   });
 });

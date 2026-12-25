@@ -6333,7 +6333,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const { role, text, drafts } = messages[i];
     const plain = role === 'assistant' && text && !parsedByIdx.has(i) ? readPlainAsk(text) : null;
     const isLast = messages.slice(i + 1).find((one) => one.role === 'user' || one.role === 'assistant')?.role !== 'assistant';
-    return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, text!, plain, drafts) : null;
+    return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, text!, plain, drafts, finishedAt(i)) : null;
   };
   /** Whether the agent had stopped for an ask that still waited for its answer at a time. */
   const waitedAt = (ask: EvaluatedThreadAsk | undefined, ms: number): boolean => ask !== undefined && !isInPassing(ask) && !isFailureOnly(ask) &&

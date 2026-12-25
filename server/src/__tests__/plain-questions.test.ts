@@ -138,6 +138,76 @@ describe('A question an agent asks in plain words', () => {
     expect(await byThread(d, 'New start page')).toMatchObject({ id: card.id, status: 'done', resolutionNote: 'Publish it now.' });
   });
 
+  it('shows an unless-you-object ask with default, second press, deadline from finish time, and alerts once', async () => {
+    const t3 = await anotherMachine();
+    const archiveText = 'I found 14 log files older than 30 days. Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
+    // Started at minute 1, finished at minute 6 -> "within 2 hours" counts from minute 6, not minute 1.
+    const startedAt = at(1);
+    const finishedAt = at(6);
+    t3.hold(listed('logs', 'Log cleanup', { updatedAt: finishedAt }), [
+      said('logs-start', 'user', 'Check the old logs.', 0),
+      { ...said('logs-ask', 'assistant', archiveText, 1), createdAt: startedAt, updatedAt: finishedAt },
+    ]);
+    const d = await dusk(t3);
+    await open(d, 'logs');
+    const logs = await byThread(d, 'Log cleanup');
+    expect(logs).toMatchObject({
+      status: 'open',
+      recommendedDefault: 'archive them to cold storage and delete the local copies automatically',
+      reversibleDefault: false,
+      dueAt: new Date(Date.parse(finishedAt) + 2 * 3_600_000).toISOString(),
+    });
+    expect(logs.items).toMatchObject([{
+      itemNumber: 1,
+      hasDefault: true,
+      reversible: false,
+      onceMore: true,
+      deadlineAt: new Date(Date.parse(finishedAt) + 2 * 3_600_000).toISOString(),
+    }]);
+    await vi.waitFor(() => expect(d.alerts).toEqual([logs.id]));
+  });
+
+  it('handles action-first unless-you-object asks, ignores non-asks, and splits inline questions into separate items', async () => {
+    const t3 = await anotherMachine();
+    const rotateText = 'I will rotate the staging API keys in 30 minutes unless you object first.';
+    const numberedText = 'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?';
+    const unnumberedText = 'I need two answers: Should the export include archived rows? Which currency should the totals use?';
+
+    t3.hold(...stopped('keys', 'Staging keys', rotateText));
+    t3.hold(...stopped('backup', 'Backup job', numberedText));
+    t3.hold(...stopped('export', 'CSV export', unnumberedText));
+    // Conditional non-asks must not create cards.
+    t3.hold(...stopped('deploy', 'Deploy note', 'The deploy fails unless you set the token.'));
+    t3.hold(...stopped('retry', 'Retry note', 'It retries by itself unless you turn that off.'));
+    t3.hold(...stopped('untouched', 'Untouched note', "I won't touch it unless you ask."));
+
+    const d = await dusk(t3);
+    await open(d, 'backup', 'export', 'keys');
+
+    const keys = await byThread(d, 'Staging keys');
+    expect(keys).toMatchObject({
+      status: 'open',
+      recommendedDefault: 'rotate the staging API keys in 30 minutes',
+      reversibleDefault: false,
+      dueAt: new Date(Date.parse(at(1)) + 30 * 60_000).toISOString(),
+    });
+    expect(keys.items).toMatchObject([{ itemNumber: 1, hasDefault: true, reversible: false, onceMore: true }]);
+
+    const backup = await byThread(d, 'Backup job');
+    expect(backup.items).toMatchObject([
+      { itemNumber: 1, ask: 'Should backups run at 02:00 or 04:00?' },
+      { itemNumber: 2, ask: 'How many daily copies should I keep, 7 or 14?' },
+    ]);
+
+    const exported = await byThread(d, 'CSV export');
+    expect(exported.items).toMatchObject([
+      { itemNumber: 1, ask: 'Should the export include archived rows?' },
+      { itemNumber: 2, ask: 'Which currency should the totals use?' },
+    ]);
+
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+  });
+
   it('is quiet and never alerts when the agent is done and only offers more', async () => {
     const t3 = await anotherMachine();
     t3.hold(...stopped('total', 'Shipping cost', OFFER));

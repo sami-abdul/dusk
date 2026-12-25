@@ -1,6 +1,6 @@
 import { DAY_TOKEN } from '@dusk/shared/moves';
 import { timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
-import { momentOf, personOffsetMs, personTimeZone } from '../person-time.js';
+import { momentOf, personClock, personOffsetMs, personTimeZone, personToday } from '../person-time.js';
 import type { NeedsOperatorItem } from '../types.js';
 import { CITY, zoneOfCity } from './city-zones.js';
 
@@ -100,8 +100,22 @@ const CLOCK_TOKEN = new RegExp(
   'g'
 );
 const HAS_CLOCK = /\d(?::\d|\s*[ap]\.?m\b)/i;
+const RELATIVE_WORDS: Record<string, number> = {
+  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  twelve: 12, fifteen: 15, twenty: 20, thirty: 30, 'forty-five': 45,
+};
+const RELATIVE_QTY = `(?:half\\s+an?|\\d+(?:\\.\\d+)?|${Object.keys(RELATIVE_WORDS).join('|')})`;
+const RELATIVE_UNIT = '(?:min(?:ute)?s?|h(?:ou)?rs?|days?)';
+/** "within 2 hours", "in 30 minutes", "in an hour", "within the next 2 hours". Never "in the last/past 2 hours". */
+const RELATIVE_TOKEN = new RegExp(
+  `\\b(within|in)\\s+(?:the\\s+next\\s+)?(${RELATIVE_QTY})\\s+(${RELATIVE_UNIT})\\b`,
+  'gi'
+);
+/** Elapsed-time verbs right before "in 30 minutes" describe how long work takes, not a deadline. */
+const ELAPSED_IN_CUE =
+  /\b(?:takes?|took|taking|lasts?|lasted|lasting|runs?|ran|running|loads?|loaded|loading|finishes|finished|completes|completed|builds?|built|renders?|rendered|responds?|responded|solves?|solved|fixes?|fixed|done|settled|resolved|over|passed|older\s+than)\s+(?:about\s+|around\s+|roughly\s+|under\s+|less\s+than\s+|at\s+least\s+)?[`"'*_(\[]*$/i;
 /** A sentence without any of these says nothing about when. */
-const SAYS_WHEN = new RegExp(`${HAS_CLOCK.source}|${DAY_TOKEN.source}|\\b(?:now|immediately|asap)\\b`, 'i');
+const SAYS_WHEN = new RegExp(`${HAS_CLOCK.source}|${DAY_TOKEN.source}|${RELATIVE_TOKEN.source}|\\b(?:now|immediately|asap)\\b`, 'i');
 /** A sentence with more times than this is a table or a log. Its first ones are read. */
 const MAX_TIMES = 40;
 /** The words that say what a time is for stand at most this far before it. */
@@ -252,6 +266,18 @@ interface DeadlineToken {
   label: string;
   day?: string;
   clock?: RegExpMatchArray;
+  /** Exact forward offset from `anchorIso` in ms (minutes or hours). */
+  relativeMs?: number;
+  /** Whole forward days from `anchorIso` (date-only, no invented clock). */
+  relativeDays?: number;
+}
+
+function parseRelativeAmount(rawQty: string): number | null {
+  const low = rawQty.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (low === 'half a' || low === 'half an') return 0.5;
+  if (low in RELATIVE_WORDS) return RELATIVE_WORDS[low];
+  const num = Number(low);
+  return Number.isFinite(num) && num > 0 ? num : null;
 }
 
 interface DeadlineReading {
@@ -315,7 +341,7 @@ function plainLine(raw: string): string {
 const plainTimes = (raw: string) => (HAS_CLOCK.test(raw) ? raw.replace(/[^\r\n]+/g, plainLine) : raw);
 
 const isTimeOnly = (text: string) =>
-  !/[\p{L}\p{N}]/u.test(text.replace(CLOCK_TOKEN, ' ').replace(DAY_TOKEN, ' ').replace(TIME_WORDS, ' '));
+  !/[\p{L}\p{N}]/u.test(text.replace(CLOCK_TOKEN, ' ').replace(DAY_TOKEN, ' ').replace(RELATIVE_TOKEN, ' ').replace(TIME_WORDS, ' '));
 
 /** A quoted text is something to write or say, so a time in it is not the agent's own. A quoted time is. */
 const withoutQuotes = (text: string) => text.replace(QUOTED, (quoted) => (isTimeOnly(quoted) ? quoted : ' '));
@@ -451,6 +477,28 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
         consider({ day, label: day }, finish ? 5 : explicitToday ? 3 : 1, voice);
       }
     }
+    for (const rel of [...sentence.matchAll(RELATIVE_TOKEN)].slice(0, MAX_TIMES)) {
+      const prep = rel[1].toLowerCase();
+      const amount = parseRelativeAmount(rel[2]);
+      if (amount === null) continue;
+      const prefix = wordsBefore(sentence, rel.index);
+      if (isEvent(prefix) || RECURRING_DAY.test(prefix) || RECURRING_CLOCK.test(prefix)) continue;
+      if (ELAPSED_IN_CUE.test(prefix)) continue;
+      if (voice === 'offers' && prep !== 'within') continue;
+      const unit = rel[3].toLowerCase();
+      const label = rel[0].replace(/\s+/g, ' ').trim();
+      const rank = prep === 'within' ? 7 : 5;
+      if (unit.startsWith('d')) {
+        const daysCount = Math.round(amount);
+        if (daysCount < 1 || daysCount > 365) continue;
+        consider({ label, relativeDays: daysCount }, rank, voice);
+      } else {
+        const mult = unit.startsWith('h') ? 3_600_000 : 60_000;
+        const ms = Math.round(amount * mult);
+        if (ms < 60_000 || ms > 365 * 86_400_000) continue;
+        consider({ label, relativeMs: ms }, rank, voice);
+      }
+    }
     // What the agent does now by itself is no deadline for the person.
     if (line !== 'default' && voice === 'asks' && !NON_URGENT_NOW_SENTENCE_RE.test(sentence)) {
       if (IMMEDIATE_DECISION_CUE.test(sentence)) {
@@ -495,10 +543,17 @@ function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): strin
   const { day, clock } = token;
   const offsetAt = (at: number) => clockOffsetMs(clock?.[7], at);
   const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
+  if (token.relativeMs !== undefined) {
+    return new Date(anchorMs + token.relativeMs).toISOString();
+  }
   const local = new Date(anchorMs + offsetAt(anchorMs));
   let year = local.getUTCFullYear();
   let month = local.getUTCMonth();
   let date = local.getUTCDate();
+  if (token.relativeDays !== undefined) {
+    date += token.relativeDays;
+    return new Date(momentOf(Date.UTC(year, month, date, 0, 23 * 60 + 59), personOffsetMs)).toISOString();
+  }
   const weekday = day ? WEEKDAY_INDEX[day.toLowerCase()] : undefined;
   const start = clock ? minuteOfDay(clock[1], clock[2], clock[3]) : weekday === undefined ? 23 * 60 + 59 : 18 * 60;
   if (start === null) return null;
@@ -610,11 +665,19 @@ export function itemDeadline(rawAsk: string, writtenDefault: string | null, anch
       if (at(dated) >= asked - 30 * 60_000) planned = dated;
     }
     // "By Friday" ends with the day, so a time on that day is the more exact one.
-    const wholeDay = token && !token.clock && WEEKDAY_INDEX[token.day!.toLowerCase()] !== undefined ? 6 * 3600_000 - 60_000 : 0;
+    const wholeDay = token && !token.clock && token.day && WEEKDAY_INDEX[token.day.toLowerCase()] !== undefined ? 6 * 3600_000 - 60_000 : 0;
     const askFirst = stated && !stated.givesWay && !(at(token!) + wholeDay >= at(planned)) && !Number.isNaN(at(token!));
     if (!askFirst) token = planned;
   }
-  return { deadlinePkt: token?.label ?? null, deadlineAt: deadlineInstant(token, anchorIso) };
+  const deadlineAt = deadlineInstant(token, anchorIso);
+  const deadlinePkt = !token
+    ? null
+    : token.relativeMs !== undefined && deadlineAt
+      ? `${personToday(new Date(deadlineAt))} ${personClock(Date.parse(deadlineAt))}`
+      : token.relativeDays !== undefined && deadlineAt
+        ? personToday(new Date(deadlineAt))
+        : token.label;
+  return { deadlinePkt, deadlineAt };
 }
 
 export function cardDeadline(items: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt'>[]) {

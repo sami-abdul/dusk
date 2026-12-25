@@ -33,7 +33,7 @@ function askOf({ closing, text, drafts }: ClosingMark): ClosingAsk {
 /** A question in plain words as if closing lines had held it. */
 const asLines = new WeakMap<PlainAsk, ParsedClosingBlock>();
 function linesOf(plain: PlainAsk): ParsedClosingBlock {
-  const lines = asLines.get(plain) ?? plainLines(plain.ask);
+  const lines = asLines.get(plain) ?? plainLines(plain);
   asLines.set(plain, lines);
   return lines;
 }

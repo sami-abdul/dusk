@@ -59,7 +59,7 @@ function byRules(text: string, at: string | null): NeedsOperatorItem[] {
   const block = parseClosingBlock(text, at ?? undefined);
   if (block?.state === 'NEEDS YOU' || block?.state === 'FAILED') return readClosingAsk('t', text, block).items;
   const plain = readPlainAsk(text);
-  return plain ? readPlainQuestion('t', text, plain).items : [];
+  return plain ? readPlainQuestion('t', text, plain, undefined, at ?? undefined).items : [];
 }
 
 async function fromFile(file: string): Promise<Ask[]> {
