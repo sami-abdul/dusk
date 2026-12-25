@@ -287,6 +287,16 @@ describe('words whose field is gone', () => {
     expect(find(waits.now(), ({ label }) => String(label).includes(CUT_MARK))).toBeNull();
   });
 
+  it('has no copy button on a closed draft whose links are missing', async () => {
+    const missing = {
+      ...draft({ id: 'missing-link-draft', contact: 'Mira Holt', channel: 'Email', text: 'The plan is in this file (link missing).' }),
+      missingLinks: true,
+    };
+    const goneView = await open([missing], 'gone');
+    expect(wordsOf(withData(goneView.now(), 'data-closed-draft')!.children)).toBe('The plan is in this file (link missing).');
+    expect(withData(goneView.now(), 'data-copy-closed')).toBeNull();
+  });
+
   it('keeps the changes to a draft that stood alone on its channel, in the conversation that opens instead', async () => {
     const asked = message('asked-in-slack', 30);
     const mail = (id: string, minutesAgo: number) => draft({ id, contact: 'Mira Holt', channel: 'Email', threadId: 'thread-mail', minutesAgo });
