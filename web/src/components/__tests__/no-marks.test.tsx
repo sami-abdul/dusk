@@ -280,9 +280,9 @@ describe('no mark shows', () => {
 
   it('never turns a masked address into a clickable link', () => {
     expect(safeHttpUrl('https://linear.[masked:high-entropy]')).toBeNull();
-    expect(safeHttpUrl('https://linear.app/acme/issue/LFG-1')).toBe('https://linear.app/acme/issue/LFG-1');
-    const html = draw(<MarkdownText content="[LFG-1](https://linear.app/acme/%5Bmasked:high-entropy%5D)" />);
-    expect(html).toContain('LFG-1');
+    expect(safeHttpUrl('https://linear.app/acme/issue/NW-1')).toBe('https://linear.app/acme/issue/NW-1');
+    const html = draw(<MarkdownText content="[NW-1](https://linear.app/acme/%5Bmasked:high-entropy%5D)" />);
+    expect(html).toContain('NW-1');
     expect(html).not.toContain('<a ');
     const plain = draw(<MarkdownText content="See https://linear.[masked:high-entropy] now" />);
     expect(plain).not.toContain('<a ');

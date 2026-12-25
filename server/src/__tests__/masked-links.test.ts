@@ -33,8 +33,8 @@ import {
 
 afterEach(cleanUp);
 
-const LINEAR_1 = 'https://linear.app/acme/issue/LFG-1/fix-header';
-const LINEAR_2 = 'https://linear.app/acme/issue/LFG-2/align-footer';
+const LINEAR_1 = 'https://linear.app/acme/issue/NW-1/fix-header';
+const LINEAR_2 = 'https://linear.app/acme/issue/NW-2/align-footer';
 const MASKED_LINEAR = 'https://linear.[masked:high-entropy]';
 
 /** A fake `t3` CLI script that accepts every local send without touching any real T3 binary. */
@@ -55,7 +55,7 @@ describe('masked link safety and restoration', () => {
   it('accepts ordinary work URLs and refuses credentials, secret params, fragments, tokens, webhooks, capability IDs, and sensitive paths', () => {
     for (const safe of [
       LINEAR_1,
-      'https://linear.app/acme/issue/LFG-1/fix-header-scroll-2026',
+      'https://linear.app/acme/issue/NW-1/fix-header-scroll-2026',
       'https://github.com/org/repo/pull/42/Update-Header-Layout-v2',
       'https://github.com/org/repo/pull/214#issuecomment-456',
       'https://github.com/org/repo/commit/a1b2c3d4e5f67890abcdef1234567890abcdef12',
@@ -69,32 +69,32 @@ describe('masked link safety and restoration', () => {
 
     for (const unsafe of [
       // Credentials & secret query params
-      'https://user:pass@linear.app/acme/issue/LFG-1',
-      'https://linear.app/acme/issue/LFG-1?token=abc123',
-      'https://linear.app/acme/issue/LFG-1?access_token=abc123',
-      'https://linear.app/acme/issue/LFG-1?api_key=abc123',
-      'https://linear.app/acme/issue/LFG-1?secret=abc123',
-      'https://linear.app/acme/issue/LFG-1?X-Amz-Signature=deadbeef',
-      'https://linear.app/acme/issue/LFG-1?X-Amz-Credential=AKIAEXAMPLE',
-      'https://linear.app/acme/issue/LFG-1?key=abc123',
-      'https://linear.app/acme/issue/LFG-1?sig=abc123',
-      'https://linear.app/acme/issue/LFG-1?code=abc123',
-      'https://linear.app/acme/issue/LFG-1?ticket=abc123',
-      'https://linear.app/acme/issue/LFG-1?rlkey=abc123',
-      'https://linear.app/acme/issue/LFG-1?resourcekey=abc123',
-      'https://linear.app/acme/issue/LFG-1?access_key=abc123',
-      'https://linear.app/acme/issue/LFG-1?signing_key=abc123',
-      'https://linear.app/acme/issue/LFG-1?k=abc123',
-      'https://linear.app/acme/issue/LFG-1?s=abc123',
-      'https://linear.app/acme/issue/LFG-1?t=abc123',
-      'https://linear.app/acme/issue/LFG-1?p=abc123',
-      'https://linear.app/acme/issue/LFG-1?st=abc123',
-      'https://linear.app/acme/issue/LFG-1?GoogleAccessId=svc@example.iam',
-      'https://linear.app/acme/issue/LFG-1?key_id=kid123',
-      'https://linear.app/acme/issue/LFG-1?v=k9X2mP8vQ4nR7tL3wZ6bY1cH5jF0',
+      'https://user:pass@linear.app/acme/issue/NW-1',
+      'https://linear.app/acme/issue/NW-1?token=abc123',
+      'https://linear.app/acme/issue/NW-1?access_token=abc123',
+      'https://linear.app/acme/issue/NW-1?api_key=abc123',
+      'https://linear.app/acme/issue/NW-1?secret=abc123',
+      'https://linear.app/acme/issue/NW-1?X-Amz-Signature=deadbeef',
+      'https://linear.app/acme/issue/NW-1?X-Amz-Credential=AKIAEXAMPLE',
+      'https://linear.app/acme/issue/NW-1?key=abc123',
+      'https://linear.app/acme/issue/NW-1?sig=abc123',
+      'https://linear.app/acme/issue/NW-1?code=abc123',
+      'https://linear.app/acme/issue/NW-1?ticket=abc123',
+      'https://linear.app/acme/issue/NW-1?rlkey=abc123',
+      'https://linear.app/acme/issue/NW-1?resourcekey=abc123',
+      'https://linear.app/acme/issue/NW-1?access_key=abc123',
+      'https://linear.app/acme/issue/NW-1?signing_key=abc123',
+      'https://linear.app/acme/issue/NW-1?k=abc123',
+      'https://linear.app/acme/issue/NW-1?s=abc123',
+      'https://linear.app/acme/issue/NW-1?t=abc123',
+      'https://linear.app/acme/issue/NW-1?p=abc123',
+      'https://linear.app/acme/issue/NW-1?st=abc123',
+      'https://linear.app/acme/issue/NW-1?GoogleAccessId=svc@example.iam',
+      'https://linear.app/acme/issue/NW-1?key_id=kid123',
+      'https://linear.app/acme/issue/NW-1?v=k9X2mP8vQ4nR7tL3wZ6bY1cH5jF0',
       // Non-trivial / secret fragments (including without '=')
-      'https://linear.app/acme/issue/LFG-1#access_token=abc123',
-      'https://linear.app/acme/issue/LFG-1#/cb?token=abc123',
+      'https://linear.app/acme/issue/NW-1#access_token=abc123',
+      'https://linear.app/acme/issue/NW-1#/cb?token=abc123',
       'https://example.com/note#secret-key',
       'https://example.com/note#eyJhbGciOiJIUzI1NiJ9',
       'https://example.com/note#k9X2mP8vQ4nR7tL3wZ6bY1cH5jF0',
@@ -184,10 +184,10 @@ describe('masked link safety and restoration', () => {
     expect(restoreSafeLinksFromText(bareMasked, bareWhole)).toBe(bareMasked);
 
     // Identical prose + matching label disambiguates cleanly.
-    const masked = `Check [LFG-1](${MASKED_LINEAR}) and [LFG-2](${MASKED_LINEAR}), plus ${MASKED_LINEAR}.`;
-    const whole = `Check [LFG-1](${LINEAR_1}) and [LFG-2](${LINEAR_2}), plus ${LINEAR_1}.`;
+    const masked = `Check [NW-1](${MASKED_LINEAR}) and [NW-2](${MASKED_LINEAR}), plus ${MASKED_LINEAR}.`;
+    const whole = `Check [NW-1](${LINEAR_1}) and [NW-2](${LINEAR_2}), plus ${LINEAR_1}.`;
     expect(restoreSafeLinksFromText(masked, whole)).toBe(
-      `Check [LFG-1](${LINEAR_1}) and [LFG-2](${LINEAR_2}), plus ${LINEAR_1}.`
+      `Check [NW-1](${LINEAR_1}) and [NW-2](${LINEAR_2}), plus ${LINEAR_1}.`
     );
 
     // Never restore [masked:token] or non-URL [masked:high-entropy] prose.
@@ -220,21 +220,21 @@ describe('masked link safety and restoration', () => {
   });
 
   it('strips broken Markdown links including truncated ones while leaving code blocks and bare links alone', () => {
-    expect(stripMaskedMarkdownLinks(`Fix [LFG-1](${MASKED_LINEAR}) today`)).toBe('Fix LFG-1 today');
-    expect(stripMaskedMarkdownLinks(`Fix [LFG-1](https://linear.[masked:high-en…`)).toBe('Fix LFG-1');
+    expect(stripMaskedMarkdownLinks(`Fix [NW-1](${MASKED_LINEAR}) today`)).toBe('Fix NW-1 today');
+    expect(stripMaskedMarkdownLinks(`Fix [NW-1](https://linear.[masked:high-en…`)).toBe('Fix NW-1');
     expect(stripMaskedMarkdownLinks(`Bare ${MASKED_LINEAR} stays`)).toBe(`Bare ${MASKED_LINEAR} stays`);
     const withCode = [
-      'Outside [LFG-1](https://linear.[masked:high-entropy])',
-      'Inline `[LFG-2](https://linear.[masked:high-entropy])`',
+      'Outside [NW-1](https://linear.[masked:high-entropy])',
+      'Inline `[NW-2](https://linear.[masked:high-entropy])`',
       '```md',
-      '[LFG-3](https://linear.[masked:high-entropy])',
+      '[NW-3](https://linear.[masked:high-entropy])',
       '```',
     ].join('\n');
     expect(stripMaskedMarkdownLinks(withCode)).toBe([
-      'Outside LFG-1',
-      'Inline `[LFG-2](https://linear.[masked:high-entropy])`',
+      'Outside NW-1',
+      'Inline `[NW-2](https://linear.[masked:high-entropy])`',
       '```md',
-      '[LFG-3](https://linear.[masked:high-entropy])',
+      '[NW-3](https://linear.[masked:high-entropy])',
       '```',
     ].join('\n'));
 
@@ -282,49 +282,49 @@ describe('masked link safety and restoration', () => {
   });
 
   it('keeps SQLite raw while showing clean/restored links, and lets decide/reply succeed (200) without 409', async () => {
-    const maskedTitle = `Ship [LFG-1](${MASKED_LINEAR})`;
-    const wholeTitle = `Ship [LFG-1](${LINEAR_1})`;
+    const maskedTitle = `Ship [NW-1](${MASKED_LINEAR})`;
+    const wholeTitle = `Ship [NW-1](${LINEAR_1})`;
     const secretMask = 'https://example.com/auth?[masked:high-entropy]';
     const secretReal = 'https://example.com/auth?token=do-not-reveal-12345';
     const maskedBody = [
-      `Ready on [LFG-1](${MASKED_LINEAR}) and [LFG-2](${MASKED_LINEAR}).`,
+      `Ready on [NW-1](${MASKED_LINEAR}) and [NW-2](${MASKED_LINEAR}).`,
       `Also see [Private](${secretMask}) and https://github.com/acme/[masked:high-entropy].`,
       '',
       'NEEDS YOU',
-      `Needs operator: Approve [LFG-1](${MASKED_LINEAR}) for release?`,
-      `Default: Ship [LFG-1](${MASKED_LINEAR})`,
+      `Needs operator: Approve [NW-1](${MASKED_LINEAR}) for release?`,
+      `Default: Ship [NW-1](${MASKED_LINEAR})`,
     ].join('\n');
     const wholeBody = [
-      `Ready on [LFG-1](${LINEAR_1}) and [LFG-2](${LINEAR_2}).`,
+      `Ready on [NW-1](${LINEAR_1}) and [NW-2](${LINEAR_2}).`,
       `Also see [Private](${secretReal}) and https://github.com/acme/dusk/pull/42.`,
       '',
       'NEEDS YOU',
-      `Needs operator: Approve [LFG-1](${LINEAR_1}) for release?`,
-      `Default: Ship [LFG-1](${LINEAR_1})`,
+      `Needs operator: Approve [NW-1](${LINEAR_1}) for release?`,
+      `Default: Ship [NW-1](${LINEAR_1})`,
     ].join('\n');
     const t3CliBin = fakeT3Cli();
 
     // 1. Unpaired: snapshot shows clean words + sourceHash; SQLite stays raw; /decide & /reply return 200.
     const ownUnpaired = ownHistory();
-    ownUnpaired.hold(listed('lfg', maskedTitle), [said('ask-1', 'assistant', maskedBody, 1)]);
+    ownUnpaired.hold(listed('ship-nw', maskedTitle), [said('ask-1', 'assistant', maskedBody, 1)]);
     const unpaired = await dusk(null, database(), { ...ownUnpaired.config, t3CliBin });
     await unpaired.sync.syncNow();
     const snapUnpaired = (await unpaired.call('GET', '/snapshot')).body;
-    const cardUnpaired = snapUnpaired.cards.find((c: InboxCard) => c.threadId === 'lfg') as InboxCard;
-    expect(cardUnpaired.threadTitle).toBe('Ship LFG-1');
-    expect(cardUnpaired.title).toBe('Ship LFG-1: Approve LFG-1 for release?');
-    expect(cardUnpaired.summary).toBe('Approve LFG-1 for release?');
-    expect(cardUnpaired.items[0].ask).toBe('Approve LFG-1 for release?');
-    expect(cardUnpaired.items[0].defaultAction).toBe('Ship LFG-1');
+    const cardUnpaired = snapUnpaired.cards.find((c: InboxCard) => c.threadId === 'ship-nw') as InboxCard;
+    expect(cardUnpaired.threadTitle).toBe('Ship NW-1');
+    expect(cardUnpaired.title).toBe('Ship NW-1: Approve NW-1 for release?');
+    expect(cardUnpaired.summary).toBe('Approve NW-1 for release?');
+    expect(cardUnpaired.items[0].ask).toBe('Approve NW-1 for release?');
+    expect(cardUnpaired.items[0].defaultAction).toBe('Ship NW-1');
     expect(cardUnpaired.items[0].sourceHash).toBeTruthy();
-    expect(cardUnpaired.body).toContain('Ready on LFG-1 and LFG-2.');
+    expect(cardUnpaired.body).toContain('Ready on NW-1 and NW-2.');
     expect(cardUnpaired.body).toContain('Also see Private and https://github.com/acme/[masked:high-entropy].');
     expect(cardUnpaired.body).not.toContain('do-not-reveal');
-    expect(snapUnpaired.workstreams.find((w: { threadId: string }) => w.threadId === 'lfg')?.title).toBe('Ship LFG-1');
+    expect(snapUnpaired.workstreams.find((w: { threadId: string }) => w.threadId === 'ship-nw')?.title).toBe('Ship NW-1');
 
     // Stored SQLite row still holds raw masked source text (never mutated in storage).
     const rawUnpaired = unpaired.store.getCardById(cardUnpaired.id)!;
-    expect(rawUnpaired.items[0].ask).toBe(`Approve [LFG-1](${MASKED_LINEAR}) for release?`);
+    expect(rawUnpaired.items[0].ask).toBe(`Approve [NW-1](${MASKED_LINEAR}) for release?`);
     expect(cardUnpaired.items[0].sourceHash).toBe(hashDecisionItem(rawUnpaired.items[0]));
 
     // Answering via /decide with display-cleaned expectations + sourceHash succeeds (200), not 409!
@@ -347,18 +347,18 @@ describe('masked link safety and restoration', () => {
     expect(decideUnpaired.status, JSON.stringify(decideUnpaired.body)).toBe(200);
 
     // 2. Paired with itself: restores whole safe links on display only; SQLite holds ZERO restored URLs; /reply & /decide succeed (200), real edit returns 409.
-    const olderMasked = `Older note about [LFG-2](${MASKED_LINEAR}).`;
-    const olderWhole = `Older note about [LFG-2](${LINEAR_2}).`;
+    const olderMasked = `Older note about [NW-2](${MASKED_LINEAR}).`;
+    const olderWhole = `Older note about [NW-2](${LINEAR_2}).`;
     const userMasked = `User typed ${MASKED_LINEAR}`;
     const userWhole = `User typed ${LINEAR_1}`;
     const t3 = await anotherMachine('studio', 'Studio');
-    t3.hold(listed('lfg', wholeTitle), [
+    t3.hold(listed('ship-nw', wholeTitle), [
       said('old-1', 'assistant', olderWhole, 0),
       said('usr-1', 'user', userWhole, 0),
       said('ask-1', 'assistant', wholeBody, 1),
     ]);
     const ownPaired = ownHistory('studio');
-    ownPaired.hold(listed('lfg', maskedTitle), [
+    ownPaired.hold(listed('ship-nw', maskedTitle), [
       said('old-1', 'assistant', olderMasked, 0),
       said('usr-1', 'user', userMasked, 0),
       said('ask-1', 'assistant', maskedBody, 1),
@@ -367,32 +367,32 @@ describe('masked link safety and restoration', () => {
     await paired.shows(wholeTitle);
     await paired.sync.syncNow();
     const snapPaired = (await paired.call('GET', '/snapshot')).body;
-    const cardPaired = snapPaired.cards.find((c: InboxCard) => c.threadId === 'lfg') as InboxCard;
+    const cardPaired = snapPaired.cards.find((c: InboxCard) => c.threadId === 'ship-nw') as InboxCard;
     expect(cardPaired.threadTitle).toBe(wholeTitle);
-    expect(cardPaired.summary).toBe(`Approve [LFG-1](${LINEAR_1}) for release?`);
-    expect(cardPaired.items[0].ask).toBe(`Approve [LFG-1](${LINEAR_1}) for release?`);
-    expect(cardPaired.body).toContain(`Ready on [LFG-1](${LINEAR_1}) and [LFG-2](${LINEAR_2}).`);
+    expect(cardPaired.summary).toBe(`Approve [NW-1](${LINEAR_1}) for release?`);
+    expect(cardPaired.items[0].ask).toBe(`Approve [NW-1](${LINEAR_1}) for release?`);
+    expect(cardPaired.body).toContain(`Ready on [NW-1](${LINEAR_1}) and [NW-2](${LINEAR_2}).`);
     expect(cardPaired.body).toContain('Also see Private and https://github.com/acme/dusk/pull/42.');
     expect(cardPaired.body).not.toContain('do-not-reveal');
-    expect(snapPaired.workstreams.find((w: { threadId: string }) => w.threadId === 'lfg')?.title).toBe(wholeTitle);
+    expect(snapPaired.workstreams.find((w: { threadId: string }) => w.threadId === 'ship-nw')?.title).toBe(wholeTitle);
 
     // SQLite NEVER persists restored URLs!
     const rawPaired = paired.store.getCardById(cardPaired.id)!;
     expect(rawPaired.body).not.toContain(LINEAR_1);
     expect(rawPaired.body).toContain(MASKED_LINEAR);
-    expect(rawPaired.items[0].ask).toBe(`Approve [LFG-1](${MASKED_LINEAR}) for release?`);
+    expect(rawPaired.items[0].ask).toBe(`Approve [NW-1](${MASKED_LINEAR}) for release?`);
 
     // Timeline and single-message endpoints restore safe assistant links (including older messages via messagesByIds)
     // while refusing secret URLs and NEVER restoring user messages via localLinks.
-    const tlPaired = (await paired.call('GET', '/threads/lfg/messages')).body.messages;
+    const tlPaired = (await paired.call('GET', '/threads/ship-nw/messages')).body.messages;
     expect(tlPaired.find((m: { id: string }) => m.id === 'old-1')?.text).toBe(olderWhole);
     expect(tlPaired.find((m: { id: string }) => m.id === 'usr-1')?.text).toBe(userMasked);
     const tlAsk = tlPaired.find((m: { id: string }) => m.id === 'ask-1');
-    expect(tlAsk.text).toContain(`Ready on [LFG-1](${LINEAR_1}) and [LFG-2](${LINEAR_2}).`);
+    expect(tlAsk.text).toContain(`Ready on [NW-1](${LINEAR_1}) and [NW-2](${LINEAR_2}).`);
     expect(tlAsk.text).toContain('Also see Private and https://github.com/acme/dusk/pull/42.');
     expect(tlAsk.text).not.toContain('do-not-reveal');
-    const singlePaired = (await paired.call('GET', '/threads/lfg/messages/ask-1')).body.message;
-    expect(singlePaired.text).toContain(`[LFG-1](${LINEAR_1})`);
+    const singlePaired = (await paired.call('GET', '/threads/ship-nw/messages/ask-1')).body.message;
+    expect(singlePaired.text).toContain(`[NW-1](${LINEAR_1})`);
     expect(singlePaired.text).not.toContain('do-not-reveal');
 
     // A forged / stale expectedAsk (different question text) is still refused with 409.
@@ -464,8 +464,8 @@ describe('masked link safety and restoration', () => {
   });
 
   it('preserves saved answers and revisions on answered items and keeps closed runtime requests closed across syncs', async () => {
-    const maskedTitle = `Track [LFG-1](${MASKED_LINEAR})`;
-    const ask1Raw = `Approve [LFG-1](${MASKED_LINEAR})?`;
+    const maskedTitle = `Track [NW-1](${MASKED_LINEAR})`;
+    const ask1Raw = `Approve [NW-1](${MASKED_LINEAR})?`;
     const ask2Raw = 'Pick a date?';
     const twoItemBody = [
       'Two items.',
@@ -498,7 +498,7 @@ describe('masked link safety and restoration', () => {
           items: {
             0: {
               choice: 'override',
-              text: 'Ship LFG-1 now',
+              text: 'Ship NW-1 now',
               answeredAt: savedAt,
               itemHash: hashDecisionItem(collected.cards[0].items[0]),
               itemNumber: 1,
@@ -513,13 +513,13 @@ describe('masked link safety and restoration', () => {
     // Syncing unpaired preserves the saved answer and revision on item 0.
     const afterSync = d.store.getCardById(seeded.id)!;
     const saved = afterSync.metadata.answeredDecisions as { items?: Record<string, { text: string }>; revisions?: Record<string, string> };
-    expect(saved?.items?.['0']?.text).toBe('Ship LFG-1 now');
+    expect(saved?.items?.['0']?.text).toBe('Ship NW-1 now');
     expect(saved?.revisions?.['0']).toBe(savedAt);
 
     // Snapshot displays clean text for item 0 while keeping it answered.
     const snap = (await d.call('GET', '/snapshot')).body;
     const shown = (snap.cards as InboxCard[]).find((c) => c.id === seeded.id)!;
-    expect(shown.items[0].ask).toBe('Approve LFG-1?');
+    expect(shown.items[0].ask).toBe('Approve NW-1?');
     expect(shown.items[0].sourceHash).toBe(hashDecisionItem(collected.cards[0].items[0]));
 
     // A runtime approval request of this computer with a masked link: no card has a word of it, and it stays done across syncs.
@@ -529,8 +529,8 @@ describe('masked link safety and restoration', () => {
         requestId: 'apr-1',
         requestKind: 'command',
         createdAt: at(1),
-        prompt: `Run deploy for [LFG-1](${MASKED_LINEAR})`,
-        reason: `Check [LFG-1](${MASKED_LINEAR}) first`,
+        prompt: `Run deploy for [NW-1](${MASKED_LINEAR})`,
+        reason: `Check [NW-1](${MASKED_LINEAR}) first`,
       }).replace(/'/g, "''")}')`
     );
     await d.sync.syncNow();
@@ -538,7 +538,7 @@ describe('masked link safety and restoration', () => {
     const rtShown = (snapRt1.cards as InboxCard[]).find((c) => c.threadId === 'rt-req')!;
     expect(rtShown).toBeTruthy();
     expect(rtShown.summary).toBe('Wants to run a command');
-    expect(JSON.stringify(rtShown)).not.toContain('LFG-1');
+    expect(JSON.stringify(rtShown)).not.toContain('NW-1');
 
     // Mark it done, then sync again with the exact same unchanged runtime request: it must stay done!
     d.store.updateCardStatus(rtShown.id, 'done', { resolutionNote: 'marked done in inbox' });
@@ -548,16 +548,16 @@ describe('masked link safety and restoration', () => {
     // cleanMaskedCard also strips a truncated masked link at the end of a stored card title.
     const truncated = cleanMaskedCard({
       kind: 'decision',
-      title: 'Track LFG-1: Close [LFG-1](https://linear.[masked:high-en…',
+      title: 'Track NW-1: Close [NW-1](https://linear.[masked:high-en…',
       threadTitle: maskedTitle,
       sender: maskedTitle,
-      summary: `Close [LFG-1](${MASKED_LINEAR})?`,
-      body: NEEDS(`Close [LFG-1](${MASKED_LINEAR})?`),
+      summary: `Close [NW-1](${MASKED_LINEAR})?`,
+      body: NEEDS(`Close [NW-1](${MASKED_LINEAR})?`),
       recommendedDefault: null,
       items: [],
       metadata: {},
     });
-    expect(truncated.title).toBe('Track LFG-1: Close LFG-1');
+    expect(truncated.title).toBe('Track NW-1: Close NW-1');
   });
 
   it('batches 40 older masked assistant messages into one shared read and never restores user messages or excluded threads', async () => {
@@ -576,7 +576,7 @@ describe('masked link safety and restoration', () => {
         id: `m-${i + 1}`,
         role: 'assistant' as const,
         createdBy: 'agent',
-        text: `Item ${i + 1}: [LFG-${i + 1}](${MASKED_LINEAR})`,
+        text: `Item ${i + 1}: [NW-${i + 1}](${MASKED_LINEAR})`,
         createdAt: at(i + 1),
       })),
       {
@@ -597,7 +597,7 @@ describe('masked link safety and restoration', () => {
         const texts = new Map<string, string>();
         for (const id of messageIds) {
           const num = id.slice(2);
-          texts.set(id, `Item ${num}: [LFG-${num}](https://linear.app/acme/issue/LFG-${num}/fix)`);
+          texts.set(id, `Item ${num}: [NW-${num}](https://linear.app/acme/issue/NW-${num}/fix)`);
         }
         // Even if the source returned the user message, restoreTimelineLinks never asks for it.
         texts.set('u-1', `My link: ${LINEAR_1}`);
@@ -611,8 +611,8 @@ describe('masked link safety and restoration', () => {
     expect(calls[0].ids).toHaveLength(40);
     expect(calls[0].ids).not.toContain('u-1');
     expect(calls[0].budgetMs).toBeLessThanOrEqual(3_000);
-    expect(restored[0].text).toBe('Item 1: [LFG-1](https://linear.app/acme/issue/LFG-1/fix)');
-    expect(restored[39].text).toBe('Item 40: [LFG-40](https://linear.app/acme/issue/LFG-40/fix)');
+    expect(restored[0].text).toBe('Item 1: [NW-1](https://linear.app/acme/issue/NW-1/fix)');
+    expect(restored[39].text).toBe('Item 40: [NW-40](https://linear.app/acme/issue/NW-40/fix)');
     // User message stays masked (never unmasked via localLinks).
     expect(restored[40].text).toBe(`My link: ${MASKED_LINEAR}`);
 
@@ -632,10 +632,10 @@ describe('masked link safety and restoration', () => {
   it('allows decide and draft confirm when one link restores and an adjacent refused link strips within 24 chars, and keeps open ask links across newer messages', async () => {
     const slackMask = 'https://acme.slack.[masked:high-entropy]';
     const slackRefused = 'https://acme.slack.com/archives/C0123ABCDEF/p1700000000123456';
-    const ask1Masked = `Close [LFG-1](${MASKED_LINEAR}) as [Nora asked](${slackMask})?`;
-    const ask1Whole = `Close [LFG-1](${LINEAR_1}) as [Nora asked](${slackRefused})?`;
-    const ask2Masked = `Review [LFG-2](${MASKED_LINEAR}) next?`;
-    const ask2Whole = `Review [LFG-2](${LINEAR_2}) next?`;
+    const ask1Masked = `Close [NW-1](${MASKED_LINEAR}) as [Nora asked](${slackMask})?`;
+    const ask1Whole = `Close [NW-1](${LINEAR_1}) as [Nora asked](${slackRefused})?`;
+    const ask2Masked = `Review [NW-2](${MASKED_LINEAR}) next?`;
+    const ask2Whole = `Review [NW-2](${LINEAR_2}) next?`;
     const maskedBody = [
       'Two items waiting.',
       '',
@@ -655,8 +655,8 @@ describe('masked link safety and restoration', () => {
       'Default: wait',
     ].join('\n');
 
-    const draftMasked = `Ship [LFG-1](${MASKED_LINEAR}) as [Nora asked](${slackMask}).`;
-    const draftWhole = `Ship [LFG-1](${LINEAR_1}) as [Nora asked](${slackRefused}).`;
+    const draftMasked = `Ship [NW-1](${MASKED_LINEAR}) as [Nora asked](${slackMask}).`;
+    const draftWhole = `Ship [NW-1](${LINEAR_1}) as [Nora asked](${slackRefused}).`;
     const draftCardMasked = [
       'Draft ready:',
       '',
@@ -694,8 +694,8 @@ describe('masked link safety and restoration', () => {
 
     const snap1 = (await app.call('GET', '/snapshot')).body;
     const card1 = (snap1.cards as InboxCard[]).find((c) => c.threadId === 'mixed-ask')!;
-    expect(card1.items[0].ask).toBe(`Close [LFG-1](${LINEAR_1}) as Nora asked?`);
-    expect(card1.items[1].ask).toBe(`Review [LFG-2](${LINEAR_2}) next?`);
+    expect(card1.items[0].ask).toBe(`Close [NW-1](${LINEAR_1}) as Nora asked?`);
+    expect(card1.items[1].ask).toBe(`Review [NW-2](${LINEAR_2}) next?`);
 
     // Mixed restored + refused links within 24 chars succeed with expectedItemHash (200, never 409).
     const decideRes = await app.call('POST', `/cards/${encodeURIComponent(card1.id)}/decide`, {
@@ -723,11 +723,11 @@ describe('masked link safety and restoration', () => {
     await app.sync.syncNow();
     const snap2 = (await app.call('GET', '/snapshot')).body;
     const card2 = (snap2.cards as InboxCard[]).find((c) => c.threadId === 'mixed-ask')!;
-    expect(card2.items[1].ask).toBe(`Review [LFG-2](${LINEAR_2}) next?`);
+    expect(card2.items[1].ask).toBe(`Review [NW-2](${LINEAR_2}) next?`);
 
     // Mixed restored + refused links in a card draft also confirm with expectedBodyHash (200, never 409).
     const draftCard = (snap1.cards as InboxCard[]).find((c) => c.threadId === 'mixed-draft')!;
-    expect(draftCard.metadata.draftBody).toBe(`Ship [LFG-1](${LINEAR_1}) as Nora asked.`);
+    expect(draftCard.metadata.draftBody).toBe(`Ship [NW-1](${LINEAR_1}) as Nora asked.`);
     const confirmDraft = await app.call('POST', `/cards/${encodeURIComponent(draftCard.id)}/reply`, {
       message: 'Confirmed sent.',
       confirmSent: true,
@@ -744,7 +744,7 @@ describe('masked link safety and restoration', () => {
 
     // Paired Comms draft with a refused link still marks `(link missing)` and `missingLinks: true`.
     const mixedComms = (snap1.comms as CommsItem[]).find((c) => c.threadId === 'mixed-draft')!;
-    expect(mixedComms.fullText).toBe(`Ship [LFG-1](${LINEAR_1}) as Nora asked (link missing).`);
+    expect(mixedComms.fullText).toBe(`Ship [NW-1](${LINEAR_1}) as Nora asked (link missing).`);
     expect(mixedComms.missingLinks).toBe(true);
   });
 
@@ -753,7 +753,7 @@ describe('masked link safety and restoration', () => {
     let partCalls = 0;
     const conv = new Conversation({
       newest: async () => ({
-        messages: [{ id: 'm-new', role: 'assistant', text: `Newest [LFG-1](${LINEAR_1})`, createdAt: at(10), updatedAt: at(10) }],
+        messages: [{ id: 'm-new', role: 'assistant', text: `Newest [NW-1](${LINEAR_1})`, createdAt: at(10), updatedAt: at(10) }],
         runs: [],
         runtimeRequests: [],
       }),
@@ -764,8 +764,8 @@ describe('masked link safety and restoration', () => {
           return {
             cursor: 'c-2',
             entries: [
-              { id: 'e-mid', threadId: 't-1', ordinal: 1, type: 'assistant_message', messageId: 'm-mid', text: `Middle [LFG-2](${LINEAR_2})`, startedAt: at(5), completedAt: at(5), updatedAt: at(5) },
-              { id: 'e-new', threadId: 't-1', ordinal: 2, type: 'assistant_message', messageId: 'm-new', text: `Newest [LFG-1](${LINEAR_1})`, startedAt: at(10), completedAt: at(10), updatedAt: at(10) },
+              { id: 'e-mid', threadId: 't-1', ordinal: 1, type: 'assistant_message', messageId: 'm-mid', text: `Middle [NW-2](${LINEAR_2})`, startedAt: at(5), completedAt: at(5), updatedAt: at(5) },
+              { id: 'e-new', threadId: 't-1', ordinal: 2, type: 'assistant_message', messageId: 'm-new', text: `Newest [NW-1](${LINEAR_1})`, startedAt: at(10), completedAt: at(10), updatedAt: at(10) },
             ],
           };
         }
@@ -781,8 +781,8 @@ describe('masked link safety and restoration', () => {
     expect(elapsed).toBeLessThan(600);
     expect(partCalls).toBe(2);
     expect(res.timedOut).toBe(true);
-    expect(res.texts.get('m-new')?.text).toBe(`Newest [LFG-1](${LINEAR_1})`);
-    expect(res.texts.get('m-mid')?.text).toBe(`Middle [LFG-2](${LINEAR_2})`);
+    expect(res.texts.get('m-new')?.text).toBe(`Newest [NW-1](${LINEAR_1})`);
+    expect(res.texts.get('m-mid')?.text).toBe(`Middle [NW-2](${LINEAR_2})`);
     expect(res.texts.has('m-far-old')).toBe(false);
   });
 });
