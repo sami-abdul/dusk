@@ -340,7 +340,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
 
   /** What is held now, without a read. An account that began to wait since is named at once. */
   function current(): SourceSnapshot {
-    tune();
+    if (!stopped) tune();
     return snapshot ??= compose();
   }
 
@@ -358,12 +358,12 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
 
   /** Waits for what is being read, but not long for a slow one. */
   async function moment(): Promise<void> {
-    const going = lines().filter(({ running, isLate }) => running && !isLate);
+    const going = lines().flatMap((one) => (one.running && !one.isLate ? [[one, one.running] as const] : []));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const enough = new Promise(resolve => { timer = setTimeout(resolve, MOMENT_MS).unref(); });
-    await Promise.race([enough, Promise.all(going.map(({ running }) => running))]);
+    await Promise.race([enough, Promise.all(going.map(([, run]) => run))]);
     clearTimeout(timer);
-    for (const one of going) if (one.running) {
+    for (const [one, run] of going) if (one.running === run) {
       one.isLate = true;
       snapshot = undefined;
     }
@@ -393,12 +393,13 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   function told(isOver = false, allowEmpty = false): void {
     flushPulls(allowEmpty);
     deps.onRead?.(isOver);
-    const soonest = Math.min(...lines().filter(({ isCold }) => isCold).map(({ restsUntil }) => restsUntil));
+    const soonest = Math.min(...lines().filter(({ isCold, running }) => isCold && !running).map(({ restsUntil }) => restsUntil));
     if (Number.isFinite(soonest)) deps.retrySoon?.(Math.max(SOONEST_RETRY_MS, soonest - now()));
   }
 
   /** Reads what `wants` picks, and answers with what is there a moment later. `always`: it is told also when nothing was due. */
   async function read(wants: (one: Line) => boolean, always = false): Promise<SourceSnapshot> {
+    if (stopped) return current();
     const hadSources = sources.size > 0;
     tune();
     let due = lines().filter(one => wants(one) && !(one.running && one.isLate));
@@ -410,6 +411,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     for (let round = 0; due.length && round < MAX_READS_PER_GET; round++) {
       due.forEach(ask);
       await moment();
+      if (stopped) return current();
       tune();
       due = [...sources.values()].filter(({ isWhole, running }) => isWhole === null && !running);
     }
@@ -421,6 +423,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
 
   /** Reads all of them, whether they rest or not, because the person wants to know what is new. */
   function press(): Promise<SourceSnapshot> {
+    if (stopped) return Promise.resolve(current());
     tune();
     for (const one of lines()) one.isPressed = true;
     snapshot = undefined;
@@ -447,7 +450,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       tune();
       const asked = new Map<WorkstreamSource, { account: string; hasAnswered: boolean }>();
       // One repository that the GitHub CLI may not read is no silence of GitHub.
-      if (sources.size && cli.isWhole !== null) asked.set('github', { account: 'cli', hasAnswered: cli.whole.size > 0 || cli.isWhole });
+      if (sources.size && !sources.has('github') && cli.isWhole !== null) asked.set('github', { account: 'cli', hasAnswered: cli.whole.size > 0 || cli.isWhole });
       for (const [name, { account, isWhole, kept }] of sources) {
         if (isWhole !== null || kept) asked.set(name, { account: nameOf(account), hasAnswered: (kept?.partUntil ?? Infinity) <= now() });
       }
@@ -465,6 +468,6 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     },
     stop: () => { stopped = true; wholeTasks.stop(); },
     /** Whether a source that has nothing to show yet waits to be asked again. */
-    coolingDown: () => lines().some(({ isCold }) => isCold),
+    coolingDown: () => lines().some(({ isCold, running }) => isCold && !running),
   };
 }

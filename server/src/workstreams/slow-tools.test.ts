@@ -154,9 +154,62 @@ describe('a slow tool', () => {
     await pass(0);
     expect(await page()).toEqual({ shows: ['Issue 1', 'Work item 1'], unavailable: [], tookMs: 100 });
   });
+
+  it('does not mark a fresh read late when an earlier wait ends right after it starts', async () => {
+    const goPlane = hold('plane');
+    const req1 = app.inject({ url: '/api/workstreams/tracker' });
+    await pass(MOMENT_MS - 100);
+    const goLinear = hold('linear');
+    const req2 = app.inject({ method: 'POST', url: '/api/workstreams/tracker/refresh' });
+    await pass(100);
+    await req1;
+    // Linear's fresh read is only 100ms old, so Request 1's expired wait must not mark it late.
+    expect(routes.held().reading).toEqual(['plane']);
+    goLinear();
+    await pass(MOMENT_MS);
+    expect((await req2).json()).toMatchObject({ reading: ['plane'] });
+    goPlane();
+    await pass(0);
+  });
+
+  it('starts no extra reads or callbacks when closed while a read is in flight', async () => {
+    const goLinear = hold('linear');
+    const pending = app.inject({ url: '/api/workstreams/tracker' });
+    await pass(100);
+    expect(asked('linear')).toBe(1);
+    access.linear = { authorization: 'made-up', generation: 2 } as LinkedTrackerAccess;
+    onRead.mockClear();
+    await app.close();
+    goLinear();
+    await pass(0);
+    await pending;
+    expect(asked('linear')).toBe(1);
+    expect(onRead).not.toHaveBeenCalled();
+    await routes.read();
+    await routes.refreshNow();
+    expect(asked('linear')).toBe(1);
+    expect(onRead).not.toHaveBeenCalled();
+  });
 });
 
 describe('a tool that fails', () => {
+  it('does not spin on a 1-second retry loop while a cold-failed slow retry is running', async () => {
+    answers('plane', { status: 503 });
+    expect(await page()).toMatchObject({ shows: ['Issue 1'], unavailable: ['plane'] });
+    const go = hold('plane');
+    await pass(COLD_RETRY_MS + MOMENT_MS);
+    expect(asked('plane')).toBe(2);
+    onRead.mockClear();
+    broadcast.mockClear();
+    await pass(10_000);
+    expect(onRead).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(asked('plane')).toBe(2);
+    go();
+    await pass(0);
+    expect(onRead.mock.calls).toEqual([[true]]);
+    expect(await page()).toMatchObject({ shows: ['Issue 1', 'Work item 1'], unavailable: [] });
+  });
   it('is asked again soon when it has nothing to show, and the others are not', async () => {
     answers('plane', { status: 503 });
     expect(await page()).toMatchObject({ shows: ['Issue 1'], unavailable: ['plane'] });

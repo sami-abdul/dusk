@@ -44,7 +44,8 @@ export function WorkNotes({ answer: { finding, tools }, failed, listed, onReadAg
   const { state, by, reason, note, missing } = finding;
   const plan = finding.plan ?? 'Your plan';
   const signedOut = tools.signedOut ?? [];
-  const unread = tools.unavailable.filter((tool) => !signedOut.includes(tool) && !tools.reading?.includes(tool));
+  const reading = tools.reading ?? [];
+  const unread = tools.unavailable.filter((tool) => !signedOut.includes(tool) && !reading.includes(tool));
   const names = (list: readonly WorkstreamSource[]) => listWords(list.map((tool) => TOOL_NAMES[tool]));
   const looking = lookingWords(finding);
   // A plan that is full or silent may answer the next time. The others need a choice of the person first.
@@ -65,8 +66,8 @@ export function WorkNotes({ answer: { finding, tools }, failed, listed, onReadAg
           {note ?? `Without a plan, ${BRAND.name} can only sort by repository and project.`}
         </Note>
       )}
-      {!looking && tools.reading && (
-        <Note name="still-reading" kind="busy">{`${names(tools.reading)} ${tools.reading.length > 1 ? 'are' : 'is'} still being read. ${tools.reading.length > 1 ? 'Their' : 'Its'} work here may be old or missing.`}</Note>
+      {!looking && reading.length > 0 && (
+        <Note name="still-reading" kind="busy">{`${names(reading)} ${reading.length > 1 ? 'are' : 'is'} still being read. ${reading.length > 1 ? 'Their' : 'Its'} work here may be old or missing.`}</Note>
       )}
       {missing.length > 0 && (
         <Note name="missing" kind="plain">{`The threads of ${listWords(missing)} have not arrived yet. ${missing.length > 1 ? 'Their' : 'Its'} work here may be old or missing.`}</Note>

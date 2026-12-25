@@ -593,18 +593,20 @@ describe('a connected GitHub account', () => {
       const gate = Promise.withResolvers<Awaited<ReturnType<typeof answers>>>();
       const onPulls = vi.fn<(open: OpenPulls[]) => void>();
       const linearFetch: typeof fetch = async () => Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } });
-      const { get, reload, access } = connected(() => gate.promise as never, {
+      const { get, reload, asked, access } = connected(() => gate.promise as never, {
         ...besideTrackers, readKey: () => null, request: linearFetch, onPulls, runGh: async () => githubPages(),
       });
       access.linear = { authorization: 'made-up', generation: 1 } as never;
       const first = get();
       await vi.advanceTimersByTimeAsync(MOMENT_MS);
       await first;
-      // Only the CLI answered before the wait ended.
+      // Only the CLI answered before the wait ended; it must not mask the unread linked GitHub account in asked().
       expect(onPulls.mock.calls.map(([batch]) => batch.map(({ by }) => by))).toEqual([['cli']]);
+      expect(asked().has('github')).toBe(false);
       gate.resolve(await answers([found(1)])() as never);
       await vi.advanceTimersByTimeAsync(0);
       expect(onPulls.mock.calls.map(([batch]) => batch.map(({ by }) => by))).toEqual([['cli'], ['account']]);
+      expect(asked().get('github')).toEqual({ account: 'linked:1', hasAnswered: true });
       // Disconnecting GitHub while Linear stays fresh still tells whoever tracks open pull requests.
       access.github = null;
       await reload();

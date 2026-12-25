@@ -198,6 +198,7 @@ describe('what stands above and in place of the list', () => {
     // One that could not be read before is said once.
     expect(told({}, { reading: ['plane'], unavailable: ['plane'] })).not.toContain('could not be read');
     expect(told({ state: 'reading' }, { reading: ['plane'] })).not.toContain('still being read');
+    expect(told({}, { reading: [] })).not.toContain('still being read');
     expect(told({})).not.toContain('still being read');
   });
 
