@@ -122,19 +122,19 @@ export default async function run(report, { repo, out, home, temp }) {
     throw new Error(`No code came. ${pressed.join(', ') || 'There was no button to go on'}. The screen at the end:\n${now.text}\n${files()}`);
   }, { needs: installed });
 
+  // GitHub's Macs run without System Integrity Protection, and then macOS guards no app's files. So the
+  // right that Full Disk Access gives is taken from this one file, and given back. The panel asks again until
+  // it sees the chats, and then no more: it must never find the file open before.
   const written = "Made-up chats in WhatsApp's own folder";
   await report.point(written, async () => {
     spawnSync('osascript', ['-e', 'tell application "WhatsApp" to quit'], { timeout: 20_000 });
     spawnSync('pkill', ['-x', 'WhatsApp']);
     await sleep(3000);
-    return writeChats(home) ? 'in the file that WhatsApp made' : 'in a file of its name, since WhatsApp makes it only after a sign-in';
+    return writeChats(home, { locked: true }) ? 'in the file that WhatsApp made' : 'in a file of its name, since WhatsApp makes it only after a sign-in';
   }, { needs: installed });
 
-  // GitHub's Macs run without System Integrity Protection, and then macOS guards no app's files. So the
-  // right that Full Disk Access gives is taken from this one file, and given back.
   const refused = `${APP} may not read WhatsApp's file`;
   await report.point(refused, async () => {
-    fs.chmodSync(chatsFile(home), 0);
     await api('/api/whatsapp/connect', { method: 'POST', body: {} }).catch(() => {});
     const story = `${await turns('needs_full_disk_access', '5-panel-refused')}\n-- the server:\n${told(await ask())}`;
     check(!story.includes('answered nobody'), story);

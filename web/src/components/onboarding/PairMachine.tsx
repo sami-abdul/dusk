@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, CircleAlert, Link2, LoaderCircle } from 'lucide-react';
 import type { PairRequest, SetupMapMachine } from '@dusk/shared';
+import { asksFirst, NOT_ENCRYPTED } from '@/lib/environments-api';
 import { pairingSteps } from '@/lib/machines';
 
 type Status = { tone: 'ok' | 'warn'; text: string } | null;
@@ -23,34 +24,52 @@ export function PairMachine({ machine, elsewhere, onPair, onClose }: {
   const [url, setUrl] = useState('');
   const [status, setStatus] = useState<Status>(null);
   const [busy, setBusy] = useState(false);
+  /** The request that leads over a network that is not encrypted, until the person has answered. */
+  const [asks, setAsks] = useState<PairRequest | null>(null);
+  const question = useId();
+  const panel = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
 
+  const send = async (request: PairRequest) => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const done = await onPair(request);
+      if (!alive.current) return;
+      setValue('');
+      setStatus({ tone: 'ok', text: done });
+    } catch (err) {
+      if (!alive.current) return;
+      if (asksFirst(err)) setAsks(request);
+      else setStatus({ tone: 'warn', text: (err as Error).message });
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
   const pair = async () => {
     if (busy) return;
+    setAsks(null);
     const given = value.trim();
     const address = url.trim();
     if (!given || (kind === 'code' && !address)) {
       setStatus({ tone: 'warn', text: !given ? (kind === 'link' ? 'Paste a pairing link first.' : 'Enter a pairing code first.') : "Enter the machine's address first." });
       return;
     }
-    setBusy(true);
-    setStatus(null);
-    try {
-      const done = await onPair({
-        mode: 'direct', ...(kind === 'link' ? { link: given } : { code: given, url: address }), ...(machine ? { environmentId: machine.environmentId } : {}),
-      });
-      if (!alive.current) return;
-      setValue('');
-      setStatus({ tone: 'ok', text: done });
-    } catch (err) {
-      if (alive.current) setStatus({ tone: 'warn', text: (err as Error).message });
-    } finally {
-      if (alive.current) setBusy(false);
-    }
+    await send({
+      mode: 'direct', ...(kind === 'link' ? { link: given } : { code: given, url: address }), ...(machine ? { environmentId: machine.environmentId } : {}),
+    });
+  };
+
+  const answer = (request?: PairRequest) => {
+    // The question goes away with its buttons. The field would open a phone's keyboard, so what is around it takes the focus.
+    panel.current?.focus();
+    setAsks(null);
+    if (request?.mode === 'direct') void send({ ...request, unencrypted: true });
   };
 
   const onKey = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -67,11 +86,11 @@ export function PairMachine({ machine, elsewhere, onPair, onClose }: {
 
   const named = machine ? ` for ${machine.label}` : '';
   return (
-    <div className="onb-pair-panel" data-onb-pair-panel={machine?.environmentId ?? ''}>
+    <div ref={panel} className="onb-pair-panel" data-onb-pair-panel={machine?.environmentId ?? ''} tabIndex={-1}>
       {!machine && (
         <div className="onb-segment" role="radiogroup" aria-label="Pair with">
           {(['link', 'code'] as const).map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={kind === k} data-onb-pair-kind={k} onClick={() => setKind(k)}>
+            <button key={k} type="button" role="radio" aria-checked={kind === k} data-onb-pair-kind={k} onClick={() => { setKind(k); setAsks(null); }}>
               {k === 'link' ? 'Link' : 'Code'}
             </button>
           ))}
@@ -97,7 +116,7 @@ export function PairMachine({ machine, elsewhere, onPair, onClose }: {
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => { setUrl(e.target.value); setAsks(null); }}
           onKeyDown={onKey}
         />
       )}
@@ -113,13 +132,36 @@ export function PairMachine({ machine, elsewhere, onPair, onClose }: {
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => { setValue(e.target.value); setAsks(null); }}
           onKeyDown={onKey}
         />
         <button type="button" className="onb-btn" data-size="xs" data-onb-pair-submit disabled={busy} aria-busy={busy || undefined} onClick={() => void pair()}>
           {busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Link2 aria-hidden="true" />} Pair
         </button>
       </div>
+      {asks && (
+        <div
+          className="onb-pair-asks"
+          data-onb-pair-asks
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            answer();
+          }}
+        >
+          <p id={question} className="onb-status" data-tone="warn">
+            <CircleAlert aria-hidden="true" />
+            <span>{NOT_ENCRYPTED}</span>
+          </p>
+          <div className="onb-pair-row">
+            <button type="button" className="onb-btn" data-size="xs" data-variant="ink" data-onb-pair-no aria-describedby={question} autoFocus onClick={() => answer()}>
+              Do not connect
+            </button>
+            <button type="button" className="onb-btn" data-size="xs" data-onb-pair-yes onClick={() => answer(asks)}>Connect anyway</button>
+          </div>
+        </div>
+      )}
       {status && (
         <p className="onb-status" data-tone={status.tone} role={status.tone === 'ok' ? 'status' : 'alert'} data-onb-pair-status>
           {status.tone === 'ok' ? <Check aria-hidden="true" /> : <CircleAlert aria-hidden="true" />}

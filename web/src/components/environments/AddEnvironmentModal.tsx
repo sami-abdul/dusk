@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
-import { BRAND, type SetupMapMachine } from '@dusk/shared';
+import { BRAND, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import type { Machines } from '@/hooks/use-machines';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
+import { asksFirst, NOT_ENCRYPTED } from '@/lib/environments-api';
 import { pairingSteps } from '@/lib/machines';
 
 export interface PairOptions {
@@ -25,6 +26,9 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
   const [kind, setKind] = useState<'link' | 'code'>('link');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  /** The request that leads over a network that is not encrypted, until the person has answered. */
+  const [asks, setAsks] = useState<PairRequest | null>(null);
+  const question = useId();
 
   useBackLayer(BACK.window, true, () => (busy ? false : onClose()));
   useEffect(() => {
@@ -51,23 +55,29 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
     throw new Error(`Connected ${links.length - left.length} of ${links.length}. ${reason}`);
   }
 
+  /** Runs a press. What went wrong with it stays in the dialog. */
+  async function run(press: () => Promise<unknown>, request?: PairRequest) {
+    setBusy(true);
+    setError('');
+    setAsks(null);
+    try {
+      await press();
+      onClose(true);
+    } catch (err) {
+      if (request && asksFirst(err)) setAsks(request);
+      else setError((err as Error).message);
+      setBusy(false);
+    }
+  }
+  const pairOne = (request: PairRequest) => run(() => pair(request), request);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = event.currentTarget.elements;
     const value = (name: string) => (fields.namedItem(name) as HTMLInputElement).value.trim();
-    setBusy(true);
-    setError('');
-    try {
-      if (several) await pairSeveral(fields.namedItem('links') as HTMLTextAreaElement);
-      else {
-        await pair({ mode: 'direct', environmentId: machine?.environmentId,
-          ...(kind === 'link' ? { link: value('link') } : { code: value('code'), url: value('url') }) });
-      }
-      onClose(true);
-    } catch (err) {
-      setError((err as Error).message);
-      setBusy(false);
-    }
+    if (several) return run(() => pairSeveral(fields.namedItem('links') as HTMLTextAreaElement));
+    return pairOne({ mode: 'direct', environmentId: machine?.environmentId,
+      ...(kind === 'link' ? { link: value('link') } : { code: value('code'), url: value('url') }) });
   }
 
   return (
@@ -87,7 +97,7 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
         </h2>
         <button className="env-icon" type="button" aria-label="Close" disabled={busy} onClick={() => onClose()}><X /></button>
       </header>
-      <form onSubmit={submit} autoComplete="off">
+      <form onSubmit={submit} onInput={() => setAsks(null)} autoComplete="off">
         <fieldset disabled={busy} className="min-w-0 space-y-4">
           <p>{pairingSteps(several ? 'link' : kind, machine?.label)}</p>
           {another && <p>{BRAND.name} finds most addresses by itself. Add one here only when it is missing.</p>}
@@ -99,13 +109,23 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
                   autoCapitalize="none" autoFocus /></label>
                 <label key="code">Pairing code<input name="code" type="password" required autoComplete="off" /></label>
               </>}
-          {!several && <button type="button" className="env-link" data-env-pair-form onClick={() => setKind(kind === 'link' ? 'code' : 'link')}>
+          {!several && <button type="button" className="env-link" data-env-pair-form
+            onClick={() => { setKind(kind === 'link' ? 'code' : 'link'); setAsks(null); }}>
             {kind === 'link' ? 'Use a code instead' : 'Use a pairing link'}</button>}
         </fieldset>
         {error && <p role="alert" className="mt-4 text-[var(--u-urgent-ink)]">{error}</p>}
+        {asks && <div id={question} className="mt-4 text-[var(--u-high-ink)]" data-env-pair-asks>{NOT_ENCRYPTED}</div>}
         <footer className="mt-6 flex justify-end gap-2">
-          <Button type="button" variant="tertiary" disabled={busy} onClick={() => onClose()}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={busy}>{several ? 'Connect machines' : 'Connect'}</Button>
+          {asks ? <>
+            <Button key="yes" type="button" variant="tertiary" data-env-pair-yes
+              onClick={() => { if (asks.mode === 'direct') void pairOne({ ...asks, unencrypted: true }); }}>Connect anyway</Button>
+            {/* It stands where "Connect" was, so a second press on that place sends nothing. */}
+            <Button key="no" type="button" variant="primary" autoFocus aria-describedby={question} data-env-pair-no
+              onClick={() => { setAsks(null); ref.current?.querySelector<HTMLElement>('input')?.focus(); }}>Do not connect</Button>
+          </> : <>
+            <Button key="cancel" type="button" variant="tertiary" disabled={busy} onClick={() => onClose()}>Cancel</Button>
+            <Button key="connect" type="submit" variant="primary" loading={busy}>{several ? 'Connect machines' : 'Connect'}</Button>
+          </>}
         </footer>
       </form>
     </dialog>
