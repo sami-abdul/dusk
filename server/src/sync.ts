@@ -21,6 +21,7 @@ import { asksInPassing, goesOnWith, planAsk, talkOf, REPLY_SHOWS_MS, type Plan }
 import {
   collectFromT3,
   evaluateT3ThreadAsksAsync,
+  findDeletedThreadIds,
   findDispatchedMessageIndices,
   findInactiveThreadIds,
   fingerprintAsk,
@@ -648,6 +649,49 @@ export class SyncEngine {
       locallyClosedCardsByFingerprint.set(fingerprint, ask);
     }
     return { locallyClosedAskKeys, locallyClosedCardsByFingerprint, cardMarksByThread: this.store.cardMarks(closed) };
+  }
+
+  private collectPrunedClosedT3Asks(threadIds: readonly string[]): {
+    locallyClosedAskKeys: Set<string>;
+    locallyClosedCardsByFingerprint: Map<
+      string,
+      {
+        status: 'done' | 'hidden' | 'snoozed';
+        askCreatedAt: string;
+        askMessageId: string | null;
+        resolvedAt: string | null;
+        resolutionNote: string | null;
+        isPruned: true;
+        isReport: boolean;
+        bodyHash: string;
+      }
+    >;
+    cardMarksByThread: Map<string, CardMark[]>;
+  } {
+    const locallyClosedAskKeys = new Set<string>();
+    const locallyClosedCardsByFingerprint = new Map<
+      string,
+      {
+        status: 'done' | 'hidden' | 'snoozed';
+        askCreatedAt: string;
+        askMessageId: string | null;
+        resolvedAt: string | null;
+        resolutionNote: string | null;
+        isPruned: true;
+        isReport: boolean;
+        bodyHash: string;
+      }
+    >();
+    const pruned = this.store.listPrunedClosedT3Asks(threadIds);
+    for (const { fingerprint, snoozedUntil: _, ...ask } of pruned) {
+      locallyClosedAskKeys.add(fingerprint);
+      locallyClosedCardsByFingerprint.set(fingerprint, { ...ask, isPruned: true });
+    }
+    return {
+      locallyClosedAskKeys,
+      locallyClosedCardsByFingerprint,
+      cardMarksByThread: this.store.cardMarks(pruned, { includeReopenedLive: false }),
+    };
   }
 
   /**
@@ -1366,6 +1410,7 @@ export class SyncEngine {
       {
         reconcileCards: autoReconcileEnabled,
         ...this.collectLocallyClosedT3Asks(),
+        prunedClosedForThreads: (threadIds) => this.collectPrunedClosedT3Asks(threadIds),
         isDraftClosed: (id) => this.store.isDraftClosed(id),
         rules: this.store.listRules(),
         laterCardsByThread: this.store.laterCards(),
@@ -2281,7 +2326,14 @@ export class SyncEngine {
 
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
-    this.store.pruneOldResolvedCards(30);
+    const prunedCount = this.store.pruneOldResolvedCards(30);
+    if (!t3Res.t3Error && !t3Res.late && t3HistoryAvailable(this.config) && (!reusedKeptReads || prunedCount > 0)) {
+      const prunedLocalThreads = this.store.listPrunedLocalThreadIds();
+      if (prunedLocalThreads.length > 0) {
+        const deletedThreads = await findDeletedThreadIds(this.config, prunedLocalThreads);
+        if (deletedThreads.size > 0) this.store.forgetPrunedThreadIds(deletedThreads);
+      }
+    }
     this.store.pruneAwayDrafts(90);
     // The page says how old it is when T3 could not be read for some minutes.
     if (!t3Res.late) {

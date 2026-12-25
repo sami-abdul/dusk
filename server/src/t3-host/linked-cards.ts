@@ -204,6 +204,7 @@ export class LinkedCards {
       this.asks.forget(environmentId);
       this.store.answers.forgetThreads(scoped(environmentId, ''));
       this.store.asksRead.forgetThreads(scoped(environmentId, ''));
+      this.store.forgetPrunedThreads(scoped(environmentId, ''));
       // The threads of this computer have no machine in their names. From now on only the reader hears how its own questions end.
       for (const { threadId, requestId } of isLocal ? this.store.answers.typed() : []) {
         const card = threadId.startsWith('@') ? null : this.store.getCardByAsk(threadId, requestId);
@@ -313,6 +314,7 @@ export class LinkedCards {
       id: this.store.getCardById(ask.id) ? undefined : ask.id,
       metadata: { ...(card && !askedAgain && card.askMessageId === words.askMessageId ? otherFacts(card) : {}), ...words.metadata },
     }, { card, askedAgain });
+    if (filed.pruned) return this.done(ask, null);
     this.asks.filed(ask.id, filed.card.id);
     if (settled && (filed.card.status === 'open' || filed.card.status === 'snoozed')) {
       this.store.updateCardStatus(filed.card.id, 'done', { resolutionNote: settled.resolutionNote, resolvedAt: read!.closed!.at });
@@ -483,7 +485,8 @@ export class LinkedCards {
    */
   isPutAway(id: string): boolean {
     const ask = this.asks.get(id);
-    if (!ask?.cardId) return false;
+    if (!ask) return false;
+    if (!ask.cardId) return this.store.isPrunedAskPutAway(this.words(ask, this.threadOf(ask), null));
     const card = this.store.getCardById(ask.cardId);
     return !card || card.status === 'hidden'
       || (card.status === 'done' && !this.comesBack(card) && !(ask.kind === 'request' && wasAnswered(card)));

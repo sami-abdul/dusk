@@ -236,6 +236,507 @@ describe('Pruned Done and Hidden cards stay closed after 30 days', () => {
     await later();
     expect(next.store.listCards('open').filter((c) => c.threadTitle === 'Rollout window')).toEqual([]);
     expect(next.store.listCards('done').filter((c) => c.threadTitle === 'Rollout window')).toEqual([]);
+    const askRow = next.store.db.prepare('SELECT card_id FROM environment_asks WHERE native_thread_id = ?').get('paired-old') as { card_id: string | null } | undefined;
+    expect(askRow?.card_id ?? null).toBeNull();
     await next.close();
+  });
+
+  it('opens a later RUNNING report after an earlier hidden RUNNING report was pruned', async () => {
+    const history = ownHistory();
+    const oldTime = daysAgo(35);
+    const oldReport: Said = {
+      ...said('rep-old-1', 'assistant', 'RUNNING\nNeeds operator: Pick the headline font\nDefault: wait', 1),
+      createdAt: oldTime,
+      updatedAt: oldTime,
+    };
+    const recentTime = daysAgo(2);
+    history.hold(listed('th-rep-hide', 'Release prep', { status: 'completed', updatedAt: recentTime }), [oldReport]);
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow(true);
+    const open = d.store.listCards('open').filter((c) => c.threadId === 'th-rep-hide');
+    expect(open).toHaveLength(1);
+
+    const oldResolvedAt = daysAgo(31);
+    d.store.updateCardStatus(open[0]!.id, 'hidden', { resolutionNote: 'manual_hide', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET resolved_at = ?, updated_at = ? WHERE id = ?').run(oldResolvedAt, oldResolvedAt, open[0]!.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+
+    // Same old hidden report stays suppressed on sync.
+    await d.sync.syncNow(true);
+    expect(d.store.listCards('open').filter((c) => c.threadId === 'th-rep-hide')).toEqual([]);
+
+    // A later RUNNING report on the same thread (sharing passingFingerprint) still opens cleanly.
+    const newTime = daysAgo(1);
+    const newReport: Said = {
+      ...said('rep-new-2', 'assistant', 'RUNNING\nNeeds operator: Pick the shipping carrier\nDefault: wait', 2),
+      createdAt: newTime,
+      updatedAt: newTime,
+    };
+    history.hold(listed('th-rep-hide', 'Release prep', { status: 'completed', updatedAt: newTime }), [oldReport, newReport]);
+    await d.sync.syncNow(true);
+    const after = d.store.listCards('open').filter((c) => c.threadId === 'th-rep-hide');
+    expect(after).toHaveLength(1);
+    expect(after[0]!.askMessageId).toBe('rep-new-2');
+    expect(after[0]!.summary).toContain('shipping carrier');
+  });
+
+  it('opens a newer pending outbound draft with the same approval line after an older hidden draft was pruned', async () => {
+    const history = ownHistory();
+    const oldTime = daysAgo(35);
+    const draftMsg = (id: string, text: string, when: string, ord: number): Said => ({
+      ...said(
+        id,
+        'assistant',
+        `**Draft for Maya, Email**\n\n${text}\n\nNEEDS YOU\nNeeds operator: Send the estimate to Maya\nDefault: wait`,
+        ord
+      ),
+      createdAt: when,
+      updatedAt: when,
+    });
+    const oldDraft = draftMsg('draft-msg-1', 'Hi Maya, here is the June estimate.', oldTime, 1);
+    const recentTime = daysAgo(2);
+    history.hold(listed('th-draft-hide', 'Client note', { status: 'completed', updatedAt: recentTime }), [oldDraft]);
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow(true);
+    const open = d.store.listCards('open').filter((c) => c.threadId === 'th-draft-hide');
+    expect(open).toHaveLength(1);
+    expect(open[0]!.kind).toBe('outbound_draft');
+
+    const oldResolvedAt = daysAgo(31);
+    d.store.updateCardStatus(open[0]!.id, 'hidden', { resolutionNote: 'manual_hide', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET resolved_at = ?, updated_at = ? WHERE id = ?').run(oldResolvedAt, oldResolvedAt, open[0]!.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+
+    // Same hidden draft stays suppressed.
+    await d.sync.syncNow(true);
+    expect(d.store.listCards('open').filter((c) => c.threadId === 'th-draft-hide')).toEqual([]);
+
+    // A newer message with the same approval line and a new pending draft opens cleanly.
+    const newTime = daysAgo(1);
+    const newDraft = draftMsg('draft-msg-2', 'Hi Maya, here is the updated July estimate.', newTime, 2);
+    history.hold(listed('th-draft-hide', 'Client note', { status: 'completed', updatedAt: newTime }), [oldDraft, newDraft]);
+    await d.sync.syncNow(true);
+    const after = d.store.listCards('open').filter((c) => c.threadId === 'th-draft-hide');
+    expect(after).toHaveLength(1);
+    expect(after[0]!.askMessageId).toBe('draft-msg-2');
+    expect(after[0]!.body).toContain('updated July estimate');
+  });
+
+  it('surfaces a second question parsed from the same message after an older 1-question Done card was pruned', async () => {
+    const listAsk = 'Approve the new price list before it goes to print.';
+    const logoAsk = 'Say which logo the summer page gets.';
+    const fullText = `Here is where it stands.\n\nNEEDS YOU\nNeeds operator: ${listAsk}\nDefault: the old one\n\nNeeds operator: ${logoAsk}\nDefault: the first one`;
+    const oldTime = daysAgo(35);
+    const oldResolvedAt = daysAgo(31);
+
+    // 1. Direct check of cardMarks (hadAll), filedAs, and upsertCard on the Store.
+    const store = new Store(database());
+    const singleItem = [{ itemNumber: 1, ask: listAsk, defaultAction: 'the old one', deadlinePkt: null, reversible: true }];
+    const twoItems = [
+      ...singleItem,
+      { itemNumber: 2, ask: logoAsk, defaultAction: 'the first one', deadlinePkt: null, reversible: true },
+    ];
+    const oldCard = store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-upgrade:price-list-only',
+      threadId: 'th-upgrade',
+      askMessageId: 'ask-two-1',
+      askCreatedAt: oldTime,
+      summary: listAsk,
+      body: fullText,
+      items: singleItem,
+    })).card;
+    store.updateCardStatus(oldCard.id, 'done', { resolutionNote: 'pr_merged', resolvedAt: oldResolvedAt });
+    store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, oldCard.id);
+    expect(store.pruneOldResolvedCards(30)).toBe(1);
+
+    const marks = store.cardMarks(store.listClosedT3Asks('th-upgrade')).get('th-upgrade') ?? [];
+    expect(marks).toHaveLength(1);
+    expect(marks[0]!.hadAll?.(singleItem)).toBe(true);
+    expect(marks[0]!.hadAll?.(twoItems)).toBe(false);
+
+    const expanded = makeThreadCard({
+      fingerprint: 't3:th-upgrade:price-list-and-logo',
+      threadId: 'th-upgrade',
+      askMessageId: 'ask-two-1',
+      askCreatedAt: oldTime,
+      summary: listAsk,
+      body: fullText,
+      items: twoItems,
+    });
+    expect(store.filedAs(expanded)).toBeNull();
+    const upserted = store.upsertCard(expanded);
+    expect(upserted.isNew).toBe(true);
+    expect(upserted.card.status).toBe('open');
+    expect(upserted.card.items.map((i) => i.ask)).toEqual([listAsk, logoAsk]);
+
+    // 2. End-to-end local history sync: pre-upgrade 1-question Done card pruned -> upgraded reader finds both.
+    const history = ownHistory();
+    const recentTime = daysAgo(2);
+    const twoQMsg: Said = { ...said('ask-two-2', 'assistant', fullText, 1), createdAt: oldTime, updatedAt: oldTime };
+    history.hold(listed('th-upgrade-sync', 'Summer print', { status: 'completed', updatedAt: recentTime }), [twoQMsg]);
+    const d = await dusk(null, database(), history.config);
+    const seeded = d.store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-upgrade-sync:price-list-only',
+      threadId: 'th-upgrade-sync',
+      threadTitle: 'Summer print',
+      sourceRef: 't3:th-upgrade-sync',
+      askMessageId: 'ask-two-2',
+      askCreatedAt: oldTime,
+      summary: listAsk,
+      body: fullText,
+      items: singleItem,
+    })).card;
+    d.store.updateCardStatus(seeded.id, 'done', { resolutionNote: 'pr_merged', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, seeded.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+
+    await d.sync.syncNow(true);
+    const opened = d.store.listCards('open').filter((c) => c.threadId === 'th-upgrade-sync');
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.items.map((i) => i.ask)).toEqual([listAsk, logoAsk]);
+  });
+
+  it('opens an edited remote decision on the same message after pruning and avoids binding live asks to deleted cards', async () => {
+    const t3 = await anotherMachine();
+    const oldAskTime = daysAgo(35);
+    const recentTime = daysAgo(2);
+    const fontAsk: Said = {
+      ...said('paired-edit-msg', 'assistant', NEEDS('Pick the headline font'), 1),
+      createdAt: oldAskTime,
+      updatedAt: oldAskTime,
+    };
+    const row = listed('paired-edit', 'Launch page', {
+      status: 'completed',
+      createdAt: oldAskTime,
+      latestRunStartedAt: oldAskTime,
+      latestRunCompletedAt: oldAskTime,
+      latestUserMessageAt: null,
+      latestUserAuthoredMessageAt: null,
+      updatedAt: recentTime,
+    });
+    t3.hold(row, [fontAsk]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(d.store.listCards('open').filter((c) => c.threadTitle === 'Launch page')).toHaveLength(1), { timeout: 5000 });
+    const card = d.store.listCards('open').find((c) => c.threadTitle === 'Launch page')!;
+
+    const oldResolvedAt = daysAgo(31);
+    d.store.updateCardStatus(card.id, 'done', { resolutionNote: 'manual_done', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, card.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+    d.store.db.prepare('DELETE FROM environment_asks').run();
+    await d.close();
+
+    // Agent edits the exact same message from font choice to shipping choice while ask mapping is gone.
+    const shippingAsk: Said = {
+      ...said('paired-edit-msg', 'assistant', NEEDS('Pick the shipping tier'), 1),
+      createdAt: oldAskTime,
+      updatedAt: daysAgo(1),
+    };
+    t3.hold({ ...row, updatedAt: daysAgo(1) }, [shippingAsk]);
+
+    const next = await dusk(t3, d.dbPath);
+    await vi.waitFor(() => expect(next.store.listCards('open').filter((c) => c.threadTitle === 'Launch page')).toHaveLength(1), { timeout: 5000 });
+    const opened = next.store.listCards('open').find((c) => c.threadTitle === 'Launch page')!;
+    expect(opened.summary).toContain('shipping tier');
+    expect(next.store.getCardById(opened.id)?.status).toBe('open');
+    await next.close();
+  });
+
+  it('reopens a pruned answered runtime question when multiSelect or question id changes with the same labels', async () => {
+    const history = ownHistory();
+    const recentTime = daysAgo(2);
+    history.hold(listed('th-rt-q', 'Build targets', { status: 'waiting', updatedAt: recentTime }), []);
+    const baseQuestion = {
+      id: 'q-mode',
+      header: 'Targets',
+      question: 'Pick build targets',
+      multiSelect: false,
+      options: [{ label: 'Web' }, { label: 'Desktop' }],
+    };
+    history.asks('th-rt-q', 'req-1', [baseQuestion]);
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow(true);
+    const first = d.store.listCards('open').find((c) => c.threadId === 'th-rt-q');
+    expect(first).toBeTruthy();
+
+    // Mark answered and prune after 30 days.
+    const oldResolvedAt = daysAgo(31);
+    d.store.updateCardStatus(first!.id, 'done', { resolutionNote: 'answered_in_dusk', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, first!.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+
+    // Unchanged request stays closed.
+    await d.sync.syncNow(true);
+    expect(d.store.listCards('open').filter((c) => c.threadId === 'th-rt-q')).toEqual([]);
+
+    // Flip multiSelect while keeping identical turn/request IDs and labels -> reopens.
+    history.asks('th-rt-q', 'req-1', [{ ...baseQuestion, multiSelect: true }]);
+    await d.sync.syncNow(true);
+    const afterMulti = d.store.listCards('open').filter((c) => c.threadId === 'th-rt-q');
+    expect(afterMulti).toHaveLength(1);
+
+    // Answer and prune again, then change only question id -> reopens.
+    d.store.updateCardStatus(afterMulti[0]!.id, 'done', { resolutionNote: 'answered_in_dusk', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, afterMulti[0]!.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+
+    history.asks('th-rt-q', 'req-1', [{ ...baseQuestion, multiSelect: true, id: 'q-targets' }]);
+    await d.sync.syncNow(true);
+    expect(d.store.listCards('open').filter((c) => c.threadId === 'th-rt-q')).toHaveLength(1);
+  });
+
+  it('does not keep pruned superseded_duplicate or unread no_operator_action_needed closures when an ask returns', async () => {
+    const oldResolvedAt = daysAgo(31);
+    const store = new Store(database());
+    const dupCard = store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-nonanswer:dup',
+      threadId: 'th-nonanswer',
+      askMessageId: 'msg-dup-1',
+      summary: 'Pick the headline font',
+    })).card;
+    const unreadNoAction = store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-nonanswer:unread',
+      threadId: 'th-nonanswer',
+      askMessageId: 'msg-unread-1',
+      summary: 'Confirm staging URL',
+      body: 'NEEDS YOU\nNeeds operator: Confirm staging URL\nDefault: wait',
+    })).card;
+    const readNoAction = store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-nonanswer:read',
+      threadId: 'th-nonanswer',
+      askMessageId: 'msg-read-1',
+      summary: 'Confirm QA checklist',
+      body: 'NEEDS YOU\nNeeds operator: Confirm QA checklist\nDefault: wait',
+    })).card;
+
+    store.updateCardStatus(dupCard.id, 'done', { resolutionNote: 'superseded_duplicate', resolvedAt: oldResolvedAt });
+    store.updateCardStatus(unreadNoAction.id, 'done', { resolutionNote: 'no_operator_action_needed', resolvedAt: oldResolvedAt });
+    store.updateCardStatus(readNoAction.id, 'done', { resolutionNote: 'no_operator_action_needed', resolvedAt: oldResolvedAt });
+    store.updateCardMetadata(readNoAction.id, { ...readNoAction.metadata, closedByReading: { at: oldResolvedAt } });
+    store.db.prepare('UPDATE cards SET updated_at = ?').run(oldResolvedAt);
+    expect(store.pruneOldResolvedCards(30)).toBe(3);
+
+    const keptFps = (store.db.prepare('SELECT fingerprint FROM pruned_cards').all() as { fingerprint: string }[]).map((r) => r.fingerprint);
+    expect(keptFps).toEqual(['t3:th-nonanswer:read']);
+
+    expect(store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-nonanswer:dup',
+      threadId: 'th-nonanswer',
+      askMessageId: 'msg-dup-1',
+      summary: 'Pick the headline font',
+    })).isNew).toBe(true);
+    expect(store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-nonanswer:unread',
+      threadId: 'th-nonanswer',
+      askMessageId: 'msg-unread-1',
+      summary: 'Confirm staging URL',
+      body: 'NEEDS YOU\nNeeds operator: Confirm staging URL\nDefault: wait',
+    })).isNew).toBe(true);
+    expect(store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-nonanswer:read',
+      threadId: 'th-nonanswer',
+      askMessageId: 'msg-read-1',
+      summary: 'Confirm QA checklist',
+      body: 'NEEDS YOU\nNeeds operator: Confirm QA checklist\nDefault: wait',
+    })).isNew).toBe(false);
+  });
+
+  it('uses updatedAt fallback when a pruned Done card had no resolvedAt so a repeated question still opens', async () => {
+    const history = ownHistory();
+    const oldAskTime = daysAgo(35);
+    const recentTime = daysAgo(2);
+    const oldAsk: Said = { ...said('nr-ask-1', 'assistant', NEEDS('Confirm the banner copy'), 1), createdAt: oldAskTime, updatedAt: oldAskTime };
+    history.hold(listed('th-no-res', 'Banner copy', { status: 'completed', updatedAt: recentTime }), [oldAsk]);
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow(true);
+    const open = d.store.listCards('open').filter((c) => c.threadId === 'th-no-res');
+    expect(open).toHaveLength(1);
+
+    const oldUpdatedAt = daysAgo(31);
+    d.store.db.prepare("UPDATE cards SET status = 'done', resolved_at = NULL, resolution_note = 'manual_done', updated_at = ? WHERE id = ?")
+      .run(oldUpdatedAt, open[0]!.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+
+    // Same old ask stays closed.
+    await d.sync.syncNow(true);
+    expect(d.store.listCards('open').filter((c) => c.threadId === 'th-no-res')).toEqual([]);
+
+    // Repeated question in a newer message opens via local history sync.
+    const freshTime = daysAgo(1);
+    const repeatAsk: Said = { ...said('nr-ask-2', 'assistant', NEEDS('Confirm the banner copy'), 2), createdAt: freshTime, updatedAt: freshTime };
+    history.hold(listed('th-no-res', 'Banner copy', { status: 'completed', updatedAt: freshTime }), [oldAsk, repeatAsk]);
+    await d.sync.syncNow(true);
+    const reopened = d.store.listCards('open').filter((c) => c.threadId === 'th-no-res');
+    expect(reopened).toHaveLength(1);
+    expect(reopened[0]!.askMessageId).toBe('nr-ask-2');
+
+    // Direct upsertCard fallback also handles a pruned_cards row with NULL resolved_at.
+    const store = new Store(database());
+    const c = store.upsertCard(makeThreadCard({ fingerprint: 't3:th-nr-direct:copy', askMessageId: 'nr-d-1' })).card;
+    store.db.prepare("UPDATE cards SET status = 'done', resolved_at = NULL, resolution_note = 'manual_done', updated_at = ? WHERE id = ?")
+      .run(oldUpdatedAt, c.id);
+    expect(store.pruneOldResolvedCards(30)).toBe(1);
+    store.db.prepare('UPDATE pruned_cards SET resolved_at = NULL WHERE fingerprint = ?').run('t3:th-nr-direct:copy');
+    const fresh = store.upsertCard(makeThreadCard({ fingerprint: 't3:th-nr-direct:copy', askMessageId: 'nr-d-2', askCreatedAt: freshTime }));
+    expect(fresh.isNew).toBe(true);
+    expect(fresh.card.status).toBe('open');
+  });
+
+  it('drops freeform reply text, default text, and user notes from pruned_cards while keeping fixed reason codes', () => {
+    const store = new Store(database());
+    const oldResolvedAt = daysAgo(31);
+    const cases: [string, string, string | null][] = [
+      ['t3:th-notes:reply', 'Replied: Please ship the Tuesday batch to Northwind', null],
+      ['t3:th-notes:default', 'Default accepted: Use the quarterly template for the board deck', null],
+      ['t3:th-notes:custom', 'Custom operator note about budget signoff', null],
+      ['t3:th-notes:pr', 'pr_closed', 'pr_closed'],
+      ['t3:th-notes:manual', 'manual_done', 'manual_done'],
+    ];
+    for (const [idx, [fp, note]] of cases.entries()) {
+      const card = store.upsertCard(makeThreadCard({
+        fingerprint: fp,
+        threadId: 'th-notes',
+        askMessageId: `msg-note-${idx}`,
+        summary: `Note check ${idx}`,
+        body: `NEEDS YOU\nNeeds operator: Note check ${idx}\nDefault: wait`,
+      })).card;
+      store.updateCardStatus(card.id, 'done', { resolutionNote: note, resolvedAt: oldResolvedAt });
+    }
+    store.db.prepare('UPDATE cards SET updated_at = ?').run(oldResolvedAt);
+    expect(store.pruneOldResolvedCards(30)).toBe(cases.length);
+
+    const rows = store.db.prepare('SELECT fingerprint, resolution_note FROM pruned_cards').all() as { fingerprint: string; resolution_note: string | null }[];
+    const byFp = new Map(rows.map((r) => [r.fingerprint, r.resolution_note]));
+    for (const [fp, , expected] of cases) {
+      expect(byFp.get(fp)).toBe(expected);
+    }
+    const serialized = JSON.stringify(rows);
+    expect(serialized).not.toContain('Tuesday batch');
+    expect(serialized).not.toContain('quarterly template');
+    expect(serialized).not.toContain('budget signoff');
+  });
+
+  it('keeps a hidden pruned local native request hidden via linked machine until its questions change', async () => {
+    const history = ownHistory('desk-hidden');
+    const recentTime = daysAgo(2);
+    const question = {
+      id: 'q-deploy',
+      header: 'Region',
+      question: 'Pick the rollout region',
+      multiSelect: false,
+      options: [{ label: 'East' }, { label: 'West' }],
+    };
+    history.hold(listed('th-native-hide', 'Region choice', { status: 'waiting', updatedAt: recentTime }), []);
+    history.asks('th-native-hide', 'req-native-1', [question]);
+
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow(true);
+    const localCard = d.store.listCards('open').find((c) => c.threadId === 'th-native-hide');
+    expect(localCard).toBeTruthy();
+
+    const oldResolvedAt = daysAgo(31);
+    d.store.updateCardStatus(localCard!.id, 'hidden', { resolutionNote: 'manual_hide', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET resolved_at = ?, updated_at = ? WHERE id = ?').run(oldResolvedAt, oldResolvedAt, localCard!.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+    await d.close();
+
+    // Connect the machine over the link (scoped ID, no prior ask mapping, local history reader unavailable).
+    const t3 = await anotherMachine('remote-desk-hidden', 'Desk');
+    const row = listed('th-native-hide', 'Region choice', {
+      status: 'waiting',
+      updatedAt: recentTime,
+      latestUserMessageAt: null,
+      latestUserAuthoredMessageAt: null,
+    });
+    t3.asks(row, [question], { id: 'req-native-1' });
+    const linked = await dusk(t3, d.dbPath);
+    await linked.shows('Region choice');
+    await later();
+    expect(linked.store.listCards('open').filter((c) => c.threadTitle === 'Region choice')).toEqual([]);
+    await linked.close();
+
+    // If multiSelect changes on the same native request, the changed question reopens over the link.
+    t3.asks({ ...row, updatedAt: daysAgo(1) }, [{ ...question, multiSelect: true }], { id: 'req-native-1' });
+    const changed = await dusk(t3, d.dbPath);
+    await vi.waitFor(() => expect(changed.store.listCards('open').filter((c) => c.threadTitle === 'Region choice')).toHaveLength(1), { timeout: 5000 });
+    await changed.close();
+  });
+
+  it('loads pruned marks only for scanned threads and removes pruned records when source history is deleted or a machine is removed', async () => {
+    const history = ownHistory();
+    const oldAskTime = daysAgo(40);
+    const oldResolvedAt = daysAgo(31);
+    const recentTime = daysAgo(2);
+
+    const activeMsg: Said = { ...said('act-msg-1', 'assistant', NEEDS('Confirm active release'), 1), createdAt: oldAskTime, updatedAt: oldAskTime };
+    history.hold(listed('th-active', 'Active release', { status: 'completed', updatedAt: recentTime }), [activeMsg]);
+    history.hold(listed('th-settled', 'Settled thread', { status: 'completed', updatedAt: oldAskTime, settledAt: oldResolvedAt }), []);
+    history.hold(listed('th-archived', 'Archived thread', { status: 'completed', updatedAt: oldAskTime }), []);
+    history.hold(listed('th-deleted-flag', 'Deleted flag thread', { status: 'completed', updatedAt: oldAskTime }), []);
+    history.change("UPDATE orchestration_v2_projection_threads SET archived_at = '2026-11-20T00:00:00.000Z' WHERE thread_id = 'th-archived'");
+    history.change("UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-11-20T00:00:00.000Z' WHERE thread_id = 'th-deleted-flag'");
+
+    const d = await dusk(null, database(), history.config);
+    // Seed pruned rows across active, settled, archived, soft-deleted, and completely absent threads.
+    for (const [tid, msgId, body] of [
+      ['th-active', 'act-msg-1', NEEDS('Confirm active release')],
+      ['th-settled', 'settled-msg-1', NEEDS('Old settled check')],
+      ['th-archived', 'arch-msg-1', NEEDS('Old archived check')],
+      ['th-deleted-flag', 'del-msg-1', NEEDS('Old deleted check')],
+      ['th-gone', 'gone-msg-1', NEEDS('Old vanished check')],
+    ] as const) {
+      const card = d.store.upsertCard(makeThreadCard({
+        fingerprint: `t3:${tid}:${msgId}`,
+        threadId: tid,
+        askMessageId: msgId,
+        askCreatedAt: oldAskTime,
+        summary: `Check ${tid}`,
+        body,
+      })).card;
+      d.store.updateCardStatus(card.id, 'done', { resolutionNote: 'manual_done', resolvedAt: oldResolvedAt });
+    }
+    d.store.db.prepare('UPDATE cards SET updated_at = ?').run(oldResolvedAt);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(5);
+
+    // Full-sync listClosedT3Asks() does not load pruned historical rows into memory.
+    expect(d.store.listClosedT3Asks()).toEqual([]);
+
+    const loadSpy = vi.spyOn(d.store, 'listPrunedClosedT3Asks');
+    await d.sync.syncNow(true);
+    // Only the scanned active thread was queried for pruned records (not settled/archived/deleted threads).
+    expect(loadSpy).toHaveBeenCalled();
+    expect(loadSpy.mock.calls.flatMap(([ids]) => [...ids])).toEqual(['th-active']);
+    expect(d.store.listCards('open').filter((c) => c.threadId === 'th-active')).toEqual([]);
+
+    // Permanently deleted threads (deleted_at set or absent from projection) are dropped, while active/settled/archived stay.
+    const remainingThreads = (d.store.db.prepare('SELECT thread_id FROM pruned_cards ORDER BY thread_id').all() as { thread_id: string }[])
+      .map((r) => r.thread_id);
+    expect(remainingThreads).toEqual(['th-active', 'th-archived', 'th-settled']);
+    await d.close();
+
+    // Removing a paired machine discards its scoped pruned_cards rows too.
+    const t3 = await anotherMachine('rem-machine', 'Studio box');
+    const pairedMsg: Said = { ...said('rem-msg-1', 'assistant', NEEDS('Approve icon set'), 1), createdAt: oldAskTime, updatedAt: oldAskTime };
+    t3.hold(listed('rem-th', 'Icon set', {
+      status: 'completed',
+      createdAt: oldAskTime,
+      latestRunStartedAt: oldAskTime,
+      latestRunCompletedAt: oldAskTime,
+      latestUserMessageAt: null,
+      latestUserAuthoredMessageAt: null,
+      updatedAt: recentTime,
+    }), [pairedMsg]);
+    const linked = await dusk(t3);
+    await vi.waitFor(() => expect(linked.store.listCards('open').filter((c) => c.threadTitle === 'Icon set')).toHaveLength(1), { timeout: 5000 });
+    const pairedCard = linked.store.listCards('open').find((c) => c.threadTitle === 'Icon set')!;
+    linked.store.updateCardStatus(pairedCard.id, 'done', { resolutionNote: 'manual_done', resolvedAt: oldResolvedAt });
+    linked.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, pairedCard.id);
+    expect(linked.store.pruneOldResolvedCards(30)).toBe(1);
+    expect(linked.store.db.prepare('SELECT COUNT(*) AS n FROM pruned_cards').get()).toEqual({ n: 1 });
+
+    const del = await linked.call('DELETE', `/environments/${encodeURIComponent(t3.id)}`);
+    expect(del.status).toBe(200);
+    expect(linked.store.db.prepare('SELECT COUNT(*) AS n FROM pruned_cards').get()).toEqual({ n: 0 });
+    await linked.close();
   });
 });

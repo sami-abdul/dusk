@@ -4331,6 +4331,29 @@ export async function findInactiveThreadIds(
   return { nonUser, agents, settled, settledAt };
 }
 
+/**
+ * Returns which of `threadIds` have been permanently deleted (either `deleted_at IS NOT NULL` or
+ * absent from `orchestration_v2_projection_threads`). Fails closed (returns empty) on read error or timeout.
+ */
+export async function findDeletedThreadIds(config: RuntimeConfig, threadIds: readonly string[]): Promise<Set<string>> {
+  const deleted = new Set<string>();
+  const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id)).sort();
+  for (let i = 0; i < validIds.length; i += 50) {
+    const chunk = validIds.slice(i, i + 50);
+    const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const res = await runT3Sql<{ thread_id: string; deleted_at: string | null }>(
+      config,
+      `SELECT thread_id, deleted_at FROM orchestration_v2_projection_threads WHERE thread_id IN (${idList})`
+    );
+    if (res.late || res.error) break;
+    const present = new Map(res.rows.map((r) => [r.thread_id, r.deleted_at]));
+    for (const id of chunk) {
+      if (!present.has(id) || present.get(id) != null) deleted.add(id);
+    }
+  }
+  return deleted;
+}
+
 export interface LatestHumanMessageInfo {
   messageId: string;
   createdAt: string;
@@ -4524,6 +4547,9 @@ export interface LocallyClosedCardMeta {
   askMessageId?: string | null;
   resolvedAt: string | null;
   resolutionNote: string | null;
+  isPruned?: boolean;
+  isReport?: boolean;
+  bodyHash?: string;
 }
 
 export interface CollectFromT3Options {
@@ -4532,6 +4558,12 @@ export interface CollectFromT3Options {
   locallyClosedAskKeys?: ReadonlySet<string>;
   /** Optional metadata for locally-closed cards so fresh re-asked episodes still reopen cleanly. */
   locallyClosedCardsByFingerprint?: ReadonlyMap<string, LocallyClosedCardMeta>;
+  /** Loads pruned closed-card marks and metadata strictly for the threads scanned on this pass. */
+  prunedClosedForThreads?: (threadIds: readonly string[]) => {
+    locallyClosedAskKeys: ReadonlySet<string>;
+    locallyClosedCardsByFingerprint: ReadonlyMap<string, LocallyClosedCardMeta>;
+    cardMarksByThread: ReadonlyMap<string, readonly CardMark[]>;
+  };
   /** Whether a draft is already dealt with in Comms, so that it opens no closed card again. */
   isDraftClosed?: (draftId: unknown) => boolean;
   /** The rules of the person that are active. A question that one hides does not count for the row of its thread. */
@@ -8620,6 +8652,7 @@ async function readT3History(
   }
   const draftsUnread = await readLongDrafts(config, [...msgsByThread.values()].flat());
   if (draftsUnread) coverage.draftsUnread = draftsUnread;
+  const prunedClosed = options?.prunedClosedForThreads?.(activeThreads.map((th) => th.thread_id));
 
   const readThread = async (th: RawThreadRow, threadMsgs: RawCollectedMsgRow[]): Promise<void> => {
     let payload: Record<string, unknown> = {};
@@ -8683,9 +8716,14 @@ async function readT3History(
     const openAgain = new Set(apart.flatMap(({ reach, message_id: id }) => (reach === 'never' ? options?.answers?.gone(th.thread_id, id) ?? [] : [])));
     options?.answers?.reached(th.thread_id, [...threadMsgs, ...apart].flatMap(({ role, reach, message_id: id }) => (role === 'user' && reach !== 'never' ? [id] : [])));
     const nameDrafts = draftNames(th.thread_id, options?.storedDrafts);
+    const liveMarks = options?.cardMarksByThread?.get(th.thread_id) ?? [];
+    const prunedMarks = prunedClosed?.cardMarksByThread.get(th.thread_id) ?? [];
+    const combinedMarks = prunedMarks.length ? [...liveMarks, ...prunedMarks] : liveMarks;
     const reading = {
       doneRuleFrom,
-      cardMarks: options?.cardMarksByThread?.get(th.thread_id)?.filter(({ open, askMessageId }) => open || !openAgain.has(askMessageId ?? '')),
+      cardMarks: combinedMarks.length
+        ? combinedMarks.filter(({ open, askMessageId }) => open || !openAgain.has(askMessageId ?? ''))
+        : undefined,
       laterCards: options?.laterCardsByThread?.get(th.thread_id),
       metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
       answers: options?.answers,
@@ -8815,12 +8853,25 @@ async function readT3History(
     // unless a fresher re-asked episode should reopen a done card).
     const filedAs = new Map(openCandidates.map((card) => [card, options?.filedAs?.(card) ?? card.fingerprint]));
     const isLocallyClosedCandidate = (card: (typeof openCandidates)[number]): boolean => {
-      const meta = options?.locallyClosedCardsByFingerprint?.get(filedAs.get(card)!);
+      const key = filedAs.get(card)!;
+      const meta = options?.locallyClosedCardsByFingerprint?.get(key) ?? prunedClosed?.locallyClosedCardsByFingerprint.get(key);
       if (meta) {
-        if (meta.status === 'hidden' || meta.status === 'snoozed') return true;
-        if (meta.resolutionNote === 'settled_in_t3') return false;
         const inputAskMs = Date.parse(card.askCreatedAt);
         const existingAskMs = Date.parse(meta.askCreatedAt);
+        const sameAskMessage = card.askMessageId === (meta.askMessageId ?? null);
+        const sameBody = !meta.bodyHash || crypto.createHash('sha256').update(card.body).digest('hex') === meta.bodyHash;
+        const hasNewPendingDraft =
+          Boolean(card.metadata.draftId) &&
+          draftIdsOf(card.metadata).some((id) => !options?.isDraftClosed?.(id)) &&
+          Boolean(card.askMessageId) &&
+          ((!sameAskMessage && Number.isFinite(inputAskMs) && Number.isFinite(existingAskMs) && inputAskMs > existingAskMs) ||
+            (sameAskMessage && !sameBody));
+        if (meta.isPruned) {
+          if (meta.isReport && (!sameAskMessage || !sameBody)) return false;
+          if (hasNewPendingDraft) return false;
+        }
+        if (meta.status === 'hidden' || meta.status === 'snoozed') return true;
+        if (meta.resolutionNote === 'settled_in_t3') return false;
         const resolvedMs = meta.resolvedAt ? Date.parse(meta.resolvedAt) : NaN;
         // The same rule as in `upsertCard`: a later draft that still waits is an ask of its own.
         const isFreshEpisode =
@@ -8835,7 +8886,7 @@ async function readT3History(
               (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
         return !isFreshEpisode;
       }
-      return Boolean(options?.locallyClosedAskKeys?.has(filedAs.get(card)!));
+      return Boolean(options?.locallyClosedAskKeys?.has(key) || prunedClosed?.locallyClosedAskKeys.has(key));
     };
 
     const activeOpenCandidates = openCandidates.filter((card) => {
