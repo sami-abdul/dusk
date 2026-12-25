@@ -166,22 +166,216 @@ export const safeWords = (text: string, isPasswordAsked = false) => withoutPassw
 /** Whether nothing that may be a password has to be left out of these words. */
 export const saysAll = (text: string) => !safeWords(text).includes(LEFT_OUT);
 
-/** Where one part of what somebody says ends and the next begins. */
-const BETWEEN = /(\s*[,()]\s*|\s-\s|[.!;]+\s)/;
 const OTHER_SECRETS = wordsOf('pin otp code token secret key');
-/** Plain words that are an answer by themselves. A bare yes is none here: it may be about the password. */
-const ANSWERS = wordsOf('skip stop done fertig');
+/** Finite verbs that make a password clause an independent statement ("the password is [left out]", "das Passwort habe ich nicht [left out]"). */
+const STATEMENT_VERBS = wordsOf("is are was were isn't aren't wasn't weren't has have had haven't hasn't hadn't don't doesn't didn't " +
+  'ist sind war waren hat habe haben lautet heißt es son fue está están est sont');
+/** Words allowed inside an independent password statement besides the secret name, a statement verb and `[left out]`. */
+const PASSWORD_CLAUSE_WORDS = wordsOf('a an the my our your his her their its this these it i we you he she they me us ' +
+  'not no still already anymore here there at in on and & und ' +
+  'der die das den dem ein eine mein meine unser unsere dein ihr es ich wir du sie nicht kein keine noch schon mehr da im am auf ' +
+  'el la los las mi tu su aún todavía aquí allí le les mon ton son ne pas encore ici là');
+const LEADING_COORDINATOR = wordsOf('and & und');
+/** Subordinators and dependent lead-ins that tie a clause to the password statement next to it. */
+const SUBORDINATOR = wordsOf('if when unless until before after while once because since provided assuming given whether although though whereas whenever wherever as ' +
+  'wenn falls weil sobald solange bis bevor nachdem ob obwohl si cuando porque mientras hasta antes después aunque');
+const DEPENDENT_END = wordsOf('if when unless until before after while once because since provided assuming given whether that although though whereas whenever wherever as ' +
+  'only but or so then without with for pending except save ' +
+  'wenn falls weil sobald solange bis bevor nachdem ob dass obwohl aber oder nur ohne mit für außer ' +
+  'si cuando porque mientras hasta antes después aunque salvo sin pero o');
+/** Words that make a following clause hang on a password statement before it ("the password is [left out], so publish it"). */
+const CONSEQUENTIAL_START = wordsOf('so then therefore thus hence accordingly consequently otherwise else ' +
+  'dann deshalb daher darum sonst andernfalls entonces sino');
+/** Bare assent, refusal, politeness and filler words that never form an explicit answer beside a password clause. */
+const BARE_ASSENT_OR_FILLER = wordsOf('yes yep yup yeah yea ya yah aye y ok okay okey k kk okidoki sure fine alright aight right correct agreed approved confirmed ' +
+  'good great cool perfect exactly indeed absolutely definitely certainly affirmative ' +
+  'no nope nah naw nay n not none never negative ' +
+  'ja jup jop jo jawohl klar genau passt stimmt richtig einverstanden gut super nein nee ne nö noe nicht kein keine ' +
+  "si sí claro vale bueno oui ouais bien parfait non d'accord " +
+  'please pls plz thanks thank thx ty cheers bitte danke gracias merci well so and or but also too just really very actually honestly even still yet now then here there ' +
+  'oh ah uh um hm hmm hey hi hello hallo a an the my our your his her their its this that these those it i we you he she they me us him them ' +
+  'be am is are was were been have has had do does did will would shall should can could may might must ' +
+  "i'm it's that's we're you're don't doesn't didn't won't can't cannot isn't aren't wasn't weren't haven't hasn't hadn't let's " +
+  'of to for in on at by with from as thing things sounds looks all both ' +
+  'der die das den dem ein eine mein meine unser unsere dein ihr es ich wir du sie ist sind war wird hat habe und oder aber auch noch schon jetzt nun mal halt doch');
+
 const isWord = (one: string) => /[\p{L}\p{N}]/u.test(one);
-/** Whether a part of a sentence speaks of a password alone, as "the password is [left out]". Nobody knows what it says, and the parts beside it stand without it. */
-const isOnPassword = (part: string) => part.includes(LEFT_OUT) &&
-  part.replaceAll(LEFT_OUT, '').split(' ').every((one) => PASSWORD.test(one) || !isWord(one) || PLAIN.has(bare(one)) || OTHER_SECRETS.has(bare(one)));
-const saysMore = (part: string) => part.split(' ').some((one) => isWord(one) && (!PLAIN.has(bare(one)) || ANSWERS.has(bare(one))));
-/** A quote without such parts at its ends. A plan copies more than it needs at times. */
-function besidePassword(quote: string): string {
-  const parts = quote.split(BETWEEN);
-  while (parts.length > 1 && isOnPassword(parts[0])) parts.splice(0, 2);
-  while (parts.length > 1 && isOnPassword(parts.at(-1)!)) parts.splice(-2);
-  return parts.join('');
+const isSecretWord = (one: string) => PASSWORD.test(one) || OTHER_SECRETS.has(bare(one));
+/** Whether words carry an explicit choice or instruction rather than bare assent, refusal or filler. */
+const hasOwnAnswer = (part: string) => part.split(' ').some((one) => isWord(one) && !BARE_ASSENT_OR_FILLER.has(bare(one)));
+
+/**
+ * Whether a clause is an independent password statement, such as "the password is [left out]" or "password: [left out]".
+ * Requires exactly one `[left out]`, a secret name, a finite statement verb or assignment (`:` / `=`), no verb-initial inversion,
+ * and no extra content words that could hide a condition.
+ */
+function isPasswordClause(part: string): boolean {
+  if (part.split(LEFT_OUT).length !== 2) return false;
+  const raw = part.replaceAll(LEFT_OUT, ' \0 ').trim().split(/\s+/).filter(Boolean);
+  const firstToken = raw.find((token) => token === '\0' || (isWord(token) && !LEADING_COORDINATOR.has(bare(token))));
+  if (!firstToken || (firstToken !== '\0' && STATEMENT_VERBS.has(bare(firstToken)))) return false;
+  const tokens = part.replaceAll(LEFT_OUT, ' ').trim().split(/\s+/).filter(Boolean);
+  let hasSecret = false;
+  let hasStatement = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    const word = bare(token);
+    if (!isWord(token)) {
+      if ((token === ':' || token === '=') && i > 0 && isSecretWord(tokens[i - 1])) hasStatement = true;
+      continue;
+    }
+    if (isSecretWord(token)) {
+      hasSecret = true;
+      if (/[:=]/.test(token)) hasStatement = true;
+      continue;
+    }
+    if (STATEMENT_VERBS.has(word)) {
+      hasStatement = true;
+      continue;
+    }
+    if (!PASSWORD_CLAUSE_WORDS.has(word)) return false;
+  }
+  return hasSecret && hasStatement;
+}
+
+interface Span { start: number; end: number }
+
+const trimSpan = (text: string, start: number, end: number): Span | null => {
+  while (start < end && /\s/.test(text[start])) start += 1;
+  while (end > start && /\s/.test(text[end - 1])) end -= 1;
+  return end > start ? { start, end } : null;
+};
+
+/** First and last bare words of a clause, looking inside parens so "publish it (only if)" catches "if". */
+function edgeWords(clause: string): { first: string; last: string } {
+  const words = clause.replace(/[()]/g, ' ').trim().split(/\s+/).map(bare).filter(Boolean);
+  return { first: words[0] ?? '', last: words.at(-1) ?? '' };
+}
+
+/** Splits a sentence on top-level clause boundaries (`,` and ` - `), never splitting inside `(...)`. */
+function topLevelClauses(sentence: string): Span[] {
+  const spans: Span[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < sentence.length; i += 1) {
+    const ch = sentence[i];
+    if (ch === '(') { depth += 1; continue; }
+    if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth > 0) continue;
+    const sep = ch === ',' ? 1 : sentence.startsWith(' - ', i) ? 3 : 0;
+    if (sep) {
+      const span = trimSpan(sentence, start, i);
+      if (span) spans.push(span);
+      start = i + sep;
+      i += sep - 1;
+    }
+  }
+  const tail = trimSpan(sentence, start, sentence.length);
+  if (tail) spans.push(tail);
+  return spans;
+}
+
+/** Strips a standalone parenthetical password statement such as "take the blue one (the pin is [left out])" from one clause. */
+function stripParenPassword(sentence: string, span: Span): { before: Span | null; dropped: Span; after: Span | null } | null {
+  const clause = sentence.slice(span.start, span.end);
+  const open = clause.indexOf('(');
+  if (open < 0) return null;
+  const close = clause.indexOf(')', open + 1);
+  // `safeWords` may eat a trailing `)` right behind a redacted secret.
+  const inside = close >= 0 ? clause.slice(open + 1, close) : clause.slice(open + 1);
+  const tail = close >= 0 ? clause.slice(close + 1) : '';
+  if (clause.slice(0, open).includes(LEFT_OUT) || tail.includes(LEFT_OUT) || inside.includes('(') || !isPasswordClause(inside)) return null;
+  const before = trimSpan(sentence, span.start, span.start + open);
+  const after = close >= 0 ? trimSpan(sentence, span.start + close + 1, span.end) : null;
+  const dropped = { start: span.start + open, end: close >= 0 ? span.start + close + 1 : span.end };
+  return { before, dropped, after };
+}
+
+/**
+ * The spans of a sentence that stand cleanly apart from independent password statements, or null if `[left out]`
+ * appears inside a condition, a dependent clause, or anything other than an independent password statement.
+ */
+function keptOutsidePassword(sentence: string): Span[] | null {
+  const entries: { span: Span; kept: boolean }[] = [];
+  let firstDropped = -1;
+  let lastDropped = -1;
+  for (const span of topLevelClauses(sentence)) {
+    const text = sentence.slice(span.start, span.end);
+    if (!text.includes(LEFT_OUT)) {
+      entries.push({ span, kept: true });
+      continue;
+    }
+    if (isPasswordClause(text)) {
+      if (firstDropped < 0) firstDropped = entries.length;
+      lastDropped = entries.length;
+      entries.push({ span, kept: false });
+      continue;
+    }
+    const paren = stripParenPassword(sentence, span);
+    if (!paren) return null;
+    if (paren.before) entries.push({ span: paren.before, kept: true });
+    if (firstDropped < 0) firstDropped = entries.length;
+    lastDropped = entries.length;
+    entries.push({ span: paren.dropped, kept: false });
+    if (paren.after) entries.push({ span: paren.after, kept: true });
+  }
+  if (firstDropped < 0) return null;
+  for (let i = 0; i < entries.length; i += 1) {
+    if (!entries[i].kept) continue;
+    const { first, last } = edgeWords(sentence.slice(entries[i].span.start, entries[i].span.end));
+    if (i < lastDropped && (DEPENDENT_END.has(last) || SUBORDINATOR.has(first))) return null;
+    if (i > firstDropped && CONSEQUENTIAL_START.has(first)) return null;
+  }
+  const merged: Span[] = [];
+  let run: Span | null = null;
+  for (const entry of entries) {
+    if (!entry.kept) { run = null; continue; }
+    if (run) run.end = entry.span.end;
+    else { run = { ...entry.span }; merged.push(run); }
+  }
+  return merged.length > 0 ? merged : null;
+}
+
+/**
+ * Trims an occurrence of a quote that includes `[left out]` down to the single kept answer span inside that same occurrence,
+ * or null if anything other than independent password statements would have to be discarded.
+ */
+function trimWithinMatch(slice: string): Span | null {
+  if (/[?\u061f]/.test(slice)) return null;
+  const kept: Span[] = [];
+  let droppedAny = false;
+  let run: Span | null = null;
+  let start = 0;
+  const segs: Span[] = [];
+  for (const match of slice.matchAll(/[.!;\n]+/g)) {
+    const span = trimSpan(slice, start, match.index!);
+    if (span) segs.push(span);
+    start = match.index! + match[0].length;
+  }
+  const tail = trimSpan(slice, start, slice.length);
+  if (tail) segs.push(tail);
+  const pushKept = (span: Span) => {
+    if (run) run.end = span.end;
+    else { run = { ...span }; kept.push(run); }
+  };
+  for (const seg of segs) {
+    const text = slice.slice(seg.start, seg.end);
+    if (!text.includes(LEFT_OUT)) {
+      pushKept(seg);
+      continue;
+    }
+    droppedAny = true;
+    if (isPasswordClause(text)) { run = null; continue; }
+    const parts = keptOutsidePassword(text);
+    if (!parts) return null;
+    for (const part of parts) {
+      const shifted = { start: seg.start + part.start, end: seg.start + part.end };
+      if (part.start > 0) run = null;
+      pushKept(shifted);
+      if (part.end < text.length) run = null;
+    }
+  }
+  return droppedAny && kept.length === 1 ? kept[0] : null;
 }
 
 /** Whether one of these asks wants a password. */
@@ -350,30 +544,49 @@ const NUMBER_ALONE = /^\W{0,3}(\d{1,3})[*_]{0,3} ?[.):]?[*_]{0,3}$/;
  */
 function settledBy(quote: string, words: string, number: number, numbers: ReadonlySet<number>): string | null {
   const whole = even(quote).toLowerCase();
-  const part = besidePassword(whole);
-  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(part) || part.includes(LEFT_OUT) || (part !== whole && !saysMore(part))) return null;
+  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(whole)) return null;
   const text = withoutQuotes(words).split('\n').map(even).filter(Boolean).join('\n');
   const all = text.toLowerCase().replace(/\n/g, ' ');
   // Few letters have a small form of another length, and then the places in the two texts differ.
   if (all.length !== text.length) return null;
   const lines = text.split('\n');
+  const ownNumber = new RegExp(`(?<!\\d)${number}(?!\\d)`);
+  const fitsLine = (pos: number) => {
+    const line = text.slice(0, pos).split('\n').length - 1;
+    const other = Number((NUMBERED.exec(lines[line]) ?? NUMBER_ALONE.exec(lines[line - 1] ?? ''))?.[1] ?? number);
+    return other === number || !numbers.has(other) || ownNumber.test(lines[line]);
+  };
   // "Yes, what does it cost?" is one question.
   const mark = /[.!;\n?\u061f]/g;
-  for (let at = all.indexOf(part); at >= 0; at = all.indexOf(part, at + 1)) {
-    const to = at + part.length;
-    if ((isLetter(part[0]) && isLetter(all[at - 1])) || (isLetter(part.at(-1)) && isLetter(all[to]))) continue;
-    mark.lastIndex = to - 1;
+  for (let at = all.indexOf(whole); at >= 0; at = all.indexOf(whole, at + 1)) {
+    const to = at + whole.length;
+    if ((isLetter(whole[0]) && isLetter(all[at - 1])) || (isLetter(whole.at(-1)) && isLetter(all[to]))) continue;
+    let subAt = at;
+    let subTo = to;
+    if (whole.includes(LEFT_OUT)) {
+      const trimmed = trimWithinMatch(all.slice(at, to));
+      if (!trimmed) continue;
+      subAt = at + trimmed.start;
+      subTo = at + trimmed.end;
+      if (!hasOwnAnswer(all.slice(subAt, subTo))) continue;
+    }
+    const part = all.slice(subAt, subTo);
+    if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(part) || part.includes(LEFT_OUT)) continue;
+    mark.lastIndex = subTo - 1;
     const stop = mark.exec(text);
     if (/[?\u061f]/.test(stop?.[0] ?? '')) continue;
-    const sentence = text.slice(0, at).split(/[.!;\n?\u061f]/).at(-1)! + text.slice(at, stop?.index);
+    const beforeStop = text.slice(0, subAt);
+    const sentStart = Math.max(beforeStop.lastIndexOf('.'), beforeStop.lastIndexOf('!'), beforeStop.lastIndexOf(';'),
+      beforeStop.lastIndexOf('\n'), beforeStop.lastIndexOf('?'), beforeStop.lastIndexOf('\u061f')) + 1;
+    const sentEnd = stop?.index ?? text.length;
+    const sentence = text.slice(sentStart, sentEnd);
     if (sentence.includes(LEFT_OUT)) {
-      const beside = sentence.split(BETWEEN).filter((one) => !isOnPassword(one)).join('').toLowerCase();
-      if (beside.includes(LEFT_OUT) || !beside.includes(part.replace(/[.!;]+$/, '')) || !saysMore(part)) continue;
+      const kept = keptOutsidePassword(sentence.toLowerCase());
+      const trimmedLen = part.replace(/[.!;]+$/, '').length;
+      if (!kept || !hasOwnAnswer(part) || !kept.some(({ start, end }) => subAt - sentStart >= start && subAt - sentStart + trimmedLen <= end)) continue;
     }
-    const line = text.slice(0, at).split('\n').length - 1;
-    const other = Number((NUMBERED.exec(lines[line]) ?? NUMBER_ALONE.exec(lines[line - 1] ?? ''))?.[1] ?? number);
-    if (other !== number && numbers.has(other) && !new RegExp(`(?<!\\d)${number}(?!\\d)`).test(lines[line])) continue;
-    return text.slice(at, to).replace(/\n/g, ' ');
+    if (!fitsLine(at) || !fitsLine(subAt)) continue;
+    return text.slice(subAt, subTo).replace(/\n/g, ' ');
   }
   return null;
 }

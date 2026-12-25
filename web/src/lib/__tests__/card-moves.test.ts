@@ -608,6 +608,45 @@ describe('a card that the words of the person closed', () => {
     expect(notices()[0]).toBe('Your answers settled 2 questions | Undo');
   });
 
+  it('opens the separate card on Undo when a newer ask stands in the due card or the due card is no longer open', async () => {
+    const { now, words } = closed('ask-a', 'the blue one');
+    const dusk = serve(card('due'), card('ask-b'), now);
+    // Newer ask-b now stands in the due card, so reopening ask-a returns ask-a as a separate top-level card.
+    dusk.askIn.set('due', 'ask-b');
+    sayAnswered([{ card: { ...card('ask-a'), id: 'due' }, now, words }], show);
+    await press();
+    expect(dusk.card('ask-a').status).toBe('open');
+    expect(opened).toHaveBeenCalledExactlyOnceWith('ask-a');
+    expect(extractCardToastData(toast.toasts()[0].data)).toMatchObject({ cardId: 'ask-a', cardTitle: 'Pick a colour for ask-a' });
+
+    // Same when the due card itself was closed or snoozed before Undo.
+    opened.mockClear();
+    const closedDue = card('due-2', { status: 'done', resolvedAt: '2026-12-24T05:00:00.000Z' });
+    const ask2 = closed('ask-c', 'yes');
+    serve(closedDue, ask2.now);
+    sayAnswered([{ card: { ...card('ask-c'), id: 'due-2' }, now: ask2.now, words: ask2.words }], show);
+    await press();
+    expect(opened).toHaveBeenCalledExactlyOnceWith('ask-c');
+  });
+
+  it('uses a neutral notice with Undo when a reading closes a question or card without personal words', async () => {
+    const readAsk = card('ask', { status: 'done', resolvedAt: '2026-12-24T05:00:00.000Z', resolutionNote: 'agent_wrote: The branch is merged.' });
+    const dusk = serve(card('due'), readAsk);
+    dusk.askIn.set('due', 'ask');
+    sayAnswered([{ card: { ...card('ask'), id: 'due' }, now: readAsk, words: null }], show);
+    expect(notices()).toEqual(['This question closed | Pick a colour for ask | The agent wrote “The branch is merged.” | Undo']);
+    await press();
+    expect(dusk.card('ask').status).toBe('open');
+    expect(opened).toHaveBeenCalledExactlyOnceWith('due');
+
+    const readCard = card('a', { status: 'done', resolvedAt: '2026-12-24T05:00:00.000Z', resolutionNote: 'no_operator_action_needed' });
+    serve(readCard);
+    sayAnswered([{ card: card('a'), now: readCard, words: null }], show);
+    expect(notices()[0]).toBe('This card closed | Pick a colour for a | It needed nothing from you. | Undo');
+    sayAnswered([{ card: { ...card('ask'), id: 'due' }, now: readAsk, words: null }, closed('b', 'yes')], show);
+    expect(notices()[0]).toBe('2 questions closed | Undo');
+  });
+
   it('comes back with the key Z too, together with others that closed at once', async () => {
     const both = [closed('a', 'yes to both'), closed('b', 'yes to both')];
     const dusk = serve(...both.map(({ now }) => now));

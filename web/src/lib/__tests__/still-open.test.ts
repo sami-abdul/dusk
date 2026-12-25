@@ -52,12 +52,12 @@ describe('a card that the words of the person closed', () => {
 });
 
 describe('a card that closed because nothing on it waits any more', () => {
-  it('stays open for who is at it, and leaves without a notice', () => {
+  it('stays open for who is at it, and leaves with a neutral notice', () => {
     const stop = watchCard('card-1', () => true);
     expect(withOpenOnes(state(open), state(settled)).cards[0].status).toBe('open');
     stop();
     expect(withOpenOnes(state(open), state(settled)).cards[0].status).toBe('done');
-    expect(answeredSince(state(open), state(settled), new Set(['card-1']))).toEqual([]);
+    expect(answeredSince(state(open), state(settled), new Set(['card-1']))).toEqual([{ card: open, now: settled, words: null }]);
   });
 });
 
@@ -114,7 +114,7 @@ describe('what an agent asks in the card that it works on', () => {
     expect(asks(withOpenOnes(page(), page(undefined, answered)))).toBeUndefined();
   });
 
-  it('stays open when nothing waits any more, and leaves without a notice', () => {
+  it('stays open when nothing waits any more, and leaves with a neutral notice', () => {
     const readClosed = { ...settled, id: 'card-ask', askCreatedAt: ask.askCreatedAt } as InboxCard;
     stop = watchCard('card-due', () => true);
     const now = page(undefined, readClosed);
@@ -122,7 +122,58 @@ describe('what an agent asks in the card that it works on', () => {
     expect(asks(shown)).toBe('card-ask');
     stop();
     expect(withOpenOnes(shown, now)).toBe(now);
-    expect(answeredSince(shown, now, new Set(['card-due']))).toEqual([]);
+    expect(answeredSince(shown, now, new Set(['card-due']))).toEqual([
+      { card: { ...readClosed, status: 'open', resolvedAt: null, resolutionNote: null, id: 'card-due' }, now: readClosed, words: null },
+    ]);
+  });
+
+  it('keeps an older open question visible in Open while holding a newer closed one, and notices if that older one closes too', () => {
+    const older = { ...open, id: 'card-older', askCreatedAt: '2026-12-24T09:00:00.000Z' } as InboxCard;
+    const olderClosed = { ...closed, id: 'card-older', askCreatedAt: older.askCreatedAt } as InboxCard;
+    let here = true;
+    stop = watchCard('card-due', () => here);
+    // Before: due shows newer `ask` and `older` stands open separately. Words close `ask`, so server folds `older` into `due`.
+    const before = page(ask, older);
+    const foldedNow = page(older, answered);
+    const shown1 = withOpenOnes(before, foldedNow);
+    expect(asks(shown1)).toBe('card-ask');
+    expect(shown1.cards.find(({ id }) => id === 'card-older')).toEqual(older);
+    // While `ask` stays held, words close `older` too.
+    const bothClosedNow = page(undefined, answered, olderClosed);
+    const shown2 = withOpenOnes(shown1, bothClosedNow);
+    expect(asks(shown2)).toBe('card-ask');
+    expect(answeredSince(shown1, shown2, new Set(['card-due']))).toEqual([{ card: older, now: olderClosed, words: 'accept on all' }]);
+    // When the hold ends, `ask` gets its notice too.
+    here = false;
+    const finalNow = withOpenOnes(shown2, bothClosedNow);
+    expect(asks(finalNow)).toBeUndefined();
+    expect(answeredSince(shown2, finalNow, new Set(['card-due']))).toEqual([
+      { card: { ...answered, status: 'open', resolvedAt: null, resolutionNote: null, id: 'card-due' }, now: answered, words: 'accept on all' },
+    ]);
+  });
+
+  it('keeps a held question and its notice even when it falls out of the 60 closed cards or comes from a hidden group', () => {
+    let here = true;
+    stop = watchCard('card-due', () => here);
+    // First closed snapshot from a hidden group: absent from `now.cards`, carried on `request.closedAsk`.
+    const hiddenNow = {
+      syncedAt: AT,
+      cards: [{ ...open, id: 'card-due', request: { state: 'working', ask: undefined, closedAsk: answered } }],
+    } as unknown as DashboardSnapshot;
+    const shown1 = withOpenOnes(page(ask), hiddenNow);
+    expect(asks(shown1)).toBe('card-ask');
+    // Later snapshot: 60 other cards closed, so `answered` is absent from both `now.cards` and `request.closedAsk`.
+    const evictedNow = page(undefined);
+    const shown2 = withOpenOnes(shown1, evictedNow);
+    expect(asks(shown2)).toBe('card-ask');
+    // Leaving still produces the notice with Undo.
+    here = false;
+    expect(withOpenOnes(shown2, evictedNow)).toBe(evictedNow);
+    expect(answeredSince(shown2, evictedNow, new Set(['card-due']))).toEqual([
+      { card: { ...answered, status: 'open', resolvedAt: null, resolutionNote: null, id: 'card-due' }, now: answered, words: 'accept on all' },
+    ]);
+    // Without a hold, a hidden-group closure on `request.closedAsk` still notifies immediately.
+    expect(answeredSince(page(ask), hiddenNow, new Set())).toEqual([{ card: { ...ask, id: 'card-due' }, now: answered, words: 'accept on all' }]);
   });
 });
 
@@ -177,7 +228,7 @@ describe('a page with that card open', () => {
     await act(async () => unlessKept('card-1', press));
     expect(press).toHaveBeenCalledTimes(1);
     expect(now!.status).toBe('done');
-    expect(sayAnswered).toHaveBeenCalledTimes(1);
+    expect(sayAnswered).toHaveBeenCalledTimes(2);
     await act(async () => root.unmount());
   });
 

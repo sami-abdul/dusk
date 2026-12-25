@@ -157,7 +157,8 @@ describe('The answer of a plan', () => {
     for (const [words, part] of [['go on without the old orders, the password is lost', 'go on without the old orders'], ['The password is gone, skip it', 'skip it'],
       ['Das Passwort habe ich nicht mehr, mach ohne die Bestellungen weiter', 'mach ohne die Bestellungen weiter'], ['take the blue one (the pin is hunter)', 'take the blue one'],
       ['send it - my password is still hunter', 'send it'], ['Password: hunter, take the blue one', 'take the blue one'],
-      ['Take the blue one. The password is hunter.', 'Take the blue one'], ['the password is hunter! take the blue one', 'take the blue one']]) {
+      ['Take the blue one. The password is hunter.', 'Take the blue one'], ['the password is hunter! take the blue one', 'take the blue one'],
+      ['accept all defaults, the password is lost', 'accept all defaults'], ['use the default, the password is lost', 'use the default']]) {
       expect(safeWords(words)).toContain('[left out]');
       expect([words, settled(words, { 1: part })]).toEqual([words, { 1: part }]);
       // A plan copies more than it needs at times.
@@ -165,12 +166,23 @@ describe('The answer of a plan', () => {
     }
     expect(settled('Skip it, the password is gone.', { 1: 'skip it, the password is [left out].' })).toEqual({ 1: 'Skip it' });
     expect(settled('Yes. The password is gone.', { 1: 'yes. the password is [left out].' })).toEqual({});
-    // What hangs on the word that was left out, and a bare yes, which may be about it.
-    for (const [words, part] of [['when the password is gone, publish it', 'publish it'], ['publish it, but only if the password is gone', 'publish it'], ['tell Dana that the password is hunter, publish it', 'publish it'],
-      ['yes please, the password is hunter', 'yes please'], ['ok, my pin is hunter', 'ok'], ['send it, the password is gone', 'send it, the password is']]) {
+    // What hangs on the word that was left out, non-independent password fragments, and bare assent/refusal.
+    for (const [words, part] of [['when the password is gone, publish it', 'publish it'], ['publish it, but only if the password is gone', 'publish it'],
+      ['tell Dana that the password is hunter, publish it', 'publish it'], ['Publish it, password permitting', 'Publish it'],
+      ['Publish it when (and only when) the password is gone', 'Publish it'], ['If, by chance, the password is lost, publish it', 'publish it'],
+      ['Publish it, as the password is lost', 'Publish it'], ['The password is lost, so publish it', 'publish it'],
+      ['Publish it, the password is lost unless Dana confirms', 'Publish it'], ['Publish it if (the password is gone)', 'Publish it'],
+      ['yes please, the password is hunter', 'yes please'], ['ok, my pin is hunter', 'ok'],
+      ['Yup, the password is lost', 'Yup'], ['Nah, the password is lost', 'Nah'],
+      ['Sounds good, the password is lost', 'Sounds good'], ["It's fine, the password is lost", "It's fine"]]) {
       expect(safeWords(words)).toContain('[left out]');
       expect([words, settled(words, { 1: part })]).toEqual([words, {}]);
+      expect([words, settled(words, { 1: safeWords(words) })]).toEqual([words, {}]);
     }
+    expect(settled('send it, the password is gone', { 1: 'send it, the password is' })).toEqual({});
+    // A trimmed quote must stay inside the same unquoted occurrence and item line.
+    expect(settled('> Publish it, the password is lost\nI have not decided whether to publish it', { 1: 'Publish it, the password is [left out]' })).toEqual({});
+    expect(settled('1. Publish it, the password is lost\n2. I have not decided whether to publish it', { 2: 'Publish it, the password is [left out]' })).toEqual({});
   });
 
   it('settles nothing with a sentence that asks something', () => {

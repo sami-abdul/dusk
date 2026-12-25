@@ -28,7 +28,7 @@ What the agent wrote SHALL NOT decide what the person's words settle, and what t
 ## ADDED Requirements
 
 ### Requirement: What the Agent of a Card Asks
-What an agent asks in the card that it works on, such as a card of due tasks, SHALL be read, stay and go like a card of its own. While the person is still busy with the card, a question that their words have settled SHALL stay in it. After that it SHALL go with a notice that shows these words, and the card SHALL stay. Undo SHALL open the question again in its card.
+What an agent asks in the card that it works on, such as a card of due tasks, SHALL be read, stay and go like a card of its own, including when it belongs to a hidden group or falls behind 60 newer closed cards. While the person is still busy with the card, a question that a plan has closed SHALL stay in it, and any older open question of the same thread SHALL stay visible in Open under its own card. After that it SHALL go with a notice (showing the person's words, or a neutral notice when a reading closed it without personal words), and the card SHALL stay. Undo SHALL open whichever card displays the question again.
 
 When the agent asks something newer meanwhile, that SHALL take its place at once. Done, Snooze, Hide and Priority SHALL act on the card, whether the question stays or not.
 
