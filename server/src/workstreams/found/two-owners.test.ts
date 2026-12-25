@@ -194,10 +194,15 @@ describe('an answer that takes things out of a row', () => {
       board: [...board, row('plane:planeProjects', 'Door agents', null, [['DA-1', 'Open the door']], own ? 'fabrikam' : 'work')],
     };
   };
+  /** The row in the question that holds a given thread title (works with or without a settings file, where both groups can have a "Security"). */
+  const rowWith = (ids: Ids, title: string) => ids.sent.list.find((one) => Object.values(one.threads ?? {}).includes(title))!;
   /** An answer with more in these two entries. The doors are in one of them or nowhere. */
-  const giving = (theirs: (ids: Ids) => string[], own: (ids: Ids) => string[]) => (ids: Ids) => but(ids, [
-    { name: 'Security', group: groupOf(ids, 'Security'), has: [ids.row('Security'), ...theirs(ids)] }, { name: 'Launch security', group: groupOf(ids, 'Launch security'), has: [ids.row('Launch security'), ...own(ids)] },
-  ], [], ['Door agents']);
+  const giving = (theirs: (ids: Ids) => string[], own: (ids: Ids) => string[]) => (ids: Ids) => {
+    const [fab, launch] = [rowWith(ids, 'Fabrikam: Security HQ'), rowWith(ids, 'Launch: Security')];
+    return but(ids, [
+      { name: 'Security', group: fab.group, has: [fab.id, ...theirs(ids)] }, { name: launch.name, group: launch.group, has: [launch.id, ...own(ids)] },
+    ], [], ['Door agents']);
+  };
 
   describe.each(LIVES.flatMap(([what, own]) => [[`${what} and work in the repository`, own, true], [`${what} and nothing open there`, own, false]] as const))('with %s', (_, own, isOpen) => {
     const given = life({ own, isOpen });
@@ -222,9 +227,9 @@ describe('an answer that takes things out of a row', () => {
     ['its one open project beside an unknown ID', 'Doors', (ids) => [ids.place(PROJECT), 'W999']],
     ['all that it has', 'Door agents', (ids) => [ids.place(PROJECT), ids.place(REPOSITORY)]],
   ])('leaves a row whole when it names %s', async (_what, name, has) => {
-    for (const one of await twice(life(), (ids) => but(ids, [{ name, group: ids.group('Fabrikam labs'), has: has(ids) }], [], ['Door agents']))) {
+    for (const one of await twice(life(), (ids) => but(ids, [{ name, group: ids.group('Fabrikam'), has: has(ids) }], [], ['Door agents']))) {
       expect(rowsOf(one)).toContainEqual({ name, has: [OWN, 'plane: Door agents'] });
-      expect(one.list['Fabrikam labs']).toContain(name);
+      expect(one.list.Fabrikam).toContain(name);
     }
   });
 
@@ -294,7 +299,7 @@ describe('an answer that takes things out of a row', () => {
     const work = gather(given);
     const raw = sortByRules(given, work);
     const boilerAgents = [...work.places.values()].find((place) => place.name === 'boiler-shop/agents')!.id;
-    const fabrikam = raw.groups.find(({ name }) => name === 'Fabrikam labs')!.key;
+    const fabrikam = raw.groups.find(({ name }) => name === 'Fabrikam')!.key;
     const sorted = {
       ...raw,
       workstreams: [
@@ -372,8 +377,8 @@ describe('an answer that takes things out of a row', () => {
   it('keeps a row in the group that the settings file names when the entry taking its project out is dropped', async () => {
     const given = life({ own: true, isOpen: false });
     const got = await askPlan(given, (ids) => but(ids, [
-      { name: '', group: groupOf(ids, 'Security'), has: [ids.place(PROJECT)] },
-      { name: 'Door agents', group: groupOf(ids, 'Launch security'), has: [ids.row('Door agents')] },
+      { name: '', group: rowWith(ids, 'Fabrikam: Security HQ').group, has: [ids.place(PROJECT)] },
+      { name: 'Door agents', group: rowWith(ids, 'Launch: Security').group, has: [ids.row('Door agents')] },
     ], [], ['Door agents']));
     expect(got.list.Fabrikam).toContain('Door agents');
     expect(withThis(got, 'plane: Door agents')).toEqual([[OWN, 'plane: Door agents']]);
@@ -445,7 +450,7 @@ describe('where a thread works for two owners', () => {
   const taking = (name: string) => async () => {
     const { result: { last } } = await joining();
     return askPlan(tying(clients(), false), (ids) => but(ids, [
-      { name: 'Door locks', group: ids.group('Fabrikam labs'), has: ids.rows('Door locks', 'Security') }, { name, group: ids.sent.list.find((one) => one.name === 'Boiler Shop')!.group, has: [ids.place('boiler-shop/agents'), ...(name ? [ids.row('Boiler Shop')] : [])] },
+      { name: 'Door locks', group: ids.group('Fabrikam'), has: ids.rows('Door locks', 'Security') }, { name, group: ids.sent.list.find((one) => one.name === 'Boiler Shop')!.group, has: [ids.place('boiler-shop/agents'), ...(name ? [ids.row('Boiler Shop')] : [])] },
     ]), { last });
   };
 

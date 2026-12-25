@@ -476,10 +476,10 @@ describe('a second look', () => {
   it('never hides a row joined to a hidden client when another client is known in it too', async () => {
     const base = facts({
       machines: [machine('Studio', [
-        project('a', 'app', 'fl-care/app'), project('s', 'shop', 'contoso/shop'),
+        project('a', 'app', 'fl-care/app'), project('x', 'lamps', 'danareyes/lamps'),
       ], [
         thread('a', 'App', { made: 20, pulls: [['fl-care/app', 1, 'FL-1 one'], ['fl-care/app', 2, 'FL-2 two'], ['fl-care/app', 3, 'FL-3 three']] }),
-        thread('s', 'Lamps', { made: 20, pinned: true }),
+        thread('x', 'Lamps', { made: 20, pinned: true }),
       ])],
       board: [
         row('linear:linearProjects', 'App', null, [['FL-1', 'One'], ['FL-2', 'Two'], ['FL-3', 'Three']]),
@@ -491,10 +491,12 @@ describe('a second look', () => {
     const { result } = await askPlan(base, (ids) => but(ids, ['App', 'Alpha', 'Beta', 'Gamma'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
     const clinicsKey = result.last!.groups.find(({ name }) => name === 'Clinics')!.key;
     const [studioMac] = base.machines;
+    // A new visible client repo contoso/shop (not in last.workstreams) shares a new project "Handover" with hidden fl-care.
     const mixed = {
       ...base,
       machines: [{
         ...studioMac,
+        projects: [...studioMac.projects, project('s', 'shop', 'contoso/shop')],
         threads: [
           ...studioMac.threads,
           thread('s', 'Check handover', { made: 2, issues: ['HO-1'] }),
@@ -511,19 +513,15 @@ describe('a second look', () => {
   it('falls back to all rows in a visible group when a client\'s own old rows are tied', async () => {
     const base = facts({
       machines: [machine('Studio', [
-        project('c1', 'carts', 'contoso/carts'), project('c2', 'catalog', 'contoso/catalog'), project('f', 'app', 'fl-care/app'), project('x', 'lamps', 'danareyes/lamps'),
+        project('c1', 'carts', 'contoso/carts'), project('c2', 'catalog', 'contoso/catalog'), project('fold', 'Contoso'), project('x', 'lamps', 'danareyes/lamps'),
       ], [
-        thread('c1', 'Carts', { made: 20, group: 'Autumn' }),
-        thread('c2', 'Catalog', { made: 20, group: 'Autumn' }),
+        thread('c1', 'Carts', { made: 20 }),
+        thread('c2', 'Catalog', { made: 20 }),
+        thread('fold', 'Guides', { made: 20 }),
+        thread('fold', 'Pricing', { made: 20 }),
+        thread('fold', 'Support', { made: 20 }),
         thread('x', 'Lamps', { made: 20, pinned: true }),
-        thread('f', 'App', { made: 20, pulls: [['fl-care/app', 1, 'DO-1 a'], ['fl-care/app', 2, 'DO-2 b'], ['fl-care/app', 3, 'DO-3 c']] }),
       ])],
-      board: [
-        row('plane:planeProjects', 'Doors', null, [['DO-1', 'One'], ['DO-2', 'Two'], ['DO-3', 'Three']]),
-        row('linear:linearProjects', 'Guides', 'Autumn', [['AU-1', 'Write']]),
-        row('linear:linearProjects', 'Pricing', 'Autumn', [['AU-2', 'Set']]),
-        row('linear:linearProjects', 'Support', 'Autumn', [['AU-3', 'Reply']]),
-      ],
     });
     const { result } = await askPlan(base, (ids) => but(ids, [
       ...['Carts', 'Guides', 'Pricing', 'Support'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })),
@@ -535,12 +533,17 @@ describe('a second look', () => {
       machines: [{
         ...studioMac,
         projects: [...studioMac.projects, project('c3', 'returns', 'contoso/returns')],
-        threads: [...studioMac.threads, thread('c3', 'Returns', { made: 2, group: 'Autumn' })],
+        threads: [...studioMac.threads, thread('c3', 'Returns', { made: 2 })],
       }],
     };
     const visible = await askPlan(grown, () => null, { last: result.last, ask: silent });
+    const owners = new Owners(grown, visible.work);
+    const guides = visible.rules.workstreams.find(({ name }) => name === 'Guides')!;
+    const returns = visible.rules.workstreams.find(({ name }) => name === 'Returns')!;
+    expect(owners.ownerOf(guides)).toBeNull();
+    expect(owners.areOne(returns, guides)).toBe(false);
     expect(visible.list['Old shop']).toEqual(['Carts', 'Guides', 'Pricing', 'Returns', 'Support']);
-    expect(visible.list.Autumn).toBeUndefined();
+    expect(visible.list.Contoso).toBeUndefined();
   });
 
   it('does not hide new work of a client that still has a visible group from the same rules group', async () => {
