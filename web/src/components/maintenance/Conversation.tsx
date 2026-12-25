@@ -70,6 +70,8 @@ export interface ConversationProps {
   /** Words that Dusk has not yet. They stand under what was said. */
   unsent: readonly Unsent[];
   examples: readonly string[];
+  /** False while the picked plan cannot answer; retry buttons stay hidden then. */
+  planReady?: boolean;
   onOpen: (to: MaintenanceDoor) => void;
   /** Words went into the box, and the person goes on with them there. */
   onWrite: () => void;
@@ -77,7 +79,7 @@ export interface ConversationProps {
   onGone: () => void;
 }
 
-function Talk({ messages, unsent, onOpen, onWrite, onGone }: Omit<ConversationProps, 'examples'>) {
+function Talk({ messages, unsent, planReady = true, onOpen, onWrite, onGone }: Omit<ConversationProps, 'examples'>) {
   const online = useCanReach();
   const answers = useMemo(() => new Map(messages.flatMap((one) => (one.from === 'agent' ? [[one.id, one] as const] : []))), [messages]);
   const abouts = useMemo(() => new Map([...messages, ...unsent].flatMap((one) => ('about' in one && one.about ? [[one.id, one.about] as const] : []))), [messages, unsent]);
@@ -96,10 +98,10 @@ function Talk({ messages, unsent, onOpen, onWrite, onGone }: Omit<ConversationPr
       : { id: one.id, side: 'in', sender: AGENT, sentAt: one.state === 'reading' || one.state === 'waits' ? null : one.at, text: one.text })),
     ...underWay.map(({ id, at, text }): ChatMessage => ({ id, side: 'out', sender: 'You', sentAt: new Date(at).toISOString(), text, delivery: 'pending' })),
   ];
-  /** Asks the same once more. Only the newest answer offers it: for an older one the person has gone on, and covered words are never sent back. */
+  /** Asks the same once more. Only where another try can help and the newest answer stands last. Covered words are never sent back. */
   const again = (answer: MaintenanceAnswer) => {
     const words = messages.find(({ id }) => id === answer.to);
-    if (unsent.length > 0 || messages.at(-1) !== answer || words?.from !== 'you' || words.text === HIDDEN_WORDS || answer.text === HIDDEN_WORDS) return null;
+    if (!planReady || answer.canRetry === false || unsent.length > 0 || messages.at(-1) !== answer || words?.from !== 'you' || words.text === HIDDEN_WORDS || answer.text === HIDDEN_WORDS) return null;
     return () => {
       sayAbout(words.text, words.about);
       onGone();
@@ -134,7 +136,7 @@ function Talk({ messages, unsent, onOpen, onWrite, onGone }: Omit<ConversationPr
       />
       {held.map(({ words, delivery }) => (
         <OutgoingRow key={words.id} id={words.id} at={words.at} text={words.text} delivery={delivery} footer={words.about && <AboutTag about={words.about} />}>
-          {words.stopped && (
+          {words.stopped && planReady && (
             <Button
               type="button"
               size="compact"
@@ -158,7 +160,7 @@ function Talk({ messages, unsent, onOpen, onWrite, onGone }: Omit<ConversationPr
 }
 
 /** What was said, and before that what can be said. The code of it comes on demand, the box below is there before. */
-export function Conversation({ messages, unsent, examples, onOpen, onWrite, onGone }: ConversationProps) {
+export function Conversation({ messages, unsent, examples, planReady = true, onOpen, onWrite, onGone }: ConversationProps) {
   return (
     <MessageScroller label="Conversation" className="min-h-0 flex-1" viewportClassName="flex flex-col px-3 pb-3">
       <MessageScrollerContent className="min-h-full flex-1 justify-end" aria-busy={messages.some((one) => one.from === 'agent' && one.state === 'reading')}>
@@ -170,7 +172,7 @@ export function Conversation({ messages, unsent, examples, onOpen, onWrite, onGo
               onWrite();
             }}
           />
-        ) : <Talk messages={messages} unsent={unsent} onOpen={onOpen} onWrite={onWrite} onGone={onGone} />}
+        ) : <Talk messages={messages} unsent={unsent} planReady={planReady} onOpen={onOpen} onWrite={onWrite} onGone={onGone} />}
       </MessageScrollerContent>
       <JumpToLatest />
     </MessageScroller>

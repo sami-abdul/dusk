@@ -131,6 +131,20 @@ export class FoundStore {
     }
   }
 
+  /** Adjusts container child-activity counters (`ws:<id>:refs` / `group:<id>:refs`), clamped at 0. */
+  adjustRefs(keys: readonly string[], delta: 1 | -1): void {
+    if (!keys.length) return;
+    const read = this.store.db.prepare('SELECT version FROM work_key_versions WHERE key = ?');
+    const write = this.store.db.prepare('INSERT INTO work_key_versions (key, version) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET version = excluded.version');
+    const del = this.store.db.prepare('DELETE FROM work_key_versions WHERE key = ?');
+    for (const key of keys) {
+      const current = (read.get(key) as { version: number } | undefined)?.version ?? 0;
+      const next = Math.max(0, current + delta);
+      if (next === 0) del.run(key);
+      else write.run(key, next);
+    }
+  }
+
   /** Null before anything was found, and for a list that a later version of Dusk wrote. */
   list(): StoredList | null {
     const row = this.store.db.prepare('SELECT list FROM work_list WHERE id = 1').get() as { list: string } | undefined;

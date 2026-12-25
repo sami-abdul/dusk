@@ -35,7 +35,7 @@ export const NO_ANSWER = 'The plan gave no answer in time, or its program stoppe
 export const UNREADABLE = 'The answer of the plan could not be read.';
 /** The program put the question to the model a few times by itself, so nobody asks it once more. */
 export const STILL_UNREADABLE = 'The plan tried a few times, and its answer could not be read.';
-const NO_START = 'Tidying could not start this plan. ';
+export const NO_START = 'Tidying could not start this plan. ';
 /** Nothing went out: the program of the plan did not start. */
 export const NOT_STARTED = NO_START + 'Check it in T3, or pick another plan.';
 /** Nothing went out either, and no other plan would do better. */

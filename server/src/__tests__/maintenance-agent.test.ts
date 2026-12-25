@@ -6,7 +6,9 @@ import { maintenanceChatSchema, rememberedAnswerSchema } from '@dusk/shared/sche
 import type { InboxCard, MaintenanceAnswer, MaintenanceChat, MaintenanceSay } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MaintenanceAgent } from '../maintenance/agent.js';
+import { maintenancePlan } from '../maintenance/plan.js';
 import type { Reading } from '../maintenance/question.js';
+import { NO_ANSWER, NO_START, NOT_STARTED } from '../services/automation-llm.js';
 import { accountsBench } from './fakes/bench.js';
 
 /** What the plan was asked, as it stands at the end of the question. */
@@ -395,4 +397,66 @@ it('makes a question anew when a group was hidden before it went out, and never 
   agent.say({ chat: agent.talk.id, id: 'one', text: 'Close it', about: null, timeZone: 'UTC' });
   await vi.waitFor(() => expect(agent.chat().messages.at(-1)).toMatchObject({ state: 'ready', text: 'Fine.' }));
   expect(seen.map((question) => (JSON.parse(question) as Asked).cards)).toEqual([['c1'], []]);
+});
+
+it('shows tidyingProblem in plan status and on failed messages, and marks only retryable failures for Ask again', async () => {
+  // 1. Plan whose folder is outside the home folder reports away with the tidyingProblem reason and refuses messages.
+  const root = mkdtempSync(path.join(os.tmpdir(), 'maintenance-bad-plan-'));
+  writeFileSync(path.join(root, 'environment-id'), 'laptop');
+  writeFileSync(path.join(root, 'settings.json'), JSON.stringify({
+    providerInstances: { studio: { driver: 'claudeAgent', displayName: 'Studio Max', config: { homePath: '/srv/office' } } },
+  }));
+  await bench.close();
+  bench = await accountsBench({ configOverride: { t3DataDir: root, t3EnvironmentId: 'laptop' } });
+  const settings = (payload: object) => bench.app.inject({ method: 'PATCH', url: '/api/automation/settings', payload });
+  expect((await settings({ provider: 'studio', model: 'm', effort: null, profile: 'laptop', enabled: true })).statusCode).toBe(200);
+  const badLine = 'Its folder has to be inside your home folder. Pick another plan.';
+  expect((await chat()).plan).toMatchObject({ state: 'away', line: badLine });
+  expect(await say('What is due?')).toMatchObject({ status: 409, body: { error: badLine } });
+  rmSync(root, { recursive: true, force: true });
+
+  // Covered by another working plan stays ready; uncovered reports away with the reason.
+  const base = { settings: { enabled: true, provider: 'studio', model: 'm' }, mayAsk: true, refused: null, fault: null, plans: [] };
+  const folderProblem = { reason: 'Its folder has to be inside your home folder.', advice: 'Enter the full path of one there in T3.' };
+  expect(maintenancePlan({ ...base, problem: folderProblem, covered: false })).toMatchObject({ state: 'away', line: badLine });
+  expect(maintenancePlan({ ...base, problem: folderProblem, covered: true })).toMatchObject({ state: 'ready', line: null });
+
+  // 2. When a message fails during read, non-startable / unusable errors surface the reason with canRetry: false,
+  //    while transient sent failures say "Send it again." without canRetry: false.
+  const responses: Parameters<ConstructorParameters<typeof MaintenanceAgent>[0]['ask']>[0] extends never ? never : Array<{ none: 'failed' | 'unusable'; why: string; sent?: true }> = [
+    { none: 'failed', why: `${NO_START}Its folder has to be inside your home folder. Pick another plan.` },
+    { none: 'failed', why: NOT_STARTED },
+    { none: 'unusable', why: 'Schema mismatch', sent: true },
+    { none: 'failed', why: NO_ANSWER, sent: true },
+  ];
+  const agent = new MaintenanceAgent({
+    store: bench.store,
+    hands: [],
+    ask: async () => responses.shift()!,
+    plan: () => ({ state: 'ready', name: 'Studio Max', provider: 'claudeAgent', model: 'm', line: null }),
+    hidden: () => [],
+    examples: () => [],
+    start: async () => ({ refused: '' }),
+    started: () => [],
+    changed: () => undefined,
+    told: () => undefined,
+    log: () => undefined,
+  });
+  const send = async (id: string, text: string) => {
+    agent.say({ chat: agent.talk.id, id, text, about: null, timeZone: 'UTC' });
+    return vi.waitFor(() => {
+      const a = agent.chat().messages.find((one): one is MaintenanceAnswer => one.from === 'agent' && one.to === id);
+      expect(a?.state).toBe('failed');
+      return a!;
+    });
+  };
+  const a1 = await send('m1', 'First');
+  expect([a1.text, a1.canRetry]).toEqual([badLine, false]);
+  const a2 = await send('m2', 'Second');
+  expect([a2.text, a2.canRetry]).toEqual(['Your plan could not be started. Check it in T3, or pick another plan.', false]);
+  const a3 = await send('m3', 'Third');
+  expect([a3.text, a3.canRetry]).toEqual(['Your plan gave an answer that nobody could use. Say it in other words.', false]);
+  const a4 = await send('m4', 'Fourth');
+  expect([a4.text, a4.canRetry]).toEqual(['Your plan gave no answer. Send it again.', undefined]);
+  agent.close();
 });

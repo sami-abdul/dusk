@@ -476,6 +476,18 @@ export class MaintenancePlanner {
     return T3_OWN_PLANS.has(providerInstanceId);
   }
 
+  /** Whether another plan in T3 can stand in for `provider` right now. */
+  hasFallback(provider: string, subscriptions: readonly SubscriptionStatus[]): boolean {
+    const t3 = this.deps.t3Sent?.();
+    if (!t3?.length || this.deps.profileProblem?.()) return false;
+    const now = (this.deps.now ?? Date.now)();
+    const facts = (plan: T3ProviderLimits): PlanFacts =>
+      [{ driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)];
+    const canServe = (plan: T3ProviderLimits) =>
+      (plan.models ? plan.models.some((m) => modelQuota(m.id, now, ...facts(plan)).healthy) : planQuota(now, ...facts(plan)).healthy);
+    return t3.some((plan) => plan.instanceId !== provider && MAINTENANCE_DRIVERS.has(plan.driver) && canServe(plan) && !this.problem(plan.instanceId));
+  }
+
   /** Why tidying cannot start a plan's program on this computer, or null when it can. */
   problem(providerInstanceId: string): PlanProblem | null {
     try {

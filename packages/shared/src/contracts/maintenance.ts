@@ -67,6 +67,11 @@ export interface MaintenanceAnswer {
   agents: MaintenanceAgent[];
   /** Where the person does what this agent may not, such as answer a card. */
   opens: { label: string; to: MaintenanceDoor }[];
+  /**
+   * On a failed answer: false when sending the exact same message again cannot help (such as when the plan cannot be
+   * started or returned an unusable answer). Omitted or true when another try can help.
+   */
+  canRetry?: boolean;
 }
 
 /** The oldest first. An answer follows right after its words. */
