@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 import { msUntilNextMidnight } from '@dusk/shared/when-needed';
 
 /**
@@ -46,12 +46,14 @@ export function useDayClock(intervalMs = 30_000): number {
 /** A pointer or a focus that nobody moved for this long was left there, such as over night. */
 const HAND_RESTS_MS = 2 * 60_000;
 
+/** Hears of each sign that somebody is at work in a list, with its moment, and of null once nobody is. */
+export type OnHand = (handAt: number | null) => void;
+
 /**
  * The clock of a list whose rows must not move under a hand. It stands still while somebody is at work in the list, and
- * goes on once they leave it or have not moved for two minutes. The list calls the second part with the moment of each
- * sign of a hand, and with null once there is none.
+ * goes on once they leave it or have not moved for two minutes. The list tells the second part, by way of `useHandSigns`.
  */
-export function useSteadyClock(nowMs: number): [number, (handAt: number | null) => void] {
+export function useSteadyClock(nowMs: number): [number, OnHand] {
   const hand = useRef<number | null>(null);
   const latest = useRef(nowMs);
   const [steadyMs, setSteadyMs] = useState(nowMs);
@@ -64,4 +66,29 @@ export function useSteadyClock(nowMs: number): [number, (handAt: number | null) 
     if (handAt === null) setSteadyMs(latest.current);
   }, []);
   return [steadyMs, onHand];
+}
+
+/** What a list takes to notice a mouse, a finger, the focus and the keys of somebody who is at work in it. */
+export function useHandSigns(onHand?: OnHand) {
+  const hand = useRef({ pointer: false, touch: false, focus: false });
+  useEffect(() => () => onHand?.(null), [onHand]);
+  return useMemo(() => {
+    const handIs = (part: Partial<typeof hand.current>) => {
+      const { pointer, touch, focus } = Object.assign(hand.current, part);
+      onHand?.(pointer || touch || focus ? Date.now() : null);
+    };
+    return {
+      onPointerMove: ({ pointerType }: PointerEvent) => { if (pointerType !== 'touch') handIs({ pointer: true }); },
+      onPointerLeave: () => handIs({ pointer: false }),
+      onWheel: () => handIs({ pointer: true }),
+      onTouchStart: () => handIs({ touch: true }),
+      onTouchEnd: () => handIs({ touch: false }),
+      onTouchCancel: () => handIs({ touch: false }),
+      onKeyDown: () => handIs({ focus: true }),
+      onFocus: () => handIs({ focus: true }),
+      onBlur: ({ currentTarget, relatedTarget }: FocusEvent<HTMLElement>) => {
+        if (!currentTarget.contains(relatedTarget as Node | null)) handIs({ focus: false });
+      },
+    };
+  }, [onHand]);
 }

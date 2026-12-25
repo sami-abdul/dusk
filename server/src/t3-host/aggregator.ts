@@ -20,9 +20,9 @@ import { questionsText } from '@dusk/shared/t3-asks';
 import { signInLine, signInOf, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, asksForSomething, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, newestAsking,
-  newestOf, notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, stopped, takenBackBy, tellsOfFailure, time, wasAnswered, withAsides, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED,
+  anchorOf, asksForSomething, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, lastSaid, latestClosing, laterHuman,
+  newestAsking, newestOf, notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
+  sameMomentBefore, saysDone, stands, stopped, takenBackBy, tellsOfFailure, time, wasAnswered, withAsides, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED,
   UNDONE,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
@@ -251,6 +251,22 @@ export interface MachineThreadList {
   /** How many of its threads have yet to be read. Until then more can wait than `waiting` says. */
   unread?: number;
 }
+/** What the agent of a thread wrote last, and when the person last wrote there. */
+export interface LastWords {
+  id: string;
+  title: string;
+  /** The newest message that the agent finished, when that was, and whether it says that all is done and nothing is needed. */
+  said: { id: string; at: string; isDone: boolean } | null;
+  /** In milliseconds, also when only T3's list says it. */
+  wroteAt: number;
+  /** A person went back in the thread. What its agent wrote after the first of these times, up to the second, no longer counts. */
+  undone: { after: number; until: number };
+  /** The person put the thread away in T3 for a while. */
+  isSnoozed: boolean;
+  isRunning: boolean;
+}
+/** The same for all of the person's own threads on one machine. */
+export type MachineWords = Pick<MachineThreadList, 'environmentId' | 'label' | 'state' | 'arrived'> & { threads: LastWords[] };
 const LIST_STATE: Record<HostStatus, ScanMachineState> = {
   online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',
 };
@@ -1625,8 +1641,10 @@ export class EnvironmentAggregator {
     if (own ? !own.streaming && !own.unread && !isAsking(own) : began > undone.after && began <= undone.until) return false;
     const { cardId } = this.asks.get(ask.id) ?? {};
     const card = cardId ? this.store.getCardById(cardId) : null;
-    const settled = { ...(card?.askMessageId === askId ? extractDecisionProgress(card).items : {}), ...read?.answered?.items };
-    const open = itemsOf(this.cards.asShown(ask)).filter(({ index }) => !settled[index]);
+    const shown = this.cards.asShown(ask);
+    const onCard = card?.askMessageId === askId ? extractDecisionProgress({ ...card, items: shown.items }, card.items, card.body === shown.body).items : {};
+    const settled = { ...onCard, ...read?.answered?.items };
+    const open = itemsOf(shown).filter(({ index }) => !settled[index]);
     return !marks.some((later) => {
       if (later.id === askId || !isAsking(later) || time(later.writtenAt) <= began) return false;
       const asked = new Set(itemsOf(this.cards.asShown(askIn(later, ask))).map(({ mark }) => mark));
@@ -1941,11 +1959,35 @@ export class EnvironmentAggregator {
     return found;
   }
 
+  /** How far each of the person's own threads is, by machine. What an agent's thread says is for that agent. */
+  lastWords(): MachineWords[] {
+    return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).map(({ adapter, threads, listed }) => ({
+      environmentId: adapter.host.id, label: adapter.host.name, state: listState(adapter), arrived: listed,
+      threads: [...threads.values()].filter(({ row }) => !row.isAgents).map(({ row, evidence: { marks, humanAt, undone } }) => {
+        const said = lastSaid(marks);
+        return {
+          id: row.id, title: row.title, isSnoozed: lasts(row.snoozedUntil), isRunning: Boolean(row.activeRunId), undone,
+          said: said && { id: said.id, at: said.finishedAt, isDone: saysDone(said) },
+          wroteAt: marks.reduce((at, mark) => (mark.human ? Math.max(at, mark.at) : at), humanAt),
+        };
+      }),
+    }));
+  }
+
   /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */
   openAsks(): { environmentId: string; threadId: string; card: InboxCard }[] {
+    return this.asksAmong(this.store.listCards('open'));
+  }
+
+  /** The same for the asks that the person put off. */
+  putOffAsks(): { environmentId: string; threadId: string; card: InboxCard }[] {
+    return this.asksAmong(this.store.listCards('snoozed'));
+  }
+
+  private asksAmong(cards: readonly InboxCard[]): { environmentId: string; threadId: string; card: InboxCard }[] {
     const localId = this.config.t3EnvironmentId;
     const active = this.hosts.get(localId)?.adapter.host.enabled ?? true;
-    return this.store.listCards('open').flatMap((card) => {
+    return cards.flatMap((card) => {
       if (!this.shows(card)) return [];
       const source = linkedSource(card);
       if (source) return [{ environmentId: source.environmentId, threadId: source.threadId, card }];

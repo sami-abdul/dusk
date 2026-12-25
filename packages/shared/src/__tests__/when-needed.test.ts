@@ -12,6 +12,7 @@ import {
   whenCardNeeded,
   whenHeadingOf,
   whenItemNeeded,
+  whenQuestionsNeeded,
   whenWordsInSentence,
   type DashboardSnapshot,
   type InboxCard,
@@ -357,6 +358,36 @@ describe('when-needed schedule rules', () => {
     expect(at(card({ kind: 'pr_review', items: [moved, item()] }))[0]).toBe('day:2026-12-29');
   });
 
+  it('names the open question that puts a card under its day', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const colour = item({ ask: 'Pick a colour' });
+    const grant = item({ ask: 'File the grant', needed: needed({ day: '2026-12-29' }) });
+    const rent = item({ ask: 'Pay the rent', needed: needed({ day: '2026-12-22' }) });
+    const first = (patch: Partial<InboxCard>) => whenCardNeeded(card(patch), now, 'UTC').ask?.ask ?? null;
+    expect([[grant, rent], [grant, colour], [colour, rent], [colour, item()], []].map((items) => first({ items })))
+      .toEqual(['Pay the rent', 'Pick a colour', 'Pay the rent', 'Pick a colour', null]);
+    // One that is answered no longer counts, and a date of the whole card belongs to the first one that is left.
+    const answered = { askMessageId: 'ask-1', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'default' } } } } };
+    expect(first({ ...answered, items: [rent, grant] })).toBe('File the grant');
+    expect(first({ ...answered, items: [colour, item()], dueAt: '2026-12-30T13:00:00Z', defaultDeadlinePkt: '2026-12-30' })).toBe('Approve the change?');
+  });
+
+  it('says of each open question when it needs the person, and of the card where that has the date', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const lease = item({ ask: 'Sign the lease', needed: needed({ day: '2026-11-24' }) });
+    const grant = item({ ask: 'File the grant', needed: needed({ day: '2026-12-29' }) });
+    const colour = item({ ask: 'Pick a colour' });
+    const said = (patch: Partial<InboxCard>) => whenQuestionsNeeded(card(patch), now, 'UTC').map(({ ask, heading }) => [ask?.ask ?? null, heading.id]);
+    expect(said({ items: [lease, grant, colour] })).toEqual([['Sign the lease', 'overdue'], ['File the grant', 'day:2026-12-29'], ['Pick a colour', 'today']]);
+    // Answered ones are gone, by their place in the list
+    expect(said({ items: [lease, grant, colour], askMessageId: 'ask-1', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 1: 'yes' } } } })).toEqual([['Sign the lease', 'overdue'], ['Pick a colour', 'today']]);
+    // An offer holds nobody up, and neither does a question of an agent that goes on
+    expect(said({ items: [grant, item({ ask: 'Shall I tidy up too?', reading: { kind: 'offer' } as NeedsOperatorItem['reading'] })] })).toEqual([['File the grant', 'day:2026-12-29']]);
+    expect(said({ items: [grant, colour], kind: 'pr_review' })).toEqual([['File the grant', 'day:2026-12-29']]);
+    expect(said({ items: [colour, item({ ask: 'Pick a size' })], dueAt: '2026-12-25T10:00:00.000Z' })).toEqual([['Pick a colour', 'tomorrow']]);
+    expect(said({ items: [] })).toEqual([[null, 'today']]);
+  });
+
   it('has a failed run under No date while its agent goes on by itself, and under Today once it did not', () => {
     const now = Date.parse('2026-12-24T09:00:00.000Z');
     const run = card({ kind: 'failed_run', items: [], metadata: { failure: { goesOn: true, limitEndsAt: '2026-12-24T10:00:00Z' } } });
@@ -385,7 +416,8 @@ describe('when-needed schedule rules', () => {
 
     const ordered = [undated, january, tuesdayDay, tuesdayTimed, tomorrow, todayNow, todayTimed, overdue]
       .sort((a, b) => compareWhenPoints(a, b, now, 'Europe/Istanbul'));
-    expect(ordered).toEqual([overdue, todayTimed, todayNow, tomorrow, tuesdayTimed, tuesdayDay, january, undated]);
+    // Only the first can be named there, and whoever stands still now cannot wait behind an hour that is still to come
+    expect(ordered).toEqual([overdue, todayNow, todayTimed, tomorrow, tuesdayTimed, tuesdayDay, january, undated]);
 
     expect(whenWordsInSentence(todayTimed, now, 'Europe/Istanbul')).toBe('today, 14:00');
     expect(whenWordsInSentence(todayNow, now, 'Europe/Istanbul')).toBe('today');

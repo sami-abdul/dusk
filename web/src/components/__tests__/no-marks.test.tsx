@@ -23,7 +23,7 @@ const draw = (node: ReactNode) => renderToStaticMarkup(<FluidProvider>{node}</Fl
 const card = (patch: Partial<InboxCard> = {}) => ({
   id: 'card-1', fingerprint: 'fp-1', kind: 'decision', workspace: 'shop', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
   title: LINE, summary: LINE, body: MESSAGE, recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-1', reversibleDefault: false,
-  items: [LINE, CUT].map((ask) => ({ ask, context: LINE, defaultAction: LINE, hasDefault: true, reversible: true, deadlinePkt: null })),
+  items: [LINE, CUT].map((ask) => ({ ask, context: LINE, beside: LINE, defaultAction: LINE, hasDefault: true, reversible: true, deadlinePkt: null })),
   threadId: 'th-1', threadTitle: LINE, threadLink: 't3-thread://v2/local/th-1', sourceRef: 't3:th-1', sender: LINE, channel: 'T3 Thread', buriedTurns: 0,
   askCreatedAt: NOW, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, updatedAt: NOW, ...patch,
 }) as unknown as InboxCard;
