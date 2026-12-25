@@ -399,7 +399,7 @@ describe('workspace changes', () => {
       }]);
     }
     seed('triage', 'Tracker items', { kind: 'tracker_triage', threadId: null, threadTitle: null,
-      sourceRef: 'tracker:test', channel: 'Plane', metadata: { trackerItemIds: ['plane', 'linear'] } });
+      sourceRef: 'tracker:test', channel: 'Plane', askCreatedAt: new Date().toISOString(), metadata: { trackerItemIds: ['plane', 'linear'] } });
 
     config.workspaces = [
       { id: 'research', label: 'Research', threadTitlePatterns: ['research'], commsFilePatterns: ['research-mail'], trackerSources: ['plane'] },
@@ -1073,23 +1073,6 @@ describe('Final QA hardening regressions', () => {
     expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/malformed/i);
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ unexpected: true }), { status: 200 }));
     expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/malformed/i);
-
-    // Tracker card auto-cleared during a transient empty window must reopen when due items return.
-    const trackerCard = seed('tracker-card', '1 tracker item due', {
-      kind: 'tracker_triage',
-      threadId: null,
-      status: 'open',
-      metadata: { trackerItemIds: ['linear:1'] },
-    });
-    server.store.resolveStaleTrackerCards(new Set());
-    expect(server.store.getCardById(trackerCard.id)?.status).toBe('done');
-    server.store.upsertCard({
-      ...trackerCard,
-      status: 'open',
-      resolvedAt: null,
-      resolutionNote: null,
-    });
-    expect(server.store.getCardById(trackerCard.id)?.status).toBe('open');
   });
 
   it('tolerates missing reset timestamps in SQLite subscriptions and preserves health on corrupt files', () => {

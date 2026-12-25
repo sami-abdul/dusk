@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { beforeNextDraft, draftIdsOf } from '@dusk/shared/drafts';
 import { asCut, beforeCut, CUT_MARK, LIST_CUT } from '@dusk/shared/long-text';
@@ -16,12 +16,13 @@ import {
 import { sameStart, sameWords } from './collectors/masked-words.js';
 import { shownEntry } from './activity.js';
 import {
-  classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
+  classifyDefaultAction, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
 } from './collectors/t3.js';
-import { withDueItems } from './collectors/tracker-triage.js';
+import { dueTaskIds, withDueItems, type DueTask, type DueTaskPlace } from './collectors/tracker-triage.js';
 import { stampOnlyReads, type StoredTrackerRow } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
+import { sortDueCards } from './due-cards.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
@@ -30,7 +31,7 @@ import { TriedAnswers } from './t3-host/tried-answers.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
-import { evaluateCardWithRules } from './services/preferences.js';
+import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary, withTheirDays } from './services/decisions.js';
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
@@ -60,6 +61,13 @@ function normalizeContact(value: unknown): string {
 function linkedIdRange(connectorId: string): [from: string, before: string] {
   return [`linked:${connectorId}:`, `linked:${connectorId};`];
 }
+
+const newCardId = () => `card_${crypto.randomUUID().slice(0, 12)}`;
+
+/** A stored card of due tasks without its words. */
+export type DueCard = { kind: 'tracker_triage'; taskIds: string[] } & Pick<
+  InboxCard, 'id' | 'fingerprint' | 'workspace' | 'groupId' | 'status' | 'channel' | 'askCreatedAt' | 'snoozedUntil' | 'resolvedAt' | 'resolutionNote'
+>;
 
 function nextCardVersion(previous: string, nowMs = Date.now()): string {
   // A sync and an answer can land in the same millisecond.
@@ -694,11 +702,6 @@ export class Store {
     if (!cols.some((c) => c.name === 'reopened_at')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN reopened_at TEXT');
     }
-    if (!cols.some((c) => c.name === 'task_groups_json')) {
-      // The group of each due task that a card counts. A task that is done leaves the store, and the card still names it.
-      // Only `contexts/grouping.ts` writes it.
-      this.db.exec('ALTER TABLE cards ADD COLUMN task_groups_json TEXT');
-    }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
     for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json', 'ask_key']) {
       if (!commsCols.some((c) => c.name === column)) {
@@ -785,7 +788,8 @@ export class Store {
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_dispatched_replies_draft ON dispatched_replies(draft_id) WHERE draft_id IS NOT NULL');
 
-    // The group of the Workstreams page that a row stands in. Only `contexts/grouping.ts` writes it.
+    // The group of the Workstreams page that a row stands in. Only `contexts/grouping.ts` writes it, and for a card of
+    // due tasks `due-cards.ts`.
     for (const table of GROUPED_TABLES) {
       const columns = this.db.prepare(`PRAGMA table_info(${table})`).all();
       if (!columns.some((c) => c.name === 'group_id')) this.db.exec(`ALTER TABLE ${table} ADD COLUMN group_id TEXT`);
@@ -878,7 +882,7 @@ export class Store {
   }
 
   /** Reclassify only retired IDs, including cached rows beyond the snapshot limits. */
-  remapRetiredWorkspaces(config: RuntimeConfig, todayPkt: string): void {
+  remapRetiredWorkspaces(config: RuntimeConfig): void {
     const ids = config.workspaces.map((ws) => ws.id);
     if (!ids.length) return;
     const retired = `workspace NOT IN (${ids.map(() => '?').join(',')})`;
@@ -912,29 +916,10 @@ export class Store {
           continue;
         }
 
-        // The daily triage fingerprint includes the workspace. Reuse the card when the source
-        // is offline so the same cached issues do not open a second card after a split. Only an open
-        // card there takes its place, as one that the person put away takes nothing. One that the person
-        // put off stays as it is beside that one. A card none of whose items has an owner any more is
-        // closed, not handed to another context.
-        const itemIds = JSON.parse(String(row.metadata_json)).trackerItemIds;
-        const first = (Array.isArray(itemIds) ? itemIds : [])
-          .map((id: unknown) => this.getTrackerItemById(String(id)))
-          .find((item): item is TrackerItem => Boolean(item));
-        if (!first) {
-          this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'all_due_items_cleared' });
-          continue;
-        }
-        const workspace = first.workspace;
-        const { cards: there, next } = this.triageCardsOf(workspace, todayPkt);
-        const isPutOff = row.status === 'snoozed' && !(Date.parse(String(row.snoozed_until)) <= Date.now());
-        if (there.some(({ status }) => status === 'open') && !isPutOff) {
-          moveCard.run(workspace, row.id);
-          this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'superseded_duplicate' });
-        } else {
-          this.db.prepare('UPDATE cards SET workspace = ?, source_ref = ?, fingerprint = ? WHERE id = ?')
-            .run(workspace, `tracker:${workspace}`, next, row.id);
-        }
+        // It goes with its tasks. A card none of whose tasks has an owner any more is closed, not handed to another context.
+        const [first] = dueTaskIds({ metadata: JSON.parse(String(row.metadata_json)) }).flatMap((id) => this.getTrackerItemById(id) ?? []);
+        if (first) this.updateCardColumns(String(row.id), { workspace: first.workspace, source_ref: `tracker:${first.workspace}` });
+        else this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'all_due_items_cleared' });
       }
 
       // A rule about a thread follows the name of the thread like its cards, so it stays out with a hidden context.
@@ -1284,6 +1269,12 @@ export class Store {
     ).all(threadId) as { id: string }[]).map((row) => row.id);
   }
 
+  /** Whether a reply went out since then to a thread that goes by any of these IDs, as far as nobody heard that it did not. */
+  repliedSince(threadIds: readonly string[], since: string): boolean {
+    const last = this.db.prepare('SELECT MAX(created_at) AS at FROM dispatched_replies WHERE thread_id = ?');
+    return threadIds.some((id) => ((last.get(id) as { at: string | null }).at ?? '') >= since);
+  }
+
   /** Notes when T3 wrote one of them. */
   noteReplyWritten(messageId: string, writtenAt: string): void {
     this.db.prepare('UPDATE dispatched_replies SET written_at = ? WHERE message_id = ?').run(writtenAt, messageId);
@@ -1503,28 +1494,6 @@ export class Store {
              id ASC`
         ).all();
     return rows.map((r) => this.rowToCard(r));
-  }
-
-  /**
-   * The cards of due tasks that a workspace has for a day, and the fingerprint of the next one. A second one comes when
-   * the person put the first away and something else is due.
-   */
-  triageCardsOf(workspace: string, day: string): { cards: InboxCard[]; next: string } {
-    const cards: InboxCard[] = [];
-    for (;;) {
-      const next = fingerprintAsk(`tracker:${workspace}`, 'tracker_triage', cards.length === 0 ? day : `${day}/${cards.length + 1}`);
-      const card = this.getCardByFingerprint(next);
-      if (!card) return { cards, next };
-      cards.push(card);
-    }
-  }
-
-  /** The cards of due tasks that wait, and those closed or hidden on that day, wherever on earth the day began. */
-  listTriageCards(today: string): InboxCard[] {
-    const since = new Date(Date.parse(today) - 86_400_000).toISOString();
-    return this.keptCards.list(idsOf(this.db.prepare(
-      `SELECT id FROM cards WHERE kind = 'tracker_triage' AND (status IN ('open', 'snoozed') OR resolved_at >= ?)`
-    ).all(since)));
   }
 
   /** Cards the limit of open cards per thread set aside. They open again once there is room. */
@@ -1877,23 +1846,8 @@ export class Store {
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
             (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs)));
 
-      const isFreshTrackerEpisode =
-        input.kind === 'tracker_triage' &&
-        input.status === 'open' &&
-        existing.status === 'done' &&
-        (existing.resolutionNote === 'recovered_automatically' ||
-          existing.resolutionNote === 'all_due_items_cleared' ||
-          (() => {
-            const prevIds = new Set(
-              Array.isArray(existing.metadata.trackerItemIds)
-                ? existing.metadata.trackerItemIds.map(String)
-                : []
-            );
-            const nextIds = Array.isArray(input.metadata.trackerItemIds)
-              ? input.metadata.trackerItemIds.map(String)
-              : [];
-            return nextIds.some((id) => !prevIds.has(id));
-          })());
+      // A card of due tasks is only filed here to be open (or held by a rule of today). What the person closed stays out, see `due-cards.ts`.
+      const isFreshTrackerEpisode = input.kind === 'tracker_triage' && input.status === 'open' && (existing.status === 'done' || isHeldByRule(existing));
 
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
@@ -2059,7 +2013,7 @@ export class Store {
       };
     }
 
-    const id = existing?.id ?? input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
+    const id = existing?.id ?? input.id ?? newCardId();
     // Two cards never share their words' fingerprint. One that is worded like another keeps its own.
     const taken = existing && existing.fingerprint !== input.fingerprint && this.getCardByFingerprint(input.fingerprint);
     const columns = {
@@ -2079,8 +2033,7 @@ export class Store {
     // Compare the final card as it would be read, including normalized legacy
     // items and the summary of any decisions the operator has yet to answer.
     const asCard = () => this.rowToCard({
-      ...columns, id, manual_priority_override: existing?.manualPriorityOverride,
-      group_id: existing?.groupId, task_groups_json: existing?.taskGroups && JSON.stringify(existing.taskGroups),
+      ...columns, id, manual_priority_override: existing?.manualPriorityOverride, group_id: existing?.groupId,
     });
     if (input.metadata.answeredDecisions) Object.assign(columns, this.decisionSummaryColumns(asCard()));
     if (existing) {
@@ -2088,11 +2041,14 @@ export class Store {
       columns.updated_at = nextCardVersion(existing.updatedAt, nowMs);
       this.updateCardColumns(id, columns);
     } else {
-      const names = Object.keys(columns);
-      this.db.prepare(`INSERT INTO cards (id, ${names.join(', ')}) VALUES (?, ${names.map(() => '?').join(', ')})`)
-        .run(id, ...Object.values(columns));
+      this.insertCard({ id, ...columns, group_id: input.groupId ?? null });
     }
     return { card: this.getCardById(id)!, isNew, changed: true };
+  }
+
+  private insertCard(row: Record<string, SQLInputValue>): void {
+    const names = Object.keys(row);
+    this.db.prepare(`INSERT INTO cards (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...Object.values(row));
   }
 
   /**
@@ -3298,140 +3254,88 @@ export class Store {
     this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedMissingSince') WHERE id = ?`).run(id);
   }
 
+  // ---- Cards of due tasks. Which card a task is on, and what it says: `due-cards.ts` ----
+
+  /** All of them in any state, in the order they were made. Without their words, because nearly all are closed ones. */
+  listDueCards(): DueCard[] {
+    const rows = this.db.prepare(
+      `SELECT id, fingerprint, workspace, group_id, status, channel, ask_created_at, snoozed_until, resolved_at, resolution_note, metadata_json
+         FROM cards WHERE kind = 'tracker_triage' ORDER BY rowid`
+    ).all();
+    return rows.map((row) => ({
+      kind: 'tracker_triage',
+      id: String(row.id),
+      fingerprint: String(row.fingerprint),
+      workspace: String(row.workspace),
+      groupId: groupOf(row),
+      status: row.status as CardStatus,
+      channel: row.channel ? String(row.channel) : null,
+      askCreatedAt: String(row.ask_created_at),
+      snoozedUntil: row.snoozed_until ? String(row.snoozed_until) : null,
+      resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
+      resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
+      taskIds: dueTaskIds({ metadata: JSON.parse(String(row.metadata_json)) }),
+    }));
+  }
+
   /**
-   * Closes the tracker triage cards that no current card replaces. `failedSources` names, for each
-   * workspace, the trackers that could not be read, and `current` the items each workspace's current
-   * card holds. A card holding an item from a tracker that could not be read first drops its other
-   * items: they came from trackers read just now, so they cleared, moved to another workspace, hidden
-   * or not, or sit on the current card, and the card must not show them, open or closed. It then
-   * stays until that tracker answers again with only the items the workspace's current card does not
-   * hold, so no item shows on two open cards. When the current card holds every one, that card
-   * replaces it and it closes. A card whose items all come from trackers that answered closes as
-   * usual, whatever happened to another tracker in the same workspace, and so does one that would wait
-   * only for `changed`, an item the person just changed from here. `putOff` names, for each card whose
-   * snooze goes on, the items that still wait on it: it stays as long as there are any. Last, no card in
-   * any state keeps an item that moved to another workspace.
+   * Has a card list the tasks with these IDs and no others, described by `tasks`, and stand where they do. What the
+   * person did to it stays, and the rules are looked at for where it stands now. That place is no change to the card
+   * itself, so it alone makes no new version.
    */
-  resolveStaleTrackerCards(
-    activeFingerprints: Set<string>,
-    failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
-    current: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
-    changed?: string,
-    putOff: ReadonlyMap<string, readonly string[]> = new Map()
-  ): void {
-    const now = new Date().toISOString();
-    const close = this.db.prepare(
-      `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
-    );
-    // A snoozed card without any of those closes too. Its items may have moved to another workspace, hidden
-    // or not, and waking it later would show them again under the workspace that no longer owns them.
-    const rows = this.db
-      .prepare(`SELECT id, fingerprint, workspace, metadata_json FROM cards WHERE kind = 'tracker_triage' AND status IN ('open', 'snoozed')`)
-      .all() as { id: string; fingerprint: string; workspace: string; metadata_json: string }[];
-    for (const row of rows) {
-      if (activeFingerprints.has(row.fingerprint)) continue;
-      const later = putOff.get(row.id);
-      if (later?.length) {
-        this.keepTrackerItems(row.id, later);
-        continue;
-      }
-      const failed = failedSources.get(row.workspace);
-      if (failed?.size) {
-        const items = this.trackerItemsOfCard(row.metadata_json);
-        // A card that does not say where its items came from waits for every tracker.
-        if (!items) continue;
-        const unread = items.filter((item) => failed.has(item.source) && item.id !== changed).map((item) => item.id);
-        if (unread.length > 0) {
-          const onCurrent = current.get(row.workspace);
-          const waiting = unread.filter((id) => !onCurrent?.has(id));
-          // Open, it shows only what no other card does. Closed, it keeps what it showed of the
-          // tracker that could not be read.
-          const keep = waiting.length > 0 ? waiting : unread;
-          if (keep.length < items.length) this.keepTrackerItems(row.id, keep);
-          if (waiting.length > 0) continue;
+  listDueTasks(id: string, place: DueTaskPlace, ids: readonly string[], tasks: readonly DueTask[]): void {
+    const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id);
+    if (!row) return;
+    const card = this.rowToCard(row);
+    const next = withDueItems(card, place, ids, tasks, this.listRules());
+    const columns = {
+      title: next.title, summary: next.summary, sender: next.sender, channel: next.channel, body: next.body,
+      items_json: JSON.stringify(next.items), default_deadline_pkt: next.defaultDeadlinePkt, due_at: next.dueAt ?? null,
+      base_priority: next.basePriority, priority: next.priority, score: next.score,
+      applied_rule_ids_json: JSON.stringify(next.appliedRuleIds), metadata_json: JSON.stringify(next.metadata),
+    };
+    const saysTheSame = isDeepStrictEqual(card, this.rowToCard({ ...row, ...columns }));
+    if (!saysTheSame || next.groupId !== card.groupId) {
+      // One that was closed long ago is no younger for it.
+      this.updateCardColumns(id, { group_id: next.groupId ?? null, ...(saysTheSame ? {} : { ...columns, updated_at: nextCardVersion(card.updatedAt, 0) }) });
+    }
+    if (next.status !== card.status) {
+      this.updateCardStatus(id, next.status, { resolutionNote: next.status === 'hidden' ? 'suppressed_by_rule' : null });
+    }
+  }
+
+  /** A second card like this one in all that it is, for a part of its tasks. Returns its ID. */
+  copyDueCard(id: string): string {
+    const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id)!;
+    const copy = { ...row, id: newCardId(), fingerprint: `due_${crypto.randomUUID()}` };
+    this.insertCard(copy);
+    // A split or move is no news of its own, also if due cards ever alert.
+    if (row.status !== 'done') this.markPushSent(`${copy.fingerprint}:${String(row.ask_created_at)}`, copy.id);
+    return copy.id;
+  }
+
+  /** For a card whose tasks are all on another one now. */
+  deleteDueCard(id: string): void {
+    this.db.prepare("DELETE FROM cards WHERE id = ? AND kind = 'tracker_triage'").run(id);
+  }
+
+  /**
+   * An earlier version had one card for all due tasks of a workspace, with the group of each task in a column of its own.
+   * That is the only place that still knows the group of a task that has left its tracker. Called once the person's time
+   * zone is in place, so each day stays its own.
+   */
+  dealOutOldDueCards(): void {
+    if (!this.db.prepare('PRAGMA table_info(cards)').all().some((column) => column.name === 'task_groups_json')) return;
+    this.runInTransaction(() => {
+      const groups = new Map(this.db.prepare('SELECT id, task_groups_json FROM cards WHERE task_groups_json IS NOT NULL').all().map((row) => {
+        try {
+          return [String(row.id), JSON.parse(String(row.task_groups_json)) as Record<string, string | null> | null];
+        } catch {
+          return [String(row.id), null];
         }
-      }
-      close.run(now, now, row.id);
-    }
-    this.dropMovedTrackerItems(activeFingerprints, now);
-  }
-
-  /**
-   * Takes off every triage card, open, snoozed, done or hidden, the items the store now files under
-   * another workspace, so no card shows an item under a workspace that no longer owns it, hidden or
-   * not. The Done list shows closed cards too. An open or snoozed card left with none closes. Today's
-   * cards are written from the store anyway, and an item the store no longer holds stays as it was.
-   */
-  private dropMovedTrackerItems(activeFingerprints: ReadonlySet<string>, now: string): void {
-    const owners = new Map(this.listTrackerItems().map((item) => [item.id, item.workspace]));
-    const rows = this.db
-      .prepare(`SELECT id, fingerprint, workspace, status, metadata_json FROM cards WHERE kind = 'tracker_triage'`)
-      .all() as { id: string; fingerprint: string; workspace: string; status: string; metadata_json: string }[];
-    for (const row of rows) {
-      if (activeFingerprints.has(row.fingerprint)) continue;
-      let ids: unknown;
-      try {
-        ids = (JSON.parse(row.metadata_json) as { trackerItemIds?: unknown } | null)?.trackerItemIds;
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(ids) || ids.length === 0) continue;
-      const keep = ids.map(String).filter((id) => (owners.get(id) ?? row.workspace) === row.workspace);
-      if (keep.length === ids.length) continue;
-      this.keepTrackerItems(row.id, keep);
-      if (keep.length === 0 && (row.status === 'open' || row.status === 'snoozed')) {
-        this.db
-          .prepare(
-            `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
-          )
-          .run(now, nextCardVersion(this.getCardById(row.id)!.updatedAt), row.id);
-      }
-    }
-  }
-
-  /** A triage card's items, each with the tracker it came from, or null when the card does not say for each one. */
-  private trackerItemsOfCard(metadataJson: string): { id: string; source: string }[] | null {
-    let ids: unknown;
-    try {
-      ids = (JSON.parse(metadataJson) as { trackerItemIds?: unknown } | null)?.trackerItemIds;
-    } catch {
-      return null;
-    }
-    if (!Array.isArray(ids) || ids.length === 0) return null;
-    const items: { id: string; source: string }[] = [];
-    for (const raw of ids) {
-      const id = String(raw);
-      const prefix = id.split(':')[0];
-      const source = this.getTrackerItemById(id)?.source ?? (prefix === 'linear' || prefix === 'plane' ? prefix : null);
-      if (!source) return null;
-      items.push({ id, source });
-    }
-    return items;
-  }
-
-  /** Writes a triage card again with only the items `keep` names, from what the store holds of them, unless it says so already. */
-  keepTrackerItems(id: string, keep: readonly string[]): void {
-    const card = this.getCardById(id);
-    if (!card) return;
-    const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
-    const kept = withDueItems(card, keep, rows, this.listRules());
-    const says = ({ title, body, basePriority, metadata }: InboxCard) => [title, body, basePriority, metadata.trackerItemIds];
-    if (isDeepStrictEqual(says(kept), says(card))) return;
-    this.updateCardColumns(id, {
-      title: kept.title,
-      summary: kept.summary,
-      sender: kept.sender,
-      channel: kept.channel,
-      body: kept.body,
-      items_json: JSON.stringify(kept.items),
-      default_deadline_pkt: kept.defaultDeadlinePkt,
-      due_at: kept.dueAt ?? null,
-      base_priority: kept.basePriority,
-      priority: kept.priority,
-      score: kept.score,
-      applied_rule_ids_json: JSON.stringify(kept.appliedRuleIds),
-      metadata_json: JSON.stringify(kept.metadata),
-      updated_at: nextCardVersion(card.updatedAt),
+      }));
+      sortDueCards(this, ({ id }, taskId) => groups.get(id)?.[taskId]);
+      this.db.exec('ALTER TABLE cards DROP COLUMN task_groups_json');
     });
   }
 
@@ -3586,7 +3490,6 @@ export class Store {
       kind: r.kind as InboxCard['kind'],
       workspace: String(r.workspace),
       groupId: groupOf(r),
-      ...(r.task_groups_json ? { taskGroups: JSON.parse(String(r.task_groups_json)) } : {}),
       priority: r.priority as Priority,
       basePriority: r.base_priority as Priority,
       manualPriorityOverride: Boolean(r.manual_priority_override),
@@ -3935,11 +3838,8 @@ export class Store {
         : item.updatedAt;
     const messagesJson = JSON.stringify(item.messages ?? []);
     let outgoing = existing?.linkedReply?.outgoing;
-    // Once it is answered in the account itself, nobody has to say what became of a reply from here.
-    if (state !== 'needs_reply') {
-      if (outgoing?.state === 'back') outgoing = undefined;
-      else if (outgoing?.state === 'unsure') outgoing = { ...outgoing, text: '', state: 'sent' };
-    }
+    // Once it is answered in the account itself, a reply that came back is no longer needed; an unsure one keeps its text until dropped.
+    if (state !== 'needs_reply' && outgoing?.state === 'back') outgoing = undefined;
     this.db
       .prepare(UPSERT_COMMS)
       .run(
@@ -3994,6 +3894,33 @@ export class Store {
     const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
     const rows = this.db.prepare(`SELECT * FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`).all(`${escaped}%`) as Record<string, unknown>[];
     return rows.map((row) => this.rowToComms(row));
+  }
+
+  /**
+   * Up to `limit` stored WhatsApp chats without a message since `before` that wait on the operator or carry
+   * an own reaction, newest first. Chats with a newer message are read anyway, so they take none of these places.
+   */
+  listWhatsAppReactionWatch(
+    prefix: string, before: string, limit = 30
+  ): { chatId: string; hasOwnReaction: boolean; needsReply: boolean }[] {
+    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+    const rows = this.db
+      .prepare(
+        `SELECT conversation_key, state, wait_reason,
+                (wait_reason = 'operator_reacted' OR messages_json LIKE '%"by":"you"%') AS has_own
+         FROM comms_items
+         WHERE conversation_key LIKE ? ESCAPE '\\'
+           AND COALESCE(last_activity_at, updated_at) < ?
+           AND (state = 'needs_reply' OR wait_reason = 'operator_reacted' OR messages_json LIKE '%"by":"you"%')
+         ORDER BY updated_at DESC
+         LIMIT ?`
+      )
+      .all(`${escaped}%`, before, limit) as { conversation_key: string; state: string; wait_reason: string | null; has_own: number }[];
+    return rows.map((row) => ({
+      chatId: row.conversation_key.slice(prefix.length),
+      hasOwnReaction: Boolean(row.has_own),
+      needsReply: row.state === 'needs_reply',
+    }));
   }
 
   /** Gives a stored conversation the names that its people have now. Its state, its times and its key stay. */
@@ -4131,11 +4058,6 @@ export class Store {
         .run(state, now, id);
     }
     if (updated?.linkedReply && state !== 'needs_reply') this.closeLinkedCommsCard(id);
-    if (state === 'waiting' && updated?.linkedReply?.outgoing?.state === 'unsure') {
-      const { outgoing } = updated.linkedReply;
-      this.replaceOutgoingReply(id, outgoing, { ...outgoing, text: '', state: 'sent' });
-      return this.getCommsById(id);
-    }
     return updated;
   }
 
@@ -4714,15 +4636,18 @@ export class Store {
     return this.listRules().find((r) => r.id === id) ?? null;
   }
 
+  /** One about due tasks is for a single group, so only that of `groupId` goes. */
   deletePriorityRulesForTarget(
     matchField: PreferenceRule['matchField'],
-    matchValue: string
+    matchValue: string,
+    groupId: string | null
   ): void {
     this.db
       .prepare(
-        `DELETE FROM preference_rules WHERE rule_type IN ('boost', 'demote') AND match_field = ? AND LOWER(match_value) = LOWER(?)`
+        `DELETE FROM preference_rules WHERE rule_type IN ('boost', 'demote') AND match_field = ? AND LOWER(match_value) = LOWER(?)
+           AND (match_field != 'due_tasks' OR group_id IS ?)`
       )
-      .run(matchField, matchValue);
+      .run(matchField, matchValue, groupId);
   }
 
   deleteRule(id: string): boolean {

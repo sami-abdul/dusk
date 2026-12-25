@@ -61,6 +61,7 @@ import { useT3Arrival } from '@/hooks/useT3Arrival';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { linkedCard } from '@/lib/card-request';
 import { cardOfThread } from '@/lib/card-search';
 import { followGroups, forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
@@ -99,7 +100,7 @@ import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/li
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
 import { followReplies, openConversationsWith } from '@/lib/comms-sending';
-import { noteMachines, startSending } from '@/lib/sending';
+import { noteMachines, noteStarted, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { useStillOpen } from '@/lib/still-open';
@@ -405,7 +406,10 @@ export function App() {
   const letIn = Boolean(snapshot) && !authRequired;
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
   useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
-  useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
+  useEffect(() => {
+    noteMachines(snapshot?.cards ?? []);
+    noteStarted(snapshot?.cards ?? []);
+  }, [snapshot?.cards]);
   // Here and not in Comms, because a reply goes out also while the person looks at something else.
   useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
   // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
@@ -822,7 +826,7 @@ export function App() {
   const handleJumpToCard = useCallback(
     (cardId: string) => {
       if (snapshot) {
-        const card = snapshot.cards.find((c) => c.id === cardId);
+        const card = linkedCard(snapshot.cards, cardId);
         if (card && !inGroup(card, workspaceFilter)) setWorkspaceFilter('all');
       }
       setView('inbox');

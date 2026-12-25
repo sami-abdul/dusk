@@ -1,4 +1,4 @@
-import { groupsOf, type Grouped } from '@dusk/shared/groups';
+import { groupOf, type Grouped } from '@dusk/shared/groups';
 import type { ContextVisibilityEntry, ContextVisibilityState, DashboardSnapshot } from './types';
 
 /**
@@ -41,5 +41,5 @@ export function groupNamer(snapshot: Snapshot): (...rows: Grouped[]) => string |
   const groups = shownGroups(snapshot);
   if (groups.length < 2) return () => null;
   const names = new Map(groups.map(({ contextId, label }) => [contextId, label]));
-  return (...rows) => [...new Set(rows.flatMap(groupsOf))].flatMap((id) => names.get(id) ?? []).join(', ') || null;
+  return (...rows) => [...new Set(rows.map(groupOf))].flatMap((id) => (id && names.get(id)) || []).join(', ') || null;
 }

@@ -8,8 +8,8 @@ import { thisBrowser } from '@/lib/browser-push';
 import { subscribePageAlerts } from '@/lib/live-events';
 
 export interface PageInView {
-  /** The card on the screen. */
-  openCardId: string | null;
+  /** Whether the card on the screen has what this one asks. */
+  shows: (cardId: string) => boolean;
   /** Something that fills the window hides the page, such as setup. */
   covered: boolean;
 }
@@ -26,19 +26,19 @@ export function usePageAlerts(page: PageInView, show: (cardIds: string[]) => voi
   useEffect(() => (withSound ? allowSoundWithAPress() : undefined), [withSound]);
 
   useEffect(() => subscribePageAlerts(({ id, cardIds }) => {
-    const { openCardId, covered } = now.current.page;
+    const { shows, covered } = now.current.page;
     const choice = chosenAlerts() ?? 'off';
     const inView = choice !== 'off' && !document.hidden && !covered;
     const inUse = inView && document.hasFocus();
-    const readsIt = inUse && cardIds.every((card) => card === openCardId);
+    const readsIt = inUse && cardIds.every(shows);
     const sound = async (): Promise<PageSound> => (choice !== 'sound' || readsIt ? 'off' : (await soundReady()) ? 'ready' : 'blocked');
     void (async () => {
       const [browser, canRing] = await Promise.all([thisBrowser(), sound()]);
-      const verdict = await alertsApi.answer({ id, browser: browser.name, inUse, sound: canRing });
+      const verdict = await alertsApi.answer({ id, browser, inUse, sound: canRing });
       if (verdict.sound === 'play') void playSound().then((rang) => { if (!rang) now.current.couldNotRing(); });
-      // Out of view the system tells of them. Where it cannot, the notice waits for the next look at the page.
-      if (inView || (choice !== 'off' && !covered && !browser.signedUp)) now.current.show(verdict.due);
-      const systemRang = browser.signedUp && !inUse && systemRings() !== 'no';
+      // Out of view the system tells of them. Where it does not, the notice waits for the next look at the page.
+      if (inView || (choice !== 'off' && !covered && !verdict.notified)) now.current.show(verdict.due);
+      const systemRang = verdict.notified && !inUse && systemRings() !== 'no';
       if (verdict.sound === 'missed' && !systemRang) now.current.couldNotRing();
       // Without an answer the server takes this page for closed, and the card stands in the list either way.
     })().catch(() => undefined);
