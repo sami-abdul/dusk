@@ -93,6 +93,8 @@ export interface NeedsOperatorItem {
   needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
+  /** Hash of the raw stored item when display fields were cleaned of masked links. */
+  sourceHash?: string;
   /**
    * An earlier message of the same conversation asks for it, and the newest one does not say it again. Such items stand
    * behind those of the newest message, and the card folds them into one line.
@@ -179,6 +181,8 @@ export interface CardRequest {
   state: CardRequestState;
   /** What the thread asks now. It has no place of its own in the list while this card is open. */
   ask?: InboxCard;
+  /** The newest ask of this thread that a plan closed, kept here when absent from the capped list or a hidden group. */
+  closedAsk?: InboxCard;
 }
 
 /** A machine whose T3 starts the thread, and the project there, or null when the person has to pick one. */
@@ -383,6 +387,10 @@ export interface CommsItem {
   subject: string;
   preview: string;
   fullText: string;
+  /** Hash of the raw stored fullText when display text was cleaned of masked links. */
+  sourceBodyHash?: string;
+  /** True when at least one masked link in this draft could not be safely restored here. */
+  missingLinks?: boolean;
   messages?: CommsMessage[];
   sourceFile: string | null;
   threadId: string | null;

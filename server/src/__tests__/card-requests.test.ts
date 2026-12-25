@@ -355,6 +355,42 @@ describe('What the agent of a card asks', () => {
     expect(said(studio)).toEqual(['Blue.']);
   });
 
+  it('carries a plan-closed ask on request.closedAsk when hidden or pushed past the 60 closed cards', async () => {
+    const studio = await machine('studio');
+    await dusk([studio], 2, TWO_GROUPS);
+    const press = randomUUID();
+    const words = 'Close the garden ones.';
+    script(studio, press, [{ say: NEEDS_YOU.text }], words);
+    await send(words, { press });
+    await stands('asks');
+    const askId = card().request!.ask!.id;
+    expect((await hide('garden')).status).toBe(200);
+    const storedAsk = bench.store.getCardById(askId)!;
+    const at = '2026-12-24T10:00:05.000Z';
+    bench.store.updateCardStatus(askId, 'done', { resolutionNote: 'Blue.', resolvedAt: at });
+    bench.store.updateCardMetadata(askId, { ...storedAsk.metadata, closedByWords: { at, words: 'Blue.' } });
+    const hiddenSnap = bench.sync.buildSnapshot();
+    expect(hiddenSnap.cards.find(({ id }) => id === askId)).toBeUndefined();
+    expect(hiddenSnap.cards.find(({ kind }) => kind === 'tracker_triage')?.request?.closedAsk).toMatchObject({ id: askId, status: 'done' });
+
+    // Unhiding puts it in snapshot.cards (no duplicate closedAsk), then 65 newer closed cards push it out of the 60-card cap.
+    expect((await ask('PATCH', '/api/settings/contexts', { contextId: 'garden', hidden: false })).status).toBe(200);
+    const visibleSnap = bench.sync.buildSnapshot();
+    expect(visibleSnap.cards.find(({ id }) => id === askId)?.status).toBe('done');
+    expect(visibleSnap.cards.find(({ kind }) => kind === 'tracker_triage')?.request?.closedAsk).toBeUndefined();
+    for (let i = 0; i < 65; i += 1) {
+      const closedAt = new Date(Date.parse('2026-12-24T11:00:00.000Z') + i * 1000).toISOString();
+      const { card: extra } = bench.store.upsertCard({
+        ...storedAsk, id: undefined, fingerprint: `evict-${i}`, threadId: `other-${i}`, askMessageId: `evict-${i}`, groupId: 'work',
+        askCreatedAt: closedAt, metadata: {},
+      });
+      bench.store.updateCardStatus(extra.id, 'done', { resolutionNote: 'marked_done_in_inbox', resolvedAt: closedAt });
+    }
+    const cappedSnap = bench.sync.buildSnapshot();
+    expect(cappedSnap.cards.find(({ id }) => id === askId)).toBeUndefined();
+    expect(cappedSnap.cards.find(({ kind }) => kind === 'tracker_triage')?.request?.closedAsk).toMatchObject({ id: askId, status: 'done' });
+  });
+
   it('is the newest of several there, and each older one has the card of its own until then', async () => {
     await asks();
     await stands('asks');

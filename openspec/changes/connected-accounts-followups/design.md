@@ -10,6 +10,7 @@
 - The start of a failure and of an incomplete read is stored in the database next to the sync's other marks, so a restart does not start the 15 minutes again. A gap longer than the window with nobody reading starts it again.
 - Readers check every item on its own. An item without an ID makes the read incomplete, since nothing says which card it belongs to. Any other bad item is named by its ID, so its stored card stays.
 - Workstreams keeps its own read of Linear and Plane, as it needs everybody's items and the Inbox only the person's. Both take the same answers for odd, from `server/src/collectors/tracker-answers.ts`.
+- Workstreams keeps one line per tool as well, in `server/src/workstreams/service.ts`, and one for the GitHub CLI. The list of the page is put together from what each line brought last. Linear counts what a query costs: 3,000,000 points an hour for a person, and a page of the Workstreams query about 1,700. So one request stands for six seconds of rest, and one of Plane for three.
 - Limits come from each company's public documentation: Linear 2,500 requests an hour, Plane 60 a minute, GitHub search 30 a minute, Slack by method and workspace, Missive 5 at once and 900 in 15 minutes, Outlook 4 at once. `Retry-After` and the reset headers set the wait.
 - One read by ID checks all due alerts at once. It stays under the reader's argument limit like the other lists of IDs.
 

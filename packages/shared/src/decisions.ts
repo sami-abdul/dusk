@@ -440,6 +440,7 @@ export function computeQuestionsHash(questions: readonly RuntimeQuestion[]): str
  * the end of it, and the agent can change what is between them, so such a card brings a hash of all of it.
  */
 export function askTextHash({ body, metadata }: Pick<InboxCard, 'body' | 'metadata'>): string {
+  if (typeof metadata.sourceTextHash === 'string' && metadata.sourceTextHash) return metadata.sourceTextHash;
   return (metadata.environment as Partial<EnvironmentSource> | undefined)?.textHash ?? sha256Hex(body);
 }
 

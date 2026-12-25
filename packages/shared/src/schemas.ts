@@ -89,6 +89,7 @@ export const needsOperatorItemSchema = z.object({
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
+  sourceHash: z.string().optional(),
   askedBefore: z.object({ messageId: z.string(), at: nullableText }).optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
@@ -105,6 +106,7 @@ const cardRequestSchema: z.ZodType<CardRequest> = z.object({
   project: z.string(),
   state: z.enum(['starting', 'working', 'asks', 'answered', 'failed', 'away']),
   ask: z.lazy(() => inboxCardSchema).optional(),
+  closedAsk: z.lazy(() => inboxCardSchema).optional(),
 });
 
 export const inboxCardSchema = z.object({
@@ -317,6 +319,8 @@ export const commsItemSchema = z.object({
   subject: z.string(),
   preview: z.string(),
   fullText: z.string(),
+  sourceBodyHash: z.string().optional(),
+  missingLinks: z.boolean().optional(),
   messages: z.array(commsMessageSchema).optional(),
   sourceFile: nullableText,
   threadId: nullableText,
