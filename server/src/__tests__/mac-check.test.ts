@@ -19,7 +19,7 @@ const { commands, readme } = await load('readme.mjs');
 const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
 const { download, insist, installWith, typeLines } = await load('outside.mjs');
-const { openPage, realFaults } = await load('browsers.mjs');
+const { goToStep, openPage, realFaults, walkSetup } = await load('browsers.mjs');
 const { allBack, closes, Report } = await load('report.mjs');
 const { lookAtScreen } = await load('screen.mjs');
 const { chatsFile, writeChats } = await load('whatsapp-file.mjs');
@@ -360,6 +360,185 @@ describe('the parts of the Mac check', () => {
     expect(JSON.parse(/^machines=(.*)$/m.exec(plan('readme', 'macos-26'))![1])).toEqual([{ name: 'readme', mac: 'macos-26', parts: 'readme' }]);
     const wrong = spawnSync(process.execPath, [path.join(folder, 'plan.mjs'), 'toaster'], { encoding: 'utf8', env: {} });
     expect(wrong).toMatchObject({ status: 2, stderr: expect.stringContaining('no part named toaster') });
+  });
+
+  it('walks past step 2 without T3 via Go on without T3, and picks a signed-out plan after step 2 moves on by itself', async () => {
+    /** Minimal Playwright page stand-in backed by a live screen state. */
+    type Screen = {
+      onboarding: boolean;
+      step: string | null;
+      title: string;
+      missing?: 'get' | 'open' | 'opening';
+      without?: string;
+      main: { text: string; disabled?: boolean; busy?: boolean };
+      looking?: boolean;
+      tidying?: { busy: boolean; picked: boolean; signedOutOnly?: boolean };
+      service?: boolean;
+      onClick: (which: 'main' | 'without' | 'anyway') => void;
+    };
+    const makePage = (get: () => Screen) => {
+      const fakeDoc = () => {
+        const s = get();
+        const attrs = (map: Record<string, string | null | undefined>) => ({
+          getAttribute: (name: string) => map[name] ?? null,
+        });
+        const stepEl = s.step ? {
+          ...attrs({ 'data-onb-step': s.step }),
+          querySelector: (sel: string) => {
+            if (sel === '[data-onb-missing]') return s.missing ? attrs({ 'data-onb-missing': s.missing }) : null;
+            if (sel === ':is([aria-busy="true"], [data-onb-looking])') {
+              return s.main.busy || s.looking || s.tidying?.busy ? {} : null;
+            }
+            return null;
+          },
+        } : null;
+        return {
+          querySelector: (sel: string) => {
+            if (sel === '[data-onboarding]') return s.onboarding ? {} : null;
+            if (sel === '[data-onb-step]') return stepEl;
+            if (sel === '[data-onb-step] :is([data-onb-continue], [data-onb-finish])') {
+              return s.step ? {
+                innerText: s.main.text,
+                disabled: Boolean(s.main.disabled),
+                getAttribute: (name: string) => (name === 'aria-disabled' && s.main.disabled ? 'true' : null),
+              } : null;
+            }
+            return null;
+          },
+        };
+      };
+      const countOf = (sel: string) => {
+        const s = get();
+        if (sel === '[data-onboarding]') return s.onboarding ? 1 : 0;
+        if (sel === '[data-onb-step]') return s.step ? 1 : 0;
+        if (sel === '[data-onb-step] [data-onb-without]') return s.step && s.without ? 1 : 0;
+        if (sel === '[data-onb-step] [data-onb-missing]') return s.step && s.missing ? 1 : 0;
+        if (sel === '[data-onb-tidying]') return s.tidying ? 1 : 0;
+        if (sel === '[data-onb-tidying][aria-busy="false"]') return s.tidying && !s.tidying.busy ? 1 : 0;
+        if (sel === '[data-plan][aria-checked="true"]') return s.tidying?.picked ? 1 : 0;
+        if (sel === '[data-plan]:not([aria-disabled="true"])') return s.tidying && !s.tidying.signedOutOnly ? 1 : 0;
+        if (sel === '[data-plan-anyway]') return s.tidying?.signedOutOnly && !s.tidying.picked ? 1 : 0;
+        if (sel === '[data-onb-service]') return s.service ? 1 : 0;
+        return 0;
+      };
+      const loc = (sel: string) => ({
+        count: async () => countOf(sel),
+        first: () => loc(sel),
+        getAttribute: async (attr: string) => (sel === '[data-onb-step]' && attr === 'data-onb-step' ? get().step : null),
+        innerText: async () => {
+          const s = get();
+          if (sel === '[data-onb-step] [data-onb-without]') return s.without ?? '';
+          if (sel === '[data-onb-step] :is([data-onb-continue], [data-onb-finish])') return s.main.text;
+          if (sel.startsWith('#onb-title-')) return s.title;
+          return `${s.title}\n${s.main.text}`;
+        },
+        waitFor: async () => {
+          const deadline = Date.now() + 200;
+          while (countOf(sel) === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2));
+          if (countOf(sel) === 0) throw new Error(`timeout waiting for ${sel}`);
+        },
+        click: async () => {
+          const s = get();
+          if (sel === '[data-onb-step] [data-onb-without]') return s.onClick('without');
+          if (sel === '[data-plan-anyway]') return s.onClick('anyway');
+          if (s.main.disabled) throw new Error(`disabled button: ${s.main.text}`);
+          s.onClick('main');
+        },
+      });
+      return {
+        goto: async () => {},
+        locator: loc,
+        waitForTimeout: async (ms: number) => { await new Promise((r) => setTimeout(r, ms)); },
+        evaluate: async <T,>(fn: () => T) => {
+          const prev = (globalThis as { document?: unknown }).document;
+          (globalThis as { document?: unknown }).document = fakeDoc();
+          try { return fn(); } finally { (globalThis as { document?: unknown }).document = prev; }
+        },
+        waitForFunction: async <T, A>(fn: (arg: A) => T, arg: A, { timeout = 200 } = {}) => {
+          const deadline = Date.now() + Math.min(timeout, 250);
+          for (;;) {
+            const prev = (globalThis as { document?: unknown }).document;
+            (globalThis as { document?: unknown }).document = fakeDoc();
+            let value: T;
+            try { value = fn(arg); } finally { (globalThis as { document?: unknown }).document = prev; }
+            if (value) return { jsonValue: async () => value };
+            if (Date.now() >= deadline) throw new Error('waitForFunction timeout');
+            await new Promise((r) => setTimeout(r, 2));
+          }
+        },
+      };
+    };
+
+    // 1. Without T3 (both `get` and `open` with aria-busy), walkSetup and goToStep use "Go on without T3".
+    for (const missing of ['get', 'open'] as const) {
+      const clicked: string[] = [];
+      let screen: Screen = {
+        onboarding: true, step: '2', title: missing === 'get' ? 'Get T3 Code first' : 'Open T3 Code once',
+        missing, without: 'Go on without T3',
+        main: { text: missing === 'get' ? 'Get T3 Code' : 'Waiting for T3 Code…', disabled: missing === 'open', busy: missing === 'open' },
+        onClick(which) {
+          clicked.push(which);
+          if (which === 'without') {
+            screen = {
+              onboarding: true, step: '4', title: 'Connect your tools', service: true, main: { text: 'Finish' },
+              onClick() { screen = { ...screen, onboarding: false, step: null }; },
+            };
+          } else {
+            screen = { ...screen, main: { text: 'Waiting for T3 Code…', disabled: true, busy: true } };
+          }
+        },
+      };
+      const seen = await walkSetup(makePage(() => screen), { shot: async () => {}, settleMs: 1, autoAdvanceMs: 20 });
+      expect(clicked).toEqual(['without']);
+      expect(seen.map((one: { step: string; button: string }) => [one.step, one.button])).toEqual([['2', 'Go on without T3'], ['4', 'Finish']]);
+
+      // goToStep reaches [data-onb-service] without hanging on Get T3 Code or Waiting for T3 Code.
+      let toolsScreen: Screen = {
+        onboarding: true, step: '2', title: 'Get T3 Code first', missing, without: 'Go on without T3',
+        main: { text: missing === 'get' ? 'Get T3 Code' : 'Waiting for T3 Code…', disabled: missing === 'open', busy: missing === 'open' },
+        onClick(which) {
+          if (which === 'without') toolsScreen = { onboarding: true, step: '4', title: 'Tools', service: true, main: { text: 'Continue' }, onClick() {} };
+        },
+      };
+      await goToStep(makePage(() => toolsScreen), 'http://127.0.0.1:8470', '[data-onb-service]', { settleMs: 1 });
+      expect(toolsScreen.step).toBe('4');
+    }
+
+    // 2. Step 2 pairs and changes to "Continue" before auto-advancing to step 3 (signed-out plan with "Pick it anyway").
+    const picked: string[] = [];
+    let autoScreen: Screen = {
+      onboarding: true, step: '2', title: 'Connect your T3', main: { text: 'Connect this device' },
+      onClick() {
+        // Button updates to Continue while step 2 is still mounted; auto-advance moves to step 3 a moment later.
+        autoScreen = { ...autoScreen, main: { text: 'Continue' } };
+        setTimeout(() => {
+          autoScreen = {
+            onboarding: true, step: '3', title: 'Let Dusk tidy up',
+            tidying: { busy: false, picked: false, signedOutOnly: true },
+            main: { text: 'Pick a plan first', disabled: true },
+            onClick(which) {
+              if (which === 'anyway') {
+                picked.push('anyway');
+                autoScreen = {
+                  ...autoScreen,
+                  tidying: { busy: false, picked: true, signedOutOnly: true },
+                  main: { text: 'Tidy with Claude', disabled: false },
+                };
+              } else {
+                picked.push(autoScreen.main.text);
+                autoScreen = { ...autoScreen, onboarding: false, step: null };
+              }
+            },
+          };
+        }, 15);
+      },
+    };
+    const seen = await walkSetup(makePage(() => autoScreen), { shot: async () => {}, settleMs: 1, autoAdvanceMs: 80 });
+    expect(picked).toEqual(['anyway', 'Tidy with Claude']);
+    expect(seen.map((one: { step: string; button: string }) => [one.step, one.button])).toEqual([
+      ['2', 'Connect this device'],
+      ['3', 'Tidy with Claude'],
+    ]);
   });
 
   it('whatsapp-reactions-shape prints schema shapes and counts only, collapses fields >15, and never prints paths on error', async () => {
