@@ -13,6 +13,7 @@ import { isExcludedThreadTitle, t3ProfileProblem, t3ProfileState, threadOwner, t
 import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { routeKindOf, usableTargets } from './address.js';
+import { approvalNow, isStepBefore, linkOfRawItem, matchesSibling } from './approvals.js';
 import { inOrder } from './asks.js';
 import { Conversation } from './conversation.js';
 import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
@@ -26,11 +27,12 @@ import { WorkList } from './work-list.js';
 import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus, RouteHint } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
-import type { T3Answers } from '@dusk/shared/t3-asks';
+import { combineApprovalVersion, type Approval } from '@dusk/shared/t3-approvals';
 import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
-import { BASE_SCOPES, HostError, MACHINE_SCOPES, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
-  type AuthSession, type Descriptor, type Dispatch, type Ending, type Environment, type HostStatus, type Patch, type Project, type Projection,
-  type QuestionItem, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent } from './types.js';
+import { BASE_SCOPES, HostError, MACHINE_SCOPES, UnknownOutcome, actionItem, askedItem, dispatchPayload, environmentId, pairingCredential, routeOrder,
+  type ActionItem, type ApprovalItem, type AuthSession, type Descriptor, type Dispatch, type Ending, type Environment, type HostStatus, type Patch, type Project,
+  type Projection, type Provider, type QuestionItem, type RequestAnswer, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type SignIn,
+  type StreamEvent } from './types.js';
 
 /** How long a reply waits for a connection that went away before it may go another way, and how long the machine keeps its page. */
 const RECONNECT_MS = 60_000;
@@ -145,8 +147,14 @@ export const T3_ASKS = 'T3 waits for an answer to a question or an approval firs
 const holdsMessage = ({ messages, runs }: Projection, id: string) =>
   messages.some((m) => m.id === id) || runs.some((r) => r.userMessageId === id);
 
-/** A question as T3 has it now. `item` holds its words, when T3 still has them. */
-export type QuestionNow = RuntimeRequest & { item: QuestionItem | null };
+/** A question or an approval as T3 has it now. `item` names its words, `sibling` its action entry, and `approval` what a card shows. */
+export type RequestNow = RuntimeRequest & {
+  item: QuestionItem | ApprovalItem | null;
+  sibling: ActionItem | null;
+  /** Combined version of `approval_request` + `sibling` (matching `CardApproval.version`), or null. */
+  cardVersion: string | null;
+  approval: Approval | null;
+};
 
 /** The statuses of a run that is not over. */
 const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
@@ -214,6 +222,8 @@ export class T3HostAdapter {
   /** The question that is out, and the one that follows it. */
   private linksLoading?: { generation: number; done: Promise<void>; next?: Promise<void> };
   private readonly conversations = new Map<string, Conversation>();
+  /** The host's provider catalog as last reported over RPC, used to resolve a thread's or run's driver. */
+  private providers: readonly Provider[] = [];
 
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void,
@@ -699,6 +709,7 @@ export class T3HostAdapter {
     this.setConnected(false);
     this.selected = undefined;
     this.lostAt = null;
+    this.providers = [];
   }
 
   private reconcile() {
@@ -778,6 +789,7 @@ export class T3HostAdapter {
       },
       onEvent: (update) => {
         if (client !== this.client || this.stopped) return;
+        if (update.type === 'catalog') this.providers = update.providers;
         this.lastSyncedAt = new Date().toISOString();
         this.event(update);
       },
@@ -923,16 +935,41 @@ export class T3HostAdapter {
     if (!replyEligible(this.config, thread)) throw new HostError('The thread changed. Review the latest message in T3.', 409);
   }
 
+  /** Resolves the provider driver of a thread or run from this host's catalog, or null when unknown. */
+  private driverOf(threadId: string, live: Projection, entry: unknown): string | null {
+    const runId = linkOfRawItem(entry)?.runId;
+    const runProvider = runId ? live.runs.find((one) => one.id === runId)?.providerInstanceId : undefined;
+    const instanceId = runProvider ?? live.thread?.providerInstanceId ?? this.held().get(threadId)?.row.providerInstanceId ?? null;
+    return instanceId ? this.providers.find((one) => one.instanceId === instanceId)?.driver ?? null : null;
+  }
+
   /**
-   * What T3 says of a question just now: how it stands, its words and, once it is over, its answers. Null when T3 no
-   * longer has it. Of an approval, which has no `itemId` here, it says only how it stands.
+   * What T3 says of a question or an approval just now: how it stands, its words (and sibling action entry, when present)
+   * and, once it is over, what was answered. Null when T3 no longer has it. Without `itemId` it says only how it stands.
    */
-  async question(threadId: string, requestId: string, itemId: string | null): Promise<QuestionNow | null> {
+  async request(threadId: string, requestId: string, itemId: string | null, siblingId: string | null = null): Promise<RequestNow | null> {
     if (!this.client?.ready || !this.connected) throw offline();
-    const { live, item } = await this.client.question(threadId, itemId);
+    const { live, entry, sibling } = await this.client.request(threadId, itemId, siblingId);
     this.checkThread(live, threadId);
     const request = live.runtimeRequests.find(({ id }) => id === requestId);
-    return request ? { ...request, answers: request.answers ?? item?.answers, item: item?.requestId === requestId ? item : null } : null;
+    if (!request) return null;
+    // An agent goes on to its next step under the same ID, and T3 can have the request of that before its words.
+    if (isStepBefore(request, entry)) throw new HostError('T3 is still writing down what the agent asks now. Try again in a moment.', 409);
+    const item = askedItem(entry);
+    const parsedAction = sibling ? actionItem.safeParse(sibling).data ?? null : null;
+    const isApprovalEntry = item !== null && 'version' in item && item.requestId === requestId;
+    const matchedAction = isApprovalEntry && parsedAction && matchesSibling(item, parsedAction) ? parsedAction : null;
+    const matchedSibling = matchedAction ? sibling : null;
+    const folder = live.providerSessions?.find(({ id }) => id === request.responseCapability?.providerSessionId)?.cwd ?? null;
+    const fallbackDriver = this.driverOf(threadId, live, entry);
+    return {
+      ...request,
+      answers: request.answers ?? (item && 'answers' in item ? item.answers : null),
+      item: item?.requestId === requestId ? item : null,
+      sibling: matchedAction,
+      cardVersion: isApprovalEntry ? combineApprovalVersion(item.version, matchedAction?.version ?? null) : null,
+      approval: approvalNow(request, entry, folder, matchedSibling, { fallbackDriver }),
+    };
   }
 
   /** What T3 has just now of a sign-in that it asks for. Null when it has none by that ID, undefined when it cannot be read here. */
@@ -944,7 +981,7 @@ export class T3HostAdapter {
   /** Hands T3 what `decide` makes of what T3 says of a sign-in just now. It sends nothing when that fails, and never waits for a machine that is away. */
   async answerSignIn(threadId: string, itemId: string, decide: (now: SignIn | null | undefined) => SignInAnswer): Promise<void> {
     const client = this.answering();
-    const [{ live }, now] = await Promise.all([client.question(threadId, null), client.signIn(threadId, itemId)]);
+    const [{ live }, now] = await Promise.all([client.request(threadId, null), client.signIn(threadId, itemId)]);
     // Every T3 says how a thread stands. One of which that is not known gets nothing that a person typed.
     if (!live.thread) throw new HostError('Thread unavailable.', 403);
     this.checkThread(live, threadId);
@@ -953,14 +990,14 @@ export class T3HostAdapter {
     await this.answering().answerSignIn(threadId, itemId, answer);
   }
 
-  /** Sends the answers that `decide` makes of what T3 says of a question just now. It sends nothing when that gives none, or fails. */
-  async respond(threadId: string, requestId: string, itemId: string,
-    decide: (now: QuestionNow | null) => { commandId: string; answers: T3Answers } | null): Promise<void> {
+  /** Sends what `decide` makes of what T3 says of a request just now. It sends nothing when that gives none, or fails. */
+  async respond(threadId: string, requestId: string, itemId: string | null,
+    decide: (now: RequestNow | null) => { commandId: string; answer: RequestAnswer } | null, siblingId: string | null = null): Promise<void> {
     this.answering();
-    const command = decide(await this.question(threadId, requestId, itemId));
+    const command = decide(await this.request(threadId, requestId, itemId, siblingId));
     if (!command) return;
     if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
-    await this.answering().respond(threadId, requestId, command.commandId, command.answers);
+    await this.answering().respond(threadId, requestId, command.commandId, command.answer);
   }
 
   /**

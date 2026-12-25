@@ -816,7 +816,7 @@ export class Rig {
    * Adds an agent with a paid plan to a machine's T3, or changes how much of it is left. `used` is
    * the share of the short window, `week` of the week, both in percent.
    */
-  async plan(machine, name, { used, week, signedOut } = {}) {
+  async plan(machine, name, { used, week, signedOut, driver = 'codex' } = {}) {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     // Dusk asks only a plan whose folder is in the home folder of the machine.
     const dir = path.join(this.home(machine), '.plans', id);
@@ -827,10 +827,11 @@ export class Rig {
     const client = await this.client(machine);
     const { providerInstances } = await client.call('server.getSettings');
     if (!providerInstances?.[id]) {
+      const binaryPath = driver === 'claudeAgent' ? '/rig/claude.mjs' : '/rig/codex.mjs';
       await client.call('server.updateSettings', {
         patch: { providerInstances: { ...providerInstances, [id]: {
-          driver: 'codex', displayName: name, enabled: true,
-          config: { enabled: true, binaryPath: '/rig/codex.mjs', homePath: `${HOME}/.plans/${id}` },
+          driver, displayName: name, enabled: true,
+          config: { enabled: true, binaryPath, homePath: `${HOME}/.plans/${id}` },
         } } },
       });
     }
@@ -880,13 +881,22 @@ export class Rig {
    * `command` is T3's own, `t3 thread start`. An `agent` works in a thread of a person, which is made
    * for this, and opens the new one with the tool that T3 gives to every agent.
    */
-  async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', plan, approvals = false, wait = true }) {
+  async thread(machine, { title, project = 'Website', text = `${title}, please.`, steps, by = 'user', plan, claude, approvals = false, wait = true }) {
     if (!['user', 'command', 'agent'].includes(by)) throw new RigError('Say who opens the thread: user, command or agent.');
     // T3's command has no option for it, and T3 allows every command in the threads it starts.
     if (approvals && by === 'command') throw new RigError("A thread that T3's command started never asks for approval in T3. Leave out --by command or --approve.");
     const client = await this.client(machine);
     const projectId = await this.project(machine, project);
-    const [instanceId, model] = plan ? [await this.plan(machine, plan), 'gpt-5.6'] : ['agent', 'default'];
+    let instanceId = 'agent';
+    let model = 'default';
+    if (claude) {
+      instanceId = await this.plan(machine, typeof claude === 'string' ? claude : 'Claude rig', { driver: 'claudeAgent' });
+      const { providers = [] } = await client.call('server.getConfig', {});
+      model = providers.find((one) => one.instanceId === instanceId)?.models?.[0]?.slug ?? 'claude-sonnet-5-5';
+    } else if (plan) {
+      instanceId = await this.plan(machine, plan);
+      model = 'gpt-5.6';
+    }
     const modes = { modelSelection: { instanceId, model }, runtimeMode: approvals ? 'approval-required' : 'full-access' };
     let threadId = randomUUID();
     if (by === 'user') {

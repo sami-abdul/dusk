@@ -1,3 +1,4 @@
+import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { CardQuestion } from '@dusk/shared/t3-asks';
 import { holdsUnstored, readShared, share, sharedUnder, subscribeShared } from './every-window';
 import { groupByNow, readGroups, resolveFilter } from './groups';
@@ -147,24 +148,25 @@ export function collectScopedDraftKeys(prefix = DRAFT_PREFIX): string[] {
   return [...keys];
 }
 
-/** Where the page keeps what a person chose for a question of T3 and has not sent. */
+/** Where the page keeps what a person chose for a question of T3, or why they say no to an approval, and has not sent. */
 export const answerDraftKey = ({ workspace, id }: Pick<InboxCard, 'workspace' | 'id'>, requestId: string): string =>
   scopedDraftKey(`${workspace}::${id}`, 't3-user-input', requestId);
 
-/** Notes of a question of T3 that takes no answer any more. */
-const QUESTION_OVER = /^(?:answered_in_(?:t3|dusk)|t3_request_(?:cancell?ed|interrupted|expired|failed))$/;
+/** Notes of a question or an approval of T3 that takes no answer any more. */
+const TAKES_NO_ANSWER = /^(?:(?:answered|allowed|allowed_for_session|declined|cancelled)_in_(?:t3|dusk)|t3_request_(?:cancell?ed|interrupted|expired|failed))$/;
 
 /**
- * Forgets what was chosen here for a question that was answered elsewhere or ended without an answer. Nobody sees its
- * form again, and what is left of one would keep the page from taking a new version.
+ * Forgets what was chosen here for a question or an approval that was answered elsewhere or ended without an answer. Nobody
+ * sees its form again, and what is left of one would keep the page from taking a new version.
  */
 export function forgetEndedAnswers({ cards }: Pick<DashboardSnapshot, 'cards'>): void {
   const kept = new Set(collectScopedDraftKeys().filter((key) => key.includes('::t3-user-input::')));
   if (!kept.size) return;
   for (const card of cards) {
     const question = card.metadata.t3Question as CardQuestion | undefined;
-    if (card.status !== 'done' || !question || !(question.told?.length || QUESTION_OVER.test(card.resolutionNote ?? ''))) continue;
-    const key = answerDraftKey(card, question.requestId);
+    const asked = question ?? approvalOf(card);
+    if (card.status !== 'done' || !asked || !(question?.told?.length || TAKES_NO_ANSWER.test(card.resolutionNote ?? ''))) continue;
+    const key = answerDraftKey(card, asked.requestId);
     if (kept.has(key)) clearScopedDraft(key);
   }
 }

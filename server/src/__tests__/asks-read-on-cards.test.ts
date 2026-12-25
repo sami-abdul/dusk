@@ -187,7 +187,7 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     // On this computer nobody has told Dusk of it yet, and T3 is asked right before the answer goes out.
     await writes('order the frame too', 'order two frames', where === 'a paired machine');
     for (const given of [{ choice: 'offered', offered: 0 }, { choice: 'override', overrideText: 'Yes, please.' }]) {
-      expect(await d.decideOn(shown, { index: 2, ...given })).toMatch(/^409: (?:The agent changed (?:its questions|this question)|Question 3 changed)/);
+      expect(await d.decideOn(shown, { index: 2, ...given })).toMatch(/^409: (?:The agent changed (?:its questions|what it asks)|Question 3 changed)/);
     }
     expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. red']);
   });

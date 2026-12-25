@@ -68,6 +68,8 @@ Use an installed component before writing a control by hand.
 - "Not now" opens a menu that asks until when, so nothing on the card moves. The day stands on the question with Undo.
 - While a plan reads the message, one quiet line as high as the buttons holds their place (`useSteadyAsk.ts`). What the page learns later waits until the pointer, the focus and an open menu have left the questions.
 - The questions take up to two thirds of the window above the reply field, and scroll inside that.
+- What T3 itself waits on is answered inside its ask: the form of a question, a sign-in or an approval. The card has no reply field then.
+- What an agent asks leave for stands in frames that nothing else on a card has (`AgentWords.tsx`). It is text alone, letter by letter to its end, with numbered lines in code and a mark for a letter that does not show. Nothing in a frame can be pressed. The buttons below are no glass, and take a press once a person can have read that far (`useReadThrough.ts`).
 - When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
 - Nothing folds or leaves below a hand. An item that the person's own words settled shows its tick and keeps its height while a finger, the pointer or the keyboard's focus is at the decisions, and folds after that. A card that words closed stays while something typed or chosen in it is not sent. `web/src/lib/hand.ts` and `web/src/lib/still-open.ts` know both.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.

@@ -522,11 +522,13 @@ describe('masked link safety and restoration', () => {
     expect(shown.items[0].ask).toBe('Approve NW-1?');
     expect(shown.items[0].sourceHash).toBe(hashDecisionItem(collected.cards[0].items[0]));
 
-    // Local runtime approval request with masked link: displays clean prompt/reason and stays done across syncs.
+    // A runtime approval request of this computer with a masked link: no card has a word of it, and it stays done across syncs.
     own.hold(listed('rt-req', 'Runtime approval'), [said('rt-m1', 'assistant', 'Waiting on approval.', 1)]);
     own.change(
       `INSERT INTO orchestration_v2_projection_turn_items VALUES ('item-apr-1', 'rt-req', NULL, 1, 'approval_request', 'waiting', '${at(1)}', '${JSON.stringify({
         requestId: 'apr-1',
+        requestKind: 'command',
+        nativeItemRef: { driver: 'codex' },
         createdAt: at(1),
         prompt: `Run deploy for [NW-1](${MASKED_LINEAR})`,
         reason: `Check [NW-1](${MASKED_LINEAR}) first`,
@@ -536,9 +538,8 @@ describe('masked link safety and restoration', () => {
     const snapRt1 = (await d.call('GET', '/snapshot')).body;
     const rtShown = (snapRt1.cards as InboxCard[]).find((c) => c.threadId === 'rt-req')!;
     expect(rtShown).toBeTruthy();
-    const rtMetaShown = rtShown.metadata.t3RuntimeRequest as { prompt?: string; reason?: string };
-    expect(rtMetaShown.prompt).toBe('Run deploy for NW-1');
-    expect(rtMetaShown.reason).toBe('Check NW-1 first');
+    expect(rtShown.summary).toBe('Wants to run a command');
+    expect(JSON.stringify(rtShown)).not.toContain('NW-1');
 
     // Mark it done, then sync again with the exact same unchanged runtime request: it must stay done!
     d.store.updateCardStatus(rtShown.id, 'done', { resolutionNote: 'marked done in inbox' });

@@ -165,10 +165,6 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 - **WHEN** an answer was sent
 - **THEN** the closed card shows each question with the answer that T3 got
 
-#### Scenario: Approval
-- **WHEN** an agent waits for permission to run a command
-- **THEN** the card shows the command and T3's choices, and the agent goes on or stops as the person chose
-
 #### Scenario: Answered in T3 first
 - **WHEN** the request was answered in T3 before the person pressed a choice
 - **THEN** nothing is sent and the card closes with that reason
@@ -186,7 +182,7 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 - **THEN** nothing is sent, and the card shows what is asked now
 
 #### Scenario: Fate of an answer not known
-- **WHEN** the connection breaks while an answer is on its way
+- **WHEN** the connection breaks while an answer is on its way, or T3 breaks off without a reason and cannot be asked again
 - **THEN** the card says on every page that it is not known yet whether the answer arrived, offers only the same answer again, and T3 takes it once
 
 #### Scenario: Asked anew after an answer whose fate is not known
@@ -236,6 +232,82 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 #### Scenario: Alert of a question
 - **WHEN** a question alerts
 - **THEN** the alert names the thread and the question, and it goes out once its words are known
+
+### Requirement: An Approval Is Shown Whole and Given by a Press Alone
+When an agent waits for leave to do something, the card SHALL show all that T3 says of it, letter by letter: what the agent wants to do, why, in which folder and on which machine. It SHALL offer those of these three that T3 offers: to allow it once, to allow it for the rest of the agent's session, and to decline it. Only a press on the open card SHALL give one of these answers, and only after the start and the end of the words were in sight. The answer SHALL go only to the request that this very page showed, to its words and to that time of asking. Dusk SHALL store none of these words, and the list, the title and the alert SHALL name only the thread and the kind of thing the agent wants.
+
+#### Scenario: Allowed once
+- **WHEN** a person presses "Allow once" on the approval of an agent on this computer or a linked machine
+- **THEN** T3 gets that answer once, the agent goes on, and the card closes and says that it was allowed here
+
+#### Scenario: Allowed for the session
+- **WHEN** T3 offers leave for the rest of the agent's session
+- **THEN** the card has that as a choice of its own, which says what the agent can then do without asking
+
+#### Scenario: What T3 does not offer
+- **WHEN** T3 does not offer one of the three, or also offers leave that lasts for good
+- **THEN** the card has no button for it
+
+#### Scenario: Declined with a reason
+- **WHEN** the agent takes a reason and a person writes one
+- **THEN** only "Decline" can be pressed until the reason is cleared, and the agent gets it with the no
+
+#### Scenario: More than one screen
+- **WHEN** what the agent wants is longer than the screen
+- **THEN** all of it stands on the card, with a number before each line, and no button takes a press before the person came to its end
+
+#### Scenario: Words are only words
+- **WHEN** the agent wrote formatting, links, or letters that do not show
+- **THEN** the text stands there as it was written, in a frame that nothing else on a card has, with a mark for each letter that does not show and one line that says what these marks are
+
+#### Scenario: Press for the card before
+- **WHEN** an approval opens in the place of a card that a person just answered
+- **THEN** its buttons take no press before they were in sight for a second
+
+#### Scenario: Nothing gives it by itself
+- **WHEN** a person takes the defaults of cards, marks many of them done or uses a key in the list, or a time passes, a rule applies or tidying runs
+- **THEN** T3 gets no answer to an approval
+
+#### Scenario: Changed meanwhile
+- **WHEN** the agent wants something else by now than the page showed when the person pressed
+- **THEN** nothing is sent, and the card shows the new words, says that they changed, and takes a press once they were read
+
+#### Scenario: Asked again meanwhile in the same words
+- **WHEN** somebody answered what the page shows, and the agent asks for the very same again before the person presses
+- **THEN** nothing is sent, and the card says that the agent asks this again and takes a press for that
+
+#### Scenario: Between two steps
+- **WHEN** T3 already waits for the next step of an approval and still has the words of the one before
+- **THEN** the card shows no words and offers no answer, and says to try again in a moment
+
+#### Scenario: Next step under the same request
+- **WHEN** an agent asks for leave again under the request that was just answered, in other words or the same
+- **THEN** the card opens again with the words of now, and alerts again
+
+#### Scenario: Next step after the card was closed by hand
+- **WHEN** a person closed the card of an approval without an answer, and the agent then asks for leave to something else under the same request
+- **THEN** the card opens again with the new words, and alerts again
+- **AND** it stays closed while T3 only says once more that it waits for the one before
+
+#### Scenario: Not all of it can be shown
+- **WHEN** T3 has not all of the words, or says something of the approval that Dusk does not know
+- **THEN** the card says so, offers no answer, and opens the thread in T3
+
+#### Scenario: T3 on this computer is away
+- **WHEN** T3 on this computer does not answer, and its history can be read
+- **THEN** the card shows what the agent wants, says that it can be answered once T3 is back, and offers no answer until then
+
+#### Scenario: Session of the agent has ended
+- **WHEN** T3 still lists the approval, and the session of the agent has ended
+- **THEN** the card says that the agent takes no answer any more, and opens the thread in T3
+
+#### Scenario: Who answered
+- **WHEN** an approval was allowed, declined or cancelled
+- **THEN** the closed card says which of these it was and whether that was here or in T3, and still shows what was asked while T3 has it
+
+#### Scenario: Locked phone
+- **WHEN** an approval alerts, or its card is stored
+- **THEN** the alert and the store have the thread and the kind, and no word of the agent's
 
 ### Requirement: A Sign-In Is Shown Whole and Kept Nowhere
 When an agent asks for a sign-in, a key or a password through T3's own card, the card SHALL show all that T3 shows of it, on this computer with and without the history reader and on a linked machine. The same SHALL hold for a machine that T3 asks to connect, wherever a link to that T3 says so. The title and the alert SHALL name what it is for, without any link or code. Dusk SHALL store none of its other words. The card SHALL close only once T3 is done with the request, and SHALL say how it ended.

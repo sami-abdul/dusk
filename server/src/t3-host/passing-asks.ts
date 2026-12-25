@@ -2,13 +2,13 @@ import { plainLines, readClosingAsk, type ClosingAsk } from '../collectors/closi
 import type { PlainAsk } from '../collectors/plain-ask.js';
 import { asksAllOf, isAskedIn, type Turn } from '../collectors/reports.js';
 import {
-  answersAsk, asksAgent, canBeFor, isForAsk, quotesAsk, supersedesOpenAskInThread, type ComparedAsk, type ParsedClosingBlock,
+  answersAsk, asksAgent, asksForSomething, canBeFor, isForAsk, quotesAsk, supersedesOpenAskInThread, type ComparedAsk, type ParsedClosingBlock,
 } from '../collectors/t3.js';
 import { collected } from '../collectors/thread-drafts.js';
 import { cutText, readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import {
-  asksForSomething, isDoneWith, isUndone, ledTo, plainAsks, saysNothingNew, settles, time, withAsides, OVER, REPLACED,
+  isDoneWith, isUndone, ledTo, plainAsks, saysNothingNew, settles, time, withAsides, OVER, REPLACED,
   type Closable, type Closed, type MessageMark, type ThreadEvidence, type Weigh,
 } from './asks.js';
 import { askOfReply } from './reply-ids.js';

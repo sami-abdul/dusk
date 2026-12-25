@@ -328,7 +328,7 @@ describe('A linked T3', () => {
       ['logo', `**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, here is the logo.\n\n${NEEDS('Choose the logo')}`],
     ].map(([name, text]) => {
       const [id, first, now] = [`thread:project:${name}:1`, `run:${name}:1`, `run:${name}:2`];
-      const approval = { id: `approve-${name}`, kind: 'command', status: 'pending', createdAt: at(2) };
+      const approval = { id: `approve-${name}`, kind: 'permission', status: 'pending', createdAt: at(2) };
       t3.state.runs.set(id, [{ id: first, status: 'completed', startedAt: at(0), completedAt: at(1) }, { id: now, status: 'waiting', startedAt: at(2) }]);
       t3.hold({ ...listed(id, name, { status: 'waiting', activeRunId: now, latestRunId: now, latestRunStartedAt: at(2), latestUserAuthoredMessageAt: null }),
         pendingRuntimeRequest: approval }, [
@@ -425,8 +425,8 @@ describe('A linked T3', () => {
     "has the card of an approval that was %s in an agent's thread once more when T3 waits for it anew", async (status, note) => {
       const { t3, shown, closed } = await linked();
       const threadId = t3.open('Count the chairs', [], row.id);
-      const request = { id: 'delete', kind: 'command', createdAt: row.updatedAt };
-      const asked = { cards: { 'Count the chairs': 'Review command in T3' }, threads: ['Count the chairs', 'Plan the shop'] };
+      const request = { id: 'delete', kind: 'permission', createdAt: row.updatedAt };
+      const asked = { cards: { 'Count the chairs': 'Wants more access' }, threads: ['Count the chairs', 'Plan the shop'] };
       const waits = () => t3.update(SHELL, { kind: 'thread.updated', thread: ofAgent(threadId, { status: 'waiting', activeRunId: `run:${threadId}`, pendingRuntimeRequest: request }) });
       waits();
       await shown(asked);

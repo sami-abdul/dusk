@@ -4,7 +4,6 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
-import { ApprovalRequestBanner } from '@/components/inbox/ApprovalRequestBanner';
 import { AnswerInT3 } from '@/components/inbox/T3Question';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { IN_THE_BROWSER, openThread, T3State, useOpenInT3 } from '@/lib/open-in-t3';
@@ -165,11 +164,6 @@ describe('Every button that opens a thread', () => {
   it('asks the same function', () => {
     const Thread = () => <a {...useOpenInT3()(HERE).link}>Open</a>;
     expect(show(<Thread />)).toContain(`<a href="${openThread(HERE, t3State()).link!.href}" target="_blank" rel="noopener noreferrer">Open</a>`);
-    for (const t3Url of [undefined, null, '', 'about:blank']) {
-      const banner = show(<ApprovalRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command', t3Url }} threadLink={HERE} />);
-      expect(banner, String(t3Url)).toMatch(/<a[^>]*data-open-t3-approval[^>]*>/);
-      expect(banner, String(t3Url)).toContain(`href="${openThread(HERE, t3State()).link!.href}"`);
-    }
   });
 
   it('stands beside one for T3\'s own page wherever a card asks for something in T3 whose app may not know the machine', () => {
@@ -178,14 +172,9 @@ describe('Every button that opens a thread', () => {
     const t3 = t3State({ app: true });
     t3.openIn!.machines.studio!.linked = false;
     const { link, inBrowser } = openThread(STUDIO, t3);
-    for (const [kind, panel] of Object.entries({
-      approval: <ApprovalRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command' }} threadLink={STUDIO} />,
-      question: <AnswerInT3 why="This question cannot be shown here." threadLink={STUDIO} />,
-    })) {
-      const html = show(panel, t3);
-      expect(html, kind).toContain(`href="${link!.href}"`);
-      expect(html, kind).toMatch(new RegExp(`<a href="${inBrowser!.href}"[^>]*>(?:(?!</a>).)*${IN_THE_BROWSER}`));
-    }
+    const html = show(<AnswerInT3 why="This cannot be shown here." threadLink={STUDIO} />, t3);
+    expect(html).toContain(`href="${link!.href}"`);
+    expect(html).toMatch(new RegExp(`<a href="${inBrowser!.href}"[^>]*>(?:(?!</a>).)*${IN_THE_BROWSER}`));
   });
 
   it('leaves no link in the page\'s own code that only this function may write', () => {

@@ -18,10 +18,11 @@ afterEach(async () => { for (const f of cleanup.splice(0).reverse()) await f(); 
 async function underTest(): Promise<T3UnderTest> {
   const [t3, studio] = [await standInT3('laptop', cleanup), await standInT3('studio', cleanup)];
   t3.linkTo(studio, ['https://studio.example.ts.net']);
+  t3.add({ id: 'careful', runtimeMode: 'approval-required' });
   t3.putAway('in-the-archive', 'archived');
   t3.putAway('thrown-away', 'deleted');
   return {
-    origin: t3.origin, linked: studio.id, threads: { open: row.id, archived: 'in-the-archive', deleted: 'thrown-away' },
+    origin: t3.origin, linked: studio.id, threads: { open: row.id, careful: 'careful', archived: 'in-the-archive', deleted: 'thrown-away' },
     code: async (scopes) => t3.makeCode([...scopes], 'Contract'),
     script: async (threadId, steps) => t3.script(threadId, steps),
     answer: async (threadId, text) => t3.answer(threadId, text),

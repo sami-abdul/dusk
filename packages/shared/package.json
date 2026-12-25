@@ -86,6 +86,10 @@
       "types": "./dist/t3-asks.d.ts",
       "default": "./dist/t3-asks.js"
     },
+    "./t3-approvals": {
+      "types": "./dist/t3-approvals.d.ts",
+      "default": "./dist/t3-approvals.js"
+    },
     "./t3-sign-ins": {
       "types": "./dist/t3-sign-ins.d.ts",
       "default": "./dist/t3-sign-ins.js"

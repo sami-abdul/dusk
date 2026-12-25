@@ -55,6 +55,8 @@ export function thread({ named = true, ruleFrom = 0 } = {}) {
       return turn('user', `[Re: ${ask}]\n\n${words}`);
     },
     types: (words: string, id?: string) => turn('user', words, id),
+    /** The person answers a question that T3 itself waits on. T3 writes that down as their message, in the run that asked. */
+    answersT3: (words: string, kind = 'async-answer') => say('user', 'user', words, run, `${kind}:request-${messages.length}`),
     otherAgent: (words = 'The export is ready.') => turn('agent', words),
     done: (runId = run, words = 'All set.') => { say('assistant', 'agent', `${words}\n\n${block('DONE')}`, runId); },
     says: (words: string, state = 'RUNNING') => { say('assistant', 'agent', `${words}\n\n${block(state)}`, run); },

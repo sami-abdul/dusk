@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import type { ApprovalAnswer } from '@dusk/shared/t3-approvals';
 import type { CardQuestion, T3Drafts } from '@dusk/shared/t3-asks';
 
+/** What a person chose in the form of a question, or said to an approval. */
+export type Chosen = T3Drafts | ApprovalAnswer;
 /** An answer that set out. It is noted before it leaves, so that no other one goes out behind it. */
-export interface TriedAnswer {
+export interface TriedAnswer<C extends Chosen = T3Drafts> {
   /** The words it was for, by the mark on its card. */
   mark: string;
   /** T3 takes a command with this ID once. */
   commandId: string;
   /** What was chosen on the card. Null once T3 is done with the request, as it is not kept for longer than it takes. */
-  drafts: T3Drafts | null;
+  drafts: C | null;
   /** Whether T3 took it. It still listed the question right after that. */
   taken: boolean;
   /** Names what T3 got. */
@@ -38,10 +41,10 @@ export class TriedAnswers {
     if (!columns.some((c) => c.name === 'written_at')) db.exec('ALTER TABLE t3_answers ADD COLUMN written_at TEXT');
   }
 
-  get(threadId: string, requestId: string): TriedAnswer | null {
+  get<C extends Chosen = T3Drafts>(threadId: string, requestId: string): TriedAnswer<C> | null {
     const row = this.db.prepare('SELECT mark, command_id, drafts_json, taken, answers FROM t3_answers WHERE thread_id = ? AND request_id = ?')
       .get(threadId, requestId) as { mark: string; command_id: string; drafts_json: string; taken: number; answers: string } | undefined;
-    return row ? { mark: row.mark, commandId: row.command_id, drafts: JSON.parse(row.drafts_json) as T3Drafts | null, taken: row.taken === 1, answers: row.answers }
+    return row ? { mark: row.mark, commandId: row.command_id, drafts: JSON.parse(row.drafts_json) as C | null, taken: row.taken === 1, answers: row.answers }
       : null;
   }
 
@@ -50,7 +53,7 @@ export class TriedAnswers {
    * its first try. Null when another answer to the same words set out before, which may have arrived. `answers` names what
    * T3 gets.
    */
-  note(threadId: string, { requestId, mark }: Pick<CardQuestion, 'requestId' | 'mark'>, drafts: T3Drafts, answers: string): { commandId: string; isNew: boolean } | null {
+  note(threadId: string, { requestId, mark }: Pick<CardQuestion, 'requestId' | 'mark'>, drafts: Chosen, answers: string): { commandId: string; isNew: boolean } | null {
     const commandId = randomUUID();
     this.db.prepare(`INSERT INTO t3_answers (thread_id, request_id, mark, command_id, drafts_json, answers, sent_at, written_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
       ON CONFLICT (thread_id, request_id) DO UPDATE SET mark = excluded.mark, command_id = excluded.command_id, drafts_json = excluded.drafts_json,

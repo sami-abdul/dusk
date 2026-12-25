@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ALL_ANSWERED, RUN_STOPPED } from '@dusk/shared';
+import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cardHeadline } from './card-kinds';
@@ -36,13 +37,15 @@ const STATE = new RegExp(`^(${RUN_STOPPED}(: .+)?|${ALL_ANSWERED}|Run failed|(Re
 /**
  * The card a toast is about, under the headline its row in the list has. Where that is only a state, as "The
  * run stopped", the thread names the card: under "Reply sent to Laptop" it would read as what became of the reply.
+ * An approval has the same headline as many others.
  */
 export function cardToastRef(
   card: Pick<InboxCard, 'id' | 'title' | 'summary'> & Partial<InboxCard>
 ): CardToastLinkData {
   const { kind, source, metadata, threadTitle } = card;
   const headline = (kind && source && metadata ? cardHeadline({ ...card, kind, source, metadata }) : card.summary)?.trim();
-  const name = (headline && STATE.test(headline) && threadTitle?.trim()) || headline || card.title?.trim();
+  const isPlain = headline && (STATE.test(headline) || (metadata && approvalOf({ metadata })));
+  const name = (isPlain && threadTitle?.trim()) || headline || card.title?.trim();
   return { cardId: card.id, cardTitle: name || undefined };
 }
 

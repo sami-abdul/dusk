@@ -6,6 +6,7 @@ import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import { clipLine, draftIdsOf, isCut, needsReplyContext, RUN_STOPPED, type DraftLaterActivity } from '@dusk/shared';
 import { isMessageCard } from '@dusk/shared/card-requests';
+import { approvalOf } from '@dusk/shared/t3-approvals';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { CardDrafts } from '@/components/comms/CardDrafts';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
@@ -34,7 +35,7 @@ import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { useSteadyAsk } from '@/components/decision/useSteadyAsk';
 import { AnswerInComms } from '@/components/inbox/AnswerInComms';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
-import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
+import { T3Approval } from '@/components/inbox/T3Approval';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
 import { T3SignIn } from '@/components/inbox/T3SignIn';
 import { leftBehind } from '@/components/inbox/unsent';
@@ -312,9 +313,9 @@ export function CardDetail({
   const inT3 = asksInT3(asked);
   const waits = inT3 && (open || card.status === 'snoozed');
   const signIn = signInOf(asked);
+  const approval = approvalOf(asked);
   /** Whether what T3 asks has its form in the conversation. */
-  const hasForm = Boolean(question || signIn?.form);
-  const approval = useMemo(() => (asked.metadata.environment ? null : parseT3Approval(asked.metadata)), [asked.metadata]);
+  const hasForm = Boolean(question || approval || signIn?.form);
   const snapshotActiveRun = useMemo(() => {
     if (!card.threadId) return null;
     return (
@@ -1327,6 +1328,8 @@ export function CardDetail({
                 <T3Question card={asked} askId={request?.ask?.id} question={question} online={online} onSnapshot={onSnapshot} />
               ) : message.variant === 'ask' && signIn && (open || signIn.words) ? (
                 <T3SignIn card={asked} signIn={signIn} online={online} onSnapshot={onSnapshot} />
+              ) : message.variant === 'ask' && approval ? (
+                <T3Approval card={asked} asked={approval} online={online} onSnapshot={onSnapshot} />
               ) : undefined
             }
             renderFooter={(message) => {
@@ -1347,13 +1350,6 @@ export function CardDetail({
               const limit = askFailure && limitLine(askFailure, nowMs);
               if (limit) {
                 blocks.push(<p key="run-limit" data-run-limit className="mt-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{limit}</p>);
-              }
-              if (isAsk && approval) {
-                blocks.push(
-                  <div key="runtime-req" className="mt-3">
-                    <ApprovalRequestBanner request={approval} threadLink={card.threadLink} />
-                  </div>
-                );
               }
               if (linkedTrackers.length > 0 && !(isAsk && request)) {
                 blocks.push(
@@ -1679,11 +1675,11 @@ export function CardDetail({
               <KeptLine kept={asked.keptBy} roomy={phone} disabled={movingBack(null)} onUndo={() => undoMove(null, asked.keptBy!)} />
             </div>
           )}
-          {waits && !hasForm && !approval ? (
-            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} kept={signIn?.kept} machine={source?.environmentName} threadLink={card.threadLink} />
+          {waits && !hasForm ? (
+            <AnswerInT3 why={source || signIn ? null : 'This cannot be shown here.'} kept={signIn?.kept} machine={source?.environmentName} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
           : isMessageCard(card) ? <AnswerInComms card={card} typed={reply.note} onForget={() => reply.setNote('')} onOpenComms={onOpenComms} />
-          : face.box && (!waits || approval) && <div data-composer-dock className="shrink-0">
+          : face.box && !waits && <div data-composer-dock className="shrink-0">
             <PromptComposer
               ref={composerRef}
               card={asked}

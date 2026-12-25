@@ -140,8 +140,8 @@ describe('A sign-in that T3 asks for, over the link', () => {
     await shown(d);
     t3.state.leavesOut = true;
     t3.wantsNoMore('build', 'saved', { quietly: true });
-    t3.hold({ ...t3.rows.get('build')!, pendingRuntimeRequest: { id: 'approval-1', kind: 'command', createdAt: at(20) } }, undefined,
-      [{ id: 'approval-1', kind: 'command', status: 'pending', createdAt: at(20) }]);
+    t3.hold({ ...t3.rows.get('build')!, pendingRuntimeRequest: { id: 'approval-1', kind: 'permission', createdAt: at(20) } }, undefined,
+      [{ id: 'approval-1', kind: 'permission', status: 'pending', createdAt: at(20) }]);
     t3.drop();
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/turn-item:asked:build': 'saved_in_t3', 'build/approval-1': 'open' }), { timeout: 8000 });
   });
@@ -165,8 +165,8 @@ describe('A sign-in that T3 asks for, over the link', () => {
     await shown(before);
     await before.close();
     t3.state.leavesOut = true;
-    t3.hold({ ...t3.rows.get('build')!, pendingRuntimeRequest: { id: 'approval-1', kind: 'command', createdAt: at(20) } }, undefined,
-      [{ id: 'approval-1', kind: 'command', status: 'pending', createdAt: at(20) }]);
+    t3.hold({ ...t3.rows.get('build')!, pendingRuntimeRequest: { id: 'approval-1', kind: 'permission', createdAt: at(20) } }, undefined,
+      [{ id: 'approval-1', kind: 'permission', status: 'pending', createdAt: at(20) }]);
     const d = await dusk(null, dbPath);
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/approval-1': 'open' }), { timeout: 8000 });
     await later();

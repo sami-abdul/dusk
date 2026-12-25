@@ -18,6 +18,7 @@ import { pageAlertSchema } from './contracts/page-alerts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import { MAX_DRAFT_WORDS } from './drafts.js';
 import type { StateChanges } from './state-changes.js';
+import { APPROVAL_DECISIONS } from './t3-approvals.js';
 import {
   HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
@@ -684,6 +685,14 @@ export const cardAnswerRequestSchema = z.object({
   }).strict()),
 }).strict();
 
+/** `POST /api/cards/:id/approval`: what a person said to the approval that their page showed. */
+export const cardApprovalRequestSchema = z.object({
+  requestId: z.string().min(1).max(512),
+  mark: z.string().regex(/^[a-f0-9]{64}$/),
+  decision: z.enum(APPROVAL_DECISIONS),
+  feedback: z.string().trim().min(1).max(REPLY_MAX_CHARS).optional(),
+}).strict().refine(({ decision, feedback }) => !feedback || decision === 'decline', 'A reason goes out only with a no.');
+
 /**
  * `POST /api/cards/:id/sign-in`: what a person gives for the sign-in that their page showed. It holds what they typed, so it
  * is read without a word of it in an error.
@@ -837,6 +846,7 @@ export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
 export type CardAnswerRequest = z.output<typeof cardAnswerRequestSchema>;
+export type CardApprovalRequest = z.output<typeof cardApprovalRequestSchema>;
 export type CardSignInRequest = z.output<typeof cardSignInRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;
 export type TakeDefaultRequest = z.output<typeof takeDefaultRequestSchema>;

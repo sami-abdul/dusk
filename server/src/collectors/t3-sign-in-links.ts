@@ -863,18 +863,6 @@ export function cleanMaskedCard<
       metadataChanged = true;
     }
   }
-  const rt = metadata.t3RuntimeRequest;
-  if (rt && typeof rt === 'object') {
-    const rec = rt as Record<string, unknown>;
-    if (rec.type !== 'secret_request' && rec.kind !== 'secret_request') {
-      const nextPrompt = typeof rec.prompt === 'string' && hasMaskedLink(rec.prompt) ? stripMaskedMarkdownLinks(rec.prompt) : rec.prompt;
-      const nextReason = typeof rec.reason === 'string' && hasMaskedLink(rec.reason) ? stripMaskedMarkdownLinks(rec.reason) : rec.reason;
-      if (nextPrompt !== rec.prompt || nextReason !== rec.reason) {
-        metadata = { ...metadata, t3RuntimeRequest: { ...rec, prompt: nextPrompt, reason: nextReason } };
-        metadataChanged = true;
-      }
-    }
-  }
 
   if (
     title === card.title &&

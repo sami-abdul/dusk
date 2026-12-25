@@ -2,16 +2,16 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
-import type { T3Answers } from '@dusk/shared/t3-asks';
 import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
+import { linkOfRawItem, matchesSibling, siblingItemIds } from './approvals.js';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven, project, projection,
-  provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession, type Dispatch,
-  type Ending, type NewThreadSettings, type ShellThread, type SignIn, type StreamEvent,
+  AuthError, HostError, UnknownOutcome, actionItem, approvalItem, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven,
+  project, projection, provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession,
+  type Dispatch, type Ending, type NewThreadSettings, type RequestAnswer, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -297,13 +297,13 @@ export class RpcClient {
           this.resting.clear();
           this.askOpeners();
         }, heartbeatMs).unref();
+        this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
+          (data) => this.catalog(data));
         this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => {
           this.spokeAt = Date.now();
           this.options.onList?.(data, !this.shellReady);
           this.shell(data);
         });
-        this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
-          (data) => this.catalog(data));
       });
       socket.on('message', (data) => {
         if (socket !== this.socket) return;
@@ -702,10 +702,14 @@ export class RpcClient {
     if (type === 'turn-item.updated') {
       const wrong = failure.safeParse(payload).data;
       if (wrong) return { type: 'failure.updated', threadId: id, failure: wrong };
-      const item = questionItem.safeParse(payload).data;
-      if (item) return { type: 'question.updated', threadId: id, item };
+      const question = questionItem.safeParse(payload).data;
+      if (question) return { type: 'question.updated', threadId: id, item: question };
+      const approval = approvalItem.safeParse(payload).data;
+      if (approval) return { type: 'approval.updated', threadId: id, item: approval };
       const signIn = signInItem.safeParse(payload).data;
       if (signIn) return { type: 'sign-in.updated', threadId: id, item: signIn, sequence };
+      const action = actionItem.safeParse(payload).data;
+      if (action) return { type: 'approval-sibling.updated', threadId: id, item: action };
       const update = step.safeParse(payload).data;
       // Of the agent's steps only its messages show, and the text of one that it still writes comes as the message itself.
       if (update?.type === 'user_message' || (update?.type === 'assistant_message' && update.status !== 'running')) {
@@ -832,16 +836,34 @@ export class RpcClient {
   }
 
   /**
-   * What T3 has of a request just now: how it stands and, for a question, its words and what was answered once it was.
-   * `itemId` names the entry with the words. Without it only the request is read.
+   * What T3 has of its requests in a thread just now, the entry with the words of one, and its sibling tool/action entry
+   * when the approval refers to one. `itemId` names the approval entry and `siblingId` any already-known sibling entry.
+   * An agent goes on to its next step under the same IDs, so the entries are read after the request list: read first,
+   * they could be those of a step that is over, beside the next one that waits.
    */
-  async question(id: string, itemId: string | null) {
+  async request(id: string, itemId: string | null, siblingId: string | null = null) {
     const thread = threadId.parse(id);
-    const [live, entry] = await Promise.all([
-      this.call('orchestration.getThreadProjection', { threadId: thread, fields: ['runtimeRequests', 'runs'], omitCheckpointFiles: true }, { waits: SLOW_WAITS }),
-      itemId && this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS }),
-    ]);
-    return { live: projection.parse(live), item: itemId ? questionItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null : null };
+    const live = projection.parse(await this.call('orchestration.getThreadProjection', {
+      threadId: thread, fields: ['runtimeRequests', 'runs', 'providerSessions'], omitCheckpointFiles: true,
+    }, { waits: SLOW_WAITS }));
+    const rawEntry = itemId && await this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS });
+    const entry = itemId ? z.object({ item: z.unknown() }).parse(rawEntry).item : null;
+    let sibling: unknown = null;
+    const entryLink = linkOfRawItem(entry);
+    if (entryLink?.type === 'approval_request' && entryLink.nativeId) {
+      const runProvider = entryLink.runId ? live.runs.find((one) => one.id === entryLink.runId)?.providerInstanceId : undefined;
+      const providerInstanceId = runProvider ?? live.thread?.providerInstanceId ?? this.options.held?.().get(thread)?.row.providerInstanceId ?? null;
+      for (const candidateId of siblingItemIds(entry, siblingId, providerInstanceId)) {
+        const rawSibling = await this.call('orchestration.getTurnItem', { threadId: thread, itemId: candidateId }, { waits: SLOW_WAITS });
+        const found = z.object({ item: z.unknown() }).parse(rawSibling).item;
+        const foundLink = linkOfRawItem(found);
+        if (foundLink && matchesSibling(entryLink, foundLink)) {
+          sibling = found;
+          break;
+        }
+      }
+    }
+    return { live, entry, sibling };
   }
 
   /**
@@ -855,10 +877,10 @@ export class RpcClient {
     return item === null ? null : isIt ? signInItem.safeParse(item).data : undefined;
   }
 
-  /** Answers a question that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */
-  async respond(id: string, requestId: string, commandId: string, answers: T3Answers) {
+  /** Answers a request that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */
+  async respond(id: string, requestId: string, commandId: string, answer: RequestAnswer) {
     if (!this.canReply) throw new HostError('This session cannot answer that thread.', 403);
-    await this.command({ type: 'runtime-request.respond', commandId, threadId: threadId.parse(id), requestId, answers }, 'answer');
+    await this.command({ type: 'runtime-request.respond', commandId, threadId: threadId.parse(id), requestId, ...answer }, 'answer');
   }
 
   /**

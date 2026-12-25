@@ -1,6 +1,6 @@
 import type { SignInAnswer, SignInField } from '@dusk/shared/t3-sign-ins';
 import type { T3HostAdapter } from './adapter.js';
-import { NO_WORD, notTaken } from './answer-question.js';
+import { NO_WORD, notTaken } from './answer-request.js';
 import { NOT_PENDING } from './asks.js';
 import { whyClosed } from './linked-cards.js';
 import { signInEnd } from './questions.js';

@@ -31,11 +31,11 @@ it('the list leaves out the keys that do nothing on the open card', () => {
   expect(keysOn({})).toEqual([queue, questions, reply]);
   // Below a draft there is no question to decide.
   expect(keysOn({ kind: 'outbound_draft' })).toEqual([queue, reply]);
-  // A question of T3 itself is answered in its form, with and without a link, and a sign-in in T3. An approval still has the reply box.
+  // What T3 itself asks is answered in its form, with and without a link, or in T3.
   const asked = (kind: string) => keysOn({ metadata: { t3RuntimeRequest: { kind } } });
   expect(asked('user_input_request')).toEqual([queue]);
   expect(asked('secret_request')).toEqual([queue]);
-  expect(asked('approval_request')).toEqual([queue, reply]);
+  expect(asked('approval_request')).toEqual([queue]);
   expect(keysOn({ metadata: { environment: { request: true } } })).toEqual([queue]);
   // Nobody asks here, and what is typed starts an agent. Somebody's message is answered in Comms.
   const due = { kind: 'tracker_triage', source: undefined, metadata: { trackerItemIds: ['item-1'] } };

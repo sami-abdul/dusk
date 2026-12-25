@@ -6,11 +6,10 @@ import { MarkdownText } from '@/components/MarkdownText';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { PlainWords } from '@/components/rich/RichContent';
 import { Button } from '@/components/ui/button';
-import { answerT3 } from '@/lib/answer-t3';
+import { answerT3, sayMissed } from '@/lib/answer-t3';
 import { api, safeHttpUrl, siteOf } from '@/lib/api';
-import { cardToast, cardToastRef } from '@/lib/cardToast';
 import type { Source } from '@/lib/environments-api';
-import type { DashboardSnapshot, InboxCard, ReplyFailure } from '@/lib/types';
+import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 /** What T3 wants to have typed. The one value of a request that names none is what the title says already. */
 const namedFields = (fields: SignInField[], label: string) =>
@@ -34,8 +33,6 @@ export function T3SignIn({ card, signIn, online, onSnapshot }: {
   const place = source ? `T3 on ${source.environmentName}` : 'T3';
   const answer = (given: SignInAnswer) => answerT3(card, api.answerSignIn(card.id, { id: signIn.id, mark: way!.mark }, given),
     `${given.type === 'save' ? 'Saved' : 'Declined'} in ${place}`, onSnapshot);
-  const missed = ({ error, mayHaveArrived }: ReplyFailure) => cardToast.error(
-    mayHaveArrived ? 'Not known yet whether your answer arrived' : 'Not sent', { ...cardToastRef(card), description: error });
   return <div data-sign-in={kind} className="space-y-3 text-[13px] leading-[19px] text-[var(--ink)]">
     <p dir="auto" className="text-[14px] leading-[20px] [overflow-wrap:anywhere]" style={{ fontVariationSettings: '"wght" 600' }}>
       {signInLine({ kind, label })}
@@ -70,7 +67,7 @@ export function T3SignIn({ card, signIn, online, onSnapshot }: {
         </li>)}
       </ul>
     </div>}
-    {words && way && <SignInForm key={signIn.id} title={label} fields={words.fields} way={way} place={place} onAnswer={answer} onMissed={missed}
+    {words && way && <SignInForm key={signIn.id} title={label} fields={words.fields} way={way} place={place} onAnswer={answer} onMissed={(failure) => sayMissed(card, failure)}
       blocked={away ? `${away} cannot be reached right now. You can answer this once it is back.` : null} />}
     {words && !words.isWhole && <p data-sign-in-more className="text-[var(--ink-secondary)]">Not all of it can be shown here. T3 shows the rest.</p>}
   </div>;

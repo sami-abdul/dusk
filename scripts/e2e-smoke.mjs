@@ -2239,6 +2239,143 @@ async function main() {
       browser.consoleErrors.splice(errors);
     });
 
+    // ── 20. What an agent asks leave for stands whole in the card, and no press counts before a person can have read it ──
+    await section('an approval that T3 waits on: whole in the card, and answered there, by mouse and on a phone', async () => {
+      const { HostError } = await import('../server/dist/t3-host/types.js');
+      // As once this computer is connected to its T3, which says what the agent wants and takes the answers.
+      const asked = new Map();
+      const takes = async (answer) => (answer.decision === 'decline' ? 'declined_in_dusk' : 'allowed_in_dusk');
+      let t3 = takes;
+      Object.assign(synthetic.environments, {
+        mayAnswer: () => true,
+        approval: async ({ threadId }) => ({ approval: asked.get(threadId), kept: null, tried: null }),
+        answerApproval: (_card, _approval, _mark, answer) => t3(answer),
+      });
+      const [mark, nextMark] = ['a1'.repeat(32), 'b2'.repeat(32)];
+      const line = 'Wants to run a command';
+      const wants = (name, words, reason) => {
+        const [threadId, requestId, itemId] = [`thread-e2e-${name}`, `request-${name}`, `item-${name}`];
+        asked.set(threadId, {
+          requestId, mark, kind: 'command', title: null, called: null, tool: null, words, fields: [], change: null, reason, app: null, hooks: null, despite: null, folder: '/work/shop',
+          choices: ['accept', 'acceptForSession', 'decline'].map((decision) => ({ decision, label: null, warning: null })), takesReason: true,
+        });
+        return synthetic.store.upsertCard({
+          ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: `e2e_${name}`, kind: 'auth_grant', workspace: 'ws-alpha', priority: 'urgent',
+          title: `Shop release: ${line}`, summary: line, body: line, items: [], recommendedDefault: null, threadId, threadTitle: 'Shop release',
+          sender: 'Shop release', sourceRef: null, askMessageId: null, threadLink: `t3-thread://v2/env-e2e/${threadId}`, askCreatedAt: new Date().toISOString(),
+          metadata: { t3Approval: { requestId, itemId, kind: 'command', version: 'c3'.repeat(32) },
+            t3RuntimeRequest: { type: 'approval_request', requestId, turnItemId: itemId, status: 'waiting' } },
+        }).card;
+      };
+      const ASK = '[data-chat-variant="ask"] [data-approval="command"]';
+      const button = (decision) => `${ASK} [data-approve="${decision}"]`;
+      const isOn = (decision) => `document.querySelector(${q(button(decision))})?.hasAttribute('aria-disabled') === false`;
+      const answersTo = (one) => requestsTo(`/api/cards/${one.id}/approval`).map(({ body }) => body);
+      const isClosed = (one) => `!document.querySelector('[data-queue-row][data-card-id="${one.id}"]')`;
+
+      const release = wants('release', 'pnpm run release --to staging\u200b', 'The shop needs its **new banner**, see [the plan](https://plan.example.org/).');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      // Somebody presses the button at the very moment it appears.
+      await js(`(window.countsAfter = new Promise((counts) => {
+        let from = 0;
+        const watch = new MutationObserver(() => {
+          const button = document.querySelector(${q(button('accept'))});
+          if (!button) return;
+          if (!from) {
+            from = performance.now();
+            button.click();
+          } else if (!button.hasAttribute('aria-disabled')) {
+            watch.disconnect();
+            counts(performance.now() - from);
+          }
+        });
+        watch.observe(document.body, { subtree: true, childList: true, attributeFilter: ['aria-disabled'] });
+      }), true)`);
+      await openCard(release.id);
+      const after = await js(`window.countsAfter`);
+      check(after >= 990, `a press counts once the buttons stood there for a second (${Math.round(after)} ms)`);
+      const read = (await text(ASK)).replace(/\s+/g, ' ');
+      for (const part of [line, 'Command pnpm run release --to stagingU+200B', 'The agent\'s folder /work/shop',
+        'Why, in the words of the agent The shop needs its **new banner**, see [the plan](https://plan.example.org/).',
+        'A mark such as U+200B stands for a letter that does not show']) check(read.includes(part), `the card says "${part}"`);
+      equal(await count(`${ASK} [data-agent-words] :is(strong, a, button), [data-prompt-composer], [data-decision-panel]`), 0,
+        'what the agent wrote is text alone, and the buttons are the only way to answer');
+      const before = browser.requests.length;
+      for (const [key, more] of [['d'], ['D', { shift: true }], ['o'], ['h'], ['r'], ['Enter', { ctrl: true }]]) await cdp.press(key, more);
+      await sleep(200);
+      equal([browser.requests.length, answersTo(release)], [before, []], 'no key answers it, and neither did the press that came too soon');
+      await noOverflow('an approval on a wide window');
+      await cdp.pointerClick(button('accept'), 'Allow once');
+      await waitRequest(`/api/cards/${release.id}/approval`);
+      equal(answersTo(release), [{ requestId: 'request-release', mark, decision: 'accept' }], 'one press allows it once, for the words that were shown');
+      await until(isClosed(release), 'the card closes once T3 has the answer');
+      equal(synthetic.store.getCardById(release.id).resolutionNote, 'allowed_in_dusk', 'and says that it was allowed');
+
+      // A command that is longer than a phone: its end has to be in sight, and its start as well.
+      const lines = [...Array.from({ length: 50 }, (_, i) => `echo "Step ${i + 1}"`), `tar --create --file ${'shop-'.repeat(60)}old.tar public`, 'rm -r public/old'];
+      const tidy = wants('tidy', lines.join('\n'), null);
+      await browser.navigate(synthetic.baseUrl);
+      await openCard(tidy.id);
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      const holdNoMore = await holdConversations();
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await count(ASK))) await openCard(tidy.id);
+      await until(`Boolean(document.querySelector(${q(button('accept'))}))`, 'the approval on a phone');
+      equal(await js(`Array.from(document.querySelector(${q(`${ASK} [data-agent-words="code"]`)}).querySelectorAll('p'), (one) => one.textContent)`), lines, 'the whole command is there');
+      await noOverflow('a long command on a phone');
+      // Longer than a card that has just opened goes on finding its place.
+      await sleep(1600);
+      await js(`(document.querySelector(${q(button('accept'))}).click(), true)`);
+      equal([await js(isOn('accept')), answersTo(tidy)], [false, []], 'no press counts while the end of it is out of sight');
+      const toEnd = () => js(`(document.querySelector(${q(`${ASK} [data-approval-answers]`)}).scrollIntoView({ block: 'end' }), true)`);
+      await toEnd();
+      await until(isOn('accept'), 'a press counts once the person came to the end');
+      for (const decision of ['decline', 'accept', 'acceptForSession']) {
+        const place = await js(`(() => {
+          const button = document.querySelector(${q(button(decision))});
+          const box = button.getBoundingClientRect();
+          return { height: box.height, free: button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+        })()`);
+        check(place.free && place.height >= 44, `a finger reaches the button for ${decision} (${q(place)})`);
+      }
+
+      // The agent moved to another folder meanwhile, so what stands there now is not what the person read.
+      const errors = browser.consoleErrors.length;
+      t3 = async () => {
+        asked.set(tidy.threadId, { ...asked.get(tidy.threadId), folder: '/work/shop-two', mark: nextMark });
+        throw new HostError('The agent changed what it asks. Read it again, then answer.', 409);
+      };
+      await cdp.pointerClick(button('accept'), 'Allow once');
+      await until(`Boolean(document.querySelector('[data-approval-start]'))`, 'the way back to the start');
+      check((await text(`${ASK} [role="alert"]`)).includes('The agent changed what it asks. Read it again, then answer.'), 'the card says that it reads another way now');
+      await sleep(1300);
+      equal(await js(isOn('accept')), false, 'no press counts before the start was in sight again');
+      await cdp.pointerClick('[data-approval-start]', 'Go to the start');
+      await until(`(() => { const { top } = document.querySelector(${q(`${ASK} [data-agent-words]`)}).getBoundingClientRect(); return top > 0 && top < innerHeight; })()`, 'the start of the command');
+      // It counts as seen once the browser has drawn it there.
+      await js(`new Promise((rest) => requestAnimationFrame(() => requestAnimationFrame(rest)))`);
+      for (let i = 0; i < 40 && browser.consoleErrors.length === errors; i += 1) await sleep(50);
+      browser.consoleErrors.splice(errors);
+
+      // A person writes with the keyboard of the phone why not. That goes with a no alone.
+      t3 = takes;
+      await typeWhileItComes(`${ASK} [data-approval-reason]`, 'Not on', ' a Friday');
+      await holdNoMore();
+      await blurActive();
+      await toEnd();
+      await until(isOn('decline'), 'the button for a no');
+      equal([await js(isOn('accept')), await js(isOn('acceptForSession'))], [false, false], 'nothing can be allowed while a reason against it stands there');
+      await noOverflow('an approval on a phone');
+      await cdp.pointerClick(button('decline'), 'Decline');
+      await waitRequest(`/api/cards/${tidy.id}/approval`, 2);
+      equal(answersTo(tidy), [{ requestId: 'request-tidy', mark, decision: 'accept' }, { requestId: 'request-tidy', mark: nextMark, decision: 'decline', feedback: 'Not on a Friday' }],
+        'one press says no with the reason, for the words that stand there now');
+      await until(isClosed(tidy), 'the declined card closes');
+      equal(synthetic.store.getCardById(tidy.id).resolutionNote, 'declined_in_dusk', 'and says that it was declined');
+    });
+
     // ── 21. Maintenance agent: chat puts a card off, remembers a sentence, and Undo brings the card back ──
     await section('maintenance agent: chat acts on the open card, remembers a sentence and takes it back', async () => {
       const { card: target } = synthetic.store.upsertCard({

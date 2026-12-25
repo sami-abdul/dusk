@@ -16,6 +16,7 @@ import type { InboxCard, RuntimeConfig } from '../types.js';
 import { emptyEvidence, isInPassing, isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE,
   NOT_PENDING, OUT_OF_SIGHT, RECOVERED, REWORDED, type AskInput, type EnvironmentAskStore, type RunStart, type StoredAsk, type ThreadEvidence } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
+import { APPROVAL_ANSWERED, approvalOf, changedWords } from './approvals.js';
 import { turnsOf } from './passing-asks.js';
 import { questionOf, REQUEST_ENDS } from './questions.js';
 import { SIGN_IN_ANSWERS, SIGN_IN_ENDS, withoutCodes } from './sign-ins.js';
@@ -48,6 +49,9 @@ export function whyClosed(note: string | null, machine: string): string {
   switch (note) {
     case 'answered_in_t3': return 'This was already answered in T3.';
     case 'answered_in_dusk': return 'This was already answered.';
+    case 'allowed_in_t3': case 'allowed_for_session_in_t3': return 'This was already allowed in T3.';
+    case 'allowed_in_dusk': case 'allowed_for_session_in_dusk': return 'This was already allowed.';
+    case 'cancelled_in_t3': return 'This was cancelled in T3.';
     case LEFT_LIST: return 'This thread was archived, settled, deleted or moved to another machine in T3.';
     case NOT_PENDING: return 'T3 no longer waits for this.';
     case SIGN_IN_ANSWERS.save: return 'This was already saved.';
@@ -65,7 +69,7 @@ export function whyClosed(note: string | null, machine: string): string {
     case OUT_OF_SIGHT: return 'So much happened in this thread since that nothing shows whether somebody answered. Look in T3, and answer there.';
     case MAYBE_ASKED_SINCE:
       return 'So much happened in this thread since that the agent may wait for something else by now. Look in T3, or answer in your own words.';
-    case REWORDED: return 'The agent changed this question. Read it again, then answer.';
+    case REWORDED: return 'The agent changed what it asks. Read it again, then answer.';
     case MACHINE_REMOVED: return `${machine} was taken out of Connections.`;
     default: return 'The agent has moved on from this question.';
   }
@@ -222,7 +226,7 @@ export class LinkedCards {
     if (!machine) return 0;
     // One that T3 asks anew has a card that is done, and its words come right after too.
     const since = !ask.cardId ? ask.createdAt : this.store.getCardById(ask.cardId)?.status === 'done' ? ask.updatedAt : null;
-    const isUnread = ask.content.question === null || ask.content.signIn === null;
+    const isUnread = ask.content.question === null || ask.content.signIn === null || ask.content.waitsForAction === true;
     const wait = isUnread && since ? time(since) + WORDS_WAIT_MS - Date.now() : 0;
     if (wait > 0) return wait;
     const threadId = this.threadOf(ask);
@@ -254,8 +258,10 @@ export class LinkedCards {
     const weigh = () => evaluateCardWithRules(words, this.store.listRules());
     const renewed = card !== null && isNewUnderItsId(ask, card);
     let askedAgain = card !== null && isAskedAnew(ask, card);
-    // It alerts like a new one, although T3 calls it like the one before.
-    if (card && askedAgain) this.store.releasePush([askPushAlias(card, this.config.t3EnvironmentId)!], card.id);
+    // It alerts like a new one, although T3 calls it like the one before. With other words T3 can date it the same too.
+    if (card && askedAgain) {
+      this.store.releasePush([askPushAlias(card, this.config.t3EnvironmentId)!, ...(hasOtherWords(ask, card) ? [pushKey(card)] : [])], card.id);
+    }
     // The history reader read the thread since, and left this out because the person had dealt with it.
     if (isInPassing(ask) && readers && !card && this.store.lastActivityOf(threadId) >= time(ask.askAt)) return this.done(ask, null);
     // A draft waits for a yes to its own text, so it has a card like that of a question which the agent stopped for.
@@ -599,9 +605,14 @@ export class LinkedCards {
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
-      return { ...card, threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
+      const updatesApproval = Boolean(content.approval && card.metadata.t3Approval);
+      const summary = updatesApproval ? content.summary : card.summary;
+      const body = updatesApproval ? content.body : card.body;
+      const title = updatesApproval ? `${threadTitle}: ${summary}` : card.title;
+      return { ...card, threadTitle, title, summary, body, workspace: classifyWorkspace(this.config, content.threadTitle),
         priority: card.basePriority, status: 'open',
         metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}),
+          ...(content.approval ? { t3Approval: content.approval } : {}),
           ...(content.signIn || card.metadata.t3SignIn ? { t3SignIn: content.signIn ?? card.metadata.t3SignIn } : {}) } };
     }
     const report = this.untiedReport(ask);
@@ -626,7 +637,7 @@ export class LinkedCards {
         ...(content.failure ? { failure: content.failure } : {}),
         ...draftFacts(messageId, said.drafts, draftNames(threadId, (id) => this.store.threadDrafts(id))),
         // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
-        ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined, t3SignIn: content.signIn ?? undefined } : {}) },
+        ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined, t3Approval: content.approval, t3SignIn: content.signIn ?? undefined } : {}) },
     };
   }
 }
@@ -640,8 +651,9 @@ function shows(card: InboxCard, ask: StoredAsk): boolean {
   return names.includes(ask.askId) || Boolean(ask.content.untiedReport && names.includes(ask.content.untiedReport));
 }
 
-/** Whether a question of T3 was answered on its card, here or in T3. One that may stay open can go out without any answer to tell. */
-const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length) || card.resolutionNote === 'answered_in_dusk';
+/** Whether a question or an approval of T3 was answered on its card, here or in T3. A question that may stay open can go out without any answer to tell. */
+const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length) || card.resolutionNote === 'answered_in_dusk'
+  || (approvalOf(card) !== null && APPROVAL_ANSWERED.test(card.resolutionNote ?? ''));
 
 /** The newest T3 request time this card has stood for, separate from `askCreatedAt` which keeps alert deduplication steady while open. */
 const latestRequestAt = (card: InboxCard) => Math.max(time(card.askCreatedAt), time(linkedSource(card)?.askAt));
@@ -649,11 +661,15 @@ const latestRequestAt = (card: InboxCard) => Math.max(time(card.askCreatedAt), t
 /**
  * Whether T3 asked for something new under the ID of what a closed card shows, since that card closed. The clock here
  * alone does not say so: a machine that was taken out of Connections and is back brings an ask that a person had put away.
- * Such an ask has no card noted yet. A sign-in never comes again under its ID, whatever time T3's list gives it.
+ * Such an ask has no card noted yet. A sign-in never comes again under its ID, whatever time T3's list gives it. An approval
+ * with other words than the card's asks for something new too, whatever its time.
  */
 const isNewUnderItsId = (ask: StoredAsk, card: InboxCard) => ask.kind === 'request' && ask.content.signIn === undefined &&
-  card.status === 'done' && (ask.cardId === null || ask.cardId === card.id) && card.resolvedAt !== null &&
-  time(ask.createdAt) >= time(card.resolvedAt) && time(ask.askAt) > latestRequestAt(card);
+  card.status === 'done' && (hasOtherWords(ask, card) || ((ask.cardId === null || ask.cardId === card.id) && card.resolvedAt !== null &&
+    time(ask.createdAt) >= time(card.resolvedAt) && time(ask.askAt) > latestRequestAt(card)));
+
+/** Whether an approval has other words by now than those a card of its machine was filed with. */
+const hasOtherWords = (ask: StoredAsk, card: InboxCard) => linkedSource(card) !== null && changedWords(approvalOf(card), ask.content.approval);
 
 /** Whether T3 waits once more on a question or an approval of this card: after an answer, or since the card was closed. */
 const isAskedAnew = (ask: StoredAsk, card: InboxCard) =>

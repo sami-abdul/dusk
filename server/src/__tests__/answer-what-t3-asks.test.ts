@@ -6,7 +6,7 @@ import { T3McpClient } from '../services/t3-mcp.js';
 import { questionOf } from '../t3-host/questions.js';
 import type { InboxCard } from '../types.js';
 import {
-  anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, said, type Machine, type Respond,
+  anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, said, signUp, type Machine, type Respond,
 } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -108,7 +108,7 @@ describe('A question that T3 waits on, over the link', () => {
     const found = await shown(d);
     // T3 asks again under the same ID, and its news of that is still on the way.
     t3.rewords('header', [{ ...COLOUR, options: [COLOUR.options[1], COLOUR.options[0]] }]);
-    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.' });
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409, error: 'The agent changed what it asks. Read it again, then answer.' });
     expect(t3.state.responds).toEqual([]);
     await vi.waitFor(async () => expect(questionOf(await card(d))!.questions[0].options.map(({ label }) => label)).toEqual(['Green', 'Blue']));
     // A page that still shows the words from before sends nothing either.
@@ -347,6 +347,42 @@ describe('An answer to a question whose fate is not known', () => {
     expect(new Set(t3.state.responds.map(({ commandId }: Respond) => commandId)).size).toBe(2);
   });
 
+  it.each([
+    ['and has it', 'after', { status: 200, error: undefined, mayHaveArrived: undefined }],
+    ['and still waits', 'before', { status: 409, mayHaveArrived: undefined,
+      error: 'T3 on Studio did not take this answer. Open the thread in T3 and answer there.' }],
+  ] as const)('goes by what T3 says of the question when T3 breaks off without a reason %s', async (_how, breaksOff, outcome) => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.state.breaksOff = breaksOff;
+    expect(await press(d, found, { colour: picks(1) })).toEqual(outcome);
+    t3.state.breaksOff = null;
+    if (breaksOff === 'after') return expect(await closed(d)).toEqual({ note: 'Green', told: [{ question: COLOUR.question, answer: ['Green'] }] });
+    expect(questionOf(await card(d))!.tried).toBeUndefined();
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 200 });
+    expect((await closed(d)).told).toEqual([{ question: COLOUR.question, answer: ['Blue'] }]);
+  });
+
+  it('is in doubt when T3 breaks off without a reason and cannot be asked again, until T3 says what it has', async () => {
+    const t3 = await anotherMachine();
+    asks(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    t3.state.breaksOff = 'before';
+    t3.state.afterRead = () => { t3.state.failReads = 1; };
+    expect(await press(d, found, { colour: picks(1) })).toEqual({ status: 503, mayHaveArrived: true,
+      error: 'T3 did not answer, so it is not known whether your answer arrived.' });
+    expect(questionOf(await card(d))!.tried).toEqual({ colour: picks(1) });
+    Object.assign(t3.state, { breaksOff: null, afterRead: () => {}, failReads: 0 });
+    expect(await press(d, found, { colour: picks(0) })).toMatchObject({ status: 409,
+      error: 'Another answer to this may have arrived already. Only that one can be sent again.' });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 200 });
+    const [first, again] = t3.state.responds;
+    expect([t3.state.responds.length, again.commandId, again.answers]).toEqual([2, first.commandId, { colour: 'Green' }]);
+  });
+
   it('is told from an answer that somebody gave in T3 meanwhile', async () => {
     const t3 = await anotherMachine();
     const { d, found } = await lost(t3, false);
@@ -375,7 +411,7 @@ describe('An answer to a question whose fate is not known', () => {
     const [{ id }] = noted(d);
     await online(d);
     t3.rewords('header', [{ ...COLOUR, question: 'Which colour should the footer have?' }]);
-    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.' });
+    expect(await press(d, found, { colour: picks(1) })).toMatchObject({ status: 409, error: 'The agent changed what it asks. Read it again, then answer.' });
     const now = await vi.waitFor(async () => {
       const one = await card(d);
       expect(questionOf(one)!.questions[0].question).toBe('Which colour should the footer have?');
@@ -550,9 +586,10 @@ describe('A question whose card a person closed in the version before', () => {
     const question = `Which of these?\n\n${'More about the header. '.repeat(20)}`;
     history.hold(listed('header', 'Website header'), [said('header-start', 'user', 'Please begin.', 0)]);
     history.asks('header', 'request-1', [{ ...COLOUR, question }]);
-    const dbPath = database();
+    const dbPath = signUp(database());
     const before = await dusk(null, dbPath, history.config);
     await before.sync.syncNow();
+    await vi.waitFor(() => expect(before.alerts).toHaveLength(1));
     await asBefore(before, dbPath, question.trim());
     const d = await dusk(null, dbPath, history.config);
     await d.sync.syncNow();
@@ -565,7 +602,7 @@ describe('A question whose card a person closed in the version before', () => {
 describe('An approval that nobody gave', () => {
   /** A thread whose agent wants to run a command and waits for a yes. */
   function wants(t3: Machine) {
-    const pending = { id: 'request-header', kind: 'command', status: 'pending', createdAt: at(1),
+    const pending = { id: 'request-header', kind: 'permission', status: 'pending', createdAt: at(1),
       responseCapability: { type: 'live', providerSessionId: 'session-1' } };
     t3.hold(listed('header', 'Website header', { status: 'waiting', activeRunId: 'run:header:1', pendingRuntimeRequest: pending }),
       [said('header-start', 'user', 'Please begin.', 0)], [pending]);
@@ -672,7 +709,7 @@ describe('A question on this computer', () => {
     ['explains a choice in other words', { options: [{ label: 'Blue', description: 'As on no page yet' }, COLOUR.options[1]] }],
   ])('sends nothing when the agent %s by now, and shows that', async (_how, change) => {
     const { history, d, t3, found } = await asked();
-    const refused = { status: 409, error: 'The agent changed this question. Read it again, then answer.' };
+    const refused = { status: 409, error: 'The agent changed what it asks. Read it again, then answer.' };
     history.asks('header', 'request-1', [{ ...COLOUR, ...change }]);
     expect(await press(d, found, { colour: picks(0) })).toMatchObject(refused);
     await d.sync.syncNow();
@@ -828,7 +865,7 @@ describe('A question on this computer', () => {
   it('is not answered by a page from before an update, which gets told to load again', async () => {
     const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
     const { d, t3, found } = await asked();
-    const error = 'This question has a form of its own now. Nothing was sent. Load this page again to answer it.';
+    const error = 'This has a form of its own now. Nothing was sent. Load this page again to answer it.';
     const { questionsHash } = found.metadata.t3RuntimeRequest as { questionsHash: string };
     expect(await d.call('POST', `/cards/${encodeURIComponent(found.id)}/reply`, { message: 'Green', clientRequestId: 'older-1', expectedQuestionsHash: questionsHash }))
       .toMatchObject({ status: 409, body: { error } });

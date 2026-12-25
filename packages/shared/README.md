@@ -29,6 +29,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/moves` | What counts as moving an item to another day, and which texts name a day |
 | `@dusk/shared/restart` | What the server says about starting itself again |
 | `@dusk/shared/t3-asks` | What an agent asks with T3's own form, and what counts as an answer |
+| `@dusk/shared/t3-approvals` | What an agent asks leave for, and what can be answered to it |
 | `@dusk/shared/t3-sign-ins` | What T3 asks for on its card for a sign-in, a key or another machine, and what a person gives for it |
 | `@dusk/shared/whatsapp` | The states of the WhatsApp connection on a Mac, and its chat list |
 | `@dusk/shared/about` | What the server says about the version that runs |

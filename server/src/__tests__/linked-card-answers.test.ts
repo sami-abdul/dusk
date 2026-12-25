@@ -765,7 +765,7 @@ describe('An answer is for the ask that the person read', () => {
     t3.state.silent = true;
     t3.edits(t3.askId, THREE.replace('use blue', 'use green'));
     const refused = await send(inbox, card, route, body(card));
-    expect(refused).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.', dispatchFailedBeforeDelivery: true });
+    expect(refused).toMatchObject({ status: 409, error: 'The agent changed what it asks. Read it again, then answer.', dispatchFailedBeforeDelivery: true });
     expect([refused.repeat, refused.mayHaveArrived, t3.answers()]).toEqual([undefined, undefined, []]);
     // The read that refused it brings the new question to the card, which takes an answer.
     const now = cardOf(t3, inbox);
@@ -789,7 +789,7 @@ describe('An answer is for the ask that the person read', () => {
     t3.edits(t3.askId, text);
     // The first press brings the new text to Dusk, and not to a page that hears nothing.
     for (let times = 1; times <= 3; times++) {
-      expect(await press(shown)).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.', dispatchFailedBeforeDelivery: true });
+      expect(await press(shown)).toMatchObject({ status: 409, error: 'The agent changed what it asks. Read it again, then answer.', dispatchFailedBeforeDelivery: true });
       expect(cardOf(t3, inbox)).toMatchObject({ id: shown.id, status: 'open', body: asCollectedText(text) });
     }
     expect(t3.answers()).toEqual([]);
@@ -817,7 +817,7 @@ describe('An answer is for the ask that the person read', () => {
     t3.edits(t3.askId, text);
     await vi.waitFor(() => expect(cardOf(t3, inbox)).toMatchObject({ status: 'done', metadata: { environment: { textHash: sha256Hex(text) } } }), { timeout: 5000 });
     await put('open');
-    expect(await says(card)).toMatchObject({ status: 409, error: 'The agent changed this question. Read it again, then answer.' });
+    expect(await says(card)).toMatchObject({ status: 409, error: 'The agent changed what it asks. Read it again, then answer.' });
     expect(await says(cardOf(t3, inbox))).toMatchObject({ status: 200, ok: true });
   });
 

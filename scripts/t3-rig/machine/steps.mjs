@@ -125,9 +125,10 @@ export async function play(steps, agent) {
     } else if (step.command) {
       agent.command(step.command, step.output ?? '');
     } else if (step.approve) {
-      const { command, then, otherwise } = step.approve;
-      const allowed = await agent.approve(command);
-      log(`approval ${allowed ? 'allowed' : 'refused'} ${command}`);
+      const { command, then, otherwise, ...more } = step.approve;
+      const allowed = await agent.approve(command, more);
+      const label = command ?? more.tool ?? more.title ?? 'approval';
+      log(`approval ${allowed ? 'allowed' : 'refused'} ${label}`);
       const next = (allowed ? then : otherwise) ?? [{ say: ended(allowed ? 'Done, the command ran.' : 'I left it alone.') }];
       if (!(await play(next, agent))) return false;
     } else if (step.ask) {

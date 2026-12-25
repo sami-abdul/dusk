@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { T3_ASKS } from './t3-host/adapter.js';
-import { ANOTHER_ON_ITS_WAY, NO_WORD } from './t3-host/answer-question.js';
+import { ANOTHER_ON_ITS_WAY, NO_WORD } from './t3-host/answer-request.js';
 import { ASKS_ANEW } from './t3-host/answer-sign-in.js';
+import { APPROVAL_ANSWERED, approvalOf, changedWords, type KeptApproval } from './t3-host/approvals.js';
 import { lastSaid, REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
@@ -42,6 +43,7 @@ import {
   batchCardRestoreRequestSchema,
   batchCardStatusRequestSchema,
   cardAnswerRequestSchema,
+  cardApprovalRequestSchema,
   cardDecideRequestSchema,
   cardPriorityRequestSchema,
   cardReplyRequestSchema,
@@ -246,15 +248,15 @@ function matchesCardExpectations(card: InboxCard, expected: CardExpectations): b
     (expected.expectedAskMessageId === undefined || (card.askMessageId ?? null) === expected.expectedAskMessageId);
 }
 
-/** Whether the history reader filed this card for a question that T3 itself waits on. */
-function isT3Question(card: InboxCard): boolean {
+/** Whether the history reader filed this card for a question or an approval that T3 itself waits on. */
+function isAnsweredInPlace(card: InboxCard): boolean {
   const request = card.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
-  return (request?.type ?? request?.kind) === 'user_input_request';
+  return ['user_input_request', 'approval_request'].includes(String(request?.type ?? request?.kind));
 }
 
-/** What a page from before an update gets when it answers a question of T3 as pages did then. */
+/** What a page from before an update gets when it answers T3 as pages did then. */
 const olderPage = {
-  error: 'This question has a form of its own now. Nothing was sent. Load this page again to answer it.', dispatchFailedBeforeDelivery: true,
+  error: 'This has a form of its own now. Nothing was sent. Load this page again to answer it.', dispatchFailedBeforeDelivery: true,
 };
 
 const hashesOf = (items: readonly Parameters<typeof hashDecisionItem>[0][]): string[] => items.map((item) => hashDecisionItem(item));
@@ -3114,7 +3116,7 @@ export async function createApp(opts?: {
       const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
       // A message says nowhere which question of T3 it is for, so the card has a form that answers it.
-      if (card?.status === 'open' && (isT3Question(card) || body.expectedQuestionsHash)) return reply.code(409).send(olderPage);
+      if (card?.status === 'open' && (isAnsweredInPlace(card) || body.expectedQuestionsHash)) return reply.code(409).send(olderPage);
 
       // A sync can replace a draft or a proposal in place without changing
       // the ask message ID. Check the client's version again after each read.
@@ -5604,42 +5606,55 @@ export async function createApp(opts?: {
     return await over() ?? { status, payload: isLeftToT3 ? { ...payload, error: onlyInT3(environments.onlyReads()) } : payload };
   }
 
-  /**
-   * Answers the questions of a card that T3 itself waits on. The page names the choices by their places, and what the
-   * agent gets for them comes from the words that T3 has right before the answer goes out.
-   */
-  app.post('/api/cards/:id/answer', { preSerialization: sayOutcome }, async (req, reply) => {
+  /** What T3 took. `isWritten`: T3 also writes it down as a message of the person, as it does with all but a plain yes or no. */
+  interface Taken { note: string; shows?: Record<string, unknown>; isWritten?: boolean }
+
+  /** What T3 waits on and a person answers with a card, in one of its two kinds. */
+  interface Answering<Asked extends { requestId: string }> {
+    asked(card: InboxCard): Asked | null;
+    /** What keeps this answer back, as far as the card tells. */
+    refuse(asked: Asked, machine: string): { status: number; error: string } | null;
+    /** Brings it to T3, and says how the card closes, and with what on it. Null while T3 took it and is not done with it yet. */
+    send(card: InboxCard, asked: Asked, isLinked: boolean): Promise<Taken | HereResult | null>;
+    /** Whether the card still shows what this answer was for. */
+    isSame(card: InboxCard, asked: Asked): boolean;
+    /** What Recent activity files it under. It says nothing of what was answered. */
+    action: string;
+  }
+
+  /** Answers what T3 waits on with a card, and closes the card once T3 took that. */
+  async function answerT3<Asked extends { requestId: string }>(req: FastifyRequest, reply: FastifyReply, answering: Answering<Asked>) {
     const { id } = req.params as { id: string };
-    const { requestId, mark, answers } = cardAnswerRequestSchema.parse(req.body);
     const refuse = (status: number, error: string, isOut = false) => reply.code(status).send({ error, dispatchFailedBeforeDelivery: !isOut });
     if (inFlightCardMutations.has(id)) return reply.code(409).send({ error: 'Another answer to this card is on its way.', repeat: true });
     inFlightCardMutations.add(id);
     try {
       const card = store.getCardById(id);
-      const question = card && questionOf(card);
-      if (!card?.threadId || !question) return refuse(404, 'This card asks nothing that can be answered here.');
+      const asked = card && answering.asked(card);
+      if (!card?.threadId || !asked) return refuse(404, 'This card asks nothing that can be answered here.');
+      const { requestId } = asked;
       const source = linkedSource(card);
       const machine = source?.environmentName ?? 'This device';
       if (card.status === 'done') {
-        const isOver = closedByThread(card) !== null || /^(?:t3_request_|answered_in_)/.test(card.resolutionNote ?? '');
+        const isOver = closedByThread(card) !== null || /^(?:t3_request_|answered_in_)/.test(card.resolutionNote ?? '') ||
+          APPROVAL_ANSWERED.test(card.resolutionNote ?? '');
         return refuse(409, isOver ? whyClosed(card.resolutionNote, machine)
-          : question.told ? 'This was already answered.' : 'This card is closed. Open it again to answer.');
+          : questionOf(card)?.told ? 'This was already answered.' : 'This card is closed. Open it again to answer.');
       }
-      if (question.requestId !== requestId || question.mark !== mark) return refuse(409, whyClosed(REWORDED, machine));
-      if (!answersFor(question.questions, answers)) return refuse(400, 'A question still needs an answer.');
-      const mask = maskIn(question.questions, answers);
-      if (mask) return refuse(400, `Your answer says ${mask}, which stands for something that is hidden here. Write it out, or answer in T3.`);
-      const overLink = source !== null || environments.namesReplies();
+      const refused = answering.refuse(asked, machine);
+      if (refused) return refuse(refused.status, refused.error);
       const kept = source && environments.keepsBack(source);
       if (kept) return refuse(kept.status, kept.message);
-      let told: ToldAnswer[] | null;
+      // The agent can ask again before T3 has said yes to this. What it asks from here on is another ask.
+      const resolvedAt = new Date().toISOString();
+      let sent: Taken | null;
       try {
-        const sent = overLink ? { told: await environments.answerQuestion(card, question, answers) } : await answerHere(card, question, answers);
-        if ('status' in sent) {
-          if (sent.payload.dispatchFailedBeforeDelivery === false) sync.emitSnapshot();
-          return reply.code(sent.status).send(sent.payload);
+        const result = await answering.send(card, asked, source !== null || environments.namesReplies());
+        if (result && 'status' in result) {
+          if (result.payload.dispatchFailedBeforeDelivery === false) sync.emitSnapshot();
+          return reply.code(result.status).send(result.payload);
         }
-        told = sent.told;
+        sent = result;
       } catch (error) {
         if (!(error instanceof HostError)) throw error;
         // Every page then offers this answer alone.
@@ -5649,35 +5664,93 @@ export async function createApp(opts?: {
       }
       const noted = (detail: string | null) => {
         try {
-          store.recordAudit({ action: 't3_question_answered', targetType: 'card', targetId: id, summary: sentFrom.decide(card), detail });
+          store.recordAudit({ action: answering.action, targetType: 'card', targetId: id, summary: sentFrom.decide(card), detail });
         } catch (err) {
           console.warn('[cards/answer] recordAudit failed after the answer went out:', err);
         }
       };
-      if (!told) {
+      if (!sent) {
         noted('T3 still shows the question.');
         return { ok: true, snapshot: sync.emitSnapshot() };
       }
+      const { note, shows, isWritten = true } = sent;
       const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId };
       store.answers.settle(card.threadId, requestId);
       const fresh = store.getCardById(id);
-      // The agent can change its words right before T3 takes the answer. The card has the new ones by now, and closes by
-      // what T3 says of them.
-      const isSame = !fresh || questionOf(fresh)?.mark === question.mark;
+      // The agent can change its words right before T3 takes the answer, and it can ask again before the yes of T3 is here,
+      // also in the same words. The card is that one's by now, and closes by what T3 says of it.
+      const [then, since] = [source?.askAt, fresh && linkedSource(fresh)?.askAt];
+      const isSame = !fresh || (answering.isSame(fresh, asked) && !(then && since && then !== since));
       if (fresh && isSame) {
         store.transaction(() => {
-          store.updateCardMetadata(id, { ...fresh.metadata, t3Question: { ...question, told } });
-          store.updateCardStatus(id, 'done', { resolutionNote: told.flatMap(({ answer }) => answer).join(', ').slice(0, 140) || 'answered_in_dusk' });
+          if (shows) store.updateCardMetadata(id, { ...fresh.metadata, ...shows });
+          store.updateCardStatus(id, 'done', { resolutionNote: note, resolvedAt });
           store.reconcileWorkstreamsFromOpenCards();
         });
       }
-      if (isSame) environments.answered({ environmentId, threadId, askId: requestId });
+      if (isSame) environments.answered({ environmentId, threadId, askId: requestId }, isWritten ? undefined : note);
       noted(null);
       sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return { ok: true, snapshot: sync.emitSnapshot() };
     } finally {
       inFlightCardMutations.delete(id);
     }
+  }
+
+  /**
+   * Answers the questions of a card that T3 itself waits on. The page names the choices by their places, and what the
+   * agent gets for them comes from the words that T3 has right before the answer goes out.
+   */
+  app.post('/api/cards/:id/answer', { preSerialization: sayOutcome }, (req, reply) => {
+    const { requestId, mark, answers } = cardAnswerRequestSchema.parse(req.body);
+    return answerT3<KeptQuestion>(req, reply, {
+      asked: questionOf,
+      refuse(question, machine) {
+        if (question.requestId !== requestId || question.mark !== mark) return { status: 409, error: whyClosed(REWORDED, machine) };
+        if (!answersFor(question.questions, answers)) return { status: 400, error: 'A question still needs an answer.' };
+        const mask = maskIn(question.questions, answers);
+        return mask ? { status: 400, error: `Your answer says ${mask}, which stands for something that is hidden here. Write it out, or answer in T3.` } : null;
+      },
+      async send(card, question, isLinked) {
+        const sent = isLinked ? { told: await environments.answerQuestion(card, question, answers) } : await answerHere(card, question, answers);
+        if ('status' in sent || sent.told === null) return 'status' in sent ? sent : null;
+        const { told } = sent;
+        return { note: told.flatMap(({ answer }) => answer).join(', ').slice(0, 140) || 'answered_in_dusk', shows: { t3Question: { ...question, told } } };
+      },
+      isSame: (card, question) => questionOf(card)?.mark === question.mark,
+      action: 't3_question_answered',
+    });
+  });
+
+  /** What an agent asks leave for, as T3 has it now. A page reads it when a person looks, and nothing here keeps it. */
+  app.get('/api/cards/:id/approval', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const card = store.getCardById((req.params as { id: string }).id);
+    const approval = card?.threadId ? approvalOf(card) : null;
+    if (!card || !approval) return reply.code(404).send({ error: 'This card asks for no approval.' });
+    try {
+      return await environments.approval(card, approval);
+    } catch (error) {
+      if (!(error instanceof HostError)) throw error;
+      return reply.code(error.status).send({ error: error.message });
+    }
+  });
+
+  /**
+   * Brings what a person said to an approval to T3. That takes a press on the card itself, and nothing else calls it: no
+   * rule, no default, no deadline and no list. `mark` names all that their page showed.
+   */
+  app.post('/api/cards/:id/approval', { preSerialization: sayOutcome }, (req, reply) => {
+    const { requestId, mark, ...answer } = cardApprovalRequestSchema.parse(req.body);
+    return answerT3<KeptApproval>(req, reply, {
+      asked: approvalOf,
+      refuse: (approval, machine) => (approval.requestId === requestId ? null : { status: 409, error: whyClosed(REWORDED, machine) }),
+      send: async (card, approval) => (linkedSource(card) || environments.mayAnswer()
+        ? { note: await environments.answerApproval(card, approval, mark, answer), isWritten: answer.feedback !== undefined }
+        : { status: 409, payload: { error: onlyInT3(environments.onlyReads()), dispatchFailedBeforeDelivery: true } }),
+      isSame: (card, approval) => !changedWords(approvalOf(card), approval),
+      action: 't3_approval_answered',
+    });
   });
 
   /**

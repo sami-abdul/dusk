@@ -5707,6 +5707,16 @@ export function isOver({ kind, items = [] }: Partial<Pick<EvaluatedThreadAsk, 'k
 /** Whether T3's scheduler sent this prompt. T3 names the person who made the schedule as its author. */
 export const isScheduledPrompt = (messageId: string): boolean => messageId.startsWith('scheduled-task-message:');
 
+/** Whether T3 wrote this message down itself, as what a person said to a question or an approval of its own. */
+export const isSaidToRequest = (messageId: string): boolean => /^(?:async-answer|approval-feedback):/.test(messageId);
+
+/**
+ * Whether a closing block asks a person for something. A report that says FAILED always does. One that says NEEDS YOU and
+ * then that nothing is needed does not.
+ */
+export const asksForSomething = (block: Pick<ParsedClosingBlock, 'state' | 'hadExplicitAskLine' | 'items'> | null | undefined): boolean =>
+  block?.state === 'FAILED' || (block?.state === 'NEEDS YOU' && !(block.hadExplicitAskLine && !block.items.length));
+
 // Each message is compared with each question that a DONE left open, so what it is compared by is kept.
 const withoutEndMark = keeping((text) => stripReplyEnvelope(text).replace(/(?<![.!])[.!]+$/, '').trim());
 const topicsOfMessage = keeping((text): readonly string[] => [...tokenizeTopicText(
@@ -5781,9 +5791,24 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   } = args;
   const threadTitle = args.threadTitle ?? threadId;
 
+  const inOneRun = (a: number, b: number): boolean =>
+    !messages[a].run_id || !messages[b].run_id || messages[a].run_id === messages[b].run_id;
+  /**
+   * What a person said to T3's own requests. It answers what the agent asked in the same run at most, so after an ask of
+   * another run it is no message to this thread.
+   */
+  const saidElsewhere = new Set<number>();
+  if (messages.some(({ message_id }) => isSaidToRequest(message_id))) {
+    const askedAt: number[] = [];
+    messages.forEach(({ message_id, role, text, created_at }, i) => {
+      if (role === 'assistant' && asksForSomething(parseClosingBlock(text ?? '', created_at))) askedAt.push(i);
+      else if (isSaidToRequest(message_id) && Date.parse(created_at) >= doneRuleFrom && !askedAt.some((k) => inOneRun(k, i))) saidElsewhere.add(i);
+    });
+  }
   const operatorTurn = (i: number) =>
     messages[i].role === 'user' &&
     (messages[i].created_by === 'user' || dispatches.has(i)) &&
+    !saidElsewhere.has(i) &&
     !(isScheduledPrompt(messages[i].message_id) && Date.parse(messages[i].created_at) >= doneRuleFrom);
   const operatorText = (i: number) =>
     (messages[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+/i, '');
@@ -6253,8 +6278,6 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   };
 
   const userTurns: number[] = [];
-  const inOneRun = (a: number, b: number): boolean =>
-    !messages[a].run_id || !messages[b].run_id || messages[a].run_id === messages[b].run_id;
   /** What led to a message with closing lines. */
   const ledTo = (i: number) => {
     const before = [...parsedByIdx].filter(([k, block]) => k < i && block.state !== 'RUNNING').at(-1)?.[0] ?? -1;
@@ -6436,6 +6459,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     readCardMarks(msgMs);
 
     if (msg.role === 'user') {
+      if (saidElsewhere.has(i)) continue;
       userTurns.push(i);
       // A completion for a contextual closing reply belongs to that ask. Applying a
       // thread-wide cutoff on its immediate reply would also retire unanswered siblings.

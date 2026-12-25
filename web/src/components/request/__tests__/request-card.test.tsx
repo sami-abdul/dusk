@@ -348,7 +348,12 @@ describe('The card of an agent', () => {
     const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ items: [], askMessageId: null, metadata: { t3Question: question } }) }));
     const [chat] = findAll(page.view(), (el) => typeof el.props.renderBody === 'function');
     const body = (chat.props.renderBody as (message: object) => ReactElement<ComponentProps<typeof T3Question>>)({ id: 'ask', variant: 'ask' });
-    const form = (T3Question(body.props) as ReactElement<QuestionFormProps>).props;
+    let form!: QuestionFormProps;
+    function Look() {
+      form = (T3Question(body.props) as ReactElement<QuestionFormProps>).props;
+      return null;
+    }
+    renderToStaticMarkup(<Look />);
     expect(form.draftKey).toContain('card-ask');
     answer = () => taken(cardAtWork());
     await act(async () => form.onSend({ q: { picks: [0], own: null } }));

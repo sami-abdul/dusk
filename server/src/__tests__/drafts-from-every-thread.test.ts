@@ -228,7 +228,7 @@ describe('A draft in a thread that an agent opened', () => {
     };
 
     // T3 waits for a yes there, which is for a person, whosever the thread is.
-    const approval = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(1) };
+    const approval = { id: 'approval', kind: 'permission', status: 'pending', createdAt: at(1) };
     await holds(byAgent('T3 waits', ['assistant', HELLO]), approval);
     await vi.waitFor(() => expect(studio.state.subscribed).toEqual([ID]), { timeout: 5000 });
     await holds(byAgent('T3 still waits', ['assistant', HELLO]), approval);

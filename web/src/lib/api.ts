@@ -2,6 +2,7 @@ import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
 import type { CardMoved, CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
+import type { Approval, ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
@@ -467,6 +468,16 @@ export const api = {
     apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/answer`, {
       method: 'POST',
       body: JSON.stringify({ requestId, mark, answers }),
+    }).then(assertMutationResult),
+
+  /** What an agent asks leave for on a card, as T3 has it now. */
+  approval: (id: string, signal: AbortSignal) => apiFetch<ApprovalNow>(`/api/cards/${encodeURIComponent(id)}/approval`, { signal }),
+
+  /** Allows or declines what an agent asks leave for. `mark` names all that the page showed of it. */
+  answerApproval: (id: string, { requestId, mark }: Pick<Approval, 'requestId' | 'mark'>, answer: ApprovalAnswer) =>
+    apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/approval`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId, mark, ...answer }),
     }).then(assertMutationResult),
 
   /** What a person gives for a sign-in that T3 asks for. The server hands it to that T3 alone, and nobody here keeps it. */

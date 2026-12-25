@@ -35,22 +35,22 @@ async function listWith(packages) {
 
 /** The T3 of each machine, with all that the list asks for. */
 export function askable({ rig, scene }) {
-  const thread = async (machine, name, state, by) => {
-    const id = await rig.thread(machine, { by, title: name, project: 'Old work', steps: [{ say: `That is done.\n\n${closing('DONE')}` }] });
+  const thread = async (machine, name, { state, by, approvals } = {}) => {
+    const id = await rig.thread(machine, { by, title: name, project: 'Old work', approvals, steps: [{ say: `That is done.\n\n${closing('DONE')}` }] });
     if (state) await rig.mark(machine, id, state);
     return id;
   };
-  const open = (machine) => thread(machine, 'Count the chairs');
+  const open = async (machine) => ({ open: await thread(machine, 'Count the chairs'), careful: await thread(machine, 'Count the doors', { approvals: true }) });
   const t3 = async (machine) => ({
     origin: rig.t3Url(machine),
     code: async (scopes) => (await rig.code(machine, { label: 'Contract', scopes })).credential,
-    threads: { open: await open(machine), archived: await thread(machine, 'Count the tables', 'archived'), deleted: await thread(machine, 'Count the lamps', 'deleted') },
+    threads: { ...await open(machine), archived: await thread(machine, 'Count the tables', { state: 'archived' }), deleted: await thread(machine, 'Count the lamps', { state: 'deleted' }) },
     linked: machine === 'laptop' ? scene.ids.studio : null,
     script: async (threadId, steps) => rig.script(machine, threadId, steps),
     answer: async (threadId, text) => rig.answer(machine, threadId, text),
     set: async (patch) => { await (await rig.client(machine)).call('server.updateSettings', { patch }); },
     goBack: async (threadId, turns) => rig.goBack(machine, threadId, turns),
-    opens: async (by) => thread(machine, by === 'agent' ? 'Count the stools' : 'Count the shelves', null, by),
+    opens: async (by) => thread(machine, by === 'agent' ? 'Count the stools' : 'Count the shelves', { by }),
     readRepositories: async () => {
       await sleep(REPOSITORIES_AFTER);
       await (await rig.client(machine)).list();
@@ -88,7 +88,7 @@ export async function run({ report, rig, scene, dusk }) {
         faults.push({ name, saw: error.message });
         // A question or a turn it left open would fail the checks after it too, so those get another
         // thread. A T3 that gives none is not asked for one again, as each try can take a minute.
-        if (another) await open(machine).then((id) => { under.threads.open = id; }, () => { another = false; });
+        if (another) await open(machine).then((next) => { Object.assign(under.threads, next); }, () => { another = false; });
       }
     }
     // All names come first, as the page of a run cuts a long text off.

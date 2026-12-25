@@ -31,6 +31,7 @@ import { sortDueCards } from './due-cards.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
+import { APPROVAL_ANSWERED, approvalOf, changedWords } from './t3-host/approvals.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
 import { allItems } from './asks/laid.js';
@@ -2190,7 +2191,8 @@ export class Store {
             ? true
             : pruned.requestType === 'user_input_request'
               ? Boolean(req.questionsHash && pruned.questionsHash && req.questionsHash === pruned.questionsHash)
-              : sameBody;
+              // The body of an approval says only of which kind it is, and a version before had the command there.
+              : req.type === 'approval_request' || sameBody;
       const stayClosed = Boolean(
         !isNewerDoneRequest &&
         sameType &&
@@ -2599,15 +2601,22 @@ export class Store {
       const previousRequest = existing.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
       const closedRequest = existing.status === 'done' && previousRequest && nextRequest;
+      // T3 goes on to the next step of an approval under the same ID. The card has none of its words, and only names them.
+      // The link and the history reader each name the words in their own way, as the reader hides what looks like a key.
+      const isOneReader = Boolean(linkedSource(existing)) === Boolean(linkedSource(input));
+      const isNextStep = closedRequest && nextRequest.type === 'approval_request' && ((isOneReader && changedWords(approvalOf(existing), approvalOf(input))) ||
+        // In the same words, T3 wrote down that it waits after somebody answered.
+        (APPROVAL_ANSWERED.test(existing.resolutionNote ?? '') && inputAskMs > resolvedMs));
       const requestDiffers = closedRequest && (
         previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
-        previousRequest.questionsHash !== nextRequest.questionsHash ||
-        // The line for a list is cut from the words of a question, which are compared whole below.
-        (nextRequest.type !== 'user_input_request' && existing.summary !== input.summary) || existing.body !== input.body ||
-        existing.items.length !== input.items.length ||
-        input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
-        computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
-          computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
+        (nextRequest.type === 'approval_request' ? isNextStep :
+          previousRequest.questionsHash !== nextRequest.questionsHash ||
+          // The line for a list is cut from the words of a question, which are compared whole below.
+          (nextRequest.type !== 'user_input_request' && existing.summary !== input.summary) || existing.body !== input.body ||
+          existing.items.length !== input.items.length ||
+          input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
+          computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
+            computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions)))
       );
       // A request closed because its row was gone or its thread archived comes back when T3 lists it as
       // active again. One whose row was gone comes back as the person left it: hidden, or snoozed while
@@ -2827,6 +2836,7 @@ export class Store {
         : existing.askCreatedAt;
 
       isNew = isReopenedEpisode && !restored;
+      if (isNew && isNextStep) this.forgetPushes(existing.id);
       // Keep the closed ask's ID and time together until the PR snapshot catches up.
       const heldByPr = keepStatus && existing.status === 'done' && existing.resolutionNote === 'pr_closed';
       input = {
@@ -6016,6 +6026,11 @@ export class Store {
     const claim = { cardId };
     for (const key of keys) this.pushClaims.set(key, claim);
     return claim;
+  }
+
+  /** Forgets that a card alerted, as T3 waits for another answer to what it shows. */
+  forgetPushes(cardId: string): void {
+    this.db.prepare('DELETE FROM push_sent_log WHERE card_id = ?').run(cardId);
   }
 
   /** Ends a claim. It is noted for good when its alert told somebody. Else a later pass can try again. */

@@ -536,6 +536,20 @@ describe('live workspace and queue rendering', () => {
     expect(cards.filter((card) => readScopedDraft(answerDraftKey(card, 'request-1'), 'mark-1')).map(({ id }) => id)).toEqual(['waits', 'closed by hand']);
     clearAllScopedDrafts();
   });
+
+  it('forgets why somebody wanted to say no to an approval once that is over', () => {
+    const asked = (id: string, status: 'open' | 'done', resolutionNote: string | null) =>
+      makeCard({ id, status, resolutionNote, metadata: { t3Approval: { requestId: 'request-1', kind: 'command', version: 'version-1' } } });
+    const cards = [
+      ...['allowed_in_t3', 'allowed_for_session_in_t3', 'declined_in_dusk', 'cancelled_in_t3', 't3_request_cancelled', 't3_request_expired']
+        .map((note) => asked(note, 'done', note)),
+      asked('waits', 'open', null), asked('closed by hand', 'done', 'marked_done_in_inbox'),
+    ];
+    for (const card of cards) writeScopedDraft(answerDraftKey(card, 'request-1'), 'Use the test folder.', 'mark-1');
+    forgetEndedAnswers({ cards });
+    expect(cards.filter((card) => readScopedDraft(answerDraftKey(card, 'request-1'), 'mark-1')).map(({ id }) => id)).toEqual(['waits', 'closed by hand']);
+    clearAllScopedDrafts();
+  });
 });
 
 describe('rail badges and actionable health logic', () => {
