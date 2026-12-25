@@ -1746,7 +1746,11 @@ export class Store {
    * account that lists the item, and is not stored.
    */
   upsertCard(
-    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string; linkedAccount?: string; runMessageIds?: readonly string[] },
+    input: Omit<InboxCard, 'id' | 'updatedAt'> & {
+      id?: string;
+      linkedAccount?: string;
+      runMessages?: { same: readonly string[]; truncated: boolean; window: readonly string[] };
+    },
     link?: { card: InboxCard | null; askedAgain: boolean }
   ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
@@ -1847,13 +1851,16 @@ export class Store {
       const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
         (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
       // A later run that fails in the same words as an open card is news too, as it is over the link. Only a
-      // FAILED report names its run. When an older card carries no runId yet, runMessageIds tells whether its
-      // message belonged to this same run so a repeat stays quiet while a newer run still alerts.
+      // FAILED report names its run. When an older card carries no runId yet, runMessages tells whether its
+      // message belonged to this same run (or dropped out of a truncated scan window) so a repeat stays quiet
+      // while a proven newer run still alerts.
       const nextRunId = input.metadata.runId;
       const prevRunId = linkedSource(existing)?.runId ?? existing.metadata.runId;
       const sameRun = typeof prevRunId === 'string'
         ? nextRunId === prevRunId
-        : Boolean(existing.askMessageId && input.runMessageIds?.includes(existing.askMessageId));
+        : !existing.askMessageId || !input.runMessages
+          || input.runMessages.same.includes(existing.askMessageId)
+          || (input.runMessages.truncated && !input.runMessages.window.includes(existing.askMessageId));
       const isFailedAnew = existing.status === 'open' && input.status === 'open' &&
         typeof nextRunId === 'string' && !sameRun &&
         input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs;

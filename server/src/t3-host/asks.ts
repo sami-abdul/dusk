@@ -308,11 +308,17 @@ export class EnvironmentAskStore {
       thread: string; ask: string; untied: string | null; told: string;
     }[];
     const found = new Map<string, Pick<AskContent, 'runFailed' | 'failure'>>();
+    const note = (key: string, info: Pick<AskContent, 'runFailed' | 'failure'>) => {
+      const prior = found.get(key);
+      if (!prior) { found.set(key, info); return; }
+      const failure = info.failure?.reason ? info.failure : prior.failure ?? info.failure;
+      found.set(key, { ...(prior.runFailed || info.runFailed ? { runFailed: true } : {}), ...(failure ? { failure } : {}) });
+    };
     for (const { thread, ask, untied, told } of rows) {
       const [runFailed, failure] = JSON.parse(told) as [true | null, RunFailure | null];
       const info = { ...(runFailed && { runFailed }), ...(failure && { failure }) };
-      found.set(thread + '/' + ask, info);
-      if (untied) found.set(thread + '/' + untied, info);
+      note(thread + '/' + ask, info);
+      if (untied) note(thread + '/' + untied, info);
     }
     return found;
   }

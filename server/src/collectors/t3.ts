@@ -4451,7 +4451,7 @@ export interface ThreadAskEvalResult {
 export interface T3CollectionResult {
   coverage: T3Coverage;
   pullRequestsByThread: Map<string, PullRequestState[]>;
-  cards: (Omit<InboxCard, 'id' | 'updatedAt'> & { runMessageIds?: readonly string[] })[];
+  cards: (Omit<InboxCard, 'id' | 'updatedAt'> & { runMessages?: { same: readonly string[]; truncated: boolean; window: readonly string[] } })[];
   workstreams: Workstream[];
   projects: T3Project[];
   projectsOk: boolean;
@@ -8564,7 +8564,11 @@ async function readT3History(
           buriedTurns,
         }),
         ...(entry.block.state === 'FAILED' && askMsg.run_id && {
-          runMessageIds: threadMsgs.filter((m) => m.run_id === askMsg.run_id).map((m) => m.message_id),
+          runMessages: {
+            same: threadMsgs.filter((m) => m.run_id === askMsg.run_id).map((m) => m.message_id),
+            truncated: hasOlderUnscanned,
+            window: hasOlderUnscanned ? threadMsgs.map((m) => m.message_id) : [],
+          },
         }),
         metadata: {
           activeProvider,

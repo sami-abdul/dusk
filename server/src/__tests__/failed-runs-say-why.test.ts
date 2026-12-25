@@ -404,10 +404,16 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
 
   it('says why on a reader report card when the failure is held under an untied placeholder ask', async () => {
     const messages = [TASK, said('build-end', 'assistant', FAILED('Check the build'), 1)];
-    const { d } = await here(failed(CERTIFICATE, { latestRunStartedAt: null }), messages);
+    const { history, d } = await here(failed(CERTIFICATE, { latestRunStartedAt: null }), messages);
     await vi.waitFor(async () => expect((await cardOf(d))?.metadata.failure).toEqual({ reason: CERTIFICATE }), { timeout: 5000 });
     expect(await cardOf(d)).toMatchObject({ kind: 'failed_run', askMessageId: 'build-end', summary: 'Check the build' });
     expect(stored(d).map(linkedSource)).toEqual([null]);
+    // Also when a separate open closing ask for the same message has runFailed without a failure reason.
+    d.store.db.prepare(
+      `INSERT OR REPLACE INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at, created_at, updated_at, content_json)
+       VALUES (?, ?, 'build', 'build-end', 'closing', 'open', ?, ?, ?, ?)`
+    ).run('local/build/build-end', history.config.t3EnvironmentId, at(1), at(1), at(1), JSON.stringify({ runFailed: true }));
+    expect((await cardOf(d))?.metadata).toMatchObject({ runFailed: true, failure: { reason: CERTIFICATE } });
   });
 
   it('has the time and an alert of each later run that fails in the same words, as long as it is open', async () => {
@@ -475,6 +481,25 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     await read();
     expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-6', askCreatedAt: at(10), reopenedAt: '2026-12-24T10:02:00.000Z', metadata: { runId: 'run:build:4' } });
     expect(d.alerts).toHaveLength(3);
+    // Do not alert a second time when the link already sent an alert for this failed run under t3-run:...
+    const current = await cardOf(d);
+    d.store.markPushSent(`t3-run:${history.config.t3EnvironmentId}:build:run:build:5`, current.id);
+    history.hold(failed(DISK, { updatedAt: at(12) }), [TASK, reports(1, 1), goOn(3), reports(2, 4), reports(3, 5, 'run:build:2'), goOn(6), reports(4, 7, 'run:build:3'), reports(5, 8, 'run:build:3'), goOn(9), reports(6, 10, 'run:build:4'), goOn(11), reports(7, 12, 'run:build:5')]);
+    await read();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-7', askCreatedAt: at(12), metadata: { runId: 'run:build:5' } });
+    expect(d.alerts).toHaveLength(3);
+    // Do not alert on a pre-upgrade card without runId when its message fell out of a truncated scan window.
+    d.store.db.exec("UPDATE cards SET metadata_json = json_remove(metadata_json, '$.runId')");
+    const latest = await cardOf(d);
+    const truncated = d.store.upsertCard({
+      ...latest,
+      askMessageId: 'build-end-8',
+      askCreatedAt: at(13),
+      metadata: { ...latest.metadata, runId: 'run:build:5' },
+      runMessages: { same: ['build-end-8'], truncated: true, window: ['build-end-8'] },
+    });
+    expect(truncated.isNew).toBe(false);
+    expect(truncated.card).toMatchObject({ askMessageId: 'build-end-8', askCreatedAt: at(12), metadata: { runId: 'run:build:5' } });
   });
 
   it.each([
