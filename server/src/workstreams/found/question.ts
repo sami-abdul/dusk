@@ -4,7 +4,7 @@ import { DAY, isMe, type Place, type Thread, type Work, type WorkFacts } from '.
 import { likeness } from './groups.js';
 import { keysOf } from './kept.js';
 import { keyWords, nameKey, slugWords } from './names.js';
-import { Owners, type Things } from './owners.js';
+import { Owners, type OwnerFacts, type Things } from './owners.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import { sharing, type PlaceShare, type Share } from './shares.js';
 import type { Slices } from './slices.js';
@@ -328,7 +328,8 @@ class Asking {
   private readonly hiddenAccounts: ReadonlySet<string>;
   private readonly placeNames = new Map<string, string>();
 
-  constructor({ now, me, ownWorkspaces }: Pick<WorkFacts, 'now' | 'me'> & Partial<Pick<WorkFacts, 'ownWorkspaces'>>, private readonly work: Work, private readonly asked: Asked) {
+  constructor(facts: Pick<WorkFacts, 'now'> & OwnerFacts & Partial<Pick<WorkFacts, 'ownWorkspaces'>>, private readonly work: Work, private readonly asked: Asked) {
+    const { now, me, ownWorkspaces } = facts;
     this.now = now;
     const places = [...work.places.values()];
     this.codes = new Set(places.flatMap(({ codes }) => [...codes]));
@@ -340,7 +341,7 @@ class Asking {
     this.isHidden = hiding(work, asked);
     this.isHiddenName = namingHidden(asked);
     this.me = me;
-    this.whose = new Owners({ me }, work);
+    this.whose = new Owners(facts, work);
     const { sorted: { homes }, hidden } = asked;
     const repositories = places.filter(({ kind }) => kind === 'repository').map((place) => {
       const parts = place.name.split('/');
@@ -358,10 +359,11 @@ class Asking {
     // The names that the person signs in with are those of GitHub.
     const known = new Set([...Map.groupBy(repositories, ({ host }) => host)].filter(([host, its]) => !me.isUnsure && ((host === 'github.com' && me.logins.length > 0) || its.some(({ account }) => isMe(account, me)))).flatMap(([, its]) => its.map(({ account }) => account)));
     this.numbers = new Map([...new Set(repositories.map(({ account }) => account))].filter((account) => !known.has(account)).map((account, i) => [account, i + 1]));
-    const numberedOwners = [...new Set(repositories.filter(({ account }) => this.numbers.has(account)).flatMap(({ account, rawOwner }) => {
+    const rawNumberedPrefixes = [...new Set(repositories.filter(({ account }) => this.numbers.has(account)).flatMap(({ rawOwner }) => {
       const parts = rawOwner.split('/').filter(Boolean);
-      return [account, ...parts.map((_, i) => parts.slice(0, i + 1).join('/'))];
+      return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
     }))];
+    const numberedOwners = [...new Set(rawNumberedPrefixes.flatMap((prefix) => [prefix, prefix.toLowerCase()]))];
     this.numbered = new Set(numberedOwners.flatMap((owner) => [slugWords(owner).join(' '), nameKey(owner)]).filter(Boolean));
     this.numberedOwnerLowers = new Set(numberedOwners.map((owner) => owner.toLowerCase()));
     const configuredVisible = ownWorkspaces
@@ -372,11 +374,12 @@ class Asking {
           .filter(Boolean),
       )
       : new Set<string>();
-    const scrubbableOwners = numberedOwners.filter((owner) => {
-      const words = slugWords(owner).join(' ');
-      const key = nameKey(owner);
-      return !(words && configuredVisible.has(words)) && !(key && configuredVisible.has(key));
+    const isConfiguredPrefix = (prefix: string) => [prefix, prefix.toLowerCase()].some((form) => {
+      const words = slugWords(form).join(' ');
+      const key = nameKey(form);
+      return Boolean((words && configuredVisible.has(words)) || (key && configuredVisible.has(key)));
     });
+    const scrubbableOwners = [...new Set(rawNumberedPrefixes.filter((prefix) => !isConfiguredPrefix(prefix)).flatMap((prefix) => [prefix, prefix.toLowerCase()]))];
     const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
     const slugPatterns = scrubbableOwners
       .map((owner) => slugWords(owner))
@@ -681,4 +684,4 @@ class Asking {
   }
 }
 
-export const asking = (facts: Pick<WorkFacts, 'now' | 'me'> & Partial<Pick<WorkFacts, 'ownWorkspaces'>>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);
+export const asking = (facts: Pick<WorkFacts, 'now'> & OwnerFacts & Partial<Pick<WorkFacts, 'ownWorkspaces'>>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);

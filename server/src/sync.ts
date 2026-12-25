@@ -21,6 +21,7 @@ import { asksInPassing, goesOnWith, planAsk, talkOf, REPLY_SHOWS_MS, type Plan }
 import {
   collectFromT3,
   evaluateT3ThreadAsksAsync,
+  findDeletedThreadIds,
   findDispatchedMessageIndices,
   findInactiveThreadIds,
   fingerprintAsk,
@@ -258,6 +259,8 @@ export class SyncEngine {
   /** The cards that closed in this pass because their agent asked something newer. */
   private readonly replaced: Replaced[] = [];
   private readonly localSettlements = new Map<string, number>();
+  /** Local pruned thread IDs absent from T3's projection on the last full read; dropped only if still absent on the next. */
+  private missingPrunedThreads = new Set<string>();
   private liveRequests = new Map<string, RuntimeCard>();
   private activeRunsByThread = new Map<string, ActiveRunInfo>();
   private lastT3DbSignature: string | null = null;
@@ -677,6 +680,49 @@ export class SyncEngine {
       locallyClosedCardsByFingerprint.set(fingerprint, ask);
     }
     return { locallyClosedAskKeys, locallyClosedCardsByFingerprint, cardMarksByThread: this.store.cardMarks(closed) };
+  }
+
+  private collectPrunedClosedT3Asks(threadIds: readonly string[]): {
+    locallyClosedAskKeys: Set<string>;
+    locallyClosedCardsByFingerprint: Map<
+      string,
+      {
+        status: 'done' | 'hidden' | 'snoozed';
+        askCreatedAt: string;
+        askMessageId: string | null;
+        resolvedAt: string | null;
+        resolutionNote: string | null;
+        isPruned: true;
+        isReport: boolean;
+        bodyHash: string;
+      }
+    >;
+    cardMarksByThread: Map<string, CardMark[]>;
+  } {
+    const locallyClosedAskKeys = new Set<string>();
+    const locallyClosedCardsByFingerprint = new Map<
+      string,
+      {
+        status: 'done' | 'hidden' | 'snoozed';
+        askCreatedAt: string;
+        askMessageId: string | null;
+        resolvedAt: string | null;
+        resolutionNote: string | null;
+        isPruned: true;
+        isReport: boolean;
+        bodyHash: string;
+      }
+    >();
+    const pruned = this.store.listPrunedClosedT3Asks(threadIds);
+    for (const { fingerprint, snoozedUntil: _, ...ask } of pruned) {
+      locallyClosedAskKeys.add(fingerprint);
+      locallyClosedCardsByFingerprint.set(fingerprint, { ...ask, isPruned: true });
+    }
+    return {
+      locallyClosedAskKeys,
+      locallyClosedCardsByFingerprint,
+      cardMarksByThread: this.store.cardMarks(pruned, { includeReopenedLive: false }),
+    };
   }
 
   /**
@@ -1395,6 +1441,7 @@ export class SyncEngine {
       {
         reconcileCards: autoReconcileEnabled,
         ...this.collectLocallyClosedT3Asks(),
+        prunedClosedForThreads: (threadIds) => this.collectPrunedClosedT3Asks(threadIds),
         isDraftClosed: (id) => this.store.isDraftClosed(id),
         rules: this.store.listRules(),
         laterCardsByThread: this.store.laterCards(),
@@ -2310,7 +2357,24 @@ export class SyncEngine {
 
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
-    this.store.pruneOldResolvedCards(30);
+    const prunedCount = this.store.pruneOldResolvedCards(30);
+    if (!t3Res.t3Error && !t3Res.late && t3HistoryAvailable(this.config) &&
+        (!reusedKeptReads || prunedCount > 0 || this.missingPrunedThreads.size > 0)) {
+      const prunedLocalThreads = this.store.listPrunedLocalThreadIds();
+      if (prunedLocalThreads.length > 0) {
+        const { deleted, missing, complete } = await findDeletedThreadIds(this.config, prunedLocalThreads);
+        const toForget = new Set(deleted);
+        if (complete) {
+          for (const id of missing) {
+            if (this.missingPrunedThreads.has(id)) toForget.add(id);
+          }
+          this.missingPrunedThreads = new Set([...missing].filter((id) => !toForget.has(id)));
+        }
+        if (toForget.size > 0) this.store.forgetPrunedThreadIds(toForget);
+      } else {
+        this.missingPrunedThreads.clear();
+      }
+    }
     this.store.pruneAwayDrafts(90);
     // The page says how old it is when T3 could not be read for some minutes.
     if (!t3Res.late) {
