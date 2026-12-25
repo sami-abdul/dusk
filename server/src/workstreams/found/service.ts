@@ -21,7 +21,8 @@ import { plainKey } from './names.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
-import type { PlaceShare } from './shares.js';
+import { placing } from './said.js';
+import { picks, type PlaceShare } from './shares.js';
 import { detailOf, looseOf, placeIdOf, refsOf, showRows, type Asked } from './shown.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
 import { nextOf, type Now } from './standing.js';
@@ -294,7 +295,9 @@ function revertOneMove(
   kept: readonly KeptWorkstream[],
   move: MovedItemRevert,
   hidden: ReadonlySet<string>,
+  sight: Stand['sight'],
   list: Stand['list'],
+  groups: readonly StoredGroup[],
 ): readonly KeptWorkstream[] | string {
   const target = kept.find(({ id }) => id === move.targetId);
   if (!target) return 'It was moved elsewhere since.';
@@ -316,28 +319,11 @@ function revertOneMove(
     const destination = source.given?.dismissed ? endOf(source) : source;
     if (hidden.has(groupOfKept(destination))) return 'The workstream it came from is in a hidden group.';
   }
-  if (!move.slices.length) {
-    const fromIds = move.kind === 'place'
-      ? (target.given?.brought ?? [])
-        .filter((place) => placeKey(place) === move.placeKey && (!move.taskId || place.tasks?.includes(move.taskId)))
-        .flatMap((place) => place.from ?? [])
-      : (target.given?.broughtThreads ?? []).filter((item) => item.ref === move.ref).flatMap((item) => item.from ?? []);
-    if (fromIds.length) {
-      for (const fromId of fromIds) {
-        const source = kept.find(({ id }) => id === fromId);
-        if (!source) continue;
-        const destination = source.given?.dismissed?.why === 'duplicate' ? endOf(source) : source;
-        if (!destination.given?.dismissed && hidden.has(groupOfKept(destination))) return 'The workstream it came from is in a hidden group.';
-      }
-    } else if (list) {
-      const homeGroup = move.kind === 'thread'
-        ? list.heads.get(move.ref)
-        : list.homes.get(move.taskId ? list.work.tasks.get(move.taskId)?.place ?? '' : move.placeKey);
-      if (homeGroup && hidden.has(homeGroup)) return 'The group it came from is hidden.';
-    }
-  }
+  const movedPlace = move.kind === 'place'
+    ? (target.given?.brought ?? []).find((place) => placeKey(place) === move.placeKey && (!move.taskId || place.tasks?.includes(move.taskId)))
+    : undefined;
   const byWorkstream = new Map(move.slices.map((slice) => [slice.workstreamId, slice]));
-  return kept.map((one) => {
+  const nextKept = kept.map((one) => {
     let next = one;
     if (one.id === move.targetId) {
       if (move.kind === 'place') {
@@ -373,6 +359,61 @@ function revertOneMove(
       ...(own !== next.given?.own && { own }),
     });
   });
+  if (hidden.size > 0 && !move.slices.length) {
+    const fromIds = move.kind === 'place'
+      ? (target.given?.brought ?? [])
+        .filter((place) => placeKey(place) === move.placeKey && (!move.taskId || place.tasks?.includes(move.taskId)))
+        .flatMap((place) => place.from ?? [])
+      : (target.given?.broughtThreads ?? []).filter((item) => item.ref === move.ref).flatMap((item) => item.from ?? []);
+    for (const fromId of fromIds) {
+      const source = kept.find(({ id }) => id === fromId);
+      if (!source) continue;
+      const destination = source.given?.dismissed?.why === 'duplicate' ? endOf(source) : source;
+      if (hidden.has(groupOfKept(destination)) || Boolean(destination.given?.dismissed?.group && hidden.has(destination.given.dismissed.group))) {
+        return 'The workstream it came from is in a hidden group.';
+      }
+    }
+    if (!sight) return 'Still loading your work list. Try again in a moment.';
+    const after = placing(sight, { kept: nextKept, groups });
+    const allLaid = [...after.overlay.listed, ...after.overlay.hidden];
+    if (move.kind === 'thread') {
+      const landedHead = after.heads.get(move.ref);
+      if (landedHead && hidden.has(landedHead)) return 'The group it came from is hidden.';
+      const landedRows = allLaid.filter((laid) => after.things.get(laid)!.threads.includes(move.ref));
+      if (landedRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
+      const landedApart = after.overlay.apart.filter(({ parts }) => parts.some((part) => part.threads.includes(move.ref)));
+      if (landedApart.some(({ one, parts }) => (one && (hidden.has(groupOfKept(one)) || Boolean(one.given?.dismissed?.group && hidden.has(one.given.dismissed.group))))
+        || parts.some((part) => part.threads.includes(move.ref) && part.group !== null && hidden.has(after.ids.of.get(part.group) ?? '')))) {
+        return 'The workstream it came from is in a hidden group.';
+      }
+      if (!landedHead && !landedRows.length && !landedApart.length) {
+        const threadPlace = sight.work.threads.get(move.ref)?.place;
+        const fallback = (threadPlace ? after.homes.get(threadPlace) : undefined) ?? list?.rest;
+        if (fallback && hidden.has(fallback)) return 'The group it came from is hidden.';
+      }
+    } else if (move.taskId) {
+      const task = sight.work.tasks.get(move.taskId);
+      const barePlace = task?.place ?? movedPlace?.id ?? move.placeKey;
+      const landedRows = allLaid.filter((laid) =>
+        after.things.get(laid)!.places.some((place) => (task ? place.id === task.place && picks(place, task) : place.id === barePlace && !place.part)));
+      if (landedRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
+      if (!landedRows.length) {
+        const home = after.homes.get(barePlace) ?? list?.rest;
+        if (home && hidden.has(home)) return 'The group it came from is hidden.';
+      }
+    } else {
+      const barePlace = movedPlace?.id ?? move.placeKey;
+      const landedRows = allLaid.filter((laid) =>
+        after.things.get(laid)!.places.some((place) => placeKey(place) === move.placeKey
+          || (place.part?.by !== 'chosen' && place.id === barePlace && (!movedPlace?.part || !place.part))));
+      if (landedRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
+      if (!landedRows.length) {
+        const home = after.homes.get(barePlace) ?? list?.rest;
+        if (home && hidden.has(home)) return 'The group it came from is hidden.';
+      }
+    }
+  }
+  return nextKept;
 }
 
 /** What the person asked for cannot be done as things are. Nothing of it is kept. */
@@ -854,9 +895,10 @@ export class FoundWorkstreams {
         updateKept(next);
       } else if (edit.kind === 'move_items') {
         const hidden = this.saved.hiddenGroups();
+        const groups = this.saved.groups();
         let next: readonly KeptWorkstream[] = kept;
         for (const move of [...edit.moves].reverse()) {
-          const out = revertOneMove(next, move, hidden, this.finder.now.list);
+          const out = revertOneMove(next, move, hidden, this.finder.now.sight, this.finder.now.list, groups);
           if (typeof out === 'string') { problem = out; return; }
           next = out;
         }
@@ -882,9 +924,10 @@ export class FoundWorkstreams {
         const extraThread = (made.given?.broughtThreads ?? []).some(({ ref }) => !allowedThreads.has(ref));
         if (extraPlace || extraThread) { problem = 'Other things were moved into it since, so it stays.'; return; }
         const hidden = this.saved.hiddenGroups();
+        const groups = this.saved.groups();
         let next: readonly KeptWorkstream[] = kept;
         for (const move of [...edit.moves].reverse()) {
-          const out = revertOneMove(next, move, hidden, this.finder.now.list);
+          const out = revertOneMove(next, move, hidden, this.finder.now.sight, this.finder.now.list, groups);
           if (typeof out === 'string') { problem = out; return; }
           next = out;
         }
@@ -909,9 +952,14 @@ export class FoundWorkstreams {
         }
         if (!checkRestoredContext(edit.id, edit.before?.context)) return;
         if (!checkStamp()) return;
-        if (edit.refBaseline !== undefined && this.saved.versionOf(`group:${edit.id}:refs`) !== edit.refBaseline) {
-          problem = 'Other workstream changes happened since, so this stays as it is.';
-          return;
+        if (edit.refBaseline !== undefined) {
+          const structAfter = edit.stamp[`group:${edit.id}:struct`]?.after;
+          const refKey = structAfter !== undefined ? `group:${edit.id}:refs:${structAfter}` : `group:${edit.id}:refs`;
+          const expected = structAfter !== undefined ? 0 : edit.refBaseline;
+          if (this.saved.versionOf(refKey) !== expected) {
+            problem = 'Other workstream changes happened since, so this stays as it is.';
+            return;
+          }
         }
         this.saved.restoreGroup(edit.id, edit.before);
         this.last = null;
@@ -975,7 +1023,7 @@ export class FoundWorkstreams {
       const afterUndo = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
       const { keys, refs } = touchedKeys(beforeUndo, afterUndo);
       if (keys.length) this.saved.bumpKeys(keys);
-      if (refs.length) this.saved.adjustRefs(refs, 1);
+      if (refs.length) this.saved.adjustRefs(refs.map((key) => this.resolveRefKey(key)), 1);
     });
     this.last = null;
     // The person can have written there since, and then it is over anyway.
@@ -1068,8 +1116,9 @@ export class FoundWorkstreams {
           }
         }
         if (refs.length) {
-          this.saved.adjustRefs(refs, 1);
-          if (this.tracking) this.tracking.refs.push(...refs);
+          const resolved = refs.map((key) => this.resolveRefKey(key));
+          this.saved.adjustRefs(resolved, 1);
+          if (this.tracking) this.tracking.refs.push(...resolved);
         }
       }
       return { ...more, said: nextSaid };
@@ -1084,6 +1133,13 @@ export class FoundWorkstreams {
     this.follow(before.hidden);
     if (wrote) this.finder.wrote();
     return { ...this.changed(), ...answer };
+  }
+
+  /** Namespaces group child-activity counters by the group's current structural epoch. */
+  private resolveRefKey(key: string): string {
+    if (!key.startsWith('group:') || !key.endsWith(':refs')) return key;
+    const groupId = key.slice('group:'.length, -':refs'.length);
+    return `group:${groupId}:refs:${this.saved.versionOf(`group:${groupId}:struct`)}`;
   }
 
   /** All that the person said, to tell whether a press changed anything of it. A look can put the rows in another order. */

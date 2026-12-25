@@ -1861,4 +1861,182 @@ describe('WorkstreamsHand', () => {
     expect(hand.takeBack(revived[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
     expect(groupCalled('Contoso')).toBeDefined();
   });
+
+  it('R2F-1: refuses move and new_workstream Undo for loose threads, dismissed automatic sources, and cold-start loose moves when a group is hidden', async () => {
+    const personal = groupCalled('Personal')!;
+    const northwind = groupCalled('Northwind')!;
+    const billing = rowCalled('Billing')!;
+    const shop = rowCalled('Shop')!;
+    const printerRef = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!.ref;
+
+    // (a) Loose thread moved to Billing, then hide Personal -> Undo refused; show Personal -> Undo restores it to Personal.
+    const movedLoose = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: printerRef, name: 'Why is my printer offline?' }],
+      to: { kind: 'workstream', id: billing.id, name: billing.name },
+      text: '',
+      at: null,
+      words: 'move printer thread to Billing',
+    });
+    expect(found.threadsOf(billing.id)).toContain(printerRef);
+    found.changeGroup(personal.id, { hidden: true });
+    expect(hand.takeBack(movedLoose[0].undo)).toBe('The group it came from is hidden.');
+    expect(found.threadsOf(billing.id)).toContain(printerRef);
+
+    found.changeGroup(personal.id, { hidden: false });
+    expect(hand.takeBack(movedLoose[0].undo)).toBeNull();
+    expect(found.threadsOf(billing.id)).not.toContain(printerRef);
+    expect(JSON.stringify(hand.shows(new Marks().mark, { kind: 'group', id: personal.id }).open_group)).toContain('Why is my printer offline?');
+
+    // (a2) new_workstream with loose printerRef in Northwind, then hide Personal -> Undo refused; show Personal -> Undo succeeds.
+    const createdWithLoose = hand.carryOut({
+      do: 'new_workstream',
+      things: [{ kind: 'thread', id: printerRef, name: 'Why is my printer offline?' }],
+      to: { kind: 'group', id: northwind.id, name: northwind.name },
+      text: 'PrintFix',
+      at: null,
+      words: 'create PrintFix with printer thread',
+    });
+    expect(rowCalled('PrintFix')).toBeDefined();
+    found.changeGroup(personal.id, { hidden: true });
+    expect(hand.takeBack(createdWithLoose[0].undo)).toBe('The group it came from is hidden.');
+    expect(rowCalled('PrintFix')).toBeDefined();
+    found.changeGroup(personal.id, { hidden: false });
+    expect(hand.takeBack(createdWithLoose[0].undo)).toBeNull();
+    expect(rowCalled('PrintFix')).toBeUndefined();
+
+    // (b) Automatic thread moved out of Billing (Northwind) to Shop (Contoso), dismiss Billing as wrong, hide Northwind -> Undo refused.
+    const movedAuto = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: 'Studio:billing', name: 'Billing' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move billing thread to Shop',
+    });
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+    found.dismiss(billing.id, { why: 'wrong' });
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedAuto[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+
+    // Same when dismissed as out_of_date while Northwind is hidden.
+    found.changeGroup(northwind.id, { hidden: false });
+    found.restore(billing.id);
+    found.dismiss(billing.id, { why: 'out_of_date' });
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedAuto[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+
+    found.changeGroup(northwind.id, { hidden: false });
+    found.restore(billing.id);
+    expect(hand.takeBack(movedAuto[0].undo)).toBeNull();
+    expect(found.threadsOf(shop.id)).not.toContain('Studio:billing');
+
+    // (c) Cold start (sight/list null): loose thread moved to Shop, hide Personal, restart(false) -> Undo fails closed until look().
+    const movedBeforeRestart = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: printerRef, name: 'Why is my printer offline?' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move printer thread to Shop',
+    });
+    found.changeGroup(personal.id, { hidden: true });
+    await restart(false);
+    expect(found.inspect().work).toBeNull();
+    expect(hand.takeBack(movedBeforeRestart[0].undo)).toBe('Still loading your work list. Try again in a moment.');
+    expect(found.inspect().kept.find(({ id }) => id === shop.id)?.given?.broughtThreads?.some(({ ref }) => ref === printerRef)).toBe(true);
+
+    await look();
+    expect(found.threadsOf(shop.id)).toContain(printerRef);
+    expect(hand.takeBack(movedBeforeRestart[0].undo)).toBe('The group it came from is hidden.');
+    found.changeGroup(personal.id, { hidden: false });
+    expect(hand.takeBack(movedBeforeRestart[0].undo)).toBeNull();
+    expect(found.threadsOf(shop.id)).not.toContain(printerRef);
+
+    // (d) Single task moved out of Billing (Northwind) to Shop, dismiss Billing as wrong, hide Northwind -> Undo refused.
+    const nw31 = [...found.inspect().work!.tasks.values()].find((t) => t.issue.issueKey === 'NW-31')!;
+    const movedTask = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'task', id: nw31.id, name: `${nw31.issue.issueKey} ${nw31.issue.title}` }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move NW-31 to Shop',
+    });
+    expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).toContain('NW-31');
+    found.dismiss(billing.id, { why: 'wrong' });
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedTask[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).toContain('NW-31');
+    found.changeGroup(northwind.id, { hidden: false });
+    found.restore(billing.id);
+    expect(hand.takeBack(movedTask[0].undo)).toBeNull();
+    expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).not.toContain('NW-31');
+  });
+
+  it('R2F-2: isolates revived group ref counts by struct epoch so undoing pre-revival moves cannot mask post-revival activity', () => {
+    const northwind = groupCalled('Northwind')!;
+    const contoso = groupCalled('Contoso')!;
+    const billing = rowCalled('Billing')!;
+    const exportsRow = rowCalled('Exports')!;
+
+    // Pre-revival chat moves touching Contoso.
+    const e1 = hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: billing.id, name: billing.name }],
+      to: { kind: 'group', id: contoso.id, name: contoso.name },
+      text: '',
+      at: null,
+      words: 'move Billing to Contoso',
+    });
+    const e2 = hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: billing.id, name: billing.name }],
+      to: { kind: 'group', id: northwind.id, name: northwind.name },
+      text: '',
+      at: null,
+      words: 'move Billing to Northwind',
+    });
+
+    // Empty Contoso so it leaves the active group list, then revive it via chat new_group.
+    for (const ws of found.answer().workstreams.filter((w) => w.groupId === contoso.id)) {
+      found.change(ws.id, { groupId: northwind.id });
+    }
+    expect(groupCalled('Contoso')).toBeUndefined();
+    const revived = hand.carryOut({ do: 'new_group', things: [], to: null, text: 'Contoso', at: null, words: 'create group Contoso' });
+    expect(revived[0]).toMatchObject({ text: 'Created group', name: 'Contoso' });
+    expect(groupCalled('Contoso')).toBeDefined();
+
+    // Post-revival forward move into Contoso and forward move back out to Northwind.
+    const mIn = hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: exportsRow.id, name: exportsRow.name }],
+      to: { kind: 'group', id: contoso.id, name: contoso.name },
+      text: '',
+      at: null,
+      words: 'move Exports to Contoso',
+    });
+    const mOut = hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: exportsRow.id, name: exportsRow.name }],
+      to: { kind: 'group', id: northwind.id, name: northwind.name },
+      text: '',
+      at: null,
+      words: 'move Exports to Northwind',
+    });
+
+    // Undoing the two pre-revival moves must NOT decrement the revived epoch's ref count.
+    expect(hand.takeBack(e2[0].undo)).toBeNull();
+    expect(hand.takeBack(e1[0].undo)).toBeNull();
+    expect(hand.takeBack(revived[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(groupCalled('Contoso')).toBeDefined();
+
+    // Once the post-revival moves are undone, undoing the revived new_group succeeds cleanly.
+    expect(hand.takeBack(mOut[0].undo)).toBeNull();
+    expect(hand.takeBack(mIn[0].undo)).toBeNull();
+    expect(hand.takeBack(revived[0].undo)).toBeNull();
+    expect(groupCalled('Contoso')).toBeUndefined();
+  });
 });

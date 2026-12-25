@@ -780,7 +780,8 @@ export class WorkstreamsHand implements Hand {
         context: stored?.context ?? null,
         hidden: nextState.hiddenGroups.has(madeId),
       };
-      const refBaseline = this.deps.found.refCount(`group:${madeId}:refs`);
+      const structAfter = stamp[`group:${madeId}:struct`]?.after;
+      const refBaseline = this.deps.found.refCount(structAfter !== undefined ? `group:${madeId}:refs:${structAfter}` : `group:${madeId}:refs`);
       this.deps.note('group_create', `You asked to create group ${checked.name}`, null, 'group', madeId);
       return {
         text: 'Created group', name: checked.name, to: groupDoor(madeId),
