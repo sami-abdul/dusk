@@ -2502,7 +2502,7 @@ export function parseClosingBlock(
   const pairs = readClosingPairs(rows, inPassing);
   const numbers = pairs.flatMap((pair) => pair.points.map((point) => point.number));
   const hadExplicitAskLine = numbers.length > 0;
-  const keepsNumbers = pairs.filter((pair) => pair.points.length).length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
+  const keepsNumbers = pairs.filter((pair) => pair.points.length).length === 1 && !numbers.includes(null);
 
   const items: NeedsOperatorItem[] = [];
   /** Whether it asks for more than "nothing new". An agent that waits has that as its question too, since what it asked before may be closed by now. */
@@ -2554,6 +2554,8 @@ export function parseClosingBlock(
     if (at >= 0) readClosingPairs(['Needs operator:', ...pair.rest.slice(at)].map((line) => ({ depth: 0, text: line })), inPassing).forEach(addPair);
   };
   pairs.forEach(addPair);
+  // The agent knows no other number than its own, so two questions with the same one keep it, and an answer names them by their words.
+  for (const item of items) if (items.some((other) => other !== item && other.itemNumber === item.itemNumber)) item.sharesNumber = true;
   if (items.length && above.some(Boolean)) items[0].beside = [...above, items[0].beside].filter(Boolean).join('\n\n');
   // That far up the word can also be a heading, so it counts only with several questions below it.
   if (items.length < 2 && lines.slice(stateIdx).join('\n').length > CLOSING_CHARS) return null;
@@ -9247,7 +9249,7 @@ async function readT3History(
           openPrCount: openPrs.length,
           pullRequests: tracked,
           ...draftFacts(askMsg.message_id, ask.drafts, nameDrafts),
-          ...(entry.read?.answered && { answeredDecisions: entry.read.answered }),
+          ...(entry.read?.answered && { answeredDecisions: entry.read.answered, ...(entry.read.askReading && { askReading: entry.read.askReading }) }),
           ...(entry.read?.closed && { closedByWords: entry.read.closed }),
         },
       });

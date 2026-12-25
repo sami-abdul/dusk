@@ -4,6 +4,7 @@ import { isSignIn } from '../collectors/closing-card.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
 import { momentOf, personTimeZone } from '../person-time.js';
 import type { InboxCard } from '../types.js';
+import { withAllAsks } from './decisions.js';
 
 /** When a day alone alerts, on the person's clock. */
 const DAY_BEGINS = '09:00';
@@ -32,10 +33,11 @@ export interface AskDay {
 export const goesOn = ({ metadata }: Pick<InboxCard, 'metadata'>): boolean => metadata?.closingState === 'RUNNING' || metadata?.closingState === 'DONE';
 
 /**
- * A card as the alert on its day goes by it. What an agent asks while it goes on or when it is done is silent as it comes, so there
+ * A card as the alert on its day goes by it, with all that it asks. What an agent asks while it goes on or when it is done is silent as it comes, so there
  * only what names a day counts, the first of it first, and the sign-in that an agent waits for beside its work.
  */
-export function askedForItsDay(card: InboxCard, now: number): InboxCard {
+export function askedForItsDay(filed: InboxCard, now: number): InboxCard {
+  const card = withAllAsks(filed);
   if (!goesOn(card)) return card;
   const dayOf = (item: NeedsOperatorItem) => {
     const when = whenItemNeeded(item, now, personTimeZone() ?? undefined);

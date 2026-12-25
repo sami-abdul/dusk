@@ -12,10 +12,10 @@ import {
   choiceLabel,
   choicesFor,
   chosenAs,
-  draftStorageKey,
   emptyDraft,
   goesAtOnce,
   hasMultipleDecisionAsksInPlay,
+  inOrder,
   isDraftEmpty,
   isPending,
   isRowAskStale,
@@ -436,6 +436,18 @@ describe('row models', () => {
     const rows = buildRowModels(card([item('A', { itemNumber: 4 }), item('B')]));
     expect(rows.map((r) => r.number)).toEqual([4, 2]);
   });
+
+  it('stand in the order of the message, also those that only the plan found, which the card counts last', () => {
+    const found = (ask: string, after: number) => item(ask, { after, mark: ask });
+    const rows = buildRowModels(card([item('A'), item('B'), found('Below A', 0), found('Above A', -1), found('Below that', 0)]));
+    expect(inOrder(rows).map(({ ask, index }) => [ask, index])).toEqual([['Above A', 3], ['A', 0], ['Below A', 2], ['Below that', 4], ['B', 1]]);
+  });
+
+  it('are named by their words in the reply where two have one number', () => {
+    const rows = buildRowModels(card(['wall', 'door'].map((what) => item(`Which colour for the ${what}?`, { itemNumber: 2, sharesNumber: true }))));
+    expect(rows.map(({ number }) => number)).toEqual([2, 2]);
+    expect(previewReply(rows, [{ index: 0, choice: 'override', overrideText: 'red' }], { note: '2. blue' })).toBe('2, “Which colour for the wall?”: Answer: red\n\n2. blue');
+  });
 });
 
 describe('answered items', () => {
@@ -839,7 +851,6 @@ describe('stored drafts', () => {
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), rows: { '0': { choice: null, text: '  ' } } })).toBe(true);
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), rows: { '0': { choice: 'hold', text: '' } } })).toBe(false);
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), note: 'typed, not sent' })).toBe(false);
-    expect(draftStorageKey('card_9')).toBe('ci.draft.card_9');
   });
 
   it('persists baseDefaultAction, flags changed or legacy defaults as stale, and never adopts a newer proposal', () => {
@@ -1042,6 +1053,13 @@ describe('a question that the plan read', () => {
     expect([plain, wordy, safe].map(({ presses: [press] }) => [press.once, press.unread, goesAtOnce(press)])).toEqual([
       [undefined, true, false], ['unsure', undefined, false], [undefined, undefined, true],
     ]);
+  });
+
+  it('is no step of the person because another question of its card names a sign-in', () => {
+    const files = read('Shall the page get these files?', { default: { ...EMAIL, does: 'take them', says: 'Go with your default: take them' } }, { reversible: true });
+    const letter = read('Shall the agent print the letter?', { number: 2 });
+    const rows = (kind: InboxCard['kind']) => buildRowModels(card([files, letter], { kind, askReading: { id: 'reading-1', title: '', needsYou: true, by: 'Plan', at: '' } }));
+    expect([rows('decision'), rows('auth_grant'), rows('outbound_draft')].map(([{ sensitive, proposal }]) => [sensitive, proposal])).toEqual([[false, 'will'], [false, 'will'], [true, 'needs_approval']]);
   });
 
   it('takes the word of the rules over a plan that calls an answer harmless, also for all defaults together', () => {

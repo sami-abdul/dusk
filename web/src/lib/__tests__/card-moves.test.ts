@@ -153,6 +153,17 @@ describe('moving a card and taking it back', () => {
       expectedStatus: 'done', expectedSnoozedUntil: null, expectedResolutionNote: 'marked_done_in_inbox' }]);
   });
 
+  it('adds what the page has to say besides, unless there is trouble to speak of', async () => {
+    const dusk = serve(card('a'));
+    dusk.trouble.push('down');
+    await moveCards([card('a')], 'done', { show, also: 'Something is left.' });
+    expect(notices()).toEqual(['Not marked done | Pick a colour for a | Dusk does not answer. | Try again']);
+    await press();
+    expect(notices()).toEqual(['Marked done | Pick a colour for a | Something is left. | Undo']);
+    await press();
+    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
+  });
+
   it('puts each card back exactly as it was', async () => {
     const later = card('later', { status: 'snoozed', snoozedUntil: '2026-12-26T04:00:00.000Z' });
     const closed = card('closed', { status: 'done', resolvedAt: '2026-12-22T09:30:00.000Z', resolutionNote: 'Use teal.' });

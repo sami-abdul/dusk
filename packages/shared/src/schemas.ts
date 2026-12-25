@@ -75,6 +75,7 @@ export const workspaceDefinitionSchema = workspaceSummarySchema.extend({
 
 export const needsOperatorItemSchema = z.object({
   itemNumber: z.number().optional(),
+  sharesNumber: z.literal(true).optional(),
   ask: z.string(),
   context: nullableText.optional(),
   beside: nullableText.optional(),
@@ -89,6 +90,8 @@ export const needsOperatorItemSchema = z.object({
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
+  mark: z.string().optional(),
+  after: z.number().optional(),
   sourceHash: z.string().optional(),
   askedBefore: z.object({ messageId: z.string(), at: nullableText }).optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
@@ -276,6 +279,7 @@ export const commsMessageSchema = z.object({
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
   reactions: z.array(commsReactionSchema).optional(),
+  recipientRole: z.enum(['to', 'cc']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -637,6 +641,8 @@ export const cardReplyRequestSchema = z.object({
     context: z.string().nullable().optional(),
     defaultAction: z.string().optional().default(''),
     deadlinePkt: z.string().nullable().optional(),
+    /** Of an item that the page showed in the words of a plan. */
+    mark: z.string().max(64).optional(),
   })).max(64).optional(),
   expectedItemHashes: z.array(z.string()).max(64).optional(),
   attachments: z

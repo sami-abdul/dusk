@@ -24,7 +24,8 @@ import { loadConfig } from '../config.js';
 import { runStructuredLlm } from '../services/automation-llm.js';
 import type { RuntimeConfig } from '../types.js';
 import { namedDay } from './needed.js';
-import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
+import { asksOf } from './laid.js';
+import { outcomeOf, type CardOutcome } from './outcome.js';
 import { ANSWER_SCHEMA, answerValidator, askQuestion, givesAccess, wall, type ThreadMessage } from './question.js';
 import { readAnswer, type Reading } from './reading.js';
 import { short } from './words.js';
@@ -152,11 +153,12 @@ function show({ rules, right }: Ask, reading: Reading | { none: string }): strin
 }
 
 /** What the card gets of it. */
-function outcome({ card, rules }: Ask, { closes, folds, needed, needsYou }: CardOutcome): string {
+function outcome({ card, rules }: Ask, { closes, folds, needed, undated, needsYou }: CardOutcome): string {
   const words = given.numbers ? '' : closes?.by ? `, by the words of the ${closes.by.by}: "${short(closes.by.quote, 160)}"` : closes?.isAskedAgain ? ', a newer card asks the same' : ', it asked for nothing';
   if (closes) return `  CARD: closes${words}\n`;
   return `  CARD: stays${card.reopenedAt ? ', the person had opened it again' : ''}${folds.length ? `, ${folds.length} of ${rules.length} settled` : ''}` +
-    `${Object.keys(needed).length ? `, a day for ${Object.keys(needed).length}` : ''}${needsYou ? '' : ', holds nobody up'}\n`;
+    `${Object.keys(needed).length ? `, a day for ${Object.keys(needed).length}` : ''}${Object.keys(undated).length ? `, no day for ${Object.keys(undated).length}` : ''}` +
+    `${needsYou ? '' : ', holds nobody up'}\n`;
 }
 
 /** The same without a word of any message. */

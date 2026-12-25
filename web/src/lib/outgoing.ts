@@ -3,6 +3,7 @@ import { askTextHash, type DraftLaterActivity } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
 import { asksNothing } from './card-request';
+import { asOne, isUnstored as isUnstoredKey, share, sharedUnder, subscribeShared, tellReaders } from './every-window';
 import type { InboxCard } from './types';
 
 /**
@@ -24,6 +25,8 @@ export interface Outgoing {
   askCardId?: string;
   /** What a notice calls the card, also while another one is open. */
   title: string;
+  /** The group the card stood in when the message was sent. */
+  group?: string | null;
   /** The name of the machine that has the thread, or null for this computer. */
   machine: string | null;
   /** The ask it answers, as `askOf` names it. Messages for one ask go out in their order. */
@@ -72,50 +75,9 @@ export const askOf = (card: InboxCard): string =>
   asksNothing(card) ? NO_ASK : `${card.askMessageId ?? ''}/${askTextHash(card)}`;
 
 const PREFIX = 'ci.message.';
-/** What the browser had no room for. It lasts as long as the page. */
-const unstored = new Map<string, string>();
+export const subscribeOutgoing = (reader: () => void): (() => void) => subscribeShared(PREFIX, reader);
 /** The files of messages, for Edit. The browser keeps the messages, and its page keeps the files. */
 const files = new Map<string, File[]>();
-const readers = new Set<() => void>();
-const tell = () => { for (const reader of [...readers]) reader(); };
-
-const onStorage = ({ key }: StorageEvent) => { if (key === null || key.startsWith(PREFIX)) tell(); };
-/** Closing the page would lose what is only in it, so the browser asks first. */
-const onLeave = (event: BeforeUnloadEvent) => { if (holdsUnstored()) event.preventDefault(); };
-/** A window that was put aside hears of nothing until it is back. */
-const HEARS = ['pageshow', 'visibilitychange'] as const;
-
-export function subscribeOutgoing(reader: () => void): () => void {
-  if (readers.size === 0) {
-    window.addEventListener('storage', onStorage);
-    window.addEventListener('beforeunload', onLeave);
-    for (const name of HEARS) window.addEventListener(name, tell);
-  }
-  readers.add(reader);
-  return () => {
-    readers.delete(reader);
-    if (readers.size > 0) return;
-    window.removeEventListener('storage', onStorage);
-    window.removeEventListener('beforeunload', onLeave);
-    for (const name of HEARS) window.removeEventListener(name, tell);
-  };
-}
-
-function stored(): string[] {
-  const found = new Map<string, string>();
-  try {
-    const { localStorage } = window;
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i);
-      const text = key?.startsWith(PREFIX) ? localStorage.getItem(key) : null;
-      if (text) found.set(key!.slice(PREFIX.length), text);
-    }
-  } catch {
-    // A browser that blocks its storage keeps nothing in it.
-  }
-  for (const [id, text] of unstored) found.set(id, text);
-  return [...found.values()].sort();
-}
 
 function parse(text: string): Outgoing[] {
   try {
@@ -130,7 +92,7 @@ let seen = '';
 let read: readonly Outgoing[] = [];
 /** All of them, oldest first. The same list as long as nothing changed. */
 export function outgoing(): readonly Outgoing[] {
-  const now = stored();
+  const now = [...sharedUnder(PREFIX).values()].sort();
   const all = now.join('\n');
   if (all !== seen) {
     seen = all;
@@ -141,30 +103,10 @@ export function outgoing(): readonly Outgoing[] {
 
 export const useOutgoing = (): readonly Outgoing[] => useSyncExternalStore(subscribeOutgoing, outgoing, outgoing);
 
-function keep(message: Outgoing): void {
-  const text = JSON.stringify(message);
-  try {
-    window.localStorage.setItem(PREFIX + message.id, text);
-    unstored.delete(message.id);
-  } catch {
-    unstored.set(message.id, text);
-  }
-  tell();
-}
-
-function drop(id: string): void {
-  unstored.delete(id);
-  try {
-    window.localStorage.removeItem(PREFIX + id);
-  } catch {
-    // Nothing is stored.
-  }
-  tell();
-}
-
-/** Whether a reload of the page would lose a message. */
-export const holdsUnstored = (): boolean => unstored.size > 0;
-export const isUnstored = (id: string): boolean => unstored.has(id);
+const keep = (message: Outgoing): void => share(PREFIX + message.id, JSON.stringify(message));
+const drop = (id: string): void => share(PREFIX + id, null);
+/** Whether only this page has a message, because the browser had no room for it. */
+export const isUnstored = (id: string): boolean => isUnstoredKey(PREFIX + id);
 
 export const filesOf = (id: string): File[] => files.get(id) ?? [];
 /** Whether Edit of a message brings its files back, which a reload of the page would lose. */
@@ -228,7 +170,8 @@ export function take(id: string, withLater = false): Outgoing[] {
   const { cardId, ask, at } = message;
   const taken = withLater ? outgoing().filter((one) => one.cardId === cardId && one.ask === ask && one.at >= at) : [message];
   if (taken.some((one) => underWay(one))) return [];
-  for (const one of taken) drop(one.id);
+  // Drop newest first so another window never sees a held message after the stopped one before it is gone.
+  asOne(() => { for (const one of [...taken].reverse()) drop(one.id); });
   // The window that made a try can be gone, and then nobody heard what became of it.
   return taken.map((one) => (one.since === undefined ? one : unheard(one)));
 }
@@ -275,7 +218,7 @@ export function noteShown(ids: ReadonlySet<string>): void {
   const left = arrivals.filter(({ id, messageId }) => !ids.has(id) && !ids.has(messageId));
   if (left.length === arrivals.length) return;
   arrivals = left;
-  tell();
+  tellReaders(PREFIX);
 }
 
 /**

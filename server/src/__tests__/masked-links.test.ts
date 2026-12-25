@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashDecisionItem, sha256Hex } from '@dusk/shared/decisions';
+import type { AskItem } from '@dusk/shared/types';
+import { withReading } from '../asks/on-card.js';
 import {
   cleanMaskedCard,
   cleanMaskedText,
@@ -15,7 +17,7 @@ import {
 } from '../collectors/t3-sign-in-links.js';
 import { collectFromT3, forgetKeptThreads } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
-import type { CommsItem, InboxCard } from '../types.js';
+import type { CommsItem, InboxCard, NeedsOperatorItem } from '../types.js';
 import {
   anotherMachine,
   at,
@@ -243,6 +245,40 @@ describe('masked link safety and restoration', () => {
     const evilUnclosed = '[a](http://'.repeat(5_000) + '[masked:high-entropy]';
     expect(stripMaskedMarkdownLinks(evilUnclosed)).toBe('[a](http://'.repeat(4_999) + 'a');
     expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  it('has the whole links in what a plan read of an item, and only their words in what its buttons send', () => {
+    const LINK = `[SHOP-1](${MASKED_LINEAR})`;
+    const reading: AskItem = {
+      kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: `Shall I merge ${LINK}?`, wrote: `The review is in ${LINK}.`, open: false, missing: null, priority: 'normal',
+      answers: [{ label: 'Yes', says: 'Yes.', effect: 'here', confirm: false }],
+      default: { does: `I leave ${LINK} open`, says: `Go with your default: I leave ${LINK} open`, waits: false, effect: 'here', confirm: false },
+      brings: [{ what: 'question', to: null, via: null, text: `Is ${LINK} done?`, messageId: 'ask-1', writtenAt: null }],
+    };
+    const items: NeedsOperatorItem[] = [
+      { ask: 'Shall the agent merge the branch?', defaultAction: 'I leave the ticket open', hasDefault: true, reversible: true, deadlinePkt: null, mark: 'of the question', reading },
+    ];
+    const card = { kind: 'decision' as const, title: 'The shop', threadTitle: null, sender: null, summary: 'Merge?', body: 'Merge?', recommendedDefault: null, items, metadata: {} };
+    const whole = `Shall I merge [SHOP-1](${LINEAR_1})?\nThe review is in [SHOP-1](${LINEAR_1}).\nI leave [SHOP-1](${LINEAR_1}) open\nIs [SHOP-1](${LINEAR_1}) done?`;
+    for (const [wholeBody, link] of [[null, 'SHOP-1'], [whole, `[SHOP-1](${LINEAR_1})`]]) {
+      const [shown] = cleanMaskedCard(card, null, wholeBody).items;
+      expect(shown).toMatchObject({ sourceHash: hashDecisionItem({ ...items[0], mark: undefined }), reading: {
+        quote: 'Shall I merge SHOP-1?', wrote: `The review is in ${link}.`, default: { does: `I leave ${link} open`, says: 'Go with your default: I leave SHOP-1 open' }, brings: [{ text: `Is ${link} done?` }],
+      } });
+    }
+    const plain = { ...card, items: [{ ...items[0], reading: { ...reading, quote: 'Shall I merge it?', wrote: undefined, default: null, brings: [] } }] };
+    expect(cleanMaskedCard(plain, null, whole)).toBe(plain);
+  });
+
+  it('has the whole link in the headline that a plan gave a card, also when that is the words of the agent, or only its words', () => {
+    const ask = `Shall I merge [SHOP-1](${MASKED_LINEAR})?`;
+    for (const title of [`The ticket [SHOP-1](${MASKED_LINEAR})`, '']) {
+      const askReading = { askMessageId: 'ask-1', id: 'one', title, by: 'A made-up plan', at: '2026-12-25T09:00:00.000Z', items: {}, more: [] };
+      const card = { kind: 'auth_grant', title: 'The shop', threadTitle: null, sender: null, summary: title ? 'Merge?' : ask, body: 'Merge?', recommendedDefault: null, items: [], askMessageId: 'ask-1', metadata: { askReading } } as unknown as InboxCard;
+      const headline = (wholeBody: string | null) => cleanMaskedCard(withReading(card), null, wholeBody).askReading!.title;
+      expect(headline(null)).toBe(title ? 'The ticket SHOP-1' : 'Shall I merge SHOP-1?');
+      expect(headline(`The ticket [SHOP-1](${LINEAR_1})\nShall I merge [SHOP-1](${LINEAR_1})?`)).toBe((title || ask).replace(MASKED_LINEAR, LINEAR_1));
+    }
   });
 
   it('keeps SQLite raw while showing clean/restored links, and lets decide/reply succeed (200) without 409', async () => {
