@@ -1,19 +1,25 @@
-import { PLAIN_ANSWERS } from '@dusk/shared/types';
+import { ALL_ANSWERED, asksTwice, PLAIN_ANSWERS, type AskItem, type AskRead } from '@dusk/shared/types';
 import {
   hashDecisionItem,
   itemPrefix,
   legacyHashDecisionItem,
   offeredPress,
   offeredWords,
+  putOffWords,
+  shownNumber,
   type DecisionChoice,
   type DecisionSelectionInput,
   type StoredAnsweredDecision,
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
-import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
+import { dueItems, isPutOff } from '@dusk/shared/sorting';
+import { laterDay } from '../answers/question.js';
+import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
+import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
+import { endOfPersonDay, personClock, personToday } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
-  agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer,
+  agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer, whatComesThen,
 } from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
@@ -30,6 +36,14 @@ export interface DecisionRequestPayload {
   attachments?: { path: string }[];
   markDone?: boolean;
   expectedAskMessageId?: string | null;
+  /** The items that the person answered in the note, so the message has their answers already. Never from a page. */
+  typed?: readonly number[];
+  /** The items that the person moves to another day in the same message, whatever they pressed there. They stay open. Never from a page. */
+  moved?: readonly number[];
+  /** The items that the words of the message are read for, such as "Move the others to Tuesday next week". Never from a page. */
+  toRead?: readonly number[];
+  /** The words of the message may move an item although it has an answer. The card stays open until they are read. Never from a page. */
+  mayMove?: boolean;
 }
 
 type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<string, string> };
@@ -48,17 +62,63 @@ export interface DecisionCompositionError {
   error: string;
 }
 
-export function staleDecisionError(itemNumber: number): DecisionCompositionError {
+/** `answer`: what the item has now. */
+export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDecision): DecisionCompositionError {
   return {
     ok: false,
     status: 409,
-    error: `Question ${itemNumber} was answered or changed meanwhile. Look at it again before you send.`,
+    error: answer?.whose === 'agent'
+      ? `The agent wrote “${answer.text.slice(0, 80)}” about question ${itemNumber} meanwhile. Look at it again before you send this.`
+      : answer?.by === 'words'
+      ? `You wrote “${answer.text.slice(0, 80)}” about question ${itemNumber} meanwhile. Look at it again before you send this.`
+      : `Question ${itemNumber} was answered or changed meanwhile. Look at it again before you send.`,
   };
 }
 
+/**
+ * Whether the person pressed after they wrote the words that a plan read as this answer. Their page may not have heard of it yet.
+ * What the agent wrote they may not have seen.
+ */
+export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
+  answer?.by === 'words' && answer.whose !== 'agent' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
+
+type OnCard = Pick<NeedsOperatorItem, 'ask'> & Partial<Pick<NeedsOperatorItem, 'context' | 'defaultAction'>>;
+
+/** The words of a text without its marks, between two spaces. */
+export const plain = (text: string | null | undefined): string => ` ${(text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+/** Whether a card said these words with one of its questions, such as a point that has a question of its own since. */
+const stoodIn = ({ ask, context, defaultAction }: OnCard, words: string): boolean =>
+  words.trim() !== '' && [ask, context, defaultAction].some((text) => plain(text).includes(words));
+
+/**
+ * Where each question of an ask stood on its card, when an older version took other questions from the same text of the agent: the one with
+ * the same words of its own, or the only one there was, if it said them. -1 for none.
+ */
+export function placesBefore(before: readonly OnCard[], now: readonly OnCard[]): number[] {
+  const [was, is] = [before, now].map((items) => items.map(({ ask }) => ask.trim()));
+  const isOnce = (all: readonly string[], words: string) => all.indexOf(words) >= 0 && all.indexOf(words) === all.lastIndexOf(words);
+  return is.map((words) => (isOnce(was, words) && isOnce(is, words) ? was.indexOf(words)
+    : was.length === 1 && (is.length === 1 || stoodIn(before[0], plain(words))) ? 0 : -1));
+}
+
+/**
+ * Whether a card showed every question that its message has now. An older version may have stopped before one, and then nobody has seen it.
+ * A card without a list showed the message itself. One that goes on from a question of the card is the same, unless that is there too.
+ */
+export function showedAll(before: readonly OnCard[], now: readonly OnCard[]): boolean {
+  const asks = now.map(({ ask }) => plain(ask));
+  return !before.length || asks.every((words, i) => before.some((item) => stoodIn(item, words) ||
+    (item.ask.trim() !== '' && words.includes(plain(item.ask)) && !asks.some((other, k) => k !== i && other === plain(item.ask)))));
+}
+
+/**
+ * What the person did with each question of a card. `previousItems`: the questions it had until now. `isSameText`: the message has the
+ * text that they saw on it, and only the rules read it another way.
+ */
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
-  previousItems = card.items
+  previousItems = card.items,
+  isSameText = false
 ): DecisionProgress {
   const progress: DecisionProgress = { askMessageId: card.askMessageId ?? null, items: {}, revisions: {} };
   const raw = card.metadata?.answeredDecisions;
@@ -79,6 +139,7 @@ export function extractDecisionProgress(
     for (const h of prevHashes) prevHashCounts.set(h, (prevHashCounts.get(h) ?? 0) + 1);
     for (const h of nextHashes) nextHashCounts.set(h, (nextHashCounts.get(h) ?? 0) + 1);
   }
+  const places = remapping && isSameText ? placesBefore(previousItems, card.items) : [];
 
   for (let i = 0; i < card.items.length; i++) {
     const expectedHash = nextHashes[i];
@@ -90,21 +151,27 @@ export function extractDecisionProgress(
         // Carry over saved receipts and deferral revisions when parser cleanup removes an
         // informational row and shifts remaining items, ONLY when the question+default pair is unique.
         srcIdx = prevHashes.indexOf(expectedHash);
+      } else if (places[i] >= 0) {
+        srcIdx = places[i];
       } else {
         continue;
       }
     }
+    const storedHash = prevHashes?.[srcIdx] ?? expectedHash;
     const stored = entries[srcIdx];
+    const moved = stored ? undefined : state?.moved?.[srcIdx];
+    if (moved?.itemHash === storedHash) (progress.moved ??= {})[i] = { ...moved, itemHash: expectedHash };
     const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
-    const legacyHash = legacyHashDecisionItem(card.items[i]);
-    if (stored?.itemHash && stored.itemHash !== expectedHash && stored.itemHash !== legacyHash) {
+    const legacyHash = legacyHashDecisionItem(previousItems[srcIdx] ?? card.items[i]);
+    if (stored?.itemHash && stored.itemHash !== storedHash && stored.itemHash !== legacyHash) {
       continue;
     }
     // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
     const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
-    if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
+    if (stored?.choice === 'default' && storedHash === expectedHash && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
+    if (!stored && state?.held?.[srcIdx] === revision) (progress.held ??= {})[i] = revision!;
     if (!stored || typeof stored !== 'object') {
       if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(srcIdx)) {
         (progress.legacyPending ??= []).push(i);
@@ -120,6 +187,35 @@ export function extractDecisionProgress(
   return progress;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * The items of a card with the days on which the person is needed, as `card.metadata` has them: the ones that the picked plan
+ * read in the conversation, and before these the ones that the person gave. The dates that the rules found stay stored as they
+ * are, so that they are back once a day is taken off again.
+ */
+export function withTheirDays(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>): InboxCard['items'] {
+  const isMoved = Boolean((card.metadata?.answeredDecisions as Partial<StoredAnsweredDecisionsState> | undefined)?.moved);
+  const askRead = card.metadata?.askRead as AskRead | undefined;
+  const read = askRead && (askRead.askMessageId ?? null) === (card.askMessageId ?? null) ? askRead.needed : {};
+  if (!isMoved && !Object.keys(read).length) return card.items;
+  const { moved } = isMoved ? extractDecisionProgress(card) : {};
+  return card.items.map((item, index) => {
+    const planned = read[index]?.itemHash === hashDecisionItem(item) && !read[index].takenBack ? read[index] : null;
+    if (!moved?.[index]) {
+      if (!planned) return item;
+      const { itemHash: _, deadlinePkt, deadlineAt, ...needed } = planned;
+      return { ...item, needed, deadlinePkt, deadlineAt };
+    }
+    const { movedAt: _, itemHash: __, ...given } = moved[index];
+    // The agent can have said at what time of that day it is.
+    const needed = { ...given, at: given.at ?? (planned?.day === given.day ? planned.at : null) };
+    const [, month, date] = needed.day.split('-').map(Number);
+    const time = needed.at ? ` ${personClock(Date.parse(needed.at))}` : '';
+    return { ...item, needed, deadlineAt: needed.at ?? endOfPersonDay(needed.day), deadlinePkt: `${date} ${MONTHS[month - 1]}${time}` };
+  });
+}
+
 export function extractValidAnsweredDecisions(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
 ): Record<string, StoredAnsweredDecision> {
@@ -127,21 +223,60 @@ export function extractValidAnsweredDecisions(
 }
 
 export function isDecisionItemSensitive(
-  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction'>
+  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'beside'>
 ): boolean {
   const classified = inferCardKindAndPriority(
     'NEEDS YOU',
-    [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'),
+    [item.ask, item.context, headingOfDefault(item), item.defaultAction].filter(Boolean).join('\n'),
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
 }
 
-/** A question about holding something back, to which a "No" sets it off. */
-const HOLDS_BACK = /\b(?:hold|keep|stop|cancel|wait|paus|delay|postpon|skip|leave|not|without|don['\u2019]?t)/i;
+/** Agents ask for a merge all day, and another one takes it back. One in an ask that names what is live counts like anything that goes there. */
+const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|ing)\b/gi, 'join');
+const NAMES_LIVE = /\b(?:prod|production|live|releas(?:e[sd]?|ing)|deploy|customers)\b/i;
+/** "The site deploys from there by itself", "the page is published then" and "it goes live" say the same as "deploy it". */
+const withPlainDeploys = (text: string): string =>
+  text.replace(/\b(?:deploy(?:s|ed|ing|ments?)|publish(?:es|ed|ing)?|go(?:es|ing)? live)\b/gi, 'deploy');
 
-/** Agents ask for a merge all day, and another one takes it back. One that goes live counts like anything that does. */
-const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|ing)\b(?!.{0,40}\b(?:prod|production|live|release)\b)/gi, 'take');
+/**
+ * Where a question names what it asks for, which the rules look for at the start of a text: at the start of the question, as in
+ * "All is ready. Send it?", or behind words that ask for leave, as in "Shall I delete it?" and "if I may delete it".
+ */
+const ASKS_FOR = new RegExp(
+  '(?<=[.!?:;]\\s+)(?=[^.!?]*\\?)|' +
+  '\\b(?:(?:shall|should|may|can|could) (?:i|we)|(?:i|we) (?:shall|should|may|can|could)|(?:want|like) (?:me|us) to|' +
+  '(?:ok|okay|fine|alright|ready)(?: for (?:me|you|us))? (?:to|if (?:i|we)))' +
+  '(?: (?:now|also|then|still|already|just|simply|please|go ahead and))*\\s+',
+  'i'
+);
+const whatItAsksFor = (asked: string): string[] => asked.split(ASKS_FOR);
+
+/** Whether `does` may reach somebody, cost money or go live, or cannot be taken back, where it answers `asked`. `beside`: more words that can say where a merge goes. */
+function isFinal(does: string, asked: string, beside = asked): boolean {
+  const said = NAMES_LIVE.test(withPlainDeploys(`${does} ${beside}`)) ? withPlainDeploys : (text: string) => withoutMerges(withPlainDeploys(text));
+  // The whole question goes along each time, because a default can name one of its options.
+  return [asked, ...whatItAsksFor(asked).map((what) => `${what} ${asked}`)].some((about) => !classifyDefaultAction(said(does), said(about)).reversible);
+}
+
+/**
+ * Whether the default of an item, or else a yes to it, may reach somebody, cost money or go live, or cannot be taken back, as far
+ * as its words tell. Where no plan has read the item, only the page asks once more for it.
+ */
+export const wordsAskOnceMore = (
+  { ask, context, beside, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'beside' | 'defaultAction' | 'hasDefault'>
+): boolean =>
+  isFinal((hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, [ask, context, headingOfDefault({ beside })].filter(Boolean).join(' '));
+
+// Done reports the person's own step. Only what the agent does afterwards can need confirmation.
+export function doneAsksOnceMore({ ask, reading, context }: Pick<NeedsOperatorItem, 'ask' | 'reading' | 'context'>): boolean {
+  const all = [ask, reading?.quote, context].join('\n');
+  return whatComesThen(all).some((next) => isFinal(proposedDefaultAction(next) || PLAIN_ANSWERS.yes, '', all));
+}
+
+/** A question to which a "No" sets something off, because it is about holding back or about what speaks against it. */
+const HOLDS_BACK = /\b(?:hold|keep|stop|cancel|wait|paus|defer|delay|postpon|skip|leave|object|against\b|mind\b|not\b|without|don['\u2019]?t\b)/i;
 
 /**
  * Whether an answer that was read asks for one more press. The plan can say so by what the answer sets off, and the rules
@@ -149,45 +284,66 @@ const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|i
  * never takes away what the rules know. `sensitiveCard`: the whole card is a draft or an access.
  */
 export function asksOnceMore(
-  { ask, context, defaultAction, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'reading'>,
+  { ask, context, defaultAction, beside, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'beside' | 'reading'>,
   offered: DecisionSelectionInput['offered'],
   sensitiveCard = false
 ): boolean {
   const press = offeredPress(reading, offered);
   if (!reading || !press || offered === 'missing') return false;
-  if (press.confirm || (press.effect !== 'none' && press.effect !== 'here')) return true;
+  if (press.confirm || asksTwice(press.effect)) return true;
   let does = press.says;
   if (typeof offered === 'number') {
-    if (reading.answers[offered].sent || does === PLAIN_ANSWERS.done) return false;
-    const holdsBack = does === PLAIN_ANSWERS.no || does === PLAIN_ANSWERS.noToAll;
-    if (holdsBack && !HOLDS_BACK.test(reading.quote)) return false;
+    if (reading.answers[offered].sent) return false;
+    if (/^done\.?$/i.test(does)) return doneAsksOnceMore({ ask, reading, context });
+    // Any other word can stand for more than it says: "use option B", or "go" for a step after which the agent sends it.
+    if ((does === PLAIN_ANSWERS.no || does === PLAIN_ANSWERS.noToAll) && !HOLDS_BACK.test(reading.quote)) return false;
   } else {
     does = reading.default!.does;
     if (reading.default!.waits && !proposedDefaultAction(does)) return false;
   }
-  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, defaultAction: `${defaultAction}\n${does}` }) ||
-    [ask, reading.quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
+  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, beside, defaultAction: `${defaultAction}\n${does}` }) ||
+    [ask, reading.quote].some((asked) => wordsAskOnceMore({ ask: asked, context, beside, defaultAction: does, hasDefault: true }));
+}
+
+/** Whether only the person can do what an item names, by its words or because the whole card is a draft or an access. */
+export const isTheirStep = (card: Pick<InboxCard, 'kind' | 'items'>, item: NeedsOperatorItem): boolean =>
+  isDecisionItemSensitive(item) || ((card.kind === 'outbound_draft' || card.kind === 'auth_grant') && !card.items.some(isDecisionItemSensitive));
+
+/** What was read of an item, with `confirm` at each answer that asks once more by the rules of today. */
+export function withSecondPresses(card: Pick<InboxCard, 'kind' | 'items'>, item: NeedsOperatorItem & { reading: AskItem }): AskItem {
+  const { reading } = item;
+  const confirm = (offered: DecisionSelectionInput['offered']) => ({ confirm: asksOnceMore(item, offered, isTheirStep(card, item)) });
+  return {
+    ...reading,
+    answers: reading.answers.map((answer, place) => ({ ...answer, ...confirm(place) })),
+    default: reading.default && { ...reading.default, ...confirm('default') },
+  };
 }
 
 // Keep the original item indices for subsequent decisions and stale-ask checks.
 export function remainingDecisionSummary(card: InboxCard) {
-  const { items: answered, revisions } = extractDecisionProgress(card);
+  const { items: answered, revisions, moved } = extractDecisionProgress(card);
   // Reopening the last answer must also restore the first ask and full count.
-  if (!Object.keys(answered).length && !Object.keys(revisions).length && card.remainingCount === undefined) return null;
+  if (!Object.keys(answered).length && !Object.keys(revisions).length && !moved && card.remainingCount === undefined) return null;
   const remaining = card.items.filter((_, i) => !answered[String(i)]);
-  const first = remaining[0];
-  const earliest = remaining.filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
+  // What the person moved to a later day is not pressing until then, and the card is about the others.
+  const waiting = remaining.filter((item) => !isPutOff(item));
+  const first = waiting[0] ?? remaining[0];
+  const earliest = dueItems(remaining).filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  const priorities = remaining.map((item) => inferCardKindAndPriority(
-    'NEEDS YOU', [item.ask, item.context, item.defaultAction].join(' '), false
-  ).priority);
-  const priority: Priority = priorities.includes('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now())
-    ? 'urgent' : priorities.includes('high') ? 'high' : 'normal';
+  const classes = ownWords(card.items).flatMap((words, i) =>
+    (waiting.includes(card.items[i]) ? [inferCardKindAndPriority('NEEDS YOU', words, false)] : []));
+  const has = (asked: Priority) => classes.some(({ priority }) => priority === asked);
+  const priority = calmPriority(
+    card.metadata.closingState as ParsedClosingBlock['state'] | undefined,
+    classes.some(({ kind }) => kind === 'auth_grant') ? 'auth_grant' : 'decision',
+    has('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now()) ? 'urgent' : has('high') ? 'high' : 'normal'
+  );
   const defaults = remaining.flatMap((item) => {
     const action = item.hasDefault && proposedDefaultAction(item.defaultAction);
     return action ? [remaining.length === 1 ? action : item.itemNumber + '. ' + action] : [];
   });
-  const summary = first?.ask ?? 'All decisions answered';
+  const summary = first?.ask ?? ALL_ANSWERED;
   return {
     title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
     summary,
@@ -214,12 +370,27 @@ export function mergeDecisionProgress(
 ): Pick<DecisionCompositionResult, 'allResolved' | 'nextAnsweredDecisions'> {
   const items = { ...current.items };
   const revisions = { ...current.revisions };
+  const moved = { ...current.moved };
+  const held = { ...current.held };
   const legacyPending = new Set(current.legacyPending);
   for (const selection of payload.decisions ?? []) {
     const { index } = selection;
     revisions[index] = selected.revisions[index];
-    if (selected.items[index]) items[index] = selected.items[index];
-    else delete items[index]; // Deferred or waiting for the operator.
+    if (selection.choice === 'hold' || selection.awaitOperator) held[index] = revisions[index];
+    else delete held[index];
+    if (selection.choice === 'hold' && selection.until !== undefined) {
+      delete moved[index];
+      if (selection.until) {
+        moved[index] = {
+          day: selection.until, at: null, is: 'from', quote: '', messageId: null, saidBy: 'person',
+          movedAt: revisions[index], itemHash: hashDecisionItem(card.items[index]),
+        };
+      }
+    }
+    if (selected.items[index]) {
+      items[index] = selected.items[index];
+      delete moved[index];
+    } else delete items[index]; // Deferred, moved or waiting for the operator. A day that they gave it before stays, unless they say so.
     // Only an entirely unversioned, never-answered flow can stay in legacy mode.
     if (!items[index] && unversionedSelection(payload, selection) &&
         (!current.revisions[index] || legacyPending.has(index))) {
@@ -228,18 +399,40 @@ export function mergeDecisionProgress(
   }
   // Validation already requires a note or attachment when there are no items.
   return {
-    allResolved: payload.markDone !== false && card.items.every((_, index) => Boolean(items[index])),
+    allResolved: payload.markDone !== false && !payload.mayMove && card.items.every((_, index) => Boolean(items[index])),
     nextAnsweredDecisions: {
       askMessageId: card.askMessageId ?? null, items, revisions,
+      ...(Object.keys(held).length ? { held } : {}),
+      ...(Object.keys(moved).length ? { moved } : {}),
       ...(legacyPending.size ? { legacyPending: [...legacyPending].sort((a, b) => a - b) } : {}),
     },
   };
 }
 
+/** What the agent gets for an item on Hold. */
+export const DEFERS = putOffWords();
+/** The same with a day on which the person comes back to it. */
+const DEFERS_UNTIL = /^Not now, I come back to this on [A-Za-z]+ \d{1,2} [A-Za-z]+\. Do not act on this yet\.$/;
+/** Whether a line says no more than that, also from a computer whose Dusk was not updated yet. */
+export const isHold = (words: string): boolean => words === DEFERS || words === 'Defer for now. Do not act on this yet.' || DEFERS_UNTIL.test(words);
+
+/** The day in such a line, or null. It names no year, and it is within one from when it was written. */
+export function heldUntil(words: string, writtenAt: string): string | null {
+  if (!DEFERS_UNTIL.test(words)) return null;
+  const first = Date.parse(`${personToday(new Date(writtenAt))}T00:00:00.000Z`);
+  for (let days = 0; days <= 366; days += 1) {
+    const day = new Date(first + days * 86_400_000).toISOString().slice(0, 10);
+    if (putOffWords(day) === words) return day;
+  }
+  return null;
+}
+
+/** `pressedAt`: when the person pressed, or null when nobody knows. */
 export function validateAndComposeDecisions(
   card: InboxCard,
   payload: DecisionRequestPayload,
-  uploadsDir: string
+  uploadsDir: string,
+  pressedAt: number | null = null
 ): DecisionCompositionResult | DecisionCompositionError {
   const note = (payload.note ?? '').trim();
   const rawAttachments = payload.attachments ?? [];
@@ -284,7 +477,7 @@ export function validateAndComposeDecisions(
       };
     }
     const item = card.items[d.index];
-    const itemNum = item.itemNumber ?? d.index + 1;
+    const itemNum = shownNumber(item, d.index) ?? d.index + 1;
     if (seenIndices.has(d.index)) {
       return {
         ok: false,
@@ -295,9 +488,9 @@ export function validateAndComposeDecisions(
     seenIndices.add(d.index);
 
     const revision = previous.revisions[d.index] ?? null;
-    if (revision !== (d.expectedPriorAnsweredAt ?? null) &&
+    if (revision !== (d.expectedPriorAnsweredAt ?? null) && !isPressedAfter(previous.items[d.index], pressedAt) &&
         !(previous.legacyPending?.includes(d.index) && unversionedSelection(payload, d))) {
-      return staleDecisionError(itemNum);
+      return staleDecisionError(itemNum, previous.items[d.index]);
     }
     // An intentional change needs a fresh version even in the same clock tick.
     if (revision) {
@@ -310,7 +503,7 @@ export function validateAndComposeDecisions(
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
       return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };
     }
-    const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
+    const defaultInfo = classifyDefaultAction(item.defaultAction, [item.ask, item.context, headingOfDefault(item)].filter(Boolean).join(' '));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     // A default that names no step, such as "wait". Agreeing with one that rests grants nothing and sends nothing to
     // anybody, so it answers a sign-in too, and never says that it was done.
@@ -326,19 +519,18 @@ export function validateAndComposeDecisions(
         error: `Question ${itemNum} needs an answer in words. Write one, or say Not now to leave it open.`,
       };
     }
-    const sensitiveItem = isDecisionItemSensitive(item);
     const effectiveReversible = Boolean(item.reversible) && defaultInfo.reversible;
 
-    const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
-    const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
-    if (press && !d.confirmed && asksOnceMore(item, d.offered, requiresOperator)) {
+    const requiresOperator = isTheirStep(card, item);
+    if (!d.confirmed && ((press && asksOnceMore(item, d.offered, requiresOperator)) || (d.choice === 'done' && doneAsksOnceMore(item)))) {
       return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
     if (d.awaitOperator) {
-      // This sends a fixed wait instruction, never a grant or an outbound default. A page that shows the agent's own
-      // words for what it does later says which ones it showed.
+      // This sends a fixed wait instruction, never a grant or an outbound default. The page says which words of the agent it
+      // showed for what happens next, and an older one says nothing of them.
       const shown = d.expectedDefaultAction?.trim();
-      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (!own || shown !== own.text)) ||
+      const words = hasRealDefault ? item.defaultAction.trim() : own?.text;
+      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (shown === undefined || shown !== words)) ||
           payload.expectedAskMessageId === undefined) {
         return { ok: false, status: 409, error: `Question ${itemNum} is about a step of your own. Look at it again before you send.` };
       }
@@ -439,6 +631,11 @@ export function validateAndComposeDecisions(
       };
     }
 
+    // The day can have come since the press, when that waited for a computer, or already be here in the zone of this server.
+    if (d.choice === 'hold' && d.until && d.until !== personToday() && !laterDay(d.until, null, new Date().toISOString())) {
+      return { ok: false, status: 400, error: `Pick another day for question ${itemNum}. That one is over, or more than a year away.` };
+    }
+
     if (d.choice === 'override' && !(d.overrideText ?? '').trim()) {
       return {
         ok: false,
@@ -464,7 +661,7 @@ export function validateAndComposeDecisions(
 
   for (const d of sortedDecisions) {
     const item = card.items[d.index];
-    const itemNum = item.itemNumber ?? d.index + 1;
+    const itemNum = shownNumber(item, d.index) ?? d.index + 1;
     const numPrefix = itemPrefix(item, d.index, card.items.length > 1);
     let line = '';
     let storedText = '';
@@ -484,14 +681,16 @@ export function validateAndComposeDecisions(
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
-      line = numPrefix ? `${numPrefix}Answer: ${storedText}` : storedText;
+      // A line that moves its item says so from its first word, for every Dusk that reads the thread.
+      const says = payload.moved?.includes(d.index) ? '' : 'Answer: ';
+      line = payload.typed?.includes(d.index) ? '' : numPrefix ? `${numPrefix}${says}${storedText}` : storedText;
     } else if (d.choice === 'done') {
       // With the word that the agent asked for. One of several steps never goes out as "I did it", which another server
       // that reads the thread takes for all of them.
       storedText = doneAnswerText(item.ask, '');
       line = doneAnswerText(item.ask, numPrefix);
     } else if (d.choice === 'hold') {
-      storedText = 'Not now. Do not act on this yet.';
+      storedText = putOffWords(d.until);
       line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'offered') {
       storedText = offeredWords(item, d)!;
@@ -500,8 +699,11 @@ export function validateAndComposeDecisions(
 
     if (line) summaryLines.push(line);
 
-    selected.revisions[d.index] = nowIso;
-    if (d.choice !== 'hold' && !d.awaitOperator && !(d.choice === 'offered' && d.offered === 'missing')) {
+    // Words that are read for it are from when it was pressed, and a later press would count more than they do.
+    const before = Date.parse(previous.revisions[d.index] ?? '') || 0;
+    selected.revisions[d.index] = (payload.mayMove || payload.toRead?.includes(d.index)) && pressedAt !== null
+      ? new Date(Math.min(answeredAtMs, Math.max(pressedAt, before + 1))).toISOString() : nowIso;
+    if (!payload.moved?.includes(d.index) && d.choice !== 'hold' && !d.awaitOperator && !(d.choice === 'offered' && d.offered === 'missing')) {
       selected.items[d.index] = {
         choice: d.choice,
         text: storedText,

@@ -51,7 +51,7 @@ export interface FinderDependencies {
   warn?: (err: unknown) => void;
 }
 
-type Finding = Omit<WorkstreamsFinding, 'missing'>;
+type Finding = Omit<WorkstreamsFinding, 'missing' | 'unread'>;
 /** How far the looks are. What a plan has to do with the list is said beside it. */
 type Looked = Pick<Finding, 'state' | 'note' | 'foundAt'>;
 

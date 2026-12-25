@@ -9,13 +9,16 @@ import {
   History,
   Layers,
   Plus,
+  Repeat2,
   RotateCcw,
   Send,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Undo2,
   X,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { spring } from '@/lib/springs';
@@ -24,6 +27,7 @@ import { cn } from '@/lib/utils';
 
 function iconForAction(action: string) {
   if (action === 'start_workstream') return Plus;
+  if (action.endsWith('asked_again')) return Repeat2;
   if (action.startsWith('signed_')) return Smartphone;
   if (/reply|revision|decide|respond/.test(action)) return Send;
   if (action.includes('default')) return Sparkles;
@@ -32,7 +36,7 @@ function iconForAction(action: string) {
   if (action.includes('priority')) return SlidersHorizontal;
   if (action.includes('snoozed')) return Clock;
   if (action.includes('hidden')) return EyeOff;
-  if (/card_(open|undo)$/.test(action)) return RotateCcw;
+  if (/(?:card_(?:open|undo)|comms_undismiss)$/.test(action)) return RotateCcw;
   return CheckCheck;
 }
 
@@ -46,12 +50,15 @@ export function ActivityDrawer({
   snapshot,
   onSelectCard,
   onSelectComms,
+  onUndo,
 }: {
   open: boolean;
   onClose: () => void;
   snapshot: Pick<DashboardSnapshot, 'recentAudit' | 'cards' | 'comms'>;
   onSelectCard: (cardId: string) => void;
   onSelectComms: (commsId: string) => void;
+  /** Opens again the cards that an entry says closed by themselves. */
+  onUndo: (closed: NonNullable<AuditEntry['closed']>) => void;
 }) {
   const entries = snapshot.recentAudit;
   /** What shows the target of an entry, or null when that is gone. An entry about several cards names the first alone. */
@@ -126,37 +133,55 @@ export function ActivityDrawer({
                     const more = moreAbout(entry);
                     const select = opens(entry);
                     const Row = select ? 'button' : 'div';
+                    const { closed } = entry;
                     return (
-                      <Row
-                        key={entry.id}
-                        {...(select && {
-                          type: 'button' as const,
-                          onClick: () => {
-                            onClose();
-                            select(entry.targetId);
-                          },
-                        })}
-                        className={cn(
-                          'flex w-full items-start gap-3 px-4 py-3 text-left',
-                          select && 'cursor-pointer outline-none transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--brand)]'
-                        )}
-                      >
-                        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--ink-secondary)] shadow-[inset_0_0_0_1px_var(--hairline)]">
-                          <Icon className="size-3.5" aria-hidden />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="line-clamp-2 text-[13px] leading-[18px] font-medium break-words text-[var(--ink)]">
-                            {entry.summary}
-                          </span>
-                          {more && (
-                            <span className="mt-0.5 line-clamp-2 text-xs break-words text-[var(--ink-secondary)]">{more}</span>
+                      <div key={entry.id} className="flex items-start">
+                        <Row
+                          {...(select && {
+                            type: 'button' as const,
+                            onClick: () => {
+                              onClose();
+                              select(entry.targetId);
+                            },
+                          })}
+                          className={cn(
+                            'flex min-w-0 flex-1 items-start gap-3 px-4 py-3 text-left',
+                            select && 'cursor-pointer outline-none transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--brand)]'
                           )}
-                          <span className="mt-1 block text-xs tabular-nums text-[var(--ink-tertiary)]">
-                            {formatRelativeTime(entry.createdAt)} · {formatLocalTime(entry.createdAt)}
+                        >
+                          <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--ink-secondary)] shadow-[inset_0_0_0_1px_var(--hairline)]">
+                            <Icon className="size-3.5" aria-hidden />
                           </span>
-                        </span>
-                        {select && <ChevronRight className="mt-1.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />}
-                      </Row>
+                          <span className="min-w-0 flex-1">
+                            <span className="line-clamp-2 text-[13px] leading-[18px] font-medium break-words text-[var(--ink)]">
+                              {entry.summary}
+                            </span>
+                            {more && (
+                              <span className="mt-0.5 line-clamp-2 text-xs break-words text-[var(--ink-secondary)]">{more}</span>
+                            )}
+                            <span className="mt-1 block text-xs tabular-nums text-[var(--ink-tertiary)]">
+                              {formatRelativeTime(entry.createdAt)} · {formatLocalTime(entry.createdAt)}
+                            </span>
+                          </span>
+                          {select && !closed && <ChevronRight className="mt-1.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />}
+                        </Row>
+                        {closed && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="compact"
+                            leadingIcon={Undo2}
+                            aria-label={`Undo: ${entry.summary}`}
+                            className="mt-2.5 mr-2.5 shrink-0"
+                            onClick={() => {
+                              onClose();
+                              onUndo(closed);
+                            }}
+                          >
+                            Undo
+                          </Button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>

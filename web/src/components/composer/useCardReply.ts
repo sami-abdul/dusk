@@ -8,7 +8,9 @@ import {
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { api, type DecisionSelection } from '@/lib/api';
+import { asksNothing } from '@/lib/card-request';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { useWordsToCome } from '@/lib/dictation';
 import {
   fileKey,
   getStagedCardAttachments,
@@ -19,10 +21,12 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { isFinishedCard } from '@/lib/finished-card';
+import { omit } from '@/lib/omit';
 import { askOf } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
-import type { AskChange } from './AskChangedLine';
+import { whatChanged, type AskChange } from './AskChangedLine';
 import type { Composed } from './useOutbox';
 
 /** What the uploads endpoint takes, in the form the composer's file picker and drop zone read. */
@@ -36,15 +40,15 @@ export const MAX_REPLY_CHARS = 8_000;
 export const LOOK_MS = 1_500;
 const ACCEPTED_EXTENSIONS = /\.(png|jpe?g|webp|gif|pdf|csv|tsv|txt|md|html)$/i;
 
-/**
- * True when a card has no linked T3 thread and cannot dispatch replies to an agent.
- */
-export function hasUnavailableReplyDestination(
-  card: Pick<InboxCard, 'kind' | 'threadId'>,
-  _text?: string
-): boolean {
-  return !card.threadId;
+/** Why nothing that is typed can go out now, and what to do about it. */
+export interface SendProblem {
+  title: string;
+  description: string;
 }
+
+const NO_THREAD: SendProblem = {
+  title: 'No T3 thread is linked to this card', description: 'No agent waits for an answer here. What you typed is kept.',
+};
 
 export { fileKey, type UploadState } from '@/lib/draft-store';
 
@@ -79,6 +83,8 @@ export function clearAllSentHistory(): void {
 
 interface UseCardReplyArgs {
   card: InboxCard;
+  /** The card as its questions show it. They hold what a plan read back while somebody is at them. */
+  shown?: InboxCard;
   decision: DecisionDraftState;
   /** Takes over what the person sends, so the box is free for the next message. */
   send: (message: Composed) => void;
@@ -87,6 +93,10 @@ interface UseCardReplyArgs {
   siblingAskSummaries?: readonly string[];
   /** The agents know lanes. Where they do not, a lane kept from before stays behind. */
   lanes?: boolean;
+  /** What keeps words from going out, on a card that no thread waits behind. */
+  problem?: SendProblem | null;
+  /** Whether the place or the plan of the agent that the words start changed by itself just now. */
+  startIsNews?: () => boolean;
 }
 
 /**
@@ -96,11 +106,14 @@ interface UseCardReplyArgs {
  */
 export function useCardReply({
   card,
+  shown = card,
   decision,
   send,
   includeAskContext = false,
   siblingAskSummaries = [],
   lanes = false,
+  problem = card.threadId ? null : NO_THREAD,
+  startIsNews,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
   const ask = useMemo(() => askOf(card), [card]);
@@ -260,14 +273,21 @@ export function useCardReply({
 
   const note = decision.draft.note;
   const hasNote = note.trim().length > 0;
+  /** What the person dictates here comes into the box in a moment, and belongs to what they send. */
+  const speaks = useWordsToCome(card.id);
   const open = card.status === 'open';
   /** The longest message that can go out. A note beside answers has less room. */
   const maxCharsWith = (answers: number) => (answers === 0 ? REPLY_MAX_CHARS : MAX_REPLY_CHARS);
   const maxChars = maxCharsWith(decision.selections.length);
 
-  // The agent can ask something else on this card in the moment before a press. That press was for what stood here before.
-  const words = (card.metadata?.environment as Partial<Source> | undefined)?.textHash ?? card.body;
-  const asks = useMemo(() => JSON.stringify([askId, words, card.items]), [askId, words, card.items]);
+  // The agent can ask something else on this card in the moment before a press. That press was for what stood here before, so
+  // the time runs from when the new questions came into view.
+  const words = (shown.metadata?.environment as Partial<Source> | undefined)?.textHash ?? shown.body;
+  // The day of an item is no question. The person's own words can move it, and Undo moves it back.
+  const asks = useMemo(
+    () => JSON.stringify([shown.askMessageId ?? null, words, shown.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
+    [shown.askMessageId, words, shown.items]
+  );
   // A closed card has its text cut short, so only an open one is compared.
   const onScreen = useRef({ cardId: open ? card.id : null, asks, since: -Infinity });
   useLayoutEffect(() => {
@@ -311,16 +331,19 @@ export function useCardReply({
   const submit = (only?: DecisionSelection[]): boolean => {
     if (!open) return false;
     if (performance.now() - onScreen.current.since < LOOK_MS) {
-      cardToast.warning('The ask changed', { ...toastLink, description: 'Nothing was sent. Look at what it asks now.' });
+      const finished = isFinishedCard(card.id);
+      const [title, look] = asksNothing(card) ? ['The card changed', 'what it shows now'] : [whatChanged(finished), finished ? 'that first' : 'what it asks now'];
+      cardToast.warning(title, { ...toastLink, description: `Nothing was sent. Look at ${look}.` });
       return false;
     }
     const selections = only ?? decision.selections;
     const text = note.trim();
-    if (selections.length === 0 && hasUnavailableReplyDestination(card, text)) {
-      cardToast.error('No T3 thread is linked to this card', {
-        ...toastLink,
-        description: 'No agent waits for an answer here. What you typed is kept.',
-      });
+    if (selections.length === 0 && problem) {
+      cardToast.error(problem.title, { ...toastLink, description: problem.description });
+      return false;
+    }
+    if (startIsNews?.()) {
+      cardToast.warning('The place or the plan changed', { ...toastLink, description: 'Nothing was sent. Look at where the agent starts now, and with which plan.' });
       return false;
     }
     if (decision.staleRows.length > 0) {
@@ -345,6 +368,13 @@ export function useCardReply({
     }
     if (!only && decision.problems.length > 0) {
       cardToast.warning(decision.problems[0].message, toastLink);
+      return false;
+    }
+    if (speaks) {
+      cardToast.warning('Your recording is not text yet', {
+        ...toastLink,
+        description: 'Nothing was sent. Wait for its words or discard it, then send again.',
+      });
       return false;
     }
     if (missing.length > 0) {
@@ -385,7 +415,7 @@ export function useCardReply({
     });
     rememberSentForScope(historyScopeKey, text);
     setHistory(getScopedSentHistory(historyScopeKey));
-    decision.clear();
+    decision.clear(selections);
     setStagedCardAttachments(card.id, null);
     return true;
   };
@@ -398,8 +428,9 @@ export function useCardReply({
     note,
     setNote: decision.setNote,
     hasNote,
+    speaks,
     /** Something is in the box besides answers. */
-    dirty: hasNote || files.length > 0 || missing.length > 0 || lane !== null,
+    dirty: hasNote || speaks || files.length > 0 || missing.length > 0 || lane !== null,
     maxChars,
     files,
     setFiles,

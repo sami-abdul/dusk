@@ -41,4 +41,4 @@ The first line is one of these:
 Write a `Needs operator:` line for each thing you need from me, and under each a `Default:` line with the answer you propose. When you need nothing, write `none` after both.
 ```
 
-Dusk goes by these lines alone where a message has them. A question in the text above them then makes no card of its own. Under `RUNNING` a `Needs operator:` line makes none either, so an agent that waits for you has to write `NEEDS YOU`.
+Dusk goes by these lines alone where a message has them. A question in the text above them then makes no card of its own. A `Needs operator:` line makes a card under every word. Under `RUNNING` that card alerts at once only for a sign-in, and under `DONE` for nothing, so an agent that waits for you has to write `NEEDS YOU`. What names a day alerts on that day under every word.
