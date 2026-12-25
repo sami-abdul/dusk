@@ -100,6 +100,20 @@ describe('The map', () => {
       scannedAt: null, looking: true, tailscale: false, t3: 'not_opened',
     });
   });
+
+  it('includes disconnected and opening flags on this device only while unpaired and true', () => {
+    const connection = state({ state: 'asleep', reason: 'T3 is not running here.' });
+    expect(buildSetupMap({ ...none, here: { ...none.here, connection, disconnected: true, opening: true } }).machines[0])
+      .toMatchObject({ environmentId: 'here', paired: false, disconnected: true, opening: true });
+    const paired = buildSetupMap({
+      ...none,
+      here: { ...none.here, connection, disconnected: true, opening: true },
+      machines: [machine({ id: 'here', name: 'Laptop', thisDevice: true })],
+    }).machines[0];
+    expect(paired.paired).toBe(true);
+    expect('disconnected' in paired).toBe(false);
+    expect('opening' in paired).toBe(false);
+  });
 });
 
 describe('T3\'s answer to pairClient', () => {
