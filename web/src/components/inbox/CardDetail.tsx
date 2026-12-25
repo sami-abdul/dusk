@@ -27,6 +27,7 @@ import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
 import { fieldIn, fieldKeeper, footIn, placeKeeper, showSent, whatIsAsked } from '@/components/inbox/place-keeper';
 import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
+import { KeptLine } from '@/components/decision/MovedLine';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { AnswerInComms } from '@/components/inbox/AnswerInComms';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
@@ -924,6 +925,14 @@ export function CardDetail({
   ));
   // Drafts in a list take more room than the dock has.
   const answersInTalk = tight || listed !== null;
+  /**
+   * Takes back what the person's own words moved: the day of one question, or with null all that keeps the card open for
+   * them. What the agent of this card asks has a card of its own, and those words are on that one.
+   */
+  const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }) => void actions.runAction(`move:${index}`, 'undo', async () => {
+    onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
+  }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) });
+  const movingBack = (index: number | null) => actions.isBusy(`move:${index}`);
   const decisionPanel = showDecisions && (
     <DecisionPanel
       cardId={card.id}
@@ -937,10 +946,9 @@ export function CardDetail({
       onSend={() => reply.submit()}
       onSendSelections={sendAtOnce}
       gone={gone}
-      onUndoMove={(index, move) => void actions.runAction(`move:${index}`, 'undo', async () => {
-        onSnapshot((await api.undoMove(card.id, index, move)).snapshot);
-      }, { onError: (err) => cardToast.error('Not moved back', { ...toastLink, description: failureText(err) }) })}
-      movingBack={(index) => actions.isBusy(`move:${index}`)}
+      kept={asked.keptBy}
+      onUndoMove={undoMove}
+      movingBack={movingBack}
       keysEnabled={keysEnabled}
       phone={phone}
       inTalk={tight}
@@ -1592,6 +1600,11 @@ export function CardDetail({
             </div>
           )}
           {tight ? !waits && showDecisions && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
+          {open && !showDecisions && asked.keptBy && (
+            <div data-kept-open className="shrink-0 px-1">
+              <KeptLine kept={asked.keptBy} roomy={phone} disabled={movingBack(null)} onUndo={() => undoMove(null, asked.keptBy!)} />
+            </div>
+          )}
           {waits && !hasForm && !approval ? (
             <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} kept={signIn?.kept} machine={source?.environmentName} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
