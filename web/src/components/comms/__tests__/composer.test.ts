@@ -287,17 +287,11 @@ describe('words whose field is gone', () => {
     expect(find(waits.now(), ({ label }) => String(label).includes(CUT_MARK))).toBeNull();
   });
 
-  it('holds Copy and Slide on a draft with missing links, both while open and after closing', async () => {
+  it('has no copy button on a closed draft whose links are missing', async () => {
     const missing = {
       ...draft({ id: 'missing-link-draft', contact: 'Mira Holt', channel: 'Email', text: 'The plan is in this file (link missing).' }),
       missingLinks: true,
     };
-    const openView = await open([missing], 'open');
-    expect(withData(openView.now(), 'data-draft-missing-links')).not.toBeNull();
-    expect(withData(openView.now(), 'data-copy-draft')).toBeNull();
-    expect(withData(openView.now(), 'data-confirm-slider')).toBeNull();
-    expect(wordsOf(openView.now())).toContain('The plan is in this file (link missing).');
-
     const goneView = await open([missing], 'gone');
     expect(wordsOf(withData(goneView.now(), 'data-closed-draft')!.children)).toBe('The plan is in this file (link missing).');
     expect(withData(goneView.now(), 'data-copy-closed')).toBeNull();

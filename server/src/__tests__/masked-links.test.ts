@@ -241,7 +241,7 @@ describe('masked link safety and restoration', () => {
     const evil = '['.repeat(50_000) + `https://linear.${'[masked:high-entropy]'}`;
     expect(stripMaskedMarkdownLinks(evil)).toBe(evil);
     const evilUnclosed = '[a](http://'.repeat(5_000) + '[masked:high-entropy]';
-    expect(stripMaskedMarkdownLinks(evilUnclosed)).toBe(evilUnclosed);
+    expect(stripMaskedMarkdownLinks(evilUnclosed)).toBe('[a](http://'.repeat(4_999) + 'a');
     expect(performance.now() - started).toBeLessThan(200);
   });
 

@@ -13,6 +13,7 @@ const HTTP_LINK = /https?:\/\/(?:\[masked:[a-z-]+\]|[^\s<>"'`()[\]\\])+/gi;
 const SECRET_PARAM = /token|secret|password|passwd|pwd|signature|credential|verifier|private|nonce|salt|cookie|grant|invite|share|magic|verify|confirm|activate|unsubscribe|webhook|hook|callback|rlkey|resourcekey|googleaccessid|x-amz|x-goog|api[_-]?key|access[_-]?key|signing[_-]?key|key[_-]?id|authorization|^auth(?:[_-]|$)|^key$|^sig$|^jwt$|^bearer$|^code$|^session(?:_?id)?$|^hmac$|^hash$|^otp$|^pin$|^passcode$|^ticket$|^(?:k|s|t|p|st|rk|ak|sk|tk|ck|pk|vk|a|h|m)$/i;
 const SENSITIVE_PATH = /(?:^|\/)(?:api\/)?(?:webhooks?|hooks?|wh)(?:\/|$)|(?:^|\/)(?:reset[-_]?password|magic[-_]?link|one[-_]?time|pair(?:ing)?|sso[-_]?callback|oauth[-_]?callback|callback|invit(?:e|ations?)|join|shar(?:e|ed)|s|verif(?:y|ication)|confirm(?:ation)?|activat(?:e|ion)|log[-_]?in|sign[-_]?in|auth|oauth2?|sso|unsubscribe|opt[-_]?out|files-pri|download[-_]?token|pre?signed)(?:\/|$)|(?:^|\/)bot\d+:|(?:^|\/)bot[a-z0-9_-]{12,}(?:\/|$)|\.ics(?:$|\/)/i;
 const SENSITIVE_PATH_WORD = /^(?:resets?|recover(?:y)?|passwords?|passwds?|webhooks?)$/i;
+const SENSITIVE_PATH_SUBSTR = /password|passwd|webhook/i;
 const SIMPLE_FRAGMENT = /^[a-z0-9][a-z0-9._-]{0,47}$/i;
 const SECRET_FRAGMENT_WORD = /secret|token|key|auth|pass|sig|jwt|code|cred|session|bearer|hash|hmac|otp|pin|ticket|private|invite/i;
 const GIT_SHA_PREDECESSOR = new Set(['commit', 'commits', 'tree', 'blob', 'compare', 'raw', 'releases']);
@@ -260,6 +261,7 @@ function hasSensitivePathWord(rawSegment: string): boolean {
   } catch {
     return true;
   }
+  if (SENSITIVE_PATH_SUBSTR.test(seg)) return true;
   return seg.split(/[-_.]+/).some((word) => word.length > 0 && SENSITIVE_PATH_WORD.test(word));
 }
 
@@ -465,9 +467,17 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
         let uStart = j + 2;
         while (uStart < len && (text[uStart] === ' ' || text[uStart] === '\t')) uStart++;
         if (label.trim().length > 0 && /^https?:\/\//i.test(text.slice(uStart, uStart + 8))) {
+          if (uStart >= noCloseParenUntil) {
+            const nl = text.indexOf('\n', uStart);
+            const lineEnd = nl === -1 ? len : nl;
+            const firstClose = text.indexOf(')', uStart);
+            if (firstClose === -1 || firstClose >= lineEnd) {
+              noCloseParenUntil = lineEnd;
+            }
+          }
           if (uStart < noCloseParenUntil) {
-            // Line has no `)` ahead; only check truncated end-of-string link on the last `[` at EOF.
-            if (noCloseParenUntil === len && text.indexOf('[', uStart) === -1) {
+            // No ')' exists on this line; check truncated end-of-string link only on the final link near EOF.
+            if (noCloseParenUntil === len && len - uStart <= 8192 && text.indexOf('](', uStart) === -1) {
               const target = text.slice(uStart, len).trim();
               const url = target.split(/\s/)[0] ?? '';
               if (/^https?:\/\//i.test(url) && /\[masked:/i.test(url)) {
@@ -483,13 +493,11 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
           const maxP = Math.min(len, uStart + 8192);
           let parenDepth = 0;
           let closedAt = -1;
-          let sawCloseParen = false;
           while (p < maxP && text[p] !== '\n') {
             const uc = text[p];
             if (uc === '(') {
               parenDepth += 1;
             } else if (uc === ')') {
-              sawCloseParen = true;
               if (parenDepth === 0) {
                 closedAt = p;
                 break;
@@ -498,24 +506,12 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
             }
             p += 1;
           }
-          if (closedAt === -1 && !sawCloseParen && (p === len || text[p] === '\n')) {
-            noCloseParenUntil = p;
-          }
           if (closedAt !== -1) {
             const target = text.slice(uStart, closedAt).trim();
             const url = target.split(/\s/)[0] ?? '';
             if (/^https?:\/\//i.test(url)) {
               links.push({ start: i, end: closedAt + 1, label, target, url, truncated: false });
               i = closedAt + 1;
-              continue;
-            }
-          } else if (p === len && text.indexOf('[', uStart) === -1) {
-            // Unclosed link at the very end of a truncated string (e.g. a 90-char card title cut inside `[masked:...`).
-            const target = text.slice(uStart, len).trim();
-            const url = target.split(/\s/)[0] ?? '';
-            if (/^https?:\/\//i.test(url) && /\[masked:/i.test(url)) {
-              links.push({ start: i, end: len, label, target, url, truncated: true });
-              i = len;
               continue;
             }
           }
