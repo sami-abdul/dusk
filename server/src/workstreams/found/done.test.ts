@@ -2,7 +2,7 @@ import { foundWorkstreamDetailSchema, workstreamsAnswerSchema, workstreamsChange
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { finishedRun, minute, ORDER, REPORT, wrote } from '../../__tests__/finished-run.js';
-import { busy, NOW, source, thread } from '../../__tests__/made-up-work.js';
+import { ask, busy, NOW, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import type { LastWords, MachineWords } from '../../t3-host/aggregator.js';
@@ -76,16 +76,27 @@ async function start(threads: LastWords[], { from = source(busy()) } = {}) {
 describe('a workstream with finished work', () => {
   it('stands as Done with what is finished, behind what needs the person and before all that moves', async () => {
     const { found, row } = await start([done('shop'), done('billing', 20), done('elsewhere')], {
-      from: source(busy(), { asks: () => [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }] }),
+      from: source(busy(), { asks: () => [ask('card-1', 'Studio:billing', 'Which tax rate?')] }),
     });
     const all = workstreamsAnswerSchema.strict().parse(found.answer()).workstreams;
-    expect(all.map(({ name, standing }) => [name, standing]).slice(0, 4)).toEqual([['Billing', 'needs_you'], ['Website relaunch', 'needs_you'], ['Shop', 'done'], [expect.any(String), 'moving']]);
+    expect(all.map(({ name, standing }) => [name, standing]).slice(0, 3)).toEqual([['Billing', 'needs_you'], ['Shop', 'done'], [expect.any(String), 'moving']]);
     // The dot in the sidebar leads to the tab "Done", and Billing stands under another one.
     expect(found.done).toBe(1);
     expect(row('Shop')).toMatchObject({ status: WHAT, waitsOn: [], finished: [{ threadId: '@Studio/shop', machine: 'Studio', at: minute(10), by: 'rule' }] });
     // What it asks comes first, and what is finished stands behind it.
     expect(row('Billing')).toMatchObject({ status: 'One question waits for you.', finished: [{ at: minute(20) }] });
     expect(row('Patient app')).toMatchObject({ standing: 'moving', finished: [] });
+  });
+
+  it('is Done beside a question for a later day, and counts as that', async () => {
+    let day = '2026-12-26';
+    const { found, row } = await start([done('shop')], { from: source(busy(), { asks: () => [ask('card-1', 'Studio:shop', 'Which colour?', { day })] }) });
+    expect(row('Shop')).toMatchObject({ standing: 'done', apart: 'done', status: WHAT, asks: 1, nextNeeded: { what: 'Which colour?', day } });
+    expect(found.done).toBe(1);
+    day = '2026-12-24';
+    found.noticed();
+    expect(row('Shop')).toMatchObject({ standing: 'needs_you', apart: 'done', status: 'One question waits for you.', finished: [{ what: WHAT }] });
+    expect(found.done).toBe(0);
   });
 
   it('is Done while other agents are at work there, and the newest piece says of what', async () => {
@@ -131,7 +142,7 @@ describe('a workstream with finished work', () => {
 
   it('goes behind a question that came just before a restart', async () => {
     await start([done('shop')]);
-    expect(restart([{ card: 'card-1', ref: 'Studio:shop', text: 'Which colour?' }]).found.look().workstreams.find(({ name }) => name === 'Shop')).toMatchObject({
+    expect(restart([ask('card-1', 'Studio:shop', 'Which colour?')]).found.look().workstreams.find(({ name }) => name === 'Shop')).toMatchObject({
       standing: 'needs_you', status: 'One question waits for you.', asks: 1, askCards: ['card-1'], next: { text: 'Answer: Which colour?' }, counts: { tasks: 3 }, finished: [{ what: WHAT }],
     });
   });

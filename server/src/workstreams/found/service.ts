@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { msUntilNextMidnight } from '@dusk/shared/when-needed';
 import type { Store } from '../../db.js';
 import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
@@ -6,7 +7,7 @@ import type {
   DismissedWorkstream, FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkGroupDetail,
   WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
-import { personToday } from '../../person-time.js';
+import { personTimeZone, personToday } from '../../person-time.js';
 import type { Finished } from '../finished/finished.js';
 import type { SourceSnapshot } from '../service.js';
 import { brought, dismissed, restored, sayOf } from './changes.js';
@@ -14,11 +15,12 @@ import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
 import { newId, type KeptWorkstream } from './kept.js';
 import { plainKey } from './names.js';
+import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
-import { detailOf, looseOf, placeIdOf, refsOf, showRows } from './shown.js';
+import { detailOf, looseOf, placeIdOf, refsOf, showRows, type Asked } from './shown.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
-import type { Now } from './standing.js';
+import { nextOf, type Now } from './standing.js';
 import { FoundStore, type StoredGroup } from './store.js';
 
 export interface FoundDependencies {
@@ -110,6 +112,12 @@ interface Last {
   seen?: string;
 }
 
+/** A group without what needs the person there. */
+type PlainGroup = Omit<WorkGroup, 'askCards' | 'nextNeeded' | 'thenNeeded'>;
+
+/** What is asked and what is put off, as one text. After a start it is the one for nothing, so a first look at nothing is no news. */
+const asText = (asks: readonly unknown[], asksPutOff: readonly unknown[], tasksPutOff: readonly unknown[]) => JSON.stringify([asks, asksPutOff, tasksPutOff]);
+
 /** Knows what the person is working on, and keeps what they changed about it. */
 export class FoundWorkstreams {
   private readonly saved: FoundStore;
@@ -117,8 +125,9 @@ export class FoundWorkstreams {
   private readonly filer: Filer;
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
-  /** The questions that waited when something was new the last time. */
-  private asked = '';
+  /** The questions that waited when something was new the last time, and what was put off. */
+  private asked = asText([], [], []);
+  private midnight?: NodeJS.Timeout;
   private isStopped = false;
   /** How many workstreams have finished work, as they heard it. */
   done = 0;
@@ -143,6 +152,7 @@ export class FoundWorkstreams {
   /** Finds the person's work by itself from now on, and goes on with every change of it. */
   start(): void {
     this.finder.start();
+    this.waitForMidnight();
   }
 
   /** The group of each thread, repository and task, for the Inbox and every other place that shows one. */
@@ -151,8 +161,10 @@ export class FoundWorkstreams {
   }
 
   answer(): WorkstreamsAnswer {
+    const now = this.now();
+    const asked = this.askedOf(now);
     return {
-      groups: this.groups(), workstreams: this.workstreams(), dismissed: this.dismissed(), finding: this.finding(), tools: this.tools(), unsorted: this.finder.unsorted,
+      groups: this.withNeeds(this.groups(), asked, now), workstreams: this.workstreams(undefined, now, asked), dismissed: this.dismissed(), finding: this.finding(), tools: this.tools(), unsorted: this.finder.unsorted,
     };
   }
 
@@ -179,9 +191,10 @@ export class FoundWorkstreams {
 
   /** What belongs to a group and to none of its workstreams. */
   groupDetail(id: string): WorkGroupDetail {
-    const group = this.groups().find((one) => one.id === id);
+    const now = this.now();
+    const [group] = this.withNeeds(this.groups().filter((one) => one.id === id), this.askedOf(now), now);
     if (!group) throw goneGroup();
-    return { ...group, ...detailOf(looseOf(this.finder.now.list, id), this.now()) };
+    return { ...group, ...detailOf(looseOf(this.finder.now.list, id), now) };
   }
 
   /** Looks again. It returns at once, and open windows hear how far it is. */
@@ -318,15 +331,14 @@ export class FoundWorkstreams {
   noticed(): void {
     this.finder.noticed();
     // News comes in bursts and waits a moment. An answer of the person's does not: its row and its number change with the card.
-    const asked = this.isStopped ? this.asked : this.deps.source.asks().map(({ card }) => card).join();
-    if (asked === this.asked) return;
-    this.asked = asked;
+    if (this.isStopped || this.askedNow() === this.asked) return;
     this.tell();
   }
 
   /** To call before the store closes. A read of the tools may still end after it. */
   stop(): void {
     this.isStopped = true;
+    clearTimeout(this.midnight);
     this.finder.stop();
     this.deps.finished?.stop();
   }
@@ -415,8 +427,24 @@ export class FoundWorkstreams {
     if (this.workstreams().some((one) => one.id !== besides && one.groupId === groupId && isSame(one.name, name))) throw new RefusedError('Another workstream in this group has this name.');
   }
 
+  /** All that is asked and put off, as one text, to tell whether any of it is new. An ask can move to another day and stay open. */
+  private askedNow(): string {
+    const { source } = this.deps;
+    return asText(source.asks(), source.asksPutOff(), [...source.tasksPutOff()]);
+  }
+
+  /** A new day can need the person in another row, whether anything else happens or not. */
+  private waitForMidnight(): void {
+    clearTimeout(this.midnight);
+    if (this.isStopped) return;
+    this.midnight = setTimeout(() => {
+      this.tell();
+      this.waitForMidnight();
+    }, msUntilNextMidnight(Date.now(), personTimeZone() ?? undefined)).unref();
+  }
+
   private tell(always = false): void {
-    if (!this.isStopped) this.asked = this.deps.source.asks().map(({ card }) => card).join();
+    if (!this.isStopped) this.asked = this.askedNow();
     const answer = this.answer();
     const said = JSON.stringify(answer);
     if (said === this.told && !always) return;
@@ -435,7 +463,15 @@ export class FoundWorkstreams {
 
   private now(): Now {
     const { list } = this.finder.now;
-    return { me: list?.facts.me ?? { names: [], logins: [] }, people: list?.people ?? nobody, now: Date.now(), today: personToday() };
+    return {
+      me: list?.facts.me ?? { names: [], logins: [] }, people: list?.people ?? nobody, now: Date.now(), today: personToday(), zone: personTimeZone() ?? undefined,
+      putOff: this.deps.source.tasksPutOff(),
+    };
+  }
+
+  private askedOf(now: Now): Asked {
+    const { source } = this.deps;
+    return { open: inOrder(source.asks(), ({ need }) => need, now), later: source.asksPutOff() };
   }
 
   private configured() {
@@ -446,7 +482,7 @@ export class FoundWorkstreams {
    * The groups of the settings file first, in its order, then those that were found or made. What the person named, hid or wrote
    * about stays, and a found one that nothing is in goes. "Work" and "Personal" of a fresh copy give way to the first found ones.
    */
-  private groups(): WorkGroup[] {
+  private groups(): PlainGroup[] {
     const { loose } = this.finder.now;
     const stored = this.saved.groups();
     const hidden = this.saved.hiddenGroups();
@@ -461,14 +497,32 @@ export class FoundWorkstreams {
     }));
   }
 
+  /** Says of each group when the person is needed next for what is in it and in none of its workstreams. */
+  private withNeeds(groups: PlainGroup[], { open, later }: Asked, now: Now): WorkGroup[] {
+    const { rows, list } = this.finder.now;
+    const held = new Set(rows.flatMap(refsOf));
+    const groupOf = ({ ref, groupId }: ThreadNeed) => {
+      const at = ref.indexOf(':');
+      return this.filing().groupOf(ref.slice(0, at), ref.slice(at + 1))?.groupId ?? groupId ?? '';
+    };
+    // Whoever is asked in the Inbox is asked here too, so each of them counts in one of the groups.
+    const byGroup = <T extends ThreadNeed>(all: readonly T[]) =>
+      Map.groupBy(this.inGroups(all.filter(({ ref }) => !held.has(ref)).map((one) => ({ ...one, groupId: groupOf(one) }))), ({ groupId }) => groupId);
+    const [asks, putOff] = [byGroup(open), byGroup(later)];
+    return groups.map((group) => {
+      const own = asks.get(group.id) ?? [];
+      return { ...group, askCards: own.map(({ card }) => card), ...nextOf(needsIn(looseOf(list, group.id), [...own, ...putOff.get(group.id) ?? []], now), now) };
+    });
+  }
+
   private tools(): TrackerReading {
     const { workstreams: _rows, ...reading } = this.deps.tools.held();
     return reading;
   }
 
-  private workstreams(finished = this.deps.finished?.standing()): FoundWorkstream[] {
+  private workstreams(finished = this.deps.finished?.standing(), now = this.now(), asked = this.askedOf(now)): FoundWorkstream[] {
     const { rows, list } = this.finder.now;
-    return this.inGroups(showRows(rows, list, this.deps.source.asks(), this.now(), finished));
+    return this.inGroups(showRows(rows, list, asked, now, finished));
   }
 
   private dismissed(): DismissedWorkstream[] {
@@ -482,18 +536,19 @@ export class FoundWorkstreams {
     return this.inGroups([...all.values()].map(({ id, name, group, why, of, at }) => ({ id, name, groupId: group, why, of: endOf(of), at }))).sort((a, b) => b.at.localeCompare(a.at));
   }
 
-  /** The settings file can lack a group by now that one was in. */
+  /** The settings file can lack a group by now that one was in. In a hidden one that it was never in nobody would find it. */
   private inGroups<T extends { groupId: string }>(all: readonly T[]): T[] {
     const groups = this.groups();
     const there = new Set(groups.map(({ id }) => id));
-    return all.map((one) => (there.has(one.groupId) ? one : { ...one, groupId: groups[0]?.id ?? one.groupId }));
+    const first = groups.find(({ hidden }) => !hidden) ?? groups[0];
+    return all.map((one) => (there.has(one.groupId) ? one : { ...one, groupId: first?.id ?? one.groupId }));
   }
 
   private finding(): WorkstreamsFinding {
     // One that went away after it sent its threads still says how they are.
     const missing = this.deps.machines()
       .filter(({ state, arrived }) => state !== 'read' && state !== 'off' && !arrived).map(({ label }) => label);
-    return { ...this.finder.finding, missing };
+    return { ...this.finder.finding, unread: this.finder.now.list === null, missing };
   }
 
   private require(id: string): FoundWorkstream {

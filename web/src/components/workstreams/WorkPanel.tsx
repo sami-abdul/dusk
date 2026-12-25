@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { AlarmClock, ArrowRight, CalendarClock, Check, ChevronDown, Ellipsis, GitPullRequest, MessageSquare, Plus, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
@@ -10,11 +10,13 @@ import { safeHttpUrl } from '@/lib/api';
 import { capital, fullMoment, whenWords } from '@/lib/comms-words';
 import { finishedCardId } from '@/lib/finished-card';
 import { useOpenInT3 } from '@/lib/open-in-t3';
-import type { FinishedWork, FoundWorkstream, FoundWorkstreamDetail, InboxCard, WorkstreamWait } from '@/lib/types';
+import type { FinishedWork, FoundWorkstream, FoundWorkstreamDetail, InboxCard, WorkstreamNeed, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { placeName } from '@/lib/workstreams-changes';
-import { needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
+import { needsAlone, needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
+import { inTheirOrder, needWords, whatOf } from '@/lib/workstreams-need';
 import { PLACE_TOOLS, briefWaitWords, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
+import { needsBeside } from './asks';
 import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { NoneLeft, PanelParts, useNeeded } from './PanelParts';
@@ -27,6 +29,9 @@ import { FirstFew, WorkItems } from './WorkItems';
 import type { MenuPage } from './WorkMenu';
 import { PlaceMark, WorkFace } from './WorkMarks';
 import { DotsButton } from './WorkRow';
+import { showLine } from './show-line';
+
+const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: GitPullRequest, late: AlarmClock, due: CalendarClock, answer: MessageSquare };
 /** How many places of one kind show before the rest has to be asked for. */
@@ -93,13 +98,19 @@ export function PanelTitle({ name, under, onMenu, moves = false, renaming = null
 const othersIn = (detail: FoundWorkstreamDetail | undefined) => [...new Set((detail?.waits ?? []).filter(({ on }) => on !== 'you').map(({ on }) => on))];
 
 /** One thing that waits in a workstream and is no question, such as a review or a late task. What waits on the person stands in one line each. */
-function WaitLine({ wait, beside, index, register, nowMs }: { wait: WorkstreamWait; beside?: readonly string[]; index: number; register: RegisterLine; nowMs: number }) {
+function WaitLine({ wait, beside, asked = false, index, register, nowMs }: {
+  wait: WorkstreamWait; beside?: readonly string[];
+  /** The person came here for this one. */
+  asked?: boolean;
+  index: number; register: RegisterLine; nowMs: number;
+}) {
   const Icon = WAIT_ICON[wait.kind];
   const mine = wait.on === 'you';
   return (
     <WorkLine
       data-work-wait={mine ? 'you' : 'them'}
       data-brief={mine ? '' : undefined}
+      data-work-asked={asked ? '' : undefined}
       mark={mine ? <Icon className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden /> : <WorkFace name={wait.on} beside={beside} small />}
       title={wait.text}
       says={mine ? briefWaitWords(wait, nowMs) : waitLineWords(wait, nowMs)}
@@ -111,27 +122,84 @@ function WaitLine({ wait, beside, index, register, nowMs }: { wait: WorkstreamWa
   );
 }
 
+/** What the person is needed for next, where no question, review or task there says it: a day that an agent named, or a question that they put off. */
+function NeedLine({ need, asked, onOpen, index, register, nowMs }: {
+  need: WorkstreamNeed;
+  /** The person asked for this one. */
+  asked: boolean;
+  /** Shows the question that they put off right here. */
+  onOpen?: () => void;
+  index: number; register: RegisterLine; nowMs: number;
+}) {
+  const openInT3 = useOpenInT3();
+  const { tone, when } = needWords(need, nowMs);
+  return (
+    <WorkLine
+      data-work-wait="you"
+      data-work-asked={asked ? '' : undefined}
+      mark={<CalendarClock className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden />}
+      title={whatOf(need)}
+      says={when}
+      bad={tone === 'overdue'}
+      out={{ label: '', href: safeHttpUrl(need.url) ?? openInT3(need.url).link?.href ?? null }}
+      onOpen={onOpen}
+      index={index}
+      register={register}
+    />
+  );
+}
+
 export interface NeedsPartProps extends Pick<WorkAsksProps, 'of' | 'cards' | 'nameOf' | 'onLeave' | 'nowMs'> {
   /** What a card takes from the app. Null where none can be answered. */
   asks: AsksFromApp | null;
   /** Undefined until it is read. */
   detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined;
+  /** What the person is needed for next and no question here says, such as one that they put off. */
+  beside: readonly WorkstreamNeed[];
+  /** The review or the task that the person asked for, marked among the others. */
+  needed?: string | null;
+  /** With which of their presses. Each one brings it into sight. */
+  press?: number;
+  /** Shows a question that the person put off. */
+  onPutOff?: (need: WorkstreamNeed) => void;
   failed: boolean;
   onRetry: () => void;
 }
 
 /** What needs the person there: the questions, answered right here as in Needs you, and the reviews and the late and due tasks. */
-export function NeedsPart({ asks, detail, failed, onRetry, ...questions }: NeedsPartProps) {
+export function NeedsPart({ asks, detail, beside, needed = null, press = 0, onPutOff, failed, onRetry, ...questions }: NeedsPartProps) {
   const { cards, nowMs } = questions;
   const ref = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(ref, { axis: 'y' });
-  const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you');
-  const rest = (mine.length > 0 || failed) && (
+  const isAsked = ({ about }: Pick<WorkstreamWait, 'about'>) => needed !== null && about === needed;
+  // Of two for the same day the one that they came for goes first, and then the one that the row names
+  const place = (wait: WorkstreamWait) => (isAsked(wait) ? 0 : wait.about !== null && wait.about === beside[0]?.about ? 1 : 2);
+  const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you').sort((a, b) => place(a) - place(b));
+  const all = inTheirOrder(needsAlone(beside, detail), mine, nowMs);
+  const asked = all.findIndex(({ need, wait }) => isAsked(need ?? wait));
+  /** It stays as long as it got for that one, also once that is dealt with. */
+  const few = useRef(FEW_WAITS);
+  few.current = Math.max(few.current, asked + 1);
+  /** The press whose line was brought into sight. From then on the list stays where the person leaves it. */
+  const brought = useRef<string | null>(null);
+  const wish = needed && `${press}:${needed}`;
+  useIsoLayoutEffect(() => {
+    if (wish && asked < 0) return;
+    const isNew = brought.current !== wish;
+    brought.current = wish;
+    const line = isNew && ref.current?.querySelector('[data-work-asked]');
+    const list = line && line.closest('[data-work-ask-list], [data-work-scroll]');
+    if (line && list) showLine(list, line);
+  }, [asked, wish]);
+  const rest = (all.length > 0 || failed) && (
     <>
       <div ref={ref} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        <FirstFew of={mine} few={FEW_WAITS} className={MORE_IN_PANEL}>
-          {(shown) => shown.map((wait, at) => <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} index={at} register={hover.registerItem} nowMs={nowMs} />)}
+        <FirstFew of={all} few={few.current} className={MORE_IN_PANEL}>
+          {(shown) => shown.map(({ need, wait }, at) => (need
+            ? <NeedLine key={`need:${need.about ?? need.card}:${at}`} need={need} asked={at === asked} onOpen={asks && need.card && onPutOff ? () => onPutOff(need) : undefined} index={at} register={hover.registerItem} nowMs={nowMs} />
+            : <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} asked={at === asked} index={at} register={hover.registerItem} nowMs={nowMs} />
+          ))}
         </FirstFew>
       </div>
       {failed && <PanelFailed onRetry={onRetry}>{detail ? 'This is from before. It could not be read again.' : 'What waits in it could not be read.'}</PanelFailed>}
@@ -260,6 +328,11 @@ export interface WorkPanelProps {
   onPart: (part: PanelPart) => void;
   /** The questions of its threads that wait on the person. */
   cards?: readonly InboxCard[];
+  /** The review or the task that the person asked for with "Needs you" in the row. */
+  needed?: NeedsPartProps['needed'];
+  press?: NeedsPartProps['press'];
+  /** Shows the question that the person put off among the ones that wait. */
+  onPutOff?: NeedsPartProps['onPutOff'];
   /** What a card takes from the app. Null where none can be answered. */
   asks?: AsksFromApp | null;
   /** The last question or finished piece was dealt with, and the person was in it. */
@@ -281,10 +354,10 @@ export interface WorkPanelProps {
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one workstream: what needs the person, its pull requests, and what it is about. */
-export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, onLeave, onGood, left, ...about }: WorkPanelProps) {
+export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: askedFor, press, onPutOff, asks = null, onLeave, onGood, left, ...about }: WorkPanelProps) {
   const { row, detail, failed, onRetry, nowMs, page = false } = about;
   // From the cards that the app holds, so one that was answered is gone at once
-  const own = { ...row, asks: cards.length };
+  const own = { ...row, asks: cards.length, beside: needsBeside(row, cards, asks?.snapshot.cards ?? NO_CARDS) };
   const needs = needsIn(own, detail);
   const needed = useNeeded(needs + row.finished.length);
   const pulls = row.counts.pullRequests;
@@ -330,7 +403,7 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, 
       )}
     >
       {needed && !parts.includes('needs') && !parts.includes('done') && part !== 'pulls' && part !== 'about' && <NoneLeft />}
-      {shown === 'needs' && <NeedsPart of={row.id} cards={cards} asks={asks} onLeave={onLeave} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} />}
+      {shown === 'needs' && <NeedsPart of={row.id} cards={cards} asks={asks} onLeave={onLeave} detail={detail} beside={own.beside} needed={askedFor} press={press} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />}
       {piece && (
         <WorkDone
           row={row}

@@ -96,7 +96,7 @@ export class Planning {
   }
 
   /** Who sorted the list, and how far a question is. It holds as long as no look is under way that the person waits for. */
-  get finding(): Omit<WorkstreamsFinding, 'missing' | 'foundAt'> {
+  get finding(): Omit<WorkstreamsFinding, 'missing' | 'unread' | 'foundAt'> {
     const { last, plan, failure, isWanted } = this.stored;
     const { sorter } = this.deps;
     const now = { by: last ? 'plan' : 'rules', plan, reason: null, note: null } as const;

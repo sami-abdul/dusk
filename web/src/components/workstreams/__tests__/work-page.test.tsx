@@ -1,7 +1,7 @@
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOW, ago, answer, detailOf, fromApp, group, piece, pill, place, pull, question, row, task, waitsOn } from '@/lib/__tests__/work-builders';
+import { NOW, ago, answer, detailOf, fromApp, group, need, piece, pill, place, pull, question, row, stands, task, waitsOn } from '@/lib/__tests__/work-builders';
 import type { WorkstreamsAnswer } from '@/lib/types';
 import { GroupPanel } from '../GroupPanel';
 import { WorkItems } from '../WorkItems';
@@ -24,7 +24,7 @@ const panelOf = (props: Partial<ComponentProps<typeof WorkPanel>> & Pick<Compone
 const groups = [group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } }), group('harbor', 'Harbor Studio'), group('old', 'Old projects', { hidden: true })];
 const shop = row('shop', 'north', {
   name: 'Online shop', standing: 'needs_you', status: 'Two reviews wait for you.', next: { text: 'Review the checkout', url: 'https://example.com/pull/214' },
-  asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
+  asks: 2, askCards: ['card-1', 'card-2'], nextNeeded: need('Which day should it go live?', { now: true, card: 'card-1' }), movedAt: ago(3),
 });
 const some = answer(groups, [
   shop, row('stores', 'north', { name: 'Store finder', standing: 'quiet' }), row('prices', 'north', { name: 'Price list', standing: 'quiet' }),
@@ -35,20 +35,30 @@ const some = answer(groups, [
 beforeEach(() => forgetWorkPageForTest());
 
 describe('the list', () => {
-  it('says how a workstream stands, what comes next, and both people who hold one up in full', () => {
+  it('says how a workstream stands, what comes next, when it needs the person, and both people who hold one up in full', () => {
     const html = rowOf(page(some), 'shop');
-    expect(html).toContain('|Online shop|');
-    expect(html).toContain('|Needs you|');
-    expect(html).toContain('|Two reviews wait for you.|Next|Review the checkout|');
+    expect(html).toContain('|Online shop|Two reviews wait for you.|Next|Review the checkout|Needs you now|:|Which day should it go live?|');
+    expect(rowOf(page(some), 'talk')).toContain('|Moving|');
+    expect(rowOf(page(some), 'talk')).toContain('|Nothing for you|');
     expect(html).not.toContain('Waits on');
     expect(html).toContain('|3h|');
     const halted = row('menu', 'north', { name: 'Menu', standing: 'waiting', status: 'Everything waits for two reviews.', waitsOn: ['Theo', 'Tamara'] });
     // Theo and Tamara start with the same letter
-    expect(rowOf(page(answer(groups, [halted])), 'menu')).toContain('|Waiting|Everything waits for two reviews.|Th|Ta|Waits on Theo and Tamara|');
+    expect(rowOf(page(answer(groups, [halted])), 'menu')).toContain('|Menu|Th|Ta|Waits on Theo and Tamara|Everything waits for two reviews.|Nothing for you|');
+  });
+
+  it('says a question once, also where the server names it as the next step', () => {
+    const asked = { ...shop, next: { text: `Answer: ${shop.nextNeeded!.what}`, url: null } };
+    expect(rowOf(page(answer(groups, [asked])), 'shop')).toContain('|Online shop|Two reviews wait for you.|Needs you now|:|Which day should it go live?|');
+    const typed = { ...shop, next: { text: 'Answer: • Which day should it go live?', url: null }, nextNeeded: need('• Which day should it go live?', { now: true }) };
+    expect(rowOf(page(answer(groups, [typed])), 'shop')).not.toContain('|Next|');
+    // What is to be done with a pull request is more than its title
+    const merge = { ...shop, next: { text: 'Merge: New checkout', url: null }, nextNeeded: need('New checkout', { now: true }) };
+    expect(rowOf(page(answer(groups, [merge])), 'shop')).toContain('|Next|Merge: New checkout|Needs you now|:|New checkout|');
   });
 
   it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
-    const [act, held] = [{ onOpen: nothing, onFold: nothing, onPulls: nothing, onNear: nothing, onMenu: nothing, onNamed: nothing, registerItem: nothing }, { held: false, naming: false, drags: false }];
+    const [act, held] = [{ onOpen: nothing, onFold: nothing, onPulls: nothing, onNeed: nothing, onNear: nothing, onMenu: nothing, onNamed: nothing, registerItem: nothing }, { held: false, naming: false, drags: false }];
     const line = (counts: { tasks: number; pullRequests: number }, open: boolean | null = false, pulls = false) =>
       renderToStaticMarkup(<WorkRow hit={{ row: { ...shop, counts: { threads: 1, ...counts } }, found: null }} index={0} chosen={pulls} open={open} pulls={pulls} groupName={null} nowMs={NOW} {...held} {...act} />);
     const both = line({ tasks: 7, pullRequests: 1 });
@@ -189,6 +199,39 @@ describe('what stands above and in place of the list', () => {
     expect(told({}, { configured: [], syncedAt: null })).not.toMatch(/checked|Check now/);
   });
 
+  it('has a list where a question of a thread is all there is, once the first look for work is over', () => {
+    const asked = answer([group('north', 'Northwind', { nextNeeded: need('Pick a colour', { now: true }) })], []);
+    expect(text(page(asked))).toContain('|Not in a workstream|Needs you now|:|Pick a colour|');
+    // There is nothing else to begin with
+    expect(page(asked)).toContain('data-work-panel="north"');
+    const before = (state: 'never' | 'reading') => page({ ...asked, finding: { ...asked.finding, state, by: null, foundAt: null } });
+    expect([text(before('never')).includes('|No workstreams yet|'), before('reading').includes('data-work-first')]).toEqual([true, true]);
+  });
+
+  it('says over the list how much is overdue and when the person is needed next, each with a press of its own', () => {
+    const [late, grant] = [need('Pay the printer', { day: '2026-11-24' }), need('File the grant', { day: '2026-12-29' })];
+    const over = (of: WorkstreamsAnswer) => { const html = page(of); return html.slice(html.indexOf('class="work-nextup"'), html.indexOf('role="tabpanel"')); };
+    const both = over(answer(groups, [{ ...shop, nextNeeded: late, thenNeeded: [grant] }]));
+    expect(text(both)).toContain('|1 overdue|Next:|Tue 29 Dec|,|Online shop|: File the grant|');
+    expect(both.match(/<button/g)).toHaveLength(2);
+    const [alone, none] = [{ ...shop, nextNeeded: late }, row('stores', 'north')].map((one) => over(answer(groups, [one])));
+    expect(text(alone)).toContain('|1 overdue|Nothing else has a date.|');
+    expect(text(none)).toContain('|Nothing needs you.|');
+    expect([alone, none].map((html) => html.match(/<button/g)?.length ?? 0)).toEqual([1, 0]);
+    // With every group hidden a question of no group has no place here, so nothing is said of it
+    expect(page(answer(groups.map((one) => ({ ...one, hidden: true })), [row('stores', 'north')]))).not.toContain('work-nextup"');
+  });
+
+  it('says that it is still looking until the first look is through, and nothing of it beside a server of before', () => {
+    const unread = page({ ...some, finding: { ...some.finding, state: 'reading', unread: true } });
+    expect(rowOf(unread, 'talk')).toContain('|Still looking|');
+    expect(rowOf(unread, 'shop')).toContain('|Needs you now|');
+    const before = <T extends { nextNeeded: unknown; thenNeeded: unknown }>({ nextNeeded: _next, thenNeeded: _then, ...one }: T) => one as unknown as T;
+    const old = page({ ...some, groups: some.groups.map(before), workstreams: some.workstreams.map(before) });
+    expect(rowOf(old, 'talk')).toContain('|Talk in Lisbon|');
+    expect(old).not.toMatch(/Nothing for you|Nothing needs you|work-nextup"/);
+  });
+
   it('shows the first look, and what to do when it found nothing', () => {
     const none = answer([], []);
     const first = page({ ...none, finding: { ...none.finding, state: 'reading', by: null } });
@@ -206,7 +249,7 @@ describe('what stands above and in place of the list', () => {
 
 describe('the panel', () => {
   it('begins with the group and with what the person wrote, and with what a tool says until then', () => {
-    const about = { ...shop, asks: 0, standing: 'moving' as const, status: 'Theo reviews the checkout.', about: 'The shop where people order coffee.' };
+    const about = { ...stands(shop, 'moving'), asks: 0, status: 'Theo reviews the checkout.', about: 'The shop where people order coffee.' };
     const before = page(answer(groups, [about]));
     expect(text(before)).toContain('|Online shop|Northwind|The shop where people order coffee.|Add context|Theo reviews the checkout.|');
     const after = text(page(answer(groups, [{ ...about, context: 'The new shop.\nTheo reviews.' }])));
@@ -233,11 +276,63 @@ describe('the panel', () => {
     expect([tabsIn(html), shownIn(html)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
     expect(text(html)).toContain('|Needs you 4|');
     expect(text(html)).toContain('|Pull requests 6|');
-    expect(text(html)).toContain('|Which day should it go live?|since 11:00|Delete the old photos?|since 11:00|Checkout in one step|#214|Your review, moved 2 hours ago|Return policy page|NW-131|Was due on Tuesday|');
+    expect(text(html)).toContain('|Which day should it go live?|since 11:00|Delete the old photos?|since 11:00|Return policy page|NW-131|Was due on Tuesday|Checkout in one step|#214|Your review, moved 2 hours ago|');
     expect(text(html)).not.toContain('Theo');
     const about = text(panelOf({ row: busy, detail, part: 'about' }));
     expect(about).toContain("|You wait for|2|Te|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|To|Pictures|NW-133|Waiting on Thomas, last moved 2 hours ago|");
     expect(about).toContain('|Next step|Review the checkout|');
+  });
+
+  it('names what an agent needs them for on a later day, and puts the review or the task of the row first', () => {
+    const grant = need('File the grant', { day: '2026-12-29', at: new Date(2026, 11, 29, 8).toISOString(), url: 'https://example.com/grant' });
+    const later = { ...stands(busy, 'moving'), asks: 0, nextNeeded: grant };
+    const alone = panelOf({ row: later, detail: detailOf(later) });
+    expect([tabsIn(alone), shownIn(alone)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
+    expect(text(alone)).toContain('|Needs you 1|');
+    expect(text(alone)).toContain('|File the grant|Needs you Tue 29 Dec, 08:00|');
+    expect(alone).toContain('href="https://example.com/grant"');
+    const task = { ...later, nextNeeded: need('Return policy page', { day: '2026-12-22', about: 'task:nw-131' }) };
+    const listed = panelOf({ row: task, detail: detailOf(task, { waits: [...waits] }), needed: 'task:nw-131' });
+    expect(text(listed)).toContain('|Needs you 2|');
+    expect(text(listed)).toMatch(/\|Return policy page\|.*\|Checkout in one step\|/);
+    // The one that the person came for is marked, and nothing is where they came for no single one
+    expect(listed.match(/data-work-asked/g)).toHaveLength(1);
+    expect(panelOf({ row: task, detail: detailOf(task, { waits: [...waits] }) })).not.toContain('data-work-asked');
+    // What is ahead stands there beside what is late, and can be what they came for
+    const both = { ...task, thenNeeded: [{ ...grant, about: 'task:nw-140' }] };
+    const ahead = panelOf({ row: both, detail: detailOf(both, { waits: [...waits] }), needed: 'task:nw-140' });
+    expect(text(ahead)).toContain('|Needs you 3|');
+    expect(ahead).toMatch(/data-work-asked=""[^>]*>(?:(?!data-work-wait).)*File the grant/);
+    expect(ahead.match(/data-work-asked/g)).toHaveLength(1);
+  });
+
+  it('lists what needs them in the order of the rows, and keeps what they came for in sight', () => {
+    const grant = need('File the grant', { day: '2026-12-29', about: 'agent:grant' });
+    const late = Array.from({ length: 8 }, (_, at) => ({ on: 'you', kind: 'late', text: `Task ${at + 1}`, ref: `NW-${at + 1}`, since: `2026-12-0${at + 1}`, url: null, about: `task:nw-${at + 1}` }) as const);
+    const busier = { ...stands(busy, 'needs_you'), asks: 0, nextNeeded: need('Task 1', { day: '2026-12-01', about: 'task:nw-1' }), thenNeeded: [grant] };
+    // The server sends them in another order, and a review has no day
+    const detail = detailOf(busier, { waits: [waits[0], { ...waits[2], kind: 'due', since: '2026-12-24' }, ...late] });
+    const lines = (html: string) => [...html.matchAll(/data-work-wait="you"((?:(?!data-work-wait=).)*)/gs)].map(([, line]) => ['Task', 'Return policy page', 'File the grant', 'Checkout'].find((words) => line.includes(words)));
+    const page = (more: Partial<Parameters<typeof panelOf>[0]>) => panelOf({ row: busier, detail, ...more });
+    expect(lines(page({}))).toEqual(Array(5).fill('Task'));
+    // What they came for is the last of these, so all before it stand there too
+    expect(lines(page({ needed: 'agent:grant' }))).toEqual([...Array(8).fill('Task'), 'Return policy page', 'File the grant', 'Checkout']);
+  });
+
+  it('names a question that the person put off with its day, and shows its card among the others once it was asked for', () => {
+    const until = new Date(2026, 11, 28, 9).toISOString();
+    const putOff = question('card-3', 'Which shade of green?', { status: 'snoozed', snoozedUntil: until });
+    const later = { ...stands(busy, 'moving'), asks: 0, nextNeeded: need('Which shade of green?', { day: '2026-12-28', at: until, is: 'from', card: 'card-3' }) };
+    const line = panelOf({ row: later, asks: fromApp([putOff]), onPutOff: nothing });
+    expect([tabsIn(line), shownIn(line)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
+    expect(text(line)).toContain('|Which shade of green?|Needs you Mon 28 Dec, 09:00|');
+    expect(line).toMatch(/<button[^>]*class="work-line-name"[^>]*>Which shade of green\?/);
+    expect(line).not.toContain('data-card-detail');
+    const open = panelOf({ row: later, cards: [cards[0], putOff], asks: fromApp([cards[0], putOff]), onPutOff: nothing });
+    expect(text(open)).toContain('|Which day should it go live?|since 11:00|Which shade of green?|Mon 28 Dec, 09:00|');
+    expect(text(open)).toContain('|Needs you 2|');
+    // One that was dealt with here a moment ago needs nobody
+    expect(tabsIn(panelOf({ row: later, asks: fromApp([{ ...putOff, status: 'done' }]) }))).toEqual(['pulls', 'about']);
   });
 
   it('has the question itself in it, which is the card of Needs you, and no list where it is the only one', () => {
@@ -255,15 +350,16 @@ describe('the panel', () => {
   });
 
   it('begins with the pull requests when nothing needs the person, has no switch where there is only one thing to see, and never shows an empty part', () => {
-    expect(shownIn(panelOf({ row: { ...busy, asks: 0, standing: 'moving' } }))).toBe('pulls');
+    const free = { ...stands(busy, 'moving'), asks: 0 };
+    expect(shownIn(panelOf({ row: free }))).toBe('pulls');
     const quiet = row('stores', 'north', { standing: 'quiet' });
     expect([tabsIn(panelOf({ row: quiet })), shownIn(panelOf({ row: quiet }))]).toEqual([[], 'about']);
-    const merged = panelOf({ row: { ...busy, asks: 0, standing: 'moving', counts: { threads: 1, tasks: 2, pullRequests: 0 } }, part: 'pulls' });
+    const merged = panelOf({ row: { ...free, counts: { threads: 1, tasks: 2, pullRequests: 0 } }, part: 'pulls' });
     expect([tabsIn(merged), shownIn(merged)]).toEqual([[], 'about']);
   });
 
   it('goes by the row until it has read what waits there', () => {
-    const late = { ...busy, asks: 0 };
+    const late = { ...busy, asks: 0, nextNeeded: need('Return policy page', { day: '2026-12-22', about: 'task:nw-131' }) };
     const html = panelOf({ row: late, detail: undefined });
     expect([tabsIn(html), shownIn(html)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
     expect(html).toContain('aria-label="Reading what waits"');
@@ -345,13 +441,16 @@ describe('what an agent finished', () => {
 
   it('stands in the row with how to look at it, right after what needs the person, and has a tab with its number', () => {
     const html = page(answer(groups, [row('gifts', 'north'), booked, shop]));
-    expect(rowOf(html, 'booked')).toContain('|Booking|Done|The booking flow|Next|Open it on a phone.|');
+    expect(rowOf(html, 'booked')).toContain('|Booking|Done|The booking flow|Ready for you|:|Open it on a phone.|');
     expect(html).toMatch(/<time[^>]*title="Done [^"]*">5h<\/time>/);
     expect([...html.matchAll(/data-work-row="(\w+)"/g)].map(([, id]) => id)).toEqual(['shop', 'booked', 'gifts']);
     const tabs = [...html.matchAll(/<button[^>]*data-tab="[^>]*>/g)].map(([tab]) => [/data-tab="(\w+)"/.exec(tab)![1], /data-done="(\d+)"/.exec(tab)?.[1] ?? null]);
     expect(tabs).toEqual([['all', null], ['needs_you', null], ['done', '1'], ['moving', null], ['waiting', null]]);
     // Nothing is bright green while nothing is done
     expect(page(some)).not.toContain('data-done=');
+    // A day to come has the place where the row says how to look at it, so that stands under what is done
+    const later = rowOf(page(answer(groups, [{ ...booked, nextNeeded: need('Pick a price', { day: '2026-12-29' }) }])), 'booked');
+    expect(later).toContain('|Booking|Done|The booking flow|Next|Open it on a phone.|Needs you Tue 29 Dec|:|Pick a price|');
   });
 
   it('begins the panel with what it is, how to look at it and what the agent wrote, over the two ways on', () => {
@@ -446,4 +545,10 @@ it('begins the panel of a group with what needs the person in any of its workstr
   // Without a question the review stands alone, and without anything the panel says what the group is about
   expect(panel({})).toMatch(/\|Needs you 1\|.*\|About\|Build tools\|#7\|/);
   expect(panel({ detail: { ...detail, waits: [] } })).toContain('|Without a workstream|These belong to Northwind and to none of its workstreams.|');
+});
+
+it('begins the panel of a group with what needs the person before it has read which task that is', () => {
+  const of = group('north', 'Northwind', { nextNeeded: need('Renew the certificate', { day: '2026-12-29', about: 'task:nw-1' }) });
+  const html = renderToStaticMarkup(<GroupPanel group={of} detail={undefined} failed={false} onRetry={nothing} nowMs={NOW} onPart={nothing} />);
+  expect([/data-work-part="(\w+)"/.exec(html)?.[1], html.includes('Reading what waits')]).toEqual(['needs', true]);
 });

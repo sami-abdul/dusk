@@ -143,6 +143,10 @@ for (const layers of [['--done-soft'], ['--hover', '--done-soft'], ['--done-soft
 }
 add('Done, its number and Looks good', '--on-done', ['--done']);
 
+// When the person is needed next: in a row under the mouse, and in the line over the list, which has the wash of the brand
+for (const ink of ['--brand-ink', '--u-urgent-ink']) add(`${ink} of a day in a row under the mouse`, ink, ['--surface', '--hover']);
+for (const ink of ['--ink', '--ink-secondary', '--u-urgent-ink']) add(`${ink} in the line over the list`, ink, ['--surface', '--brand-soft']);
+
 // Buttons
 add('primary button label', '--primary-foreground', ['--primary']);
 add('brand button label', '--on-brand', ['--brand']);

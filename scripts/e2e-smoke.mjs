@@ -1010,11 +1010,13 @@ async function main() {
       check(await js(ONE_LINE_WORK_NAMES), 'each name sits on one line');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-work-title] [data-tab]')).map((tab) => tab.dataset.tab + ' ' + tab.dataset.count)`),
-        ['all 2', 'needs_you 1', 'done 0', 'moving 1', 'waiting 0'],
-        'the tabs count them by how they stand'
+        ['all 2', 'needs_you 2', 'done 0', 'moving 2', 'waiting 0'],
+        'the tabs count them by how they stand, and a review without a day is nothing for today. The two questions that are in none of them are'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
-      for (const words of ['Needs you', 'One review waits for you.']) check(row.includes(words), `a row says "${words}"`);
+      for (const words of ['Needs you, no date', 'Review “PAY-42 Show invoice total”']) check(row.includes(words), `a row says "${words}"`);
+      check((await text('[data-work-row][aria-label="Accessibility"]')).includes('Nothing for you'), 'and one that needs nothing says so at the same place');
+      equal((await text('[data-work-nextup]')).trim(), 'Next: now, Alpha: Save the weekly report to the shared folder?', 'the line over the list says it for all of them, and names the question that waits now');
       check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
       equal([await navBadge('workstreams'), await count('[data-nav-dot]')], [0, 0], 'no count on Workstreams, and no dot while nothing is done');
@@ -1026,6 +1028,10 @@ async function main() {
       await until(`${CHOSEN_WORK} === 'Payments' && ${WORK_PART} === 'needs'`, 'a press shows what needs the person there');
       await until(`document.querySelector('[data-work-panel] [data-work-wait="you"]')?.innerText.includes('PAY-42 Show invoice total')`, 'the review that waits for them stands in the panel');
       equal([await count('[data-work-open]'), await js(places)], [0, still], 'nothing unfolds, and no line moves');
+      await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
+      await until(`${WORK_PART} === 'about'`, 'another part of the panel');
+      await cdp.pointerClick(`${PAYMENTS} [data-work-need]`, 'when it needs the person');
+      await until(`document.querySelector('[data-work-panel] [data-work-asked]')?.innerText.includes('PAY-42 Show invoice total')`, 'a press on that opens the review that it means');
 
       await cdp.click(`${PAYMENTS} .work-arrow`, 'the arrow of Payments');
       await until(`Boolean(document.querySelector('${PAYMENTS}[data-work-open] [data-work-items="ready"]'))`, 'the arrow unfolds its tasks');
@@ -1047,14 +1053,16 @@ async function main() {
       await cdp.pointerClick('[data-work-part-tab="about"]', 'About in the panel');
       await until(`${WORK_PART} === 'about'`, 'the switch of the panel shows About');
       const about = await text('[data-work-panel]');
-      for (const words of ['You wait for', 'Review: PAY-42 Show invoice total', 'Where it lives', 'studio/core']) check(about.includes(words), `About shows "${words}"`);
+      for (const words of ['You wait for', 'Where it lives', 'studio/core']) check(about.includes(words), `About shows "${words}"`);
+      check(!about.includes('Review: PAY-42'), 'and a review that holds nobody up is no next step');
       equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
 
       const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);
       await showWork('needs_you');
-      await untilWork('Payments', 'only what needs the person');
-      await showWork('moving');
-      await untilWork('Accessibility', 'only what moves without them');
+      await untilWork('Payments', 'only what needs the person, on whatever day');
+      equal(await js(`[...document.querySelectorAll('[data-work-day]')].map((day) => day.dataset.workDay)`), ['today', 'no_date'], 'each day has its heading, and the last one is for what has none');
+      await showWork('waiting');
+      await untilWork('', 'nothing waits for others');
       await showWork('all');
       check(await focusOn('[aria-label="Search workstreams, tasks and people"]'), 'the search takes focus');
       await cdp.type('PAY-44');
@@ -1152,8 +1160,12 @@ async function main() {
         const calls = window.finishedCalls = [];
         let over = false;
         const isIt = ({ name }) => name === 'Accessibility' && !over;
-        const row = (one) => (isIt(one) ? { ...one, standing: 'done', finished: [piece] } : one);
-        const all = (list, more) => ({ ...list, workstreams: list.workstreams.map(row), ...more });
+        const tomorrow = new Date(Date.now() + 86400000);
+        const grant = { what: 'File the grant', now: false, day: tomorrow.toLocaleDateString('sv'), at: tomorrow.toISOString(), is: 'by', card: null, about: null, url: null };
+        const row = (one) => (isIt(one) ? { ...one, standing: 'done', apart: 'done', finished: [piece] } : one.name === 'Payments' ? { ...one, nextNeeded: grant, thenNeeded: [] } : one);
+        // Nothing else needs the person, so the line over the list has a later day to name
+        const calm = (group) => ({ ...group, askCards: [], nextNeeded: null, thenNeeded: [] });
+        const all = (list, more) => ({ ...list, groups: list.groups.map(calm), workstreams: list.workstreams.map(row), ...more });
         const inside = (one) => (isIt(one) ? { ...row(one), finished: [{ ...piece, report: 'All 24 buttons are dark on light now.' }] } : one);
         const read = (path) => real(path).then((answer) => answer.json());
         const json = (body) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
@@ -1181,10 +1193,15 @@ async function main() {
       equal(await js(`[...document.querySelectorAll('[data-work-title] [data-tab]')].map((tab) => tab.getAttribute('aria-label') ?? tab.innerText.trim())[2]`), 'Done 1', 'the tab after "Needs you" counts it');
       const row = (await text(DONE_ROW)).replace(/\s+/g, ' ');
       for (const words of ['Done', 'Every button can be read']) check(row.includes(words), `its row says "${words}"`);
-      // Beside the panel the list has no room for how to look at it
+      const line = await text('[data-work-nextup]');
+      check(/^Nothing needs you today\. Next: tomorrow, \d\d:\d\d, Payments: File the grant$/.test(line), `the line over the list says when they are needed next in all of it, and where: ${line}`);
+      await cdp.pointerClick('[data-work-nextup] .work-nextup-next', 'the line over the list');
+      await until(`${CHOSEN_WORK} === 'Payments' && document.querySelector('[data-work-part="needs"] [data-work-wait="you"]')?.innerText.includes('File the grant')`, 'a press on it opens what it names');
+      const look = `document.querySelector('${DONE_ROW} [data-work-need="look"]')`;
+      const saysHow = `${look}?.offsetParent && ${look}.textContent === 'Ready for you: Open the page with all buttons.'`;
+      await until(saysHow, 'at the place where the other rows say when they need the person, this one says how to look at it');
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
-      const next = `document.querySelector('${DONE_ROW} .work-next')`;
-      await until(`${next}?.offsetParent && ${next}.textContent === 'NextOpen the page with all buttons.'`, 'on a phone it says how to look at it, too');
+      await until(saysHow, 'on a phone, too');
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await cdp.pointerClick(`${DONE_ROW} .work-name`, 'Accessibility');
       await until(`${CHOSEN_WORK} === 'Accessibility' && ${WORK_PART} === 'done'`, 'the panel opens on what is finished');
@@ -1476,7 +1493,8 @@ async function main() {
       await goTo('workstreams');
       await until(`document.querySelector('[data-work-away="hidden"]')?.dataset.count === '1'`, 'the foot of Workstreams has the way back to the hidden group');
       await untilWork('', 'its own workstream leaves with it, and so does the one that was moved there');
-      check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
+      if (alpha > 0) check((await text('[data-work-group="ws-alpha"]')).includes('Not in a workstream'), 'and only what waits in Alpha itself is listed');
+      else check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
 
       // What a collector stores when the hidden group gets a new ask
       synthetic.store.upsertCard({
