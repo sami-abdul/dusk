@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
+import type { CardMoved, CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { Approval, ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
@@ -408,6 +408,8 @@ export interface CardReplyResult {
   keptOpen?: boolean;
   dispatchedMessage: string;
   messageId?: string | null;
+  /** What the app did with the card itself, because the words asked for that. `messageId` is null when that was all of it. */
+  moved?: CardMoved;
   snapshot: DashboardSnapshot;
 }
 

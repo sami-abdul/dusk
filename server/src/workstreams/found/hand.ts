@@ -479,11 +479,11 @@ export class WorkstreamsHand implements Hand {
       if (!group) return refused(thing.name, 'That group is hidden or no longer in the list.');
       if (row.groupId === group.id) return refused(thing.name, `It is in ${group.name} already.`);
       const before = state.kept.find(({ id }) => id === row.id)?.given?.group ?? null;
-      const { stamp } = this.deps.found.track(() => this.deps.found.change(row.id, { groupId: group.id }));
+      const { stamp, refs } = this.deps.found.track(() => this.deps.found.change(row.id, { groupId: group.id }));
       this.deps.note('workstream_move', `You asked to move ${row.name} to ${group.name}`, null, 'workstream', row.id, [`group:${row.groupId}`, `group:${group.id}`]);
       return {
         text: `Moved to ${group.name}`, name: row.name, to: workDoor(row.id),
-        undo: { kind: 'workstream_group', id: row.id, before, after: group.id, stamp } satisfies Undo,
+        undo: { kind: 'workstream_group', id: row.id, before, after: group.id, stamp, ...(refs.length && { refs }) } satisfies Undo,
       };
     });
   }
@@ -516,13 +516,13 @@ export class WorkstreamsHand implements Hand {
       if (!target) return refused(thing.name, 'The target workstream is no longer in the list.');
       if (row.id === target.id) return refused(thing.name, 'A workstream cannot go into itself.');
       const before = structuredClone(state.kept.find(({ id }) => id === row.id)?.given ?? null);
-      const { stamp } = this.deps.found.track(() => this.deps.found.merge(row.id, target.id));
+      const { stamp, refs } = this.deps.found.track(() => this.deps.found.merge(row.id, target.id));
       const nextState = this.deps.found.inspect();
       const at = nextState.kept.find(({ id }) => id === row.id)?.given?.dismissed?.at;
       this.deps.note('workstream_merge', `You asked to merge ${row.name} into ${target.name}`, null, 'workstream', target.id, [`workstream:${row.id}`, `group:${row.groupId}`, `group:${target.groupId}`]);
       return {
         text: `Merged into ${target.name}`, name: row.name, to: workDoor(target.id),
-        ...(at && { undo: { kind: 'dismiss', id: row.id, before, at, stamp } satisfies Undo }),
+        ...(at && { undo: { kind: 'dismiss', id: row.id, before, at, stamp, ...(refs.length && { refs }) } satisfies Undo }),
       };
     });
   }
@@ -537,14 +537,14 @@ export class WorkstreamsHand implements Hand {
       const row = this.visible(state).visibleWorkstreams.find(({ id }) => id === thing.id);
       if (!row) return refused(thing.name, 'This workstream is no longer in the list.');
       const before = structuredClone(state.kept.find(({ id }) => id === row.id)?.given ?? null);
-      const { stamp } = this.deps.found.track(() => this.deps.found.dismiss(row.id, { why }));
+      const { stamp, refs } = this.deps.found.track(() => this.deps.found.dismiss(row.id, { why }));
       const nextState = this.deps.found.inspect();
       const at = nextState.kept.find(({ id }) => id === row.id)?.given?.dismissed?.at;
       const label = why === 'out_of_date' ? 'out of date' : 'wrong';
       this.deps.note('workstream_dismiss', `You asked to dismiss ${row.name} as ${label}`, null, 'workstream', row.id, [`group:${row.groupId}`]);
       return {
         text: `Dismissed as ${label}`, name: row.name,
-        ...(at && { undo: { kind: 'dismiss', id: row.id, before, at, stamp } satisfies Undo }),
+        ...(at && { undo: { kind: 'dismiss', id: row.id, before, at, stamp, ...(refs.length && { refs }) } satisfies Undo }),
       };
     });
   }
@@ -557,13 +557,13 @@ export class WorkstreamsHand implements Hand {
       if (!dismissed) return refused(thing.name, 'This workstream is not in the dismissed list.');
       const before = structuredClone(state.kept.find(({ id }) => id === dismissed.id)?.given);
       if (!before?.dismissed) return refused(thing.name, 'This workstream is not dismissed.');
-      const { stamp } = this.deps.found.track(() => this.deps.found.restore(dismissed.id));
+      const { stamp, refs } = this.deps.found.track(() => this.deps.found.restore(dismissed.id));
       const nextState = this.deps.found.inspect();
       const after = structuredClone(nextState.kept.find(({ id }) => id === dismissed.id)?.given ?? null);
       this.deps.note('workstream_restore', `You asked to bring back ${dismissed.name}`, null, 'workstream', dismissed.id, [`group:${dismissed.groupId}`]);
       return {
         text: 'Brought back', name: dismissed.name, to: workDoor(dismissed.id),
-        undo: { kind: 'restore', id: dismissed.id, before, after, stamp } satisfies Undo,
+        undo: { kind: 'restore', id: dismissed.id, before, after, stamp, ...(refs.length && { refs }) } satisfies Undo,
       };
     });
   }
@@ -590,7 +590,7 @@ export class WorkstreamsHand implements Hand {
       if ('why' in resolved) return refused(thing.name, resolved.why);
       const { label, what, items, moves } = resolved;
       const taskIds = items.filter((item): item is Extract<WorkMoveItem, { kind: 'task' }> => item.kind === 'task').map(({ id }) => id);
-      const { stamp } = this.deps.found.track(() => {
+      const { stamp, refs } = this.deps.found.track(() => {
         for (const item of items) {
           if (item.kind === 'place') this.deps.found.move(item.id, { workstreamId: target.id });
           else if (item.kind === 'thread') this.deps.found.moveThread(item.ref, { workstreamId: target.id });
@@ -601,7 +601,7 @@ export class WorkstreamsHand implements Hand {
       this.deps.note('workstream_move_item', `You asked to move ${what} to ${target.name}`, null, 'workstream', target.id, also);
       return {
         text: `Moved to ${target.name}`, name: label, to: workDoor(target.id),
-        undo: { kind: 'move_items', moves, stamp } satisfies Undo,
+        undo: { kind: 'move_items', moves, stamp, ...(refs.length && { refs }) } satisfies Undo,
       };
     });
   }
@@ -637,7 +637,7 @@ export class WorkstreamsHand implements Hand {
           rawMoves.push(move);
         }
       }
-      const { value: changed, stamp } = this.deps.found.track(() => this.deps.found.createWorkstream(checked.name, to ? { groupId: to.id } : {}, items));
+      const { value: changed, stamp, refs } = this.deps.found.track(() => this.deps.found.createWorkstream(checked.name, to ? { groupId: to.id } : {}, items));
       const madeId = changed.made!;
       const nextState = this.deps.found.inspect();
       const made = nextState.kept.find(({ id }) => id === madeId)!;
@@ -648,11 +648,12 @@ export class WorkstreamsHand implements Hand {
         pinned: Boolean(made.given?.pinned),
       };
       const moves: MovedItemRevert[] = rawMoves.map((move) => ({ ...move, targetId: madeId }));
+      const refBaseline = this.deps.found.refCount(`ws:${madeId}:refs`);
       const also = [`group:${after.group}`, ...sourceAuditTargets(state, rawMoves)];
       this.deps.note('workstream_create', `You asked to create workstream ${checked.name}`, null, 'workstream', madeId, also);
       return {
         text: 'Created workstream', name: checked.name, to: workDoor(madeId),
-        undo: { kind: 'new_workstream', id: madeId, moves, after, stamp } satisfies Undo,
+        undo: { kind: 'new_workstream', id: madeId, moves, after, refBaseline, stamp, ...(refs.length && { refs }) } satisfies Undo,
         made: { kind: 'workstream', id: madeId, name: checked.name, contextWas: null },
       };
     });
@@ -770,7 +771,7 @@ export class WorkstreamsHand implements Hand {
       ].find(({ id, label }) => !there.has(id) && isSame(label, checked.name));
       const priorStored = existing ? state.storedGroups.find(({ id }) => id === existing.id) ?? null : null;
       const before = existing ? { givenName: priorStored?.givenName ?? null, context: priorStored?.context ?? null } : null;
-      const { value: changed, stamp } = this.deps.found.track(() => this.deps.found.makeGroup(checked.name));
+      const { value: changed, stamp, refs } = this.deps.found.track(() => this.deps.found.makeGroup(checked.name));
       const madeId = changed.made!;
       const nextState = this.deps.found.inspect();
       const stored = nextState.storedGroups.find(({ id }) => id === madeId);
@@ -779,10 +780,12 @@ export class WorkstreamsHand implements Hand {
         context: stored?.context ?? null,
         hidden: nextState.hiddenGroups.has(madeId),
       };
+      const structAfter = stamp[`group:${madeId}:struct`]?.after;
+      const refBaseline = this.deps.found.refCount(structAfter !== undefined ? `group:${madeId}:refs:${structAfter}` : `group:${madeId}:refs`);
       this.deps.note('group_create', `You asked to create group ${checked.name}`, null, 'group', madeId);
       return {
         text: 'Created group', name: checked.name, to: groupDoor(madeId),
-        undo: { kind: 'new_group', id: madeId, before, after, stamp } satisfies Undo,
+        undo: { kind: 'new_group', id: madeId, before, after, refBaseline, stamp, ...(refs.length && { refs }) } satisfies Undo,
         made: { kind: 'group', id: madeId, name: checked.name, contextWas: null },
       };
     });

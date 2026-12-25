@@ -25,14 +25,18 @@ export interface T3Answer<T = Row> {
 /** The answer to a read that the reader had no time for. */
 export const outOfTime = (): T3Answer<never> => ({ rows: [], error: 't3-history sql timed out', stderr: '', late: true });
 
-interface Read {
+interface Question {
   query: string;
   /** The columns of its answer. */
   columns: readonly string[];
   /** Its answer ends after this many rows. */
   maxRows: number;
+}
+interface Read extends Question {
   /** It says something of all the reads of its moment, so its answer is never newer than any of theirs. */
   ofAll?: boolean;
+  /** It takes the rows the others leave of a start, and goes alone when its answer does not fit there. */
+  rest?: boolean;
   /** Every read of its moment is asked alone before the reader gives it up, however long that takes. */
   insists?: boolean;
 }
@@ -67,8 +71,9 @@ export function readTogether(config: RuntimeConfig, read: Read, ask: Ask): Promi
     // Runs when every promise that can go on now has gone on, so all reads of this moment are here.
     queueMicrotask(() => process.nextTick(() => {
       waiting.delete(config);
+      const place = ({ ofAll, rest }: Read) => (ofAll ? 0 : rest ? 2 : 1);
       if (reads.length === 1) answer(null);
-      else void answerMoment(config, reads.sort((a, b) => Number(b.ofAll ?? false) - Number(a.ofAll ?? false)), ask);
+      else void answerMoment(config, reads.sort((a, b) => place(a) - place(b)), ask);
     }));
   });
 }
@@ -93,10 +98,11 @@ function grouped(reads: readonly Waiting[]): Waiting[][] {
   const groups: { reads: Waiting[]; rows: number; bytes: number }[] = [];
   for (const read of reads) {
     const bytes = Buffer.byteLength(read.query);
-    let group = groups.find((one) => one.rows + read.maxRows <= MAX_ROWS && one.bytes + bytes <= MAX_BYTES);
+    const rows = read.rest ? 0 : read.maxRows;
+    let group = groups.find((one) => one.rows + rows <= MAX_ROWS && one.bytes + bytes <= MAX_BYTES);
     if (!group) groups.push(group = { reads: [], rows: 0, bytes: 0 });
     group.reads.push(read);
-    group.rows += read.maxRows;
+    group.rows += rows;
     group.bytes += bytes;
   }
   return groups.map((group) => group.reads);
@@ -135,7 +141,9 @@ async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: 
     const answers = answer.error === null ? divided(answer.rows, reads) : null;
     if (answers) {
       failed.delete(kind);
-      reads.forEach((read, at) => read.answer({ rows: answers[at], error: null, stderr: '' }));
+      // The reads that take what is left come last, so a full answer is cut in one of them.
+      const full = answer.rows.length >= MAX_ROWS;
+      reads.forEach((read, at) => read.answer(read.rest && full ? null : { rows: answers[at], error: null, stderr: '' }));
       return true;
     }
     if (readersStopped(config)) return answerEach(() => null);
@@ -157,8 +165,18 @@ async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: 
   return both;
 }
 
+/** Several questions as one, which T3 answers from one moment. `answers` gives each its own rows. */
+export function asOne(questions: readonly Omit<Question, 'maxRows'>[]): Question & { answers: (rows: readonly Row[]) => Row[][] | null } {
+  const reads = questions.map((question) => ({ ...question, maxRows: MAX_ROWS }));
+  const width = Math.max(...questions.map(({ columns }) => columns.length));
+  return {
+    query: joined(reads), columns: ['read', ...Array.from({ length: width }, (_, cell) => `c${cell}`)], maxRows: MAX_ROWS,
+    answers: (rows) => divided(rows, reads),
+  };
+}
+
 /** One query for all, whose rows say which read they answer. */
-function joined(reads: readonly Read[]): string {
+function joined(reads: readonly Question[]): string {
   const width = Math.max(...reads.map(({ columns }) => columns.length));
   return reads.map(({ query, columns, maxRows }, at) => {
     const cells = Array.from({ length: width }, (_, cell) => `${columns[cell] ?? 'NULL'} AS c${cell}`);
@@ -167,7 +185,7 @@ function joined(reads: readonly Read[]): string {
 }
 
 /** Each read's own rows. Null when the reader answered something else than it was asked. */
-function divided(rows: readonly Row[], reads: readonly Read[]): Row[][] | null {
+function divided(rows: readonly Row[], reads: readonly Question[]): Row[][] | null {
   const answers = reads.map((): Row[] => []);
   for (const row of rows) {
     const at = row?.read;

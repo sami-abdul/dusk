@@ -117,14 +117,17 @@ describe('What T3 says of a thread at work', () => {
 });
 
 describe('The history reader', () => {
-  /** T3's log of its events, where it numbers every change of a thread. */
+  /** T3's log of its events, where it numbers every change of a thread and names the row. */
   const LOG = `CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY);
-    CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, aggregate_kind TEXT, stream_id TEXT, application_event_version INTEGER);
+    CREATE TABLE orchestration_v2_projection_metadata (projection_name TEXT PRIMARY KEY, last_sequence INTEGER);
+    CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY, aggregate_kind TEXT, stream_id TEXT, event_type TEXT,
+      payload_json TEXT, application_event_version INTEGER);
     CREATE INDEX idx_orchestration_events_agent_stream_sequence ON orchestration_events(stream_id, sequence);
-    INSERT INTO orchestration_events (aggregate_kind, stream_id, application_event_version)
-      SELECT 'thread', thread_id, 2 FROM orchestration_v2_projection_messages;
+    INSERT INTO orchestration_events (aggregate_kind, stream_id, event_type, payload_json, application_event_version)
+      SELECT 'thread', thread_id, 'message.updated', json_object('id', message_id), 2 FROM orchestration_v2_projection_messages;
     CREATE TRIGGER numbered AFTER INSERT ON orchestration_v2_projection_messages BEGIN
-      INSERT INTO orchestration_events (aggregate_kind, stream_id, application_event_version) VALUES ('thread', new.thread_id, 2); END;`;
+      INSERT INTO orchestration_events (aggregate_kind, stream_id, event_type, payload_json, application_event_version)
+        VALUES ('thread', new.thread_id, 'message.updated', json_object('id', new.message_id), 2); END;`;
 
   /** Two agents at work, and Dusk that has just looked at T3's history. */
   async function justLooked() {

@@ -31,7 +31,7 @@ export interface AtOnceAsk<T> {
  * now. `stopped`: nobody needs it any more, or the person changed something. `failed`: the plan gave no answer.
  * `unusable`: it gave one that broke its rules, and would most likely do so again.
  */
-export type NotAsked = { none: 'no-plan' | 'no-room' | 'stopped' | 'failed' | 'unusable'; why: string };
+export type NotAsked = { none: 'no-plan' | 'no-room' | 'stopped' | 'failed' | 'unusable'; why: string; sent?: true };
 /** `by` is the name of the plan that answered, as the person knows it from T3. */
 export type AtOnceAnswer<T> = { data: T; by: string } | NotAsked;
 export type AskAtOnce = <T>(ask: AtOnceAsk<T>) => Promise<AtOnceAnswer<T>>;
@@ -121,7 +121,7 @@ export class PlanAtOnce {
     if (result.ok || result.sent) this.count(kind);
     if (result.ok) return { data: result.data, by: chosen.name };
     const none = result.refused || chosen.signal.aborted || result.error === INTERRUPTED ? 'stopped' : result.unusable ? 'unusable' : 'failed';
-    return { none, why: result.error };
+    return { none, why: result.error, ...(result.sent && { sent: true }) };
   }
 
   // ---- How many went out, by the hour. A restart keeps it. ----

@@ -3,7 +3,7 @@ import { cutText } from '../long-texts.js';
 import { offsetMinutesIn } from '../onboarding/quiet-hours.js';
 import type { NotAsked } from '../services/ask-at-once.js';
 import { clockAt } from '../person-words.js';
-import { withoutLinksAndKeys } from '../services/automation-llm.js';
+import { NO_START, NOT_STARTED, withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { Store } from '../db.js';
 import { MAINTENANCE_CHANGES_MAX } from '@dusk/shared';
 import type {
@@ -260,7 +260,7 @@ export class MaintenanceAgent {
       .catch((error: unknown) => {
         this.deps.log(error);
         const now = this.talk.turn(id);
-        if (now && this.isOn(id)) this.save(now, { state: 'failed', text: WRONG, question: null }, { todo: [], agent: '', proposal: null });
+        if (now && this.isOn(id)) this.save(now, { state: 'failed', text: WRONG, question: null, canRetry: false }, { todo: [], agent: '', proposal: null });
       })
       .finally(() => {
         this.going = null;
@@ -283,7 +283,9 @@ export class MaintenanceAgent {
     if (!turn.work.todo) {
       const meant = await this.read(turn, signal);
       if (!this.isOn(id)) return;
-      if ('why' in meant) return this.save(this.talk.turn(id)!, { state: 'failed', text: meant.why }, { todo: [] });
+      if ('why' in meant) {
+        return this.save(this.talk.turn(id)!, { state: 'failed', text: meant.why, ...(meant.canRetry === false && { canRetry: false }) }, { todo: [] });
+      }
       this.take(this.talk.turn(id)!, meant);
     }
     while (this.isOn(id) && this.talk.turn(id)!.work.todo!.length) await this.doNext(id);
@@ -306,7 +308,7 @@ export class MaintenanceAgent {
     return { marks, shown };
   }
 
-  private async read({ words, work, answer }: Turn, signal: AbortSignal): Promise<Read | { why: string }> {
+  private async read({ words, work, answer }: Turn, signal: AbortSignal): Promise<Read | { why: string; canRetry?: false }> {
     const offsetAt = (at: number) => offsetMinutesIn(work.timeZone, new Date(at)) * 60_000;
     const looked: Named[] = [];
     let anew = 0;
@@ -329,7 +331,7 @@ export class MaintenanceAgent {
           anew += 1;
           continue;
         }
-        return { why: this.noAnswer(got) };
+        return this.noAnswer(got);
       }
       const meant = meantBy(got.data, { can: this.can, marks, words: words.text, nowMs, offsetAt });
       const fresh = meant.look.filter(({ id }) => !(id in more));
@@ -347,11 +349,17 @@ export class MaintenanceAgent {
     return null;
   }
 
-  private noAnswer({ none, why }: NotAsked): string {
-    const { line } = this.deps.plan();
-    if (line) return line;
-    if (none === 'unusable') return 'Your plan gave an answer that nobody could use. Say it in other words.';
-    return none === 'no-room' ? `${why} Send it again later.` : 'Your plan gave no answer. Send it again.';
+  private noAnswer({ none, why, sent }: NotAsked): { why: string; canRetry?: false } {
+    const { state, line } = this.deps.plan();
+    if (line) return { why: line, ...(state !== 'room' && { canRetry: false as const }) };
+    if (none === 'no-plan') return { why: why || 'No plan can answer now.', canRetry: false };
+    if (none === 'unusable') return { why: 'Your plan gave an answer that nobody could use. Say it in other words.', canRetry: false };
+    if (none === 'no-room') return { why: `${why} Send it again later.` };
+    if (none === 'failed' && !sent && why) {
+      if (why === NOT_STARTED) return { why: 'Your plan could not be started. Check it in T3, or pick another plan.', canRetry: false };
+      return { why: why.startsWith(NO_START) ? why.slice(NO_START.length) : why, canRetry: false };
+    }
+    return { why: 'Your plan gave no answer. Send it again.' };
   }
 
   /**

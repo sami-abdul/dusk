@@ -59,6 +59,7 @@ import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
 import { namesOf } from './comms/own-messages.js';
+import { attachMessageLinks, contactEmailOfItem, syncBroughtDrafts } from './comms/message-for-person.js';
 import { CommsPeople } from './comms/people.js';
 import type { CommsTurns } from './comms/turns.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
@@ -164,6 +165,8 @@ export class SyncEngine {
    * nor one that `notifyTogether` is about to tell of.
    */
   environmentShows?: (card: InboxCard) => boolean;
+  /** Whether a card belongs to an active (non-disabled, non-T3-snoozed) machine/thread, ignoring startup alert batching. */
+  environmentCardShown?: (card: InboxCard) => boolean;
   /** Whether the machine of a card has yet to say how the card stands, since this start or since it is back. */
   environmentAwaits?: (card: InboxCard) => boolean;
   /** Paired machines that must be connected again, as cards that alert. They are not stored. */
@@ -434,9 +437,23 @@ export class SyncEngine {
     return this.answers?.readingOf(card) !== undefined || this.asks?.isAwaited(card) === true;
   }
 
+  /** Keeps plan-read message drafts in Comms in sync with open and snoozed cards. */
+  reconcileBroughtDrafts(): boolean {
+    try {
+      const cards = [...this.store.listCards('open'), ...this.store.listCards('snoozed')];
+      return syncBroughtDrafts(this.store, cards, {
+        canCreate: (card) => this.environmentCardShown?.(card) ?? true,
+      });
+    } catch (err) {
+      console.warn('[sync] reconcileBroughtDrafts failed:', err);
+      return false;
+    }
+  }
+
   /** A plan has read what the agent asks on this card, or none can. An alert that waited for that goes out now. */
   askRead(read: InboxCard): void {
     if (this.closing) return;
+    this.reconcileBroughtDrafts();
     const machineOf = this.push.toldWith?.() ?? (() => null);
     this.pushOpenCards((card) => card.id === read.id || (machineOf(card) !== null && machineOf(card) === machineOf(read)));
     this.announce();
@@ -1591,6 +1608,7 @@ export class SyncEngine {
         this.store.setMeta('last_synced_at', nowIso);
       }
 
+      this.reconcileBroughtDrafts();
       const after = this.captureT3StateFingerprints();
       const changedThreadIds = t3Res.t3Error
         ? []
@@ -2376,6 +2394,7 @@ export class SyncEngine {
 
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
+    this.reconcileBroughtDrafts();
     const prunedCount = this.store.pruneOldResolvedCards(30);
     if (!t3Res.t3Error && !t3Res.late && t3HistoryAvailable(this.config) &&
         (!reusedKeptReads || prunedCount > 0 || this.missingPrunedThreads.size > 0)) {
@@ -2436,6 +2455,7 @@ export class SyncEngine {
     }
     sortDueCards(this.store);
     this.store.reconcileWorkstreamsFromOpenCards();
+    this.reconcileBroughtDrafts();
     this.announce();
   }
 
@@ -2587,7 +2607,15 @@ export class SyncEngine {
       voiceStatus: this.adapters.voice.getStatus(),
       ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
-    const state = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
-    return this.requests?.show(state) ?? state;
+    const baseState = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    const shownState = this.requests?.show(baseState) ?? baseState;
+    const commsById = new Map(shownState.comms.map((item) => [item.id, item]));
+    const linkedCards = attachMessageLinks(
+      shownState.cards,
+      () => this.people.all(hidden),
+      (threadId) => this.store.threadDrafts(threadId),
+      (itemId) => contactEmailOfItem(commsById.get(itemId) ?? this.store.getCommsById(itemId) ?? undefined)
+    );
+    return linkedCards === shownState.cards ? shownState : { ...shownState, cards: [...linkedCards] };
   }
 }

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
-import { outOfTime, readTogether, type Row, type T3Answer } from '../collectors/t3-joined-reads.js';
+import { asOne, outOfTime, readTogether, type Row, type T3Answer } from '../collectors/t3-joined-reads.js';
 import { collectActiveRunsByThread, collectFromT3, forgetKeptThreads, getThreadTimelineMessagesWithMeta, readT3ChangeMark } from '../collectors/t3.js';
 import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
@@ -27,6 +27,8 @@ let starts: string[];
 /** Queries that hold this fail. */
 let failing: string | null;
 const joins = (query: string) => query.includes('UNION ALL\nSELECT 1 AS read');
+/** How many reads share a start. What is new in T3 is one of them, made of five questions. */
+const readsIn = (query: string) => (query.match(/ AS read,/g)?.length ?? 1) - (query.includes('WITH changed AS') ? 5 : 0) || 1;
 
 beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'joined-reads-'));
@@ -114,6 +116,34 @@ describe('the reads of one moment', () => {
     starts = [];
     await Promise.all(Array.from({ length: 4 }, () => read(config, ones('x'.repeat(48_000)), ['n'])));
     expect(starts.map((query) => query.length < 110_000)).toEqual([true, true]);
+  });
+
+  it('leave the rows they do not need to one that takes what is left, which goes alone when it needs more', async () => {
+    const config = server();
+    const some = (rows: number) => `WITH RECURSIVE up(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM up WHERE n < ${rows}) SELECT n FROM up`;
+    for (const [rows, answered] of [[989, 989], [990, null], [2000, null]] as const) {
+      starts = [];
+      const answers = await Promise.all([
+        together(config, { query: some(rows), columns: ['n'], maxRows: 1000, rest: true }, ask),
+        read(config, some(5), ['n'], 600),
+        read(config, some(5), ['n'], 400),
+      ]);
+      expect(answers.map((answer) => answer?.length ?? null)).toEqual([answered, 5, 5]);
+      expect(starts).toHaveLength(1);
+    }
+  });
+
+  it('can each be several questions, which T3 then answers from one moment', async () => {
+    const config = server();
+    const several = asOne([
+      { query: "SELECT 'x' AS name, NULL AS none", columns: ['name', 'none'] },
+      { query: 'SELECT 1 AS n WHERE 0', columns: ['n'] },
+      { query: 'SELECT 1 AS n UNION ALL SELECT 2', columns: ['n'] },
+    ]);
+    const answers = [[{ name: 'x', none: null }], [], [{ n: 1 }, { n: 2 }]];
+    expect(several.answers((await ask(several.query, several.maxRows)).rows)).toEqual(answers);
+    const [along] = await Promise.all([readTogether(config, { ...several, rest: true }, ask), read(config, 'SELECT 5 AS n', ['n'])]);
+    expect(several.answers(along!.rows)).toEqual(answers);
   });
 
   it('answer what speaks of all of them only when one start answers them all', async () => {
@@ -208,7 +238,7 @@ describe('the reads of one moment', () => {
       vi.spyOn(performance, 'now').mockImplementation(() => clock);
       const warned = vi.spyOn(console, 'warn').mockReturnValue();
       const slow = async (query: string, rows: number) => {
-        const questions = query.match(/ AS read,/g)?.length ?? 1;
+        const questions = readsIn(query);
         running += 1;
         // One after the other, unless the rows of all are too many for one start.
         if (maxRows === 1) expect(running).toBe(1);
@@ -227,7 +257,7 @@ describe('the reads of one moment', () => {
           if (!answer || answer.error === null) return answer ? answer.rows[0][`n${n}`] : ' ';
           return answer.late ? '?' : '!';
         }));
-        return { got: got.join(''), sizes: starts.map((query) => query.match(/ AS read,/g)?.length ?? 1) };
+        return { got: got.join(''), sizes: starts.map(readsIn) };
       };
       return { computer, moment, warned };
     }
@@ -351,7 +381,7 @@ describe('a pass over a large inbox', () => {
     const read = vi.mocked(history.runReader).getMockImplementation()!;
     const sizes: number[] = [];
     vi.mocked(history.runReader).mockImplementation(async (...asked) => {
-      const questions = asked[1].at(-1)!.match(/ AS read,/g)?.length ?? 1;
+      const questions = readsIn(asked[1].at(-1)!);
       sizes.push(questions);
       if (questions <= 3) return read(...asked);
       lost += 12_000;
@@ -373,8 +403,9 @@ describe('a pass over a large inbox', () => {
     return { again: () => { start = -1; }, started: () => start + 1 };
   };
 
-  // A server says that T3 cannot be read after five passes without a result.
-  it.each([[1, 3], [2, 1]])('finds the same on a computer with time for %i questions in a start, after %i passes without a result', async (most, without) => {
+  // A server says that T3 cannot be read after five passes in a row without a result. What T3 wrote since the last look
+  // is asked for only when there was one, so a few passes learn again how much there is time for.
+  it.each([[1, 'none none none all none none all all'], [2, 'none all none all all']])('finds the same on a computer with time for %i questions in a start, or nothing at first: %s', async (most, passes) => {
     const config = server();
     await pass(config);
     const usual = await pass({ ...config });
@@ -382,13 +413,17 @@ describe('a pass over a large inbox', () => {
     let spent = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + spent);
     runOut((_start, query) => {
-      const questions = query.match(/ AS read,/g)?.length ?? 1;
+      const questions = readsIn(query);
       spent += Math.min(12, questions * 11 / most) * 1000;
       return questions > most;
     });
     const busy = { ...config };
-    for (let n = 0; n < without; n += 1) expect((await pass(busy)).history).toMatchObject({ late: true, cards: [] });
-    for (let n = 0; n < 2; n += 1) expect(await pass(busy)).toEqual(usual);
+    for (const found of passes.split(' ')) {
+      if (found === 'all') expect(await pass(busy)).toEqual(usual);
+      else expect((await pass(busy)).history).toMatchObject({ late: true, cards: [] });
+    }
+    // One that insists gets all of it at once, whatever that takes.
+    expect(await pass({ ...config }, true)).toEqual(usual);
   });
 
   it('finds all of it or nothing when starts run out of time, asks no more then, and finds all of it the next time', async () => {

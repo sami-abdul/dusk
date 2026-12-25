@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { busy, many, row, source } from '../../__tests__/made-up-work.js';
+import { busy, many, row, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { ContextStore } from '../../contexts/store.js';
 import { Store } from '../../db.js';
@@ -1565,5 +1565,749 @@ describe('WorkstreamsHand', () => {
     expect(summaries.join('\n')).not.toContain(printerThread.title);
     expect(summaries.join('\n')).not.toContain('NW-31');
     expect(summaries.join('\n')).not.toContain(nw31.issue.title);
+  });
+
+  it('C2-1: undoes moving a repository or thread from a merged workstream, and Undo all unwinds merge + move cleanly', async () => {
+    // Patient app owns unique repo northwind/patient-app and Billing owns unique thread Studio:billing.
+    // Merge Patient app into Billing, then move northwind/patient-app from Billing to Shop, and Undo immediately.
+    const patient = rowCalled('Patient app')!;
+    const billing = rowCalled('Billing')!;
+    const shop = rowCalled('Shop')!;
+    found.merge(patient.id, billing.id);
+    expect(rowCalled('Patient app')).toBeUndefined();
+    const mergedRepo = rowCalled('Billing')!.places.find((p) => p.name === 'northwind/patient-app')!;
+    expect(mergedRepo).toBeDefined();
+
+    plan = ({ workstreams }) => {
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!;
+      const pRepo = wBilling.places!.find((p) => p.name === 'northwind/patient-app')!.id;
+      const wShop = workstreams.find((w) => w.name === 'Shop')!.id;
+      return { changes: [change('move_into_workstream', [pRepo], 'move patient-app to Shop', { to: wShop })] };
+    };
+    const movedRepo = await tell('Move patient-app to Shop');
+    expect(movedRepo.done[0]).toMatchObject({ state: 'done', text: 'Moved to Shop' });
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+    expect(rowCalled('Billing')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(false);
+
+    await agent.undo({ answer: movedRepo.id, changes: [movedRepo.done[0].id] });
+    const afterRepoUndo = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === movedRepo.id)!;
+    expect(afterRepoUndo.done[0]).toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Billing')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(false);
+
+    // Dismissing the active merge target (Billing) after moving the repo still refuses Undo of the move.
+    const movedAgain = await tell('Move patient-app to Shop');
+    found.dismiss(billing.id, { why: 'out_of_date' });
+    await agent.undo({ answer: movedAgain.id, changes: [movedAgain.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === movedAgain.id)!.done[0])
+      .toMatchObject({ state: 'done', why: 'The workstream it came from is no longer in the list.' });
+
+    // Restore Billing and undo the second move, then test merge + thread move in one turn with Undo all.
+    found.restore(billing.id);
+    found.restore(patient.id);
+    await bootWith(source(busy()));
+    const billingThreadRef = found.threadsOf(rowCalled('Billing')!.id).find((ref) => ref === 'Studio:billing')!;
+    expect(billingThreadRef).toBeDefined();
+
+    let round = 0;
+    plan = ({ workstreams, more }) => {
+      round++;
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!;
+      const wExports = workstreams.find((w) => w.name === 'Exports')!;
+      const wShop = workstreams.find((w) => w.name === 'Shop')!;
+      if (round === 1) return { look: [wBilling.id] };
+      const threadId = more[wBilling.id].threads!.find((t) => t.title.includes('Billing'))!.id;
+      return {
+        changes: [
+          change('merge_workstreams', [wBilling.id], 'merge Billing into Exports', { to: wExports.id }),
+          change('move_into_workstream', [threadId], 'move the billing thread to Shop', { to: wShop.id }),
+        ],
+      };
+    };
+    const both = await tell('Merge Billing into Exports and move the billing thread to Shop');
+    expect(both.done.map(({ state }) => state)).toEqual(['done', 'done']);
+    expect(rowCalled('Billing')).toBeUndefined();
+    expect(found.threadsOf(rowCalled('Shop')!.id)).toContain('Studio:billing');
+
+    await agent.undo({ answer: both.id, changes: both.done.map(({ id }) => id) });
+    const afterBoth = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === both.id)!;
+    expect(afterBoth.done.map(({ state, why }) => [state, why])).toEqual([['undone', null], ['undone', null]]);
+    expect(rowCalled('Billing')).toBeDefined();
+    expect(found.threadsOf(rowCalled('Billing')!.id)).toContain('Studio:billing');
+    expect(found.threadsOf(rowCalled('Shop')!.id)).not.toContain('Studio:billing');
+  });
+
+  it('C2-2: refuses out-of-order Undo of created workstream or group after forward-move in and back out, while allowing Undo after undoing the move', async () => {
+    const shop = rowCalled('Shop')!;
+    const contoso = groupCalled('Contoso')!;
+    const printerRef = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!.ref;
+
+    // (a) Create empty workstream Oak -> move thread into Oak -> forward-move thread out to Shop -> Undo create Oak refused!
+    const createdWs = hand.carryOut({
+      do: 'new_workstream', things: [], to: { kind: 'group', id: contoso.id, name: contoso.name }, text: 'Oak', at: null, words: 'create Oak in Contoso',
+    });
+    const oak = rowCalled('Oak')!;
+    const moveIntoOak = hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'workstream', id: oak.id, name: oak.name }, text: '', at: null, words: 'move Printer to Oak',
+    });
+    const moveOutOfOak = hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name }, text: '', at: null, words: 'move Printer to Shop',
+    });
+    expect(hand.takeBack(createdWs[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(rowCalled('Oak')).toBeDefined();
+    // Undoing in reverse order (move out -> move in -> create) succeeds cleanly without any dangling workstream ID.
+    expect(hand.takeBack(moveOutOfOak[0].undo)).toBeNull();
+    expect(hand.takeBack(moveIntoOak[0].undo)).toBeNull();
+    expect(hand.takeBack(createdWs[0].undo)).toBeNull();
+    expect(rowCalled('Oak')).toBeUndefined();
+
+    // (b) Create empty group Cedar -> move Shop into Cedar -> forward-move Shop back to Contoso -> Undo create Cedar refused!
+    const createdGroup = hand.carryOut({ do: 'new_group', things: [], to: null, text: 'Cedar', at: null, words: 'create group Cedar' });
+    const cedar = groupCalled('Cedar')!;
+    const moveIntoCedar = hand.carryOut({
+      do: 'move_workstream', things: [{ kind: 'workstream', id: shop.id, name: shop.name }],
+      to: { kind: 'group', id: cedar.id, name: cedar.name }, text: '', at: null, words: 'move Shop to Cedar',
+    });
+    const moveOutOfCedar = hand.carryOut({
+      do: 'move_workstream', things: [{ kind: 'workstream', id: shop.id, name: shop.name }],
+      to: { kind: 'group', id: contoso.id, name: contoso.name }, text: '', at: null, words: 'move Shop to Contoso',
+    });
+    expect(hand.takeBack(createdGroup[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(groupCalled('Cedar')).toBeDefined();
+    // Undoing in reverse order (move back -> move in -> create group) succeeds cleanly.
+    expect(hand.takeBack(moveOutOfCedar[0].undo)).toBeNull();
+    expect(hand.takeBack(moveIntoCedar[0].undo)).toBeNull();
+    expect(hand.takeBack(createdGroup[0].undo)).toBeNull();
+    expect(groupCalled('Cedar')).toBeUndefined();
+  });
+
+  it('R1-1: allows independent out-of-order single-line Undo on shared-target moves, shared-group moves, sibling creates, and move + merge', async () => {
+    // (a) Shared-target move: undo done[0] BEFORE done[1].
+    let round = 0;
+    plan = ({ workstreams, more }) => {
+      round++;
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!;
+      const wShop = workstreams.find((w) => w.name === 'Shop')!;
+      if (round === 1) return { look: [wBilling.id] };
+      const detail = more[wBilling.id];
+      const threadId = detail.threads!.find((t) => t.title.includes('Billing'))!.id;
+      const taskId = detail.tasks!.find((t) => t.key === 'NW-31')!.id;
+      return {
+        changes: [change('move_into_workstream', [threadId, taskId], 'move the billing thread and NW-31 to Shop', { to: wShop.id })],
+      };
+    };
+    const movedTwo = await tell('Move the billing thread and NW-31 to Shop');
+    expect(movedTwo.done).toHaveLength(2);
+    await agent.undo({ answer: movedTwo.id, changes: [movedTwo.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === movedTwo.id)!.done[0])
+      .toMatchObject({ state: 'undone', why: null });
+    expect(found.threadsOf(rowCalled('Billing')!.id)).toContain('Studio:billing');
+    expect(found.detail(rowCalled('Shop')!.id).tasks.map((t) => t.issueKey)).toContain('NW-31');
+    await agent.undo({ answer: movedTwo.id, changes: [movedTwo.done[1].id] });
+    expect(found.detail(rowCalled('Shop')!.id).tasks.map((t) => t.issueKey)).not.toContain('NW-31');
+
+    // (b) Shared-group move: undo done[0] BEFORE done[1].
+    const northwindId = groupCalled('Northwind')!.id;
+    const contosoId = groupCalled('Contoso')!.id;
+    plan = ({ workstreams, groups }) => {
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!.id;
+      const wExports = workstreams.find((w) => w.name === 'Exports')!.id;
+      const gContoso = groups.find((g) => g.name === 'Contoso')!.id;
+      return {
+        changes: [change('move_workstream', [wBilling, wExports], 'move Billing and Exports to Contoso', { to: gContoso })],
+      };
+    };
+    const movedGroups = await tell('Move Billing and Exports to Contoso');
+    expect(movedGroups.done).toHaveLength(2);
+    await agent.undo({ answer: movedGroups.id, changes: [movedGroups.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === movedGroups.id)!.done[0])
+      .toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Billing')!.groupId).toBe(northwindId);
+    expect(rowCalled('Exports')!.groupId).toBe(contosoId);
+    await agent.undo({ answer: movedGroups.id, changes: [movedGroups.done[1].id] });
+    expect(rowCalled('Exports')!.groupId).toBe(northwindId);
+
+    // (c) Sibling workstream creates in one group: undo done[0] BEFORE done[1].
+    plan = ({ groups }) => {
+      const gContoso = groups.find((g) => g.name === 'Contoso')!.id;
+      return {
+        changes: [
+          change('new_workstream', [], 'create Oak in Contoso', { to: gContoso, text: 'Oak' }),
+          change('new_workstream', [], 'create Pine in Contoso', { to: gContoso, text: 'Pine' }),
+        ],
+      };
+    };
+    const siblings = await tell('Create Oak in Contoso and create Pine in Contoso');
+    expect(siblings.done).toHaveLength(2);
+    await agent.undo({ answer: siblings.id, changes: [siblings.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === siblings.id)!.done[0])
+      .toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Oak')).toBeUndefined();
+    expect(rowCalled('Pine')).toBeDefined();
+    await agent.undo({ answer: siblings.id, changes: [siblings.done[1].id] });
+    expect(rowCalled('Pine')).toBeUndefined();
+
+    // (d) Item move + unrelated merge on the same workstream: undo the earlier item move first, then undo the merge.
+    const billing = rowCalled('Billing')!;
+    const reports = rowCalled('Reports')!;
+    const printerRef = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!.ref;
+    const movedPrinter = hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'workstream', id: billing.id, name: billing.name }, text: '', at: null, words: 'move Printer to Billing',
+    });
+    const mergedReports = hand.carryOut({
+      do: 'merge_workstreams', things: [{ kind: 'workstream', id: reports.id, name: reports.name }],
+      to: { kind: 'workstream', id: billing.id, name: billing.name }, text: '', at: null, words: 'merge Reports into Billing',
+    });
+    expect(hand.takeBack(movedPrinter[0].undo)).toBeNull();
+    expect(found.threadsOf(billing.id)).not.toContain(printerRef);
+    expect(rowCalled('Reports')).toBeUndefined();
+    expect(hand.takeBack(mergedReports[0].undo)).toBeNull();
+    expect(rowCalled('Reports')).toBeDefined();
+
+    // (e) UI undo() bumps container refs so stale chat Undo of create stays blocked after a UI move + UI undo.
+    const oakCreated = hand.carryOut({
+      do: 'new_workstream', things: [], to: { kind: 'group', id: contosoId, name: 'Contoso' }, text: 'OakUI', at: null, words: 'create OakUI',
+    });
+    const oakUi = rowCalled('OakUI')!;
+    const movedInUi = found.moveThread(printerRef, { workstreamId: oakUi.id });
+    found.undo(movedInUi.undo!);
+    expect(hand.takeBack(oakCreated[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(rowCalled('OakUI')).toBeDefined();
+  });
+
+  it('R1-2: refuses move Undo when target, source, or merged source target is in a hidden group', () => {
+    const northwind = groupCalled('Northwind')!;
+    const contoso = groupCalled('Contoso')!;
+    const patient = rowCalled('Patient app')!;
+    const billing = rowCalled('Billing')!;
+    const shop = rowCalled('Shop')!;
+
+    // (a) Merged source in a hidden group: merge Patient app into Billing (Northwind), move patient-app to Shop (Contoso), hide Northwind.
+    found.merge(patient.id, billing.id);
+    const mergedRepo = rowCalled('Billing')!.places.find((p) => p.name === 'northwind/patient-app')!;
+    const movedMerged = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'place', id: mergedRepo.id, name: mergedRepo.name, within: billing.id }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move patient-app to Shop',
+    });
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedMerged[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    // Once Northwind is shown again, Undo succeeds cleanly.
+    found.changeGroup(northwind.id, { hidden: false });
+    expect(hand.takeBack(movedMerged[0].undo)).toBeNull();
+    expect(rowCalled('Billing')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    // (b) Target or automatic source in a hidden group: move Studio:billing from Billing (Northwind) to Shop (Contoso).
+    const movedThread = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: 'Studio:billing', name: 'Billing' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move billing thread to Shop',
+    });
+    found.changeGroup(contoso.id, { hidden: true });
+    expect(hand.takeBack(movedThread[0].undo)).toBe('The workstream it moved to is in a hidden group.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+
+    found.changeGroup(contoso.id, { hidden: false });
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedThread[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+  });
+
+  it('R1-3: does not mark merged on slices whose merge target is dismissed, and blocks revived group Undo after hide and show', () => {
+    // (a) Merge Billing (owning Studio:billing) into Exports, dismiss Exports as wrong (thread becomes loose),
+    //     move loose thread into Shop, forward-restore Exports -> Undo of loose move must NOT place thread into Exports.
+    const billing = rowCalled('Billing')!;
+    const exportsRow = rowCalled('Exports')!;
+    const shop = rowCalled('Shop')!;
+    found.merge(billing.id, exportsRow.id);
+    found.dismiss(exportsRow.id, { why: 'wrong' });
+    const movedLoose = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: 'Studio:billing', name: 'Billing' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move billing thread to Shop',
+    });
+    expect(movedLoose[0]).toMatchObject({ text: 'Moved to Shop' });
+    found.restore(exportsRow.id);
+    expect(hand.takeBack(movedLoose[0].undo)).toBe('The workstream it came from is no longer in the list.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+
+    // (b) Revive an empty auto-found group (Contoso), then hide and re-show it -> Undo of create group must be refused.
+    const contoso = groupCalled('Contoso')!;
+    const northwind = groupCalled('Northwind')!;
+    for (const ws of found.answer().workstreams.filter((w) => w.groupId === contoso.id)) {
+      found.change(ws.id, { groupId: northwind.id });
+    }
+    expect(groupCalled('Contoso')).toBeUndefined();
+    const revived = hand.carryOut({ do: 'new_group', things: [], to: null, text: 'Contoso', at: null, words: 'create group Contoso' });
+    expect(revived[0]).toMatchObject({ text: 'Created group', name: 'Contoso' });
+    found.changeGroup(contoso.id, { hidden: true });
+    found.changeGroup(contoso.id, { hidden: false });
+    expect(hand.takeBack(revived[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(groupCalled('Contoso')).toBeDefined();
+  });
+
+  it('R2F-1: refuses move and new_workstream Undo for loose threads, dismissed automatic sources, and cold-start loose moves when a group is hidden', async () => {
+    const personal = groupCalled('Personal')!;
+    const northwind = groupCalled('Northwind')!;
+    const billing = rowCalled('Billing')!;
+    const shop = rowCalled('Shop')!;
+    const printerRef = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!.ref;
+
+    // (a) Loose thread moved to Billing, then hide Personal -> Undo refused; show Personal -> Undo restores it to Personal.
+    const movedLoose = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: printerRef, name: 'Why is my printer offline?' }],
+      to: { kind: 'workstream', id: billing.id, name: billing.name },
+      text: '',
+      at: null,
+      words: 'move printer thread to Billing',
+    });
+    expect(found.threadsOf(billing.id)).toContain(printerRef);
+    found.changeGroup(personal.id, { hidden: true });
+    expect(hand.takeBack(movedLoose[0].undo)).toBe('The group it came from is hidden.');
+    expect(found.threadsOf(billing.id)).toContain(printerRef);
+
+    found.changeGroup(personal.id, { hidden: false });
+    expect(hand.takeBack(movedLoose[0].undo)).toBeNull();
+    expect(found.threadsOf(billing.id)).not.toContain(printerRef);
+    expect(JSON.stringify(hand.shows(new Marks().mark, { kind: 'group', id: personal.id }).open_group)).toContain('Why is my printer offline?');
+
+    // (a2) new_workstream with loose printerRef in Northwind, then hide Personal -> Undo refused; show Personal -> Undo succeeds.
+    const createdWithLoose = hand.carryOut({
+      do: 'new_workstream',
+      things: [{ kind: 'thread', id: printerRef, name: 'Why is my printer offline?' }],
+      to: { kind: 'group', id: northwind.id, name: northwind.name },
+      text: 'PrintFix',
+      at: null,
+      words: 'create PrintFix with printer thread',
+    });
+    expect(rowCalled('PrintFix')).toBeDefined();
+    found.changeGroup(personal.id, { hidden: true });
+    expect(hand.takeBack(createdWithLoose[0].undo)).toBe('The group it came from is hidden.');
+    expect(rowCalled('PrintFix')).toBeDefined();
+    found.changeGroup(personal.id, { hidden: false });
+    expect(hand.takeBack(createdWithLoose[0].undo)).toBeNull();
+    expect(rowCalled('PrintFix')).toBeUndefined();
+
+    // (b) Automatic thread moved out of Billing (Northwind) to Shop (Contoso), dismiss Billing as wrong, hide Northwind -> Undo refused.
+    const movedAuto = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: 'Studio:billing', name: 'Billing' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move billing thread to Shop',
+    });
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+    found.dismiss(billing.id, { why: 'wrong' });
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedAuto[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+
+    // Same when dismissed as out_of_date while Northwind is hidden.
+    found.changeGroup(northwind.id, { hidden: false });
+    found.restore(billing.id);
+    found.dismiss(billing.id, { why: 'out_of_date' });
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedAuto[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.threadsOf(shop.id)).toContain('Studio:billing');
+
+    found.changeGroup(northwind.id, { hidden: false });
+    found.restore(billing.id);
+    expect(hand.takeBack(movedAuto[0].undo)).toBeNull();
+    expect(found.threadsOf(shop.id)).not.toContain('Studio:billing');
+
+    // (c) Cold start (sight/list null): loose thread moved to Shop, hide Personal, restart(false) -> Undo fails closed until look().
+    const movedBeforeRestart = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: printerRef, name: 'Why is my printer offline?' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move printer thread to Shop',
+    });
+    found.changeGroup(personal.id, { hidden: true });
+    await restart(false);
+    expect(found.inspect().work).toBeNull();
+    expect(hand.takeBack(movedBeforeRestart[0].undo)).toBe('Still loading your work list. Try again in a moment.');
+    expect(found.inspect().kept.find(({ id }) => id === shop.id)?.given?.broughtThreads?.some(({ ref }) => ref === printerRef)).toBe(true);
+
+    await look();
+    expect(found.threadsOf(shop.id)).toContain(printerRef);
+    expect(hand.takeBack(movedBeforeRestart[0].undo)).toBe('The group it came from is hidden.');
+    found.changeGroup(personal.id, { hidden: false });
+    expect(hand.takeBack(movedBeforeRestart[0].undo)).toBeNull();
+    expect(found.threadsOf(shop.id)).not.toContain(printerRef);
+
+    // (d) Single task moved out of Billing (Northwind) to Shop, dismiss Billing as wrong, hide Northwind -> Undo refused.
+    const nw31 = [...found.inspect().work!.tasks.values()].find((t) => t.issue.issueKey === 'NW-31')!;
+    const movedTask = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'task', id: nw31.id, name: `${nw31.issue.issueKey} ${nw31.issue.title}` }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'move NW-31 to Shop',
+    });
+    expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).toContain('NW-31');
+    found.dismiss(billing.id, { why: 'wrong' });
+    found.changeGroup(northwind.id, { hidden: true });
+    expect(hand.takeBack(movedTask[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).toContain('NW-31');
+    found.changeGroup(northwind.id, { hidden: false });
+    found.restore(billing.id);
+    expect(hand.takeBack(movedTask[0].undo)).toBeNull();
+    expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).not.toContain('NW-31');
+  });
+
+  it('R2F-2: isolates revived group ref counts by struct epoch so undoing pre-revival moves cannot mask post-revival activity', () => {
+    const northwind = groupCalled('Northwind')!;
+    const contoso = groupCalled('Contoso')!;
+    const billing = rowCalled('Billing')!;
+    const exportsRow = rowCalled('Exports')!;
+
+    // Pre-revival chat moves touching Contoso.
+    const e1 = hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: billing.id, name: billing.name }],
+      to: { kind: 'group', id: contoso.id, name: contoso.name },
+      text: '',
+      at: null,
+      words: 'move Billing to Contoso',
+    });
+    const e2 = hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: billing.id, name: billing.name }],
+      to: { kind: 'group', id: northwind.id, name: northwind.name },
+      text: '',
+      at: null,
+      words: 'move Billing to Northwind',
+    });
+
+    // Empty Contoso so it leaves the active group list, then revive it via chat new_group.
+    for (const ws of found.answer().workstreams.filter((w) => w.groupId === contoso.id)) {
+      found.change(ws.id, { groupId: northwind.id });
+    }
+    expect(groupCalled('Contoso')).toBeUndefined();
+    const revived = hand.carryOut({ do: 'new_group', things: [], to: null, text: 'Contoso', at: null, words: 'create group Contoso' });
+    expect(revived[0]).toMatchObject({ text: 'Created group', name: 'Contoso' });
+    expect(groupCalled('Contoso')).toBeDefined();
+
+    // Post-revival forward move into Contoso and forward move back out to Northwind.
+    const mIn = hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: exportsRow.id, name: exportsRow.name }],
+      to: { kind: 'group', id: contoso.id, name: contoso.name },
+      text: '',
+      at: null,
+      words: 'move Exports to Contoso',
+    });
+    const mOut = hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: exportsRow.id, name: exportsRow.name }],
+      to: { kind: 'group', id: northwind.id, name: northwind.name },
+      text: '',
+      at: null,
+      words: 'move Exports to Northwind',
+    });
+
+    // Undoing the two pre-revival moves must NOT decrement the revived epoch's ref count.
+    expect(hand.takeBack(e2[0].undo)).toBeNull();
+    expect(hand.takeBack(e1[0].undo)).toBeNull();
+    expect(hand.takeBack(revived[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(groupCalled('Contoso')).toBeDefined();
+
+    // Once the post-revival moves are undone, undoing the revived new_group succeeds cleanly.
+    expect(hand.takeBack(mOut[0].undo)).toBeNull();
+    expect(hand.takeBack(mIn[0].undo)).toBeNull();
+    expect(hand.takeBack(revived[0].undo)).toBeNull();
+    expect(groupCalled('Contoso')).toBeUndefined();
+  });
+
+  it('R3F-1: refuses multi-item new_workstream Undo when a loose thread in a moved repo would land in a hidden group', async () => {
+    const base = busy();
+    base.machines[0].threads.push(thread('pf', 'Why is wifi offline?', { id: 'wifi', group: 'Personal', made: 5 }));
+    await bootWith(source(base));
+
+    const personal = groupCalled('Personal')!;
+    const northwind = groupCalled('Northwind')!;
+    const billing = rowCalled('Billing')!;
+    const platform = billing.places.find((p) => p.name === 'northwind/platform')!;
+    expect(platform).toBeDefined();
+    expect(found.inspect().heads.get('Studio:wifi')).toBe(personal.id);
+
+    // Create Temp in Northwind with [place(northwind/platform), thread(Studio:wifi)] in that order.
+    const created = hand.carryOut({
+      do: 'new_workstream',
+      things: [
+        { kind: 'place', id: platform.id, name: platform.name, within: billing.id },
+        { kind: 'thread', id: 'Studio:wifi', name: 'Why is wifi offline?' },
+      ],
+      to: { kind: 'group', id: northwind.id, name: northwind.name },
+      text: 'Temp',
+      at: null,
+      words: 'create Temp with platform and Why is wifi offline?',
+    });
+    const temp = rowCalled('Temp')!;
+    expect(temp).toBeDefined();
+    expect(found.threadsOf(temp.id)).toContain('Studio:wifi');
+
+    // Hide Personal: undoing Temp removes both platform and Studio:wifi together, which would drop Studio:wifi into hidden Personal.
+    found.changeGroup(personal.id, { hidden: true });
+    expect(hand.takeBack(created[0].undo)).toBe('The group it came from is hidden.');
+    expect(rowCalled('Temp')).toBeDefined();
+    expect(found.threadsOf(rowCalled('Temp')!.id)).toContain('Studio:wifi');
+
+    // Showing Personal again lets Undo succeed and returns Why is wifi offline? to Personal.
+    found.changeGroup(personal.id, { hidden: false });
+    expect(hand.takeBack(created[0].undo)).toBeNull();
+    expect(rowCalled('Temp')).toBeUndefined();
+    expect(JSON.stringify(hand.shows(new Marks().mark, { kind: 'group', id: personal.id }).open_group)).toContain('Why is wifi offline?');
+  });
+
+  it('R3F-2: allows visible-to-visible task and partial-project Undo when a hidden workstream holds the whole project', async () => {
+    // (a) Task precedence (holdTasks): Billing links NW-5 while Data cleanup holds the whole Data cleanup project (4 open tasks so Billing does not swallow it).
+    const base = busy();
+    const billingThread = base.machines[0].threads.find((t) => t.id === 'billing')!;
+    billingThread.issues = [...billingThread.issues, { key: 'NW-5', title: 'NW-5' }];
+    const cleanupRow = base.board.find((b) => b.title === 'Data cleanup')!;
+    cleanupRow.issues = [
+      ...cleanupRow.issues,
+      { ...cleanupRow.issues[0], id: 'NW-6', issueKey: 'NW-6', title: 'Check archive' },
+      { ...cleanupRow.issues[0], id: 'NW-7', issueKey: 'NW-7', title: 'Clean old rows' },
+      { ...cleanupRow.issues[0], id: 'NW-8', issueKey: 'NW-8', title: 'Trim logs' },
+    ];
+    await bootWith(source(base));
+
+    const contoso = groupCalled('Contoso')!;
+    const billing = rowCalled('Billing')!;
+    const exportsRow = rowCalled('Exports')!;
+    const dataCleanup = rowCalled('Data cleanup')!;
+    expect(found.detail(billing.id).tasks.map((t) => t.issueKey)).toContain('NW-5');
+    expect(found.detail(dataCleanup.id).tasks.map((t) => t.issueKey)).not.toContain('NW-5');
+
+    // Move Data cleanup to Contoso and hide Contoso: NW-5 still belongs exclusively to visible Billing.
+    found.change(dataCleanup.id, { groupId: contoso.id });
+    found.changeGroup(contoso.id, { hidden: true });
+    const nw5 = [...found.inspect().work!.tasks.values()].find((t) => t.issue.issueKey === 'NW-5')!;
+    const movedTask = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'task', id: nw5.id, name: `${nw5.issue.issueKey} ${nw5.issue.title}` }],
+      to: { kind: 'workstream', id: exportsRow.id, name: exportsRow.name },
+      text: '',
+      at: null,
+      words: 'move NW-5 to Exports',
+    });
+    expect(found.detail(exportsRow.id).tasks.map((t) => t.issueKey)).toContain('NW-5');
+    expect(hand.takeBack(movedTask[0].undo)).toBeNull();
+    expect(found.detail(billing.id).tasks.map((t) => t.issueKey)).toContain('NW-5');
+
+    // (b) Partial-place exact-key precedence: Billing holds a named/area part of Platform while Shop (in hidden Contoso) holds whole Platform via context.
+    found.changeGroup(contoso.id, { hidden: false });
+    const shop = rowCalled('Shop')!;
+    found.change(shop.id, { context: 'Also tracks the Platform project.' });
+    const billingPlatformPart = rowCalled('Billing')!.places.find((p) => p.name === 'Platform' && p.part !== null)!;
+    expect(billingPlatformPart).toBeDefined();
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'Platform' && p.part === null)).toBe(true);
+    found.changeGroup(contoso.id, { hidden: true });
+
+    const movedPart = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'place', id: billingPlatformPart.id, name: billingPlatformPart.name, within: billing.id }],
+      to: { kind: 'workstream', id: exportsRow.id, name: exportsRow.name },
+      text: '',
+      at: null,
+      words: 'move Platform billing part to Exports',
+    });
+    expect(rowCalled('Exports')!.places.some((p) => p.id === billingPlatformPart.id)).toBe(true);
+    expect(hand.takeBack(movedPart[0].undo)).toBeNull();
+    expect(rowCalled('Billing')!.places.some((p) => p.id === billingPlatformPart.id)).toBe(true);
+  });
+
+  it('R3F-3: runs hidden-group checks when move.slices only restores non-exclusive ownPlaces on a shared repository', async () => {
+    const base = busy();
+    await bootWith(source(base));
+
+    const contoso = groupCalled('Contoso')!;
+    const patient = rowCalled('Patient app')!;
+    const exportsRow = rowCalled('Exports')!;
+
+    // Dismiss and restore Patient app so its kept state holds northwind/patient-app via given.own.places (not brought).
+    found.dismiss(patient.id, { why: 'out_of_date' });
+    found.restore(patient.id);
+    expect(found.inspect().kept.find(({ id }) => id === patient.id)?.given?.own?.places.some((p) => p.id.endsWith('northwind/patient-app'))).toBe(true);
+
+    // A later look finds another workstream in Contoso also working in northwind/patient-app.
+    base.machines[0].threads.push(thread('pa', 'Contoso / Patient mirror', { id: 'mirror', group: 'Contoso', made: 5 }));
+    await look();
+    const mirror = rowCalled('Patient mirror')!;
+    expect(mirror).toBeDefined();
+    expect(mirror.groupId).toBe(contoso.id);
+    expect(mirror.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    // Move northwind/patient-app to Exports (visible Northwind): slices captures only Patient app's ownPlaces.
+    const repo = rowCalled('Patient app')!.places.find((p) => p.name === 'northwind/patient-app')!;
+    const movedRepo = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'place', id: repo.id, name: repo.name, within: patient.id }],
+      to: { kind: 'workstream', id: exportsRow.id, name: exportsRow.name },
+      text: '',
+      at: null,
+      words: 'move patient-app to Exports',
+    });
+    expect(rowCalled('Exports')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    // Hide Contoso (hiding Patient mirror): undoing would return northwind/patient-app to hidden Patient mirror too -> must refuse!
+    found.changeGroup(contoso.id, { hidden: true });
+    expect(hand.takeBack(movedRepo[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(rowCalled('Exports')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+
+    // Showing Contoso again allows Undo to succeed.
+    found.changeGroup(contoso.id, { hidden: false });
+    expect(hand.takeBack(movedRepo[0].undo)).toBeNull();
+    expect(rowCalled('Patient app')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+  });
+
+  it('R4F-1: blocks Undo when hidden workstream context steals ownPlaces (Path A) or hidden group context hijacks a brought source workstream (Path B)', async () => {
+    // Path A: slice.ownPlaces on tracker project beaten by hidden workstream context.
+    const contoso = groupCalled('Contoso')!;
+    const dataCleanup = rowCalled('Data cleanup')!;
+    const exportsRow = rowCalled('Exports')!;
+    const shop = rowCalled('Shop')!;
+    const dcPlace = dataCleanup.places.find((p) => p.name === 'Data cleanup')!;
+    expect(dcPlace).toBeDefined();
+
+    // Dismiss and restore Data cleanup so it holds the Linear project via given.own.places.
+    found.dismiss(dataCleanup.id, { why: 'out_of_date' });
+    found.restore(dataCleanup.id);
+    expect(found.inspect().kept.find(({ id }) => id === dataCleanup.id)?.given?.own?.places.some((p) => p.id === dcPlace.id)).toBe(true);
+
+    // Move Data cleanup project to Exports, then add Shop context naming it while Contoso is visible, then hide Contoso.
+    const movedOwn = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'place', id: dcPlace.id, name: dcPlace.name, within: dataCleanup.id }],
+      to: { kind: 'workstream', id: exportsRow.id, name: exportsRow.name },
+      text: '',
+      at: null,
+      words: 'move Data cleanup to Exports',
+    });
+    expect(rowCalled('Exports')!.places.some((p) => p.id === dcPlace.id)).toBe(true);
+    found.change(shop.id, { context: 'Also owns the Data cleanup project.' });
+    found.changeGroup(contoso.id, { hidden: true });
+
+    // Undoing would drop Data cleanup from Exports and let hidden Shop's context steal it -> must refuse!
+    expect(hand.takeBack(movedOwn[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(rowCalled('Exports')!.places.some((p) => p.id === dcPlace.id)).toBe(true);
+
+    // Cold start before scan also fails closed for ownPlaces when a group is hidden.
+    await restart(false);
+    expect(hand.takeBack(movedOwn[0].undo)).toBe('Still loading your work list. Try again in a moment.');
+    await look();
+    found.changeGroup(contoso.id, { hidden: false });
+    found.change(shop.id, { context: null });
+    expect(hand.takeBack(movedOwn[0].undo)).toBeNull();
+    expect(rowCalled('Data cleanup')!.places.some((p) => p.id === dcPlace.id)).toBe(true);
+
+    // Path B: slice.brought returning a whole project to auto-found Billing while hidden Contoso group context names that project.
+    await bootWith(source(busy()));
+    const northwindB = groupCalled('Northwind')!;
+    const contosoB = groupCalled('Contoso')!;
+    const dcB = rowCalled('Data cleanup')!;
+    const billingB = rowCalled('Billing')!;
+    const dcPlaceB = dcB.places.find((p) => p.name === 'Data cleanup')!;
+
+    // First move Data cleanup into auto-found Billing (Billing.given?.group stays undefined).
+    found.move(dcPlaceB.id, { workstreamId: billingB.id });
+    expect(rowCalled('Billing')!.places.some((p) => p.id === dcPlaceB.id)).toBe(true);
+
+    // Create Temp in Northwind with Data cleanup (so move.slices holds Billing's brought slice, and Temp.given.group = northwindB.id).
+    const createdTemp = hand.carryOut({
+      do: 'new_workstream',
+      things: [{ kind: 'place', id: dcPlaceB.id, name: dcPlaceB.name, within: billingB.id }],
+      to: { kind: 'group', id: northwindB.id, name: northwindB.name },
+      text: 'Temp',
+      at: null,
+      words: 'create Temp with Data cleanup',
+    });
+    expect(rowCalled('Temp')!.places.some((p) => p.id === dcPlaceB.id)).toBe(true);
+
+    // Set Contoso group context naming Data cleanup while Contoso is visible, then hide Contoso.
+    found.changeGroup(contosoB.id, { context: 'Owns the Data cleanup project.' });
+    found.changeGroup(contosoB.id, { hidden: true });
+
+    // Undoing Temp would restore Data cleanup to auto-found Billing and pull Billing into hidden Contoso -> must refuse!
+    expect(hand.takeBack(createdTemp[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(rowCalled('Temp')).toBeDefined();
+    expect(rowCalled('Billing')!.groupId).toBe(northwindB.id);
+
+    // Cold start before scan also fails closed when a whole-place brought move reverts while a hidden group has context.
+    await restart(false);
+    expect(hand.takeBack(createdTemp[0].undo)).toBe('Still loading your work list. Try again in a moment.');
+    await look();
+    found.changeGroup(contosoB.id, { hidden: false });
+    found.changeGroup(contosoB.id, { context: null });
+    expect(hand.takeBack(createdTemp[0].undo)).toBeNull();
+    expect(rowCalled('Temp')).toBeUndefined();
+    expect(rowCalled('Billing')!.groupId).toBe(northwindB.id);
+    expect(rowCalled('Billing')!.places.some((p) => p.id === dcPlaceB.id)).toBe(true);
+  });
+
+  it('R4F-2: refuses partial-place Undo when exactRows is empty and a matching task would land in a hidden chosen holder', async () => {
+    const base = busy();
+    const patientThread = base.machines[0].threads.find((t) => t.id === 'patient')!;
+    // Link NW-32 (claimed by Billing's start:billing) plus NW-37 (no start: match) so Patient app keeps Platform#chosen.
+    patientThread.issues = [...patientThread.issues, { key: 'NW-32', title: 'NW-32' }, { key: 'NW-37', title: 'NW-37' }];
+    await bootWith(source(base));
+
+    const contoso = groupCalled('Contoso')!;
+    const billing = rowCalled('Billing')!;
+    const exportsRow = rowCalled('Exports')!;
+    const patient = rowCalled('Patient app')!;
+    const billingPlatformPart = billing.places.find((p) => p.name === 'Platform' && p.part !== null)!;
+    expect(billingPlatformPart).toBeDefined();
+    expect(found.detail(billing.id).tasks.map((t) => t.issueKey)).toContain('NW-32');
+    expect(found.detail(patient.id).tasks.map((t) => t.issueKey)).toContain('NW-37');
+    expect(found.detail(patient.id).tasks.map((t) => t.issueKey)).not.toContain('NW-32');
+
+    // Move Patient app (which holds Platform#chosen for NW-32 & NW-37) to Contoso.
+    found.change(patient.id, { groupId: contoso.id });
+
+    // Move Platform#start:billing from Billing to Exports, dismiss Billing as wrong (visible Northwind), then hide Contoso.
+    const movedPart = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'place', id: billingPlatformPart.id, name: billingPlatformPart.name, within: billing.id }],
+      to: { kind: 'workstream', id: exportsRow.id, name: exportsRow.name },
+      text: '',
+      at: null,
+      words: 'move Platform billing part to Exports',
+    });
+    expect(found.detail(exportsRow.id).tasks.map((t) => t.issueKey)).toContain('NW-32');
+    found.dismiss(billing.id, { why: 'wrong' });
+    found.changeGroup(contoso.id, { hidden: true });
+
+    // Undoing would leave exactRows empty and drop NW-32 into hidden Patient app's chosen share -> must refuse!
+    expect(hand.takeBack(movedPart[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.detail(exportsRow.id).tasks.map((t) => t.issueKey)).toContain('NW-32');
+
+    // Once Contoso is shown again, Undo succeeds and NW-32 lands in Patient app.
+    found.changeGroup(contoso.id, { hidden: false });
+    expect(hand.takeBack(movedPart[0].undo)).toBeNull();
+    expect(found.detail(patient.id).tasks.map((t) => t.issueKey)).toContain('NW-32');
   });
 });

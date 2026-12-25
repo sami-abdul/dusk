@@ -23,7 +23,7 @@ import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { MachineAway, useMachineAway } from '@/components/environments/MachineAway';
 import {
-  answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf, type CameAs,
+  answeredElsewhere, hasReadOutbound, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf, type CameAs,
 } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
@@ -229,6 +229,8 @@ export interface CardDetailProps {
   keysEnabled: boolean;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onOpenHealth: () => void;
+  /** Opens the choice of a plan for tidying. */
+  onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
@@ -266,6 +268,7 @@ export function CardDetail({
   keysEnabled,
   onSnapshot,
   onOpenHealth,
+  onOpenTidyingPlan,
   onBusyChange,
   onBack,
   came = null,
@@ -347,11 +350,12 @@ export function CardDetail({
   const onItsWay = mine.some((one) => !isHeld(one, mine));
   // ── Tracker triage rows ride under the ask ──
   const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
+  const these = linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this';
   const files = (getStagedCardAttachments(card.id)?.files.length ?? 0) > 0;
   const suggested = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
   /** The words that start an agent, from the press until T3 has them. More words then go to the same agent. */
   const starting = mine.find(({ request, stopped }) => !stopped && request.to === 'reply' && request.options.start);
-  const agentStart = starting ? null : suggested;
+  const agentStart = starting && !suggested?.isRead ? null : suggested;
   const outbox = useOutbox(asked, decision, {
     card, start: agentStart?.start ?? undefined, machine: agentStart?.elsewhere,
     tasks: asksNothing(card) && linkedTrackers.length ? linkedTrackers.map(({ id }) => id) : undefined,
@@ -390,7 +394,7 @@ export function CardDetail({
     shown: ask,
     decision,
     send: outbox.send,
-    problem: starting ? null : agentStart?.problem,
+    problem: starting && !suggested?.isRead ? null : agentStart?.problem,
     startIsNews: agentStart?.isNews,
     includeAskContext: Boolean(card.threadId) && !asksNothing(card) && needsReplyContext(
       asked,
@@ -462,16 +466,27 @@ export function CardDetail({
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
   };
-  const isDraftCard = card.kind === 'outbound_draft';
+  const elsewhere = answeredElsewhere(asked, decision.dirty);
+  const showDecisions = !elsewhere && listsDecisions(asked);
+  const broughtOnCard = showDecisions && hasReadOutbound(ask);
+  const isDraftCard = card.kind === 'outbound_draft' && !broughtOnCard;
   /**
    * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
-   * machine's card, those of a message with several, and one that is cut off. Null for the one draft of any other card,
-   * which has a bubble and a bar.
+   * machine's card, those of a message with several, one that is cut off, or any remaining drafts of a card whose reading
+   * brings only some of them. Null for the one draft of any other card, which has a bubble and a bar.
    */
   const listed = useMemo(
-    () => (isDraftCard && (source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft))
-      ? (open ? draftsOfCard(card, snapshot.comms) : []) : null),
-    [isDraftCard, source, open, card, originalDraft, snapshot.comms]
+    () => {
+      if (card.kind !== 'outbound_draft') return null;
+      if (broughtOnCard) {
+        const remaining = open ? draftsOfCard(ask, snapshot.comms, { excludeBrought: true }) : [];
+        return remaining.length > 0 ? remaining : null;
+      }
+      return source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft)
+        ? (open ? draftsOfCard(card, snapshot.comms, { excludeBrought: false }) : [])
+        : null;
+    },
+    [broughtOnCard, source, open, card, ask, originalDraft, snapshot.comms]
   );
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
@@ -509,9 +524,6 @@ export function CardDetail({
       setDraftState({ text: originalDraft, sourceChanged: false });
     }
   }, [draftStorageKey, originalDraftHash, originalDraft]);
-
-  const elsewhere = answeredElsewhere(asked, decision.dirty);
-  const showDecisions = !elsewhere && listsDecisions(asked);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
   const [askFull, setAskFull] = useState<{ id: string; words: string; text: string } | null>(null);
@@ -552,17 +564,23 @@ export function CardDetail({
   const firstOnItsWay = starting !== undefined && starting.id === request?.press;
   const chat = useMemo(() => {
     const messages = timeline.messages.filter((message) => message.id !== answerId);
+    const shownDrafts = [
+      ...(listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : []),
+      ...(broughtOnCard
+        ? ask.items.flatMap((item) => item.reading?.brings.filter((b) => b.what === 'message').map((b) => b.text) ?? [])
+        : []),
+    ];
     const talk = asksNothing(card) ? messages.map(toChatMessage) : buildCardChat(asked, messages, {
       askFullText,
       draftText: isDraftCard && !listed ? draftText : null,
-      shownDrafts: listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
+      shownDrafts,
       linked,
       listed: showDecisions ? asked.items : [],
       inT3,
       from: card.threadId ? undefined : cardSource(card),
     });
     return request || asksNothing(card) ? withCard(card, talk, !firstOnItsWay && (messages.length === 0 || earlier === 'none')) : talk;
-  }, [card, asked, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]);
+  }, [card, asked, ask, broughtOnCard, request, timeline.messages, earlier, firstOnItsWay, answerId, askFullText, isDraftCard, listed, draftText, originalDraft, linked, showDecisions, inT3]);
   const shownMessages = useMemo(
     () => (request ? [...timeline.messages, { id: request.messageId }] : timeline.messages),
     [request, timeline.messages]
@@ -928,12 +946,12 @@ export function CardDetail({
       className="self-start"
     />
   );
-  const draftBar = open && isDraftCard && (listed ? listed.length > 0 && (
+  const draftBar = open && (listed ? listed.length > 0 && (
     <div className="flex flex-col gap-3">
-      <CardDrafts card={card} comms={snapshot.comms} people={snapshot.people} offline={!online} replying={onItsWay}
-        stamp={snapshot.syncedAt} onSnapshot={onSnapshot} />
+      <CardDrafts card={broughtOnCard ? ask : card} comms={snapshot.comms} people={snapshot.people} offline={!online} replying={onItsWay}
+        stamp={snapshot.syncedAt} onSnapshot={onSnapshot} excludeBrought={broughtOnCard} />
     </div>
-  ) : (
+  ) : isDraftCard && (
     <div className="shrink-0">
       <DraftConfirmBar
         key={cardDraftConfirmKey}
@@ -1420,6 +1438,7 @@ export function CardDetail({
             card={asked}
             shown={shownMessages}
             onSent={onSent}
+            readsFirst={snapshot.readsCardWords === true}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
             onEdit={open && !answeredElsewhere(asked, true) ? edit : undefined}
           />
@@ -1672,6 +1691,7 @@ export function CardDetail({
               providerCatalog={providerCatalog}
               onRefreshCatalog={onRefreshCatalog}
               onOpenHealth={onOpenHealth}
+              onPickPlan={onOpenTidyingPlan}
               placeholder={
                 !open
                   ? over ? 'This card is closed' : undefined
@@ -1681,10 +1701,11 @@ export function CardDetail({
                       ? 'Add a note, or answer in your own words'
                       : startsAgain
                         ? 'A reply starts the agent again'
-                        : starting
+                        // Nobody knows yet whether words that a plan reads first go to one.
+                        : starting && !suggested?.isRead
                           ? 'Write more to the agent'
-                          : agentStart
-                            ? `Tell an agent what to do with ${linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this'}`
+                          : suggested
+                            ? suggested.isRead ? `Say what to do with ${these}, such as “defer until Monday”` : `Tell an agent what to do with ${these}`
                             : undefined
               }
             />
