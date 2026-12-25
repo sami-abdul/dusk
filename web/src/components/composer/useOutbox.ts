@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { askTextHash, offeredWords } from '@dusk/shared';
+import { groupOf } from '@dusk/shared/groups';
 import {
   numbersOf,
   parseStoredDraft,
@@ -54,12 +55,14 @@ export interface CardOutboxBadge {
   count: number;
 }
 
+/** The questions of a card that the rules found. What only a plan found is read anew any time. */
+const ownItems = ({ items }: Pick<InboxCard, 'items'>) => (items ?? []).filter((item) => typeof item?.ask === 'string' && item.after === undefined);
+
 /** The questions and defaults that a plain reply is for, so the server can tell whether they are still the same. */
-export function buildExpectedReplyItems({ items }: Pick<InboxCard, 'items'>): ExpectedReplyItem[] | undefined {
-  const expected = (items ?? [])
-    .filter((item) => typeof item?.ask === 'string')
-    .map(({ ask, context, defaultAction, deadlinePkt }) => ({
-      ask, context: context ?? null, defaultAction: defaultAction ?? '', deadlinePkt: deadlinePkt ?? null,
+export function buildExpectedReplyItems(card: Pick<InboxCard, 'items'>): ExpectedReplyItem[] | undefined {
+  const expected = ownItems(card)
+    .map(({ ask, context, defaultAction, deadlinePkt, mark }) => ({
+      ask, context: context ?? null, defaultAction: defaultAction ?? '', deadlinePkt: deadlinePkt ?? null, ...(mark && { mark }),
     }));
   return expected.length > 0 ? expected : undefined;
 }
@@ -171,14 +174,16 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
     const about = { expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), lane, attachments };
     const { start, tasks } = on;
     const askCardId = on.card.request?.ask?.id;
+    const group = groupOf(on.card);
     keepMessage({
       cardId: card.id,
       ...(askCardId && { askCardId }),
       title: cardToastRef(on.card).cardTitle ?? '',
+      ...(group && { group }),
       machine: start ? on.machine ?? null : source?.environmentName ?? null,
       ask: askOf(card),
       text: outgoingText,
-      draft: storedDraft(decision.draft, card.items),
+      draft: storedDraft(decision.draft, card.items, undefined, undefined, group),
       request: isFinishedCard(card.id) && card.askMessageId
         ? { to: 'finished', piece: card.askMessageId, message: text || FILES_ONLY_MESSAGE, options: about }
         : decisions.length > 0 ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
@@ -187,8 +192,8 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
             message: text || FILES_ONLY_MESSAGE,
             options: {
               ...about,
-              ...(card.items.length > 0 && card.items.every((it) => Boolean(it.sourceHash))
-                ? { expectedItemHashes: card.items.map((it) => it.sourceHash!) }
+              ...(ownItems(card).length > 0 && ownItems(card).every((it) => Boolean(it.sourceHash))
+                ? { expectedItemHashes: ownItems(card).map((it) => it.mark ?? it.sourceHash!) }
                 : { expectedItems: buildExpectedReplyItems(card) }),
               // The server leaves the card open for a question back, and while several questions wait.
               markDone: card.kind !== 'outbound_draft',

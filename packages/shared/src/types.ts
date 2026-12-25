@@ -71,6 +71,8 @@ export interface WorkspaceDefinition extends WorkspaceSummary {
 
 export interface NeedsOperatorItem {
   itemNumber?: number;
+  /** Another item has the same number, so an answer names this one by its words too. Of an item that was read, `reading` says it. */
+  sharesNumber?: true;
   ask: string;
   context?: string | null;
   /** What stands among the closing lines and belongs to none of the asks, such as a link to the work. It says nothing about this one. */
@@ -95,6 +97,13 @@ export interface NeedsOperatorItem {
   needed?: Needed | null;
   /** What the picked plan read of this item. Only on a card with `askReading`. */
   reading?: AskItem;
+  /** What its answer is kept by, on an item that shows the words of a plan. It stays the same when another reading words it anew. */
+  mark?: string;
+  /**
+   * Only the plan found it. It stands behind the item with this index in the message, or before all of them with -1, and behind
+   * all items of the rules in `items`, so that these keep their places.
+   */
+  after?: number;
   /** Hash of the raw stored item when display fields were cleaned of masked links. */
   sourceHash?: string;
   /**
@@ -309,6 +318,8 @@ export interface CommsMessage {
   speaksTo?: 'you' | 'others';
   /** Standing emoji reactions on this message, oldest first. Taken-back reactions are omitted. */
   reactions?: CommsReaction[];
+  /** For email messages: whether the person is a direct recipient (`to`) or only in copy (`cc`), computed locally without storing addresses. */
+  recipientRole?: 'to' | 'cc';
 }
 
 /**

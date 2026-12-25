@@ -43,6 +43,8 @@ export interface Writing {
 }
 
 const writings = new Map<string, Writing>();
+/** One for each recording whose words have not arrived where they were spoken. */
+const spoken = new Set<{ place: string }>();
 /** The recordings that run right now, each with the place that somebody speaks at. */
 const running = new Set<{ place: string }>();
 const readers = new Set<() => void>();
@@ -62,12 +64,11 @@ export function speaksAt(place: string): () => void {
   running.add(one);
   tell();
   return () => {
-    running.delete(one);
-    tell();
+    if (running.delete(one)) tell();
   };
 }
 
-const subscribe = (reader: () => void) => {
+export const subscribeDictation = (reader: () => void): (() => void) => {
   readers.add(reader);
   return () => { readers.delete(reader); };
 };
@@ -75,13 +76,28 @@ const subscribe = (reader: () => void) => {
 /** What is being written down for a place, such as a card. */
 export function useWriting(place: string): Writing | null {
   const read = () => writings.get(place) ?? null;
-  return useSyncExternalStore(subscribe, read, read);
+  return useSyncExternalStore(subscribeDictation, read, read);
+}
+
+/** Says that somebody speaks in a place. The function it returns says that the words are there, or that there are none. */
+export function noteSpeaking(place: string): () => void {
+  const one = { place };
+  spoken.add(one);
+  tell();
+  return () => { if (spoken.delete(one)) tell(); };
+}
+
+/** Whether words for a place are still to come. */
+export const awaitsWords = (place: string): boolean => [...spoken].some((one) => one.place === place);
+export function useAwaitsWords(place: string): boolean {
+  const read = () => awaitsWords(place);
+  return useSyncExternalStore(subscribeDictation, read, read);
 }
 
 /** Whether words that somebody speaks at a place are still to come: they are being recorded or written down. */
 export function useWordsToCome(place: string): boolean {
   const read = () => writings.has(place) || [...running].some((one) => one.place === place);
-  return useSyncExternalStore(subscribe, read, read);
+  return useSyncExternalStore(subscribeDictation, read, read);
 }
 
 /**
@@ -97,12 +113,16 @@ export async function writeDown(recording: Blob, place: string): Promise<string 
     if (isHere()) put(place, null);
   };
   const say = (waits: boolean) => { if (isHere() && writings.get(place)?.waits !== waits) put(place, { waits, discard }); };
+  // Whoever waits for the words hears of it at once, and not after the pause between two tries.
+  const thrownAway = new Promise<null>((done) => stopped.signal.addEventListener('abort', () => done(null)));
   put(place, { waits: false, discard });
   try {
-    return await sendUntilWritten(recording, stopped.signal, say);
-  } catch (error) {
-    if (stopped.signal.aborted) return null;
-    throw error;
+    // Discard resolves the race at once; swallow the abort rejection that follows from the in-flight request.
+    const written = sendUntilWritten(recording, stopped.signal, say).catch((error) => {
+      if (stopped.signal.aborted) return null;
+      throw error;
+    });
+    return await Promise.race([thrownAway, written]);
   } finally {
     if (isHere()) put(place, null);
   }

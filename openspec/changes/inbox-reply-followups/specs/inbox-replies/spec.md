@@ -19,6 +19,14 @@ Text a person typed for an Inbox card SHALL be either in that card's reply box o
 - **WHEN** the same card is open in two windows and the person types or sends in one
 - **THEN** the other shows the same text in the box and the same messages with the same lines
 
+#### Scenario: A phone puts Dusk away
+- **WHEN** a person types half an answer, the phone closes Dusk, and they open it again
+- **THEN** the card has the half answer in its box
+
+#### Scenario: Two windows that know different asks
+- **WHEN** one window shows a newer ask of a card than another, and the person types in it
+- **THEN** the other shows that text with the line that the ask changed, and writes over none of it
+
 #### Scenario: Edit of a message with others behind it
 - **WHEN** three messages for one ask wait, and the person presses Edit on the second
 - **THEN** the words of the second and the third are in the box in that order, next to what was typed there since, and only the first goes out by itself
@@ -154,11 +162,47 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **THEN** the message waits under the conversation, and the question still offers its choices
 
 ### Requirement: Text Of A Closed Card Is Kept
-When a card closes while it holds unsent text, the text SHALL move to the box of the same thread's next open ask, with the line that the ask changed. Without one, it SHALL show in the Inbox under "Not sent" with the thread's title, Copy and Delete. A card that is open on screen with text in its box SHALL stay on screen when it closes, and say that it is closed. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
+When a card closes because the agent asked something newer in its thread, what waits on it SHALL go to the card of that newer ask: the text joins what stands in its box, with the line that the ask changed, and files, the lane and messages that stopped go with it. A card on screen SHALL be followed by that newer one, where a person who is typing goes on typing. Without such an ask, what waits on a closed card SHALL show in the Inbox under "Not sent", with the thread's title, Copy, and Delete with Undo, also when Dusk no longer has the card. When something came in there while the list was not on screen, the list SHALL come back at its top. A card on screen whose text has nowhere to go SHALL stay there when it closes, and say that it is closed and that the text was not sent, unless the person put the card away. Send SHALL do nothing for a second and a half on a card that came on screen because the one before it closed by itself. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
 
 #### Scenario: The ask is answered elsewhere while the person types
 - **WHEN** a person is typing on a card and the ask is answered in T3
-- **THEN** the card stays on screen with the text and the line that the ask is closed, and no key press reaches another card
+- **THEN** the card stays on screen with the text, the line that the ask is closed and Copy, and no key press reaches another card
+
+#### Scenario: The agent asks something newer while the person types
+- **WHEN** a person is typing on a card, on a computer or a phone, and the agent asks something newer in that thread
+- **THEN** the page shows the newer ask with the text in its box, the line that the ask changed and the caret where it was, and the next letters go there
+
+#### Scenario: Text in both boxes
+- **WHEN** a card closes for a newer ask whose box already holds text, in one window or in two at once
+- **THEN** that box holds its own text with the other below it, once
+
+#### Scenario: A refused answer on a card that closed
+- **WHEN** a message waits for a machine, the agent there asks something newer, and the message is refused
+- **THEN** it stands under the conversation of the newer ask with Edit and Remove, and does not go out by itself
+
+#### Scenario: The card closes while the person speaks
+- **WHEN** a person dictates on a card and the agent asks something newer in that thread
+- **THEN** the card stays on screen until the words are written down, and then all of the text goes to the newer ask
+
+#### Scenario: Done with text in the box
+- **WHEN** a person typed something on a card and presses Done without sending it
+- **THEN** the next card opens, a notice says that the text is kept, and it stands under "Not sent" with a way to the closed card
+
+#### Scenario: Back to a list that was scrolled down
+- **WHEN** a person opened a card far down the list, typed something there, and goes back to the list after the card closed
+- **THEN** the list is at its top with "Not sent" in sight, and after that it stands again where the person leaves it
+
+#### Scenario: A card that Dusk no longer has
+- **WHEN** text waits on a closed card, and that card is deleted because it is a month old
+- **THEN** the text stands under "Not sent" with the title that the card had
+
+#### Scenario: Delete by mistake
+- **WHEN** a person presses Delete under "Not sent" and then Undo
+- **THEN** the text, the files and the messages that stopped are back
+
+#### Scenario: Send as another card takes the place
+- **WHEN** the open card is answered in T3 in the moment before a person presses Send, and the next card is on screen with text in its box
+- **THEN** nothing is sent, and a notice says that this is another card now
 
 #### Scenario: Done while a message waits for its machine
 - **WHEN** the person presses Done on a card whose answer waits for a machine that is away

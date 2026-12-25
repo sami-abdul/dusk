@@ -1,6 +1,7 @@
 import type { InboxCard, NeededItem, NeedsOperatorItem } from '@dusk/shared/types';
 import { itemsOf } from '../answers/question.js';
 import { extractDecisionProgress } from '../services/decisions.js';
+import { allItems, asksOf } from './laid.js';
 import type { ReadAsk, SettlingWords } from './reading.js';
 import { loose, plainWords } from './words.js';
 
@@ -9,24 +10,19 @@ import { loose, plainWords } from './words.js';
 export interface CardOutcome {
   /**
    * Nothing of it waits any more. `by` are the last words that settled something of it. Without any the agent asked again, and a
-   * newer card of its thread has that, or else it never asked for anything.
+   * newer card of its thread has that, or all that is left has an answer, or else it never asked for anything.
    */
-  closes: { by: SettlingWords | null; isAskedAgain: boolean } | null;
+  closes: { by: SettlingWords | null; isAskedAgain: boolean; isAnswered: boolean } | null;
   /** Items that later words settled, by their index, while others still wait. */
   folds: { index: number; by: SettlingWords }[];
   /** When each item is needed that no words settled, by its index. */
   needed: Record<string, NeededItem>;
+  /** Items that wait now, though the rules found a time for them: by the index, the mark. */
+  undated: Record<string, string>;
   needsYou: boolean;
 }
 
 type ReadCard = Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'summary' | 'recommendedDefault' | 'metadata' | 'reopenedAt'> & Partial<Pick<InboxCard, 'dueAt' | 'defaultDeadlinePkt'>>;
-
-/** The asks of a card as the question gives them to the plan. One without items asks what its summary says. */
-export function asksOf(card: ReadCard): NeedsOperatorItem[] {
-  if (card.items.length) return card.items;
-  const action = card.recommendedDefault ?? '';
-  return [{ ask: card.summary, defaultAction: action, hasDefault: Boolean(action), reversible: false, deadlinePkt: card.defaultDeadlinePkt ?? null, deadlineAt: card.dueAt ?? null }];
-}
 
 /** Whether these words were written after what the person did to the item last. */
 const isAfter = (words: SettlingWords, revision: string | undefined) => !revision || Date.parse(words.at ?? '') > Date.parse(revision);
@@ -57,10 +53,11 @@ function shows(card: OtherCard | null, quote: string): card is OtherCard {
   });
 }
 
-/** `reading` was made with `asksOf` the same card. */
+/** `reading` is by the places of the items of this card, as `lay` gives it. */
 export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => true, isPutOff = () => false, isKept = false, givesDay = () => true, cardOf = () => null }: Around = {}): CardOutcome {
   const progress = extractDecisionProgress(card);
   const asks = itemsOf(card);
+  const hasItems = allItems(card).length > 0;
   const isOpen = (index: number) => !progress.items[index];
   // Pressed "Not now", moved, or said so in their own words.
   const isMoved = (index: number) => Boolean(progress.moved?.[index] || progress.held?.[index]) || isPutOff(asks[index].mark);
@@ -75,8 +72,8 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
     reading.ofRules[index].every((place) => waitsStill(newerCard(place)) && shows(newerCard(place), reading.items[place].reading!.quote));
   const again = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && isAskedAgain(index));
   const waits = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && !again.some((one) => one.index === index));
-  // What the plan alone found waits too. This card does not show it, so it stays as it is, unless the message has a card of its
-  // own: one that waits stays for it, and on one that is over somebody dealt with it where that showed it.
+  // What the plan alone found in a later message waits too. This card does not show it, so it stays as it is, unless that message has a
+  // card of its own: one that waits stays for it, and on one that is over somebody dealt with it where that showed it.
   const isElsewhere = (place: number) => waitsStill(newerCard(place)) || shows(newerCard(place), reading.items[place].reading!.quote);
   const others = reading.items.filter((_, place) => !reading.ofRules.some((places) => places.includes(place)) && !isElsewhere(place));
   const partsOf = (index: number) => reading.ofRules[index].map((place) => reading.items[place]);
@@ -84,20 +81,26 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
   const words = over.flatMap(({ settledBy }) => settledBy ?? []).sort((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? ''));
   // A run that failed is news also when it asks for nothing.
   const mayClose = !isKept && (card.kind !== 'failed_run' || words.length === over.length);
-  const closes = mayClose && over.length + again.length > 0 && !waits.length && !others.length ? { by: words.at(-1) ?? null, isAskedAgain: again.length > 0 } : null;
+  // With an answer to all that is left, such as when the reading took back the last open item. Who opened that again wants to see it.
+  const isAnswered = !over.length && !again.length && !waits.length;
+  const closes = mayClose && !waits.length && !others.length && !(isAnswered && card.reopenedAt)
+    ? { by: words.at(-1) ?? null, isAskedAgain: again.length > 0, isAnswered } : null;
   const needed: CardOutcome['needed'] = {};
-  for (const { index, mark } of card.items.length ? asks : []) {
+  const undated: CardOutcome['undated'] = {};
+  const filed = hasItems ? allItems(card) : asksOf(card);
+  for (const { index, mark } of asks) {
     const parts = partsOf(index);
     // A day that the person gave something else, or took back, is none here. The one that the rules found stays then.
     const hasDay = ({ needed }: NeedsOperatorItem) => Boolean(needed && (needed.saidBy === 'agent' || !needed.messageId || givesDay(mark, needed.messageId)));
-    // While a part of it has no day, it waits now.
     const [first] = parts.every(hasDay) ? [...parts].sort((a, b) => dueOf(a) - dueOf(b)) : [];
     if (first) needed[index] = { ...first.needed!, itemHash: mark, deadlinePkt: first.deadlinePkt, deadlineAt: first.deadlineAt ?? null };
+    // While a part of it has no day, it waits now. A time of the rules that counts for a part is the one that it was filed with.
+    else if (parts.length && (filed[index].deadlineAt || filed[index].deadlinePkt) && parts.every((part) => hasDay(part) || !(part.needed || part.deadlineAt))) undated[index] = mark;
   }
   return {
-    closes, needed,
+    closes, needed, undated,
     needsYou: card.kind === 'failed_run' || !others.every(isOffer) || waits.some(({ index }) => !partsOf(index).length || !partsOf(index).every(isOffer)),
-    folds: closes || !(waits.length || isKept) || !card.items.length ? [] : over.flatMap(({ rule, settledBy }) => (settledBy ? [{ index: rule, by: settledBy }] : [])),
+    folds: closes || !(waits.length || isKept) || !hasItems ? [] : over.flatMap(({ rule, settledBy }) => (settledBy ? [{ index: rule, by: settledBy }] : [])),
   };
 }
 

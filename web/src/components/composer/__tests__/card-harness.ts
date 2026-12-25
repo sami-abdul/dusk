@@ -2,8 +2,9 @@ import { vi } from 'vitest';
 import type { InboxCard } from '@/lib/types';
 
 // The web suite runs under Node with no DOM. The hooks run on a React root with no host
-// children, the way the onboarding harness does it, and session storage is a plain map that
-// outlives a "reload" (vi.resetModules), as the browser's does.
+// children, the way the onboarding harness does it, and the browser's storage is a plain map that
+// outlives a "reload" (vi.resetModules), as the browser's does. A second `loadPage` after
+// `vi.resetModules` is a second window, which hears of a change by a `storage` event.
 
 export const t3Id = (name: string, length = 388) => {
   let id = `native-item:msg_${name}%3Atext%3A0`;
@@ -11,7 +12,7 @@ export const t3Id = (name: string, length = 388) => {
   return id;
 };
 
-function storage() {
+function storage(told: (key: string) => void = () => {}) {
   const entries = new Map<string, string>();
   return {
     entries,
@@ -20,24 +21,27 @@ function storage() {
     },
     key: (i: number) => [...entries.keys()][i] ?? null,
     getItem: (k: string) => entries.get(k) ?? null,
-    setItem: (k: string, v: string) => void entries.set(k, v),
-    removeItem: (k: string) => void entries.delete(k),
+    setItem: (k: string, v: string) => { entries.set(k, v); told(k); },
+    removeItem: (k: string) => { entries.delete(k); told(k); },
   };
 }
 
+/** What the tests see of the browser: what every window has, and what this one keeps for itself. */
 export function installSessionStorage() {
+  const events = new EventTarget();
   const sessionStorage = storage();
+  const localStorage = storage((key) => events.dispatchEvent(Object.assign(new Event('storage'), { key })));
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {},
     sessionStorage,
-    localStorage: storage(),
+    localStorage,
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
     setTimeout,
     clearTimeout,
   });
-  return sessionStorage.entries;
+  return { shared: localStorage.entries, own: sessionStorage.entries };
 }
 
 export function card(id: string, askMessageId: string, items: InboxCard['items'] = []): InboxCard {

@@ -166,6 +166,11 @@ describe('Lines with the numbers of the items', () => {
     // The rules read the same words on a computer without a plan.
     const rules = card([item(COLOUR), item(DAY), { ...item('How many?'), itemNumber: 3 }]);
     expect(numberedAnswers(rules, text, at)).toEqual(said);
+    // A link counts by its words, because not every computer has its whole address.
+    const [hidden, whole] = ['https://linear.[masked:high-entropy]', 'https://linear.app/acme/issue/SHOP-1/fix_(header)'].map((address) => `Shall I close [SHOP-1](${address}) and [[SHOP-2] the door](${address} "SHOP-2") now?`);
+    const line = `${itemPrefix(readAs('The tickets', null, { quote: hidden }), 0, true)}Yes.`;
+    expect(line).toBe('On “Shall I close SHOP-1 and [SHOP-2] the door now?”: Yes.');
+    for (const quote of [hidden, whole]) expect(numberedAnswers(card([item(DAY), item(quote)]), line, at)?.settled).toEqual(new Map([[1, 'Yes.']]));
     // Nobody can tell which of two it is for, or it is for none here.
     for (const items of [[item(DAY), item(DAY)], [item(COLOUR), item('Which finish?')], [item(DAY.toUpperCase())]]) expect(numberedAnswers(card(items), `${names[1]}Tuesday`, at)).toBeNull();
     expect(numberedAnswers(card([{ ...item('How many?'), itemNumber: 2 }, item(DAY)]), `${names[2]}12`, at)).toBeNull();
@@ -177,7 +182,7 @@ describe('Lines with the numbers of the items', () => {
     expect(read('1. matt', asked)).toBeNull();
     expect(read('1. matt', card([readAs('Which finish?', null), readAs('How many seats?', 3)]))).toBeNull();
     expect(itemsOf(asked).map(({ number }) => number)).toEqual([2, 3]);
-    expect(itemsOf(card([readAs('Which finish?', null), readAs('How many seats?', 1)])).map(({ number, shown }) => [number, shown])).toEqual([[1, null], [2, 1]]);
+    expect(itemsOf(card([readAs('Which finish?', null), readAs('How many seats?', 1)])).map(({ number, shown }) => [number, shown])).toEqual([[2, null], [1, 1]]);
   });
 });
 

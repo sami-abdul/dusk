@@ -1,5 +1,6 @@
 import { askTextHash, hashDecisionItem, sha256Hex } from '@dusk/shared/decisions';
 import { CUT_MARK } from '@dusk/shared/long-text';
+import type { AskItem } from '@dusk/shared/types';
 import { getT3ThreadMessages, isValidThreadId } from '../actions/t3-dispatch.js';
 import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import { hide } from '../t3-host/types.js';
@@ -765,13 +766,25 @@ export function matchesCleanedMaskedText(raw: string | null | undefined, shown: 
   return b === stripMaskedMarkdownLinks(a).trim() || b === cleanMaskedText(a, b).trim();
 }
 
+/** What a plan read of an item. Its answers go to the agent with the words of a link alone, so what they say and name is without its address in any case. */
+function cleanReading(reading: AskItem, wholeBody?: string | null): AskItem {
+  if (!hasMaskedLink(JSON.stringify(reading))) return reading;
+  const { about, quote, wrote, default: own, brings } = reading;
+  const shown = (text: string) => cleanMaskedText(text, wholeBody);
+  return {
+    ...reading, about: shown(about), quote: stripMaskedMarkdownLinks(quote), ...(wrote && { wrote: shown(wrote) }),
+    default: own && { ...own, does: shown(own.does), says: stripMaskedMarkdownLinks(own.says) },
+    brings: brings.map((one) => ({ ...one, text: shown(one.text) })),
+  };
+}
+
 /**
  * Cleans masked links across a card's display fields for the browser without mutating stored source text.
  * Preserves the raw item hashes (`sourceHash`), body hash (`sourceTextHash`), and draft body hash
  * (`sourceDraftBodyHash`) so answering, replying and confirming still validate against raw source data.
  */
 export function cleanMaskedCard<
-  T extends Pick<InboxCard, 'kind' | 'title' | 'threadTitle' | 'sender' | 'summary' | 'body' | 'recommendedDefault' | 'items' | 'metadata'>
+  T extends Pick<InboxCard, 'kind' | 'title' | 'threadTitle' | 'sender' | 'summary' | 'body' | 'recommendedDefault' | 'items' | 'metadata' | 'askReading'>
 >(card: T, wholeTitle?: string | null, wholeBody?: string | null): T {
   const cleanItem = (item: NeedsOperatorItem): NeedsOperatorItem => {
     const ask = cleanMaskedText(item.ask, wholeBody);
@@ -779,20 +792,24 @@ export function cleanMaskedCard<
     const beside = item.beside ? cleanMaskedText(item.beside, wholeBody) : item.beside;
     const defaultAction = cleanMaskedText(item.defaultAction, wholeBody);
     const defaultNote = item.defaultNote ? cleanMaskedText(item.defaultNote, wholeBody) : item.defaultNote;
+    const reading = item.reading && cleanReading(item.reading, wholeBody);
     if (
       ask === item.ask &&
       context === item.context &&
       beside === item.beside &&
       defaultAction === item.defaultAction &&
-      defaultNote === item.defaultNote
+      defaultNote === item.defaultNote &&
+      reading === item.reading
     ) {
       return item;
     }
-    return { ...item, ask, context, beside, defaultAction, defaultNote };
+    return { ...item, ask, context, beside, defaultAction, defaultNote, ...(reading && { reading }) };
   };
 
   const titleWhole = [wholeTitle, wholeBody].filter(Boolean).join('\n') || null;
   const title = cleanMaskedText(card.title, titleWhole);
+  // The headline of a card that was read. It can be the words of the agent.
+  const headline = card.askReading && cleanMaskedText(card.askReading.title, titleWhole);
   const threadTitle = card.threadTitle ? cleanMaskedText(card.threadTitle, wholeTitle) : card.threadTitle;
   const sender = card.sender ? cleanMaskedText(card.sender, wholeTitle) : card.sender;
   const summary = cleanMaskedText(card.summary, wholeBody);
@@ -804,8 +821,9 @@ export function cleanMaskedCard<
     if (next !== item) itemsChanged = true;
     return next;
   });
+  // By its words also where a plan gave it those, since the next reading can have others for the same item.
   const items = itemsChanged
-    ? cleanedItems.map((item, idx) => ({ ...item, sourceHash: item.sourceHash ?? hashDecisionItem(card.items[idx]) }))
+    ? cleanedItems.map((item, idx) => ({ ...item, sourceHash: item.sourceHash ?? hashDecisionItem({ ...card.items[idx], mark: undefined }) }))
     : card.items;
 
   let metadata = card.metadata;
@@ -860,6 +878,7 @@ export function cleanMaskedCard<
 
   if (
     title === card.title &&
+    headline === card.askReading?.title &&
     threadTitle === card.threadTitle &&
     sender === card.sender &&
     summary === card.summary &&
@@ -880,6 +899,7 @@ export function cleanMaskedCard<
     recommendedDefault,
     items,
     metadata: metadataChanged ? metadata : card.metadata,
+    ...(card.askReading && { askReading: { ...card.askReading, title: headline! } }),
   };
 }
 

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ask, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { setPersonTimeZone } from '../../person-time.js';
+import { hashDecisionItem } from '../../services/decisions.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
 import { workSource } from './source.js';
@@ -11,9 +12,9 @@ afterEach(() => setPersonTimeZone(null));
 describe('what the server knows of the work', () => {
   const studio = machine('Studio', [project('a', 'a', 'northwind/app'), project('b', 'Notes')], [thread('a', 'App', { id: 'app' }), { ...thread('b', 'Notes', { id: 'notes' }), running: true }]);
   const list = (label: string, state: string, arrived = false) => ({ environmentId: label, label, state, arrived, threads: [] });
-  interface Known { machines?: object[]; tools?: SourceSnapshot['configured']; asked?: Record<string, boolean>; rows?: SourceSnapshot['workstreams']; items?: object[]; logins?: string[]; putOff?: object[]; dueCards?: object[] }
+  interface Known { machines?: object[]; tools?: SourceSnapshot['configured']; asked?: Record<string, boolean>; rows?: SourceSnapshot['workstreams']; items?: object[]; logins?: string[]; open?: object[]; putOff?: object[]; dueCards?: object[] }
   /** `asked` says of each tool that was asked whether it has answered. */
-  function from({ machines = [list('Studio', 'read', true)], tools = [], asked = {}, rows = [], items = [], logins = ['dana-at-work'], putOff = [], dueCards = [] }: Known = {}) {
+  function from({ machines = [list('Studio', 'read', true)], tools = [], asked = {}, rows = [], items = [], logins = ['dana-at-work'], open = [{}], putOff = [], dueCards = [] }: Known = {}) {
     return workSource({
       config: { workspaces: STARTING_WORKSPACES, operatorNames: ['Dana Reyes', '@danareyes', 'me'], excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig,
       store: { listTrackerItems: () => items as never, listDueCards: (status) => dueCards.filter((one) => (one as { status: string }).status === status) as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
@@ -24,7 +25,7 @@ describe('what the server knows of the work', () => {
       machines: {
         threadLists: () => machines as never, workLists: () => [studio], workStamp: () => 'one',
         threadNow: (_id, one) => studio.threads.filter(({ id }) => id === one).map(({ title, projectId }) => ({ title, project: studio.projects.find(({ id }) => id === projectId) ?? null }))[0] ?? null,
-        openAsks: () => [{ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?', groupId: 'north' } as never }],
+        openAsks: () => open.map((card) => ({ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?', groupId: 'north', ...card } as never })),
         putOffAsks: () => putOff.map((card) => ({ environmentId: 'Studio', threadId: 'app', card: { id: 'card-2', title: 'App', summary: 'Which size?', ...card } as never })),
       },
     });
@@ -74,6 +75,22 @@ describe('what the server knows of the work', () => {
     expect(['app', 'notes', 'gone'].map((id) => from().threadNow('Studio', id))).toEqual([
       { title: 'App', place: 'repository:github.com/northwind/app' }, { title: 'Notes', place: 't3_project:Studio:b' }, null,
     ]);
+  });
+
+  it('says of an ask what its card shows: the words of a plan, and the day of each part that this one found in it', () => {
+    setPersonTimeZone('Asia/Tokyo');
+    const filed = { ask: 'One letter through the studio by Thursday, and file the grant by Tuesday', defaultAction: '', deadlinePkt: null };
+    const itemHash = hashDecisionItem(filed);
+    const words = (ask: string) => ({ words: { ask, defaultAction: '' }, reading: { kind: 'do', quote: ask, about: '', answers: [] } });
+    const by = (day: string, itemHash: string) => ({ day, at: null, is: 'by', quote: '', messageId: null, saidBy: 'agent', itemHash, deadlinePkt: null, deadlineAt: null });
+    const grant = words('File the grant.');
+    const read = { askMessageId: 'message-1', at: '2026-12-25T06:00:00.000Z', by: 'Plan' };
+    const card = { kind: 'decision', priority: 'normal', status: 'open', askMessageId: 'message-1', body: filed.ask, items: [filed], metadata: {
+      askRead: { ...read, needsYou: true, needed: { 0: by('2026-12-31', itemHash), 1: by('2026-12-29', 'grant') } },
+      askReading: { ...read, id: 'one', title: '', items: { 0: { itemHash, ...words('Take one letter through the studio.') } }, more: [{ words: grant.words, item: { ...filed, ask: 'file the grant', mark: 'grant', after: 0, reading: grant.reading } }] },
+    } };
+    const { card: _card, groupId: _group, ref: _ref, need: letter } = ask('card-1', 'Studio:app', 'Take one letter through the studio.', { day: '2026-12-31' });
+    expect(from({ open: [card] }).asks()).toEqual([{ ...ask('card-1', 'Studio:app', 'File the grant.', { day: '2026-12-29' }, 'north'), more: [letter] }]);
   });
 
   it('has what the person put off at the time that they gave, by the IDs that the work has', () => {

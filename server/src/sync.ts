@@ -4,6 +4,7 @@ import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
+import { withReading } from './asks/on-card.js';
 import type { AskReader } from './asks/reader.js';
 import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
@@ -59,6 +60,7 @@ import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
 import { namesOf } from './comms/own-messages.js';
 import { CommsPeople } from './comms/people.js';
+import type { CommsTurns } from './comms/turns.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
@@ -197,11 +199,13 @@ export class SyncEngine {
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
   /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
-  asks?: Pick<AskReader, 'isAwaited'>;
+  asks?: Pick<AskReader, 'isAwaited' | 'waitsSince'>;
   /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
   unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
   whoIsMe?: WhoIsMe;
+  /** Reads Comms conversations through the tidying plan to say whose turn each one is. */
+  private commsTurns?: CommsTurns;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
   /** When tidying last ran or was changed. */
@@ -323,6 +327,11 @@ export class SyncEngine {
     return this.emitSnapshot();
   }
 
+  /** Wires the live Comms turn reader so newly stored messages trigger a debounced reading. */
+  setCommsTurns(turns: CommsTurns): void {
+    this.commsTurns = turns;
+  }
+
   /** An account's answer was stored. Open pages show it, and what it alerts goes out, without a pass. */
   private accountFiled(filed: FiledAccount): void {
     if (this.closing) return;
@@ -331,7 +340,10 @@ export class SyncEngine {
     // Only an account's sign-in and repair cards can alert. Its items never do.
     const alerts = [`auto-health:linked:${id}`, `auto-health:connector:${id}`].filter((alert) => this.store.getCardById(alert)?.status === 'open');
     if (notify && alerts.length > 0) this.pushOpenCards((card) => alerts.includes(card.id));
-    if (changed) this.announce();
+    if (changed) {
+      this.announce();
+      this.commsTurns?.look();
+    }
   }
 
   /** When T3 and the other sources were last read. */
@@ -569,18 +581,21 @@ export class SyncEngine {
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
     const keptBy = this.answers?.keptBy(card);
-    const base = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));
+    const askReadSince = this.asks?.waitsSince(card);
+    // The page gets what was read of it on its items.
+    const { askReading: _, ...metadata } = card.metadata;
     const shown = {
-      ...base, ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
+      ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest({ ...withReading(card), metadata }, this.liveRequests))),
+      ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}), ...(askReadSince ? { askReadSince } : {}),
     };
     // The page asks for a second press exactly where the server wants one.
     const withPresses = shown.items.length === 0 ? shown : {
       ...shown,
-      items: shown.items.map((item) => ({
-        ...item,
-        sensitive: isDecisionItemSensitive(item),
-        ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) }),
-      })),
+      items: shown.items.map((item) => {
+        if (!item.reading) return { ...item, sensitive: isDecisionItemSensitive(item), onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) };
+        const read = withSecondPresses(shown, { ...item, reading: item.reading });
+        return { ...item, sensitive: read.kind === 'do', reversible: Boolean(item.hasDefault) && !read.default?.confirm, reading: read };
+      }),
     };
     if (!withPresses.threadId || withPresses.metadata?.environment) return withPresses;
     const liveTitle = this.localLinks?.threadTitle(withPresses.threadId) ?? null;
@@ -2248,6 +2263,9 @@ export class SyncEngine {
         classifyStoredCommsItem(item, namesOf(this.config),
           this.config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames)
       );
+    }
+    if (vaultNow.length > 0 || allowedWhatsappComms.length > 0 || vaultCommsRes.scannedOk) {
+      this.commsTurns?.look();
     }
     if (!t3Res.t3Error) {
       this.retireDrafts(t3Res, initialDispatchIds);
