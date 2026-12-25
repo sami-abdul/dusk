@@ -394,7 +394,8 @@ class Reader {
     for (const { one, item } of read) {
       const mine = this.rules.flatMap((rule, index) => (holders[index].includes(one) ? [{ rule, index }] : []));
       const reading = item.reading!;
-      const acts = reading.default !== null && !reading.default.waits;
+      const isMissed = reading.default === null;
+      const acts = !isMissed && !reading.default!.waits;
       // The agent acts by itself when nobody answers, or wants it by a day that the rules see too, so it is no offer that can wait.
       if (reading.kind === 'offer' && mine.some(({ rule }) => rule.hasDefault || (rule.deadlineAt && item.needed))) Object.assign(reading, { kind: 'ask', priority: 'normal' });
       const acting = mine.filter(({ rule }) => rule.hasDefault);
@@ -408,10 +409,11 @@ class Reader {
         }
       }
       // The rules find a time in any words, such as the hour of another step, or the day until which the agent does nothing. It counts
-      // where the plan says too that the agent acts by itself, or where the default names nothing but a time. A default that the plan
-      // missed, and with it the day, has its time when it names the hour: nothing else would tell the person of it before the agent acts.
+      // where the plan says too that the agent acts by itself, or where the default names nothing but a time. Where the plan has no day, a
+      // default that it missed keeps its time, since nothing else would tell the person before the agent acts. One that it takes for
+      // waiting does so only when it names the hour.
       const [first] = mine.filter(({ rule, index }) => (due[index].includes(one) && (acts || isOnlyTime(rule))) ||
-        (isBack && !item.needed && rule.deadlineAt && rule.hasDefault && HAS_CLOCK.test(rule.defaultAction))).map(({ rule }) => rule)
+        (isBack && !item.needed && rule.deadlineAt && rule.hasDefault && (isMissed || HAS_CLOCK.test(rule.defaultAction)))).map(({ rule }) => rule)
         .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
       if (first) Object.assign(item, untilOfRule(first, item.needed ?? null));
     }

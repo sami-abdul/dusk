@@ -68,7 +68,7 @@ The plan SHALL read the message that asks together with what was written after i
 
 ### Requirement: When the Person Is Needed
 A reading SHALL say for each item when the person is needed for it, as far as the conversation says so: the day, the time where one is named, whether it is until then or from then on, whose words say it, and those words. The newest word SHALL count, also one of the agent after the person's answer. The plan SHALL say what the words mean, such as "Tuesday next week", and code SHALL count the day from the one on which they were written. A day without a time SHALL stay a day. Nothing SHALL come of a day that no calendar has, that lies before the words or more than a year after them, of a time that the words do not name, nor of words that the agent only cites or that name no day themselves. The one who wrote the words that name it SHALL be named as the one who says it.
-The day that was read SHALL count before a time that the rules found in the message, and an item for which none was read SHALL have none, on the card and for its alert. A time that the rules found SHALL count only where the agent acts by itself then: where the plan gives the item a default that does something, where the default is nothing but a time, or where the plan has neither that default nor a day for the item and the default names the hour. Of that time and the day that was read the earlier one SHALL count, and words of the person SHALL move it to a later one. Each thing to do that has an item of its own SHALL have a day of its own. The alert on that day and Workstreams SHALL go by all that the card asks, also by what only the plan found. An ask that stays one item while the plan reads more than one thing to do in it SHALL get a day only when each of them has one. A day that the person gave an item SHALL count before the one that was read, until the agent asks anew. A day that they took off with Undo SHALL stay off, also when the agent names it once more, until another one is read or they name it anew.
+The day that was read SHALL count before a time that the rules found in the message, and an item for which none was read SHALL have none, on the card and for its alert. A time that the rules found SHALL count only where the agent acts by itself then: where the plan gives the item a default that does something, where the default is nothing but a time, or where the plan has no day for the item and either missed the default, or takes it for waiting while it names the hour. Of that time and the day that was read the earlier one SHALL count, and words of the person SHALL move it to a later one. Each thing to do that has an item of its own SHALL have a day of its own. The alert on that day and Workstreams SHALL go by all that the card asks, also by what only the plan found. An ask that stays one item while the plan reads more than one thing to do in it SHALL get a day only when each of them has one. A day that the person gave an item SHALL count before the one that was read, until the agent asks anew. A day that they took off with Undo SHALL stay off, also when the agent names it once more, until another one is read or they name it anew.
 A reading SHALL also say when the agent will need the person next for something that cannot be answered or done yet, also when it asks nothing now.
 
 #### Scenario: Moved to another day
@@ -84,12 +84,16 @@ A reading SHALL also say when the agent will need the person next for something 
 - **THEN** its alert comes on Tuesday, and another one on Thursday once only the letter is left, and Workstreams knows both days
 
 #### Scenario: The agent only waits
-- **WHEN** an agent writes "Default: it stays where it is, and pauses until Monday if that runs out", and the plan reads no day
+- **WHEN** an agent writes "Default: it stays where it is, and pauses until Monday if that runs out", and the plan reads that it waits, and no day
 - **THEN** the item has no day, and is not overdue on Tuesday
 
 #### Scenario: The agent acts by itself
 - **WHEN** an agent asks "Which colour?", and its message says "Default: Monday at 18:00" or "Default: I take blue on Monday at 18:00"
 - **THEN** the item is needed by Monday, 18:00, also when the plan reads neither the default nor a day
+
+#### Scenario: The plan misses what the agent does by itself
+- **WHEN** an agent goes on and writes "Default: I pay it back on Monday", and the plan reads neither that nor a day
+- **THEN** the item is needed by Monday, and its alert comes on that day
 
 #### Scenario: Said last week
 - **WHEN** the person wrote "Tuesday next week" in a message of last week
