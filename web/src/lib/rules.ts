@@ -1,6 +1,6 @@
-import { groupsOf } from '@dusk/shared/groups';
+import { groupOf } from '@dusk/shared/groups';
 import { KIND_WORDS } from './card-kinds';
-import { groupNamer } from './groups';
+import { groupNamer, readGroups } from './groups';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from './types';
 
 /** What a rule that hides cards goes by. */
@@ -9,10 +9,16 @@ export type HideTarget = Pick<PreferenceRule, 'matchField' | 'matchValue'> &
 type Page = Pick<DashboardSnapshot, 'workspaces' | 'contextVisibility'>;
 
 /**
- * " in Northwind", by the group of the card that the rule was made from. It keeps to the workspace of that card, which
- * no screen names, so this is only said where the settings file has several.
+ * " in Northwind", by the group of the card that the rule was made from. One about due tasks is for that group alone and
+ * always says so, and goes into no other one with its work. Another keeps to the workspace of that card, which no screen
+ * names, so this is only said where the settings file has several.
  */
-function inItsGroup({ workspace, groupId }: Pick<PreferenceRule, 'workspace' | 'groupId'>, page: Page): string {
+function inItsGroup({ matchField, workspace, groupId }: Pick<PreferenceRule, 'matchField' | 'workspace' | 'groupId'>, page: Page): string {
+  if (matchField === 'due_tasks') {
+    const { contexts } = readGroups(page);
+    if (contexts.length === 0) return '';
+    return ` in ${groupId ? contexts.find(({ contextId }) => contextId === groupId)?.label ?? 'a group that is gone' : 'no group'}`;
+  }
   const name = workspace && page.workspaces.length > 1 ? groupNamer(page)({ workspace, groupId }) : null;
   return name ? ` in ${name}` : '';
 }
@@ -21,29 +27,31 @@ function inItsGroup({ workspace, groupId }: Pick<PreferenceRule, 'workspace' | '
 export const cameFrom = ({ threadId, request }: InboxCard): string | null => (request ? null : threadId);
 
 /**
- * What hides later cards like this one: their thread, or else who they are from. Null for what a rule never
- * hides, so that nobody misses that something stopped.
+ * What hides later cards like this one: their thread, the tracker and the group of due tasks, or else who they are from.
+ * Null for what a rule never hides, so that nobody misses that something stopped.
  */
 export function hideTarget(card: InboxCard): HideTarget | null {
   const { kind, threadTitle, sender, workspace } = card;
   const threadId = cameFrom(card);
   if (kind === 'auth_grant' || kind === 'connector_alert') return null;
-  // A card of due tasks can show under several groups. The rule goes away with the first of them.
-  const where = { workspace, groupId: groupsOf(card)[0] ?? null };
+  const where = { workspace, groupId: groupOf(card) };
   if (threadId) return { matchField: 'thread_id', matchValue: threadId, matchName: threadTitle, ...where };
-  return sender ? { matchField: 'sender', matchValue: sender, matchName: sender, ...where } : null;
+  if (!sender) return null;
+  const from = { matchValue: sender, matchName: sender, ...where };
+  return kind === 'tracker_triage' ? { matchField: 'due_tasks', ...from, workspace: null } : { matchField: 'sender', ...from };
 }
 
 /** Whether a card is one of those that a rule for this target goes by. */
-export const isOneOf = (card: InboxCard, { matchField, matchValue, workspace }: HideTarget): boolean =>
-  matchField === 'thread_id' ? cameFrom(card) === matchValue : card.sender === matchValue && card.workspace === workspace;
+export const isOneOf = (card: InboxCard, { matchField, matchValue, workspace, groupId }: HideTarget): boolean =>
+  matchField === 'thread_id' ? cameFrom(card) === matchValue
+    : card.sender === matchValue && (matchField === 'due_tasks' ? card.kind === 'tracker_triage' && groupOf(card) === groupId : card.workspace === workspace);
 
 /** The rule that hides these, once there is one. */
-export const ruleThatHides = (rules: PreferenceRule[], { matchField, matchValue, workspace }: HideTarget): PreferenceRule | undefined =>
-  rules.find((rule) => rule.active && rule.ruleType === 'suppress' && rule.matchField === matchField &&
-    rule.matchValue === matchValue && (matchField === 'thread_id' || rule.workspace == null || rule.workspace === workspace));
+export const ruleThatHides = (rules: PreferenceRule[], { matchField, matchValue, workspace, groupId }: HideTarget): PreferenceRule | undefined =>
+  rules.find((rule) => rule.active && rule.ruleType === 'suppress' && rule.matchField === matchField && rule.matchValue === matchValue &&
+    (matchField === 'due_tasks' ? (rule.groupId ?? null) === groupId : matchField === 'thread_id' || rule.workspace == null || rule.workspace === workspace));
 
-/** "from GitHub in Northwind", for a target that goes by the sender. */
+/** "from GitHub in Northwind", for a target that does not go by a thread. */
 export const fromWhom = (target: HideTarget, page: Page): string => `from ${target.matchValue}${inItsGroup(target, page)}`;
 
 /** What a rule does, as a sentence. */
@@ -56,6 +64,7 @@ export function ruleSentence(rule: PreferenceRule, page: Page & Pick<DashboardSn
     thread_id: thread ? `from the thread “${thread}”` : 'from a thread that is gone',
     // One of an earlier version goes by a part of the name.
     sender: rule.matchName ? `from ${value}` : `from senders like “${value}”`,
+    due_tasks: `from ${value}`,
     source: `from the source “${value}”`,
     keyword: `with the ${/\s/.test(value) ? 'words' : 'word'} “${value}”`,
     kind: `of the kind “${KIND_WORDS[value as InboxCard['kind']] ?? value}”`,

@@ -1,4 +1,4 @@
-import { PLAIN_ANSWERS, type AskRead } from '@dusk/shared/types';
+import { ALL_ANSWERED, PLAIN_ANSWERS, type AskRead } from '@dusk/shared/types';
 import {
   hashDecisionItem,
   itemPrefix,
@@ -35,10 +35,12 @@ export interface DecisionRequestPayload {
   expectedAskMessageId?: string | null;
   /** The items that the person answered in the note, so the message has their answers already. Never from a page. */
   typed?: readonly number[];
-  /** The items that the person moves to another day with the words of their answer. They stay open. Never from a page. */
+  /** The items that the person moves to another day in the same message, whatever they pressed there. They stay open. Never from a page. */
   moved?: readonly number[];
   /** The items that the words of the message are read for, such as "Move the others to Tuesday next week". Never from a page. */
   toRead?: readonly number[];
+  /** The words of the message may move an item although it has an answer. The card stays open until they are read. Never from a page. */
+  mayMove?: boolean;
 }
 
 type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<string, string> };
@@ -260,7 +262,7 @@ export function remainingDecisionSummary(card: InboxCard) {
     const action = item.hasDefault && proposedDefaultAction(item.defaultAction);
     return action ? [remaining.length === 1 ? action : item.itemNumber + '. ' + action] : [];
   });
-  const summary = first?.ask ?? 'All decisions answered';
+  const summary = first?.ask ?? ALL_ANSWERED;
   return {
     title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
     summary,
@@ -307,7 +309,7 @@ export function mergeDecisionProgress(
   }
   // Validation already requires a note or attachment when there are no items.
   return {
-    allResolved: payload.markDone !== false && card.items.every((_, index) => Boolean(items[index])),
+    allResolved: payload.markDone !== false && !payload.mayMove && card.items.every((_, index) => Boolean(items[index])),
     nextAnsweredDecisions: {
       askMessageId: card.askMessageId ?? null, items, revisions,
       ...(Object.keys(held).length ? { held } : {}),
@@ -592,7 +594,7 @@ export function validateAndComposeDecisions(
 
     // Words that are read for it are from when it was pressed, and a later press would count more than they do.
     const before = Date.parse(previous.revisions[d.index] ?? '') || 0;
-    selected.revisions[d.index] = payload.toRead?.includes(d.index) && pressedAt !== null
+    selected.revisions[d.index] = (payload.mayMove || payload.toRead?.includes(d.index)) && pressedAt !== null
       ? new Date(Math.min(answeredAtMs, Math.max(pressedAt, before + 1))).toISOString() : nowIso;
     if (!payload.moved?.includes(d.index) && d.choice !== 'hold' && !d.awaitOperator && !(d.choice === 'offered' && d.offered === 'missing')) {
       selected.items[d.index] = {
