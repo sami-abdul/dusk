@@ -410,13 +410,15 @@ describe('the question about two clients who call their things alike', () => {
         thread('inv', 'Review sky-fox invoices', { made: 20 }),
         thread('cli', 'Check sky-fox/tools permissions', { made: 20 }),
         thread('core', 'Ship skyForge release', { made: 20 }),
+        thread('core', 'Sky Forge: Billing check', { made: 19 }),
       ])],
     });
     const asked = ask(given);
-    expect(asked.data).not.toMatch(/sky-fox(?!es)|skyforge/i);
+    expect(asked.data).not.toMatch(/sky[- ]?fox(?!es)|sky\s*forge/i);
     expect(asked.data).toContain('Review invoices');
     expect(asked.data).toContain('Check permissions');
     expect(asked.data).toContain('Ship release');
+    expect(asked.data).toContain('"Billing check"');
     // Whole-word boundary keeps longer words and known GitHub accounts intact.
     expect(asked.data).toContain('Review contoso invoices and sky-foxes');
   });

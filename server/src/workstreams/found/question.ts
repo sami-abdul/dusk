@@ -362,11 +362,17 @@ class Asking {
     }))];
     this.numbered = new Set(numberedOwners.flatMap((owner) => [slugWords(owner).join(' '), nameKey(owner)]).filter(Boolean));
     this.numberedOwnerLowers = new Set(numberedOwners.map((owner) => owner.toLowerCase()));
-    const patterns = [...this.numberedOwnerLowers]
+    const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const slugPatterns = numberedOwners
+      .map((owner) => slugWords(owner))
+      .filter((words) => words.length >= 2)
+      .map((words) => words.map(escapeRe).join('[-_\\s/]+'));
+    const literalPatterns = [...this.numberedOwnerLowers]
       .filter((owner) => owner.length >= 2)
       .sort((a, b) => b.length - a.length)
-      .map((owner) => owner.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'));
-    this.numberedPattern = patterns.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${patterns.join('|')})(?![\\p{L}\\p{N}])`, 'giu') : null;
+      .map(escapeRe);
+    const patterns = [...new Set([...slugPatterns.sort((a, b) => b.length - a.length), ...literalPatterns])];
+    this.numberedPattern = patterns.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${patterns.join('|')})(?![\\p{L}\\p{N}])[:\\s]*`, 'giu') : null;
   }
 
   /** Whether a place is one of a group that the person hid. No row speaks of it then, although its agents were there too. */
