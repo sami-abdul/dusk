@@ -95,6 +95,8 @@ export interface CardWhen {
   ask: NeedsOperatorItem | null;
   /** True when the card counts in the Overdue + Today sidebar and phone badges. */
   countsToday: boolean;
+  /** Something on it can be answered now: an item without a day, or one that is overdue, for today or until some time today. */
+  asksNow: boolean;
 }
 
 /** Formatted chip for a card row or an individual decision item. */
@@ -291,6 +293,10 @@ export function msUntilNextMidnight(nowMs = Date.now(), timeZone?: string): numb
   return Math.max(1000, hi - nowMs + 50);
 }
 
+/** What has a day can be answered now, unless that day is ahead or it is only possible from later today. */
+const isOpenNow = (item: ItemWhen, nowMs: number) =>
+  item.heading.standing !== 'later' && !(item.is === 'from' && item.atMs !== null && item.atMs > nowMs);
+
 /** Computes the day heading for a dated schedule at `nowMs` in `timeZone`. */
 export function headingForSchedule(
   args: { day: CalendarDay; is: Needed['is']; hasTime: boolean; atMs: number | null },
@@ -326,7 +332,7 @@ export function resolveWhenPoint(
   timeZone?: string
 ): CardWhen {
   if (!point || typeof point !== 'object') {
-    return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, ask: null, countsToday: false };
+    return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, ask: null, countsToday: false, asksNow: true };
   }
   const is: Needed['is'] = point.is === 'from' ? 'from' : 'by';
   const parsedAt = point.at ? Date.parse(point.at) : NaN;
@@ -368,13 +374,14 @@ export function resolveWhenPoint(
       item: heading === item.heading ? item : { ...item, heading },
       ask: null,
       countsToday: bucket === 'overdue' || bucket === 'today',
+      asksNow: Boolean(point.now) || isOpenNow(item, nowMs),
     };
   }
 
   if (point.now) {
-    return { bucket: 'today', heading: TODAY_HEADING, item: null, ask: null, countsToday: true };
+    return { bucket: 'today', heading: TODAY_HEADING, item: null, ask: null, countsToday: true, asksNow: true };
   }
-  return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, ask: null, countsToday: false };
+  return { bucket: 'no_date', heading: NO_DATE_HEADING, item: null, ask: null, countsToday: false, asksNow: true };
 }
 
 /**
@@ -638,6 +645,7 @@ function whenItselfNeeded(card: ScheduleCard, nowMs: number, timeZone?: string):
     // A date of the card as a whole is behind those of its questions, and belongs to the first of them.
     ask: (placed ? open[days.indexOf(placed)] : undated) ?? open[0] ?? null,
     countsToday: heading.kind === 'overdue' || heading.kind === 'today',
+    asksNow: waitsNow || days.some((day) => day !== null && isOpenNow(day, nowMs)),
   };
 }
 
@@ -652,7 +660,8 @@ export function whenQuestionsNeeded(card: ScheduleCard, nowMs = Date.now(), time
     const item = whenItemNeeded(ask, nowMs, timeZone);
     if (!item && (holdsNobodyUp || ask.reading?.kind === 'offer')) return [];
     const heading = item?.heading ?? TODAY_HEADING;
-    return [{ bucket: heading.kind, heading, item, ask, countsToday: heading.kind === 'overdue' || heading.kind === 'today' }];
+    const countsToday = heading.kind === 'overdue' || heading.kind === 'today';
+    return [{ bucket: heading.kind, heading, item, ask, countsToday, asksNow: !item || isOpenNow(item, nowMs) }];
   });
 }
 
@@ -785,4 +794,28 @@ export function formatNextNeededLine(
   const cleanTitle = title.trim().replace(/\.+$/, '');
   const pieces = [dayText, ...(clock ? [clock] : []), ...(cleanTitle ? [cleanTitle] : [])];
   return `Nothing needs you today. Next: ${pieces.join(', ')}.`;
+}
+
+/**
+ * When a card is needed, as an alert says it: `"Needed today, 14:00"`, `"Needed today"`, `"Needed since Mon 28 Dec"` for one
+ * from before, or `"Needed tomorrow by 07:05"` on the evening before an early deadline.
+ */
+export function neededWords(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): string {
+  const { item } = whenCardNeeded(card, nowMs, timeZone);
+  if (!item) return '';
+  const at = item.atMs === null ? null : new Date(item.atMs).toISOString();
+  const words = whenWordsInSentence({ day: item.day.iso, at, is: item.is }, nowMs, timeZone);
+  const ahead = item.day.ordinal - calendarDayOf(nowMs, timeZone).ordinal;
+  return `Needed ${ahead < 0 ? 'since ' : ''}${ahead > 0 && item.is === 'by' ? words.replace(', ', ' by ') : words}`;
+}
+
+/** The same for several cards in one alert: `"today"`, `"by tomorrow morning"` or `"by tomorrow"` on the evening before, or `""` when they differ. */
+export function neededTogether(cards: readonly ScheduleCard[], nowMs = Date.now(), timeZone?: string): string {
+  const today = calendarDayOf(nowMs, timeZone).ordinal;
+  const items = cards.map((card) => whenCardNeeded(card, nowMs, timeZone).item);
+  const ahead = items.map((item) => (item?.day.ordinal ?? today) - today);
+  if (!ahead.every((days) => days > 0)) return ahead.every((days) => days === 0) ? 'today' : '';
+  // Twelve hours after a time of the morning it is still the same day.
+  const isMorning = items.every((item) => item && item.atMs !== null && calendarDayOf(item.atMs + 12 * 3_600_000, timeZone).ordinal === item.day.ordinal);
+  return isMorning ? 'by tomorrow morning' : 'by tomorrow';
 }
