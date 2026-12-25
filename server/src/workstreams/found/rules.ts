@@ -1200,7 +1200,8 @@ class Sorter {
         const owner = this.owners.positiveOwnerOf(its);
         const inWorked = inGroup.get(worked!) ?? [];
         if (owner !== null && inWorked.some(({ piece }) => this.owners.positiveOwnerOf(piece) === owner)) return worked!;
-        if (this.facts.hidden.has(worked!)) return homeOf(ref) ?? rest;
+        const isNamedHere = place !== null && this.groups.named(this.work.places.get(place)!.name)?.key === worked;
+        if (this.facts.hidden.has(worked!) && !isNamedHere) return homeOf(ref) ?? rest;
         const isOthersOnly = inWorked.length > 0 && inWorked.every(({ piece }) => this.owners.areTwo(its, piece));
         const isNamedForOther = isOthersOnly && inWorked.some(({ piece }) => {
           const other = this.owners.positiveOwnerOf(piece);
