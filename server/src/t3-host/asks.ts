@@ -1180,7 +1180,7 @@ const CUT_SHORT: ReadonlySet<string | undefined> = new Set(['failed', 'interrupt
  * agent goes on, and FAILED that something broke, unless they ask for something themselves.
  */
 const dealsWithPlain = (closing: ParsedClosingBlock) =>
-  !saysNothingNew(closing) && (closing.state === 'DONE' || closing.state === 'NEEDS YOU' || closing.items.length > 0);
+  closing.state === 'DONE' || (!closing.leavesOpen && (closing.state === 'NEEDS YOU' || closing.items.length > 0));
 
 /** Whether another agent sent the message that the run of this one is about, so that what it asks is for that agent. */
 function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean {

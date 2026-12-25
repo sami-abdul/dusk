@@ -184,7 +184,8 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     }
     const left = earlier.filter((ask) => open.includes(ask));
     if (saysNothingNew(closing) && (left.length || stopped.some(({ isHeard }) => !isHeard))) continue;
-    const isQuestion = closing.items.length > 0 || (closing.state === 'NEEDS YOU' && asksForSomething(closing));
+    // A run that failed and says that there is nothing new asks for nothing.
+    const isQuestion = closing.state === 'NEEDS YOU' ? asksForSomething(closing) : closing.items.length > 0 && !closing.leavesOpen;
     const saysNone = needed?.length === 0 || (closing.state === 'NEEDS YOU' && !isQuestion && !closing.leavesOpen);
     if (saysNone) for (const ask of left) if (ask.kind === 'report') close(ask, OVER);
     const asked = isQuestion ? waiting({ ...mark, closing }, mark.passing ?? 'closing') : null;

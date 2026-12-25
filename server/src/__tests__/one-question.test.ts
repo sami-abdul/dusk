@@ -118,9 +118,14 @@ describe.each([...SIDES, ['on this computer in the quick reading', () => onThisC
       await saysNext('The import stopped once more.\n\nFAILED');
       expect(waiting().map((card) => [card.kind, card.items.length])).toEqual([['decision', 1], ['failed_run', 0]]);
       expect(all().map((card) => card.resolutionNote)).toEqual([null, 'superseded_in_t3', null]);
+      await reports([LOGO]);
+      await agent('FAILED', ['Nothing beyond the two above.']);
+      expect(asks()).toEqual([[DAY], [LOGO], ['Nothing beyond the two above.']]);
+      await changesNothing();
       await agent('FAILED', [LIST]);
       expect(asks()).toContainEqual([LIST]);
       expect(ends()[0]).toEqual([DAY, 'asked_again_later']);
+      expect(ends()).toContainEqual([LOGO, 'asked_again_later']);
     });
 
     it.each(['NEEDS YOU', 'RUNNING', 'DONE'])('stays with the card beside it when the agent says under %s that there is nothing new', async (state) => {

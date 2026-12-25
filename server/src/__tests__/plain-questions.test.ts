@@ -645,6 +645,8 @@ describe('What an agent does after its question', () => {
     ['DONE, and ask for something', LINES('DONE', 'Look at the draft'), 'open', true],
     ['DONE, from before Dusk had this rule', DONE, 'superseded_in_t3', false],
     ['FAILED, and ask for nothing', FAILED('none'), 'open', true],
+    // It comes back once the failure is over.
+    ['FAILED, and ask for nothing new', FAILED('Nothing new, the question above still waits'), 'behind_another_ask', true],
     ['FAILED, and ask for something', FAILED('Look at the log'), 'superseded_in_t3', true],
     ['NEEDS YOU', NEEDS('Choose the logo'), 'superseded_in_t3', true],
   ])('keeps it or gives way when closing lines of a later run say %s', async (says, text, becomes, hasCard) => {
