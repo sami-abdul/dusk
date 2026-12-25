@@ -80,12 +80,38 @@ export class FoundStore {
       CREATE TABLE IF NOT EXISTS work_plan (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         planning TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS work_version (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        head INTEGER NOT NULL,
+        next INTEGER NOT NULL
       )
     `);
     const columns = store.db.prepare('PRAGMA table_info(work_groups)').all() as { name: string }[];
     for (const added of ['context', 'found_key']) {
       if (!columns.some(({ name }) => name === added)) store.db.exec(`ALTER TABLE work_groups ADD COLUMN ${added} TEXT`);
     }
+  }
+
+  /** Current version token of stored workstream/group mutations. */
+  version(): number {
+    const row = this.store.db.prepare('SELECT head FROM work_version WHERE id = 1').get() as { head: number } | undefined;
+    return row?.head ?? 0;
+  }
+
+  /** Allocates a fresh never-reused version token and makes it current. */
+  bumpVersion(): number {
+    const row = this.store.db.prepare('SELECT next FROM work_version WHERE id = 1').get() as { next: number } | undefined;
+    const next = (row?.next ?? 0) + 1;
+    this.store.db.prepare('INSERT INTO work_version (id, head, next) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET head = excluded.head, next = excluded.next').run(next, next);
+    return next;
+  }
+
+  /** Moves the current version token back to an earlier snapshot during reverse-order Undo without recycling `next`. */
+  setVersion(head: number): void {
+    const row = this.store.db.prepare('SELECT next FROM work_version WHERE id = 1').get() as { next: number } | undefined;
+    const next = Math.max(row?.next ?? 0, head);
+    this.store.db.prepare('INSERT INTO work_version (id, head, next) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET head = excluded.head, next = excluded.next').run(head, next);
   }
 
   /** Null before anything was found, and for a list that a later version of Dusk wrote. */

@@ -12,6 +12,7 @@ import type { SourceSnapshot } from '../service.js';
 import { brought, broughtThread, dismissed, restored, say, sayOf } from './changes.js';
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
+import { claimsHiddenWork } from './hidden.js';
 import { joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
 import { plainKey } from './names.js';
 import { People } from './people.js';
@@ -80,8 +81,8 @@ export type MovedItemRevert =
   | { kind: 'place'; targetId: string; placeKey: string; taskId?: string; slices: ItemSlice[] }
   | { kind: 'thread'; targetId: string; ref: string; slices: ItemSlice[] };
 
-/** One change of a workstream or group as JSON, to take back after a restart or after other changes. */
-export type WorkstreamRevert =
+/** One change of a workstream or group as JSON, to take back after a restart in reverse order. */
+export type WorkstreamRevertBody =
   | { kind: 'workstream_name'; id: string; before: string | null; after: string | null }
   | { kind: 'workstream_context'; id: string; before: string | null; after: string | null }
   | { kind: 'workstream_pinned'; id: string; before: boolean; after: boolean }
@@ -94,6 +95,8 @@ export type WorkstreamRevert =
   | { kind: 'group_name'; id: string; before: string | null; after: string }
   | { kind: 'group_context'; id: string; before: string | null; after: string | null }
   | { kind: 'group_hidden'; id: string; before: boolean; after: boolean };
+
+export type WorkstreamRevert = WorkstreamRevertBody & { beforeVersion: number; afterVersion: number };
 
 function stripPlace(all: readonly (PlaceShare & { from?: string[] })[] | undefined, key: string, taskId?: string): (PlaceShare & { from?: string[] })[] | undefined {
   if (!all?.length) return undefined;
@@ -349,6 +352,7 @@ export class FoundWorkstreams {
       storedGroups: this.saved.groups(),
       hiddenGroups: this.saved.hiddenGroups(),
       configured: this.configured(),
+      version: this.saved.version(),
     };
   }
 
@@ -528,7 +532,7 @@ export class FoundWorkstreams {
   }
 
   /**
-   * Takes back one earlier change of the person's, also after a restart and after other changes.
+   * Takes back one earlier change of the person's, also after a restart, in reverse version order.
    * Returns null when undone, or a plain sentence explaining why it stays as it is.
    */
   revert(edit: WorkstreamRevert): string | null {
@@ -536,10 +540,27 @@ export class FoundWorkstreams {
     let wrote = false;
     let problem: string | null = null;
     this.wholly(() => {
+      if (this.saved.version() !== edit.afterVersion) {
+        problem = 'Other workstream changes happened since, so this stays as it is.';
+        return;
+      }
       const { kept } = this.finder.now;
       const updateKept = (next: readonly KeptWorkstream[]) => {
         this.finder.change(next);
         this.last = null;
+      };
+      const checkRestoredContext = (groupId: string, text: string | null | undefined): boolean => {
+        if (!text) return true;
+        const state = this.inspect();
+        if (!state.work) {
+          problem = 'Still loading your work list. Try again in a moment.';
+          return false;
+        }
+        if (claimsHiddenWork(state, groupId, text)) {
+          problem = 'This text names work in a hidden group.';
+          return false;
+        }
+        return true;
       };
       if (edit.kind === 'workstream_name') {
         const one = kept.find(({ id }) => id === edit.id);
@@ -552,24 +573,20 @@ export class FoundWorkstreams {
           return;
         }
         updateKept(sayOf(kept, edit.id, { name: edit.before }));
-        return;
-      }
-      if (edit.kind === 'workstream_context') {
+      } else if (edit.kind === 'workstream_context') {
         const one = kept.find(({ id }) => id === edit.id);
         if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
         if ((one.given?.context ?? null) !== edit.after) { problem = 'Its context changed since, and stays as it is.'; return; }
+        const group = one.given?.group ?? one.shown?.groupId ?? one.group;
+        if (!checkRestoredContext(group, edit.before)) return;
         updateKept(sayOf(kept, edit.id, { context: edit.before }));
         wrote = true;
-        return;
-      }
-      if (edit.kind === 'workstream_pinned') {
+      } else if (edit.kind === 'workstream_pinned') {
         const one = kept.find(({ id }) => id === edit.id);
         if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
         if (Boolean(one.given?.pinned) !== edit.after) { problem = edit.after ? 'It is unpinned already.' : 'It is pinned already.'; return; }
         updateKept(sayOf(kept, edit.id, { pinned: edit.before ? true : null }));
-        return;
-      }
-      if (edit.kind === 'workstream_group') {
+      } else if (edit.kind === 'workstream_group') {
         const one = kept.find(({ id }) => id === edit.id);
         if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
         if ((one.given?.group ?? null) !== edit.after) { problem = 'It was moved elsewhere since.'; return; }
@@ -585,15 +602,14 @@ export class FoundWorkstreams {
           return;
         }
         updateKept(sayOf(kept, edit.id, { group: edit.before }));
-        return;
-      }
-      if (edit.kind === 'dismiss') {
+      } else if (edit.kind === 'dismiss') {
         const one = kept.find(({ id }) => id === edit.id);
         if (!one || one.given?.dismissed?.at !== edit.at) { problem = 'It is back in the list already, or changed since.'; return; }
         const targetGroup = edit.before?.group ?? one.group;
         const call = edit.before?.name ?? one.name;
         const clash = edit.before?.name !== undefined && this.workstreams().some((other) => other.id !== edit.id && other.groupId === targetGroup && isSame(other.name, call));
         const restoredGiven = edit.before ? (clash ? (({ name: _drop, ...rest }) => rest)(edit.before) : { ...edit.before }) : undefined;
+        if (!checkRestoredContext(targetGroup, restoredGiven?.context)) return;
         const needsStay = !this.finder.now.sight && !one.shown && !restoredGiven?.stays;
         const finalGiven = needsStay ? { ...restoredGiven, stays: true as const } : restoredGiven;
         const next = kept.map((item) => {
@@ -602,9 +618,7 @@ export class FoundWorkstreams {
           return finalGiven && Object.keys(finalGiven).length ? { ...base, given: finalGiven } : base;
         });
         updateKept(next);
-        return;
-      }
-      if (edit.kind === 'restore') {
+      } else if (edit.kind === 'restore') {
         const one = kept.find(({ id }) => id === edit.id);
         if (!one || one.given?.dismissed) { problem = 'It is already dismissed.'; return; }
         if (!isDeepStrictEqual(one.given ?? null, edit.after)) {
@@ -618,9 +632,7 @@ export class FoundWorkstreams {
         }
         const next = kept.map((item) => (item.id === edit.id ? { ...item, given: edit.before } : item));
         updateKept(next);
-        return;
-      }
-      if (edit.kind === 'move_items') {
+      } else if (edit.kind === 'move_items') {
         let next: readonly KeptWorkstream[] = kept;
         for (const move of [...edit.moves].reverse()) {
           const out = revertOneMove(next, move);
@@ -628,9 +640,7 @@ export class FoundWorkstreams {
           next = out;
         }
         updateKept(next);
-        return;
-      }
-      if (edit.kind === 'new_workstream') {
+      } else if (edit.kind === 'new_workstream') {
         const made = kept.find(({ id }) => id === edit.id);
         if (!made || made.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
         if (kept.some((one) => one.given?.dismissed?.of === edit.id)) { problem = 'Another workstream was merged into it since, so it stays.'; return; }
@@ -656,9 +666,7 @@ export class FoundWorkstreams {
           next = out;
         }
         updateKept(next.filter(({ id }) => id !== edit.id));
-        return;
-      }
-      if (edit.kind === 'new_group') {
+      } else if (edit.kind === 'new_group') {
         const used = this.workstreams().some(({ groupId }) => groupId === edit.id)
           || this.dismissed().some(({ groupId }) => groupId === edit.id)
           || kept.some(({ given }) => given?.group === edit.id);
@@ -671,11 +679,10 @@ export class FoundWorkstreams {
           problem = 'This group was changed since, so it stays.';
           return;
         }
+        if (!checkRestoredContext(edit.id, edit.before?.context)) return;
         this.saved.restoreGroup(edit.id, edit.before);
         this.last = null;
-        return;
-      }
-      if (edit.kind === 'group_name') {
+      } else if (edit.kind === 'group_name') {
         const stored = this.saved.groups().find(({ id }) => id === edit.id);
         if ((stored?.givenName ?? null) !== edit.after) { problem = 'It has another name by now.'; return; }
         const fallback = stored?.foundName ?? this.configured().find(({ id }) => id === edit.id)?.label ?? '';
@@ -686,24 +693,22 @@ export class FoundWorkstreams {
         }
         this.saved.restoreGroup(edit.id, { givenName: edit.before, context: stored?.context ?? null });
         this.last = null;
-        return;
-      }
-      if (edit.kind === 'group_context') {
+      } else if (edit.kind === 'group_context') {
         const group = this.groups().find(({ id }) => id === edit.id);
         if (!group) { problem = 'This group is no longer in the list.'; return; }
         if (group.context !== edit.after) { problem = 'Its context changed since, and stays as it is.'; return; }
+        if (!checkRestoredContext(edit.id, edit.before)) return;
         const isConfigured = this.configured().some(({ id }) => id === edit.id);
         this.saved.describeGroup(edit.id, edit.before, isConfigured);
         this.last = null;
         wrote = true;
-        return;
-      }
-      if (edit.kind === 'group_hidden') {
+      } else if (edit.kind === 'group_hidden') {
         const isHidden = this.saved.hiddenGroups().has(edit.id);
         if (isHidden !== edit.after) { problem = edit.after ? 'It is shown already.' : 'It is hidden already.'; return; }
         this.saved.hideGroup(edit.id, edit.before);
         this.last = null;
       }
+      this.saved.setVersion(edit.beforeVersion);
     });
     if (problem !== null) return problem;
     this.follow(beforeHidden);
@@ -720,6 +725,7 @@ export class FoundWorkstreams {
     this.wholly(() => {
       this.saved.putBack(last.groups, last.hidden);
       this.finder.back(last.stand, [...last.stand.kept, ...this.finder.now.kept.filter(({ id }) => !known.has(id) && id !== last.made)]);
+      this.saved.bumpVersion();
     });
     this.last = null;
     this.follow(hidden);
@@ -786,12 +792,13 @@ export class FoundWorkstreams {
     // The answer got lost on its way, so the page sent the same once more.
     if (this.last?.call === call && this.last.said === was) return { ...this.answer(), ...this.last.answer };
     const before = { stand: this.finder.now, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
-    const { made, madeGroup, wrote } = this.wholly(() => {
+    const { made, madeGroup, wrote, said } = this.wholly(() => {
       const { kept = before.stand.kept, ...more } = change();
       this.finder.change(kept);
-      return more;
+      const nextSaid = this.said();
+      if (nextSaid !== was) this.saved.bumpVersion();
+      return { ...more, said: nextSaid };
     });
-    const said = this.said();
     // One that changes nothing leaves it to the last one to be taken back.
     if (said === was) return this.answer();
     const hidden = this.saved.hiddenGroups();

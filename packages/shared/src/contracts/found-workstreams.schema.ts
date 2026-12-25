@@ -233,7 +233,7 @@ const UNREADABLE = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u;
 const READABLE = /(?![\u115F\u1160\u2800\u3164\uFFA0])[\p{L}\p{N}\p{P}\p{S}]/u;
 /** A name as it is kept: on one line, with single spaces, also when it was pasted with tabs or line breaks. */
 const name = z.string()
-  .transform((value) => value.replace(INVISIBLE, '').replace(/\s+/gu, ' ').trim())
+  .transform((value) => value.normalize('NFC').replace(INVISIBLE, '').replace(/\s+/gu, ' ').trim())
   .pipe(z.string()
     .refine((value) => READABLE.test(value), 'Type a name first.')
     .refine((value) => !UNREADABLE.test(value), 'This name holds characters that nobody can see. Type it instead of pasting it.')
@@ -243,7 +243,7 @@ const id = z.string().min(1).max(200);
 const LINE_BREAK = /\r\n?|[\v\f\u0085\u2028\u2029]/gu;
 /** A text as it is kept: with its lines, and without what nobody can see. One that shows nothing is no text. */
 const context = z.string()
-  .transform((value) => value.replace(LINE_BREAK, '\n').replace(INVISIBLE, '').replace(/[^\P{Cc}\n\t]|[\u202A-\u202E\u2066-\u2069]/gu, '').trim())
+  .transform((value) => value.normalize('NFC').replace(LINE_BREAK, '\n').replace(INVISIBLE, '').replace(/[^\P{Cc}\n\t]|[\u202A-\u202E\u2066-\u2069]/gu, '').trim())
   .transform((value) => (READABLE.test(value) ? value : null))
   .refine((value) => (value?.length ?? 0) <= WORK_CONTEXT_MAX, `Keep it to ${WORK_CONTEXT_MAX.toLocaleString('en')} characters.`);
 const contextChange = { context: context.nullable().optional(), contextWas: context.nullable().optional() };

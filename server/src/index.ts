@@ -5712,8 +5712,8 @@ export async function createApp(opts?: {
   const toldMaintenance = (revision: number) => pages.send('maintenance', { revision });
   const remembered = new Remembered(store, () => maintenance.shownChanged());
   carryAlong(config, () => remembered.all().map(({ text }) => text));
-  const noteAsked = (action: string, summary: string, detail: string | null, targetType = 'maintenance', targetId = 'maintenance') =>
-    store.recordAudit({ action, targetType, targetId, summary, detail });
+  const noteAsked = (action: string, summary: string, detail: string | null, targetType = 'maintenance', targetId = 'maintenance', also?: readonly string[]) =>
+    store.recordAudit({ action, targetType, targetId, summary, detail }, also);
   const cardsHand = new CardsHand({
     cards: () => sync.buildSnapshot().cards,
     places: () => {
@@ -5791,7 +5791,7 @@ export async function createApp(opts?: {
       card: (id) => sync.buildSnapshot().cards.find((one) => one.id === id),
       threadRefOf: (card) => (card.threadId ? (card.threadId.startsWith('@') ? card.threadId.slice(1).replace('/', ':') : `${config.t3EnvironmentId}:${card.threadId}`) : null),
       tasksOn: (card) => cardRequests.tasksOn(card),
-      note: (action, summary, detail, targetType, targetId) => noteAsked(action, summary, detail, targetType, targetId),
+      note: (action, summary, detail, targetType, targetId, also) => noteAsked(action, summary, detail, targetType, targetId, also),
     }),
     new ItselfHand({
       remembered,

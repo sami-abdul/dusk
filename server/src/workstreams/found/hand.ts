@@ -5,9 +5,9 @@ import { withoutLinksAndKeys } from '../../services/automation-llm.js';
 import type { FoundWorkstream, InboxCard, MaintenanceDoor, MaintenanceThing, TrackerItem, WorkGroup, WorkPlace } from '../../types.js';
 import type { Hand, Mark, Named, Outcome, Wanted } from '../../maintenance/hand.js';
 import type { Work } from './facts.js';
+import { claimsHiddenWork, isPlaceHidden, isPullHidden, isTaskHidden, isThreadHidden, isWorkstreamHidden } from './hidden.js';
 import { placeKey } from './kept.js';
-import { mentions } from './mentions.js';
-import { nameKey, plainKey } from './names.js';
+import { plainKey } from './names.js';
 import { placeIdOf } from './shown.js';
 import {
   snapshotPlace, snapshotThread, type FoundWorkstreams, type MovedItemRevert, type WorkMoveItem, type WorkstreamRevert,
@@ -25,8 +25,8 @@ export interface WorkstreamsHandDeps {
   threadRefOf: (card: InboxCard) => string | null;
   /** The visible tracker tasks on a card. */
   tasksOn: (card: InboxCard) => readonly TrackerItem[];
-  /** Records Recent activity. */
-  note: (action: string, summary: string, detail: string | null, targetType: 'workstream' | 'group', targetId: string) => void;
+  /** Records Recent activity, with optional extra target keys (`group:<id>` / `workstream:<id>`) for hidden-group filtering. */
+  note: (action: string, summary: string, detail: string | null, targetType: 'workstream' | 'group', targetId: string, also?: readonly string[]) => void;
 }
 
 type State = ReturnType<FoundWorkstreams['inspect']>;
@@ -81,96 +81,51 @@ function normalizePhrase(text: string): string {
     .trim();
 }
 
-/** Whether `phrase` stands in `words` as a distinct phrase (not inside a longer word, slug or path). */
+/** Whether `phrase` stands in `words` as a distinct phrase (not inside a longer word, dotted name, address, slug or path). */
 function mentionsPhrase(phrase: string, words: string): boolean {
   const needle = normalizePhrase(phrase);
   const hay = normalizePhrase(words);
   if (!needle || !/[\p{L}\p{N}]/u.test(needle)) return false;
   const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  const left = /^[\p{L}\p{N}]/u.test(needle) ? '(?<![\\p{L}\\p{N}_/-])' : '(?<=^|[\\s"\'“”‘’(\\[{,:;!?])';
-  const right = /[\p{L}\p{N}]$/u.test(needle) ? '(?![\\p{L}\\p{N}_/-])' : '(?=$|[\\s"\'“”‘’)\\]},:;!?])';
+  const left = /^[\p{L}\p{N}]/u.test(needle)
+    ? '(?<![\\p{L}\\p{N}_/@\\\\:.-])'
+    : '(?<=^|[\\s"\'“”‘’(\\[{,;!?])';
+  const right = /[\p{L}\p{N}]$/u.test(needle)
+    ? '(?![\\p{L}\\p{N}_/@\\\\-]|\\.[\\p{L}\\p{N}]|:[\\p{L}\\p{N}/])'
+    : '(?=$|[\\s"\'“”‘’)\\]},;!?]|\\.(?![\\p{L}\\p{N}])|:(?![\\p{L}\\p{N}/]))';
   return new RegExp(`${left}${escaped}${right}`, 'u').test(hay);
 }
 
-function isWorkstreamHidden(state: State, workstreamId: string): boolean {
-  const { hiddenGroups } = state;
-  if (!hiddenGroups.size) return false;
-  const row = state.rows.find(({ one }) => one.id === workstreamId);
-  if (row && hiddenGroups.has(row.one.group)) return true;
-  const listed = state.workstreams.find(({ id }) => id === workstreamId);
-  if (listed && hiddenGroups.has(listed.groupId)) return true;
-  const dismissed = state.dismissed.find(({ id }) => id === workstreamId);
-  if (dismissed && hiddenGroups.has(dismissed.groupId)) return true;
-  const byId = new Map(state.kept.map((one) => [one.id, one]));
-  const seen = new Set<string>();
-  for (let cur = byId.get(workstreamId); cur && !seen.has(cur.id); cur = cur.given?.dismissed?.of ? byId.get(cur.given.dismissed.of) : undefined) {
-    seen.add(cur.id);
-    if (hiddenGroups.has(cur.given?.group ?? cur.group)) return true;
-    if (cur.given?.dismissed?.group && hiddenGroups.has(cur.given.dismissed.group)) return true;
+function sourceAuditTargets(state: State, moves: readonly MovedItemRevert[], within?: string): string[] {
+  const wsIds = new Set<string>(moves.flatMap((m) => m.slices.map((s) => s.workstreamId)));
+  if (within) wsIds.add(within);
+  const groupIds = new Set<string>();
+  for (const move of moves) {
+    if (move.kind === 'thread') {
+      for (const { one, share } of state.rows) {
+        if (one.threads.includes(move.ref) || share?.threads.some((t) => t.own && t.ref === move.ref)) wsIds.add(one.id);
+      }
+      const looseGroup = state.heads.get(move.ref);
+      if (looseGroup) groupIds.add(looseGroup);
+    } else if (move.taskId) {
+      for (const { one, share } of state.rows) {
+        if (share?.tasks.some((t) => t.id === move.taskId)) wsIds.add(one.id);
+      }
+      for (const [gId, s] of state.loose) {
+        if (s.tasks.some((t) => t.id === move.taskId)) groupIds.add(gId);
+      }
+    } else {
+      for (const { one } of state.rows) {
+        if (one.places.some((p) => placeKey(p) === move.placeKey)) wsIds.add(one.id);
+      }
+    }
   }
-  return false;
-}
-
-function isPlaceHidden(state: State, placeId: string): boolean {
-  const { hiddenGroups } = state;
-  if (!hiddenGroups.size) return false;
-  if (hiddenGroups.has(state.homes.get(placeId) ?? '')) return true;
-  if (state.rows.some(({ one }) => hiddenGroups.has(one.group) && one.places.some((p) => p.id === placeId || placeIdOf(p, one) === placeId))) return true;
-  if (state.kept.some((one) => !one.given?.dismissed && hiddenGroups.has(one.given?.group ?? one.group)
-    && [...one.places, ...(one.given?.brought ?? []), ...(one.given?.own?.places ?? [])].some((p) => p.id === placeId))) return true;
-  const place = state.work?.places.get(placeId);
-  if (place?.picked && hiddenGroups.has(place.picked)) return true;
-  if (place?.kind === 'repository') {
-    const key = place.id.startsWith('repo:') ? place.id.slice('repo:'.length) : place.name;
-    const filed = state.filing.groupOfPlace({ kind: 'repository', key });
-    if (filed && hiddenGroups.has(filed)) return true;
+  for (const id of wsIds) {
+    const ws = state.workstreams.find((w) => w.id === id) ?? state.dismissed.find((d) => d.id === id);
+    const groupId = ws?.groupId ?? state.rows.find(({ one }) => one.id === id)?.one.group;
+    if (groupId) groupIds.add(groupId);
   }
-  return false;
-}
-
-function isThreadHidden(state: State, ref: string): boolean {
-  const { hiddenGroups } = state;
-  if (!hiddenGroups.size) return false;
-  if (hiddenGroups.has(state.heads.get(ref) ?? '')) return true;
-  const colon = ref.indexOf(':');
-  if (colon > 0) {
-    const filed = state.filing.groupOf(ref.slice(0, colon), ref.slice(colon + 1));
-    if (filed && hiddenGroups.has(filed.groupId)) return true;
-  }
-  if (state.rows.some(({ one, share }) => hiddenGroups.has(one.group)
-    && (one.threads.includes(ref) || Boolean(share?.threads.some((t) => t.ref === ref))))) return true;
-  if (state.kept.some((one) => !one.given?.dismissed && hiddenGroups.has(one.given?.group ?? one.group)
-    && (one.threads.includes(ref) || Boolean(one.given?.own?.threads.includes(ref)) || Boolean(one.given?.broughtThreads?.some((b) => b.ref === ref))))) return true;
-  return false;
-}
-
-function isTaskHidden(state: State, taskId: string): boolean {
-  const { hiddenGroups } = state;
-  if (!hiddenGroups.size) return false;
-  if (state.rows.some(({ one, share }) => hiddenGroups.has(one.group) && Boolean(share?.tasks.some((t) => t.id === taskId)))) return true;
-  if ([...state.loose].some(([gId, s]) => hiddenGroups.has(gId) && s.tasks.some((t) => t.id === taskId))) return true;
-  const task = state.work?.tasks.get(taskId);
-  if (!task) return false;
-  const filed = state.filing.groupOfPlace({ kind: 'task', tracker: task.tracker, key: task.issue.issueKey });
-  if (filed && hiddenGroups.has(filed)) return true;
-  const visibleHolder = state.rows.some(({ one, share }) => !hiddenGroups.has(one.group) && Boolean(share?.tasks.some((t) => t.id === taskId)));
-  if (!visibleHolder && isPlaceHidden(state, task.place)) return true;
-  return false;
-}
-
-/** Whether saving `text` as context in `targetGroupId` would claim a place or task from a hidden group. */
-function claimsHiddenWork(state: State, targetGroupId: string, text: string | null): boolean {
-  if (!text || !state.work || !state.hiddenGroups.size) return false;
-  const calls = new Set([
-    ...state.groups.map(({ name }) => name),
-    ...state.storedGroups.flatMap(({ givenName, foundName }) => [givenName ?? '', foundName ?? '']),
-    ...state.configured.map(({ label }) => label),
-  ].filter(Boolean).map(nameKey));
-  const read = mentions(state.work, (name) => calls.has(nameKey(name)));
-  const isNear = (placeId: string) => state.homes.get(placeId) === targetGroupId || state.sortedHomes.get(placeId) === targetGroupId;
-  const found = read(text, isNear);
-  return found.places.some((id) => isPlaceHidden(state, id))
-    || found.tasks.some((task) => isTaskHidden(state, task.id) || isPlaceHidden(state, task.place));
+  return [...[...wsIds].map((id) => `workstream:${id}`), ...[...groupIds].map((id) => `group:${id}`)];
 }
 
 function resolveTaskId(work: Work, item: TrackerItem): string | null {
@@ -324,7 +279,7 @@ export class WorkstreamsHand implements Hand {
     const targetId = step.do === 'move_into_workstream' && step.to && typeof step.to !== 'string' && step.to.kind === 'workstream'
       ? step.to.id
       : null;
-    let total = 0;
+    let total = step.do === 'new_workstream' ? 1 : 0;
     const seen = step.do === 'new_workstream' ? new Set<string>() : null;
     for (const thing of step.things) {
       const resolved = this.resolveMovable(state, thing, targetId);
@@ -351,14 +306,21 @@ export class WorkstreamsHand implements Hand {
     const state = this.deps.found.inspect();
     const { hiddenGroups } = state;
     if (!hiddenGroups.size) return false;
-    if (thing.kind === 'group') return hiddenGroups.has(thing.id) || state.groups.some((g) => g.id === thing.id && g.hidden);
-    if (thing.kind === 'workstream' || thing.kind === 'dismissed') return isWorkstreamHidden(state, thing.id);
+    if (thing.kind === 'group') {
+      return hiddenGroups.has(thing.id)
+        || state.groups.some((g) => g.id === thing.id && g.hidden)
+        || !state.groups.some((g) => g.id === thing.id && !g.hidden);
+    }
+    if (thing.kind === 'workstream' || thing.kind === 'dismissed') {
+      return isWorkstreamHidden(state, thing.id)
+        || (!state.workstreams.some((w) => w.id === thing.id) && !state.dismissed.some((d) => d.id === thing.id));
+    }
     if (thing.kind === 'place') return Boolean((thing.within && isWorkstreamHidden(state, thing.within)) || isPlaceHidden(state, thing.id));
     if (thing.kind === 'thread') return Boolean((thing.within && isWorkstreamHidden(state, thing.within)) || isThreadHidden(state, thing.id));
     if (thing.kind === 'task') return Boolean((thing.within && isWorkstreamHidden(state, thing.within)) || isTaskHidden(state, thing.id));
     if (thing.kind === 'card') {
       const card = this.deps.card(thing.id);
-      if (!card) return false;
+      if (!card) return true;
       const ref = this.deps.threadRefOf(card);
       if (ref && isThreadHidden(state, ref)) return true;
       if (state.work) {
@@ -388,7 +350,7 @@ export class WorkstreamsHand implements Hand {
     const ownThreads = visibleThreads.filter((t) => t.own).sort((a, b) => b.movedAt - a.movedAt);
     const threads = (ownThreads.length ? ownThreads : visibleThreads.slice().sort((a, b) => b.movedAt - a.movedAt)).slice(0, AT_MOST.threads);
     const tasks = (share?.tasks ?? []).filter((t) => t.open && !isTaskHidden(state, t.id)).slice(0, AT_MOST.tasks);
-    const pulls = (share?.pulls ?? []).slice(0, AT_MOST.pulls);
+    const pulls = (share?.pulls ?? []).filter((p) => !isPullHidden(state, p)).slice(0, AT_MOST.pulls);
     const groupContext = state.groups.find((g) => g.id === w.groupId)?.context ?? null;
     return {
       name: short(w.name, 80),
@@ -503,11 +465,13 @@ export class WorkstreamsHand implements Hand {
       if (!row) return refused(thing.name, 'This workstream is no longer in the list.');
       if (row.name === checked.name) return refused(thing.name, 'It already has this name.');
       const before = state.kept.find(({ id }) => id === row.id)?.given?.name ?? null;
+      const beforeVersion = state.version;
       this.deps.found.change(row.id, { name: checked.name });
-      this.deps.note('workstream_rename', `You asked to rename ${row.name} to ${checked.name}`, words.slice(0, 240), 'workstream', row.id);
+      const afterVersion = this.deps.found.inspect().version;
+      this.deps.note('workstream_rename', `You asked to rename ${row.name} to ${checked.name}`, words.slice(0, 240), 'workstream', row.id, [`group:${row.groupId}`]);
       return {
         text: `Renamed to ${checked.name}`, name: row.name, to: workDoor(row.id),
-        undo: { kind: 'workstream_name', id: row.id, before, after: checked.name } satisfies Undo,
+        undo: { kind: 'workstream_name', id: row.id, before, after: checked.name, beforeVersion, afterVersion } satisfies Undo,
       };
     })];
   }
@@ -520,14 +484,17 @@ export class WorkstreamsHand implements Hand {
       const state = this.deps.found.inspect();
       const row = this.visible(state).visibleWorkstreams.find(({ id }) => id === thing.id);
       if (!row) return refused(thing.name, 'This workstream is no longer in the list.');
+      if (checked.context && !state.work) return refused(row.name, 'Still loading your work list. Try again in a moment.');
       if (claimsHiddenWork(state, row.groupId, checked.context)) return refused(row.name, 'This text names work in a hidden group.');
       if (row.context === checked.context) return refused(thing.name, checked.context ? 'It already has this context.' : 'It has no context to clear.');
       const before = row.context;
+      const beforeVersion = state.version;
       this.deps.found.change(row.id, { context: checked.context, ...(thing.contextWas !== undefined && { contextWas: thing.contextWas }) });
-      this.deps.note('workstream_context', checked.context ? `You asked to describe ${row.name}` : `You asked to clear the context of ${row.name}`, words.slice(0, 240), 'workstream', row.id);
+      const afterVersion = this.deps.found.inspect().version;
+      this.deps.note('workstream_context', checked.context ? `You asked to describe ${row.name}` : `You asked to clear the context of ${row.name}`, words.slice(0, 240), 'workstream', row.id, [`group:${row.groupId}`]);
       return {
         text: checked.context ? 'Updated context' : 'Cleared context', name: row.name, to: workDoor(row.id),
-        undo: { kind: 'workstream_context', id: row.id, before, after: checked.context } satisfies Undo,
+        undo: { kind: 'workstream_context', id: row.id, before, after: checked.context, beforeVersion, afterVersion } satisfies Undo,
       };
     });
   }
@@ -544,11 +511,13 @@ export class WorkstreamsHand implements Hand {
       if (!group) return refused(thing.name, 'That group is hidden or no longer in the list.');
       if (row.groupId === group.id) return refused(thing.name, `It is in ${group.name} already.`);
       const before = state.kept.find(({ id }) => id === row.id)?.given?.group ?? null;
+      const beforeVersion = state.version;
       this.deps.found.change(row.id, { groupId: group.id });
-      this.deps.note('workstream_move', `You asked to move ${row.name} to ${group.name}`, words.slice(0, 240), 'workstream', row.id);
+      const afterVersion = this.deps.found.inspect().version;
+      this.deps.note('workstream_move', `You asked to move ${row.name} to ${group.name}`, words.slice(0, 240), 'workstream', row.id, [`group:${row.groupId}`, `group:${group.id}`]);
       return {
         text: `Moved to ${group.name}`, name: row.name, to: workDoor(row.id),
-        undo: { kind: 'workstream_group', id: row.id, before, after: group.id } satisfies Undo,
+        undo: { kind: 'workstream_group', id: row.id, before, after: group.id, beforeVersion, afterVersion } satisfies Undo,
       };
     });
   }
@@ -560,11 +529,13 @@ export class WorkstreamsHand implements Hand {
       const row = this.visible(state).visibleWorkstreams.find(({ id }) => id === thing.id);
       if (!row) return refused(thing.name, 'This workstream is no longer in the list.');
       if (row.pinned === pinned) return refused(thing.name, pinned ? 'It is pinned already.' : 'It is not pinned.');
+      const beforeVersion = state.version;
       this.deps.found.change(row.id, { pinned });
-      this.deps.note('workstream_pin', `You asked to ${pinned ? 'pin' : 'unpin'} ${row.name}`, words.slice(0, 240), 'workstream', row.id);
+      const afterVersion = this.deps.found.inspect().version;
+      this.deps.note('workstream_pin', `You asked to ${pinned ? 'pin' : 'unpin'} ${row.name}`, words.slice(0, 240), 'workstream', row.id, [`group:${row.groupId}`]);
       return {
         text: pinned ? 'Pinned' : 'Unpinned', name: row.name, to: workDoor(row.id),
-        undo: { kind: 'workstream_pinned', id: row.id, before: row.pinned, after: pinned } satisfies Undo,
+        undo: { kind: 'workstream_pinned', id: row.id, before: row.pinned, after: pinned, beforeVersion, afterVersion } satisfies Undo,
       };
     });
   }
@@ -581,12 +552,14 @@ export class WorkstreamsHand implements Hand {
       if (!target) return refused(thing.name, 'The target workstream is no longer in the list.');
       if (row.id === target.id) return refused(thing.name, 'A workstream cannot go into itself.');
       const before = structuredClone(state.kept.find(({ id }) => id === row.id)?.given ?? null);
+      const beforeVersion = state.version;
       this.deps.found.merge(row.id, target.id);
-      const at = this.deps.found.inspect().kept.find(({ id }) => id === row.id)?.given?.dismissed?.at;
-      this.deps.note('workstream_merge', `You asked to merge ${row.name} into ${target.name}`, words.slice(0, 240), 'workstream', target.id);
+      const nextState = this.deps.found.inspect();
+      const at = nextState.kept.find(({ id }) => id === row.id)?.given?.dismissed?.at;
+      this.deps.note('workstream_merge', `You asked to merge ${row.name} into ${target.name}`, words.slice(0, 240), 'workstream', target.id, [`workstream:${row.id}`, `group:${row.groupId}`, `group:${target.groupId}`]);
       return {
         text: `Merged into ${target.name}`, name: row.name, to: workDoor(target.id),
-        ...(at && { undo: { kind: 'dismiss', id: row.id, before, at } satisfies Undo }),
+        ...(at && { undo: { kind: 'dismiss', id: row.id, before, at, beforeVersion, afterVersion: nextState.version } satisfies Undo }),
       };
     });
   }
@@ -601,13 +574,15 @@ export class WorkstreamsHand implements Hand {
       const row = this.visible(state).visibleWorkstreams.find(({ id }) => id === thing.id);
       if (!row) return refused(thing.name, 'This workstream is no longer in the list.');
       const before = structuredClone(state.kept.find(({ id }) => id === row.id)?.given ?? null);
+      const beforeVersion = state.version;
       this.deps.found.dismiss(row.id, { why });
-      const at = this.deps.found.inspect().kept.find(({ id }) => id === row.id)?.given?.dismissed?.at;
+      const nextState = this.deps.found.inspect();
+      const at = nextState.kept.find(({ id }) => id === row.id)?.given?.dismissed?.at;
       const label = why === 'out_of_date' ? 'out of date' : 'wrong';
-      this.deps.note('workstream_dismiss', `You asked to dismiss ${row.name} as ${label}`, wanted.words.slice(0, 240), 'workstream', row.id);
+      this.deps.note('workstream_dismiss', `You asked to dismiss ${row.name} as ${label}`, wanted.words.slice(0, 240), 'workstream', row.id, [`group:${row.groupId}`]);
       return {
         text: `Dismissed as ${label}`, name: row.name,
-        ...(at && { undo: { kind: 'dismiss', id: row.id, before, at } satisfies Undo }),
+        ...(at && { undo: { kind: 'dismiss', id: row.id, before, at, beforeVersion, afterVersion: nextState.version } satisfies Undo }),
       };
     });
   }
@@ -620,12 +595,14 @@ export class WorkstreamsHand implements Hand {
       if (!dismissed) return refused(thing.name, 'This workstream is not in the dismissed list.');
       const before = structuredClone(state.kept.find(({ id }) => id === dismissed.id)?.given);
       if (!before?.dismissed) return refused(thing.name, 'This workstream is not dismissed.');
+      const beforeVersion = state.version;
       this.deps.found.restore(dismissed.id);
-      const after = structuredClone(this.deps.found.inspect().kept.find(({ id }) => id === dismissed.id)?.given ?? null);
-      this.deps.note('workstream_restore', `You asked to bring back ${dismissed.name}`, words.slice(0, 240), 'workstream', dismissed.id);
+      const nextState = this.deps.found.inspect();
+      const after = structuredClone(nextState.kept.find(({ id }) => id === dismissed.id)?.given ?? null);
+      this.deps.note('workstream_restore', `You asked to bring back ${dismissed.name}`, words.slice(0, 240), 'workstream', dismissed.id, [`group:${dismissed.groupId}`]);
       return {
         text: 'Brought back', name: dismissed.name, to: workDoor(dismissed.id),
-        undo: { kind: 'restore', id: dismissed.id, before, after } satisfies Undo,
+        undo: { kind: 'restore', id: dismissed.id, before, after, beforeVersion, afterVersion: nextState.version } satisfies Undo,
       };
     });
   }
@@ -660,16 +637,19 @@ export class WorkstreamsHand implements Hand {
       const resolved = this.resolveMovable(state, thing, target.id);
       if ('why' in resolved) return refused(thing.name, resolved.why);
       const { label, items, moves } = resolved;
+      const beforeVersion = state.version;
       const taskIds = items.filter((item): item is Extract<WorkMoveItem, { kind: 'task' }> => item.kind === 'task').map(({ id }) => id);
       for (const item of items) {
         if (item.kind === 'place') this.deps.found.move(item.id, { workstreamId: target.id });
         else if (item.kind === 'thread') this.deps.found.moveThread(item.ref, { workstreamId: target.id });
       }
       if (taskIds.length) this.deps.found.moveTasks(taskIds, { workstreamId: target.id });
-      this.deps.note('workstream_move_item', `You asked to move ${label} to ${target.name}`, words.slice(0, 240), 'workstream', target.id);
+      const afterVersion = this.deps.found.inspect().version;
+      const also = [`group:${target.groupId}`, ...sourceAuditTargets(state, moves, thing.within)];
+      this.deps.note('workstream_move_item', `You asked to move ${label} to ${target.name}`, words.slice(0, 240), 'workstream', target.id, also);
       return {
         text: `Moved to ${target.name}`, name: label, to: workDoor(target.id),
-        undo: { kind: 'move_items', moves } satisfies Undo,
+        undo: { kind: 'move_items', moves, beforeVersion, afterVersion } satisfies Undo,
       };
     });
   }
@@ -706,12 +686,14 @@ export class WorkstreamsHand implements Hand {
         }
       }
       const max = limit ?? MAINTENANCE_CHANGES_MAX;
-      if (items.length > max) {
-        return refused(checked.name, `That would move ${items.length} items at once, which is more than allowed without asking again.`);
+      if (1 + items.length > max) {
+        return refused(checked.name, `That would make ${1 + items.length} changes at once, which is more than allowed without asking again.`);
       }
+      const beforeVersion = state.version;
       const changed = this.deps.found.createWorkstream(checked.name, to ? { groupId: to.id } : {}, items);
       const madeId = changed.made!;
-      const made = this.deps.found.inspect().kept.find(({ id }) => id === madeId)!;
+      const nextState = this.deps.found.inspect();
+      const made = nextState.kept.find(({ id }) => id === madeId)!;
       const after = {
         name: made.given?.name ?? made.name,
         group: made.given?.group ?? made.group,
@@ -719,10 +701,11 @@ export class WorkstreamsHand implements Hand {
         pinned: Boolean(made.given?.pinned),
       };
       const moves: MovedItemRevert[] = rawMoves.map((move) => ({ ...move, targetId: madeId }));
-      this.deps.note('workstream_create', `You asked to create workstream ${checked.name}`, words.slice(0, 240), 'workstream', madeId);
+      const also = [`group:${after.group}`, ...sourceAuditTargets(state, rawMoves)];
+      this.deps.note('workstream_create', `You asked to create workstream ${checked.name}`, words.slice(0, 240), 'workstream', madeId, also);
       return {
         text: 'Created workstream', name: checked.name, to: workDoor(madeId),
-        undo: { kind: 'new_workstream', id: madeId, moves, after } satisfies Undo,
+        undo: { kind: 'new_workstream', id: madeId, moves, after, beforeVersion, afterVersion: nextState.version } satisfies Undo,
         made: { kind: 'workstream', id: madeId, name: checked.name, contextWas: null },
       };
     });
@@ -834,6 +817,7 @@ export class WorkstreamsHand implements Hand {
       ].find(({ id, label }) => !there.has(id) && isSame(label, checked.name));
       const priorStored = existing ? state.storedGroups.find(({ id }) => id === existing.id) ?? null : null;
       const before = existing ? { givenName: priorStored?.givenName ?? null, context: priorStored?.context ?? null } : null;
+      const beforeVersion = state.version;
       const changed = this.deps.found.makeGroup(checked.name);
       const madeId = changed.made!;
       const nextState = this.deps.found.inspect();
@@ -846,7 +830,7 @@ export class WorkstreamsHand implements Hand {
       this.deps.note('group_create', `You asked to create group ${checked.name}`, words.slice(0, 240), 'group', madeId);
       return {
         text: 'Created group', name: checked.name, to: groupDoor(madeId),
-        undo: { kind: 'new_group', id: madeId, before, after } satisfies Undo,
+        undo: { kind: 'new_group', id: madeId, before, after, beforeVersion, afterVersion: nextState.version } satisfies Undo,
         made: { kind: 'group', id: madeId, name: checked.name, contextWas: null },
       };
     });
@@ -864,11 +848,13 @@ export class WorkstreamsHand implements Hand {
       if (!group) return refused(thing.name, 'This group is hidden or no longer in the list.');
       if (group.name === checked.name) return refused(thing.name, 'It already has this name.');
       const before = state.storedGroups.find(({ id }) => id === group.id)?.givenName ?? null;
+      const beforeVersion = state.version;
       this.deps.found.changeGroup(group.id, { name: checked.name });
+      const afterVersion = this.deps.found.inspect().version;
       this.deps.note('group_rename', `You asked to rename group ${group.name} to ${checked.name}`, words.slice(0, 240), 'group', group.id);
       return {
         text: `Renamed group to ${checked.name}`, name: group.name, to: groupDoor(group.id),
-        undo: { kind: 'group_name', id: group.id, before, after: checked.name } satisfies Undo,
+        undo: { kind: 'group_name', id: group.id, before, after: checked.name, beforeVersion, afterVersion } satisfies Undo,
       };
     })];
   }
@@ -881,14 +867,17 @@ export class WorkstreamsHand implements Hand {
       const state = this.deps.found.inspect();
       const group = this.visible(state).visibleGroups.find(({ id }) => id === thing.id);
       if (!group) return refused(thing.name, 'This group is hidden or no longer in the list.');
+      if (checked.context && !state.work) return refused(group.name, 'Still loading your work list. Try again in a moment.');
       if (claimsHiddenWork(state, group.id, checked.context)) return refused(group.name, 'This text names work in a hidden group.');
       if (group.context === checked.context) return refused(thing.name, checked.context ? 'It already has this context.' : 'It has no context to clear.');
       const before = group.context;
+      const beforeVersion = state.version;
       this.deps.found.changeGroup(group.id, { context: checked.context, ...(thing.contextWas !== undefined && { contextWas: thing.contextWas }) });
+      const afterVersion = this.deps.found.inspect().version;
       this.deps.note('group_context', checked.context ? `You asked to describe group ${group.name}` : `You asked to clear the context of group ${group.name}`, words.slice(0, 240), 'group', group.id);
       return {
         text: checked.context ? 'Updated group context' : 'Cleared group context', name: group.name, to: groupDoor(group.id),
-        undo: { kind: 'group_context', id: group.id, before, after: checked.context } satisfies Undo,
+        undo: { kind: 'group_context', id: group.id, before, after: checked.context, beforeVersion, afterVersion } satisfies Undo,
       };
     });
   }
@@ -899,11 +888,13 @@ export class WorkstreamsHand implements Hand {
       const state = this.deps.found.inspect();
       const group = this.visible(state).visibleGroups.find(({ id }) => id === thing.id);
       if (!group) return refused(thing.name, 'This group is hidden already or no longer in the list.');
+      const beforeVersion = state.version;
       this.deps.found.changeGroup(group.id, { hidden: true });
+      const afterVersion = this.deps.found.inspect().version;
       this.deps.note('group_hide', `You asked to hide group ${group.name}`, words.slice(0, 240), 'group', group.id);
       return {
         text: 'Hidden group', name: group.name, to: SETTINGS_GROUPS,
-        undo: { kind: 'group_hidden', id: group.id, before: false, after: true } satisfies Undo,
+        undo: { kind: 'group_hidden', id: group.id, before: false, after: true, beforeVersion, afterVersion } satisfies Undo,
       };
     });
   }
@@ -923,11 +914,13 @@ export class WorkstreamsHand implements Hand {
       if (hidden.some((other) => other.id !== group.id && mentionsPhrase(other.name, words) && mentionsPhrase(group.name, other.name))) {
         return refused(name, 'More than one hidden group matches that name.');
       }
+      const beforeVersion = state.version;
       this.deps.found.changeGroup(group.id, { hidden: false });
+      const afterVersion = this.deps.found.inspect().version;
       this.deps.note('group_show', `You asked to show group ${group.name}`, words.slice(0, 240), 'group', group.id);
       return {
         text: 'Shown group again', name: group.name, to: groupDoor(group.id),
-        undo: { kind: 'group_hidden', id: group.id, before: true, after: false } satisfies Undo,
+        undo: { kind: 'group_hidden', id: group.id, before: true, after: false, beforeVersion, afterVersion } satisfies Undo,
       };
     });
   }
