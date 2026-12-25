@@ -12,9 +12,16 @@ const HTTPS_LINK = /https:\/\/(?:\[masked:[a-z-]+\]|[^\s<>"'`()[\]\\])+/gi;
 const HTTP_LINK = /https?:\/\/(?:\[masked:[a-z-]+\]|[^\s<>"'`()[\]\\])+/gi;
 const SECRET_PARAM = /token|secret|password|passwd|pwd|signature|credential|verifier|private|nonce|salt|cookie|grant|invite|share|magic|verify|confirm|activate|unsubscribe|webhook|hook|callback|rlkey|resourcekey|googleaccessid|x-amz|x-goog|api[_-]?key|access[_-]?key|signing[_-]?key|key[_-]?id|authorization|^auth(?:[_-]|$)|^key$|^sig$|^jwt$|^bearer$|^code$|^session(?:_?id)?$|^hmac$|^hash$|^otp$|^pin$|^passcode$|^ticket$|^(?:k|s|t|p|st|rk|ak|sk|tk|ck|pk|vk|a|h|m)$/i;
 const SENSITIVE_PATH = /(?:^|\/)(?:api\/)?(?:webhooks?|hooks?|wh)(?:\/|$)|(?:^|\/)(?:reset[-_]?password|magic[-_]?link|one[-_]?time|pair(?:ing)?|sso[-_]?callback|oauth[-_]?callback|callback|invit(?:e|ations?)|join|shar(?:e|ed)|s|verif(?:y|ication)|confirm(?:ation)?|activat(?:e|ion)|log[-_]?in|sign[-_]?in|auth|oauth2?|sso|unsubscribe|opt[-_]?out|files-pri|download[-_]?token|pre?signed)(?:\/|$)|(?:^|\/)bot\d+:|(?:^|\/)bot[a-z0-9_-]{12,}(?:\/|$)|\.ics(?:$|\/)/i;
+const SENSITIVE_PATH_WORD = /^(?:resets?|recover(?:y)?|passwords?|passwds?|webhooks?)$/i;
 const SIMPLE_FRAGMENT = /^[a-z0-9][a-z0-9._-]{0,47}$/i;
 const SECRET_FRAGMENT_WORD = /secret|token|key|auth|pass|sig|jwt|code|cred|session|bearer|hash|hmac|otp|pin|ticket|private|invite/i;
 const GIT_SHA_PREDECESSOR = new Set(['commit', 'commits', 'tree', 'blob', 'compare', 'raw', 'releases']);
+const UUID_ALLOWED_PREDECESSOR = new Set([
+  'projects', 'project', 'issues', 'issue', 'tasks', 'task', 'threads', 'thread',
+  'documents', 'document', 'workspaces', 'workspace', 'workstreams', 'workstream',
+  'boards', 'board', 'cards', 'card', 'records', 'record',
+]);
+const READABLE_SLUG_CHUNK = /^(?:[A-Z]?[a-z]{1,24}|[A-Z]{2,10}|v?\d{1,8})$/;
 const SAFE_FILE_EXT = /\.(?:md|markdown|txt|html?|pdf|png|jpe?g|webp|gif|svg|csv|tsv|json|ya?ml|toml|xml|ts|tsx|js|jsx|mjs|cjs|py|go|rs|rb|java|kt|swift|c|cc|cpp|h|hpp|css|scss|sql|sh)$/i;
 const UUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISSUE_KEY_SEGMENT = /^[A-Z][A-Z0-9]{0,9}-\d{1,8}$/;
@@ -211,8 +218,8 @@ function isOpaqueTokenChunk(chunk: string): boolean {
 
 /**
  * True when a URL path segment (or fragment/query value) looks like an opaque high-entropy capability token.
- * Allows ordinary issue keys, RFC-4122 UUIDs, numeric IDs, readable hyphenated/underscored slugs, and git commit SHAs
- * immediately under commit/tree/blob/compare paths.
+ * Allows ordinary issue keys, RFC-4122 UUIDs immediately behind known work-entity paths, numeric IDs,
+ * readable hyphenated/underscored slugs, and git commit SHAs immediately under commit/tree/blob/compare paths.
  */
 function isOpaqueHighEntropySegment(rawSegment: string, prevSegment?: string): boolean {
   let seg = rawSegment;
@@ -225,17 +232,35 @@ function isOpaqueHighEntropySegment(rawSegment: string, prevSegment?: string): b
   if (/[=+:]/.test(seg)) return true;
   const base = seg.replace(SAFE_FILE_EXT, '');
   if (!base || /^\d{1,20}$/.test(base)) return false;
-  if (UUID_SEGMENT.test(base) || ISSUE_KEY_SEGMENT.test(base)) return false;
+  if (ISSUE_KEY_SEGMENT.test(base)) return false;
+  if (UUID_SEGMENT.test(base)) {
+    return !(prevSegment && UUID_ALLOWED_PREDECESSOR.has(prevSegment.toLowerCase()));
+  }
   if (prevSegment && GIT_SHA_PREDECESSOR.has(prevSegment.toLowerCase()) && GIT_SHA_SEGMENT.test(base)) return false;
   // JWT-shaped or compact base64url multi-part secrets (e.g. `eyJ...`).
   if (/^eyJ[A-Za-z0-9_-]{8,}/.test(base)) return true;
-  // If the full segment (ignoring dots) looks like a single opaque token, refuse it.
-  if (base.length >= 24 && /^[A-Za-z0-9_-]+$/.test(base) && !base.includes('-') && !base.includes('_') && isOpaqueTokenChunk(base)) {
-    return true;
-  }
   const chunks = base.split(/[-_.]+/).filter(Boolean);
   if (chunks.some(isOpaqueTokenChunk)) return true;
+  // Also judge the segment with `-`, `_`, and `.` stripped so tokens split into short pieces cannot bypass.
+  const compact = base.replace(/[-_.]+/g, '');
+  if (/^[0-9a-f]{24,}$/i.test(compact)) return true;
+  if (chunks.every((chunk) => READABLE_SLUG_CHUNK.test(chunk))) {
+    if (compact.length >= 20 && shannonEntropy(compact) >= 3.7 && !/[aeiouy]/i.test(compact)) return true;
+    return false;
+  }
+  if (isOpaqueTokenChunk(compact)) return true;
   return false;
+}
+
+/** True when any word inside a decoded path segment names a password/reset/recovery/webhook capability path. */
+function hasSensitivePathWord(rawSegment: string): boolean {
+  let seg = rawSegment;
+  try {
+    seg = decodeURIComponent(rawSegment);
+  } catch {
+    return true;
+  }
+  return seg.split(/[-_.]+/).some((word) => word.length > 0 && SENSITIVE_PATH_WORD.test(word));
 }
 
 /**
@@ -261,6 +286,7 @@ export function isSafeRestorableUrl(raw: string): boolean {
   }
   const segments = url.pathname.split('/').filter(Boolean);
   for (let i = 0; i < segments.length; i++) {
+    if (hasSensitivePathWord(segments[i])) return false;
     if (isOpaqueHighEntropySegment(segments[i], i > 0 ? segments[i - 1] : undefined)) return false;
   }
   if (url.search) {
@@ -288,17 +314,20 @@ export function isSafeRestorableUrl(raw: string): boolean {
 
 /**
  * Matches a masked http(s) URL containing `[masked:high-entropy]` ONLY in its origin/path against
- * a safe unmasked candidate URL. Never unmasks inside `?` query strings or `#` fragments, and never
- * lets a path mask inject `?` or `#` into the candidate URL.
+ * a candidate URL's literal prefix/suffix shape. For safe restoration (`allowQueryHash = false`),
+ * gaps may never contain `?` or `#`. For refused candidates (`allowQueryHash = true`), a gap may
+ * span `?` or `#` so a refused link still competes for the same masked slot and blocks a neighbour
+ * from stealing its address.
  */
-function matchesMaskedHttpUrl(masked: string, candidate: string): boolean {
+function matchesMaskedHttpShape(masked: string, candidate: string, allowQueryHash = false): boolean {
   if (!masked.includes(MASK) || /\[masked:(?!high-entropy\])/.test(masked)) return false;
   const qAt = masked.search(/[?#]/);
   if (qAt !== -1 && masked.slice(qAt).includes(MASK)) return false;
-  if (!isSafeRestorableUrl(candidate)) return false;
+  if (!candidate || candidate.length > 8192 || !/^https?:\/\//i.test(candidate)) return false;
   const parts = masked.split(MASK);
   if (parts.length < 2 || parts.length > 10) return false;
   if (!candidate.startsWith(parts[0]) || !candidate.endsWith(parts[parts.length - 1])) return false;
+  const badGap = allowQueryHash ? /[\s<>"'`\\]/ : /[\s<>"'`\\?#]/;
   let pos = parts[0].length;
   const end = candidate.length - parts[parts.length - 1].length;
   if (pos > end) return false;
@@ -307,11 +336,11 @@ function matchesMaskedHttpUrl(masked: string, candidate: string): boolean {
     const next = lit ? candidate.indexOf(lit, pos + 1) : pos + 1;
     if (next === -1 || next + lit.length > end) return false;
     const gap = candidate.slice(pos, next);
-    if (!gap || gap.length > 1024 || /[\s<>"'`\\?#]/.test(gap)) return false;
+    if (!gap || gap.length > 1024 || badGap.test(gap)) return false;
     pos = next + lit.length;
   }
   const lastGap = candidate.slice(pos, end);
-  return lastGap.length > 0 && lastGap.length <= 1024 && !/[\s<>"'`\\?#]/.test(lastGap);
+  return lastGap.length > 0 && lastGap.length <= 1024 && !badGap.test(lastGap);
 }
 
 interface MarkdownLinkSpan {
@@ -333,6 +362,8 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
   const len = text.length;
   let i = 0;
   let lineStart = true;
+  let noCloseBracketUntil = -1;
+  let noCloseParenUntil = -1;
 
   while (i < len) {
     // Skip fenced code blocks (``` or ~~~) at the start of a line.
@@ -398,10 +429,11 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
     }
 
     // Markdown link: `[label](https?://...)`, skipping image syntax `![alt](...)`.
-    if (c === '[' && (i === 0 || text[i - 1] !== '!')) {
+    if (c === '[' && (i === 0 || text[i - 1] !== '!') && i >= noCloseBracketUntil) {
       let depth = 1;
       let j = i + 1;
       let badLabel = false;
+      let sawCloseBracket = false;
       while (j < len && depth > 0) {
         const lc = text[j];
         if (lc === '\\' && j + 1 < len) {
@@ -419,24 +451,45 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
           }
           depth += 1;
         } else if (lc === ']') {
+          sawCloseBracket = true;
           depth -= 1;
           if (depth === 0) break;
         }
         j += 1;
+      }
+      if (!sawCloseBracket && depth > 0) {
+        noCloseBracketUntil = j;
       }
       if (!badLabel && depth === 0 && j + 1 < len && text[j + 1] === '(') {
         const label = text.slice(i + 1, j);
         let uStart = j + 2;
         while (uStart < len && (text[uStart] === ' ' || text[uStart] === '\t')) uStart++;
         if (label.trim().length > 0 && /^https?:\/\//i.test(text.slice(uStart, uStart + 8))) {
+          if (uStart < noCloseParenUntil) {
+            // Line has no `)` ahead; only check truncated end-of-string link on the last `[` at EOF.
+            if (noCloseParenUntil === len && text.indexOf('[', uStart) === -1) {
+              const target = text.slice(uStart, len).trim();
+              const url = target.split(/\s/)[0] ?? '';
+              if (/^https?:\/\//i.test(url) && /\[masked:/i.test(url)) {
+                links.push({ start: i, end: len, label, target, url, truncated: true });
+                i = len;
+                continue;
+              }
+            }
+            i += 1;
+            continue;
+          }
           let p = uStart;
+          const maxP = Math.min(len, uStart + 8192);
           let parenDepth = 0;
           let closedAt = -1;
-          while (p < len && text[p] !== '\n') {
+          let sawCloseParen = false;
+          while (p < maxP && text[p] !== '\n') {
             const uc = text[p];
             if (uc === '(') {
               parenDepth += 1;
             } else if (uc === ')') {
+              sawCloseParen = true;
               if (parenDepth === 0) {
                 closedAt = p;
                 break;
@@ -444,6 +497,9 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
               parenDepth -= 1;
             }
             p += 1;
+          }
+          if (closedAt === -1 && !sawCloseParen && (p === len || text[p] === '\n')) {
+            noCloseParenUntil = p;
           }
           if (closedAt !== -1) {
             const target = text.slice(uStart, closedAt).trim();
@@ -453,7 +509,7 @@ function scanMarkdownHttpLinks(text: string): { links: MarkdownLinkSpan[]; codeR
               i = closedAt + 1;
               continue;
             }
-          } else if (p === len) {
+          } else if (p === len && text.indexOf('[', uStart) === -1) {
             // Unclosed link at the very end of a truncated string (e.g. a 90-char card title cut inside `[masked:...`).
             const target = text.slice(uStart, len).trim();
             const url = target.split(/\s/)[0] ?? '';
@@ -505,6 +561,7 @@ function contextAfter(text: string, pos: number): string {
 
 interface PositionedCandidate {
   url: string;
+  safe: boolean;
   before: string;
   after: string;
 }
@@ -529,16 +586,21 @@ export function restoreSafeLinksFromText(maskedText: string, wholeText: string):
   const byLabel = new Map<string, PositionedCandidate[]>();
   const bareCandidates: PositionedCandidate[] = [];
   let totalCandidates = 0;
+  let safeCandidates = 0;
 
+  // Keep refused URLs in the candidate pools alongside safe ones so a refused address still competes
+  // for the same masked shape and prevents a neighbouring safe link from taking its place.
   for (const link of wholeScan.links) {
-    if (totalCandidates >= 200) break;
+    if (totalCandidates >= 400) break;
     if (link.truncated) continue;
     const url = withoutEndMarks(link.url);
-    if (!isSafeRestorableUrl(url)) continue;
+    const safe = isSafeRestorableUrl(url);
     totalCandidates++;
+    if (safe) safeCandidates++;
     const list = byLabel.get(link.label) ?? [];
     list.push({
       url,
+      safe,
       before: contextBefore(wholeText, link.start),
       after: contextAfter(wholeText, link.end),
     });
@@ -555,15 +617,17 @@ export function restoreSafeLinksFromText(maskedText: string, wholeText: string):
     const re = new RegExp(HTTP_LINK.source, 'gi');
     let m: RegExpExecArray | null;
     while ((m = re.exec(seg)) !== null) {
-      if (totalCandidates >= 200) return;
+      if (totalCandidates >= 400) return;
       const raw = m[0];
       const url = withoutEndMarks(raw);
-      if (!isSafeRestorableUrl(url)) continue;
+      const safe = isSafeRestorableUrl(url);
       totalCandidates++;
+      if (safe) safeCandidates++;
       const absStart = segStart + m.index;
       const absEnd = absStart + url.length;
       bareCandidates.push({
         url,
+        safe,
         before: contextBefore(wholeText, absStart),
         after: contextAfter(wholeText, absEnd),
       });
@@ -576,7 +640,7 @@ export function restoreSafeLinksFromText(maskedText: string, wholeText: string):
   }
   if (wCur < wholeText.length) addBareInSegment(wCur, wholeText.length);
 
-  if (totalCandidates === 0) return maskedText;
+  if (safeCandidates === 0) return maskedText;
 
   const uniqueMatch = (
     maskedUrl: string,
@@ -584,14 +648,14 @@ export function restoreSafeLinksFromText(maskedText: string, wholeText: string):
     maskedAfter: string,
     pool: readonly PositionedCandidate[]
   ): string | null => {
-    let hit: string | null = null;
+    let hit: PositionedCandidate | null = null;
     for (const candidate of pool) {
-      if (!matchesMaskedHttpUrl(maskedUrl, candidate.url)) continue;
+      if (!matchesMaskedHttpShape(maskedUrl, candidate.url, !candidate.safe)) continue;
       if (!contextMatches(maskedBefore, maskedAfter, candidate)) continue;
-      if (hit !== null && hit !== candidate.url) return null;
-      hit = candidate.url;
+      if (hit !== null && hit.url !== candidate.url) return null;
+      hit = candidate;
     }
-    return hit;
+    return hit?.safe ? hit.url : null;
   };
 
   const scan = scanMarkdownHttpLinks(maskedText);
@@ -666,9 +730,10 @@ export function restoreSafeLinksFromText(maskedText: string, wholeText: string):
 
 /**
  * Replaces Markdown links whose http(s) destination still contains `[masked:...]` with their
- * link words alone, outside code blocks. Bare masked addresses and non-link masks stay untouched.
+ * link words alone (or `<words> (link missing)` when `markMissing` is set for outbound drafts),
+ * outside code blocks. Bare masked addresses and non-link masks stay untouched.
  */
-export function stripMaskedMarkdownLinks(text: string): string {
+export function stripMaskedMarkdownLinks(text: string, opts?: { markMissing?: boolean }): string {
   if (!hasMaskedLink(text)) return text;
   const { links } = scanMarkdownHttpLinks(text);
   const maskedLinks = links.filter((l) => l.url.includes(MASK_PREFIX));
@@ -677,7 +742,7 @@ export function stripMaskedMarkdownLinks(text: string): string {
   let cursor = 0;
   for (const link of maskedLinks) {
     if (link.start > cursor) parts.push(text.slice(cursor, link.start));
-    parts.push(link.label);
+    parts.push(opts?.markMissing ? `${link.label} (link missing)` : link.label);
     cursor = link.end;
   }
   if (cursor < text.length) parts.push(text.slice(cursor));
@@ -822,19 +887,30 @@ export function cleanMaskedCard<
   };
 }
 
-/** Cleans masked links in a local Comms draft for display while preserving `sourceBodyHash` of the raw `fullText`. */
+/**
+ * Cleans masked links in a local Comms draft for display while preserving `sourceBodyHash` of the raw `fullText`.
+ * When any masked link in `fullText` cannot be safely restored, marks it explicitly as `(link missing)` and
+ * sets `missingLinks: true` so the composer holds Copy as it does for a cut draft.
+ */
 export function cleanMaskedCommsItem(item: CommsItem, wholeBody?: string | null): CommsItem {
   if (!hasMaskedLink(item.fullText) && !hasMaskedLink(item.preview) && !hasMaskedLink(item.subject)) return item;
-  const fullText = cleanMaskedText(item.fullText, wholeBody);
+  const restoredFull = hasMaskedLink(item.fullText) && wholeBody
+    ? restoreSafeLinksFromText(item.fullText, wholeBody)
+    : item.fullText;
+  const missingLinks = hasMaskedLink(restoredFull);
+  const fullText = missingLinks
+    ? stripMaskedMarkdownLinks(restoredFull, { markMissing: true })
+    : restoredFull;
   const preview = cleanMaskedText(item.preview, wholeBody);
   const subject = cleanMaskedText(item.subject, wholeBody);
-  if (fullText === item.fullText && preview === item.preview && subject === item.subject) return item;
+  if (fullText === item.fullText && preview === item.preview && subject === item.subject && !missingLinks) return item;
   return {
     ...item,
     subject,
     preview,
     fullText,
     ...(fullText !== item.fullText && !item.sourceBodyHash ? { sourceBodyHash: sha256Hex(item.fullText) } : {}),
+    ...(missingLinks ? { missingLinks: true } : {}),
   };
 }
 

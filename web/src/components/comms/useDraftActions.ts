@@ -160,7 +160,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
   const [copied, setCopied] = useState<string | null>(null);
   const copy = useCallback(
     async (anyway = false) => {
-      if (copying) return;
+      if (copying || item.missingLinks) return;
       setCopying(true);
       holdDraft(item.id);
       try {

@@ -191,8 +191,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       return eligibleLocal(id)?.held.row.title ?? null;
     },
     cachedMessageText(id: string, messageId: string): string | null {
-      const latest = eligibleLocal(id)?.held.row.latestVisibleMessage;
-      return latest && latest.role === 'assistant' && latest.id === messageId ? latest.text : null;
+      const found = eligibleLocal(id);
+      if (!found) return null;
+      const { adapter, held } = found;
+      const latest = held.row.latestVisibleMessage;
+      if (latest && latest.role === 'assistant' && latest.id === messageId) return latest.text;
+      const mark = held.evidence.marks.find((m) => m.id === messageId && m.agent && typeof m.text === 'string' && m.text.length > 0);
+      if (mark?.text) return mark.text;
+      const cached = adapter.conversation(id).cachedMessage(messageId);
+      return cached && cached.role === 'assistant' ? cached.text : null;
     },
     async messageTexts(id: string, messageIds: readonly string[], budgetMs = 3_000): Promise<{ texts: Map<string, string>; timedOut: boolean }> {
       const texts = new Map<string, string>();
@@ -200,36 +207,45 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (uniqueIds.length === 0) return { texts, timedOut: false };
       const found = eligibleLocal(id);
       if (!found) return { texts, timedOut: false };
-      const { adapter, held } = found;
-      const latest = held.row.latestVisibleMessage;
+      const { adapter } = found;
       const missingIds: string[] = [];
       for (const messageId of uniqueIds) {
-        if (latest && latest.role === 'assistant' && latest.id === messageId) {
-          texts.set(messageId, latest.text);
+        const cached = localLinks.cachedMessageText?.(id, messageId) ?? null;
+        if (cached !== null) {
+          texts.set(messageId, cached);
         } else {
           missingIds.push(messageId);
         }
       }
       if (missingIds.length === 0) return { texts, timedOut: false };
       if (adapter.status !== 'online' && adapter.status !== 'degraded') return { texts, timedOut: true };
-      const deadline = Date.now() + Math.max(1, budgetMs);
+      const boundedMs = Math.max(1, budgetMs);
+      const conv = adapter.conversation(id);
       let timer: NodeJS.Timeout | undefined;
       try {
         const result = await Promise.race([
-          adapter.conversation(id).messagesByIds(missingIds, deadline).then((map) => ({ map, timedOut: false })),
-          new Promise<{ map: null; timedOut: true }>((resolve) => {
-            timer = setTimeout(() => resolve({ map: null, timedOut: true }), Math.max(1, budgetMs));
+          conv.messagesByIds(missingIds, boundedMs),
+          new Promise<{ texts: null; timedOut: true }>((resolve) => {
+            timer = setTimeout(() => resolve({ texts: null, timedOut: true }), boundedMs + 250);
             timer.unref();
           }),
         ]);
-        if (result.map) {
-          for (const [msgId, entry] of result.map) {
+        if (result.texts) {
+          for (const [msgId, entry] of result.texts) {
             if (entry.role === 'assistant') texts.set(msgId, entry.text);
           }
-          return { texts, timedOut: false };
+          return { texts, timedOut: result.timedOut };
+        }
+        for (const msgId of missingIds) {
+          const entry = conv.cachedMessage(msgId);
+          if (entry && entry.role === 'assistant') texts.set(msgId, entry.text);
         }
         return { texts, timedOut: true };
       } catch {
+        for (const msgId of missingIds) {
+          const entry = conv.cachedMessage(msgId);
+          if (entry && entry.role === 'assistant') texts.set(msgId, entry.text);
+        }
         return { texts, timedOut: true };
       } finally {
         if (timer) clearTimeout(timer);

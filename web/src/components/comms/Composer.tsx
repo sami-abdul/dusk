@@ -276,6 +276,7 @@ export function Composer({
     // The words of a draft that closed while it was open, with what the operator changed in it
     const closedDraft = status === 'gone' ? thread.drafts[0]?.item : null;
     const closedCut = closedDraft ? isCut(closedDraft.fullText) : false;
+    const closedIncomplete = closedCut || Boolean(closedDraft?.missingLinks);
     const closedWords = !closedDraft ? '' : closedCut ? draftWords(closedDraft.fullText) : readDraftText(closedDraft).text;
     composer = (
       <ComposerFrame
@@ -285,7 +286,7 @@ export function Composer({
         to={`${person.name} · ${thread.channel}`}
         hint={readOnlyLine({ person, thread, status, name, answered: answeredAt !== null })}
         className={QUIET_FRAME}
-        left={closedWords && !closedCut && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
+        left={closedWords && !closedIncomplete && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
       >
         {closedWords && <ComposerWords data-closed-draft>{closedWords}</ComposerWords>}
       </ComposerFrame>

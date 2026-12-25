@@ -2905,12 +2905,14 @@ export async function createApp(opts?: {
         if (!checkRecipient && body.expectedBodyHash === undefined && body.expectedDraftBody === undefined) return true;
         const draft = cardDraft(current);
         const text = draft.body ?? current.body;
+        const bodyHashMatched = body.expectedBodyHash !== undefined && (
+          matchesDraftBodyHash(text, body.expectedBodyHash) ||
+          (hasMaskedLink(text) && matchesDraftBodyHash(stripMaskedMarkdownLinks(text), body.expectedBodyHash))
+        );
         return (body.expectedDraftId === undefined || body.expectedDraftId === draft.id) &&
           matchesDraftRecipient(draft, body.expectedDraftContact, body.expectedDraftChannel) &&
-          (body.expectedDraftBody === undefined || matchesCleanedMaskedText(text, body.expectedDraftBody)) &&
-          (body.expectedBodyHash === undefined ||
-            matchesDraftBodyHash(text, body.expectedBodyHash) ||
-            (hasMaskedLink(text) && matchesDraftBodyHash(stripMaskedMarkdownLinks(text), body.expectedBodyHash)));
+          (body.expectedBodyHash === undefined || bodyHashMatched) &&
+          ((bodyHashMatched && hasMaskedLink(text)) || body.expectedDraftBody === undefined || matchesCleanedMaskedText(text, body.expectedDraftBody));
       };
       const rejectStaleReply = (current: InboxCard | null) => {
         if (current && !matchesExpectedDraft(current)) {

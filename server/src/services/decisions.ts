@@ -526,7 +526,8 @@ export function validateAndComposeDecisions(
     if (!d.confirmed && ((press && asksOnceMore(item, d.offered, requiresOperator)) || (d.choice === 'done' && doneAsksOnceMore(item)))) {
       return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
-    if (d.expectedItemHash !== undefined && d.expectedItemHash !== hashDecisionItem(item)) {
+    const itemHashMatched = d.expectedItemHash !== undefined && d.expectedItemHash === hashDecisionItem(item);
+    if (d.expectedItemHash !== undefined && !itemHashMatched) {
       return {
         ok: false,
         status: 409,
@@ -539,12 +540,13 @@ export function validateAndComposeDecisions(
       // showed for what happens next, and an older one says nothing of them.
       const shown = d.expectedDefaultAction?.trim();
       const words = hasRealDefault ? item.defaultAction.trim() : own?.text;
-      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (shown === undefined || words === undefined || !matchesCleanedMaskedText(words, shown))) ||
+      if (!requiresOperator || d.choice !== 'approve' ||
+          (shown !== '' && (shown === undefined || words === undefined || (!(itemHashMatched && hasMaskedLink(words)) && !matchesCleanedMaskedText(words, shown)))) ||
           payload.expectedAskMessageId === undefined) {
         return { ok: false, status: 409, error: `Question ${itemNum} is about a step of your own. Look at it again before you send.` };
       }
     } else if (agrees && (own.rests || !requiresOperator)) {
-      if (d.expectedDefaultAction === undefined || !matchesCleanedMaskedText(own.text, d.expectedDefaultAction)) {
+      if (d.expectedDefaultAction === undefined || (!(itemHashMatched && hasMaskedLink(own.text)) && !matchesCleanedMaskedText(own.text, d.expectedDefaultAction))) {
         return { ok: false, status: 409, error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.` };
       }
     } else if (d.choice === 'default' || d.choice === 'approve') {
@@ -580,7 +582,7 @@ export function validateAndComposeDecisions(
             error: `The approval of question ${itemNum} has to name the default it approves.`,
           };
         }
-        if (!matchesCleanedMaskedText(item.defaultAction, expectedDef)) {
+        if (!(itemHashMatched && hasMaskedLink(item.defaultAction)) && !matchesCleanedMaskedText(item.defaultAction, expectedDef)) {
           return {
             ok: false,
             status: 409,
@@ -589,6 +591,7 @@ export function validateAndComposeDecisions(
         }
       } else if (
         d.expectedDefaultAction !== undefined &&
+        !(itemHashMatched && hasMaskedLink(item.defaultAction)) &&
         !matchesCleanedMaskedText(item.defaultAction, d.expectedDefaultAction)
       ) {
         return {
@@ -599,7 +602,7 @@ export function validateAndComposeDecisions(
       }
     }
 
-    if (d.expectedAsk !== undefined) {
+    if (d.expectedAsk !== undefined && !(itemHashMatched && hasMaskedLink(item.ask))) {
       if (!matchesCleanedMaskedText(item.ask, d.expectedAsk)) {
         return {
           ok: false,
@@ -608,7 +611,7 @@ export function validateAndComposeDecisions(
         };
       }
     }
-    if (d.expectedContext !== undefined) {
+    if (d.expectedContext !== undefined && !(itemHashMatched && hasMaskedLink(item.context ?? ''))) {
       if (!matchesCleanedMaskedText(item.context ?? '', d.expectedContext ?? '')) {
         return {
           ok: false,

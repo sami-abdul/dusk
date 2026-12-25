@@ -185,18 +185,25 @@ export class Conversation {
     });
   }
 
+  /** Already-cached whole text of a message in memory (never talks to T3). */
+  cachedMessage(id: string): { role: ThreadMessageItem['role']; text: string } | null {
+    const found = [...this.lines, ...this.waiting].find((l) => l.id === id);
+    return found ? { role: found.role, text: asWholeText(found.text) } : null;
+  }
+
   /**
    * Whole text for a set of message IDs in one bounded conversation read.
-   * Stops paging once all requested IDs are found or `deadlineMs` passes.
+   * Uses `now()` (`performance.now()`) as a single monotonic clock, bounds each part fetch by the
+   * remaining budget, and returns whatever was already found if the deadline expires.
    */
   messagesByIds(
     ids: readonly string[],
-    deadlineMs: number
-  ): Promise<Map<string, { role: ThreadMessageItem['role']; text: string }>> {
+    budgetMs: number
+  ): Promise<{ texts: Map<string, { role: ThreadMessageItem['role']; text: string }>; timedOut: boolean }> {
     const wanted = new Set(ids);
-    if (wanted.size === 0) return Promise.resolve(new Map());
+    if (wanted.size === 0) return Promise.resolve({ texts: new Map(), timedOut: false });
+    const deadline = now() + Math.max(1, budgetMs);
     return this.next(async (asked) => {
-      if (now() >= deadlineMs) return new Map();
       const collect = () => {
         const found = new Map<string, { role: ThreadMessageItem['role']; text: string }>();
         for (const l of [...this.lines, ...this.waiting]) {
@@ -204,11 +211,23 @@ export class Conversation {
         }
         return found;
       };
-      await this.readNewest(asked);
-      if (collect().size < wanted.size && now() < deadlineMs) {
-        await this.readBack(asked, () => collect().size >= wanted.size || now() >= deadlineMs);
+      if (collect().size >= wanted.size) return { texts: collect(), timedOut: false };
+      if (now() >= deadline) return { texts: collect(), timedOut: true };
+      let timedOut = false;
+      try {
+        await this.readNewest(asked);
+        if (collect().size < wanted.size) {
+          if (now() >= deadline) {
+            timedOut = true;
+          } else {
+            await this.readBack(asked, () => collect().size >= wanted.size || now() >= deadline, () => false, deadline);
+            if (collect().size < wanted.size && now() >= deadline) timedOut = true;
+          }
+        }
+      } catch {
+        timedOut = true;
       }
-      return collect();
+      return { texts: collect(), timedOut };
     });
   }
 
@@ -250,12 +269,14 @@ export class Conversation {
    * Reads the parts before, one after the other, until there is enough or nothing is before them. With `newest`
    * there is something to show without them, so it does not wait long.
    */
-  private async readBack(asked: number, enough: () => boolean, newest = () => false) {
+  private async readBack(asked: number, enough: () => boolean, newest = () => false, deadline?: number) {
     const { mostRead, newestMs, readBackMs, slowMs } = CONVERSATION_BOUNDS;
     const began = now();
     while (!enough() && this.cursor !== null) {
       const short = newest();
-      const left = began + (short ? newestMs : readBackMs) - now();
+      const bound = began + (short ? newestMs : readBackMs);
+      const limitAt = deadline !== undefined ? Math.min(bound, deadline) : bound;
+      const left = limitAt - now();
       if (left <= 0 || (short && now() - this.slowAt < slowMs)) {
         throw new HostError('T3 is still looking for the earlier messages. Try again.', 503);
       }
@@ -264,10 +285,10 @@ export class Conversation {
       }
       let part: ThreadPart;
       try {
-        part = await this.reader.part(this.cursor ?? null, short ? left : undefined);
+        part = await this.reader.part(this.cursor ?? null, short || deadline !== undefined ? left : undefined);
       } catch (error) {
         // T3 may no longer know the place, such as after a rollback. The next try looks for it from the end.
-        this.cursor = undefined;
+        if (deadline === undefined || now() < deadline) this.cursor = undefined;
         if (short && now() - began > newestMs / 2) this.slowAt = now();
         throw error;
       }

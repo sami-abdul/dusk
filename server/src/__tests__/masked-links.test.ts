@@ -53,6 +53,8 @@ describe('masked link safety and restoration', () => {
   it('accepts ordinary work URLs and refuses credentials, secret params, fragments, tokens, webhooks, capability IDs, and sensitive paths', () => {
     for (const safe of [
       LINEAR_1,
+      'https://linear.app/acme/issue/LFG-1/fix-header-scroll-2026',
+      'https://github.com/org/repo/pull/42/Update-Header-Layout-v2',
       'https://github.com/org/repo/pull/214#issuecomment-456',
       'https://github.com/org/repo/commit/a1b2c3d4e5f67890abcdef1234567890abcdef12',
       'https://app.plane.so/acme/projects/550e8400-e29b-41d4-a716-446655440000/issues/12',
@@ -122,6 +124,14 @@ describe('masked link safety and restoration', () => {
       'https://files.slack.com/files-pri/T0000-F0000/report.pdf',
       'https://calendar.example.com/calendar/private.ics',
       'https://example.com/reset-password/9f8e7d6c5b4a32109f8e7d6c5b4a3210',
+      'https://app.example.com/password/reset/550e8400-e29b-41d4-a716-446655440000',
+      'https://app.example.com/reset/550e8400-e29b-41d4-a716-446655440000',
+      'https://app.example.com/password-reset/550e8400-e29b-41d4-a716-446655440000',
+      'https://app.example.com/recover/550e8400-e29b-41d4-a716-446655440000',
+      'https://app.example.com/webhook-test/550e8400-e29b-41d4-a716-446655440000',
+      'https://app.example.com/d/550e8400-e29b-41d4-a716-446655440000',
+      'https://app.example.com/d/k9X2mP8v-Q4nR7tL3_wZ6bY1cH5',
+      'https://app.example.com/d/a7f9c2e4-b8d1e6a3-9c5f2b1e',
       'https://example.com/magic-link/9f8e7d6c5b4a32109f8e7d6c5b4a3210',
       'https://docs.google.com/document/d/1aBcDeFgHiJkLmNoPqRsTuVwXyZ/edit',
       'https://app.example.com/d/k9X2mP8vQ4nR7tL3wZ6bY1cH5jF0',
@@ -185,6 +195,26 @@ describe('masked link safety and restoration', () => {
         `Secret my-private-phrase and [Key](https://example.com/${'ghp_' + '1234567890abcdef'.repeat(2) + '1234'})`
       )
     ).toBe(`Secret [masked:high-entropy] and [Key](https://example.com/[masked:token])`);
+
+    // A refused link competes with a safe neighbour sharing the same masked shape so neither gets the neighbour's URL.
+    const slackMask = 'https://acme.slack.[masked:high-entropy]';
+    const slackSafe = 'https://acme.slack.com/archives/C0123ABCDEF';
+    const slackRefused = 'https://acme.slack.com/archives/C0123ABCDEF/p1700000000123456';
+    expect(isSafeRestorableUrl(slackSafe)).toBe(true);
+    expect(isSafeRestorableUrl(slackRefused)).toBe(false);
+    expect(
+      restoreSafeLinksFromText(`${slackMask}\n${slackMask}`, `${slackSafe}\n${slackRefused}`)
+    ).toBe(`${slackMask}\n${slackMask}`);
+    expect(
+      cleanMaskedText(`- [link](${slackMask})\n- [link](${slackMask})`, `- [link](${slackSafe})\n- [link](${slackRefused})`)
+    ).toBe('- link\n- link');
+    // Refused query-secret URL also blocks an adjacent safe URL with the same masked prefix.
+    expect(
+      restoreSafeLinksFromText(
+        'https://app.example.[masked:high-entropy]\nhttps://app.example.[masked:high-entropy]',
+        'https://app.example.com/docs\nhttps://app.example.com/docs?token=secret123'
+      )
+    ).toBe('https://app.example.[masked:high-entropy]\nhttps://app.example.[masked:high-entropy]');
   });
 
   it('strips broken Markdown links including truncated ones while leaving code blocks and bare links alone', () => {
@@ -206,10 +236,12 @@ describe('masked link safety and restoration', () => {
       '```',
     ].join('\n'));
 
-    // Bounded linear time on adversarial brackets.
+    // Bounded linear time on adversarial brackets and unclosed Markdown URLs on one line.
     const started = performance.now();
     const evil = '['.repeat(50_000) + `https://linear.${'[masked:high-entropy]'}`;
     expect(stripMaskedMarkdownLinks(evil)).toBe(evil);
+    const evilUnclosed = '[a](http://'.repeat(5_000) + '[masked:high-entropy]';
+    expect(stripMaskedMarkdownLinks(evilUnclosed)).toBe(evilUnclosed);
     expect(performance.now() - started).toBeLessThan(200);
   });
 
@@ -369,7 +401,8 @@ describe('masked link safety and restoration', () => {
     const snap = (await app.call('GET', '/snapshot')).body;
     const comms = (snap.comms as CommsItem[]).find((c) => c.threadId === 'route-draft')!;
     expect(comms).toBeTruthy();
-    expect(comms.fullText).toBe('See Map today.');
+    expect(comms.fullText).toBe('See Map (link missing) today.');
+    expect(comms.missingLinks).toBe(true);
     expect(comms.sourceBodyHash).toBe(sha256Hex(rawDraft));
 
     // SQLite holds raw text.
@@ -558,5 +591,162 @@ describe('masked link safety and restoration', () => {
     );
     expect(excludedCalls).not.toHaveBeenCalled();
     expect(excludedOut[0].text).toBe(`See ${MASKED_LINEAR}`);
+  });
+
+  it('allows decide and draft confirm when one link restores and an adjacent refused link strips within 24 chars, and keeps open ask links across newer messages', async () => {
+    const slackMask = 'https://acme.slack.[masked:high-entropy]';
+    const slackRefused = 'https://acme.slack.com/archives/C0123ABCDEF/p1700000000123456';
+    const ask1Masked = `Close [LFG-1](${MASKED_LINEAR}) as [Nora asked](${slackMask})?`;
+    const ask1Whole = `Close [LFG-1](${LINEAR_1}) as [Nora asked](${slackRefused})?`;
+    const ask2Masked = `Review [LFG-2](${MASKED_LINEAR}) next?`;
+    const ask2Whole = `Review [LFG-2](${LINEAR_2}) next?`;
+    const maskedBody = [
+      'Two items waiting.',
+      '',
+      'NEEDS YOU',
+      'Needs operator:',
+      `1. ${ask1Masked}`,
+      `2. ${ask2Masked}`,
+      'Default: wait',
+    ].join('\n');
+    const wholeBody = [
+      'Two items waiting.',
+      '',
+      'NEEDS YOU',
+      'Needs operator:',
+      `1. ${ask1Whole}`,
+      `2. ${ask2Whole}`,
+      'Default: wait',
+    ].join('\n');
+
+    const draftMasked = `Ship [LFG-1](${MASKED_LINEAR}) as [Nora asked](${slackMask}).`;
+    const draftWhole = `Ship [LFG-1](${LINEAR_1}) as [Nora asked](${slackRefused}).`;
+    const draftCardMasked = [
+      'Draft ready:',
+      '',
+      '**Draft for Sam Rivera, Email**',
+      '',
+      draftMasked,
+      '',
+      'NEEDS YOU',
+      'Needs operator: Send the update to Sam Rivera?',
+      'Default: wait',
+    ].join('\n');
+    const draftCardWhole = [
+      'Draft ready:',
+      '',
+      '**Draft for Sam Rivera, Email**',
+      '',
+      draftWhole,
+      '',
+      'NEEDS YOU',
+      'Needs operator: Send the update to Sam Rivera?',
+      'Default: wait',
+    ].join('\n');
+
+    const t3CliBin = fakeT3Cli();
+    const t3 = await anotherMachine('studio', 'Studio');
+    t3.hold(listed('mixed-ask', 'Mixed ask'), [said('ask-mix', 'assistant', wholeBody, 1)]);
+    t3.hold(listed('mixed-draft', 'Mixed draft'), [said('draft-mix', 'assistant', draftCardWhole, 1)]);
+    const own = ownHistory('studio');
+    own.hold(listed('mixed-ask', 'Mixed ask'), [said('ask-mix', 'assistant', maskedBody, 1)]);
+    own.hold(listed('mixed-draft', 'Mixed draft'), [said('draft-mix', 'assistant', draftCardMasked, 1)]);
+
+    const app = await dusk(t3, database(), { ...own.config, t3EnvironmentId: 'studio', t3CliBin });
+    await app.shows('Mixed ask');
+    await app.sync.syncNow();
+
+    const snap1 = (await app.call('GET', '/snapshot')).body;
+    const card1 = (snap1.cards as InboxCard[]).find((c) => c.threadId === 'mixed-ask')!;
+    expect(card1.items[0].ask).toBe(`Close [LFG-1](${LINEAR_1}) as Nora asked?`);
+    expect(card1.items[1].ask).toBe(`Review [LFG-2](${LINEAR_2}) next?`);
+
+    // Mixed restored + refused links within 24 chars succeed with expectedItemHash (200, never 409).
+    const decideRes = await app.call('POST', `/cards/${encodeURIComponent(card1.id)}/decide`, {
+      expectedAskMessageId: card1.askMessageId,
+      clientRequestId: randomUUID(),
+      waitedMs: 0,
+      decisions: [
+        {
+          index: 0,
+          choice: 'override',
+          overrideText: 'Close it now.',
+          expectedAsk: card1.items[0].ask,
+          expectedContext: card1.items[0].context ?? '',
+          expectedItemHash: card1.items[0].sourceHash,
+        },
+      ],
+    });
+    expect(decideRes.status, JSON.stringify(decideRes.body)).toBe(200);
+
+    // After a newer user message becomes latestVisibleMessage, question 2 STILL keeps its restored link while open.
+    t3.hold(listed('mixed-ask', 'Mixed ask'), [
+      said('ask-mix', 'assistant', wholeBody, 1),
+      said('u-q1', 'user', '1. Close it now.', 2),
+    ]);
+    await app.sync.syncNow();
+    const snap2 = (await app.call('GET', '/snapshot')).body;
+    const card2 = (snap2.cards as InboxCard[]).find((c) => c.threadId === 'mixed-ask')!;
+    expect(card2.items[1].ask).toBe(`Review [LFG-2](${LINEAR_2}) next?`);
+
+    // Mixed restored + refused links in a card draft also confirm with expectedBodyHash (200, never 409).
+    const draftCard = (snap1.cards as InboxCard[]).find((c) => c.threadId === 'mixed-draft')!;
+    expect(draftCard.metadata.draftBody).toBe(`Ship [LFG-1](${LINEAR_1}) as Nora asked.`);
+    const confirmDraft = await app.call('POST', `/cards/${encodeURIComponent(draftCard.id)}/reply`, {
+      message: 'Confirmed sent.',
+      confirmSent: true,
+      markDone: true,
+      expectedAskMessageId: draftCard.askMessageId,
+      expectedDraftId: draftCard.metadata.draftId,
+      expectedDraftContact: draftCard.metadata.draftContact,
+      expectedDraftChannel: draftCard.metadata.draftChannel,
+      expectedDraftBody: draftCard.metadata.draftBody,
+      expectedBodyHash: draftCard.metadata.sourceDraftBodyHash,
+      clientRequestId: randomUUID(),
+    });
+    expect(confirmDraft.status, JSON.stringify(confirmDraft.body)).toBe(200);
+
+    // Paired Comms draft with a refused link still marks `(link missing)` and `missingLinks: true`.
+    const mixedComms = (snap1.comms as CommsItem[]).find((c) => c.threadId === 'mixed-draft')!;
+    expect(mixedComms.fullText).toBe(`Ship [LFG-1](${LINEAR_1}) as Nora asked (link missing).`);
+    expect(mixedComms.missingLinks).toBe(true);
+  });
+
+  it('bounds messagesByIds with a monotonic deadline and returns messages already found before the deadline expires', async () => {
+    const { Conversation } = await import('../t3-host/conversation.js');
+    let partCalls = 0;
+    const conv = new Conversation({
+      newest: async () => ({
+        messages: [{ id: 'm-new', role: 'assistant', text: `Newest [LFG-1](${LINEAR_1})`, createdAt: at(10), updatedAt: at(10) }],
+        runs: [],
+        runtimeRequests: [],
+      }),
+      part: async (cursor, ms) => {
+        partCalls++;
+        // First older part returns quickly with m-mid; second part is slow and exceeds the remaining budget.
+        if (!cursor) {
+          return {
+            cursor: 'c-2',
+            entries: [
+              { id: 'e-mid', threadId: 't-1', ordinal: 1, type: 'assistant_message', messageId: 'm-mid', text: `Middle [LFG-2](${LINEAR_2})`, startedAt: at(5), completedAt: at(5), updatedAt: at(5) },
+              { id: 'e-new', threadId: 't-1', ordinal: 2, type: 'assistant_message', messageId: 'm-new', text: `Newest [LFG-1](${LINEAR_1})`, startedAt: at(10), completedAt: at(10), updatedAt: at(10) },
+            ],
+          };
+        }
+        expect(ms).toBeDefined();
+        expect(ms!).toBeLessThanOrEqual(150);
+        await new Promise((r) => setTimeout(r, Math.max(10, (ms ?? 50) + 20)));
+        throw new Error('part timed out');
+      },
+    });
+    const started = performance.now();
+    const res = await conv.messagesByIds(['m-new', 'm-mid', 'm-far-old'], 120);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(600);
+    expect(partCalls).toBe(2);
+    expect(res.timedOut).toBe(true);
+    expect(res.texts.get('m-new')?.text).toBe(`Newest [LFG-1](${LINEAR_1})`);
+    expect(res.texts.get('m-mid')?.text).toBe(`Middle [LFG-2](${LINEAR_2})`);
+    expect(res.texts.has('m-far-old')).toBe(false);
   });
 });

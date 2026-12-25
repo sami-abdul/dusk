@@ -191,6 +191,8 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** Whole text from this device's own T3 over its paired connection, when paired with itself. */
   localLinks?: LocalLinkSource;
+  /** In-memory whole assistant texts seen over the paired link for open cards/drafts (never persisted). */
+  private readonly keptAskWholeTexts = new Map<string, string>();
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
   /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
@@ -542,6 +544,25 @@ export class SyncEngine {
   }
 
   /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */
+  private wholeMessageText(threadId: string, messageId: string | null | undefined, eligible: boolean): string | null {
+    if (!this.localLinks?.paired?.()) {
+      if (this.keptAskWholeTexts.size > 0) this.keptAskWholeTexts.clear();
+      return null;
+    }
+    if (!messageId || !eligible) return null;
+    const key = `${threadId}\0${messageId}`;
+    const live = this.localLinks.cachedMessageText?.(threadId, messageId) ?? null;
+    if (live !== null) {
+      if (this.keptAskWholeTexts.size >= 500 && !this.keptAskWholeTexts.has(key)) {
+        const oldest = this.keptAskWholeTexts.keys().next().value;
+        if (oldest !== undefined) this.keptAskWholeTexts.delete(oldest);
+      }
+      this.keptAskWholeTexts.set(key, live);
+      return live;
+    }
+    return this.keptAskWholeTexts.get(key) ?? null;
+  }
+
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
     const keptBy = this.answers?.keptBy(card);
@@ -560,7 +581,7 @@ export class SyncEngine {
     };
     if (!withPresses.threadId || withPresses.metadata?.environment) return withPresses;
     const liveTitle = this.localLinks?.threadTitle(withPresses.threadId) ?? null;
-    const liveBody = withPresses.askMessageId ? this.localLinks?.cachedMessageText?.(withPresses.threadId, withPresses.askMessageId) ?? null : null;
+    const liveBody = this.wholeMessageText(withPresses.threadId, withPresses.askMessageId, liveTitle !== null);
     return cleanMaskedCard(withPresses, liveTitle, liveBody);
   }
 
@@ -2369,9 +2390,30 @@ export class SyncEngine {
       : [];
     const comms = this.store.listComms(hiddenIds).map((item) => {
       if (item.direction !== 'outbound_draft' || !item.threadId || item.threadId.startsWith('@')) return item;
-      const liveBody = item.sourceMessageId ? this.localLinks?.cachedMessageText?.(item.threadId, item.sourceMessageId) ?? null : null;
+      const eligible = this.localLinks?.threadTitle(item.threadId) !== null;
+      const liveBody = this.wholeMessageText(item.threadId, item.sourceMessageId, eligible);
       return cleanMaskedCommsItem(item, liveBody);
     });
+    if (this.keptAskWholeTexts.size > 0) {
+      if (!this.localLinks?.paired?.()) {
+        this.keptAskWholeTexts.clear();
+      } else {
+        const activeKeys = new Set<string>();
+        for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+          if (c.threadId && c.askMessageId && !c.metadata?.environment) {
+            activeKeys.add(`${c.threadId}\0${c.askMessageId}`);
+          }
+        }
+        for (const item of this.store.listComms([])) {
+          if (item.direction === 'outbound_draft' && item.threadId && !item.threadId.startsWith('@') && item.sourceMessageId) {
+            activeKeys.add(`${item.threadId}\0${item.sourceMessageId}`);
+          }
+        }
+        for (const key of this.keptAskWholeTexts.keys()) {
+          if (!activeKeys.has(key)) this.keptAskWholeTexts.delete(key);
+        }
+      }
+    }
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
     const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;

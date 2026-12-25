@@ -18,6 +18,7 @@ import {
   hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
   isPending,
+  isRowAskStale,
   isRowDefaultStale,
   isRowDraftStale,
   outcomeWords,
@@ -42,6 +43,7 @@ import {
   withoutSent,
   withOpenTexts,
   type DecisionDraft,
+  type RowDraft,
 } from '../logic';
 
 const item = (ask: string, extra: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem => ({
@@ -1171,5 +1173,58 @@ describe('a question that the plan read', () => {
     expect(selections).toMatchObject([{ index: 1, choice: 'hold', until }]);
     const refused = reconcileDecisionDraftAfterConflict({ currentDraft: emptyDraft('msg_1'), submittedDecisions: selections, refreshedCard: { ...card(items), status: 'open' } });
     expect(refused.rows[1]).toMatchObject({ choice: 'hold', until });
+  });
+
+  it('keeps a typed answer or chosen default unstale when display links toggle while sourceHash matches, and marks stale when sourceHash changes', () => {
+    const hash1 = 'raw-item-hash-1';
+    const hash2 = 'raw-item-hash-2';
+    const restoredItem = {
+      ...item('Review [LFG-2](https://linear.app/acme/issue/LFG-2/align-footer)?', {
+        defaultAction: 'Ship [LFG-2](https://linear.app/acme/issue/LFG-2/align-footer)',
+      }),
+      hasDefault: true,
+      reversible: true,
+      sourceHash: hash1,
+    };
+    const fallbackItem = {
+      ...item('Review LFG-2?', { defaultAction: 'Ship LFG-2' }),
+      hasDefault: true,
+      reversible: true,
+      sourceHash: hash1,
+    };
+    const [restoredRow] = buildRowModels(card([restoredItem]));
+    const [fallbackRow] = buildRowModels(card([fallbackItem]));
+
+    const typedEntry: RowDraft = {
+      choice: 'override',
+      text: 'Hold until Friday',
+      baseAnsweredAt: null,
+      baseAsk: restoredRow.ask,
+      baseContext: '',
+      baseSourceHash: hash1,
+    };
+    expect(rowDraftStaleReason(fallbackRow, typedEntry, false)).toBeNull();
+    expect(isRowAskStale(fallbackRow, typedEntry, false)).toBe(false);
+
+    const defaultEntry: RowDraft = {
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseAsk: restoredRow.ask,
+      baseContext: '',
+      baseDefaultAction: restoredRow.defaultAction,
+      baseSourceHash: hash1,
+    };
+    expect(rowDraftStaleReason(fallbackRow, defaultEntry, false)).toBeNull();
+    expect(isRowDefaultStale(fallbackRow, defaultEntry)).toBe(false);
+
+    // Persisting and reloading keeps baseSourceHash intact.
+    const stored = parseStoredDraft(storedDraft({ ...emptyDraft('msg_1'), rows: { 0: typedEntry } }, [restoredItem]), 'msg_1');
+    expect(stored.rows['0']?.baseSourceHash).toBe(hash1);
+
+    // A genuine item edit changes sourceHash and marks the draft stale.
+    const [changedRow] = buildRowModels(card([{ ...fallbackItem, sourceHash: hash2 }]));
+    expect(rowDraftStaleReason(changedRow, typedEntry, false)).toBe('ask_changed');
+    expect(selectionFor(changedRow, 'override', { ...emptyDraft('msg_1'), rows: { 0: typedEntry } }).expectedItemHash).toBe(hash1);
   });
 });

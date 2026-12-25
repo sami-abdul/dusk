@@ -387,6 +387,8 @@ export interface CommsItem {
   fullText: string;
   /** Hash of the raw stored fullText when display text was cleaned of masked links. */
   sourceBodyHash?: string;
+  /** True when at least one masked link in this draft could not be safely restored here. */
+  missingLinks?: boolean;
   messages?: CommsMessage[];
   sourceFile: string | null;
   threadId: string | null;
