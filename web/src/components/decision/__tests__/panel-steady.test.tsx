@@ -15,7 +15,7 @@ const hand = vi.hoisted(() => ({ isThere: false }));
 vi.mock('../useWaitingRows', () => ({
   useWaitingRows: (_card: string, rows: RowModel[]): WaitingRows => ({
     settled: new Set(hand.isThere ? rows.filter(({ answered }) => answered?.by === 'words').map(({ index }) => index) : []),
-    opened: new Map(), open: () => undefined, moves: new Set(), shown: (row) => row, kept: undefined, movesNow: () => undefined, isThere: () => hand.isThere,
+    opened: new Map(), open: () => undefined, moves: new Set(), shown: (row) => row, kept: undefined, movesNow: () => () => undefined, isThere: () => hand.isThere,
   }),
 }));
 

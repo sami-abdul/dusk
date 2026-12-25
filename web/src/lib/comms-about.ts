@@ -1,4 +1,5 @@
 import { commsDisplayName, draftWords, type CommsAbout, type CommsOpenPoint } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import {
   buildCommsChat, CHANNEL_ORDER, draftArrived, isClosedDraft, isComment, openInboundMessages, timeOf,
   type CommsPerson, type CommsThread,
@@ -14,7 +15,7 @@ import type { CommsItem, CommsMessage } from './types';
 const LINE_CHARS = 140;
 
 function line(text: string): string {
-  const flat = plainLine(text.trim()).replace(/\s+/g, ' ');
+  const flat = plainLine(plainWords(text.trim())).replace(/\s+/g, ' ');
   const chars = Array.from(flat);
   return chars.length > LINE_CHARS ? `${chars.slice(0, LINE_CHARS - 1).join('').trimEnd()}…` : flat;
 }

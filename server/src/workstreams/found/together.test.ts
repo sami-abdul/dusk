@@ -512,7 +512,7 @@ describe('a group that the person made', () => {
     }
     isRight('Budget', 'Lisbon trip', 'Pension', 'Savings');
     // The plan reads one group too.
-    expect(plan.now.ids.sent.groups.map((one) => one.name).filter((one) => ['Money', 'Finances'].includes(one))).toEqual([name]);
+    expect(plan.now.ids.sent.groups.map((one) => one.name ?? '').filter((one) => ['Money', 'Finances'].includes(one))).toEqual([name]);
   });
 
   it('keeps what titles put under its first name when the person calls it otherwise and goes on with that', async () => {
@@ -562,7 +562,7 @@ describe('a group that the person made', () => {
     await pass(MINUTE);
     expect([names(), found.answer().unsorted]).toEqual([after, 2]);
     await ask((all) => all.same());
-    expect(plan.now.ids.sent.groups.map((one) => one.name).filter((one) => one.startsWith('Lantern'))).toEqual(['Lantern']);
+    expect(plan.now.ids.sent.groups.map((one) => one.name ?? '').filter((one) => one.startsWith('Lantern'))).toEqual(['Lantern']);
     expect([names(), found.answer().unsorted]).toEqual([after, 0]);
   });
 });

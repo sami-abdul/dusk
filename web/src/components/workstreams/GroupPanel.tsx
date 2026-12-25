@@ -3,6 +3,7 @@ import { GitPullRequest } from 'lucide-react';
 import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { SideLine, SideSection } from '@/components/side-panel';
 import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
@@ -104,7 +105,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
           register={hover.registerItem}
           lead={<span className="mt-px" title={one.stateName}><TaskMark {...one} /></span>}
           data-loose-task={one.issueKey}
-          text={one.title}
+          text={<InlineMarkdown plainLinks text={one.title} />}
           meta={[one.issueKey, state.text, who, shortAge(one.updatedAt, nowMs)].filter(Boolean).join(' · ')}
           metaTitle={one.updatedAt ? `Last moved ${fullMoment(one.updatedAt)}` : undefined}
           late={state.tone === 'late'}
@@ -119,7 +120,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
         register={hover.registerItem}
         icon={GitPullRequest}
         data-loose-pull={String(one.number)}
-        text={one.title}
+        text={<InlineMarkdown plainLinks text={one.title} />}
         meta={`${one.repository} #${one.number} · ${pullWords(one, detail?.waits ?? [], nowMs)}`}
         metaTitle={fullMoment(one.movedAt)}
         href={safeHttpUrl(one.url)}

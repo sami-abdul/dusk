@@ -1,6 +1,8 @@
 import { BRAND, WORK_NAME_MAX } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { memo, useRef, type ReactNode, type RefObject } from 'react';
 import { ChevronRight, Ellipsis, GitPullRequest, Pin } from 'lucide-react';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import type { CardOutboxBadge } from '@/components/composer/useOutbox';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold, type Point } from '@/hooks/useHold';
@@ -191,7 +193,10 @@ export const WorkRow = memo(function WorkRow({
         <div className="work-lines">
           <p className="work-status" {...whenCut(status)}>{status}</p>
           {found ? (
-            <p className="work-next" data-work-found={found.kind} {...whenCut(found.text)}><span>{FOUND_WORDS[found.kind] ?? found.ref ?? 'In'}</span>{found.text}</p>
+            <p className="work-next" data-work-found={found.kind} {...whenCut(found.kind === 'task' || found.kind === 'pull_request' ? plainWords(found.text) : found.text)}>
+              <span>{FOUND_WORDS[found.kind] ?? found.ref ?? 'In'}</span>
+              {found.kind === 'task' || found.kind === 'pull_request' ? <InlineMarkdown plainLinks text={found.text} /> : found.text}
+            </p>
           ) : told ? <p className="work-next" data-work-told={told}>{TOLD_WORDS[told]}</p> : next && (
             <p className="work-next" data-work-how={look ? '' : undefined} {...whenCut(next)}><span>Next</span>{next}</p>
           )}

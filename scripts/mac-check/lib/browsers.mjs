@@ -89,25 +89,37 @@ const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])
 async function wayOn(page) {
   const without = page.locator('[data-onb-step] [data-onb-without]');
   const main = page.locator(MAIN_BUTTON);
-  return (await without.count()) > 0 && /Try again/.test(await main.innerText()) ? without : main;
+  const missing = (await page.locator('[data-onb-step] [data-onb-missing]').count()) > 0;
+  return (await without.count()) > 0 && (missing || /Try again/.test(await main.innerText())) ? without : main;
 }
 
 /** The step that setup is on. In between two there is none. */
 const stepNow = (page) => page.evaluate(() => document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') ?? 'none');
 
 /** Waits until a step has come to rest and shows what it reads, such as the list of tools. */
-async function stepIsThere(page) {
-  await page.waitForTimeout(1200);
-  await page.waitForFunction(() => !document.querySelector('[data-onb-step] :is([aria-busy="true"], [data-onb-looking])'), null, { timeout: 30_000 });
+async function stepIsThere(page, settleMs = 1200) {
+  await page.waitForTimeout(settleMs);
+  await page.waitForFunction(() => {
+    if (!document.querySelector('[data-onboarding]')) return true;
+    const step = document.querySelector('[data-onb-step]');
+    if (!step) return false;
+    const missing = step.querySelector('[data-onb-missing]')?.getAttribute('data-onb-missing');
+    if (missing === 'get' || missing === 'open') return true;
+    return !step.querySelector(':is([aria-busy="true"], [data-onb-looking])');
+  }, null, { timeout: 30_000 });
 }
 
 /** The tidying step picks no plan for the person, so the walk takes the first that can run, or else the first one anyway. */
 async function pickPlan(page) {
   if ((await page.locator('[data-onb-tidying]').count()) === 0) return;
   await page.locator('[data-onb-tidying][aria-busy="false"]').waitFor({ timeout: 30_000 });
+  if ((await page.locator('[data-plan][aria-checked="true"]').count()) > 0) return;
   const ready = page.locator('[data-plan]:not([aria-disabled="true"])');
   const plan = (await ready.count()) > 0 ? ready : page.locator('[data-plan-anyway]');
-  if ((await plan.count()) > 0) await plan.first().click();
+  if ((await plan.count()) > 0) {
+    await plan.first().click();
+    await page.locator('[data-plan][aria-checked="true"]').first().waitFor({ timeout: 5_000 });
+  }
 }
 
 /**
@@ -116,11 +128,12 @@ async function pickPlan(page) {
  * screen when the button cannot be pressed or leads nowhere. `at` runs on a step before its button is
  * pressed, by the step's title.
  */
-export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
+export async function walkSetup(page, { shot, at = {}, steps = 12, settleMs = 1200, autoAdvanceMs = 2500 }) {
   const seen = [];
   await page.locator('[data-onb-step]').waitFor({ timeout: 20_000 });
   for (let i = 0; i < steps; i++) {
-    await stepIsThere(page);
+    await stepIsThere(page, settleMs);
+    if ((await page.locator('[data-onboarding]').count()) === 0) return seen;
     const step = await page.locator('[data-onb-step]').getAttribute('data-onb-step');
     const title = (await page.locator(`#onb-title-${step}`).innerText()).trim();
     const words = async () => (await page.locator('[data-onboarding]').innerText()).replace(/\n{2,}/g, '\n').trim();
@@ -131,10 +144,14 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
     seen.push({ step, title, button: await label(), words: await words() });
     // A step can take two presses: one that does its work, such as a scan, and one that goes on.
     for (let press = 1, now = step; now === step; press++) {
-      const text = await page.locator(MAIN_BUTTON).innerText();
+      if ((await stepNow(page)) !== step) break;
+      await pickPlan(page);
+      const button = await wayOn(page);
+      const pressed = await button.innerText();
+      const mainText = await page.locator(MAIN_BUTTON).innerText();
       try {
         if (press > 3) throw new Error('three presses');
-        await (await wayOn(page)).click({ timeout: 30_000 });
+        await button.click({ timeout: 30_000 });
         now = await page.waitForFunction(
           ([from, before, main]) => {
             const at = document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') ?? 'none';
@@ -142,17 +159,22 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
             const waits = !next || next.disabled || next.getAttribute('aria-disabled') === 'true';
             return at !== from || (!waits && next.innerText !== before) ? at : null;
           },
-          [step, text, MAIN_BUTTON],
+          [step, mainText, MAIN_BUTTON],
           { timeout: 30_000 },
         ).then((found) => found.jsonValue());
         if (now === step) {
           // Its work is done. The step that connects T3 then goes on by itself, so give it the time to.
-          await stepIsThere(page);
+          await stepIsThere(page, settleMs);
+          await page.waitForFunction(
+            (from) => (document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') ?? 'none') !== from,
+            step,
+            { timeout: autoAdvanceMs },
+          ).catch(() => null);
           now = await stepNow(page);
         }
       } catch {
         await shot(`setup-${step}-stuck`);
-        throw new Error(`Step ${step}, "${title}", did not move on after "${text.trim()}". On the screen:\n${await words()}`);
+        throw new Error(`Step ${step}, "${title}", did not move on after "${pressed.trim()}". On the screen:\n${await words()}`);
       }
       if (now === step) seen.at(-1).button += `, then "${await label()}"`;
     }
@@ -162,12 +184,13 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
 }
 
 /** Goes through setup by its main button until the step that shows `mark`. */
-export async function goToStep(page, base, mark) {
+export async function goToStep(page, base, mark, { settleMs = 1200 } = {}) {
   await page.goto(base, { waitUntil: 'domcontentloaded' });
   await page.locator('[data-onb-step]').waitFor({ timeout: 20_000 });
   for (let i = 0; i < 8; i++) {
-    await stepIsThere(page);
+    await stepIsThere(page, settleMs);
     if ((await page.locator(mark).count()) > 0) return;
+    await pickPlan(page);
     await (await wayOn(page)).click({ timeout: 30_000 });
   }
   throw new Error(`Setup never showed ${mark}. On the screen:\n${(await page.locator('body').innerText()).replace(/\n{2,}/g, '\n')}`);
