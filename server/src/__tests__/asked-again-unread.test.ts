@@ -1214,10 +1214,9 @@ describe('an ask that was one question before an update and is a list since', { 
     expect(all()[0].metadata.changedItemIndices).toBeUndefined();
   });
 
-  const TUESDAY = personToday(new Date(Date.now() + 5 * 86_400_000));
   it.each<[string, () => Promise<Sent>]>([['on its card', () => answers('1. Move to Tuesday next week.')], ['in T3', () => sends('Move it to Tuesday, please.')]])(
     'keeps the day that the person gave the one question %s, for all that it asks', async (_where, write) => {
-      moves = { [ONE]: { words: 'Move', day: TUESDAY } };
+      moves = { [ONE]: { words: 'Tuesday', day: TUESDAY } };
       const { left } = await updated(write, { reads: true });
       expect(left).toEqual([{ open: [ONE], settled: {} }]);
       const days = () => open().map((card) => card.items.map((item) => [item.ask, item.needed?.day]));
