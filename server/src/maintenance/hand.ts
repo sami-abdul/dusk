@@ -34,7 +34,21 @@ export interface Hand {
    * otherwise a sentence for the person on why it stays.
    */
   takeBack(undo: unknown): string | null | Promise<string | null>;
+  /**
+   * The single things that a change comes to, such as the tasks of a card, and how many changes that makes. It is asked once for
+   * each change, before any of an answer is done. What it gives is counted, named to the person and kept, so nothing grows after
+   * that. One that it can make nothing of stays as it was, and `carryOut` says why. Without this each thing is one change.
+   */
+  expand?(change: Pick<Wanted, 'do' | 'things'> & { to: Named | string | null }): { things: Named[]; changes: number };
+  /**
+   * Tells of a thing whether it stands in a hidden group now, by what is stored and not by what is shown. It is asked once for
+   * each look at the conversation. False for a thing that is gone, and for one of another hand.
+   */
+  hidden?(): (thing: Thing) => boolean;
 }
+
+/** A thing that may come without its name. */
+export type Thing = Pick<Named, 'kind' | 'id' | 'within'> & { name?: string };
 
 /** A thing that has a short ID in the question. `kind` is the hand's own, such as `workstream`, `place`, `task` or `thread`. */
 export interface Named {
@@ -43,6 +57,8 @@ export interface Named {
   /** The workstream that a place stands in. Several can share one repository. */
   within?: string;
   name: string;
+  /** Context stored when this thing was shown to the plan, to refuse stale context writes. */
+  contextWas?: string | null;
 }
 
 /** Gives a thing its short ID, such as `w3`, and the same one each time. It holds for this question alone. */
@@ -60,7 +76,7 @@ export interface Wanted {
   text: string;
   /** A moment that the plan gave in the person's own time. */
   at: Date | null;
-  /** What the person wrote, for a change that holds only by their own words. */
+  /** What the person wrote, for a change that holds only by their own words. After a yes these are the words that it answers. */
   words: string;
 }
 

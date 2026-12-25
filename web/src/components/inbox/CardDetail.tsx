@@ -224,8 +224,6 @@ export interface CardDetailProps {
   keysEnabled: boolean;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onOpenHealth: () => void;
-  /** Opens the choice of a plan for tidying. */
-  onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
@@ -261,7 +259,6 @@ export function CardDetail({
   keysEnabled,
   onSnapshot,
   onOpenHealth,
-  onOpenTidyingPlan,
   onBusyChange,
   onBack,
   providerCatalog = [],
@@ -342,7 +339,6 @@ export function CardDetail({
   const onItsWay = mine.some((one) => !isHeld(one, mine));
   // ── Tracker triage rows ride under the ask ──
   const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
-  const these = linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this';
   const files = (getStagedCardAttachments(card.id)?.files.length ?? 0) > 0;
   const suggested = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
   /** The words that start an agent, from the press until T3 has them. More words then go to the same agent. */
@@ -946,9 +942,13 @@ export function CardDetail({
    * Takes back what the person's own words moved: the day of one question, or with null all that keeps the card open for
    * them. What the agent of this card asks has a card of its own, and those words are on that one.
    */
-  const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }) => void actions.runAction(`move:${index}`, 'undo', async () => {
-    onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
-  }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) });
+  const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }, onRefused?: () => void) => {
+    void actions.runAction(`move:${index}`, 'undo', async () => {
+      onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
+      return true;
+    }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) })
+      .then((ok) => { if (ok !== true) onRefused?.(); });
+  };
   const movingBack = (index: number | null) => actions.isBusy(`move:${index}`);
   const decisionPanel = showDecisions && (
     <DecisionPanel
@@ -1649,7 +1649,6 @@ export function CardDetail({
               providerCatalog={providerCatalog}
               onRefreshCatalog={onRefreshCatalog}
               onOpenHealth={onOpenHealth}
-              onPickPlan={onOpenTidyingPlan}
               placeholder={
                 !open
                   ? over ? 'This card is closed' : undefined
@@ -1659,11 +1658,10 @@ export function CardDetail({
                       ? 'Add a note, or answer in your own words'
                       : startsAgain
                         ? 'A reply starts the agent again'
-                        // Nobody knows yet whether words that a plan reads first go to one.
-                        : starting && !suggested?.isRead
+                        : starting
                           ? 'Write more to the agent'
-                          : suggested
-                            ? suggested.isRead ? `Say what to do with ${these}, such as “defer until Monday”` : `Tell an agent what to do with ${these}`
+                          : agentStart
+                            ? `Tell an agent what to do with ${linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this'}`
                             : undefined
               }
             />

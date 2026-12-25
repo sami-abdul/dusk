@@ -10,6 +10,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
 | `@dusk/shared/groups` | Under which groups of Workstreams a card, a thread or a message shows |
 | `@dusk/shared/hide-target` | What a rule goes by that hides later cards like one |
+| `@dusk/shared/maintenance-examples` | What an empty chat with the maintenance agent offers to say |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
 | `@dusk/shared/sorting` | Queue order, deadlines and urgency |
 | `@dusk/shared/when-needed` | When the person is needed next: day headings, time-zone clocks, date-only chips, Today vs No date, and midnight rollover |
@@ -23,7 +24,6 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/git-ref` | Which names a new thread may start its branch from |
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 | `@dusk/shared/long-text` | How a very long message is cut for a card and for a page |
-| `@dusk/shared/maintenance-examples` | What an empty chat with the maintenance agent offers to say |
 | `@dusk/shared/markdown` | What a text in Markdown says in one line, and how marks that were left open are closed |
 | `@dusk/shared/markdown-limits` | How much work a text may be for the reader of Markdown, before it shows as it was written |
 | `@dusk/shared/moves` | What counts as moving an item to another day, and which texts name a day |

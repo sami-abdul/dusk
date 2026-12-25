@@ -31,6 +31,9 @@ export function T3SetupMap({ machines, examples = [], live }: {
   // The machine whose pairing link is being entered.
   const [linkFor, setLinkFor] = useState<string | null>(null);
   const { machines: list, looking, tailscale, lost, scanning, t3, connect, scan, pair } = machines;
+  // One can be linked in T3 on this computer, which is open and has named those it links to.
+  const named = !looking && Boolean(list?.some(({ source, connection: { state } }) =>
+    source === 'this_device' && ['ready', 'connecting', 'connected', 'read_only'].includes(state)));
 
   const press = (machine: SetupMapMachine) => (event: MouseEvent<HTMLButtonElement>) => {
     // The button goes away with the press, so its row takes the focus and Tab goes on from there.
@@ -90,6 +93,11 @@ export function T3SetupMap({ machines, examples = [], live }: {
           </p>
         )}
         <MachinesWarning machines={machines} />
+        {named && (
+          <p className="onb-note" data-onb-one-missing>
+            A computer is missing? Link it in T3: Settings, Environments, Linked environments. It shows up here by itself.
+          </p>
+        )}
         {live && list && tailscale && (
           <button type="button" className="onb-link" data-onb-scan-tailnet aria-disabled={scanning || undefined} onClick={() => !scanning && scan()}>
             {scanning ? <LoaderCircle className="size-3 animate-spin" aria-hidden="true" /> : <Radar className="size-3" aria-hidden="true" />}

@@ -74,10 +74,6 @@
       "types": "./dist/long-text.d.ts",
       "default": "./dist/long-text.js"
     },
-    "./maintenance-examples": {
-      "types": "./dist/maintenance-examples.d.ts",
-      "default": "./dist/maintenance-examples.js"
-    },
     "./markdown-limits": {
       "types": "./dist/markdown-limits.d.ts",
       "default": "./dist/markdown-limits.js"

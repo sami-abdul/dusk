@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import type { Store } from '../db.js';
 import type { MaintenanceAnswer, MaintenanceThing, MaintenanceWords } from '../types.js';
-import type { Named } from './hand.js';
-import type { Step } from './question.js';
+import type { Named, Thing } from './hand.js';
+import type { Meant, Step } from './question.js';
 
 const STATE_KEY = 'maintenance_chat';
 /** No page sends words again that are older. */
@@ -12,18 +12,28 @@ const KEPT_MS = 30 * 86_400_000;
 export interface Work {
   about: MaintenanceThing | null;
   timeZone: string;
+  /** What the person asked for. After a yes these are the words that it answers, because the button's are not theirs. */
+  words: string;
   /** What is still to be done of it. Null until a plan has answered. */
   todo: Step[] | null;
   /** What an agent with tools gets to do, after all else. */
   agent: string;
   /** How a line is taken back, by the ID of the line, with the name of the change that made it. */
   undo: Record<string, { do: string; undo: unknown }>;
-  /** What a line is about, so that the next question can name it. */
-  things: Record<string, Named>;
+  /** What a line is about, and then where that went. */
+  things: Record<string, Thing[]>;
   /** What this answer made new. A later change of it can go there by name. */
   made: Named[];
-  /** Changes that wait for the person's yes, because they are so many. */
-  proposal: Step[] | null;
+  /** What waits for the person's yes, because it is so much. */
+  proposal: Pick<Meant, 'say' | 'steps' | 'agent' | 'opens'> | null;
+  /** What the person's words name. */
+  names: Named[];
+  /** What the answer names besides its lines. */
+  told: Named[];
+  /** The groups that were hidden when this was written. The plan knew nothing of them. */
+  hidden: string[];
+  /** The groups that this message hid itself. It goes on naming them, because its Undo brings them back. */
+  hid: string[];
 }
 
 /** One message with what came of it. */

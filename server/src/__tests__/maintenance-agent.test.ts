@@ -157,7 +157,7 @@ describe('the maintenance agent', () => {
     const open = () => cards.filter((one) => now(one).status === 'open').length;
     const asked = await tell('Close all');
     expect(asked).toMatchObject({ state: 'ready', done: [], question: { open: true, options: [{ label: 'Yes, make all 30' }, { label: 'No, leave it' }] } });
-    expect([asked.text, open()]).toEqual([expect.stringMatching(/^That would be 30 changes at once\. “Card .* and 22 more\. Nothing is changed yet\.$/), 30]);
+    expect([asked.text, open()]).toEqual([expect.stringMatching(/^That would be 30 changes at once\. Close: “Card .* and 22 more\. Nothing is changed yet\.$/), 30]);
 
     expect(await tell('No, leave it', { picks: { answer: asked.id, option: asked.question!.options[1].id } })).toMatchObject({ text: 'Nothing was changed.', done: [] });
     expect((await say('Yes, make all 30', { picks: { answer: asked.id, option: asked.question!.options[0].id } })).status).toBe(409);
@@ -169,6 +169,24 @@ describe('the maintenance agent', () => {
     expect([done.done.length, open(), now(late).status, questions.length]).toEqual([30, 0, 'open', 2]);
     const { body } = await call('POST', '/undo', { answer: done.id, changes: done.done.map(({ id }) => id) });
     expect([(body as MaintenanceChat).messages.length, open()]).toEqual([8, 30]);
+  });
+
+  it('names every kind of change before a yes, which then brings all that the first words asked for', async () => {
+    for (let n = 1; n <= 25; n += 1) card(`Card ${n}`);
+    plan = ({ cards: shown }) => ({
+      say: 'All of them are old.', agent: 'Close the tasks in Linear', opens: [{ id: 'rules', label: 'See the rules' }],
+      changes: [change('close', shown.map(({ id }) => id), 'Close all'), change('remember', [], 'Linear is ours', { text: 'Linear is ours' })],
+    });
+    const asked = await tell('Close all, also in the tracker. Linear is ours');
+    expect(asked).toMatchObject({ done: [], opens: [], question: { options: [{ label: 'Yes, make all 26' }, { label: 'No, leave it' }] } });
+    expect(asked.text).toMatch(/^That would be 26 changes at once\. Close: .* and 17 more\. Remember “Linear is ours”\. Nothing is changed yet\.$/);
+
+    const done = await tell('Yes, make all 26', { picks: { answer: asked.id, option: asked.question!.options[0].id } });
+    expect(done).toMatchObject({ text: 'All of them are old.', opens: [{ label: 'See the rules', to: { kind: 'settings', id: 'rules' } }] });
+    expect(lines(done).slice(24)).toEqual([
+      ['Marked done', expect.any(String), 'done'], ['Remembered', 'Linear is ours', 'done'],
+      ['No agent started', null, 'refused', 'No computer can start an agent now. Connect one in Settings, or open T3 there.'],
+    ]);
   });
 
   it('reads one message after the other, and stops one that the person does not want any more', async () => {
@@ -245,6 +263,27 @@ describe('the maintenance agent', () => {
     expect(((await call('DELETE', `/remembered/${id}`)).body as { sentences: unknown[] }).sentences).toHaveLength(1);
   });
 
+  it('leads to a remembered sentence in Settings, and takes none back that the person wrote anew since', async () => {
+    const kept = async () => rememberedAnswerSchema.parse((await call('GET', '/remembered')).body).sentences;
+    plan = () => ({ changes: [change('remember', [], 'Kim is my accountant', { text: 'Kim is my accountant' })] });
+    const said = await tell('Kim is my accountant');
+    plan = ({ remembered }) => ({ opens: [{ id: remembered[0].id, label: 'See it' }] });
+    expect((await tell('What do you know of Kim?')).opens).toEqual([{ label: 'See it', to: { kind: 'settings', id: 'remembered' } }]);
+
+    const [{ id }] = await kept();
+    await call('PUT', `/remembered/${id}`, { text: 'Kim is my tax adviser' });
+    await call('POST', '/undo', { answer: said.id, changes: [said.done[0].id] });
+    expect((await answerTo(said.to)).done).toMatchObject([{ state: 'kept', why: 'You changed this sentence since, and it stays. You can remove it in Settings.' }]);
+    expect((await kept()).map(({ text }) => text)).toEqual(['Kim is my tax adviser']);
+
+    // Brought back in Settings and then in the chat, it is there once.
+    plan = ({ remembered }) => ({ changes: [change('forget', [remembered[0].id], 'forget it')] });
+    const forgot = await tell('forget it');
+    await call('POST', '/remembered', { id, text: 'Kim is my tax adviser' });
+    await call('POST', '/undo', { answer: forgot.id, changes: [forgot.done[0].id] });
+    expect((await kept()).map(({ text }) => text)).toEqual(['Kim is my tax adviser']);
+  });
+
   it('shows the plan each time by the clock of the person, counts the cards, and can answer with a button alone', async () => {
     for (const title of ['Pay the invoice', 'Read the report', 'Call the shop']) card(title);
     const tomorrow = `${new Date(Date.now() + (9 + 24) * 3_600_000).toISOString().slice(0, 10)}T09:00`;
@@ -309,6 +348,9 @@ it('asks the picked plan itself, with what the person said about their work, and
   expect((await settings({ provider: 'studio', model: 'm', effort: null, profile: 'laptop', enabled: true })).statusCode).toBe(200);
   expect((await chat()).plan).toMatchObject({ state: 'ready', line: null });
   await call('POST', '/remembered', { id: crypto.randomUUID(), text: 'Plane is Northwind’s' });
+  // No question tells of a hidden group, and this one is the same for tidying and sorting.
+  await call('POST', '/remembered', { id: crypto.randomUUID(), text: 'Personal: the garden comes first' });
+  expect((await bench.app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'personal', hidden: true } })).statusCode).toBe(200);
   expect(await tell('What is due?')).toMatchObject({ state: 'ready', text: 'Nothing is due.' });
   const question = readFileSync(asked, 'utf8');
   expect(question).toMatch(/^The person whose work this is about said the following about it\..*\["Plane is Northwind’s"\]\n\nYou are the maintenance agent/);
@@ -332,7 +374,7 @@ it('makes a question anew when a group was hidden before it went out, and never 
       if (seen.length === 1) hidden.now = 'work';
       return isRight() ? { data: { ...NOTHING, say: 'Fine.' } } : { none: 'stopped', why: '' };
     },
-    plan: () => ({ state: 'ready', name: null, provider: null, model: null, line: null }), mayRead: () => hidden.now, examples: () => [],
+    plan: () => ({ state: 'ready', name: null, provider: null, model: null, line: null }), hidden: () => (hidden.now ? [hidden.now] : []), examples: () => [],
     start: async () => ({ refused: '' }), started: () => [], changed: () => undefined, told: () => undefined, log: () => undefined,
   });
   agent.say({ chat: agent.talk.id, id: 'one', text: 'Close it', about: null, timeZone: 'UTC' });

@@ -13,7 +13,6 @@ scripts/lib/version.txt export-subst
 /openspec/specs/real-t3-rig export-ignore
 /openspec/specs/tests-on-github export-ignore
 /scripts/answer-try export-ignore
-/scripts/card-words-try export-ignore
 /scripts/maintenance-try export-ignore
 /scripts/ci export-ignore
 /scripts/lib/github.mjs export-ignore

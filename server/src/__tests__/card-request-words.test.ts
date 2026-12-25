@@ -1,4 +1,3 @@
-import { BRAND } from '@dusk/shared/brand';
 import { requestParts } from '@dusk/shared/card-requests';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MachineWork, WorkProject, WorkThread } from '../t3-host/work-list.js';
@@ -52,22 +51,6 @@ describe('What the agent of a card reads', () => {
     expect(plain).toContain('on a card. Today is');
     expect(plain).toContain('Use the tools that you have here.');
     expect(plain).not.toMatch(/workspace|undefined|null/);
-  });
-
-  it('says who does what the words ask of the card itself', () => {
-    const [due, seen] = [(appDoes: boolean) => requestWords(ORDER, card(), [task(1)], NOW, appDoes), (appDoes: boolean) => requestWords(ORDER, review, [], NOW, appDoes)];
-    const own = `5. ${BRAND.name} itself does what the order says of the card, such as to put it off, to close it or to hide it. Leave that part to it, and do not speak of it.`;
-    for (const text of [due(true), seen(true)]) expect(text).toContain(`\n${own}\n`);
-    // Nothing read them before, and a tracker has a state and a day for each task, so only a card without tasks needs a word about it.
-    expect(seen(false)).toContain('5. You have no hold on the card itself.');
-    expect(due(false)).not.toContain('\n5. ');
-
-    expect(moreWords('Hide this and close NOR-1', card(), [], true)).toBe(`Hide this and close NOR-1
-
----
-
-The words above the line are from the same person. ${own.slice(3).replace('the order says', 'they say')}`);
-    expect(moreWords(ORDER, card(), [task(1)], true)).toContain('do not speak of it. Tasks have come to the card since.');
   });
 
   it('stays data whatever a task or a card says', () => {

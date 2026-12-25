@@ -18,7 +18,6 @@ export * from './hide-target.js';
 export * from './maintenance-examples.js';
 export * from './later-activity.js';
 export * from './long-text.js';
-export * from './maintenance-examples.js';
 export * from './markdown-limits.js';
 export * from './moves.js';
 export * from './reply-context.js';

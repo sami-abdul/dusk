@@ -132,9 +132,6 @@ describe('A card of due tasks', () => {
     expect(read).toEqual([]);
     expect(placeholder(markup(dueCard({ metadata: { trackerItemIds: ['linear:1'] } })))).toBe('Tell an agent what to do with this task');
     expect(placeholder(markup(dueCard({ kind: 'linked_item', metadata: {}, channel: 'GitHub' })))).toBe('Tell an agent what to do with this');
-    // Where the plan for tidying reads the words first, they can also be about the card itself.
-    const reads = { ...snapshotOf([dueCard()]), readsCardWords: true as const };
-    expect(placeholder(markup(dueCard(), { snapshot: reads }))).toBe('Say what to do with these tasks, such as “defer until Monday”');
   });
 
   it('sends the words once, with the place and the tasks on the screen, and is free for more at once', async () => {
@@ -306,11 +303,22 @@ describe('The card of an agent', () => {
     const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ keptBy: kept }) }, { askMessageId: 'message-ask' }));
     expect(words(page.markup())).toContain('Kept open, because you moved something');
     const panel = byType(page.view(), DecisionPanel) as unknown as ComponentProps<typeof DecisionPanel>;
+    const refused = vi.fn();
+    answer = () => json({ error: 'These words do not keep the card open any more.' }, 409);
+    await act(async () => panel.onUndoMove!(null, kept, refused));
+    await settle();
+    expect(refused).toHaveBeenCalledTimes(1);
+    const accepted = vi.fn();
     answer = () => taken(cardAtWork());
-    await act(async () => panel.onUndoMove!(null, kept));
+    await act(async () => panel.onUndoMove!(null, kept, accepted));
+    await settle();
+    expect(accepted).not.toHaveBeenCalled();
     await act(async () => panel.onUndoMove!(0, { day: '2026-12-04', messageId: 'message-2' } as Parameters<NonNullable<typeof panel.onUndoMove>>[1]));
-    expect(sent).toEqual([{ to: '/api/cards/card-ask/undo-move', body: { messageId: 'message-2' } },
-      { to: '/api/cards/card-ask/undo-move', body: { index: 0, day: '2026-12-04', messageId: 'message-2' } }]);
+    expect(sent).toEqual([
+      { to: '/api/cards/card-ask/undo-move', body: { messageId: 'message-2' } },
+      { to: '/api/cards/card-ask/undo-move', body: { messageId: 'message-2' } },
+      { to: '/api/cards/card-ask/undo-move', body: { index: 0, day: '2026-12-04', messageId: 'message-2' } },
+    ]);
     // Without a list of questions the line stands above the box.
     expect(markup(cardAtWork({ state: 'asks', ask: ownAsk({ items: [], keptBy: kept }) }))).toContain('data-kept-open');
   });

@@ -56,7 +56,7 @@ export const SIGN_IN_SERVICES: Readonly<Record<SignInServiceId, SignInService>> 
     scopes: ['read'],
     httpsReturn: false,
     // These tools also write with other actions, so only the reading ones are ever sent.
-    tools: { workitem: ['list'], member: ['me'], workspace: ['retrieve'], project: ['list'] },
+    tools: { workitem: ['list', 'list_archived', 'count'], module: ['list', 'list_workitems'], member: ['me'], workspace: ['retrieve'], project: ['list'] },
     appsPlace: null,
   },
   gitlab: {

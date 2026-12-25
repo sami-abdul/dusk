@@ -3,6 +3,7 @@ import { Fragment, useRef, useState, type ReactNode, type RefObject } from 'reac
 import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
 import { useOutboxBadges } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
 import { whenCut } from '@/lib/cut-text';
@@ -218,7 +219,7 @@ export function WorkList({
                   onPress={() => (looseLine(loose) ? openGroup('loose', { words: looseFound?.words })(id) : needGroup(id))}
                 >
                   {looseLine(loose) ? <><b>{looseLine(loose)}</b>&ensp;without a workstream</> : <b>Not in a workstream</b>}
-                  {looseFound && <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</>}
+                  {looseFound && <>&ensp;·&ensp;{looseFound.first.ref} <InlineMarkdown plainLinks text={looseFound.first.text} /></>}
                 </FoldLine>
               </WithNeed>
             )}

@@ -47,6 +47,8 @@ export interface FakeOdd {
   toolAnswer?: (tool: string, args: Json) => Json | undefined;
   /** Fields that are missing from everything the tools answer. */
   without?: string[];
+  /** What a key gets instead of the usual answer. */
+  keyAnswer?: (url: URL, body: string) => Response | undefined;
   /** The most rows on a page, however many were asked for. */
   pageOf?: number;
 }
@@ -55,8 +57,17 @@ interface App { name: string; secret: string | null; method: string; redirects: 
 interface Session { app: string; person: string; access: string; refresh: string | null; endsAt: number; scope: string; live: boolean }
 
 export interface FakeIssue {
+  /** Plane says that an item has no state any more when `state` is empty. */
   id: string; key: string; title: string; state: string; stateType: string; priority: number; due: string | null;
   mine: boolean; assignee?: string | null; updated: string; project?: string; labels?: string[];
+  created?: string; started?: string; done?: string;
+  /** The ID of the one that it is a step of. */
+  parent?: string;
+  /** What its milestone is called in Linear, and its modules in Plane. */
+  milestone?: string; modules?: string[];
+  archived?: boolean;
+  /** Deleted in Linear, which keeps it for some weeks. */
+  trashed?: boolean;
   /** The Jira site it is on. Without one it is on each. */
   site?: string;
   /** What is different on the list of everyone's issues. */
@@ -72,8 +83,26 @@ const PRIORITY_NAMES = ['No priority', 'Urgent', 'High', 'Medium', 'Low'];
 const PLANE_PRIORITIES = ['none', 'urgent', 'high', 'medium', 'low'];
 const JIRA_PRIORITIES = ['Medium', 'Highest', 'High', 'Medium', 'Low'];
 
+const LIVE = (issue: FakeIssue) => !issue.archived && !issue.trashed;
+/** Which issues each kind of list in Linear has. The deleted ones are archived too. */
+const ARCHIVE_MODES: Record<string, (issue: FakeIssue) => boolean> = {
+  active: LIVE, all: () => true, archived: (issue) => Boolean(issue.archived) && !issue.trashed, trashed: (issue) => Boolean(issue.trashed),
+};
+const byDay = (field: 'updated' | 'created', newestFirst: boolean) => (a: FakeIssue, b: FakeIssue) =>
+  (newestFirst ? -1 : 1) * (Date.parse(a[field] ?? '2026-12-01') - Date.parse(b[field] ?? '2026-12-01'));
+
 const token = () => crypto.randomBytes(24).toString('base64url');
 export const fakeUuid = (n: number) => `99999999-0000-4999-8999-${String(n).padStart(12, '0')}`;
+/** The ID of a project, a milestone or a module by its name. */
+export const fakeId = (name: string) => (name === 'Website' ? PROJECT_ID : `${crypto.createHash('md5').update(name).digest('hex').slice(0, 8)}-1111-4111-8111-111111111111`);
+/** The team that every issue of Linear is in. */
+export const FAKE_TEAM = TEAM.id;
+/** What the item is part of and when it was at work, as Plane names it. */
+const planeDays = (i: FakeIssue) => ({
+  parent: i.parent ?? null, created_at: i.created ?? '2026-12-01T09:00:00Z',
+  // Plane writes a day for a cancelled one too, in some versions.
+  completed_at: i.done ?? null, archived_at: i.archived ? '2026-12-20' : null,
+});
 
 export function fakeIssue(n: number, over: Partial<FakeIssue> = {}): FakeIssue {
   return {
@@ -93,6 +122,8 @@ export class FakeCompany {
   issues: FakeIssue[] = [];
   todos: Json[] = [];
   sites = [FAKE_SITE];
+  /** Whether Plane says the modules of an item only in a list of their own, as its cloud does to a key. */
+  hidesModules = false;
   /** Linear's newer tools, or the older ones some sessions still get. */
   linearStyle: 'new' | 'old' = 'new';
   /** How long a session lasts before it has to be renewed. */
@@ -257,10 +288,13 @@ export class FakeCompany {
 
   private runTool(name: string, args: Json): Json {
     const known: Record<string, string[]> = {
-      ...(this.id === 'linear' && this.linearStyle === 'new' ? { ListIssues: ['view', 'filter', 'orderBy', 'orderDirection', 'limit', 'skip', 'select'], GetCurrentUser: ['select'] } : {}),
+      ...(this.id === 'linear' && this.linearStyle === 'new' ? { ListIssues: ['view', 'filter', 'archiveMode', 'orderBy', 'orderDirection', 'limit', 'skip', 'select'], GetCurrentUser: ['select'] } : {}),
       ...(this.id === 'linear' && this.linearStyle === 'old' ? { list_issues: ['assignee', 'state', 'limit', 'cursor', 'orderBy', 'includeArchived'], get_user: ['query'], get_workspace: [] } : {}),
       ...(this.id === 'jira' ? { searchJiraIssuesUsingJql: ['cloudId', 'jql', 'fields', 'maxResults', 'nextPageToken', 'responseContentFormat'], atlassianUserInfo: [], getAccessibleAtlassianResources: [] } : {}),
-      ...(this.id === 'plane' ? { workitem: ['action', 'pql', 'per_page', 'cursor', 'expand', 'fields', 'order_by'], member: ['action'], workspace: ['action'], project: ['action', 'per_page', 'cursor'] } : {}),
+      ...(this.id === 'plane' ? {
+        workitem: ['action', 'project_id', 'pql', 'per_page', 'cursor', 'expand', 'fields', 'order_by', 'group_by'], module: ['action', 'project_id', 'module_id', 'per_page', 'cursor', 'fields', 'order_by'],
+        member: ['action'], workspace: ['action'], project: ['action', 'per_page', 'cursor'],
+      } : {}),
       ...(this.id === 'gitlab' ? { list_todos: ['state', 'first', 'after', 'type', 'action'], get_user: ['me', 'user_id', 'username'] } : {}),
     };
     if (!Object.hasOwn(known, name)) return { error: { code: -32602, message: `Tool ${name} not found` } };
@@ -295,15 +329,23 @@ export class FakeCompany {
     switch (name) {
       case 'GetCurrentUser': return { user: { id: this.me.id, name: this.me.name, displayName: 'dana', email: this.me.email, organization: { id: WORKSPACE.id, name: WORKSPACE.name, slug: WORKSPACE.slug } } };
       case 'ListIssues': {
-        const filter = args.filter as { assignee?: Json; statusType?: { $is: string[] } };
-        if ((args.view as Json)?.type !== 'All' || Number(args.limit) > 50) throw new Error('bad ListIssues arguments');
-        const rows = listed(Boolean(filter.assignee)).filter((i) => filter.statusType!.$is.includes(i.stateType));
+        const filter = (args.filter ?? {}) as { assignee?: Json; statusType?: { $is: string[] }; project?: { $is: string }; team?: { $is: string } };
+        const isIn = ARCHIVE_MODES[String(args.archiveMode ?? 'active')];
+        if ((args.view as Json)?.type !== 'All' || Number(args.limit) > 50 || !isIn) throw new Error('bad ListIssues arguments');
+        const { project, team, statusType } = filter;
+        const rows = listed(Boolean(filter.assignee)).filter((i) => isIn(i) && (statusType?.$is.includes(i.stateType) ?? true)
+          && (!project || project.$is === (i.project ? fakeId(i.project) : 'missing')) && (!team || team.$is === TEAM.id))
+          .sort(byDay(args.orderBy === 'createdAt' ? 'created' : 'updated', args.orderDirection === 'DESC'));
         const { rows: list, more } = page(rows, Number(args.skip ?? 0), most(args.limit));
-        const issues = list.map((i) => ({
+        const issues = list.map((i) => Object.fromEntries(Object.entries({
           id: i.id, identifier: i.key, title: i.title, url: `https://linear.app/northwind/issue/${i.key}/slug`, updatedAt: i.updated, dueDate: i.due,
           priority: i.priority, status: i.state, statusType: i.stateType, ...(who(i) ? { assignee: who(i) } : {}), team: TEAM,
-          ...(i.project ? { project: { id: PROJECT_ID, name: i.project } } : {}), labels: (i.labels ?? []).map((label) => ({ name: label, color: '#5e6ad2' })),
-        }));
+          ...(i.project ? { project: { id: fakeId(i.project), name: i.project } } : {}), labels: (i.labels ?? []).map((label) => ({ name: label, color: '#5e6ad2' })),
+          createdAt: i.created ?? '2026-12-01T09:00:00Z', ...(i.started ? { startedAt: i.started } : {}), ...(i.done ? { completedAt: i.done } : {}),
+          ...(i.parent ? { parentIssue: { id: i.parent } } : {}), ...(i.milestone ? { projectMilestone: { id: fakeId(i.milestone), name: i.milestone } } : {}),
+          ...(LIVE(i) ? {} : { archivedAt: '2026-12-20T09:00:00Z' }),
+          trashed: Boolean(i.trashed),
+        }).filter(([key]) => Object.hasOwn(args.select as Json, key))));
         return { generatedFilter: '{}', page: { offset: Number(args.skip ?? 0), count: issues.length, hasMore: more }, totalCount: null, issues };
       }
       case 'get_workspace': return { id: WORKSPACE.id, name: WORKSPACE.name, urlKey: WORKSPACE.slug };
@@ -331,22 +373,33 @@ export class FakeCompany {
       case 'member': return { id: this.me.id, first_name: 'Dana', last_name: 'Reyes', display_name: 'dana', email: this.me.email };
       case 'workspace': return { slug: WORKSPACE.slug, id: WORKSPACE.id, name: WORKSPACE.name, connected_via: 'oauth' };
       case 'project': return { results: [{ id: PROJECT_ID, name: 'Website', identifier: 'WEB' }], total_count: 1, count: 1, next_cursor: '100:1:0', next_page_results: false };
-      case 'workitem': {
+      case 'module': case 'workitem': {
+        const { action, project_id: project, module_id: module } = args;
         const pql = String(args.pql ?? '');
-        if (!/stateGroup IN openStates\(\)/.test(pql)) return { error: { pql: ['Invalid'] }, failed_pql: pql };
-        const rows = listed(pql.includes('assignee = currentUser()')).filter((i) => !['completed', 'canceled'].includes(i.stateType));
+        if ((action === 'list_archived' || name === 'module') && !project) throw new Error('project_id is required');
+        const inProject = listed(pql.includes('assignee = currentUser()')).filter((i) => !i.trashed && (!project || project === fakeId(i.project ?? 'Website')));
+        if (action === 'count') {
+          const groups = Map.groupBy(inProject.filter(LIVE), (i) => fakeId(i.project ?? 'Website'));
+          return { total_count: inProject.filter(LIVE).length, grouped_counts: Object.fromEntries([...groups].map(([id, all]) => [id, { count: all.length }])) };
+        }
+        const isAsked = action === 'list_workitems' ? (i: FakeIssue) => (i.modules ?? []).some((one) => fakeId(one) === module) : !pql || planeSearch(pql);
+        if (!isAsked) return { error: { pql: ['Invalid'] }, failed_pql: pql };
+        const items = inProject.filter((i) => Boolean(i.archived) === (action === 'list_archived') && (isAsked === true || isAsked(i)))
+          .sort(byDay(/created_at/.test(String(args.order_by)) ? 'created' : 'updated', String(args.order_by ?? '-').startsWith('-')));
+        const rows: (FakeIssue | Json)[] = name === 'module' && action === 'list' ? planeModules(inProject) : items;
         const size = most(args.per_page);
         const at = Number(String(args.cursor ?? `${size}:0:0`).split(':')[1]);
         const { rows: list, more } = page(rows, at * size, size);
-        const fields = new Set(String(args.fields).split(','));
+        const fields = args.fields === undefined ? null : new Set(String(args.fields).split(','));
         const expand = new Set(String(args.expand ?? '').split(','));
         const person = (id: string, first: string) => (expand.has('assignees') ? { id, first_name: first, last_name: '', display_name: first.toLowerCase() } : id);
-        const results = list.map((i) => Object.fromEntries(Object.entries({
-          id: i.id, name: i.title, sequence_id: Number(i.key.split('-')[1]), priority: PLANE_PRIORITIES[i.priority], target_date: i.due, updated_at: i.updated,
-          state: { id: fakeUuid(700), name: i.state, group: i.stateType, color: '#f59e0b' }, project: i.project === '' ? null : { id: PROJECT_ID, name: 'Website', identifier: 'WEB' },
+        const shown = (i: FakeIssue): Json => ({
+          id: i.id, name: i.title, sequence_id: Number(i.key.split('-')[1]), priority: PLANE_PRIORITIES[i.priority], target_date: i.due, updated_at: i.updated, ...planeDays(i),
+          state: i.state === '' ? null : { id: fakeUuid(700), name: i.state, group: planeGroup(i.stateType), color: '#f59e0b' }, project: i.project === '' ? null : { id: fakeId(i.project ?? 'Website'), name: i.project ?? 'Website', identifier: 'WEB' },
           assignees: i.mine ? [person(this.me.id, 'Dana')] : i.assignee ? [person(fakeUuid(900), i.assignee)] : [],
-          labels: (i.labels ?? []).map((name, at) => (expand.has('labels') ? { id: fakeUuid(800 + at), name } : fakeUuid(800 + at))), module_ids: [],
-        }).filter(([key]) => fields.has(key))));
+          labels: (i.labels ?? []).map((name, at) => (expand.has('labels') ? { id: fakeUuid(800 + at), name } : fakeUuid(800 + at))),
+        });
+        const results = list.map((one) => Object.fromEntries(Object.entries('stateType' in one ? shown(one as FakeIssue) : one).filter(([key]) => fields?.has(key) ?? true)));
         return { results, total_count: rows.length, count: results.length, next_cursor: `${size}:${at + 1}:0`, prev_cursor: `${size}:${at - 1}:1`, next_page_results: more, prev_page_results: at > 0 };
       }
       case 'list_todos': {
@@ -358,6 +411,21 @@ export class FakeCompany {
     }
   }
 }
+
+/** What Plane calls the kind of a state. */
+const planeGroup = (stateType: string) => (stateType === 'canceled' ? 'cancelled' : stateType);
+
+/** Which items a search in Plane finds, for the few that Dusk asks. Null for any other one. */
+function planeSearch(pql: string): ((issue: FakeIssue) => boolean) | null {
+  if (/stateGroup IN openStates\(\)/.test(pql)) return (i) => !['completed', 'canceled'].includes(i.stateType);
+  if (/^module IS (NOT )?NULL$/.test(pql)) return (i) => Boolean(i.modules?.length) === pql.includes('NOT');
+  const id = /^module = "([^"]+)"$/.exec(pql)?.[1];
+  return id ? (i) => (i.modules ?? []).some((name) => fakeId(name) === id) : null;
+}
+
+/** The modules that these items name. Plane counts only what is not archived in each. */
+const planeModules = (issues: readonly FakeIssue[]): Json[] => [...new Set(issues.flatMap((i) => i.modules ?? []))]
+  .map((name) => ({ id: fakeId(name), name, total_issues: issues.filter((i) => LIVE(i) && i.modules?.includes(name)).length }));
 
 export function fakeTodo(n: number, over: Json = {}): Json {
   return {
@@ -476,30 +544,49 @@ function answerWithKey(companies: FakeCompanies, url: URL, body: string): unknow
         id: i.id, identifier: i.key, title: i.title, dueDate: i.due, priority: i.priority, priorityLabel: PRIORITY_NAMES[i.priority], url: `https://linear.app/northwind/issue/${i.key}/slug`,
         updatedAt: i.updated, state: { name: i.state, type: i.stateType, color: '#f59e0b' }, team: TEAM,
         assignee: i.mine ? { id: me.id, name: me.name } : i.assignee ? { id: fakeUuid(900), name: i.assignee } : null,
-        project: i.project ? { id: PROJECT_ID, name: i.project, initiatives: { nodes: [], pageInfo: all } } : null,
+        project: i.project ? { id: fakeId(i.project), name: i.project, initiatives: { nodes: [], pageInfo: all } } : null,
         labels: { nodes: (i.labels ?? []).map((name, at) => ({ id: fakeUuid(800 + at), name })), pageInfo: all },
+        createdAt: i.created ?? '2026-12-01T09:00:00Z', startedAt: i.started ?? null, completedAt: i.done ?? null, archivedAt: LIVE(i) ? null : '2026-12-20T09:00:00Z', trashed: i.trashed ?? null,
+        parent: i.parent ? { id: i.parent } : null, projectMilestone: i.milestone ? { id: fakeId(i.milestone), name: i.milestone } : null,
       });
-      const open = [...issues].sort((a, b) => (a.updated < b.updated ? 1 : -1)).filter((i) => !['completed', 'canceled'].includes(i.stateType));
+      if (/query Tasks\b/.test(body)) {
+        // Every one that is there or was, the archived and the deleted ones too.
+        const { first, after, orderBy, filter = {} } = (JSON.parse(body) as { variables: Json }).variables as { first: number; after?: string; orderBy: string; filter?: Record<string, Json> };
+        const [project, team, since] = [filter.project, filter.team, filter.updatedAt?.gte];
+        const rows = issues.filter((i) => (!project || (project.null ? !i.project : (project.id as Json).eq === fakeId(i.project ?? '')))
+          && (!team || (team.id as Json).eq === TEAM.id) && (!since || Date.parse(i.updated) >= Date.parse(String(since)))).sort(byDay(orderBy === 'createdAt' ? 'created' : 'updated', true));
+        const from = Number(after ?? 0);
+        const size = Math.min(first, companies.linear.odd.pageOf ?? Infinity);
+        const more = from + size < rows.length;
+        return { data: { issues: { nodes: rows.slice(from, from + size).map(node), pageInfo: { hasNextPage: more, endCursor: more ? String(from + size) : null } } } };
+      }
+      const open = issues.filter(LIVE).sort((a, b) => (a.updated < b.updated ? 1 : -1)).filter((i) => !['completed', 'canceled'].includes(i.stateType));
       if (/query TrackerIssues/.test(body)) return { data: { issues: { nodes: open.map(node), pageInfo: all } } };
       return { data: { viewer: { id: me.id, name: me.name }, myIssues: { nodes: open.filter((i) => i.mine).map(node), pageInfo: all }, teamIssues: { nodes: open.slice(0, 100).map(node), pageInfo: all } } };
     }
     case 'api.plane.so': {
-      const { issues, me } = companies.plane;
+      const { me, hidesModules } = companies.plane;
       const list = (results: Json[]) => ({ results, next_page_results: false, total_results: results.length });
-      const [, part] = /^\/api\/v1\/(?:workspaces\/northwind\/)?(?:projects\/[0-9a-f-]+\/)?([a-z-]+)(?:\/me)?\/$/.exec(url.pathname) ?? [];
+      const [, project, module, part] = /^\/api\/v1\/(?:workspaces\/northwind\/)?(?:projects\/([0-9a-f-]+)\/)?(?:modules\/([0-9a-f-]+)\/)?([a-z-]+)(?:\/me)?\/$/.exec(url.pathname) ?? [];
+      const issues = companies.plane.issues.filter((i) => !i.trashed && (!project || project === fakeId(i.project ?? 'Website')));
+      const names = new Set(['Website', ...issues.flatMap((i) => i.project || [])]);
+      const pql = url.searchParams.get('pql');
+      const items = (isArchived: boolean) => list(issues.filter((i) => Boolean(i.archived) === isArchived && (!pql || planeSearch(pql)!(i))).map((i) => ({
+        id: i.id, sequence_id: Number(i.key.split('-')[1]), name: i.title, priority: PLANE_PRIORITIES[i.priority], state: i.state === '' ? null : `state-${i.state}`,
+        assignees: i.mine ? [me.id] : i.assignee ? [fakeUuid(900)] : [], target_date: i.due, updated_at: i.updated, labels: (i.labels ?? []).map((name) => `label-${name}`),
+        ...(hidesModules ? {} : { module_ids: (i.modules ?? []).map(fakeId) }), ...planeDays(i),
+      })));
       const people = [{ id: me.id, display_name: 'dana', first_name: 'Dana' }, { id: fakeUuid(900), display_name: 'robin', first_name: 'Robin' }];
       switch (part) {
         case 'users': return { id: me.id, display_name: 'dana' };
         case 'members': return people;
-        case 'projects': return list([{ id: PROJECT_ID, name: 'Website', identifier: 'WEB' }]);
-        case 'states': return list([...new Map(issues.map((i) => [i.state, { id: `state-${i.state}`, name: i.state, group: i.stateType, color: '#f59e0b' }])).values()]);
+        case 'projects': return list([...names].map((name) => ({ id: fakeId(name), name, identifier: 'WEB', archive_in: 0 })));
+        case 'states': return list([...new Map(issues.map((i) => [i.state, { id: `state-${i.state}`, name: i.state, group: planeGroup(i.stateType), color: '#f59e0b' }])).values()]);
         case 'labels': return list([...new Set(issues.flatMap((i) => i.labels ?? []))].map((name) => ({ id: `label-${name}`, name })));
-        case 'modules': return list([]);
-        case 'issues': case 'work-items':
-          return list(issues.map((i) => ({
-            id: i.id, sequence_id: Number(i.key.split('-')[1]), name: i.title, priority: PLANE_PRIORITIES[i.priority], state: `state-${i.state}`,
-            assignees: i.mine ? [me.id] : i.assignee ? [fakeUuid(900)] : [], target_date: i.due, updated_at: i.updated, labels: (i.labels ?? []).map((name) => `label-${name}`), module_ids: [],
-          })));
+        case 'modules': return list(planeModules(issues));
+        case 'module-issues': return list(issues.filter((i) => LIVE(i) && i.modules?.some((name) => fakeId(name) === module)).map((i) => ({ id: `link-${i.id}`, issue: i.id })));
+        case 'issues': case 'work-items': return items(false);
+        case 'archived-work-items': return items(true);
         default: return null;
       }
     }
@@ -521,6 +608,9 @@ export function fetchWithKeys(companies: FakeCompanies, asked: string[] = []): t
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname === '127.0.0.1') return real(input, init);
     asked.push(url.hostname);
+    const company = { 'api.linear.app': companies.linear, 'api.plane.so': companies.plane }[url.hostname];
+    const odd = company?.odd.keyAnswer?.(url, String(init?.body ?? ''));
+    if (odd) return odd;
     const answer = answerWithKey(companies, url, String(init?.body ?? ''));
     if (answer === null) throw new Error(`No made-up answer for ${url.origin}${url.pathname}`);
     return Response.json(answer);

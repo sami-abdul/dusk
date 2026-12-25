@@ -434,9 +434,17 @@ describe('what a card is found by', () => {
     expect(cardText(card('Linear does not work', 'open', { source: 'health' }), new Map(), 'Studio')).not.toContain('studio');
   });
 
-  it('is not what the server writes where it cut a long text', () => {
+  it('is not what the server writes where it cut a long text, and finds words that stand in marks', () => {
     const text = cardText(card('Tax rounding', 'done', { body: `Look at this.${TEXT_GAP}Up or down?${LIST_CUT}` }), new Map());
-    expect(text).toContain('look at this.\nup or down?');
+    expect(text).toContain('look at this. up or down?');
     expect(text).not.toContain('truncated');
+    const marked = cardText(card('Approve **the** *new* `price` list', 'open', {
+      body: 'See [the **plan**](https://plan.northwind.example/pull/42) for ~~April~~ **May**',
+      items: [{ ask: 'Confirm **the** *price*?', defaultAction: '', reversible: true, deadlinePkt: null }],
+    }), new Map());
+    expect(marked).toContain('approve the new price list');
+    expect(marked).toContain('see the plan for april may');
+    expect(marked).toContain('plan.northwind.example/pull/42');
+    expect(marked).toContain('confirm the price?');
   });
 });

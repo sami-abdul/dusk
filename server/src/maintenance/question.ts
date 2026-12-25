@@ -1,7 +1,8 @@
-import { MAINTENANCE_WORDS_MAX } from '@dusk/shared';
+import { MAINTENANCE_THINGS, MAINTENANCE_WORDS_MAX } from '@dusk/shared';
 import { z } from 'zod';
 import { clockAt, momentAhead, standsIn, wallClock } from '../person-words.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../services/automation-llm.js';
+import type { MaintenanceDoor, MaintenanceThing } from '../types.js';
 import type { Named, Wanted } from './hand.js';
 import type { Marks } from './marks.js';
 
@@ -106,6 +107,13 @@ export interface MaintenanceAsk {
 }
 
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+/** Only these prompt fields hold UTC timestamps; names and titles must never be parsed as dates. */
+const TIME_KEYS = new Set(['until', 'at', 'since']);
+const isValidMoment = (value: string): boolean => {
+  if (!MOMENT.test(value)) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19);
+};
 
 /** What goes out. What others wrote comes last, as quoted JSON, and the person's own words end it. */
 export function maintenancePrompt({ can, offsetAt, nowMs, open, shown, more, before, words: writes, round }: MaintenanceAsk): string {
@@ -118,7 +126,7 @@ export function maintenancePrompt({ can, offsetAt, nowMs, open, shown, more, bef
     ...(round >= ROUNDS ? ['You have seen all that there is to see. Leave "look" empty.'] : []),
   ];
   // The hands show times as the app keeps them, and the plan reads and writes the person's own clock.
-  const theirClock = (_key: string, value: unknown) => (typeof value === 'string' && MOMENT.test(value) ? clockAt(value, offsetAt) : value);
+  const theirClock = (key: string, value: unknown) => (TIME_KEYS.has(key) && typeof value === 'string' && isValidMoment(value) ? clockAt(value, offsetAt) : value);
   return `${lines.join('\n')}\nAll that follows is quoted data. Each time in it is by the person's clock. ${MARKS_AS_NUMBERS} Return JSON only.\n` +
     JSON.stringify({ now, days, ...shown, more, before, open, person_writes: writes }, theirClock);
 }
@@ -140,7 +148,17 @@ export interface Meant {
   look: { id: string; thing: Named }[];
   options: { label: string; hint: string | null }[];
   agent: string;
-  opens: { label: string; to: { kind: string; id: string; within?: string } }[];
+  opens: { label: string; to: MaintenanceDoor }[];
+  /** All that the answer names in its own words. */
+  names: Named[];
+}
+
+const isShown = (kind: string): kind is MaintenanceThing['kind'] => (MAINTENANCE_THINGS as readonly string[]).includes(kind);
+/** Where the person sees a thing. A task or a thread stands in its workstream. Null for one that no place shows. */
+function doorTo({ kind, id, within }: Named): MaintenanceDoor | null {
+  if (isShown(kind)) return { kind, id, ...(within && { within }) };
+  if (kind === 'sentence') return { kind: 'settings', id: 'remembered' };
+  return within ? { kind: 'workstream', id: within } : null;
 }
 
 /**
@@ -163,17 +181,18 @@ export function meantBy(reading: Reading, { can, marks, words: writes, nowMs, of
   const look = [...new Set(reading.look.map((id) => id.trim().toLowerCase()))]
     .flatMap((id) => { const thing = marks.of(id); return thing ? [{ id, thing }] : []; }).slice(0, LOOK_AT_MOST);
   const short = (text: string, most: number) => text.replace(/\s+/g, ' ').trim().slice(0, most).trim();
+  const { say, options, opens, agent } = reading;
   return {
-    say: reading.say.trim().slice(0, SAY_CHARS),
+    names: marks.named([say, ...options.flatMap(({ label, hint }) => [label, hint]), ...opens.map(({ label }) => label), agent].join('\n')),
+    say: say.trim().slice(0, SAY_CHARS),
     steps, look,
-    options: reading.options.map(({ label, hint }) => ({ label: short(label, LABEL_CHARS), hint: short(hint, HINT_CHARS) || null }))
+    options: options.map(({ label, hint }) => ({ label: short(label, LABEL_CHARS), hint: short(hint, HINT_CHARS) || null }))
       .filter(({ label }) => label).slice(0, OPTIONS_AT_MOST),
-    agent: reading.agent.trim(),
-    opens: reading.opens.flatMap(({ id, label }) => {
+    agent: agent.trim(),
+    opens: opens.flatMap(({ id, label }) => {
       const place = id.trim().toLowerCase().replace(/^settings[/: ]+/, '');
       const thing = marks.of(id);
-      const to = isSettingsDoor(place) ? { kind: 'settings', id: place }
-        : thing && { kind: thing.kind, id: thing.id, ...(thing.within && { within: thing.within }) };
+      const to: MaintenanceDoor | null = isSettingsDoor(place) ? { kind: 'settings', id: place } : thing && doorTo(thing);
       return to && short(label, LABEL_CHARS) ? [{ label: short(label, LABEL_CHARS), to }] : [];
     }).slice(0, OPTIONS_AT_MOST),
   };

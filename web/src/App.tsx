@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { BRAND, brandPageTitle, conversationsIn, findCommsPerson, inGroup } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -891,7 +892,7 @@ export function App() {
         return void toast.error('This thread cannot be opened from here', { description: why });
       }
       follow(link);
-      toast('Opening in T3', { description: `“${ws.title}”` });
+      toast('Opening in T3', { description: `“${plainWords(ws.title)}”` });
     },
     [snapshot, handleJumpToCard]
   );

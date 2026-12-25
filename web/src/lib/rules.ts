@@ -1,5 +1,6 @@
 import { groupOf } from '@dusk/shared/groups';
 import { cameFrom, type HideTarget } from '@dusk/shared/hide-target';
+import { plainWords } from '@dusk/shared/markdown';
 import { KIND_WORDS } from './card-kinds';
 import { groupNamer, readGroups } from './groups';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from './types';
@@ -29,7 +30,7 @@ export const isOneOf = (card: InboxCard, { matchField, matchValue, workspace, gr
     : card.sender === matchValue && (matchField === 'due_tasks' ? card.kind === 'tracker_triage' && groupOf(card) === groupId : card.workspace === workspace);
 
 /** "from GitHub in Northwind", for a target that does not go by a thread. */
-export const fromWhom = (target: HideTarget, page: Page): string => `from ${target.matchValue}${inItsGroup(target, page)}`;
+export const fromWhom = (target: HideTarget, page: Page): string => `from ${plainWords(target.matchValue)}${inItsGroup(target, page)}`;
 
 /** What a rule does, as a sentence. */
 export function ruleSentence(rule: PreferenceRule, page: Page & Pick<DashboardSnapshot, 'cards'>): string {
@@ -38,10 +39,10 @@ export function ruleSentence(rule: PreferenceRule, page: Page & Pick<DashboardSn
   // The name of today, while there is a card that has it.
   const thread = page.cards.find((card) => card.threadId === value)?.threadTitle ?? rule.matchName;
   const which = {
-    thread_id: thread ? `from the thread “${thread}”` : 'from a thread that is gone',
+    thread_id: thread ? `from the thread “${plainWords(thread)}”` : 'from a thread that is gone',
     // One of an earlier version goes by a part of the name.
-    sender: rule.matchName ? `from ${value}` : `from senders like “${value}”`,
-    due_tasks: `from ${value}`,
+    sender: rule.matchName ? `from ${plainWords(value)}` : `from senders like “${value}”`,
+    due_tasks: `from ${plainWords(value)}`,
     source: `from the source “${value}”`,
     keyword: `with the ${/\s/.test(value) ? 'words' : 'word'} “${value}”`,
     kind: `of the kind “${KIND_WORDS[value as InboxCard['kind']] ?? value}”`,

@@ -8,8 +8,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, vi } from 'vitest';
 import webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ReadAnswer } from '../../answers/question.js';
-import type { ReadAskWithPlan } from '../../asks/reader.js';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
 import { THIS_COMPUTER } from '../../own-devices.js';
@@ -107,6 +105,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     subscribed: [] as string[], interrupted: [] as string[],
     /** Full reads of single threads, in order, how many of the next ones fail, and what T3 does right after one. */
     reads: [] as string[], failReads: 0, afterRead: (_threadId: string) => {},
+    /** When set, `getThreadProjection` answers wait for this promise before going out. */
+    holdReads: null as Promise<void> | null,
     /** Sends the repository details right after every full list, as T3 does while they are news. */
     detailsAfterList: true,
     /** The first message of a connection, when a test sets it. */
@@ -365,8 +365,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         const answer = fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
           : { _tag: 'Success', value: projection(payload.threadId, whole) };
         if (state.readPieces && !slow) putSlowly({ _tag: 'Exit', requestId: frame.id, exit: answer }, state.readPieces);
-        else exit(answer);
-        return state.afterRead(payload.threadId);
+        else if (state.holdReads) void state.holdReads.then(() => { exit(answer); state.afterRead(payload.threadId); });
+        else { exit(answer); return state.afterRead(payload.threadId); }
+        return;
       }
       if (tag === 'orchestration.getTurnItem') {
         if (state.failEntries > 0) {
@@ -622,11 +623,11 @@ export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Ma
 /**
  * Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. `config` says
  * which T3 this computer has: without it, none, and no history reader either. Nothing runs by the clock,
- * except the quick watch of this computer's T3 when `watchMs` says how often. `readers` read what a person writes and what an
- * agent asks, in place of a plan.
+ * except the quick watch of this computer's T3 when `watchMs` says how often. `readers` read what a person writes, also to the
+ * maintenance agent, and what an agent asks, in place of a plan.
  */
 export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number,
-  readers: { readAnswer?: ReadAnswer; readAsk?: ReadAskWithPlan } = {}) {
+  readers: Pick<NonNullable<Parameters<typeof createApp>[0]>, 'readAnswer' | 'readAsk' | 'readMaintenance'> = {}) {
   if (t3) pair(dbPath, { local: t3 });
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {

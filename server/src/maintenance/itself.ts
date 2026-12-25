@@ -3,11 +3,13 @@ import { REMEMBERED_MAX } from '@dusk/shared';
 import { cutText } from '../long-texts.js';
 import { standsIn } from '../person-words.js';
 import type { MaintenanceDoor, RememberedSentence } from '../types.js';
-import type { Hand, Mark, Named, Outcome, Wanted } from './hand.js';
+import type { Hand, Mark, Named, Outcome, Thing, Wanted } from './hand.js';
 import type { Remembered } from './remembered.js';
 
 export interface ItselfHandDeps {
   remembered: Remembered;
+  /** Tells of a text whether it names a group that is hidden now. Such a sentence goes to no plan. */
+  namesHidden: () => (text: string) => boolean;
   /** Starts tidying now. Says why not, or null. */
   tidy: () => string | null;
   /** Looks for the person's workstreams again. */
@@ -16,7 +18,7 @@ export interface ItselfHandDeps {
   note: (action: string, summary: string, detail: string | null) => void;
 }
 
-type Undo = { forget: string } | { remember: RememberedSentence };
+type Undo = { forget: string; text: string } | { remember: RememberedSentence };
 
 const WHERE: MaintenanceDoor = { kind: 'settings', id: 'remembered' };
 const nameOf = (text: string) => cutText(text, 120);
@@ -33,13 +35,19 @@ export class ItselfHand implements Hand {
   constructor(private readonly deps: ItselfHandDeps) {}
 
   shows(mark: Mark): Record<string, unknown[]> {
+    const isHidden = this.deps.namesHidden();
     return {
-      remembered: this.deps.remembered.all().map(({ id, text }) => ({ id: mark({ kind: 'sentence', id, name: nameOf(text) }), text })),
+      remembered: this.deps.remembered.all().filter(({ text }) => !isHidden(text)).map(({ id, text }) => ({ id: mark({ kind: 'sentence', id, name: nameOf(text) }), text })),
     };
   }
 
   more(): null {
     return null;
+  }
+
+  hidden(): (thing: Thing) => boolean {
+    const isHidden = this.deps.namesHidden();
+    return ({ kind, name = '' }) => kind === 'sentence' && isHidden(name);
   }
 
   carryOut({ do: what, things, text, words }: Wanted): Outcome[] {
@@ -57,9 +65,9 @@ export class ItselfHand implements Hand {
     if (what === 'remember') {
       if (!standsIn(text, words)) return [{ text: 'Not remembered', name: nameOf(text), refused: 'It is not what you wrote.' }];
       const id = crypto.randomUUID();
-      remembered.add({ id, text });
-      note('maintenance_remember', `You asked to remember: ${nameOf(text)}`, null);
-      return [{ text: 'Remembered', name: nameOf(text), to: WHERE, undo: { forget: id } satisfies Undo, made: { kind: 'sentence', id, name: nameOf(text) } }];
+      const kept = remembered.add({ id, text });
+      note('maintenance_remember', `You asked to remember: ${nameOf(kept)}`, null);
+      return [{ text: 'Remembered', name: nameOf(kept), to: WHERE, undo: { forget: id, text: kept } satisfies Undo, made: { kind: 'sentence', id, name: nameOf(kept) } }];
     }
     if (!things.length) return [{ text: 'Not forgotten', refused: 'The plan did not say which sentence.' }];
     return things.map((thing: Named) => {
@@ -72,8 +80,12 @@ export class ItselfHand implements Hand {
 
   takeBack(undo: unknown): string | null {
     const wanted = undo as Undo;
-    if ('forget' in wanted) this.deps.remembered.remove(wanted.forget);
-    else this.deps.remembered.add(wanted.remember, wanted.remember.at);
+    const { remembered } = this.deps;
+    const now = remembered.all().find(({ id }) => id === ('forget' in wanted ? wanted.forget : wanted.remember.id));
+    if ('forget' in wanted) {
+      if (now && now.text !== wanted.text) return 'You changed this sentence since, and it stays. You can remove it in Settings.';
+      remembered.remove(wanted.forget);
+    } else if (!now) remembered.add(wanted.remember, wanted.remember.at);
     return null;
   }
 }

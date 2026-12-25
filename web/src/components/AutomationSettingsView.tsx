@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { SettingsSkeleton } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
 import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
@@ -924,7 +925,7 @@ export function AutomationSettingsView({
                               <span className="tabular-nums">Last run {formatRelativeTime(task.lastRunAt)}</span>
                               {task.lastSummary && (
                                 <span className="text-[var(--ink-secondary)]">
-                                  {task.lastSummary}
+                                  <InlineMarkdown plainLinks text={task.lastSummary} />
                                 </span>
                               )}
                             </div>
@@ -932,7 +933,7 @@ export function AutomationSettingsView({
 
                           {!waits && task.lastError && (
                             <p className="mt-2 rounded-lg bg-[var(--u-urgent-soft)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-urgent-ink)]">
-                              {task.lastError}
+                              <InlineMarkdown plainLinks text={task.lastError} />
                             </p>
                           )}
                         </div>
@@ -1052,12 +1053,12 @@ export function AutomationSettingsView({
                                   </div>
                                   {run.summary && (
                                     <p className="mt-0.5 text-[var(--ink-secondary)]">
-                                      {run.summary}
+                                      <InlineMarkdown plainLinks text={run.summary} />
                                     </p>
                                   )}
                                   {run.error && (
                                     <p className="mt-0.5 text-[var(--u-urgent-ink)]">
-                                      {run.error}
+                                      <InlineMarkdown plainLinks text={run.error} />
                                     </p>
                                   )}
                                 </div>
