@@ -17,6 +17,8 @@ import { getRemainingDecisionItems } from './urgency';
 
 /** The time between two tries. The last one counts for all that follow. */
 const WAITS_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
+/** The time until the next try, when `misses` tries before the last one got no answer either. */
+export const waitAfter = (misses: number): number => WAITS_MS[Math.min(misses, WAITS_MS.length - 1)];
 
 /** Shows the state that an answer brings, before it returns. Null while nobody is let in, and then nothing goes out. */
 let onSnapshot: ((snapshot: DashboardSnapshot) => void) | null = null;
@@ -107,7 +109,7 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
       ...one,
       since: undefined,
       tries: one.tries + 1,
-      nextAt: Date.now() + WAITS_MS[Math.min(one.tries, WAITS_MS.length - 1)],
+      nextAt: Date.now() + waitAfter(one.tries),
       mayHaveArrived: mayHaveArrived ?? one.mayHaveArrived ?? false,
       sentAnyway: one.sentAnyway && !mayHaveArrived,
       // Whoever is not let in is asked to sign in, and that says nothing of the message.

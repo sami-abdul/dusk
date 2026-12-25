@@ -28,8 +28,10 @@ export interface Delivery {
   busy?: boolean;
 }
 
-/** `before` is the message of the same card that has to go first. */
-export function deliveryOf(message: Outgoing, before: Outgoing | undefined, now: number, online: boolean): Delivery {
+/** `before` is the message of the same conversation that has to go first. */
+export function deliveryOf(
+  message: Pick<Outgoing, 'stopped' | 'mayHaveArrived' | 'reason' | 'since' | 'machine'>, before: Pick<Outgoing, 'stopped'> | undefined, now: number, online: boolean,
+): Delivery {
   const { stopped, mayHaveArrived, reason, since, machine } = message;
   if (stopped) {
     if (!mayHaveArrived) return { state: 'failed', label: 'Not sent', why: reason };
@@ -76,8 +78,10 @@ export function removeMessage(id: string, card: InboxCard, withLater = false): v
 export const DELIVERY_ICONS: Record<Delivery['state'], LucideIcon> = { sending: Loader2, queued: Clock, failed: AlertCircle, sent: Check };
 
 /** One message of the person's, in the look of the conversation, with what became of it so far. */
-function Row({ ref, id, at, text, delivery: { state, label, why, busy = false }, children }: {
+export function OutgoingRow({ ref, id, at, text, delivery: { state, label, why, busy = false }, footer, children }: {
   ref?: Ref<HTMLDivElement>; id: string; at: number; text: string; delivery: Delivery;
+  /** Under the text, such as what it is about. */
+  footer?: ReactNode;
   /** What the person can do with it. */
   children?: ReactNode;
 }) {
@@ -111,6 +115,7 @@ function Row({ ref, id, at, text, delivery: { state, label, why, busy = false },
       >
         <div className="text-[13px] leading-[20px] text-[var(--ink)]">
           <RichContent content={text} />
+          {footer}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center justify-end gap-2 text-[11px] leading-[14px] text-[var(--ink-tertiary)]">
           <time dateTime={sentAt} className="font-mono text-[10.5px] tabular-nums">{localClock(sentAt)}</time>
@@ -195,7 +200,7 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
     if (isUnstored(id)) delivery.why = [delivery.why, 'Keep this page open until it is sent.'].filter(Boolean).join(' ');
     const off = delivery.busy;
     return (
-      <Row key={id} id={id} at={message.pressedAt ?? at} text={text} delivery={delivery}>
+      <OutgoingRow key={id} id={id} at={message.pressedAt ?? at} text={text} delivery={delivery}>
         {delivery.state !== 'sending' && (
           <>
             {/* About a draft that something came after, the card itself asks first. */}
@@ -216,7 +221,7 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
             </Button>
           </>
         )}
-      </Row>
+      </OutgoingRow>
     );
   };
 
@@ -226,7 +231,7 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
       {/* The conversation shows the message where this one stood, so this one fades without room of its own. */}
       <AnimatePresence initial={false} mode="popLayout">
         {rows.map((one) =>
-          'request' in one ? rowOf(one) : <Row key={one.id} id={one.id} at={one.pressedAt ?? one.at} text={one.text} delivery={{ state: 'sent', label: 'Sent' }} />
+          'request' in one ? rowOf(one) : <OutgoingRow key={one.id} id={one.id} at={one.pressedAt ?? one.at} text={one.text} delivery={{ state: 'sent', label: 'Sent' }} />
         )}
       </AnimatePresence>
     </div>

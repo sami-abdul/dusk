@@ -76,7 +76,7 @@ let asked: string[];
 const opened = vi.fn();
 let screen: Mounted;
 
-const shot = () => <NewCardNotices snapshot={page.loaded ? snapshotOf() : null} phone={page.phone} covered={page.covered} openCardId={page.openCardId} tallHead={false} onOpen={opened} />;
+const shot = () => <NewCardNotices snapshot={page.loaded ? snapshotOf() : null} phone={page.phone} covered={page.covered} openCardId={page.openCardId} tallHead={false} chatOpen={false} onOpen={opened} />;
 let again: () => void;
 /** The page with the notices. What it looks like changes with `turn`. */
 async function open() {

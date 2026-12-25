@@ -1,6 +1,7 @@
 import type { ReactNode, RefObject } from 'react';
-import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers } from 'lucide-react';
+import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers, MessageCircle } from 'lucide-react';
 import { plainWords } from '@dusk/shared/markdown';
+import { TELL_AGENT } from '@/components/maintenance/maintenance-words';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
@@ -17,7 +18,7 @@ export interface PhoneCardHeadProps {
   /** What the card asks, in full in the sheet. */
   headline: string;
   level: UrgencyLevel;
-  /** False once the card is done, snoozed or hidden: only the ways to its thread stay. */
+  /** False once the card is done, snoozed or hidden: only the ways to its thread and to the maintenance agent stay. */
   open: boolean;
   priority: Priority;
   /** An action is on its way to the server. */
@@ -42,6 +43,8 @@ export interface PhoneCardHeadProps {
   onSnooze?: (until: string) => void;
   onPriority?: (priority: Priority) => void;
   onHide?: () => void;
+  /** Tells the maintenance agent what is wrong with the card. */
+  onTell: () => void;
 }
 
 const ROW =
@@ -78,7 +81,7 @@ export function ThreadRows({ link, inBrowser, name = threadWords(inBrowser), onP
 
 /** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
 export function PhoneCardHead({
-  title, meta, headline, level, open, priority, busy, finishing, threadLink, linkName, threadInBrowser = null, thread, more, onMore, moreRef, onBack, doneTip, onDone, onSnooze, onPriority, onHide,
+  title, meta, headline, level, open, priority, busy, finishing, threadLink, linkName, threadInBrowser = null, thread, more, onMore, moreRef, onBack, doneTip, onDone, onSnooze, onPriority, onHide, onTell,
 }: PhoneCardHeadProps) {
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
@@ -124,22 +127,20 @@ export function PhoneCardHead({
           Done
         </Button>
       )}
-      {((open && (onSnooze || onPriority || onHide)) || threadLink || thread) && (
-        <Button
-          ref={moreRef}
-          type="button"
-          size="icon"
-          variant="ghost"
-          aria-label="More"
-          aria-haspopup="dialog"
-          aria-expanded={more}
-          data-card-more
-          className="size-11 shrink-0"
-          onClick={() => onMore(true)}
-        >
-          <Ellipsis />
-        </Button>
-      )}
+      <Button
+        ref={moreRef}
+        type="button"
+        size="icon"
+        variant="ghost"
+        aria-label="More"
+        aria-haspopup="dialog"
+        aria-expanded={more}
+        data-card-more
+        className="size-11 shrink-0"
+        onClick={() => onMore(true)}
+      >
+        <Ellipsis />
+      </Button>
       <PhoneSheet open={more} title={plainWords(headline)} from={moreRef} onClose={() => onMore(false)}>
         {open && onSnooze && (
           <Group label="Snooze until">
@@ -180,6 +181,10 @@ export function PhoneCardHead({
             </button>
           )}
           <ThreadRows link={threadLink} inBrowser={threadInBrowser} name={linkName} onPick={() => onMore(false)} />
+          <button type="button" className={ROW} data-tell-agent onClick={pick(onTell)}>
+            <MessageCircle aria-hidden />
+            {TELL_AGENT}
+          </button>
           {open && onHide && (
             <button type="button" className={ROW} data-action="hide" disabled={busy} onClick={pick(onHide)}>
               <EyeOff aria-hidden />
