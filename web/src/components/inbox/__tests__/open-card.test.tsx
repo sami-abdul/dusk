@@ -820,4 +820,43 @@ describe('a card that closes with something written for it', () => {
     await receive([urgent, first, second]);
     expect(openCard()).toBe('second');
   });
+
+  it('locks the first card once the person types in it or interacts with it, keeping close, move and follow-up flows intact', async () => {
+    const [first, second] = cards(
+      ['first', { askCreatedAt: '2026-01-01T01:00:00Z' }],
+      ['second', { threadId: 'thread-second', askCreatedAt: '2026-01-01T02:00:00Z' }]
+    );
+    const [next] = cards(['next', { threadId: 'thread-second', askCreatedAt: '2026-01-01T09:00:00Z' }]);
+
+    // Case A: typing into the untouched first card keeps it open when a higher-ranked card arrives.
+    await mount([second]);
+    expect(openCard()).toBe('second');
+    await act(async () => changeDraft(second, (now) => ({ ...now, note: 'Blue' })));
+    await receive([first, second]);
+    expect(openCard()).toBe('second');
+
+    // Case B1: closing that card while typed keeps it open with unsent text.
+    await receive([first, { ...second, status: 'done', resolutionNote: 'answered_in_t3' }]);
+    expect(openCard()).toBe('second');
+
+    // Case B2: superseding that fresh-load card with a follow-up ask carries the text along even when another card sits first.
+    await unmount();
+    listPlaces.clear();
+    clearAllScopedDrafts();
+    await mount([second]);
+    await act(async () => changeDraft(second, (now) => ({ ...now, note: 'Green' })));
+    await receive([first, { ...second, status: 'done', resolutionNote: 'superseded_in_t3', resolvedAt: '2026-01-01T09:00:00Z' }, next]);
+    expect([openCard(), find<ComponentProps<typeof CardDetail>>(CardDetail, view)!.came]).toEqual(['next', 'along']);
+
+    // Case A2: interacting with the card via onInteract pins it against new arrivals and group moves.
+    await unmount();
+    listPlaces.clear();
+    clearAllScopedDrafts();
+    await mount([second], WS.studio);
+    await act(async () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)!.onInteract?.());
+    await receive([first, second]);
+    expect(openCard()).toBe('second');
+    await receive([first, { ...second, groupId: WS.shop }]);
+    expect(openCard()).toBe('second');
+  });
 });

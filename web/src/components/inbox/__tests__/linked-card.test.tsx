@@ -1,5 +1,6 @@
 import { asCut, CUT_MARK, type MachineHealth } from '@dusk/shared';
 import { act, useState, type ComponentProps, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatBubble, type ChatBubbleProps } from '@/components/chat/ChatBubble';
@@ -610,6 +611,61 @@ describe('the card of a paired machine', () => {
     window.matchMedia = wide;
     expect(markup(linkedCard())).toContain('title="Close this card. The agent is not told."');
     expect(markup(linkedCard({ kind: 'linked_item', threadId: null, metadata: {} }))).toContain('title="Close this card."');
+  });
+
+  it('keeps closed-card and tooLong thread errors visible during the first minute while suppressing transient open-card errors', async () => {
+    vi.useFakeTimers();
+    const passes = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const t3 = t3State();
+    const brief = { ...t3, machines: t3.machines.map((m) => (m.id === 'studio' ? { ...m, silent: false } : m)) };
+    const roots: ReturnType<typeof createRoot>[] = [];
+    const mountWithT3 = async (card: InboxCard) => {
+      let inner: ReactNode;
+      function Probe() {
+        inner = CardDetail(props(card));
+        return null;
+      }
+      const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+      roots.push(root);
+      await act(async () => root.render(<T3State.Provider value={brief}><Probe /></T3State.Provider>));
+      await passes(10);
+      return {
+        inner: () => inner,
+        markup: () => renderToStaticMarkup(<T3State.Provider value={brief}><FluidProvider>{inner}</FluidProvider></T3State.Provider>),
+        unmount: async () => { await act(async () => root.unmount()); },
+      };
+    };
+
+    try {
+      // Open card under 60s with transient 503 stays quiet (neither MachineAway nor thread error).
+      read = cannotRead;
+      const openBrief = await mountWithT3(linkedCard({}, { stale: true }));
+      await passes(3_000);
+      expect(openBrief.markup()).not.toContain('data-machine-away');
+      expect(openBrief.markup()).not.toContain('data-thread-state="error"');
+      await openBrief.unmount();
+      clearThreadTimelineCache();
+
+      // Closed card under 60s with 503 still shows its thread error + Retry.
+      read = cannotRead;
+      const closedBrief = await mountWithT3(linkedCard({ status: 'done' }, { stale: true }));
+      await passes(3_000);
+      expect(closedBrief.markup()).not.toContain('data-machine-away');
+      expect(closedBrief.markup()).toContain('data-thread-state="error"');
+      await closedBrief.unmount();
+      clearThreadTimelineCache();
+
+      // Open card under 60s with tooLong (413 on earlier page) still shows the tooLong notice.
+      const fullPage = Array.from({ length: 16 }, (_, i) => said(`m-${i}`, i + 1, `Line ${i}`));
+      read = (url) => (url.includes('before=') ? json({ error: 'Too long' }, 413) : json({ ok: true, threadId: '@studio/colours', messages: fullPage, activeRun: null, more: true }));
+      const tooLongPage = await mountWithT3(linkedCard({}, { stale: true }));
+      await click(byAttr(tooLongPage.inner(), 'data-load-earlier'));
+      await passes(10);
+      expect(tooLongPage.markup()).toContain('This conversation is too long to show from its beginning.');
+      await tooLongPage.unmount();
+    } finally {
+      for (const root of roots) await act(async () => root.unmount());
+    }
   });
 
   it('is Reopen alone, with how it was dealt with, once a person took it off the list', () => {

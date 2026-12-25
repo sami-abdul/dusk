@@ -69,10 +69,12 @@ export function statusLine(row: FoundWorkstream, nowMs: number): string {
   const { status, counts, places, movedAt } = row;
   const done = doneIn(row);
   if (done) return done.what;
-  if (status) return status;
+  const countsToday = Boolean(row.nextNeeded && whenOf(row.nextNeeded, nowMs).countsToday);
+  if (status && !(countsToday && status === 'Nothing is open for today.')) return status;
   const open = [counts.tasks && spelled(counts.tasks, 'task'), counts.pullRequests && spelled(counts.pullRequests, 'pull request')].filter(Boolean);
   if (open.length > 0) return `${capital(open.join(' and '))} ${counts.tasks + counts.pullRequests === 1 ? 'is' : 'are'} open.`;
-  if (row.nextNeeded && !whenOf(row.nextNeeded, nowMs).countsToday) return 'Nothing is open for today.';
+  if (countsToday && row.asks > 0) return `${capital(spelled(row.asks, 'question'))} ${row.asks === 1 ? 'waits' : 'wait'} for you.`;
+  if (row.nextNeeded && !countsToday) return 'Nothing is open for today.';
   // Nothing says what is in it, so the only thing known is when somebody worked on it
   if (places.length === 0 && movedAt) return `Last moved ${whenWords(movedAt, nowMs)}.`;
   return 'Nothing is open.';

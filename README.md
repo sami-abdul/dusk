@@ -100,7 +100,7 @@ sh ~/dusk/scripts/update.sh
 
 It says what is new and asks before it goes on. It tries the new version on a copy of your inbox, and then changes over in a few seconds. An open page follows by itself. When the new version does not start, the old one comes back by itself.
 
-If you got the new version as a file, run `sh ~/dusk/scripts/update.sh "$(ls -t ~/Downloads/dusk*.tar* | head -n 1)"`. It picks the newest archive in Downloads, whether it ends in `.tar.gz`, `.tar` or has a number such as `dusk-1.tar`. **Settings** says under **About** which version you have.
+If you got the new version as a file, run `sh ~/dusk/scripts/update.sh "$(ls -td ~/Downloads/dusk*.tar* | grep -E '\.tar(\.gz)?$' | head -n 1)"`. It picks the newest archive in Downloads, whether it ends in `.tar.gz`, `.tar` or has a number such as `dusk-1.tar`. **Settings** says under **About** which version you have.
 
 This takes you back to the version before the last update, with your inbox as it was then:
 

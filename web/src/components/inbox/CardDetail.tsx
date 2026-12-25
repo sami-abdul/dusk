@@ -232,6 +232,8 @@ export interface CardDetailProps {
   /** Opens the choice of a plan for tidying. */
   onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
+  /** Fires when the person interacts with or edits this card, so live arrivals keep it open. */
+  onInteract?: () => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
   /** Set when nobody opened this card, and it took the place of the one before it. */
@@ -270,6 +272,7 @@ export function CardDetail({
   onOpenHealth,
   onOpenTidyingPlan,
   onBusyChange,
+  onInteract,
   onBack,
   came = null,
   providerCatalog = [],
@@ -896,6 +899,11 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
+  const interacted = busy || decision.dirty || reply.hasNote || onItsWay || snoozeOpen || priorityOpen || moreOpen;
+  useEffect(() => {
+    if (interacted) onInteract?.();
+  }, [interacted, onInteract]);
+
   const reading = useReading(asked);
   // What the person wrote can close the card some seconds later. Not while they write more, or have something open, and not
   // before all of it is read: a question back opens it again.
@@ -1218,40 +1226,44 @@ export function CardDetail({
       </div>
 
       {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
-      {away && (timeline.error || open) ? (
-        (away.missed || away.refused || away.machine?.state === 'off') && (
-          <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />
-        )
-      ) : timeline.error && (
-        <div
-          role="alert"
-          data-thread-state="error"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
-        >
-          <span>
-            {timeline.error === 'tooLong'
-              ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
-              : timeline.error === 'earlier'
-                ? 'Could not load earlier messages.'
-                : timeline.error === 'refresh'
-                  ? 'Could not refresh this thread.'
-                  : 'Could not load thread history.'}
-            {timeline.error === 'refresh' && ' Showing saved messages.'}
-            {timeline.error === 'initial' && ' The current ask is still here.'}
-          </span>
-          {timeline.error !== 'tooLong' && (
-            <Button
-              type="button"
-              size="compact"
-              variant="secondary"
-              loading={timeline.retrying}
-              onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.retry()}
-            >
-              Retry
-            </Button>
-          )}
-        </div>
-      )}
+      {(() => {
+        const showAway = Boolean(away && (timeline.error || open) && (away.missed || away.refused || away.machine?.state === 'off'));
+        const showTimelineError = Boolean(timeline.error) && !showAway && !(away && open && timeline.error !== 'tooLong');
+        if (showAway && away) {
+          return <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />;
+        }
+        if (!showTimelineError) return null;
+        return (
+          <div
+            role="alert"
+            data-thread-state="error"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
+          >
+            <span>
+              {timeline.error === 'tooLong'
+                ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
+                : timeline.error === 'earlier'
+                  ? 'Could not load earlier messages.'
+                  : timeline.error === 'refresh'
+                    ? 'Could not refresh this thread.'
+                    : 'Could not load thread history.'}
+              {timeline.error === 'refresh' && ' Showing saved messages.'}
+              {timeline.error === 'initial' && ' The current ask is still here.'}
+            </span>
+            {timeline.error !== 'tooLong' && (
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                loading={timeline.retrying}
+                onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.retry()}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Rows 2 + 3: scrollable together on short landscape & narrow compact viewports so chat and Decisions never collapse or trap scroll */}
       <div

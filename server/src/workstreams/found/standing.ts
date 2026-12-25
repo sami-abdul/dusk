@@ -225,7 +225,7 @@ export function standingOf(share: Share, asks: readonly OpenAsk[], needs: readon
   const rest = isHalted ? sentence([`${isAll ? 'everything' : 'it'} waits for ${heldUpBy(holders)}`]) : statusOf(counts, waits, running);
   return {
     standing: isNeeded ? 'needs_you' : apart, apart, nextNeeded, thenNeeded,
-    status: yours.length ? sentence(yours) : rest ?? (needs.length ? 'Nothing is open for today.' : counts.threads ? null : 'Nothing is open.'),
+    status: yours.length ? sentence(yours) : rest ?? (counts.threads || needs.length ? null : 'Nothing is open.'),
     next: nextNeeded && isNeeded ? { text: `${nextNeeded.card ? 'Answer: ' : ''}${nextNeeded.what}`, url: nextNeeded.url } : step,
     waitsOn: isHalted && !isNeeded ? [...new Set(holders.map(({ on }) => on))] : [],
     asks: asks.length, askCards: asks.map(({ card }) => card), counts, movedAt: isoOf(moved),

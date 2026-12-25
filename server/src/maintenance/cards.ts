@@ -56,7 +56,7 @@ export type RuleMade = { id: string; was: 'new' | 'off' | 'on' };
 type Undo = { back: CardStateSnapshot; rule?: RuleMade } | { priority: PriorityBefore };
 
 const TO = { put_off: 'snoozed', close: 'done', hide: 'hidden', always_hide: 'hidden', open_again: 'open' } as const;
-const DID = { snoozed: 'Put off until', done: 'Marked done', hidden: 'Hidden', open: 'Back in Open' } as const;
+const DID = { snoozed: 'Put off until', done: 'Closed', hidden: 'Hidden', open: 'Back in Open' } as const;
 const refused = (card: Named, why: string): Outcome => ({ text: 'Not changed', name: card.name, refused: why });
 const short = (text: string, most = TITLE_CHARS) => cutText(withoutLinksAndKeys(text).replace(/\s+/g, ' ').trim(), most);
 const doorTo = (id: string) => ({ kind: 'card', id }) as const;

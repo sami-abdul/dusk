@@ -227,6 +227,9 @@ async function update(p, given) {
   if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: ${command(p.root, 'install.sh')}`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
+  if (given.rest.length > 0 && !given.rest[0].trim()) {
+    throw new Stop('No archive file was found. Check ~/Downloads or name the file directly.');
+  }
   const named = given.rest[0] && whatIsNamed(path.resolve(given.rest[0]));
   const looked = Date.now();
   const next = await step('Looking for the newest version', () => findNext(p, named, given, here && ran));
