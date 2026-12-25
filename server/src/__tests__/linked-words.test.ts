@@ -12,7 +12,7 @@ import { linkedSource } from '../t3-host/linked-source.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { StreamEvent } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { plan } from './fixtures/answers.js';
+import { plan, TUESDAY } from './fixtures/answers.js';
 import { anotherMachine, at, cleanup, cleanUp, database, dusk as server, listed, said, type Said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -1229,12 +1229,11 @@ describe('An ask that was one question before an update and is a list since', ()
   });
 
   it('keeps the day that the person gave the one question, for all that it asks', async () => {
-    const day = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
-    const before = await typed('Move it to Tuesday, please.', (d) => d.says({}, { moved: { 1: { words: 'Move it to Tuesday', day } } }));
+    const before = await typed('Move it to Tuesday, please.', (d) => d.says({}, { moved: { 1: { words: 'Move it to Tuesday', day: TUESDAY } } }));
     expect(before.left).toEqual([['ask-1', [1]]]);
     const d = await after(before);
     expect(d.list()).toEqual([['ask-1', [1, 2]]]);
-    expect(d.card('ask-1')?.items.map(({ needed }) => needed?.day)).toEqual([day, day]);
+    expect(d.card('ask-1')?.items.map(({ needed }) => needed?.day)).toEqual([TUESDAY, TUESDAY]);
   });
 
   it('keeps the answer to one of two questions that have a default since', async () => {
