@@ -462,7 +462,8 @@ export class LinkedCards {
     const before = closedByThread(card);
     if (before?.status === 'snoozed' && time(before.snoozedUntil) > Date.now()) return before;
     if (before) return { status: 'open', snoozedUntil: null };
-    if (card.status !== 'done' || !PUT_AWAY_BY_READER.includes(card.resolutionNote ?? '')) return null;
+    // A plan closes one as asked again too, once it has read that a newer card has it.
+    if (card.status !== 'done' || card.metadata.closedByReading || !PUT_AWAY_BY_READER.includes(card.resolutionNote ?? '')) return null;
     // The reader notes how a request was before its row was gone. One that a person hid stays off the list.
     const was = (card.metadata.t3RuntimeRequest as { before?: { status?: string; snoozedUntil?: string | null } } | undefined)?.before;
     if (card.resolutionNote === 't3_request_removed' && was?.status === 'hidden') return null;

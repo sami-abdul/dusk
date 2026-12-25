@@ -422,7 +422,9 @@ export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk,
     if (isShut(shown) && !isLeftOut) return { items: [], ...without(shown) };
     const elsewhere = isLeftOut ? dealtWithBy(found, [shown, ...takes], cards.filter((card) => card !== shown), talk) : [];
     const kept = found.items.filter((item, i) => shown.items.some((its) => repeats(item, its)) || (isLeftOut && !elsewhere[i]));
-    const back = closedByThread(shown) !== null || ['superseded_in_t3', ASKED_AGAIN, IN_T3].includes(shown.resolutionNote ?? '');
+    // What a plan closed stays closed, also when it says there that the agent asked again: it had read that a newer card has it.
+    const back = closedByThread(shown) !== null ||
+      (!shown.metadata.closedByReading && ['superseded_in_t3', ASKED_AGAIN, IN_T3].includes(shown.resolutionNote ?? ''));
     const answered = answeredOn(shown.metadata);
     return {
       items: kept.length ? kept : found.items, link: { card: shown, askedAgain: fateOf(shown, talk) === 'gone' && back }, ...without(shown),

@@ -63,6 +63,21 @@ describe.each(SIDES)('the card of what an agent asks while it goes on, %s', { ti
     expect(only()).toMatchObject({ id, status: 'open', items: [{ ask: LIST }, { ask: LOGO }] });
   });
 
+  it.each(['no_operator_action_needed', 'asked_again_later', 'agent_wrote: The day is set.', 'Tuesday it is.', 'operator_confirmed'])(
+    'stays closed when a plan has read its message and closed it with "%s", until a later report asks again', async (resolutionNote) => {
+      await reports([DAY, LIST]);
+      const { id, metadata } = only();
+      const at = new Date().toISOString();
+      side.dusk.store.updateCardStatus(id, 'done', { resolutionNote, resolvedAt: at });
+      side.dusk.store.updateCardMetadata(id, { ...metadata, closedByReading: { at } });
+      for (const again of [side.read, side.restart, side.read]) {
+        await again();
+        expect(all()).toMatchObject([{ id, status: 'done', resolutionNote }]);
+      }
+      await reports([DAY_AGAIN, LIST_AGAIN]);
+      expect(asks()).toEqual([[DAY_AGAIN, LIST_AGAIN]]);
+    });
+
   it('leaves out what was answered on it until the agent has read that and asks again', async () => {
     await reports([DAY, LIST]);
     const card = only();
