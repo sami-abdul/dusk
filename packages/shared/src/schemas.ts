@@ -105,6 +105,7 @@ const cardRequestSchema: z.ZodType<CardRequest> = z.object({
   project: z.string(),
   state: z.enum(['starting', 'working', 'asks', 'answered', 'failed', 'away']),
   ask: z.lazy(() => inboxCardSchema).optional(),
+  closedAsk: z.lazy(() => inboxCardSchema).optional(),
 });
 
 export const inboxCardSchema = z.object({
@@ -220,6 +221,7 @@ export const threadMessageItemSchema = z.object({
   dispatchedAskMessageId: nullableText.optional(),
   dispatchedRequestId: nullableText.optional(),
   createdAt: z.string(),
+  begunAt: z.string().optional(),
   writtenAt: z.string().optional(),
   finishedAt: z.string().optional(),
   text: z.string(),

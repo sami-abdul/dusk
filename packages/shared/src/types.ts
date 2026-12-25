@@ -179,6 +179,8 @@ export interface CardRequest {
   state: CardRequestState;
   /** What the thread asks now. It has no place of its own in the list while this card is open. */
   ask?: InboxCard;
+  /** The newest ask of this thread that a plan closed, kept here when absent from the capped list or a hidden group. */
+  closedAsk?: InboxCard;
 }
 
 /** A machine whose T3 starts the thread, and the project there, or null when the person has to pick one. */
@@ -493,6 +495,8 @@ export interface ThreadMessageItem {
   dispatchedAskMessageId?: string | null;
   dispatchedRequestId?: string | null;
   createdAt: string;
+  /** When the agent began with a message the person wrote earlier, where the page shows it. */
+  begunAt?: string;
   /** When the person wrote it, where the agent began with it only later, at `createdAt`. */
   writtenAt?: string;
   /** When the agent had written it to its end, as far as T3 says so. */
