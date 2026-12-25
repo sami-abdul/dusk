@@ -3533,165 +3533,46 @@ export async function createApp(opts?: {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
 
-      // Resolve any shared Comms drafts for "I sent it" offered answers so Card and Comms never confirm the same draft twice,
-      // and an item whose Comms draft was already approved settles cleanly without resending or getting stuck on 409.
+      // Resolve any shared Comms drafts for "I sent it" offered answers lazily so plain questions
+      // never scan thread draft history, and lock pending drafts against concurrent Comms confirmation.
       const sentBroughtDrafts: CommsItem[] = [];
+      const sentDraftOverrides = new Map<string, string>();
       const seenSentDraftIds = new Set<string>();
-      const alreadyApprovedIndices = new Set<number>();
-      const threadDraftsForCard = card.threadId ? store.threadDrafts(card.threadId) : [];
-      const normSentText = (value: string) => value.replace(/\r\n?/g, '\n').trim().replace(/\s+/g, ' ');
+      let threadDraftsForCard: CommsItem[] | null = null;
       for (const decision of body.decisions) {
         if (decision.choice !== 'offered' || typeof decision.offered !== 'number') continue;
         const cardItem = card.items[decision.index];
         if (!cardItem?.reading?.answers[decision.offered]?.sent) continue;
         const messageBrings = cardItem.reading.brings.filter((b) => b.what === 'message');
-        const itemDrafts: CommsItem[] = [];
+        const override = decision.overrideText?.trim() ?? '';
         for (const brought of messageBrings) {
-          const draft =
-            (brought.draftId ? store.getCommsById(brought.draftId) : null) ??
-            findDraftForMessage(card, brought, threadDraftsForCard);
+          let draft = brought.draftId ? store.getCommsById(brought.draftId) : null;
+          if (!draft && card.threadId) {
+            threadDraftsForCard ??= store.threadDrafts(card.threadId);
+            draft = findDraftForMessage(card, brought, threadDraftsForCard);
+          }
           if (draft && draft.direction === 'outbound_draft') {
-            itemDrafts.push(draft);
             if (!seenSentDraftIds.has(draft.id)) {
               seenSentDraftIds.add(draft.id);
               sentBroughtDrafts.push(draft);
             }
+            if (override && messageBrings.length === 1 && override !== draft.fullText.trim()) {
+              sentDraftOverrides.set(draft.id, override);
+            }
           }
         }
-        if (
-          !arrived &&
-          messageBrings.length > 0 &&
-          itemDrafts.length === messageBrings.length &&
-          itemDrafts.every((d) => d.state === 'approved')
-        ) {
-          const override = decision.overrideText?.trim() ?? '';
-          const changedOverride =
-            override.length > 0 &&
-            itemDrafts.every((d) => normSentText(d.fullText) !== normSentText(override));
-          if (changedOverride) {
-            return reply.code(409).send({
-              error: 'This draft is already confirmed. Reply in the box if you sent different words.',
-              dispatchFailedBeforeDelivery: true,
-            });
-          }
-          alreadyApprovedIndices.add(decision.index);
-        }
-      }
-      if (!arrived && alreadyApprovedIndices.size > 0) {
-        const unsentDecisions = body.decisions.filter((d) => !alreadyApprovedIndices.has(d.index));
-        const hasNoteOrFiles = Boolean(body.note?.trim()) || (body.attachments?.length ?? 0) > 0;
-        if (unsentDecisions.length === 0 && !hasNoteOrFiles) {
-          // Every pressed item's draft was already confirmed in Comms; settle the card locally without notifying T3 again.
-          const latest = store.getCardById(card.id);
-          if (!latest) return reply.code(404).send({ error: 'Card not found' });
-          if (latest.metadata.t3RuntimeRequest) return rejectNativeDecision(latest);
-          if (!stillShows(latest, card)) {
-            return reply.code(409).send({
-              error: 'This question changed or was closed meanwhile. Look at it again before you send.',
-              dispatchFailedBeforeDelivery: true,
-            });
-          }
-          const validatedNow = extractDecisionProgress(card);
-          const currentNow = extractDecisionProgress(latest);
-          for (const { index } of body.decisions) {
-            if (currentNow.revisions[index] !== validatedNow.revisions[index] && !isPressedAfter(currentNow.items[index], known)) {
-              const stale = staleDecisionError(latest.items[index].itemNumber ?? index + 1, currentNow.items[index]);
-              return reply.code(stale.status).send({ error: stale.error });
-            }
-          }
-          const merged = mergeDecisionProgress(latest, body, currentNow, composed.nextAnsweredDecisions);
-          const settleAt = new Date(pressMs).toISOString();
-          const settleNote = composed.message.slice(0, 140);
-          const closedBySharedDraft = new Set<string>();
-          let resolvedNow = false;
-          store.transaction(() => {
-            store.updateCardMetadata(card.id, {
-              ...latest.metadata,
-              answeredDecisions: merged.nextAnsweredDecisions,
-            });
-            if (merged.allResolved) {
-              store.updateCardStatus(card.id, 'done', {
-                resolutionNote: settleNote,
-                resolvedAt: settleAt,
-              });
-              resolvedNow = true;
-            }
-            if (card.threadId && body.clientRequestId) {
-              store.recordDispatchedReply(
-                card.threadId,
-                card.id,
-                hashReplyText(composed.message),
-                settleAt,
-                null,
-                expectedAskMsgId,
-                body.clientRequestId,
-                ids.messageId
-              );
-            }
-            for (const draft of sentBroughtDrafts) {
-              const latestDraft = store.getCommsById(draft.id);
-              if (!latestDraft) continue;
-              for (const pairedId of store.findPairedOutboundDraftCardIds(latestDraft)) closedBySharedDraft.add(pairedId);
-              store.closeDraftCards(latestDraft, settleNote, { resolvedAt: settleAt });
-              for (const otherId of store.settleBroughtDraftOnCards(latestDraft, 'approved_sent', settleNote, { resolvedAt: settleAt })) {
-                closedBySharedDraft.add(otherId);
-              }
-            }
-            store.reconcileWorkstreamsFromOpenCards();
-            if (decideRequestKey) {
-              reserveRequest(decideRequestKey);
-              recordOutcome(decideRequestKey, 'confirmed');
-            }
-          });
-          answers.notePress(card, null, composed.message, settleAt, body.decisions.map(({ index }) => index));
-          if (source && resolvedNow) environments.answered(source);
-          for (const otherId of closedBySharedDraft) {
-            if (otherId === card.id) continue;
-            const other = store.getCardById(otherId);
-            const otherSource = other?.status === 'done' ? linkedSource(other) : null;
-            if (otherSource) environments.answered(otherSource);
-          }
-          store.recordAudit({
-            action: 'card_decide',
-            targetType: 'card',
-            targetId: card.id,
-            summary: resolvedNow ? sentFrom.decide(card) : `Answered in part: ${card.title}`,
-            detail: composed.message.slice(0, 280),
-          });
-          return {
-            ok: true,
-            allResolved: resolvedNow,
-            askSuperseded: false,
-            dispatchedMessage: composed.message,
-            messageId: null,
-            snapshot: sync.emitSnapshot(),
-          };
-        }
-        // Other items, a note, or attached files still need to go to T3: compose only those so the confirmed draft is not sent twice.
-        const toSend = validateAndComposeDecisions(card, { ...body, decisions: unsentDecisions }, uploadsDir, known);
-        if (!toSend.ok) return reply.code(toSend.status).send({ error: toSend.error });
-        composed.message = toSend.message;
       }
       const pendingSentDrafts = sentBroughtDrafts.filter((draft) => draft.state !== 'approved');
       if (!arrived && pendingSentDrafts.length > 0) {
-        const keysToAcquire: string[] = [];
-        for (const draft of pendingSentDrafts) {
-          const contactKey = draft.contact.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-          const channelKey = normalizeCommsChannel(draft.channel).toLowerCase();
-          keysToAcquire.push(`draft:${draft.id}`);
-          if (draft.threadId) {
-            keysToAcquire.push(`draft:${draft.threadId}::${contactKey}::${channelKey}`, `draft:${draft.threadId}::${contactKey}`);
-          }
-        }
-        const uniqueKeys = [...new Set(keysToAcquire)];
-        if (uniqueKeys.some((k) => inFlightDraftConfirmKeys.has(k))) {
+        const keysToAcquire = pendingSentDrafts.map((draft) => `draft:${draft.id}`);
+        if (keysToAcquire.some((k) => inFlightDraftConfirmKeys.has(k))) {
           return reply.code(409).send({
             error: 'Confirmation for this draft is already in progress',
             repeat: true,
             dispatchFailedBeforeDelivery: true,
           });
         }
-        for (const k of uniqueKeys) {
+        for (const k of keysToAcquire) {
           inFlightDraftConfirmKeys.add(k);
           heldDraftConfirmKeys.push(k);
         }
@@ -3867,8 +3748,8 @@ export async function createApp(opts?: {
           const latest = store.getCommsById(draft.id);
           if (latest && latest.direction === 'outbound_draft' && latest.state !== 'approved') {
             store.releaseDraft(latest.id);
-            store.clearReadDraftArchivedByOperator(latest.id);
-            store.updateCommsState(latest.id, 'approved');
+            const sentText = sentDraftOverrides.get(latest.id);
+            store.updateCommsState(latest.id, 'approved', sentText ? { sentText } : undefined);
             for (const pairedId of store.findPairedOutboundDraftCardIds(latest)) closedBySharedDraft.add(pairedId);
             store.closeDraftCards(latest, note, { resolvedAt: sentAt });
             for (const otherId of store.settleBroughtDraftOnCards(latest, 'approved_sent', note, { resolvedAt: sentAt })) {
@@ -5979,10 +5860,6 @@ export async function createApp(opts?: {
             }
           } else {
             store.updateCommsState(item.id, nextState);
-            if (isDraft) {
-              if (body.action === 'archive') store.markReadDraftArchivedByOperator(item.id);
-              else if (body.action === 'approved_sent') store.clearReadDraftArchivedByOperator(item.id);
-            }
           }
           if (body.action === 'approved_sent') {
             store.closeDraftCards(item, confirmedNote, { resolvedAt: sentAt });

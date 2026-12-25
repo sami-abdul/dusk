@@ -381,6 +381,8 @@ export interface CommsItem {
   subject: string;
   preview: string;
   fullText: string;
+  /** Words the person actually sent when they edited a draft before confirming. */
+  sentText?: string | null;
   messages?: CommsMessage[];
   sourceFile: string | null;
   threadId: string | null;

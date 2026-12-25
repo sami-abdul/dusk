@@ -13,22 +13,10 @@ import {
 } from '@dusk/shared';
 import { READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import { sameStart, sameWords } from '../collectors/masked-words.js';
-import type { Store } from '../db.js';
+import { normalizeCommsChannel, type Store } from '../db.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 
 export { READ_DRAFT_PREFIX };
-
-function normalizeChannel(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return 'Unknown';
-  const low = trimmed.toLowerCase();
-  if (low === 'email' || low === 'mail' || low.includes('zoho') || low.includes('gmail')) return 'Email';
-  if (low === 'whatsapp' || low.includes('whatsapp')) return 'WhatsApp';
-  if (low === 'missive' || low.includes('missive')) return 'Missive';
-  if (low === 'call' || low === 'calls' || low.includes('fathom')) return 'Calls';
-  if (low === 'slack') return 'Slack';
-  return trimmed;
-}
 
 const fold = (value: string): string =>
   value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -58,7 +46,7 @@ export function readDraftId(
     askMessageId ?? '',
     message.messageId,
     fold(message.to ?? ''),
-    normalizeChannel(message.via?.trim() || 'Other').toLowerCase(),
+    normalizeCommsChannel(message.via?.trim() || 'Other').toLowerCase(),
     normText(message.text),
   ].join('\n');
   return READ_DRAFT_PREFIX + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
@@ -141,11 +129,15 @@ export function findCommsForMessage(
     if (wantedFull) {
       tiers.push((person) => person.kind === 'person' && commsFullName(person.name) === wantedFull);
     }
-    if (wantedDisplay) {
-      tiers.push((person) => fold(commsDisplayName(person.name)) === wantedDisplay);
-    }
     if (wantedSingle && !isChannelName) {
-      tiers.push((person) => person.kind === 'person' && givenNameOf(person.name) === wantedSingle);
+      // Count exact display-name and given-name matches together for a single word ("Mira" vs "Mira Vale").
+      tiers.push(
+        (person) =>
+          fold(commsDisplayName(person.name)) === wantedDisplay ||
+          (person.kind === 'person' && givenNameOf(person.name) === wantedSingle)
+      );
+    } else if (wantedDisplay) {
+      tiers.push((person) => fold(commsDisplayName(person.name)) === wantedDisplay);
     }
 
     for (const matches of tiers) {
@@ -203,6 +195,18 @@ export function contactCompatible(draftContact: string, to: string | null): bool
   return Boolean(toGiven && draftSingle && toGiven === draftSingle);
 }
 
+/** Whether a draft's channel matches a brought message's `via` channel, when `via` is given. */
+export function channelCompatible(draftChannel: string, via: string | null): boolean {
+  const wanted = via?.trim() ?? '';
+  if (!wanted) return true;
+  const draft = draftChannel.trim();
+  if (!draft) return false;
+  if (draft.toLowerCase() === wanted.toLowerCase()) return true;
+  if (normalizeCommsChannel(draft).toLowerCase() === normalizeCommsChannel(wanted).toLowerCase()) return true;
+  const wantedGroup = normalizeChannelGroup(wanted);
+  return wantedGroup !== 'Other' && normalizeChannelGroup(draft) === wantedGroup;
+}
+
 const withoutHidden = (value: string): string => value.replace(/[\u00ad\u200b\u202a-\u202e\u2060-\u2069\ufeff]/g, '');
 
 /** Whether a Comms draft holds the same text as a brought message. */
@@ -248,7 +252,8 @@ export function findDraftForMessage(
       !d.id.startsWith(READ_DRAFT_PREFIX) &&
       !isApprovedForEarlierAsk(d, card) &&
       textMatches(d.fullText, message.text) &&
-      contactCompatible(d.contact, message.to)
+      contactCompatible(d.contact, message.to) &&
+      channelCompatible(d.channel, message.via)
   );
   if (byBlock) return byBlock;
 
@@ -262,41 +267,10 @@ export function findDraftForMessage(
       (d) =>
         !isApprovedForEarlierAsk(d, card) &&
         sameWords(withoutHidden(d.fullText), withoutHidden(message.text)) &&
-        contactCompatible(d.contact, message.to)
+        contactCompatible(d.contact, message.to) &&
+        channelCompatible(d.channel, message.via)
     ) ?? null
   );
-}
-
-/**
- * Collects every brought-message draft ID referenced by an open card's unanswered items.
- * Resolves existing drafts from `draftsForThread` when `brought.draftId` is not yet attached.
- */
-export function broughtDraftIdsForCard(
-  card: Pick<InboxCard, 'threadId' | 'askMessageId' | 'items' | 'metadata'> & Partial<Pick<InboxCard, 'askCreatedAt'>>,
-  draftsForThread?: (threadId: string) => readonly CommsItem[]
-): string[] {
-  if (!card.threadId || !card.items?.length) return [];
-  const progress = extractDecisionProgress(card);
-  const ids = new Set<string>();
-  let drafts: readonly CommsItem[] | null = null;
-  for (let i = 0; i < card.items.length; i += 1) {
-    if (progress.items[i]) continue;
-    const brings = card.items[i]?.reading?.brings;
-    if (!brings?.length) continue;
-    for (const brought of brings) {
-      if (brought.what !== 'message') continue;
-      if (brought.draftId) {
-        ids.add(brought.draftId);
-        continue;
-      }
-      if (draftsForThread) {
-        drafts ??= draftsForThread(card.threadId);
-        const matched = findDraftForMessage(card, brought, drafts);
-        if (matched) ids.add(matched.id);
-      }
-    }
-  }
-  return [...ids];
 }
 
 /**
@@ -338,14 +312,8 @@ export function syncBroughtDrafts(
         if (brought.what !== 'message' || !brought.text.trim()) continue;
         const existing = findDraftForMessage(card, brought, threadDraftsOf(card.threadId));
         if (existing) {
-          if (existing.id.startsWith(READ_DRAFT_PREFIX)) {
-            if (!store.isDraftAway(existing.id)) {
-              if (existing.state === 'archived' && !store.isReadDraftArchivedByOperator(existing.id)) {
-                store.updateCommsState(existing.id, 'pending_review');
-                existing.state = 'pending_review';
-              }
-              activeReadDraftIds.add(existing.id);
-            }
+          if (existing.id.startsWith(READ_DRAFT_PREFIX) && existing.state === 'pending_review' && !store.isDraftAway(existing.id)) {
+            activeReadDraftIds.add(existing.id);
           }
           continue;
         }
@@ -362,7 +330,7 @@ export function syncBroughtDrafts(
             ? `${chat.person.name} <${chatEmail}>`
             : chat.person.name
           : brought.to?.trim() || 'Recipient';
-        const channel = normalizeChannel(brought.via?.trim() || chat?.conversation.channel || 'Other');
+        const channel = normalizeCommsChannel(brought.via?.trim() || chat?.conversation.channel || 'Other');
         const createdAt = brought.writtenAt ?? card.askCreatedAt;
         const draft: CommsItem = {
           id,

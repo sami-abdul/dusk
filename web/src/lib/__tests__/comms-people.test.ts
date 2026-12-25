@@ -182,6 +182,10 @@ describe('who is listed', () => {
     // On an outbound_draft card whose reading brings the same draft, draftsOfCard excludes it so it never renders twice.
     const outboundWithReading = { ...decisionCard, kind: 'outbound_draft' as const, metadata: { draftId: readDraft.id, draftIds: [readDraft.id] } };
     expect(draftsOfCard(outboundWithReading, [readDraft])).toEqual([]);
+
+    // An approved draft edited before confirming shows the confirmed words in Comms sent history.
+    const editedSent = { ...readDraft, state: 'approved' as const, fullText: 'See you Friday.', sentText: 'See you Monday.' };
+    expect(buildCommsChat(editedSent)).toMatchObject([{ side: 'out', text: 'See you Monday.', delivery: 'sent' }]);
   });
 });
 

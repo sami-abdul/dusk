@@ -315,6 +315,7 @@ export const commsItemSchema = z.object({
   subject: z.string(),
   preview: z.string(),
   fullText: z.string(),
+  sentText: z.string().nullable().optional(),
   messages: z.array(commsMessageSchema).optional(),
   sourceFile: nullableText,
   threadId: nullableText,

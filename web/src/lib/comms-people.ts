@@ -246,7 +246,7 @@ const foldedMessages = new WeakMap<CommsItem, string>();
 function foldedMessagesOf(item: CommsItem): string {
   let folded = foldedMessages.get(item);
   if (folded === undefined) {
-    folded = foldText([item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText].join('\n'));
+    folded = foldText([item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText, item.state === 'approved' ? (item.sentText ?? '') : ''].join('\n'));
     foldedMessages.set(item, folded);
   }
   return folded;
@@ -292,7 +292,7 @@ export function searchPeople(
           itemId: item.id,
           messageId: message?.id ?? null,
           fromYou: message ? message.isOperator : item.direction === 'outbound_draft',
-          text: around(message?.text ?? item.fullText, missing),
+          text: around(message?.text ?? (item.state === 'approved' && item.sentText?.trim() ? item.sentText : item.fullText), missing),
         },
       });
       break;
@@ -574,14 +574,17 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
     };
   });
   if (isPendingDraft(item)) return [];
-  if (out.length === 0 && item.fullText.trim()) {
+  const bodyText = item.direction === 'outbound_draft' && item.state === 'approved' && item.sentText?.trim()
+    ? item.sentText
+    : item.fullText;
+  if (out.length === 0 && bodyText.trim()) {
     const outbound = item.direction === 'outbound_draft' || item.direction === 'waiting_external';
     out.push({
       id: `body:${item.id}`,
       side: outbound ? 'out' : 'in',
       sender: outbound ? 'You' : item.contact,
       sentAt: item.direction === 'outbound_draft' ? item.updatedAt : item.lastActivityAt ?? item.updatedAt,
-      text: item.fullText,
+      text: bodyText,
       delivery: outbound ? 'sent' : undefined,
     });
   }
