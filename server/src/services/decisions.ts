@@ -14,7 +14,7 @@ import {
 } from '@dusk/shared/decisions';
 import { dueItems, isPutOff } from '@dusk/shared/sorting';
 import { laterDay } from '../answers/question.js';
-import { allItems, asksOf } from '../asks/laid.js';
+import { allItems, asksOf, laidOn } from '../asks/laid.js';
 import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
 import { cardDeadline } from '../collectors/deadlines.js';
 import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
@@ -235,10 +235,8 @@ export function withTheirDays(card: DaysOf): InboxCard['items'] {
  * A card with all that it asks, each with a day of its own, as its page shows it. The items that the rules filed know nothing of what
  * only a plan found, and where a plan took one apart they have the day of its first part alone.
  */
-export function withAllAsks(card: InboxCard): InboxCard {
-  const items = allItems(card);
-  return items.length === card.items.length ? card : { ...card, items: withTheirDays({ ...card, items }) };
-}
+export const withAllAsks = (card: InboxCard): InboxCard =>
+  (laidOn(card)?.more.length ? { ...card, items: withTheirDays({ ...card, items: allItems(card) }) } : card);
 
 /**
  * When a card as a whole is due, once a plan has read a day for what it asks, or that there is none. Null leaves the time that it has. A

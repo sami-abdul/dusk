@@ -56,13 +56,14 @@ describe('below the words of a plan', () => {
     // Neither a question that has a row of its own, nor one that asks for the same once more.
     expect(wrote([{ ask: 'Shall I tidy the folder? For the summer fair, which name shall it get?' }], [tidy, name])).toEqual(['', '']);
     expect(wrote([{ ask: 'Shall I tidy the folder? Is a tidied folder okay for you?' }], [tidy])).toEqual(['']);
+    expect(['Which one?', 'Okay for you?'].map((more) => wrote([{ ask: `Shall I tidy the folder? ${more}` }], [tidy]))).toEqual([['Which one?'], ['']]);
   });
 
   it('stands no question of another row for its number alone, and a date still', () => {
     const [file, invoice] = [row('Should the file be renamed?', 'Rename the file?'), row('Should invoice 41 be paid?', 'Pay invoice 41?')];
     expect(wrote([{ ask: '1. Rename the file? 2. Pay invoice 41?' }], [file, { ...invoice, of: null }])).toEqual(['', '']);
     expect(wrote([{ ask: file.quote, context: 'Question 2: Pay invoice 41?' }, { ask: invoice.quote }], [file, { ...invoice, of: 1 }])).toEqual(['', '']);
-    expect(wrote([{ ask: 'Rename the file? 29. December would do.' }], [file])).toEqual(['29. December would do.']);
+    expect(['29. December would do.', '400. So says the list.'].map((more) => wrote([{ ask: `Rename the file? ${more}` }], [file]))).toEqual([['29. December would do.'], ['400. So says the list.']]);
   });
 
   it('goes by what stands in the message where the rules wrote the ask anew', () => {

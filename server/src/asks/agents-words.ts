@@ -69,7 +69,9 @@ export interface AgentsWords { context: string; wrote: string }
 
 const hasWords = (text: string) => /[\p{L}\p{N}]/u.test(text);
 /** The number of a point, such as "2." or "Question 4:", is no figure of its words. The one of "29. December" is. */
-const POINT = /^[\s>*_#-]*(?:(?:question|point|item|step|frage|punkt)\s+)?\(?\d{1,3}[.):]+[*_]*(?=\s|$)(?!\s+(?:jan|feb|m[a\u00e4]r|apr|ma[iy]|ju[nl]|aug|sep|o[ck]t|nov|de[cz]))/i;
+const POINT = /^[\s>*_#-]*(?:(?:question|point|item|step|frage|punkt)\s+)?\(?\d{1,2}[.):]+[*_]*(?=\s|$)(?!\s+(?:jan|feb|m[a\u00e4]r|apr|ma[iy]|ju[nl]|aug|sep|o[ck]t|nov|de[cz]))/i;
+/** A question that no yes answers, also where it says nothing of its matter: "Which one?" */
+const WANTS_WORDS = /(?<!\p{L})(?:who|whom|whose|what|which|where|when|why|how|wer|wen|wem|wo|wann|warum|wie|welche\p{L}?)(?!\p{L})/iu;
 /** What is left of a line or a sentence without what other rows and the buttons say. */
 const restOf = (text: string, said: readonly string[]) => without(text, said).replace(POINT, '');
 /** Whether a quote is all of an ask, and none of the others is a piece of it. */
@@ -134,8 +136,9 @@ function leftOut(ask: string, { ask: says, about, quote, buttons }: PlanRow, oth
     // The rules can have written the ask anew, such as where it points at something above it. Then the quote stands for it.
     if (!place && holdsMost(quote, one.text)) return false;
     // What stands beside the quote is in none of the words that ask for one more press, and a question there can have no row.
-    const isAsked = others.some((other) => placeOf(one.text, other));
-    return isMore(words) || callsForMore(words) || (!isAsked && /\?\W*$/.test(words) && !hasAll(matter, matterOf(words)));
+    const isQuestion = /\?\W*$/.test(words) && !others.some((other) => placeOf(one.text, other));
+    const asks = matterOf(words);
+    return isMore(words) || callsForMore(words) || (isQuestion && (asks.size ? !hasAll(matter, asks) : WANTS_WORDS.test(words)));
   }).map(({ text }) => text);
   return [...(!place && isMoreThanAsked(restOf(quote, buttons)) ? [quote] : []), ...sentences].join(' ');
 }
