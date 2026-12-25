@@ -12,6 +12,7 @@ it.each<[words: string, shown: string, isLeftOut: boolean]>([
   [REFUND, 'Refund the July order, but only up to 40 euros, without the postage?', false],
   ['It costs 1,250.00 euros.', 'It costs 1,250 euros.', false], ['It costs 12,500 euros.', 'It costs 1,250 euros.', true],
   ['Send it to all of them?', 'Send it?', true], ['Keep it until the fair?', 'Keep it?', true], ["Don't print the back?", 'Print it?', true], ["You don't want the back?", 'You do not want the back?', false],
+  ['Send it tonight?', 'Send it?', true], ['Send it on Monday?', 'Should it go out on Monday?', false], ['Is it fine now?', 'Is it fine?', false],
   ['Yes or no?', 'Print it?', false], ['Which one do you want? Just say go.', 'Which one?', false], ['Shall I print it or not?', 'Print it?', false], ['Is the green one fine?', 'Green?', false],
   ['Soll ich es löschen, aber nur die Kopien?', 'Delete it?', true], ['Je le paie sans la livraison ?', 'Pay it?', true], ['¿Lo borro excepto la copia?', 'Delete it?', true], ['Удалить только копии?', 'Delete it?', true],
 ])('knows a figure or a limit that a card does not say: %s | %s', (words, shown, isLeftOut) => {
@@ -20,7 +21,7 @@ it.each<[words: string, shown: string, isLeftOut: boolean]>([
 
 describe('below the words of a plan', () => {
   it('stands what they leave out, and nothing that they say', () => {
-    const asks = [{ ask: `${REFUND} The customer wrote on Monday.` }];
+    const asks = [{ ask: `${REFUND} The customer wrote again.` }];
     expect(wrote(asks, [row('Shall the agent refund the July order?', REFUND)])).toEqual([REFUND]);
     expect(wrote(asks, [row('Refund the July order?', REFUND, { about: 'Only up to 40 euros, but without the postage.' })])).toEqual(['']);
     // Not even when they speak of something else.
@@ -100,6 +101,13 @@ describe('below the words of a plan', () => {
     // On a card without a list the first row stands for what the card asks.
     expect(wrote([{ ask }], rows.map((one) => ({ ...one, of: null })), false)).toEqual(['I send it to the printer then.', hours]);
   });
+});
+
+it('shows a limit with each of two questions that were read from the same words, or one from a part of those of the other', () => {
+  const [part, both] = ['order the frame, both only up to 40 euros', 'Shall I print the sign and order the frame, both only up to 40 euros?'];
+  const frame = row('Should the frame be ordered?', both, { of: null });
+  expect(wrote([{ ask: both }], [row('Should the sign be printed?', both), frame])).toEqual([both, both]);
+  expect(wrote([{ ask: both }], [row('Should the sign be printed?', both), { ...frame, quote: part }])).toEqual(['', part]);
 });
 
 it('gives the rules what a yes sets off for each row beside it, and a sign-in only where one row is alone with it', () => {

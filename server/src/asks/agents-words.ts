@@ -25,11 +25,12 @@ export function sharesWord(one: string, other: string): boolean {
 }
 const hasAll = (all: ReadonlySet<string>, some: ReadonlySet<string>) => [...some].every((one) => all.has(one));
 
-/** Words that narrow an ask down, tie it to something or count, in the languages that share their letters with English. */
+/** Words that narrow an ask down, tie it to something or to a day, or count, in the languages that share their letters with English. */
 const LIMITS = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[
   'only|solely|merely|just|but|except\\p{L}*|exclud\\p{L}+|without|unless|until|till|if|once|when|whenever|while|before|after|afterwards|provid(?:ed|ing)|(?:as|so) long as|as soon as',
   'instead|although|though|however|otherwise|apart from|beyond|within|during|not|never|no|none|nothing|nobody|neither|nor|at (?:most|least|the latest)|up to|max(?:imum)?|min(?:imum)?|limit\\p{L}*',
   '(?:more|less|fewer|later|earlier|other|rather) than|all|every|each|both|first|second|third|last|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|hundreds?|thousands?|millions?|dozens?|half|double|twice',
+  'today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|noon|midnight|daily|weekly|monthly|yearly|heute|morgen|(?:mon|diens|donners|frei|sams|sonn)tags?|mittwochs?|mittag|mitternacht|täglich|wöchentlich|monatlich',
   'nur|lediglich|bloß|ausschließlich|nicht|nie|niemals|kein\\p{L}*|nichts|niemand|weder|ohne|außer\\p{L}*|ausser|sofern|solange|sobald|wenn|falls|bevor|nachdem|bis|aber|jedoch|sondern|statt|stattdessen',
   'höchstens|mindestens|maximal|minimal|erst|sonst|alle[nrs]?|beide\\p{L}*|jede\\p{L}*|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|hundert|tausend|halb\\p{L}*|doppelt',
   'seulement|uniquement|sauf|sans|mais|jusqu|pas|jamais|aucune?|rien|sinon|avant|après|tous|toutes',
@@ -123,11 +124,14 @@ export function agentsWords(asks: readonly FiledAsk[], rows: readonly PlanRow[],
       seen.add(words);
       return isNew;
     });
-    return { context: [about, ...beyond].filter(hasWords).join('\n'), wrote: [leftOut(shown.ask, row, others), ...lines].filter(Boolean).join('\n') };
+    return { context: [about, ...beyond].filter(hasWords).join('\n'), wrote: [leftOut(shown.ask, row, others.filter((one) => !placeOf(one, quote))), ...lines].filter(Boolean).join('\n') };
   });
 }
 
-/** The sentences of an ask of which the words of the plan leave something out, or of which they share no word: a plan can speak of another matter than its place. */
+/**
+ * The sentences of an ask of which the words of the plan leave something out, or of which they share no word: a plan can speak of another
+ * matter than its place. What another row quotes is for that row to show, so `others` holds none that quotes the same words as this one.
+ */
 function leftOut(ask: string, { ask: says, about, quote, buttons }: PlanRow, others: readonly string[]): string {
   const known = `${says}\n${about}`;
   const [isOther, deeds, matter] = [!sharesWord(says, quote), deedsIn(known), matterOf(known)];
