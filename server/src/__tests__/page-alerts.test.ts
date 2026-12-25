@@ -398,6 +398,34 @@ describe('a running copy', () => {
     expect(server.push.wouldNotify(server.store.getCardById('a')!)).toBe(false);
   });
 
+  it('notes what the first browser hears of while it stops, so the next start sends no second alert', async () => {
+    const startAgain = async () => {
+      await server.app.close();
+      server = await start(path.join(dir, 'inbox.sqlite'));
+    };
+    await startAgain();
+    for (const browser of [LAPTOP, PHONE]) await signUp(browser);
+    file('a');
+    // One push service takes a moment, and the other never answers.
+    vi.mocked(webpush.sendNotification).mockImplementationOnce(() => new Promise((done) => setTimeout(done, 200, took)))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    await server.sync.syncNow();
+    await vi.waitFor(() => expect(alerted()).toEqual(['a', 'a']));
+    await startAgain();
+    await server.sync.syncNow();
+    expect(server.push.wouldNotify(server.store.getCardById('a')!)).toBe(false);
+    expect(alerted()).toHaveLength(2);
+  });
+
+  it('starts no alert once it stops', async () => {
+    await signUp(LAPTOP);
+    file('a');
+    server.push.stop();
+    await server.sync.syncNow();
+    await new Promise((done) => setTimeout(done, 100));
+    expect(alerted()).toEqual([]);
+  });
+
   it('does not alert for what the person raised or brought back themself', async () => {
     await signUp(LAPTOP);
     for (const id of ['raised', 'by-rule']) file(id, { priority: 'low', basePriority: 'low', sender: id });
