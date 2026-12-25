@@ -6,6 +6,7 @@ import { personTimeZone } from '../../person-time.js';
 import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
+import type { SourceIssue } from '../sources.js';
 import { projectPlace, type WorkFacts } from './facts.js';
 import { moreOfCard, needOfCard, notBefore, type ThreadNeed } from './needs.js';
 import { unasked } from './seen.js';
@@ -46,7 +47,11 @@ interface Dependencies {
   config: RuntimeConfig;
   store: Pick<Store, 'listTrackerItems' | 'listDueCards'>;
   contexts: Pick<ContextService, 'placeWorkstreams'>;
-  tools: { held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[] };
+  tools: {
+    held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[];
+    /** Every task of each of these places that is known whole, however it ended. A list stays the same one until something in it changes. */
+    whole: (places: Iterable<string>) => ReadonlyMap<string, readonly SourceIssue[]>;
+  };
   machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'threadNow' | 'openAsks' | 'putOffAsks'>;
 }
 

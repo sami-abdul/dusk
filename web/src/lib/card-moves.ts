@@ -2,6 +2,7 @@ import { plainWords } from '@dusk/shared/markdown';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError, type CardStateSnapshot, failureText } from './api';
 import { cardToastRef, type ToastOffer } from './cardToast';
+import { howClosed } from './closed-reason';
 import { capital, excerptOf, plannedWords } from './comms-words';
 import { nextOf } from './outgoing';
 import { cameFrom, fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
@@ -35,6 +36,9 @@ interface Step {
   card?: InboxCard;
   /** The cards that a person put away with it, and what tells that from another end of theirs. Tidying chooses by itself. */
   chosen?: { ids: string[]; to: CardStatus; note?: string };
+  /** The restored card or embedded ask ID, resolved against the returned snapshot to find which card displays it. */
+  openId?: string;
+  shownId?: string;
   /** Where the cards came from. */
   from: CardStatus;
   /** How many stay because a reply is on its way to them. */
@@ -110,7 +114,13 @@ export const buildCardStatusGuard = (card: Pick<InboxCard, 'status' | 'updatedAt
   expectedAskMessageId: card.askMessageId ?? null,
 });
 
-const cardIn = (snapshot: DashboardSnapshot, id: string) => snapshot.cards.find((card) => card.id === id);
+/** What an agent asks may stand in the card that it works on. */
+const hostOf = ({ cards }: DashboardSnapshot, id: string) =>
+  cards.find((card) => card.id === id) ?? cards.find(({ request }) => request?.ask?.id === id);
+const cardIn = (snapshot: DashboardSnapshot, id: string) => {
+  const host = hostOf(snapshot, id);
+  return host?.id === id ? host : host?.request?.ask;
+};
 const stands = (snapshot: DashboardSnapshot, id: string, status: CardStatus, snoozedUntil: string | null = null) => {
   const card = cardIn(snapshot, id);
   return card?.status === status && (card.snoozedUntil ?? null) === snoozedUntil;
@@ -359,21 +369,39 @@ function sayClosed(title: string, left: CardStateSnapshot[], show: Show, { card,
 export const sayTidied = (left: CardStateSnapshot[], show: Show, told: Told): void =>
   sayClosed(`${left.length} card${left.length === 1 ? '' : 's'} closed`, left, show, told);
 
-/** A card as it was, as it is now, and what the person wrote that closed it. */
+/** A card as the page showed it, as it is now under its own ID, and what the person wrote that closed it (null when closed by reading). */
 export interface Answered {
   card: InboxCard;
   now: InboxCard;
-  words: string;
+  words: string | null;
 }
 
-/** Says which cards closed because of what the person wrote to them. `unsent`: they had begun to write more there. */
+const sentenceEnd = (text: string) => (/[.!?…][”"']?$/.test(text) ? text : `${text}.`);
+
+/**
+ * Says which cards closed because of what the person wrote to them, or because a reading saw nothing left waiting.
+ * What an agent asked in the card that it works on closes by itself, and that card stays. `unsent`: they had begun to write more there.
+ */
 export function sayAnswered(closed: Answered[], show: Show, unsent = false): void {
-  const [{ card, words }] = closed;
-  const left = closed.map((one) => wayBack(one.card, one.now));
-  const said = excerptOf(plainWords(words), 140);
+  const [{ card, now, words }] = closed;
+  const left = closed.map((one) => wayBack({ ...one.card, id: one.now.id }, one.now));
+  const isQuestion = closed.some((one) => one.card.id !== one.now.id);
+  const byWords = closed.every((one) => one.words !== null);
   const line = unsent ? 'What you had begun to write is still there.' : undefined;
-  if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line });
-  else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”${/[.!?]$/.test(said) ? '' : '.'}`) });
+  if (closed.length > 1) {
+    const title = byWords
+      ? (isQuestion ? `Your answers settled ${closed.length} questions` : `Your answers closed ${closed.length} cards`)
+      : (isQuestion ? `${closed.length} questions closed` : `${closed.length} cards closed`);
+    sayClosed(title, left, show, { line });
+    return;
+  }
+  const said = words !== null ? excerptOf(plainWords(words), 140) : '';
+  const reason = words === null ? excerptOf(howClosed(now) ?? 'Nothing on it waits for you any more', 140) : '';
+  const title = words !== null
+    ? (isQuestion ? 'Your answer settled this question' : 'Your answer closed this card')
+    : (isQuestion ? 'This question closed' : 'This card closed');
+  const detail = line ?? (words !== null ? (said && `You wrote “${said}”${/[.!?]$/.test(said) ? '' : '.'}`) : sentenceEnd(reason));
+  sayClosed(title, left, show, { card, line: detail || undefined });
 }
 
 /** Opens again what closed by itself, and says so. `left` says how each card was and how it stands now, `cards` are those of the page. */
@@ -425,6 +453,7 @@ async function restore(step: Step): Promise<void> {
   const { id, card, total, show } = step;
   // The move itself had failed.
   if (total === 0) return;
+  step.openId ??= step.left.length === 1 ? step.left[0].id : undefined;
   let alsoGone: string | undefined;
   const soFar = () => (step.back > 0 ? said(`back in ${PLACE[step.from]}`, total, step.back) : said('not taken back', total));
   const slow = setTimeout(() => say(id, 'Taking it back…', { card, type: 'loading' }), 500);
@@ -435,6 +464,7 @@ async function restore(step: Step): Promise<void> {
       step.left = step.left.slice(AT_ONCE);
       // A card that came back by itself, with a newer ask for example, is back as well.
       step.back += some.filter((state) => stands(snapshot, state.id, state.status, state.snoozedUntil)).length;
+      if (step.openId) step.shownId = hostOf(snapshot, step.openId)?.id ?? step.shownId;
       // The rule can be there although the answer that said so got lost.
       step.ruleId ??= step.target && ruleThatHides(snapshot.rules, step.target)?.id;
       show(snapshot);
@@ -470,10 +500,12 @@ async function restore(step: Step): Promise<void> {
     clearTimeout(slow);
   }
   forget(step);
-  if (step.back === total) say(id, soFar(), { card, line: alsoGone });
+  const shownId = step.shownId ?? card?.id;
+  const shownCard = card && shownId && shownId !== card.id ? { ...card, id: shownId } : card;
+  if (step.back === total) say(id, soFar(), { card: shownCard, line: alsoGone });
   else if (card) say(id, soFar(), { card, type: 'warning', line: ['This card has changed since, so it stays as it is.', alsoGone].filter(Boolean).join(' ') });
   else say(id, soFar(), { type: 'warning', line: `${step.back > 0 ? 'The others' : 'They'} have changed since, so they stay as they are.` });
-  if (card && step.back > 0) openCard(card.id);
+  if (shownCard && step.back > 0) openCard(shownCard.id);
 }
 
 /** Whether Z takes back what this notice is about. */
