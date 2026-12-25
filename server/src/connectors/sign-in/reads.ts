@@ -1,4 +1,5 @@
 import { ServiceError } from './http.js';
+import type { AskTool } from './reading.js';
 import type { SignInServiceId } from './services.js';
 
 /** Dusk syncs more often than this with a window open. In between, the last answer is used again. */
@@ -59,6 +60,16 @@ export class SignedInReads {
   keep(id: SignInServiceId, generation: number, data: unknown): void {
     this.kept.set(id, { generation, running: null, value: { data }, error: null, until: this.now() + KEEP_MS });
   }
+}
+
+/** Asks one thing after the other, with a pause before each one but the first. */
+export function paced(ask: AskTool, ms: number): AskTool {
+  let isFirst = true;
+  return async (tool, args) => {
+    if (!isFirst && ms > 0) await new Promise((resolve) => { setTimeout(resolve, ms).unref(); });
+    isFirst = false;
+    return ask(tool, args);
+  };
 }
 
 /** What `work` comes to, or `late` when that takes longer than `ms`. The work itself goes on. */

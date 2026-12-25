@@ -6,7 +6,7 @@ import type { InboxCard } from '../types.js';
  * changes with the connection, such as the route in use, is added when the card is shown.
  */
 export type LinkedSource = Pick<EnvironmentSource, 'environmentId' | 'environmentName' | 'environmentKind' | 'request' | 'runId' | 'textHash'>
-  & { threadId: string; askId: string };
+  & { threadId: string; askId: string; askAt?: string };
 
 /** Where a card that a paired link keeps came from. Null for every other card, the history reader's too. */
 export function linkedSource(card: Pick<InboxCard, 'metadata'>): LinkedSource | null {
