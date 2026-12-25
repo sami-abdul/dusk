@@ -30,6 +30,7 @@ export interface SignInApp {
   app: Awaited<ReturnType<typeof createApp>>['app'];
   store: Awaited<ReturnType<typeof createApp>>['store'];
   sync: Awaited<ReturnType<typeof createApp>>['sync'];
+  config: Awaited<ReturnType<typeof createApp>>['config'];
   companies: FakeCompanies;
   dir: string;
   /** Where a key was sent, one line for each request. The made-up companies take every key. */
@@ -97,7 +98,7 @@ export async function startSignInApp(options: SignInAppOptions = {}): Promise<Si
     },
     connectors: {
       vaultDir: options.keep ? path.join(dir, 'connectors') : null, masterKey, env: {}, now: () => now,
-      signIn: { services: companies.services }, probeTransport: { probe },
+      signIn: { services: companies.services, paceMs: 0 }, probeTransport: { probe },
       setup: { ghSignIn: async () => ({ installed: false, login: null }), readAgentFiles: () => [] },
     },
   });
@@ -106,6 +107,7 @@ export async function startSignInApp(options: SignInAppOptions = {}): Promise<Si
     get app() { return running.app; },
     get store() { return running.store; },
     get sync() { return running.sync; },
+    get config() { return running.config; },
     companies, dir, keyed,
     pass: (ms) => { now += ms; },
     async read() {

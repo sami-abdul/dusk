@@ -434,4 +434,98 @@ describe('Slice 2 — Dashed queued bubbles vs solid sent bubbles & live working
     expect(unknown).not.toContain('data-working-elapsed');
     expect(row(null)).toBe('');
   });
+
+  it('orders waited messages by begunAt, drops doubles across pages, preserves written cursors through trimming, and formats begunAt on bubbles', async () => {
+    const iso = (m: number) => new Date(Date.parse('2026-12-19T12:00:00.000Z') + m * 60_000).toISOString();
+    const uWait = makeMsg({
+      id: 'u-wait',
+      role: 'user',
+      createdBy: 'user',
+      createdAt: iso(1),
+      begunAt: iso(29.5),
+      text: 'Waited note',
+      deliveryState: 'sent',
+    });
+    const written = [
+      makeMsg({ id: 'a-00', createdAt: iso(0), text: 'Start' }),
+      uWait,
+      ...Array.from({ length: 30 }, (_, i) =>
+        makeMsg({ id: `a-${String(i + 1).padStart(2, '0')}`, createdAt: iso(i + 1 + 0.1), text: `Part ${i + 1}` })
+      ),
+    ];
+    let runsDown = false;
+    const fetchPage = vi.fn(async (_thread: string, limit: number, before?: string, beforeId?: string) => {
+      const older = written
+        .filter((m) => !before || m.createdAt < before || (m.createdAt === before && !!beforeId && m.id < beforeId))
+        .map((m) => (runsDown ? { ...m, begunAt: undefined } : m));
+      const slice = older.slice(-limit);
+      const oldest = slice[0];
+      const held = runsDown || !oldest
+        ? []
+        : written.filter((m) => {
+            if (!m.begunAt || slice.some((s) => s.id === m.id)) return false;
+            if (m.createdAt >= oldest.createdAt) return false;
+            if (m.begunAt < oldest.createdAt) return false;
+            return !before || m.begunAt < before;
+          });
+      return { messages: slice, ...(held.length ? { held } : {}) };
+    });
+
+    const ctrl = createThreadTimelineController({ threadId: 'waited-ui', pageSize: 16, fetchPage });
+    await ctrl.refresh();
+    // Page 1 brings a-15..a-30 plus held u-wait sorted between a-29 and a-30.
+    expect(ctrl.getState().messages.slice(-3).map((m) => m.id)).toEqual(['a-29', 'u-wait', 'a-30']);
+    expect(ctrl.getState().messages.filter((m) => m.id === 'u-wait')).toHaveLength(1);
+    expect(ctrl.getState().earlier).toBe('more');
+
+    // Runs time out on refresh (24 written rows trimmed back to 16, no held); then runs recover and Load earlier uses written cursor a-15.
+    runsDown = true;
+    await ctrl.refresh();
+    expect(ctrl.getState().messages.map((m) => m.id)).toEqual(written.slice(-16).map((m) => m.id));
+    runsDown = false;
+    await ctrl.loadEarlier();
+    expect(fetchPage).toHaveBeenLastCalledWith('waited-ui', 16, iso(15.1), 'a-15');
+    // u-wait arrived in the older written page (16 rows, full page) with begunAt: shown once, between a-29 and a-30.
+    expect(ctrl.getState().messages.filter((m) => m.id === 'u-wait')).toHaveLength(1);
+    expect(ctrl.getState().messages.slice(-3).map((m) => m.id)).toEqual(['a-29', 'u-wait', 'a-30']);
+    await ctrl.loadEarlier();
+    expect(ctrl.getState().earlier).toBe('none');
+    expect(ctrl.getState().messages.filter((m) => m.id === 'u-wait')).toHaveLength(1);
+
+    // A refresh that trims a waited message written inside the fetched 24-row window keeps it in held.
+    clearThreadTimelineCache();
+    const nearWait = makeMsg({
+      id: 'u-near',
+      role: 'user',
+      createdBy: 'user',
+      createdAt: iso(12.5),
+      begunAt: iso(29.2),
+      text: 'Trimmed then kept',
+      deliveryState: 'sent',
+    });
+    const nearRows = [...written.slice(0, 14), nearWait, ...written.slice(14)];
+    const nearFetch = vi.fn(async (_thread: string, limit: number) => {
+      const slice = nearRows.slice(-limit);
+      const oldest = slice[0];
+      const held = nearRows.filter(
+        (m) => m.begunAt && !slice.some((s) => s.id === m.id) && m.createdAt < oldest.createdAt && m.begunAt >= oldest.createdAt
+      );
+      return { messages: slice, ...(held.length ? { held } : {}) };
+    });
+    const ctrl2 = createThreadTimelineController({ threadId: 'waited-trim', pageSize: 16, fetchPage: nearFetch });
+    await ctrl2.refresh();
+    expect(ctrl2.getState().messages.slice(-4).map((m) => m.id)).toEqual(['a-29', 'u-near', 'u-wait', 'a-30']);
+    // Second refresh fetches 24 rows (which includes u-near in messages and trims it off written): u-near stays shown.
+    await ctrl2.refresh();
+    expect(ctrl2.getState().messages.slice(-4).map((m) => m.id)).toEqual(['a-29', 'u-near', 'u-wait', 'a-30']);
+    expect(ctrl2.getState().messages.filter((m) => m.id === 'u-near')).toHaveLength(1);
+
+    // buildCardChat uses begunAt for the bubble's sentAt timestamp.
+    const card = { id: 'c-w', askMessageId: 'a-30', askCreatedAt: iso(30.1), body: 'Part 30', summary: 'Part 30', kind: 'decision' as const };
+    const chat = buildCardChat(card, ctrl2.getState().messages.slice(-4));
+    expect(chat.find((m) => m.id === 'u-wait')?.sentAt).toBe(iso(29.5));
+
+    ctrl.dispose();
+    ctrl2.dispose();
+  });
 });

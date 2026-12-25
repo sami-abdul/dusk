@@ -164,6 +164,9 @@ function alertWords(card: InboxCard & Pick<News, 'day'>): { title: string; body:
 /** The key of a card's own alert in the push log. A card whose ask changed is a new alert. */
 export const pushKey = (card: Pick<InboxCard, 'fingerprint' | 'askCreatedAt'>) => `${card.fingerprint}:${card.askCreatedAt}`;
 
+/** One key per T3 ask, by its machine, thread and ask ID. */
+export const askAlias = (environmentId: string, threadId: string, askId: string) => `t3-ask:${environmentId}:${threadId}:${askId}`;
+
 /**
  * One key per T3 ask, whichever reader brought it: this device's history reader or a paired link. An
  * ask alerts once, even when this device is paired with itself and one reader takes over from the other.
@@ -175,7 +178,7 @@ export function askPushAlias(card: InboxCard, localEnvironmentId: string): strin
   const environmentId = env ? env.environmentId : localEnvironmentId;
   const threadId = env ? env.threadId : card.threadId;
   const askId = env ? env.askId : card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : signInOf(card)?.id ?? null);
-  return environmentId && threadId && askId ? `t3-ask:${environmentId}:${threadId}:${askId}` : null;
+  return environmentId && threadId && askId ? askAlias(environmentId, threadId, askId) : null;
 }
 
 /** The key a failed run's alert takes, under T3's ID of the run. */
