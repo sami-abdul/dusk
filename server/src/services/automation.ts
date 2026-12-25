@@ -18,10 +18,10 @@ import {
 import type { AboutDeps } from '../comms/about.js';
 import { namesOf } from '../comms/own-messages.js';
 import { summarizeWhoWaits } from '../comms/summaries.js';
-import type { CommsTurns } from '../comms/turns.js';
+import { CommsTurns } from '../comms/turns.js';
 import { isHidden } from '../contexts/service.js';
 import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
-import type { NotAsked } from './ask-at-once.js';
+import { PlanAtOnce, type NotAsked } from './ask-at-once.js';
 import {
   arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema,
   UNREADABLE, withoutLinksAndKeys, type LlmResult, type SendCheck,
@@ -368,6 +368,22 @@ export class AutomationService {
 
   setCommsTurns(turns: CommsTurns) {
     this.commsTurns = turns;
+  }
+
+  private getOrCreateCommsTurns(): CommsTurns {
+    if (!this.commsTurns) {
+      const planAtOnce = new PlanAtOnce({ config: this.config, store: this.store, automation: this });
+      this.commsTurns = new CommsTurns({
+        store: this.store,
+        config: this.config,
+        askAtOnce: planAtOnce.ask,
+        mayRead: (row) => this.mayRead()(row),
+        isEnabled: () => this.state.enabled && this.state.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
+        canReadAllChats: () => this.settings.commsTurns === true,
+        onChanged: () => this.announce(),
+      });
+    }
+    return this.commsTurns;
   }
 
   constructor(
@@ -860,7 +876,7 @@ export class AutomationService {
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
           permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
-          commsTurns: this.commsTurns,
+          commsTurns: task.id === 'reconcile_comms' ? this.getOrCreateCommsTurns() : this.commsTurns,
           mayRead: () => this.mayRead(),
         });
         record.status = result.error ? 'error' : 'ok';
@@ -995,7 +1011,7 @@ async function reconcileOpenCards({ store, config, settings, signal, permit, may
   return end(ended(soFar(), asksCleared(0)));
 }
 
-async function reconcileComms({ store, config, settings, signal, byHand, commsTurns }: TaskContext): Promise<TaskResult> {
+async function reconcileComms({ store, config, settings, signal, permit, byHand, commsTurns }: TaskContext): Promise<TaskResult> {
   let count = 0;
   for (const item of store.listComms()) {
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
@@ -1007,7 +1023,9 @@ async function reconcileComms({ store, config, settings, signal, byHand, commsTu
   }
   const soFar = () => (count ? conversationsCleared(count) : '');
   if (!configured(settings) || !commsTurns) return ended(soFar(), conversationsCleared(0));
-  const res = await commsTurns.runNow({ signal, force: byHand });
+  const before = permit();
+  if (before) return ended(soFar(), '', before);
+  const res = await commsTurns.runNow({ signal, force: byHand, permit });
   count += res.cleared;
   if (signal.aborted) return { summary: soFar(), did: soFar(), error: INTERRUPTED };
   return ended(soFar(), conversationsCleared(0), res.stopped ?? '');

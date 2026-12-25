@@ -100,10 +100,12 @@ export class CommsTurns {
   }
 
   /** Groups eligible chats in the store right now and reads any that need a turn reading. */
-  async runNow(opts: { signal?: AbortSignal; force?: boolean } = {}): Promise<TurnsRunResult> {
+  async runNow(opts: { signal?: AbortSignal; force?: boolean; permit?: () => string | null } = {}): Promise<TurnsRunResult> {
     const totals: TurnsRunResult = { cleared: 0, restored: 0, read: 0 };
     if (this.stopped || opts.signal?.aborted) return totals;
     if (!this.deps.isEnabled()) return totals;
+    const refusedBefore = opts.permit?.();
+    if (refusedBefore) return { ...totals, stopped: refusedBefore };
 
     const now = (this.deps.now ?? Date.now)();
     const byWorkspace = this.eligibleByWorkspace(now, Boolean(opts.force));
@@ -111,13 +113,18 @@ export class CommsTurns {
 
     for (const [workspace, chats] of byWorkspace) {
       if (this.stopped || opts.signal?.aborted) break;
+      const refused = opts.permit?.();
+      if (refused) {
+        totals.stopped = refused;
+        break;
+      }
       if (this.inFlight.has(workspace)) {
         this.pendingAgain = true;
         continue;
       }
       this.inFlight.add(workspace);
       try {
-        const res = await this.readWorkspace(workspace, chats, now, opts.signal);
+        const res = await this.readWorkspace(workspace, chats, now, opts.signal, opts.permit);
         totals.cleared += res.cleared;
         totals.restored += res.restored;
         totals.read += res.read;
@@ -138,7 +145,8 @@ export class CommsTurns {
     workspace: string,
     chats: readonly GroupedChat[],
     now: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    permit?: () => string | null
   ): Promise<TurnsRunResult> {
     const result: TurnsRunResult = { cleared: 0, restored: 0, read: 0 };
     const batches = packTurnQuestions(chats.map((c) => c.turnInput), { now });
@@ -146,6 +154,11 @@ export class CommsTurns {
 
     for (const batch of batches) {
       if (this.stopped || signal?.aborted) break;
+      const refused = permit?.();
+      if (refused) {
+        result.stopped = refused;
+        break;
+      }
       for (const prepared of batch.chats) {
         this.lastAttempted.set(`${workspace}\n${prepared.id}`, (this.deps.now ?? Date.now)());
       }
@@ -158,10 +171,15 @@ export class CommsTurns {
         validator: batch.validator,
         quick: true,
         signal,
-        stillWanted: () => this.isBatchStillWanted(workspace, batch.chats.map((c) => ({ chatKey: c.id, state: c.state }))),
+        stillWanted: () => !permit?.() && this.isBatchStillWanted(workspace, batch.chats.map((c) => ({ chatKey: c.id, state: c.state }))),
       });
 
       if ('none' in answer) {
+        const afterRefused = permit?.();
+        if (afterRefused) {
+          result.stopped = afterRefused;
+          break;
+        }
         if (answer.none === 'no-plan' || answer.none === 'no-room' || answer.none === 'stopped') {
           result.stopped = answer.why;
           break;
@@ -171,6 +189,11 @@ export class CommsTurns {
       }
 
       if (this.stopped || signal?.aborted || !this.deps.isEnabled()) break;
+      const afterPermit = permit?.();
+      if (afterPermit) {
+        result.stopped = afterPermit;
+        break;
+      }
 
       const checked = checkTurnAnswer(batch, answer.data);
       let anyMutated = false;
