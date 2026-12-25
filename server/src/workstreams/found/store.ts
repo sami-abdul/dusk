@@ -80,11 +80,54 @@ export class FoundStore {
       CREATE TABLE IF NOT EXISTS work_plan (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         planning TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS work_version (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        head INTEGER NOT NULL,
+        next INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS work_key_versions (
+        key TEXT PRIMARY KEY,
+        version INTEGER NOT NULL
       )
     `);
     const columns = store.db.prepare('PRAGMA table_info(work_groups)').all() as { name: string }[];
     for (const added of ['context', 'found_key']) {
       if (!columns.some(({ name }) => name === added)) store.db.exec(`ALTER TABLE work_groups ADD COLUMN ${added} TEXT`);
+    }
+  }
+
+  /** Current version token of one touched workstream, group, or item key. */
+  versionOf(key: string): number {
+    const row = this.store.db.prepare('SELECT version FROM work_key_versions WHERE key = ?').get(key) as { version: number } | undefined;
+    return row?.version ?? 0;
+  }
+
+  /** Allocates one fresh never-reused version token and stamps every touched key with it. */
+  bumpKeys(keys: readonly string[]): Record<string, { before: number; after: number }> {
+    const unique = [...new Set(keys)];
+    if (!unique.length) return {};
+    const row = this.store.db.prepare('SELECT next FROM work_version WHERE id = 1').get() as { next: number } | undefined;
+    const next = (row?.next ?? 0) + 1;
+    this.store.db.prepare('INSERT INTO work_version (id, head, next) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET head = excluded.head, next = excluded.next').run(next, next);
+    const read = this.store.db.prepare('SELECT version FROM work_key_versions WHERE key = ?');
+    const write = this.store.db.prepare('INSERT INTO work_key_versions (key, version) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET version = excluded.version');
+    const stamp: Record<string, { before: number; after: number }> = {};
+    for (const key of unique) {
+      const before = (read.get(key) as { version: number } | undefined)?.version ?? 0;
+      write.run(key, next);
+      stamp[key] = { before, after: next };
+    }
+    return stamp;
+  }
+
+  /** Restores touched keys to their pre-change versions during Undo without recycling `work_version.next`. */
+  restoreKeys(stamp: Readonly<Record<string, { before: number; after: number }>>): void {
+    const write = this.store.db.prepare('INSERT INTO work_key_versions (key, version) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET version = excluded.version');
+    const del = this.store.db.prepare('DELETE FROM work_key_versions WHERE key = ?');
+    for (const [key, { before }] of Object.entries(stamp)) {
+      if (before === 0) del.run(key);
+      else write.run(key, before);
     }
   }
 

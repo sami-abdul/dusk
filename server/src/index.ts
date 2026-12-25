@@ -6208,8 +6208,8 @@ export async function createApp(opts?: {
     const isHidden = namesHidden();
     return remembered.all().map(({ text }) => text).filter((text) => !isHidden(text));
   });
-  const noteAsked = (action: string, summary: string, detail: string | null, targetType = 'maintenance', targetId = 'maintenance') =>
-    store.recordAudit({ action, targetType, targetId, summary, detail });
+  const noteAsked = (action: string, summary: string, detail: string | null, targetType = 'maintenance', targetId = 'maintenance', also?: readonly string[]) =>
+    store.recordAudit({ action, targetType, targetId, summary, detail }, also);
   /** The thread of a card as the workstreams name it. */
   const threadRefOf = ({ threadId }: InboxCard) => (threadId ? (threadId.startsWith('@') ? threadId.slice(1).replace('/', ':') : `${config.t3EnvironmentId}:${threadId}`) : null);
   const cardsHand = new CardsHand({
@@ -6301,7 +6301,7 @@ export async function createApp(opts?: {
       card: (id) => sync.buildSnapshot().cards.find((one) => one.id === id),
       threadRefOf,
       tasksOn: (card) => cardRequests.tasksOn(card),
-      note: (action, summary, detail, targetType, targetId) => noteAsked(action, summary, detail, targetType, targetId),
+      note: (action, summary, detail, targetType, targetId, also) => noteAsked(action, summary, detail, targetType, targetId, also),
     }),
     new ItselfHand({
       remembered, namesHidden,

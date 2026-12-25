@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { busy, many, row, source } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
+import { ContextStore } from '../../contexts/store.js';
 import { Store } from '../../db.js';
 import { MaintenanceAgent } from '../../maintenance/agent.js';
 import { Marks } from '../../maintenance/marks.js';
@@ -54,7 +55,7 @@ describe('WorkstreamsHand', () => {
       card: (id) => cards.get(id),
       threadRefOf: (card) => (card.threadId ? (card.threadId.startsWith('@') ? card.threadId.slice(1).replace('/', ':') : `Studio:${card.threadId}`) : null),
       tasksOn: (card) => cardTasks.get(card.id) ?? [],
-      note: (action, summary, detail, targetType, targetId) => store.recordAudit({ action, targetType, targetId, summary, detail }),
+      note: (action, summary, detail, targetType, targetId, also) => store.recordAudit({ action, targetType, targetId, summary, detail }, also),
     });
     agent = new MaintenanceAgent({
       store,
@@ -165,17 +166,35 @@ describe('WorkstreamsHand', () => {
       'You asked to pin Shop',
     ]));
 
-    // Restart the server and undo ONLY the rename (line 1) out of order; other changes stay intact.
+    // Restart the server: out-of-order Undo of line 1 alone succeeds without disturbing lines 2-4, and lines 2-4 undo cleanly after.
     await restart();
     expect(rowCalled('Invoicing')).toBeDefined();
     await agent.undo({ answer: answer.id, changes: [answer.done[0].id] });
+    const afterFirst = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === answer.id)!;
+    expect(afterFirst.done[0]).toMatchObject({ state: 'undone', why: null });
     expect(rowCalled('Billing')).toMatchObject({ id: billing.id, groupId: groupCalled('Contoso')!.id, context: 'Monthly invoices and retries' });
     expect(rowCalled('Shop')!.pinned).toBe(true);
 
-    // Undo the move, context and pin in any order; everything returns to its original state.
-    await agent.undo({ answer: answer.id, changes: [answer.done[2].id, answer.done[1].id, answer.done[3].id] });
+    // Undoing lines 2, 3 and 4 restores context, group and pin cleanly.
+    await agent.undo({ answer: answer.id, changes: [answer.done[1].id, answer.done[2].id, answer.done[3].id] });
     expect(rowCalled('Billing')).toMatchObject({ id: billing.id, groupId: billing.groupId, context: null });
     expect(rowCalled('Shop')!.pinned).toBe(false);
+
+    // A fresh multi-step answer undone all at once after restart unwinds every single step cleanly.
+    plan = ({ workstreams, groups }) => {
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!.id;
+      const gContoso = groups.find((g) => g.name === 'Contoso')!.id;
+      return {
+        changes: [
+          change('rename_workstream', [wBilling], 'rename Billing to Invoicing', { text: 'Invoicing' }),
+          change('move_workstream', [wBilling], 'move it to Contoso', { to: gContoso }),
+        ],
+      };
+    };
+    const allUndo = await tell('Please rename Billing to Invoicing and move it to Contoso');
+    await restart();
+    await agent.undo({ answer: allUndo.id, changes: allUndo.done.map(({ id }) => id) });
+    expect(rowCalled('Billing')).toMatchObject({ id: billing.id, groupId: billing.groupId });
   });
 
   it('refuses Undo cleanly when a workstream was changed again since', async () => {
@@ -230,9 +249,12 @@ describe('WorkstreamsHand', () => {
     expect(rowCalled('Reports')).toBeUndefined();
 
     // Restart WITHOUT running look() yet: Undo of Billing dismiss immediately restores Billing AND its pin.
+    // Undo of Reports merge (line 2) was already restored and re-dismissed? No — restore + undo restore stepped version back to line 2's afterVersion,
+    // so undoing line 2 then line 1 in reverse order works even across restart before look().
     await restart(false);
-    await agent.undo({ answer: first.id, changes: [first.done[0].id] });
+    await agent.undo({ answer: first.id, changes: [first.done[0].id, first.done[1].id] });
     expect(rowCalled('Billing')).toMatchObject({ id: billing.id, pinned: true });
+    expect(rowCalled('Reports')).toBeDefined();
     await look();
     expect(rowCalled('Billing')).toMatchObject({ id: billing.id, pinned: true });
   });
@@ -743,7 +765,6 @@ describe('WorkstreamsHand', () => {
     const filtered = store.listRecentAudit(30, [northwind.id]).map(({ summary }) => summary);
     expect(filtered).toContain('You asked to pin Shop');
     expect(filtered.join('\n')).not.toMatch(/Billing|Northwind/i);
-
     // What the plan wrote while a group was shown can name it anywhere, so all of that stays out once the group is hidden.
     const spruceId = found.makeGroup('Spruce').made!;
     plan = ({ workstreams, groups }) => ({
@@ -1030,5 +1051,519 @@ describe('WorkstreamsHand', () => {
     expect(answer.done[0]).toMatchObject({ state: 'done', text: 'Pinned' });
     const asked = JSON.parse(prompts.at(-1)!.slice(prompts.at(-1)!.lastIndexOf('\n') + 1)) as Shown;
     expect(asked.groups.map((g) => g.name)).toEqual(expect.arrayContaining(['2026-99-99T99:99:99Z', '2026-12-25T10:00:00Z']));
+  });
+
+  // ---- Round 2 architectural guards ----
+
+  it('R2-1 & R2-2: show_group rejects dotted/address matches and confirmation button text cannot authorize it', async () => {
+    const cedar = found.makeGroup('Cedar').made!;
+    found.changeGroup(cedar, { hidden: true });
+
+    for (const words of ['show cedar.example', 'mail foo@cedar', 'open cedar/app', 'check cedar:8080']) {
+      plan = () => ({ changes: [change('show_group', [], words, { text: 'Cedar' })] });
+      const res = await tell(words);
+      expect(res.done[0]).toMatchObject({ state: 'refused', why: 'You did not name that group.' });
+      expect(groupCalled('Cedar')!.hidden).toBe(true);
+    }
+
+    // Sentence-ending period still matches cleanly.
+    plan = () => ({ changes: [change('show_group', [], 'show Cedar.', { text: 'Cedar' })] });
+    const okDot = await tell('show Cedar.');
+    expect(okDot.done[0]).toMatchObject({ state: 'done', text: 'Shown group again' });
+
+    // R2-2: Confirming a 26-change proposal with "Yes, make all 26" validates show_group against original words ("show batches"), never button text.
+    const yesId = found.makeGroup('Yes').made!;
+    found.changeGroup(yesId, { hidden: true });
+    plan = () => ({
+      changes: Array.from({ length: 26 }, () => change('show_group', [], 'show batches', { text: 'Yes' })),
+    });
+    const proposed = await tell('show batches');
+    expect(proposed.question?.options[0].label).toBe('Yes, make all 26');
+    const yesMsgId = crypto.randomUUID();
+    agent.say({
+      chat: agent.chat().id, id: yesMsgId, text: 'Yes, make all 26', about: null, timeZone: 'UTC',
+      picks: { answer: proposed.id, option: proposed.question!.options[0].id },
+    });
+    const yesAns = await vi.waitFor(() => {
+      const a = agent.chat().messages.find((one): one is MaintenanceAnswer => one.from === 'agent' && one.to === yesMsgId);
+      expect(a?.state).toBe('ready');
+      return a!;
+    }, { timeout: 5_000 });
+    expect(yesAns.done.every((line) => line.state === 'refused' && line.why === 'You did not name that group.')).toBe(true);
+    expect(groupCalled('Yes')!.hidden).toBe(true);
+  });
+
+  it('R2-3: filters pull requests owned by a hidden co-owner out of visible workstream details', async () => {
+    const base = busy();
+    // Attach an open pull request with no task/branch match to the shared thread "Northwind: Reports & Exports".
+    const studio = base.machines[0];
+    const updatedStudio = {
+      ...studio,
+      threads: studio.threads.map((t) => (t.title === 'Northwind: Reports & Exports'
+        ? {
+          ...t,
+          pulls: [
+            ...t.pulls,
+            {
+              repository: { key: 'github.com/northwind/platform', name: 'northwind/platform', url: 'https://github.com/northwind/platform' },
+              number: 404, url: 'https://github.com/northwind/platform/pull/404', title: 'Confidential export schema', branch: null,
+              open: true, movedAt: new Date().toISOString(), source: 'created' as const, ofBranch: false, underReview: false,
+            },
+          ],
+        }
+        : t)),
+    };
+    await bootWith(source({ ...base, machines: [updatedStudio, ...base.machines.slice(1)] }));
+
+    const reports = rowCalled('Reports')!;
+    const exportsRow = rowCalled('Exports')!;
+    const spruceId = found.makeGroup('Spruce').made!;
+    found.change(reports.id, { groupId: spruceId });
+    found.changeGroup(spruceId, { hidden: true });
+
+    const marks = new Marks();
+    const moreExports = hand.more({ kind: 'workstream', id: exportsRow.id, name: exportsRow.name }, marks.mark);
+    expect(JSON.stringify(moreExports)).not.toContain('Confidential export schema');
+    expect(JSON.stringify(moreExports)).not.toContain('404');
+  });
+
+  it('R2-4 & R2-5: blocks context writes before initial scan and blocks Undo that would restore hidden-work context', async () => {
+    const shop = rowCalled('Shop')!;
+    const northwind = groupCalled('Northwind')!;
+
+    // Put NW-5 in Shop's context while Northwind is still visible, then clear it via the maintenance agent.
+    found.change(shop.id, { context: 'Also covers NW-5', contextWas: null });
+    const cleared = hand.carryOut({
+      do: 'describe_workstream',
+      things: [{ kind: 'workstream', id: shop.id, name: shop.name, contextWas: 'Also covers NW-5' }],
+      to: null,
+      text: '',
+      at: null,
+      words: 'clear Shop context',
+    });
+    expect(cleared[0]).toMatchObject({ text: 'Cleared context' });
+
+    // Hide Northwind directly in ContextStore (simulating Settings without bumping work_version) and try undoing the clear.
+    new ContextStore(store).write(new Map([[northwind.id, true]]));
+    found.announce();
+    expect(hand.takeBack(cleared[0].undo)).toBe('This text names work in a hidden group.');
+    expect(rowCalled('Shop')!.context).toBeNull();
+
+    // R2-5: After restart before the first scan completes (state.work === null), non-empty description edits are refused.
+    await restart(false);
+    expect(found.inspect().work).toBeNull();
+    const deferredWs = hand.carryOut({
+      do: 'describe_workstream',
+      things: [{ kind: 'workstream', id: shop.id, name: shop.name, contextWas: null }],
+      to: null,
+      text: 'Also covers NW-5',
+      at: null,
+      words: 'describe Shop',
+    });
+    expect(deferredWs[0]).toMatchObject({ refused: 'Still loading your work list. Try again in a moment.' });
+    const contoso = groupCalled('Contoso')!;
+    const deferredGroup = hand.carryOut({
+      do: 'describe_group',
+      things: [{ kind: 'group', id: contoso.id, name: contoso.name, contextWas: null }],
+      to: null,
+      text: 'Includes northwind/patient-app',
+      at: null,
+      words: 'describe Contoso',
+    });
+    expect(deferredGroup[0]).toMatchObject({ refused: 'Still loading your work list. Try again in a moment.' });
+  });
+
+  it('R2-6 & R2-8: closed proposals and moved thread cards whose thread later enters an already-hidden group stay out of prompt history', async () => {
+    // R2-6: Ask to pin 26 rows (Finch in Spruce first), hide Spruce in Settings, then ask something unrelated.
+    const spruceId = found.makeGroup('Spruce').made!;
+    const finchId = found.createWorkstream('Finch', { groupId: spruceId }).made!;
+    const batch = Array.from({ length: 25 }, (_, i) => found.createWorkstream(`VisibleRow ${i + 1}`, { groupId: groupCalled('Contoso')!.id }).made!);
+    const allIds = [finchId, ...batch];
+    plan = ({ workstreams }) => ({
+      changes: [change('pin_workstream', allIds.map((id) => workstreams.find((w) => w.name === found.answer().workstreams.find((x) => x.id === id)!.name)!.id), 'pin all rows')],
+    });
+    const proposalTurn = await tell('pin all rows');
+    expect(proposalTurn.text).toContain('Finch');
+
+    new ContextStore(store).write(new Map([[spruceId, true]]));
+    found.announce();
+    plan = () => ({ say: 'All clear.' });
+    await tell('what is open?');
+    const askedAfterClose = JSON.parse(prompts.at(-1)!.slice(prompts.at(-1)!.lastIndexOf('\n') + 1)) as { before: unknown[] };
+    expect(JSON.stringify(askedAfterClose.before)).not.toContain('Finch');
+    expect(JSON.stringify(agent.chat().messages)).not.toContain('Finch');
+
+    // R2-8: Spruce is ALREADY hidden. Move a thread card to visible Shop (expand records the thread),
+    // then move that thread into hidden Finch (in Spruce) and drop the card from visible cards.
+    const shop = rowCalled('Shop')!;
+    const billingRef = found.threadsOf(rowCalled('Billing')!.id)[0]!;
+    const billingThreadId = billingRef.includes(':') ? `@${billingRef.replace(':', '/')}` : billingRef;
+    const threadCard = makeCard('card-billing-hide', 'Secret billing card title', { threadId: billingThreadId });
+    cards.set(threadCard.id, threadCard);
+    const cardHand = {
+      can: {},
+      shows: (mark: (t: { kind: string; id: string; name: string }) => string) => ({
+        cards: cards.has(threadCard.id) ? [{ id: mark({ kind: 'card', id: threadCard.id, name: threadCard.title }), title: threadCard.title }] : [],
+      }),
+      more: () => null,
+      carryOut: () => [],
+      takeBack: () => null,
+    };
+    agent.close();
+    agent = new MaintenanceAgent({
+      store,
+      hands: [cardHand, hand],
+      ask: async ({ prompt }) => {
+        prompts.push(prompt);
+        const asked = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as Shown & { cards: { id: string; title: string }[] };
+        return { data: { ...NOTHING, ...plan(asked, prompt) } };
+      },
+      plan: () => ({ state: 'ready', name: 'Studio', provider: 'test', model: 'm1', line: null }),
+      hidden: () => [...found.inspect().hiddenGroups].sort(),
+      examples: () => [],
+      start: async () => ({ refused: 'no tools' }),
+      started: () => [],
+      changed: () => undefined,
+      told: () => undefined,
+      log: () => undefined,
+    });
+    plan = (asked) => ({
+      changes: [change('move_into_workstream', [(asked as Shown & { cards: { id: string }[] }).cards[0].id], 'move card to Shop', { to: asked.workstreams.find((w) => w.name === shop.name)!.id })],
+    });
+    await tell('move card to Shop');
+
+    // Show Spruce briefly to move the thread into Finch, then hide Spruce again and drop the card from visible snapshot.
+    found.changeGroup(spruceId, { hidden: false });
+    found.moveThread(billingRef, { workstreamId: finchId });
+    found.changeGroup(spruceId, { hidden: true });
+    cards.delete(threadCard.id);
+    expect(hand.hidden()({ kind: 'thread', id: billingRef })).toBe(true);
+    plan = () => ({ say: 'Checked.' });
+    await tell('list open work');
+    const askedMissing = JSON.parse(prompts.at(-1)!.slice(prompts.at(-1)!.lastIndexOf('\n') + 1)) as { before: unknown[] };
+    expect(JSON.stringify(askedMissing.before)).not.toContain('Secret billing card title');
+    expect(JSON.stringify(agent.chat().messages)).not.toContain('Secret billing card title');
+  });
+
+  it('R2-9 & R2-10: Recent activity filters both move endpoints and rows moved via group context', async () => {
+    const cedarId = found.makeGroup('Cedar').made!;
+    const contoso = groupCalled('Contoso')!;
+    const shop = rowCalled('Shop')!;
+
+    // R2-9: Move Shop to Cedar, move Shop back out to Contoso, then hide Cedar.
+    hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: shop.id, name: shop.name }],
+      to: { kind: 'group', id: cedarId, name: 'Cedar' },
+      text: '',
+      at: null,
+      words: 'move Shop to Cedar',
+    });
+    hand.carryOut({
+      do: 'move_workstream',
+      things: [{ kind: 'workstream', id: shop.id, name: shop.name }],
+      to: { kind: 'group', id: contoso.id, name: contoso.name },
+      text: '',
+      at: null,
+      words: 'move Shop back to Contoso',
+    });
+
+    // R2-10: Pin automatic row "Patient app" (no manual given.group), then claim its repo in Cedar's group context so shown.groupId moves to Cedar.
+    const patient = rowCalled('Patient app')!;
+    hand.carryOut({
+      do: 'pin_workstream',
+      things: [{ kind: 'workstream', id: patient.id, name: patient.name }],
+      to: null,
+      text: '',
+      at: null,
+      words: 'pin Patient app',
+    });
+    found.changeGroup(cedarId, { context: 'Includes northwind/patient-app', contextWas: null });
+    expect(rowCalled('Patient app')!.groupId).toBe(cedarId);
+
+    // Pin an unrelated visible row (Billing in Northwind) to confirm visible activity remains.
+    const billing = rowCalled('Billing')!;
+    hand.carryOut({
+      do: 'pin_workstream',
+      things: [{ kind: 'workstream', id: billing.id, name: billing.name }],
+      to: null,
+      text: '',
+      at: null,
+      words: 'pin Billing',
+    });
+
+    // Hide Cedar and check Recent activity: both Cedar moves AND Patient app's pin must be hidden, while Billing's pin stays with null detail.
+    found.changeGroup(cedarId, { hidden: true });
+    const entries = store.listRecentAudit(30, [cedarId]);
+    const activity = entries.map(({ summary }) => summary);
+    expect(activity.join('\n')).not.toMatch(/Cedar|Patient app/i);
+    expect(activity).toContain('You asked to pin Billing');
+    expect(entries.every(({ detail }) => detail === null)).toBe(true);
+  });
+
+  it('R2-11 & R2-12: monotonic versioned Undo blocks stale merge Undo and stale create Undo after later moves', () => {
+    // R2-11: Move NW-31 into Reports, merge Reports into Exports, move NW-31 from Exports into Shop, undo merge -> refused!
+    const reports = rowCalled('Reports')!;
+    const exportsRow = rowCalled('Exports')!;
+    const shop = rowCalled('Shop')!;
+    const nw31 = [...found.inspect().work!.tasks.values()].find((t) => t.issue.issueKey === 'NW-31')!;
+
+    hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'task', id: nw31.id, name: 'NW-31' }],
+      to: { kind: 'workstream', id: reports.id, name: reports.name }, text: '', at: null, words: 'move NW-31 to Reports',
+    });
+    const merged = hand.carryOut({
+      do: 'merge_workstreams', things: [{ kind: 'workstream', id: reports.id, name: reports.name }],
+      to: { kind: 'workstream', id: exportsRow.id, name: exportsRow.name }, text: '', at: null, words: 'merge Reports into Exports',
+    });
+    hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'task', id: nw31.id, name: 'NW-31' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name }, text: '', at: null, words: 'move NW-31 to Shop',
+    });
+    expect(hand.takeBack(merged[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).toContain('NW-31');
+
+    // R2-12: Create Ash with loose thread, move thread to Shop and back to Ash, undo creation -> refused!
+    const printerRef = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!.ref;
+    const contoso = groupCalled('Contoso')!;
+    const created = hand.carryOut({
+      do: 'new_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'group', id: contoso.id, name: contoso.name }, text: 'Ash', at: null, words: 'make Ash',
+    });
+    const ash = rowCalled('Ash')!;
+    hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name }, text: '', at: null, words: 'move Printer to Shop',
+    });
+    hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'workstream', id: ash.id, name: ash.name }, text: '', at: null, words: 'move Printer back to Ash',
+    });
+    expect(hand.takeBack(created[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(rowCalled('Ash')).toBeDefined();
+    expect(found.threadsOf(ash.id)).toContain(printerRef);
+  });
+
+  it('R2-13: normalizes group and workstream names to NFC so Café (U+00E9) and Cafe+U+0301 cannot duplicate', () => {
+    const g1 = hand.carryOut({ do: 'new_group', things: [], to: null, text: 'Caf\u00E9', at: null, words: 'make Café' });
+    expect(g1[0]).toMatchObject({ text: 'Created group', name: 'Caf\u00E9' });
+    const g2 = hand.carryOut({ do: 'new_group', things: [], to: null, text: 'Cafe\u0301', at: null, words: 'make Café' });
+    expect(g2[0]).toMatchObject({ refused: 'There is a group with this name already.' });
+
+    const cafe = groupCalled('Caf\u00E9')!;
+    const w1 = hand.carryOut({
+      do: 'new_workstream', things: [], to: { kind: 'group', id: cafe.id, name: cafe.name }, text: 'Men\u00FA', at: null, words: 'make Menú',
+    });
+    expect(w1[0]).toMatchObject({ text: 'Created workstream', name: 'Men\u00FA' });
+    const w2 = hand.carryOut({
+      do: 'new_workstream', things: [], to: { kind: 'group', id: cafe.id, name: cafe.name }, text: 'Menu\u0301', at: null, words: 'make Menú',
+    });
+    expect(w2[0]).toMatchObject({ refused: 'Another workstream in this group has this name.' });
+  });
+
+  it('R2-14, R2-15 & R2-16: expands all steps once before execution, locks exact task IDs, blocks show_group expansion growth, and counts creation (+1)', async () => {
+    const base = busy();
+    const issues = many(27, (_, i): [string, string] => [`CAP-${i + 1}`, `Cap item ${i + 1}`]);
+    await bootWith(source({
+      ...base,
+      board: [...base.board, row('linear:linearProjects', 'CapQueue', 'Northwind', issues)],
+    }));
+
+    const makeTask = (n: number): TrackerItem => ({
+      id: `linear:CAP-${n}`, source: 'linear', workspace: 'work', issueKey: `CAP-${n}`, title: `Cap item ${n}`,
+      stateName: 'Todo', stateGroup: 'unstarted', priority: 'normal', assigneeName: 'Dana Reyes',
+      ownerBucket: 'me', dueDate: null, isOverdue: false, isDueToday: true,
+    } as unknown as TrackerItem);
+
+    const card25 = makeCard('card-cap-25', '25 due tasks', { kind: 'tracker_triage' });
+    cards.set(card25.id, card25);
+    cardTasks.set(card25.id, Array.from({ length: 25 }, (_, i) => makeTask(i + 1)));
+
+    const cardHand = {
+      can: {},
+      shows: (mark: (t: { kind: string; id: string; name: string }) => string) => ({
+        cards: [{ id: mark({ kind: 'card', id: card25.id, name: card25.title }), title: card25.title }],
+      }),
+      more: () => null,
+      carryOut: () => [],
+      takeBack: () => null,
+    };
+    agent.close();
+    agent = new MaintenanceAgent({
+      store,
+      hands: [cardHand, hand],
+      ask: async ({ prompt }) => {
+        prompts.push(prompt);
+        const asked = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1)) as Shown & { cards: { id: string; title: string }[] };
+        return { data: { ...NOTHING, ...plan(asked, prompt) } };
+      },
+      plan: () => ({ state: 'ready', name: 'Studio', provider: 'test', model: 'm1', line: null }),
+      hidden: () => [...found.inspect().hiddenGroups].sort(),
+      examples: () => [],
+      start: async () => ({ refused: 'no tools' }),
+      started: () => [],
+      changed: () => undefined,
+      told: () => undefined,
+      log: () => undefined,
+    });
+
+    // R2-16: Creating a new workstream with a card of 25 movable tasks expands to 26 changes (1 creation + 25 tasks) -> must ask confirmation!
+    const expanded = hand.expand({
+      do: 'new_workstream',
+      things: [{ kind: 'card', id: card25.id, name: card25.title }],
+      to: { kind: 'group', id: groupCalled('Contoso')!.id, name: 'Contoso' },
+    });
+    expect(expanded.changes).toBe(26);
+    expect(expanded.things).toHaveLength(25);
+
+    plan = (asked) => ({
+      changes: [change('new_workstream', [(asked as Shown & { cards: { id: string }[] }).cards[0].id], 'create Ash with due card', {
+        to: asked.groups.find((g) => g.name === 'Contoso')!.id,
+        text: 'Ash',
+      })],
+    });
+    const proposed = await tell('create Ash with due card');
+    expect(proposed.text).toContain('26 changes at once');
+    expect(proposed.question?.options[0].label).toBe('Yes, make all 26');
+    expect(rowCalled('Ash')).toBeUndefined();
+
+    // R2-14: Swap CAP-25 out and CAP-27 in before Yes -> clicking Yes moves ONLY the 25 expanded tasks CAP-1..CAP-25, never CAP-27!
+    cardTasks.set(card25.id, [...Array.from({ length: 24 }, (_, i) => makeTask(i + 1)), makeTask(27)]);
+    const pickYesId = crypto.randomUUID();
+    agent.say({
+      chat: agent.chat().id, id: pickYesId, text: 'Yes, make all 26', about: null, timeZone: 'UTC',
+      picks: { answer: proposed.id, option: proposed.question!.options[0].id },
+    });
+    const createdAns = await vi.waitFor(() => {
+      const a = agent.chat().messages.find((one): one is MaintenanceAnswer => one.from === 'agent' && one.to === pickYesId);
+      expect(a?.state).toBe('ready');
+      return a!;
+    }, { timeout: 5_000 });
+    expect(createdAns.done[0]).toMatchObject({ state: 'done', text: 'Created workstream', name: 'Ash' });
+    const ashKeys = found.detail(rowCalled('Ash')!.id).tasks.map((t) => t.issueKey);
+    expect(ashKeys).toHaveLength(25);
+    expect(ashKeys).not.toContain('CAP-27');
+
+    // R2-15: show_group in step 1 cannot enlarge an unexpanded card in step 2 (even when its only visible task was already in Shop).
+    const shop = rowCalled('Shop')!;
+    const cedarId = found.makeGroup('Cedar').made!;
+    const cedarWsId = found.createWorkstream('CedarQueue', { groupId: cedarId }).made!;
+    const cap26 = [...found.inspect().work!.tasks.values()].find((t) => t.issue.issueKey === 'CAP-26')!;
+    const cap27 = [...found.inspect().work!.tasks.values()].find((t) => t.issue.issueKey === 'CAP-27')!;
+    found.moveTasks([cap26.id], { workstreamId: shop.id });
+    found.moveTasks([cap27.id], { workstreamId: cedarWsId });
+    found.changeGroup(cedarId, { hidden: true });
+    // Before show_group Cedar, card shows only CAP-26 (already in Shop); CAP-27 is in hidden Cedar.
+    cardTasks.set(card25.id, [makeTask(26)]);
+    const origTasksOn = cardTasks.get.bind(cardTasks);
+    // Simulate CAP-27 appearing on the card once Cedar is unhidden.
+    const spy = vi.spyOn(cardTasks, 'get').mockImplementation((id) => {
+      if (id === card25.id && !found.inspect().hiddenGroups.has(cedarId)) return [makeTask(26), makeTask(27)];
+      return origTasksOn(id);
+    });
+    plan = (asked) => ({
+      changes: [
+        change('show_group', [], 'show Cedar', { text: 'Cedar' }),
+        change('move_into_workstream', [(asked as Shown & { cards: { id: string }[] }).cards[0].id], 'move due card to Shop', {
+          to: asked.workstreams.find((w) => w.name === shop.name)!.id,
+        }),
+      ],
+    });
+    const showAndMove = await tell('show Cedar and move due card to Shop');
+    spy.mockRestore();
+    expect(showAndMove.done[0]).toMatchObject({ state: 'done', text: 'Shown group again' });
+    expect(showAndMove.done[1]).toMatchObject({ state: 'refused', why: 'It is in that workstream already.' });
+    expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).not.toContain('CAP-27');
+  });
+
+  it('C1-4: undoes one middle change independently of unrelated siblings and retries a refused Undo once the blocking change is undone', async () => {
+    // "One of three": pin Billing, rename Reports to Metrics, pin Shop -> Undo Reports alone succeeds, while Billing and Shop keep Undo.
+    plan = ({ workstreams }) => ({
+      changes: [
+        change('pin_workstream', [workstreams.find((w) => w.name === 'Billing')!.id], 'pin Billing'),
+        change('rename_workstream', [workstreams.find((w) => w.name === 'Reports')!.id], 'rename Reports to Metrics', { text: 'Metrics' }),
+        change('pin_workstream', [workstreams.find((w) => w.name === 'Shop')!.id], 'pin Shop'),
+      ],
+    });
+    const three = await tell('Pin Billing, rename Reports to Metrics, and pin Shop');
+    expect(three.done.map(({ state }) => state)).toEqual(['done', 'done', 'done']);
+
+    await agent.undo({ answer: three.id, changes: [three.done[1].id] });
+    let afterOne = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === three.id)!;
+    expect(afterOne.done.map(({ state, why }) => [state, why])).toEqual([
+      ['done', null],
+      ['undone', null],
+      ['done', null],
+    ]);
+    expect(rowCalled('Reports')).toBeDefined();
+    expect(rowCalled('Metrics')).toBeUndefined();
+    expect(rowCalled('Billing')!.pinned).toBe(true);
+    expect(rowCalled('Shop')!.pinned).toBe(true);
+
+    // Remaining two still undo cleanly afterwards.
+    await agent.undo({ answer: three.id, changes: [three.done[0].id, three.done[2].id] });
+    afterOne = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === three.id)!;
+    expect(afterOne.done.every(({ state }) => state === 'undone')).toBe(true);
+    expect(rowCalled('Billing')!.pinned).toBe(false);
+    expect(rowCalled('Shop')!.pinned).toBe(false);
+
+    // Retrying a temporarily refused Undo succeeds once the blocking change is undone.
+    plan = ({ workstreams }) => ({
+      changes: [change('rename_workstream', [workstreams.find((w) => w.name === 'Billing')!.id], 'rename Billing to Invoices', { text: 'Invoices' })],
+    });
+    const first = await tell('Rename Billing to Invoices');
+    plan = ({ workstreams }) => ({
+      changes: [change('rename_workstream', [workstreams.find((w) => w.name === 'Invoices')!.id], 'rename Invoices to Payments', { text: 'Payments' })],
+    });
+    const second = await tell('Rename Invoices to Payments');
+
+    await agent.undo({ answer: first.id, changes: [first.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === first.id)!.done[0])
+      .toMatchObject({ state: 'done', why: 'It has another name by now.' });
+
+    await agent.undo({ answer: second.id, changes: [second.done[0].id] });
+    expect(rowCalled('Invoices')).toBeDefined();
+
+    await agent.undo({ answer: first.id, changes: [first.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === first.id)!.done[0])
+      .toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Billing')).toBeDefined();
+  });
+
+  it('C1-5: leaves thread and task titles out of Recent activity move summaries so later hiding never leaks them', () => {
+    const shop = rowCalled('Shop')!;
+    const cedarId = found.makeGroup('Cedar').made!;
+    const cedarWsId = found.createWorkstream('CedarRow', { groupId: cedarId }).made!;
+    const printerThread = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!;
+    const nw31 = [...found.inspect().work!.tasks.values()].find((t) => t.issue.issueKey === 'NW-31')!;
+
+    hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: printerThread.ref, name: printerThread.title }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'Move printer thread to Shop',
+    });
+    hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'task', id: nw31.id, name: `${nw31.issue.issueKey} ${nw31.issue.title}` }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'Move NW-31 to Shop',
+    });
+
+    // Move both items later into Cedar and hide Cedar.
+    found.moveThread(printerThread.ref, { workstreamId: cedarWsId });
+    found.moveTasks([nw31.id], { workstreamId: cedarWsId });
+    found.changeGroup(cedarId, { hidden: true });
+
+    const summaries = store.listRecentAudit(30, [cedarId]).map(({ summary }) => summary);
+    expect(summaries).toContain('You asked to move a thread to Shop');
+    expect(summaries).toContain('You asked to move a task to Shop');
+    expect(summaries.join('\n')).not.toContain(printerThread.title);
+    expect(summaries.join('\n')).not.toContain('NW-31');
+    expect(summaries.join('\n')).not.toContain(nw31.issue.title);
   });
 });
