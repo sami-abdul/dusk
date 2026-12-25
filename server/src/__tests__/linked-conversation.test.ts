@@ -5,6 +5,7 @@ import * as history from '../adapters/t3-history.js';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
 import type { InboxCard, ThreadMessageItem, TimelineUpdatedEvent } from '../types.js';
+import { askPlan } from './fixtures/asks.js';
 import {
   anotherMachine, at, cleanup, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
@@ -766,7 +767,8 @@ describe('The conversation of a thread on this computer', () => {
     expect(second.status).toBe(200);
     expect(second.messages.map((m) => m.id)).toEqual(['u0', 'u-wait', 'a-1']);
 
-    // Runs timeout twice on page 1 -> falls back to written order -> runs recover before page 2 -> page 2 keeps written order so u-wait never vanishes.
+    // Runs timeout twice on page 1 -> falls back to written order -> runs recover -> another tab makes a fresh read with runs ->
+    // tab 1's page 2 STILL keeps written order via its cursor so u-wait never vanishes.
     const own2 = ownHistory();
     own2.hold(listed('timeout-fallback', 'Slow runs'), messages, runs);
     const d2 = await dusk(null, database(), own2.config);
@@ -781,18 +783,123 @@ describe('The conversation of a thread on this computer', () => {
       for (let i = 0; i < 3 && p1.status !== 200; i++) p1 = await read(d2, 'timeout-fallback', undefined, 4);
       expect(p1.status).toBe(200);
       expect(p1.messages.map((m) => m.id)).toEqual(['a-2', 'a-3', 'a-4', 'a-5']);
-      // Runs recover before page 2 is asked: u-wait (written at 0.5, begun at 4.5) must still appear on page 2 instead of vanishing.
+      // Runs recover and another tab loads a fresh page 1 WITH runs BEFORE tab 1 requests page 2.
       spy.mockRestore();
-      const p2 = await read(d2, 'timeout-fallback', p1.messages[0], 4);
-      expect(p2.status).toBe(200);
-      expect(p2.messages.map((m) => m.id)).toEqual(['u0', 'u-wait', 'a-1']);
-      // A fresh page 1 now succeeds with runs and places u-wait at its begun time (4.5, between a-4 and a-5).
       const fresh = await read(d2, 'timeout-fallback', undefined, 4);
       expect(fresh.status).toBe(200);
       expect(fresh.messages.map((m) => m.id)).toEqual(['a-3', 'a-4', 'u-wait', 'a-5']);
+      // Tab 1 now asks for page 2 with its runs-less cursor (a-2): u-wait (written at 0.5, begun at 4.5) must still appear.
+      const p2 = await read(d2, 'timeout-fallback', p1.messages[0], 4);
+      expect(p2.status).toBe(200);
+      expect(p2.messages.map((m) => m.id)).toEqual(['u0', 'u-wait', 'a-1']);
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('gives the ask reader writtenAt so a waited reply from before reopen cannot close a reopened card', async () => {
+    const plan = askPlan();
+    const askOnly: Said[] = [{ ...said('a0', 'assistant', NEEDS('Pick a colour'), 0), runId: 'run:0' }];
+    const own = ownHistory();
+    own.hold(listed('reopen-waited', 'Colour choice'), askOnly, [
+      { id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(0.5), userMessageId: 'u0' },
+    ]);
+    const d = await dusk(null, database(), own.config, undefined, { readAsk: plan.readAsk });
+    await d.sync.syncNow();
+    const card = d.store.getCardByAsk('reopen-waited', 'a0')!;
+    expect(card).toBeTruthy();
+    // Person wrote "Both are done" at minute 1, reopened the card at minute 2, and the agent began with those words at minute 3.
+    const after: Said[] = [
+      ...askOnly,
+      { ...said('u-ans', 'user', 'Both are done', 1), runId: 'run:1' },
+      { ...said('a1', 'assistant', 'Noted.', 4), runId: 'run:1' },
+    ];
+    own.hold(listed('reopen-waited', 'Colour choice', { updatedAt: at(4) }), after, [
+      { id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(0.5), userMessageId: 'u0' },
+      { id: 'run:1', status: 'completed', startedAt: at(3), completedAt: at(4.5), userMessageId: 'u-ans' },
+    ]);
+    d.store.db.prepare('UPDATE cards SET status = ?, reopened_at = ? WHERE id = ?').run('open', at(2), card.id);
+    d.sync.announce();
+    await vi.waitFor(() => expect(plan.asked.some((a) => a.question.sentences.some((s) => s.message.id === 'u-ans'))).toBe(true), { timeout: 5000 });
+    const asked = plan.asked.findLast((a) => a.question.sentences.some((s) => s.message.id === 'u-ans'))!.question;
+    const userSentence = asked.sentences.find((s) => s.message.id === 'u-ans');
+    expect(userSentence?.message.at).toBe(at(1));
+    plan.says((line) => ({ guesses: [{ guess: 1, is: 'settled', line: line('Both are done')[0] }] }));
+    await later();
+    expect(d.store.getCardById(card.id)?.status).toBe('open');
+  });
+
+  it('advances past a raw batch containing deleted turns and a newline-only row to find an earlier echo', async () => {
+    const messages: Said[] = [{ ...said('u-echo', 'user', 'Earlier echo.', 0), runId: 'run:0' }];
+    const runs: Run[] = [{ id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(60), userMessageId: 'u-echo' }];
+    for (let i = 1; i <= 56; i++) {
+      const text = i === 18 ? '\n' : `Msg ${i}.`;
+      messages.push({ ...said(`m${String(i).padStart(2, '0')}`, 'assistant', text, i), runId: 'run:0' });
+    }
+    const own = ownHistory();
+    own.hold(listed('newline-gap', 'Newline batch'), messages, runs);
+    // Delete 17 turns from turn_items so 38 visible + 17 deleted + 1 newline-only = 56 raw written rows after u-echo.
+    own.change(`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id IN (${Array.from({ length: 17 }, (_, k) => `'item-m${String(k + 1).padStart(2, '0')}'`).join(',')});`);
+    const d = await dusk(null, database(), own.config);
+    const page = await read(d, 'newline-gap', undefined, 40);
+    expect(page.messages.map((m) => m.id)).toContain('u-echo');
+    expect(page.messages).toHaveLength(39);
+  });
+
+  it('never spends one legacy receipt twice when the first echo waited onto page 1 and a second sits on a short older page', async () => {
+    const messages: Said[] = [
+      { ...said('u-first', 'user', 'resume', 1), createdBy: 'agent', runId: 'run:1' },
+      { ...said('u-second', 'user', 'resume', 1.5), createdBy: 'agent', runId: 'run:2' },
+    ];
+    for (let i = 1; i <= 15; i++) messages.push({ ...said(`a-${i}`, 'assistant', `Update ${i}.`, 2 + i), runId: 'run:2' });
+    const runs: Run[] = [
+      { id: 'run:1', status: 'completed', startedAt: at(20), completedAt: at(21), userMessageId: 'u-first' },
+      { id: 'run:2', status: 'completed', startedAt: at(1.5), completedAt: at(19), userMessageId: 'u-second' },
+    ];
+    const own = ownHistory();
+    own.hold(listed('short-page', 'Legacy split'), messages, runs);
+    const d = await dusk(null, database(), own.config);
+    d.store.recordDispatchedReply(
+      'short-page', 'card-1', (await import('../collectors/t3.js')).hashReplyText('resume'), at(0.8), null
+    );
+    const page1 = await read(d, 'short-page', undefined, 16);
+    expect(page1.messages.find((m) => m.id === 'u-first')?.sentByOperator).toBe(true);
+    const page2 = await read(d, 'short-page', page1.messages[0], 16);
+    expect(page2.messages.length).toBeLessThan(16);
+    expect(page2.messages.find((m) => m.id === 'u-second')?.sentByOperator).toBeUndefined();
+  });
+
+  it('leaves an unstarted failed or interrupted queued message at its written time on both local and linked threads', async () => {
+    const messages: Said[] = [
+      { ...said('u0', 'user', 'Start.', 0), runId: 'run:0' },
+      { ...said('u-fail', 'user', 'Queued then failed.', 1), runId: 'run:fail' },
+      { ...said('a-1', 'assistant', 'Agent reply.', 2), runId: 'run:0' },
+    ];
+    const runs: Run[] = [
+      { id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(2.5), userMessageId: 'u0' },
+      { id: 'run:fail', status: 'failed', startedAt: null, completedAt: at(3), userMessageId: 'u-fail' },
+    ];
+    const own = ownHistory();
+    own.hold(listed('unstarted-fail', 'Failed queue'), messages, runs);
+    // Thread without turn items: unstarted failed run must not shift u-fail past a-1 to minute 3.
+    own.change("DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = 'unstarted-fail';");
+    const t3 = await anotherMachine();
+    t3.state.runs.set('unstarted-fail', runs);
+    t3.hold(listed('unstarted-fail', 'Failed queue'), messages);
+    const d = await dusk(t3, database(), own.config);
+    await d.shows('Failed queue');
+    const localPage = await read(d, 'unstarted-fail', undefined, 10);
+    expect(localPage.messages.map((m) => [m.id, m.createdAt])).toEqual([
+      ['u0', at(0)],
+      ['u-fail', at(1)],
+      ['a-1', at(2)],
+    ]);
+    const linkedPage = await read(d, '@studio/unstarted-fail', undefined, 10);
+    expect(linkedPage.messages.map((m) => [m.id, m.createdAt])).toEqual([
+      ['u0', at(0)],
+      ['u-fail', at(1)],
+      ['a-1', at(2)],
+    ]);
   });
 
   it('is on a card that is up to date while its history reader works, whether the link is there or not', async () => {

@@ -55,17 +55,27 @@ const writer = (id: string, { createdBy = null, scheduledTaskId, senderThreadId,
  * begun with. T3 names the latter each time, also when it was written long before the newest part.
  */
 function newestLines({ messages, runs }: Projection): { said: ThreadMessageItem[]; waiting: ThreadMessageItem[] } {
+  const runsById = new Map<string, Projection['runs'][number]>();
+  const runsByUserMsgId = new Map<string, Projection['runs'][number]>();
+  for (const r of runs) {
+    if (!runsById.has(r.id)) runsById.set(r.id, r);
+    if (r.userMessageId && !runsByUserMsgId.has(r.userMessageId)) runsByUserMsgId.set(r.userMessageId, r);
+  }
   const lines = messages.flatMap((message) => {
     const { id, role, runId } = message;
     const text = message.text.trim();
     // A message that was sent into a run that worked belongs to that run, also when it had waited for one of its own.
-    const run = runs.find((r) => (runId ? r.id === runId : r.userMessageId === id));
+    const own = role === 'user' ? runsByUserMsgId.get(id) : undefined;
+    const run = (runId ? runsById.get(runId) : undefined) ?? own;
     if (!text || run?.status === 'rolled_back' || (role === 'user' && gone(run?.status) && !run?.startedAt)) return [];
     const written = message.createdAt ?? message.updatedAt;
     // The end of the one it had waited for is when it was sent; if the working run took it first, fall back to that run.
-    const own = runs.find((r) => r.userMessageId === id);
+    // An unstarted failed or interrupted run did not hand the message to an agent at its end time.
+    const ownBegun = own
+      ? own.startedAt ?? (own.status === 'failed' || own.status === 'interrupted' ? written : own.completedAt)
+      : null;
     const begun = role === 'user' && (own || run)
-      ? own?.startedAt ?? own?.completedAt ?? (run && run !== own && run.status !== 'queued' ? run.startedAt ?? run.completedAt ?? written : null)
+      ? ownBegun ?? (run && run !== own && run.status !== 'queued' ? run.startedAt ?? run.completedAt ?? written : null)
       : written;
     return [{
       waits: !begun,
