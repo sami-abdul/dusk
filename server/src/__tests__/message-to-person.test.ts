@@ -316,7 +316,7 @@ describe('syncBroughtDrafts, findDraftForMessage, and attachMessageLinks', () =>
     // Running again is idempotent.
     syncBroughtDrafts(store, [cardNoVia], [nora]);
 
-    const expectedId = readDraftId('thread-quotes', msg);
+    const expectedId = readDraftId('thread-quotes', cardNoVia.askMessageId, msg);
     expect(expectedId.startsWith(READ_DRAFT_PREFIX)).toBe(true);
     const drafts = store.threadDrafts('thread-quotes');
     expect(drafts).toHaveLength(1);
@@ -344,9 +344,26 @@ describe('syncBroughtDrafts, findDraftForMessage, and attachMessageLinks', () =>
     syncBroughtDrafts(store, [], [nora]);
     expect(store.getCommsById(expectedId)?.state).toBe('archived');
 
-    // Never resurrects a draft_read_ row that the operator already archived while the card stays open.
+    // Finding 1: if the reading returns on the same ask after temporary system retirement, revive to pending_review.
+    syncBroughtDrafts(store, [cardNoVia], [nora]);
+    expect(store.getCommsById(expectedId)?.state).toBe('pending_review');
+
+    // An operator archive in Comms stays archived across subsequent syncs.
+    store.updateCommsState(expectedId, 'archived');
+    store.markReadDraftArchivedByOperator(expectedId);
     syncBroughtDrafts(store, [cardNoVia], [nora]);
     expect(store.getCommsById(expectedId)?.state).toBe('archived');
+    store.close();
+  });
+
+  it('uses the matched Comms person full name on draft_read_ so Comms groups it under their existing chat', () => {
+    const store = new Store(database());
+    const msg = broughtMsg({ to: 'Nora', via: 'WhatsApp' });
+    const card = makeCard({ items: [cardItem('Send quotes', readAskItem([msg]))] });
+    store.upsertCard(card);
+    syncBroughtDrafts(store, [card], [person({ name: 'Nora Stein' })]);
+    const id = readDraftId('thread-quotes', card.askMessageId, msg);
+    expect(store.getCommsById(id)?.contact).toBe('Nora Stein');
     store.close();
   });
 
@@ -377,7 +394,7 @@ describe('syncBroughtDrafts, findDraftForMessage, and attachMessageLinks', () =>
     const plain = makeCard({ id: 'card-plain', items: [cardItem('Regular question')], askReading: undefined });
     store.upsertCard(card);
     syncBroughtDrafts(store, [card], [person()]);
-    const expectedDraftId = readDraftId('thread-quotes', broughtMsg());
+    const expectedDraftId = readDraftId('thread-quotes', card.askMessageId, broughtMsg());
 
     const plainList = [plain];
     expect(attachMessageLinks(plainList, [person()], (tid) => store.threadDrafts(tid))).toBe(plainList);
@@ -422,6 +439,17 @@ describe('holdsDraft and judgeDraft for draft_read_ drafts', () => {
 
     // A non-draft_read_ draft still requires a **Draft for ...** block.
     expect(holdsDraft({ text: quoteMessage }, { ...readDraft, id: 'draft_t3_regular' })).toBe(false);
+
+    // Zero-width/bidi characters and fenced code block delimiters stripped by wholeText() still verify cleanly.
+    const hiddenCharsMessage = [
+      'Here is the note:',
+      '```text',
+      'Hi Nora,\u200b here are the two\u00ad test quotes for Friday.\ufeff',
+      'Let me know which option works best.',
+      '```',
+    ].join('\n');
+    expect(holdsDraft({ text: hiddenCharsMessage }, readDraft)).toBe(true);
+    expect(judgeDraft(readDraft, { words: { text: hiddenCharsMessage }, live: true }, [])).toEqual({ verdict: 'send' });
   });
 });
 
@@ -442,6 +470,9 @@ describe('card and Comms two-way sync for a plan-read message', () => {
     studio.hold(...makeThread('quotes', 'Quotes for Nora', ['assistant', QUOTE_BODY]));
     const d = await dusk(studio);
     await d.shows('Quotes for Nora');
+    await vi.waitFor(() => expect(d.store.listCards('open').find((c) => c.threadId === '@studio/quotes')).toBeDefined(), {
+      timeout: 5000,
+    });
 
     // Add a live Comms chat with Nora Stein so "Open the chat" resolves.
     d.store.upsertCommsItem({
@@ -629,11 +660,182 @@ describe('card and Comms two-way sync for a plan-read message', () => {
     });
     d.sync.reconcileBroughtDrafts();
 
-    const draftId = readDraftId('local-quotes', msg);
+    const draftId = readDraftId('local-quotes', card.askMessageId, msg);
     expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
 
     const check = await d.call('GET', `/comms/${encodeURIComponent(draftId)}/later-activity`);
     expect(check.status).toBe(200);
     expect(check.body).toEqual({ state: 'clear', laterActivity: null });
+  });
+
+  it('gives a later ask bringing the same earlier quote its own pending draft and lets "I sent it" succeed', async () => {
+    const { d, studio, card, draftId, msg } = await setupLinkedDusk(false);
+    // First ask confirmed -> draftId approved.
+    d.store.updateCommsState(draftId, 'approved');
+
+    // A later ask on the same thread brings the same earlier quote message.
+    const laterCard = makeCard({
+      id: 'card-later-ask',
+      fingerprint: 'fp-later-ask',
+      threadId: card.threadId,
+      threadLink: card.threadLink,
+      askMessageId: 'quotes-2',
+      askCreatedAt: at(25),
+      items: [cardItem('Nora still needs the quotes.', readAskItem([msg]))],
+      metadata: card.metadata,
+    });
+    d.store.upsertCard(laterCard);
+    const origGet = d.store.getCardById.bind(d.store);
+    vi.spyOn(d.store, 'getCardById').mockImplementation((cardId: string) => {
+      const found = origGet(cardId);
+      return found && cardId === laterCard.id ? { ...found, askReading: READING } : found;
+    });
+    d.sync.reconcileBroughtDrafts();
+
+    const secondDraftId = readDraftId(laterCard.threadId!, 'quotes-2', msg);
+    expect(secondDraftId).not.toBe(draftId);
+    expect(d.store.getCommsById(secondDraftId)?.state).toBe('pending_review');
+
+    const res = await d.call('POST', `/cards/${encodeURIComponent(laterCard.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'offered', offered: 0, reading: READING.id, expectedPriorAnsweredAt: null }],
+      clientRequestId: randomUUID(),
+      expectedAskMessageId: 'quotes-2',
+    });
+    expect(res).toMatchObject({ status: 200 });
+    expect(studio.state.answers).toHaveLength(1);
+    expect(d.store.getCommsById(secondDraftId)?.state).toBe('approved');
+  });
+
+  it('closes a paired outbound_draft card when a decision card confirms their shared DRAFT_BLOCK draft, and keeps it open when the decision card closes by hand', async () => {
+    const studio = await anotherMachine();
+    const draftText = 'Hi Nora, here are the two test quotes for Friday.';
+    const m1Body = `Here is the note:\n\n**Draft for Nora Stein, WhatsApp**\n\n${draftText}\n\nNEEDS YOU\nNeeds operator: Send the draft to Nora.\nDefault: wait`;
+    studio.hold(...makeThread('shared-draft', 'Shared draft', ['assistant', m1Body]));
+    const d = await dusk(studio);
+    await d.shows('Shared draft');
+    await vi.waitFor(
+      () => {
+        expect(d.store.threadDrafts('@studio/shared-draft').find((one) => one.state === 'pending_review')).toBeDefined();
+        expect(d.store.listCards('open').find((c) => c.threadId === '@studio/shared-draft')).toBeDefined();
+      },
+      { timeout: 5000 }
+    );
+
+    const blockDraft = d.store.threadDrafts('@studio/shared-draft').find((one) => one.state === 'pending_review')!;
+    const pairedDraftCard = d.store.listCards('open').find((c) => c.threadId === '@studio/shared-draft')!;
+    expect(pairedDraftCard.kind).toBe('outbound_draft');
+
+    // A later decision card in the same thread brings the m1 draft's message.
+    const msg = broughtMsg({ messageId: blockDraft.sourceMessageId!, text: draftText });
+    const decisionCard = makeCard({
+      id: 'card-decision-brings-m1',
+      fingerprint: 'fp-decision-brings-m1',
+      kind: 'decision',
+      workspace: pairedDraftCard.workspace,
+      threadId: pairedDraftCard.threadId,
+      threadLink: pairedDraftCard.threadLink,
+      askMessageId: 'shared-draft-2',
+      askCreatedAt: at(20),
+      items: [cardItem('Nora still needs the quotes.', readAskItem([msg]))],
+      metadata: pairedDraftCard.metadata,
+    });
+    d.store.upsertCard(decisionCard);
+    const origGet = d.store.getCardById.bind(d.store);
+    vi.spyOn(d.store, 'getCardById').mockImplementation((cardId: string) => {
+      const found = origGet(cardId);
+      return found && cardId === decisionCard.id ? { ...found, askReading: READING } : found;
+    });
+    d.sync.reconcileBroughtDrafts();
+    // Should reuse blockDraft instead of creating a duplicate draft_read_ row.
+    expect(d.store.threadDrafts('@studio/shared-draft')).toHaveLength(1);
+
+    // Manually closing the decision card must NOT archive the shared DRAFT_BLOCK draft while pairedDraftCard is open.
+    const closeDecision = await d.call('POST', `/cards/${encodeURIComponent(decisionCard.id)}/status`, { status: 'done' });
+    expect(closeDecision.status).toBe(200);
+    expect(d.store.getCommsById(blockDraft.id)?.state).toBe('pending_review');
+    expect(d.store.getCardById(pairedDraftCard.id)?.status).toBe('open');
+
+    // Reopen the decision card, then press "I sent it" -> approves blockDraft AND closes pairedDraftCard too.
+    expect((await d.call('POST', `/cards/${encodeURIComponent(decisionCard.id)}/status`, { status: 'open' })).status).toBe(200);
+    const decide = await d.call('POST', `/cards/${encodeURIComponent(decisionCard.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'offered', offered: 0, reading: READING.id, expectedPriorAnsweredAt: null }],
+      clientRequestId: randomUUID(),
+      expectedAskMessageId: decisionCard.askMessageId,
+    });
+    expect(decide).toMatchObject({ status: 200 });
+    expect(studio.state.answers).toHaveLength(1);
+    expect(d.store.getCommsById(blockDraft.id)?.state).toBe('approved');
+    expect(d.store.getCardById(pairedDraftCard.id)?.status).toBe('done');
+  });
+
+  it('checks all Comms people past the 500-person snapshot cap for ambiguity and isolates reconcileBroughtDrafts errors', async () => {
+    const { d, card } = await setupLinkedDusk(false);
+    // Seed 505 settled conversations plus an older settled "Nora Ali" past the 500-person snapshot cap.
+    d.store.transaction(() => {
+      for (let i = 0; i < 505; i += 1) {
+        const ts = new Date(Date.parse(at(0)) - (i + 10) * 60_000).toISOString();
+        d.store.upsertCommsItem({
+          id: `chat-filler-${i}`,
+          workspace: 'work',
+          groupId: null,
+          channel: 'WhatsApp',
+          direction: 'inbound',
+          state: 'waiting',
+          contact: `Person ${i} Example`,
+          subject: '',
+          preview: 'Ok',
+          fullText: 'Ok',
+          sourceFile: null,
+          threadId: null,
+          threadLink: null,
+          createdAt: ts,
+          updatedAt: ts,
+          lastActivityAt: ts,
+          lastInboundAt: ts,
+        });
+      }
+      const oldTs = new Date(Date.parse(at(0)) - 10_000 * 60_000).toISOString();
+      d.store.upsertCommsItem({
+        id: 'chat-nora-ali-old',
+        workspace: 'work',
+        groupId: null,
+        channel: 'WhatsApp',
+        direction: 'inbound',
+        state: 'waiting',
+        contact: 'Nora Ali',
+        subject: '',
+        preview: 'Thanks!',
+        fullText: 'Thanks!',
+        sourceFile: null,
+        threadId: null,
+        threadLink: null,
+        createdAt: oldTs,
+        updatedAt: oldTs,
+        lastActivityAt: oldTs,
+        lastInboundAt: oldTs,
+      });
+    });
+
+    // Update the card's brought message to ambiguous first name "Nora" with no channel hint.
+    const ambiguousMsg = broughtMsg({ to: 'Nora', via: null, messageId: 'quotes-1' });
+    const storedCard = d.store.getCardById(card.id)!;
+    d.store.upsertCard({
+      ...storedCard,
+      items: [{ ...storedCard.items[0]!, reading: readAskItem([ambiguousMsg]) }],
+    });
+
+    const snap = (await d.call('GET', '/snapshot')).body;
+    // Snapshot people list is capped so Nora Ali is omitted from snapshot.people, yet commsId must still stay null.
+    expect((snap.people as CommsPerson[]).some((p) => p.name === 'Nora Ali')).toBe(false);
+    const snapCard = (snap.cards as InboxCard[]).find((c) => c.id === card.id)!;
+    expect(snapCard.items[0]!.reading!.brings[0]!.commsId).toBeNull();
+
+    // Finding 7: reconcileBroughtDrafts never throws if SQLite is briefly unavailable.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(d.store, 'listCards').mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    expect(() => d.sync.reconcileBroughtDrafts()).not.toThrow();
+    expect(warn).toHaveBeenCalled();
   });
 });

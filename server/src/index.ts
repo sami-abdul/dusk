@@ -3640,12 +3640,19 @@ export async function createApp(opts?: {
       const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card) &&
         sameOwnDefaults(freshCard.items, card.items, defaultsTaken) ? progressFor(freshCard) : null;
       const stillSameAsk = progress?.ok === true;
+      const closedBySharedDraft = new Set<string>();
       const approveSentBroughtDrafts = () => {
         for (const draft of sentBroughtDrafts) {
           const latest = store.getCommsById(draft.id);
           if (latest && latest.direction === 'outbound_draft' && latest.state !== 'approved') {
             store.releaseDraft(latest.id);
+            store.clearReadDraftArchivedByOperator(latest.id);
             store.updateCommsState(latest.id, 'approved');
+            for (const pairedId of store.findPairedOutboundDraftCardIds(latest)) closedBySharedDraft.add(pairedId);
+            store.closeDraftCards(latest, note, { resolvedAt: sentAt });
+            for (const otherId of store.settleBroughtDraftOnCards(latest, 'approved_sent', note, { resolvedAt: sentAt })) {
+              closedBySharedDraft.add(otherId);
+            }
           }
         }
       };
@@ -3667,8 +3674,16 @@ export async function createApp(opts?: {
           store.reconcileWorkstreamsFromOpenCards();
         });
       } else {
-        if (composed.allResolved) draftAnswered(card, sentAt);
-        approveSentBroughtDrafts();
+        store.transaction(() => {
+          if (composed.allResolved) draftAnswered(card, sentAt);
+          approveSentBroughtDrafts();
+        });
+      }
+      for (const otherId of closedBySharedDraft) {
+        if (otherId === card.id) continue;
+        const other = store.getCardById(otherId);
+        const otherSource = other?.status === 'done' ? linkedSource(other) : null;
+        if (otherSource) environments.answered(otherSource);
       }
       answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index));
       if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
@@ -5740,7 +5755,13 @@ export async function createApp(opts?: {
             else if (item.linkedReply?.outgoing?.state === 'unsure') {
               store.replaceOutgoingReply(item.id, item.linkedReply.outgoing, { ...item.linkedReply.outgoing, text: '', state: 'sent' });
             }
-          } else store.updateCommsState(item.id, nextState);
+          } else {
+            store.updateCommsState(item.id, nextState);
+            if (isDraft) {
+              if (body.action === 'archive') store.markReadDraftArchivedByOperator(item.id);
+              else if (body.action === 'approved_sent') store.clearReadDraftArchivedByOperator(item.id);
+            }
+          }
           if (body.action === 'approved_sent') {
             store.closeDraftCards(item, confirmedNote, { resolvedAt: sentAt });
             settledBroughtCardIds = store.settleBroughtDraftOnCards(item, 'approved_sent', confirmedNote, { resolvedAt: sentAt });

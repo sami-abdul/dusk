@@ -408,12 +408,16 @@ export class SyncEngine {
 
   /** Keeps plan-read message drafts in Comms in sync with open and snoozed cards. */
   reconcileBroughtDrafts(): void {
-    syncBroughtDrafts(
-      this.store,
-      [...this.store.listCards('open'), ...this.store.listCards('snoozed')],
-      () => this.people.list(new Set()),
-      (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined)
-    );
+    try {
+      syncBroughtDrafts(
+        this.store,
+        [...this.store.listCards('open'), ...this.store.listCards('snoozed')],
+        () => this.people.all(new Set()),
+        (itemId) => contactEmailOfItem(this.store.getCommsById(itemId) ?? undefined)
+      );
+    } catch (err) {
+      console.warn('[sync] reconcileBroughtDrafts failed:', err);
+    }
   }
 
   /** A plan has read what the agent asks on this card, or none can. An alert that waited for that goes out now. */
@@ -2641,7 +2645,7 @@ export class SyncEngine {
     const commsById = new Map(baseState.comms.map((item) => [item.id, item]));
     const linkedCards = attachMessageLinks(
       baseState.cards,
-      baseState.people ?? [],
+      () => this.people.all(hidden),
       (threadId) => this.store.threadDrafts(threadId),
       (itemId) => contactEmailOfItem(commsById.get(itemId) ?? this.store.getCommsById(itemId) ?? undefined)
     );

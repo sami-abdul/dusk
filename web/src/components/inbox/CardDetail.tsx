@@ -443,16 +443,25 @@ export function CardDetail({
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
   };
-  const isDraftCard = card.kind === 'outbound_draft' && !hasBroughtMessage(card);
+  const broughtOnCard = hasBroughtMessage(card);
+  const isDraftCard = card.kind === 'outbound_draft' && !broughtOnCard;
   /**
    * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
-   * machine's card, those of a message with several, and one that is cut off. Null for the one draft of any other card,
-   * which has a bubble and a bar.
+   * machine's card, those of a message with several, one that is cut off, or any remaining drafts of a card whose reading
+   * brings only some of them. Null for the one draft of any other card, which has a bubble and a bar.
    */
   const listed = useMemo(
-    () => (isDraftCard && (source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft))
-      ? (open ? draftsOfCard(card, snapshot.comms) : []) : null),
-    [isDraftCard, source, open, card, originalDraft, snapshot.comms]
+    () => {
+      if (card.kind !== 'outbound_draft') return null;
+      if (broughtOnCard) {
+        const remaining = open ? draftsOfCard(card, snapshot.comms) : [];
+        return remaining.length > 0 ? remaining : null;
+      }
+      return source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft)
+        ? (open ? draftsOfCard(card, snapshot.comms) : [])
+        : null;
+    },
+    [broughtOnCard, source, open, card, originalDraft, snapshot.comms]
   );
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
@@ -893,12 +902,12 @@ export function CardDetail({
       className="self-start"
     />
   );
-  const draftBar = open && isDraftCard && (listed ? listed.length > 0 && (
+  const draftBar = open && (listed ? listed.length > 0 && (
     <div className="flex flex-col gap-3">
       <CardDrafts card={card} comms={snapshot.comms} people={snapshot.people} offline={!online} replying={onItsWay}
         stamp={snapshot.syncedAt} onSnapshot={onSnapshot} />
     </div>
-  ) : (
+  ) : isDraftCard && (
     <div className="shrink-0">
       <DraftConfirmBar
         key={cardDraftConfirmKey}

@@ -47,13 +47,15 @@ const givenNameOf = (personName: string): string | null => {
   return words[0] ?? null;
 };
 
-/** Deterministic Comms draft ID for a plan-read message to a person. */
+/** Deterministic Comms draft ID for a plan-read message to a person on a specific ask. */
 export function readDraftId(
   threadId: string,
+  askMessageId: string | null | undefined,
   message: Pick<Brought, 'to' | 'via' | 'text' | 'messageId'>
 ): string {
   const key = [
     threadId,
+    askMessageId ?? '',
     message.messageId,
     fold(message.to ?? ''),
     normalizeChannel(message.via?.trim() || 'Other').toLowerCase(),
@@ -203,11 +205,26 @@ const textMatches = (draftText: string, messageText: string): boolean =>
   sameWords(draftText, messageText) || sameStart(draftText, messageText);
 
 /**
+ * Whether an already-approved draft belongs to an earlier ask rather than this newer card asking again.
+ * A draft confirmed before `card.askCreatedAt` on a different ask message must not block or satisfy a later ask.
+ */
+function isApprovedForEarlierAsk(
+  draft: Pick<CommsItem, 'state' | 'sourceMessageId' | 'updatedAt'>,
+  card: Partial<Pick<InboxCard, 'askMessageId' | 'askCreatedAt'>>
+): boolean {
+  if (draft.state !== 'approved') return false;
+  if (card.askMessageId && draft.sourceMessageId === card.askMessageId) return false;
+  const approvedMs = Date.parse(draft.updatedAt);
+  const askedMs = Date.parse(card.askCreatedAt ?? '');
+  return Number.isFinite(approvedMs) && Number.isFinite(askedMs) && approvedMs < askedMs;
+}
+
+/**
  * Finds the existing Comms `outbound_draft` row for a plan-read message to a person, if one already exists
- * (either from a `**Draft for ...**` block or an earlier `draft_read_` row).
+ * (either from a `**Draft for ...**` block or an earlier `draft_read_` row for the same ask).
  */
 export function findDraftForMessage(
-  card: Pick<InboxCard, 'threadId'>,
+  card: Pick<InboxCard, 'threadId'> & Partial<Pick<InboxCard, 'askMessageId' | 'askCreatedAt'>>,
   message: Pick<Brought, 'to' | 'via' | 'text' | 'messageId'>,
   drafts: readonly CommsItem[]
 ): CommsItem | null {
@@ -215,23 +232,27 @@ export function findDraftForMessage(
   const threadDrafts = drafts.filter((d) => d.direction === 'outbound_draft' && d.threadId === card.threadId);
   if (threadDrafts.length === 0) return null;
 
-  // Prefer a real DRAFT_BLOCK draft from the same message first so it always wins over a generated draft_read_ row.
+  // Prefer a real DRAFT_BLOCK draft from the same message first so it always wins over a generated draft_read_ row,
+  // unless it was already confirmed for an earlier ask before this card was asked.
   const sameMessage = threadDrafts.filter((d) => d.sourceMessageId === message.messageId);
   const byBlock = sameMessage.find(
-    (d) => !d.id.startsWith(READ_DRAFT_PREFIX) && textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to)
+    (d) =>
+      !d.id.startsWith(READ_DRAFT_PREFIX) &&
+      !isApprovedForEarlierAsk(d, card) &&
+      textMatches(d.fullText, message.text) &&
+      contactCompatible(d.contact, message.to)
   );
   if (byBlock) return byBlock;
 
-  const exactId = readDraftId(card.threadId, message);
+  const exactId = readDraftId(card.threadId, card.askMessageId ?? null, message);
   const byId = threadDrafts.find((d) => d.id === exactId);
   if (byId) return byId;
 
-  const legacy = threadDrafts.filter((d) => !d.sourceMessageId);
-  const byLegacy = legacy.find((d) => textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to));
-  if (byLegacy) return byLegacy;
-
+  const legacy = threadDrafts.filter((d) => !d.id.startsWith(READ_DRAFT_PREFIX) && !d.sourceMessageId);
   return (
-    sameMessage.find((d) => textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to)) ?? null
+    legacy.find(
+      (d) => !isApprovedForEarlierAsk(d, card) && textMatches(d.fullText, message.text) && contactCompatible(d.contact, message.to)
+    ) ?? null
   );
 }
 
@@ -240,7 +261,7 @@ export function findDraftForMessage(
  * Resolves existing drafts from `draftsForThread` when `brought.draftId` is not yet attached.
  */
 export function broughtDraftIdsForCard(
-  card: Pick<InboxCard, 'threadId' | 'askMessageId' | 'items' | 'metadata'>,
+  card: Pick<InboxCard, 'threadId' | 'askMessageId' | 'items' | 'metadata'> & Partial<Pick<InboxCard, 'askCreatedAt'>>,
   draftsForThread?: (threadId: string) => readonly CommsItem[]
 ): string[] {
   if (!card.threadId || !card.items?.length) return [];
@@ -306,16 +327,27 @@ export function syncBroughtDrafts(
         if (brought.what !== 'message' || !brought.text.trim()) continue;
         const existing = findDraftForMessage(card, brought, threadDraftsOf(card.threadId));
         if (existing) {
-          if (existing.id.startsWith(READ_DRAFT_PREFIX)) activeReadDraftIds.add(existing.id);
+          if (existing.id.startsWith(READ_DRAFT_PREFIX)) {
+            if (existing.state === 'archived' && !store.isReadDraftArchivedByOperator(existing.id)) {
+              store.updateCommsState(existing.id, 'pending_review');
+              existing.state = 'pending_review';
+            }
+            activeReadDraftIds.add(existing.id);
+          }
           continue;
         }
-        const id = readDraftId(card.threadId, brought);
+        const id = readDraftId(card.threadId, card.askMessageId ?? null, brought);
         const chat = findCommsForMessage(brought.to, brought.via, getPeople(), {
           workspace: card.workspace,
           groupId: card.groupId ?? null,
           contactEmailOf,
         });
-        const contact = brought.to?.trim() || chat?.person.name || 'Recipient';
+        const chatEmail = chat ? contactEmailOf?.(chat.commsId) ?? null : null;
+        const contact = chat
+          ? !commsFullName(chat.person.name) && chatEmail && !emailAddressIn(chat.person.name)
+            ? `${chat.person.name} <${chatEmail}>`
+            : chat.person.name
+          : brought.to?.trim() || 'Recipient';
         const channel = normalizeChannel(brought.via?.trim() || chat?.conversation.channel || 'Other');
         const createdAt = brought.writtenAt ?? card.askCreatedAt;
         const draft: CommsItem = {
@@ -352,11 +384,16 @@ export function syncBroughtDrafts(
  */
 export function attachMessageLinks(
   cards: readonly InboxCard[],
-  people: readonly CommsPerson[],
+  peopleOrGetter: readonly CommsPerson[] | (() => readonly CommsPerson[]),
   draftsForThread: (threadId: string) => readonly CommsItem[],
   contactEmailOf?: (itemId: string) => string | null
 ): readonly InboxCard[] {
   const draftsByThread = new Map<string, readonly CommsItem[]>();
+  let cachedPeople: readonly CommsPerson[] | null = typeof peopleOrGetter === 'function' ? null : peopleOrGetter;
+  const getPeople = (): readonly CommsPerson[] => {
+    if (!cachedPeople) cachedPeople = (peopleOrGetter as () => readonly CommsPerson[])();
+    return cachedPeople;
+  };
   const getDrafts = (threadId: string): readonly CommsItem[] => {
     let list = draftsByThread.get(threadId);
     if (!list) {
@@ -380,7 +417,7 @@ export function attachMessageLinks(
         if (brought.what !== 'message') return brought;
         const commsId = brought.commsId !== undefined
           ? brought.commsId
-          : findCommsForMessage(brought.to, brought.via, people, scope)?.commsId ?? null;
+          : findCommsForMessage(brought.to, brought.via, getPeople(), scope)?.commsId ?? null;
         const draftId = brought.draftId !== undefined
           ? brought.draftId
           : card.threadId

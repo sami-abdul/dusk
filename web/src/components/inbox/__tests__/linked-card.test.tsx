@@ -286,6 +286,17 @@ describe('the card of a paired machine', () => {
       const html = page(card, [readDraft]);
       expect(html).toContain('data-decision-panel');
       expect(html).not.toMatch(/data-draft-editor|data-draft-confirm/);
+
+      // When a multi-draft outbound_draft card brings only the first draft in its reading, the second still renders its confirm box.
+      const secondDraft = draftItem({ id: 'draft_omar_other', contact: 'Omar Lindt', threadId: '@studio/colours', text: 'Hi Omar, shipping is booked.' });
+      const multiCard = {
+        ...card,
+        metadata: { ...card.metadata, draftId: readDraft.id, draftIds: [readDraft.id, secondDraft.id] },
+      };
+      const multiHtml = page(multiCard, [readDraft, secondDraft]);
+      expect(multiHtml).toContain('data-decision-panel');
+      expect(multiHtml).toContain('Hi Omar, shipping is booked.');
+      expect(fields(multiHtml)).toEqual(['Hi Omar, shipping is booked.']);
     });
 
     it('has what Comms has for it, beside the box for an answer', () => {

@@ -353,7 +353,15 @@ interface MessageWords {
 const draftsOf = ({ text, drafts }: MessageWords): readonly DraftBlock[] => drafts ?? draftsIn(text);
 
 const withoutQuotes = (text: string): string =>
-  text.replace(/\r\n/g, '\n').split('\n').map((line) => line.replace(/^\s*(?:>\s*)+/, '')).join('\n').trim().replace(/\s+/g, ' ');
+  text
+    .replace(/[\u00ad\u200b\u202a-\u202e\u2060-\u2069\ufeff]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((line) => !/^\s*(?:`{3,}|~{3,})\w*\s*$/.test(line))
+    .map((line) => line.replace(/^\s*(?:>\s*)+/, ''))
+    .join('\n')
+    .trim()
+    .replace(/\s+/g, ' ');
 
 /** Whether a message's text (including Markdown quote blocks) still holds these words verbatim. */
 const holdsPlainText = (messageText: string, draftText: string): boolean => {
