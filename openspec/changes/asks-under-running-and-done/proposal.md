@@ -14,7 +14,7 @@ Of a thread on this computer the inbox shows up to ten questions, and of more th
 - With the update the newest question of each thread shows, if nobody answered it since, and the old ones go.
 - A real `Needs operator:` line counts under every state word. "none" and its like stay no question. "nothing new" closes no question, and is one only when the agent stops with it while nothing else waits.
 - What an agent asks while it goes on, or as a wish at the end of its work, has one card beside the question. A newer question that the agent stops for takes its place too.
-- Under `RUNNING` the card has normal priority and no phone alert, except for a sign-in or a grant. Under `DONE` it has low priority and never an alert.
+- Under `RUNNING` the card has normal priority and no phone alert as it comes, except for a sign-in or a grant. Under `DONE` it has low priority and no such alert at all. What names a day alerts on that day.
 - An agent that reports every hour fills no inbox. Everything its last message asked under `RUNNING` or `DONE` stands on that one card. The next message with such a line replaces it: what it asks again stays on the same card, with its snooze and the words typed there, and what it leaves out closes.
 - What the person answered or put away does not come back with the next report.
 - The day that a plan read for a question stays with it from report to report, until the plan has read the newer one.

@@ -92,6 +92,66 @@ describe('an ask for a later day', () => {
     expect([await look(), await look(`${TUESDAY}T23:00:00Z`), await look('2026-12-30T10:00:00Z')]).toEqual([[], [], []]);
   });
 
+  describe('from an agent that goes on or is done', () => {
+    const [LIST, COLOUR, SIGN_IN] = ['Approve the price list', 'Pick a colour', 'Sign in to the Copper account'];
+    const NOON = `${TUESDAY}T12:00:00Z`;
+    const DUE = [`New site: ${LIST}: Needed today. ${LIST}`];
+    const asks = (closingState: string, items: [string, Needed | null][], over: Partial<InboxCard> = {}) => ask('a', [], {
+      threadTitle: 'New site', title: `New site: ${items[0][0]}`, summary: items[0][0], items: items.map(([words, needed]) => itemOf(needed, { ask: words })),
+      ...(closingState === 'DONE' ? { priority: 'low', basePriority: 'low' } : {}), metadata: { closingState }, ...over,
+    });
+
+    it.each(['RUNNING', 'DONE'])('is silent as it comes and alerts on its day, once, under %s', async (state) => {
+      asks(state, [[LIST, on(TUESDAY)]]);
+      expect([await look(), await look('2026-12-28T12:00:00Z')]).toEqual([[], []]);
+      expect(await look(NOON)).toEqual(DUE);
+      startAgain();
+      expect([await look(), await look(`${TUESDAY}T20:00:00Z`), await look('2026-12-30T12:00:00Z')]).toEqual([[], [], []]);
+    });
+
+    it.each(['RUNNING', 'DONE'])('names what has come to its day under %s, and not what has none beside it', async (state) => {
+      asks(state, [[COLOUR, null], ['Print the list', on('2026-12-30')], [LIST, on(TUESDAY)]]);
+      expect([await look(), await look(NOON), await look('2026-12-30T12:00:00Z')]).toEqual([[], DUE, []]);
+    });
+
+    it('is silent when it comes on its day', async () => {
+      vi.setSystemTime(new Date(NOON));
+      asks('RUNNING', [[LIST, on(TUESDAY)]]);
+      expect([await look(), await look(`${TUESDAY}T20:00:00Z`)]).toEqual([[], []]);
+    });
+
+    it.each<[string, string[], string[]]>([['RUNNING', [`New site: ${SIGN_IN}: ${SIGN_IN}`], []], ['DONE', [], DUE]])(
+      'alerts for a sign-in beside it under %s as any card does that asks for now and for later', async (state, first, then) => {
+        asks(state, [[LIST, on(TUESDAY)], [SIGN_IN, null]], { kind: 'auth_grant' });
+        expect([await look(), await look(NOON)]).toEqual([first, then]);
+      });
+
+    it('says nothing of what has its answer', async () => {
+      const [asked, answeredAt] = [itemOf(on(TUESDAY), { ask: LIST }), new Date().toISOString()];
+      asks('RUNNING', [[LIST, on(TUESDAY)], [COLOUR, null]], { metadata: { closingState: 'RUNNING', answeredDecisions: { askMessageId: 'message-a', revisions: { 0: answeredAt },
+        items: { 0: { choice: 'override', text: 'yes', answeredAt, itemHash: hashDecisionItem(asked), itemNumber: 1 } } } } });
+      expect([await look(), await look(NOON)]).toEqual([[], []]);
+    });
+
+    it('says nothing of a day that was over when an update found it, and alerts for a later one', async () => {
+      const [askCreatedAt, updatedAt] = [new Date(FRIDAY).toISOString(), `${TUESDAY}T10:00:00.000Z`];
+      store.setMeta('before_more_finds', JSON.stringify({ lookedAt: updatedAt, untold: [] }));
+      vi.setSystemTime(new Date(updatedAt));
+      startAgain();
+      for (const [id, day] of [['a', TUESDAY], ['b', '2026-12-30']]) {
+        store.upsertCard(cardOf(id, [on(day)], { askCreatedAt, threadTitle: 'New site', metadata: { closingState: 'RUNNING' } }));
+      }
+      expect([await look(), await look(NOON), await look('2026-12-30T12:00:00Z')]).toEqual([[], [], ['New site: Pick a date: Needed today. Pick a date']]);
+    });
+
+    it.each<[string, string[], boolean]>([['the person', [], true], ['a rule', ['rule-1'], false]])(
+      'stays silent on its day when %s gave it a low priority', async (_who, rules, isByHand) => {
+        asks('DONE', [[LIST, on(TUESDAY)]]);
+        store.updateCardPriorityAndScore('a', 'low', 10, rules, isByHand);
+        expect([await look(), await look(NOON)]).toEqual([[], []]);
+      });
+  });
+
   it.each(['done', 'hidden', 'snoozed'] as const)('says nothing on its day once it is %s', async (status) => {
     ask('a', [on(TUESDAY)]);
     await look();

@@ -1,5 +1,6 @@
-import type { QuietHoursConfig } from '@dusk/shared/types';
-import { whenCardNeeded } from '@dusk/shared/when-needed';
+import type { NeedsOperatorItem, QuietHoursConfig } from '@dusk/shared/types';
+import { compareItemWhen, remainingItemsOf, whenCardNeeded, whenItemNeeded } from '@dusk/shared/when-needed';
+import { isSignIn } from '../collectors/closing-card.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
 import { momentOf, personTimeZone } from '../person-time.js';
 import type { InboxCard } from '../types.js';
@@ -25,9 +26,33 @@ export interface AskDay {
   isLate: boolean;
 }
 
+/** Whether the agent of a card did not stop for it: it goes on, or is done. */
+export const goesOn = ({ metadata }: Pick<InboxCard, 'metadata'>): boolean => metadata?.closingState === 'RUNNING' || metadata?.closingState === 'DONE';
+
+/**
+ * A card as the alert on its day goes by it. What an agent asks while it goes on or when it is done is silent as it comes, so there
+ * only what names a day counts, the first of it first, and the sign-in that an agent waits for beside its work.
+ */
+export function askedForItsDay(card: InboxCard, now: number): InboxCard {
+  if (!goesOn(card)) return card;
+  const dayOf = (item: NeedsOperatorItem) => {
+    const when = whenItemNeeded(item, now, personTimeZone() ?? undefined);
+    return when?.isNow ? null : when;
+  };
+  const left = remainingItemsOf(card);
+  const dated = left.flatMap((item) => {
+    const when = dayOf(item);
+    return when ? [{ item, when }] : [];
+  });
+  if (!dated.length) return card;
+  const waitsNow = card.metadata.closingState === 'RUNNING' ? left.filter((item) => !dayOf(item) && isSignIn(item)) : [];
+  const { answeredDecisions: _answered, ...metadata } = card.metadata;
+  return { ...card, metadata, items: [...dated.sort((a, b) => compareItemWhen(a.when, b.when)).map(({ item }) => item), ...waitsNow] };
+}
+
 /** Null for a card that names no day, or that asks for now. */
 export function askDay(card: InboxCard, now: number, quietHours: QuietHoursConfig): AskDay | null {
-  const { heading, item, asksNow } = whenCardNeeded(card, now, personTimeZone() ?? undefined);
+  const { heading, item, asksNow } = whenCardNeeded(askedForItsDay(card, now), now, personTimeZone() ?? undefined);
   if (!item || item.isNow) return null;
   const { atMs, day, is } = item;
   if (is === 'from' && atMs !== null) return { names: new Date(atMs).toISOString(), alertsAt: atMs, waits: atMs > now && !asksNow, isLate: false };

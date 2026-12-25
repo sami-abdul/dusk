@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Tier-1 Filtered Web Push Notifications
-The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, the alert SHALL name that one, and an ask under `DONE` SHALL never alert. An ask that an earlier version had read past without a card, or had put away because its thread had more than ten, SHALL NOT alert after the update. One of a linked machine that was away until the update SHALL alert when an earlier version would have shown it.
+The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert as it comes only when it is a sign-in or a grant, and the alert SHALL name that one. An ask under `DONE` SHALL NOT alert as it comes. One that names a day SHALL alert on that day like any other, and the alert SHALL name it alone when others beside it name no day. An ask that an earlier version had read past without a card, or had put away because its thread had more than ten, SHALL NOT alert after the update. One of a linked machine that was away until the update SHALL alert when an earlier version would have shown it.
 
 #### Scenario: Routine turn completion emits no push notification
 - **WHEN** a T3 thread completes a run with status `DONE` or `RUNNING` and no unresolved human blocker
@@ -14,6 +14,10 @@ The system SHALL manage local VAPID Web Push subscriptions and send push notific
 #### Scenario: A sign-in while the agent goes on
 - **WHEN** an agent closes with `RUNNING`, asks which of two names to take, and below that asks the person to sign in somewhere
 - **THEN** the card alerts once and the alert speaks of the sign-in, and the same request in the next report does not alert again
+
+#### Scenario: What a report needs on a later day
+- **WHEN** an agent closes with `RUNNING` on Friday, asks for a colour, and below that for the price list by Tuesday
+- **THEN** nothing alerts on Friday or with the reports after it, and one alert on Tuesday at 09:00 names the price list
 
 #### Scenario: A question gets urgent
 - **WHEN** an agent asks something under `RUNNING` and later asks the same under `NEEDS YOU`

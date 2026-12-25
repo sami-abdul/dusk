@@ -45,3 +45,4 @@
 - [x] 5.11 Together with the reading of the person's words: what waits for another day stays, an answered point stays on the card until the agent has the answer, and lines with numbers reach a report
 - [x] 5.12 A question that an earlier version left out is asked, a day or an answer stays with its own question, and an open card stays beside an older one with the same words
 - [x] 5.13 What a plan read goes on: a card that it closed stays closed, and the day of a point stays from report to report
+- [x] 5.14 What is asked under `RUNNING` or `DONE` alerts on the day it names, and names what has come to its day
