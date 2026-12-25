@@ -792,6 +792,26 @@ describe('what the page shows of it', () => {
     });
   });
 
+  it('comes with an update for what was read before that, without another question', async () => {
+    const box = inbox();
+    const card = await shop(box);
+    await box.says((at) => [COLOURS(at), PAGE(at)]);
+    const { items } = shown(box, card);
+    // As the version before this one left them: it kept the whole reading, and gave the card none of its words.
+    const { asksRead } = box.store;
+    const { marks: _, ...reading } = asksRead.reading('shop', 'message-0')!;
+    asksRead.put(asksRead.get('shop', 'message-0')!, reading);
+    const { askReading: __, ...metadata } = box.now(card).metadata;
+    box.store.updateCardMetadata(card.id, metadata);
+    expect(shown(box, card).items).toMatchObject(TWO);
+    const updated = new AskReader(box.deps);
+    open.push(updated);
+    await box.look(updated);
+    expect(shown(box, card).items).toEqual(items);
+    expect(asks(box, card)).toEqual([COLOUR, 'Can you look at it?']);
+    expect(box.asked).toHaveLength(1);
+  });
+
   it('stays while the message says what was read, and goes with those words', async () => {
     const box = inbox();
     const card = await shop(box);
@@ -816,7 +836,7 @@ describe('what the page shows of it', () => {
     vi.restoreAllMocks();
   });
 
-  it('is waited for on a card that came while Dusk runs, for twenty seconds at most', async () => {
+  it('is waited for on a card that came while the server runs, for twenty seconds at most', async () => {
     const box = inbox();
     box.thread('shop', [ASK]);
     const card = box.file();
