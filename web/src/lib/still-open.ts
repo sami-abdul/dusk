@@ -104,10 +104,13 @@ export function useStaysFor(cardId: string, busy: boolean, detail: RefObject<HTM
 
 const closedBy = ({ status, metadata }: InboxCard) => (status === 'done' ? (metadata.closedByWords as ClosedByWords | undefined) : undefined);
 
+/** Whether a card is done because a plan read what was written, and nobody pressed anything on it. */
+const closedByRead = (card: InboxCard) => closedBy(card) !== undefined || (card.status === 'done' && card.metadata.closedByReading !== undefined);
+
 /** The state as this window shows it. A card that words closed is still open there while somebody is at it. */
 export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSnapshot, atIt = isAtIt): DashboardSnapshot {
   const stays = (card: InboxCard) =>
-    closedBy(card) !== undefined && atIt(card.id) && before?.cards.some(({ id, status }) => id === card.id && status === 'open');
+    closedByRead(card) && atIt(card.id) && before?.cards.some(({ id, status }) => id === card.id && status === 'open');
   if (!now.cards.some(stays)) return now;
   return { ...now, cards: now.cards.map((card) => (stays(card) ? { ...card, status: 'open', resolvedAt: null, resolutionNote: null } : card)) };
 }

@@ -10,6 +10,7 @@ import { asksInT3 } from '@/components/inbox/T3Question';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { cardFace } from '@/lib/card-kinds';
+import { askedOn } from '@/lib/card-request';
 import { keysHere } from '@/lib/keys';
 import { spring } from '@/lib/springs';
 import type { InboxCard } from '@/lib/types';
@@ -50,7 +51,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['J', '↓'], label: 'Next workstream' },
       { keys: ['K', '↑'], label: 'Previous workstream' },
       { keys: ['↵'], label: 'Show what needs you there' },
-      { keys: ['A'], label: 'Answer it, with the keys of a card' },
+      { keys: ['A'], label: 'Answer it, or say what to change' },
       { keys: ['Esc'], label: 'Go back from a question to its row' },
       { keys: ['→', '←'], label: 'Show its tasks, or fold them' },
       { keys: ['C'], label: 'Write what it is about' },
@@ -68,6 +69,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next person' },
       { keys: ['K', '↑'], label: 'Previous person' },
+      { keys: ['E'], label: 'Dismiss from Waiting on you' },
     ],
   },
   {
@@ -76,7 +78,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['1', '…', '9'], label: 'Pick a question, on a card with two or more', needs: 'decide' },
       { keys: ['D'], label: 'Choose the first answer, such as the default', needs: 'decide' },
       { keys: ['O'], label: 'Write your own answer', needs: 'decide' },
-      { keys: ['H'], label: 'Choose Not now', needs: 'decide' },
+      { keys: ['H'], label: 'Not now, and until when', needs: 'decide' },
       { keys: ['⇧D'], label: 'Choose every safe default', needs: 'decide' },
       { keys: ['⌘↵'], label: 'Send the answers', needs: 'decide' },
     ],
@@ -102,10 +104,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
 ];
 
-function offersOf(card: InboxCard): Offer[] {
-  if (card.status !== 'open') return [];
-  if (isHostAlert(card)) return onlyClosesByItself(card) ? [] : ['done'];
-  if (!cardFace(card).agent || answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];
+function offersOf(shown: InboxCard): Offer[] {
+  if (shown.status !== 'open') return [];
+  if (isHostAlert(shown)) return onlyClosesByItself(shown) ? [] : ['done'];
+  const card = askedOn(shown);
+  if (!cardFace(card).box || answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];
   // A question of T3 itself is answered in its form, a sign-in in T3, and there is no reply box.
   if (asksInT3(card) && !parseT3Approval(card.metadata)) return ['done', 'rank'];
   return ['done', 'rank', 'reply', 'compose', ...(listsDecisions(card) ? ['decide' as const] : [])];

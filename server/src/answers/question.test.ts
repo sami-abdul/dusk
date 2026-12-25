@@ -202,6 +202,16 @@ describe('The answer of a plan', () => {
     }
   });
 
+  it('takes a day only from words that name it, and says for any other which words keep the item open', () => {
+    const writtenAt = '2026-12-24T12:00:00.000Z';
+    const read = (words: string, day: string, time = '') =>
+      checked({ ...ask(words), writtenAt }, { asksBack: false, items: [{ number: 2, settled: 'moved', words, day, time }] }).get(2);
+    expect(read('the lease on Tuesday next week at 9', '2026-12-29', '09:00')).toEqual({ settled: 'moved', words: 'the lease on Tuesday next week at 9', day: '2026-12-29', time: '09:00' });
+    for (const [words, day] of [['2. later', '2026-12-25'], ['2. later', '2027-01-02'], ['on Tuesday next week', '2026-12-30']]) {
+      expect([words, read(words, day)]).toEqual([words, { settled: 'no', words, keeps: true }]);
+    }
+  });
+
   it('counts only when it keeps to the numbers that were asked about', () => {
     const question: Pick<AnswerQuestion, 'items'> = ask('blue');
     const read = (items: object[], more: object = {}) => answerValidator(question).safeParse({ items, asks_back: false, ...more });

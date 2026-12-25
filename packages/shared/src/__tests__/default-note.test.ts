@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  agreesToWait, doneAnswerText, doneReplyWord, isPlainQuestion, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords,
+  agreesToWait, doneAnswerText, doneReplyWord, isPlainQuestion, ownDefault, proposedDefaultAction, readDefaultNote, stepAsksForWords, whatComesThen,
 } from '../index.js';
 
 describe('what a default says when it proposes no action', () => {
@@ -227,4 +227,15 @@ describe('a default that names no step, which a person can agree with', () => {
     expect(agreesToWait('wait.', 2)).toBe('Item 2: your default is fine: wait. Leave it so and ask again only when something changes.');
     expect(agreesToWait('none, main is red', null)).toBe('Your default is fine: none, main is red. Leave it so and ask again only when something changes.');
   });
+});
+
+describe('what comes after a step of the person', () => {
+  it.each<[string, string[]]>([
+    ['Read the page and tell me. Then I publish it, and you are done.', ['I publish it, and you are done.']],
+    ['Sign in so I can deploy it.', ['I deploy it.']],
+    ['Open the shop for me to deploy it.\nThat lets us send the letter.', ['I deploy it.', 'I send the letter.']],
+    ['Read the page. After that all customers get it.', ['all customers get it.']],
+    ['Press Publish in the shop, then tell me.', []],
+    ['I need you to sign in. I cannot do that for you, and I asked Dana when I can start.', []],
+  ])('is found in "%s"', (text, then) => expect(whatComesThen(text)).toEqual(then));
 });

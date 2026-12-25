@@ -5,8 +5,9 @@ import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { buildRowModels } from '../logic';
 import { useWaitingRows, type WaitingRows } from '../useWaitingRows';
 
-const hand = vi.hoisted(() => ({ here: false, gone: () => undefined as void }));
+const hand = vi.hoisted(() => ({ here: false, menu: false, gone: () => undefined as void }));
 vi.mock('@/lib/hand', () => ({
+  hasOpenMenu: () => hand.menu,
   watchHand: (_part: unknown, gone: () => void) => {
     hand.gone = gone;
     return { here: () => hand.here, stop() {} };
@@ -26,16 +27,19 @@ const rows = (items: Record<number, object> = {}, needed?: NeedsOperatorItem['ne
 } as unknown as InboxCard);
 
 describe('the rows that the words of the person change', () => {
-  /** Whether the caret stands in the field of one of the rows. */
+  /** Whether the caret stands in the field of one of the rows, or the keyboard is at any of its buttons. */
   let typing = false;
+  let picked = false;
   let waiting: WaitingRows;
   let root: Root;
-  const panel = { current: Object.assign(new EventTarget(), { querySelector: (what: string) => (what === 'textarea:focus' && typing ? {} : null) }) as unknown as HTMLElement };
-  function Panel({ now }: { now: ReturnType<typeof rows> }) {
-    waiting = useWaitingRows('card-1', now, panel);
+  const panel = { current: Object.assign(new EventTarget(), {
+    matches: () => false, querySelector: (what: string) => ((what === 'textarea:focus' && typing) || (what === ':focus-visible' && picked) ? {} : null),
+  }) as unknown as HTMLElement };
+  function Panel({ now, kept }: { now: ReturnType<typeof rows>; kept?: InboxCard['keptBy'] }) {
+    waiting = useWaitingRows('card-1', now, panel, kept);
     return null;
   }
-  const receive = (now: ReturnType<typeof rows>) => act(async () => root.render(createElement(Panel, { now })));
+  const receive = (now: ReturnType<typeof rows>, kept?: InboxCard['keptBy']) => act(async () => root.render(createElement(Panel, { now, kept })));
   const moved = (now: ReturnType<typeof rows>) => waiting.shown(now[1]).moved?.day;
 
   beforeEach(async () => {
@@ -43,7 +47,7 @@ describe('the rows that the words of the person change', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }) }));
     vi.stubGlobal('document', { hasFocus: () => true });
-    typing = hand.here = false;
+    typing = picked = hand.here = hand.menu = false;
     root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
     await receive(rows());
   });
@@ -98,5 +102,51 @@ describe('the rows that the words of the person change', () => {
     await receive(rows());
     expect(moved(rows())).toBeUndefined();
     expect(waiting.moves.size).toBe(0);
+  });
+
+  it('wait for a menu of a row to close, which hangs outside of the panel', async () => {
+    hand.menu = true;
+    const now = rows({ 0: words }, tuesday);
+    await receive(now);
+    expect([[...waiting.settled], moved(now)]).toEqual([[0], undefined]);
+    hand.menu = false;
+    await receive(rows({ 0: words }, tuesday));
+    expect([[...waiting.settled], moved(now)]).toEqual([[], '2026-12-29']);
+  });
+
+  it('know whether somebody is at the questions, and take what a tap leaves behind for nobody', () => {
+    expect(waiting.isThere()).toBe(false);
+    for (const at of [() => (hand.here = true), () => (hand.menu = true), () => (typing = true), () => (picked = true)]) {
+      at();
+      expect(waiting.isThere()).toBe(true);
+      typing = picked = hand.here = hand.menu = false;
+    }
+    // The focus that stays on a button after a tap is not one that shows.
+    expect(waiting.isThere()).toBe(false);
+  });
+
+  it('show the day of a "Not now" with the press on it, also below the pointer', async () => {
+    hand.here = true;
+    const now = rows({}, { ...tuesday, is: 'from', quote: '', messageId: null });
+    await receive(now);
+    expect([moved(now), waiting.moves.size]).toEqual(['2026-12-29', 0]);
+  });
+
+  it('have the line above them that says why the card is still open come and go only once the hand has gone, and go at once after Undo', async () => {
+    const kept = { messageId: 'message-1', quote: 'Move it to Tuesday.' };
+    hand.here = true;
+    await receive(rows(), kept);
+    expect(waiting.kept).toBeUndefined();
+    hand.here = false;
+    await act(async () => hand.gone());
+    expect(waiting.kept).toEqual(kept);
+
+    hand.here = true;
+    await receive(rows());
+    expect(waiting.kept).toEqual(kept);
+    await receive(rows(), kept);
+    waiting.movesNow(null);
+    await receive(rows());
+    expect(waiting.kept).toBeUndefined();
   });
 });

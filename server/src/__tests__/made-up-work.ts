@@ -1,8 +1,9 @@
 import { isOperatorRootThread, STARTING_WORKSPACES } from '../config.js';
 import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../t3-host/work-list.js';
-import type { RuntimeConfig, StateGroup, TrackerPullRequest, WorkspaceDefinition } from '../types.js';
+import type { RuntimeConfig, StateGroup, TrackerPullRequest, WorkspaceDefinition, WorkstreamNeed } from '../types.js';
 import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
 import type { Away, WorkSource } from '../workstreams/found/source.js';
+import type { OpenAsk } from '../workstreams/found/standing.js';
 
 /** Made-up lists for the tests, in the shapes that T3 and the trackers send. */
 
@@ -66,7 +67,7 @@ export const project = (id: string, title: string, repository?: string, named = 
 
 export const machine = (label: string, projects: WorkProject[], threads: WorkThread[]) => ({ environmentId: label, label, projects, threads });
 
-type IssueLine = [key: string, title: string, more?: { state?: StateGroup; called?: string; by?: string | null; moved?: number; due?: string; pulls?: TrackerPullRequest[] }];
+type IssueLine = [key: string, title: string, more?: { state?: StateGroup; called?: string; by?: string | null; moved?: number; due?: string; priority?: string; pulls?: TrackerPullRequest[] }];
 
 export const pull = (repository: string, number: number, title: string, forMe = false): TrackerPullRequest => ({
   repository, number, title, url: `https://github.com/${repository}/pull/${number}`, reviewers: [],
@@ -79,7 +80,7 @@ export const row = (at: `${'linear' | 'plane'}:${string}`, title: string, over: 
   tracker: at.split(':')[0] as 'linear' | 'plane', title, parent: over, unmatchedPrs: [],
   issues: issues.map(([issueKey, name, more]) => ({
     id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: more?.called ?? more?.state ?? 'started', stateGroup: more?.state ?? 'started', stateColor: null,
-    priority: 'normal', assigneeName: more?.by ?? null, labels: [], updatedAt: ago(more?.moved ?? 2), dueDate: more?.due ?? null, pullRequests: more?.pulls ?? [],
+    priority: more?.priority ?? 'normal', assigneeName: more?.by ?? null, labels: [], updatedAt: ago(more?.moved ?? 2), dueDate: more?.due ?? null, pullRequests: more?.pulls ?? [],
   })),
 });
 
@@ -279,6 +280,10 @@ export const clients = ({ own = false } = {}) => {
   });
 };
 
+/** An open question of a thread such as `Studio:app`. Its agent stands still, unless it is for another time. `groupId` is the group of its card. */
+export const ask = (card: string, ref: string, what: string, when: Partial<WorkstreamNeed> = { now: true }, groupId: string | null = null): OpenAsk =>
+  ({ card, ref, groupId, need: { what, now: false, day: null, at: null, is: 'by', card, about: null, url: null, ...when } });
+
 /** Nothing is away but this. */
 export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(), tools: new Set(), accounts: new Map(), isNameless: false, ...these });
 
@@ -288,7 +293,7 @@ export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource>
   let revision = 0;
   return {
     facts: () => facts(known), stamp: () => `${revision}`, away: () => away(), isRead: () => true, isThere: () => true,
-    asks: () => [], threadNow: () => null, ...more,
+    asks: () => [], asksPutOff: () => [], tasksPutOff: () => new Map(), threadNow: () => null, ...more,
     now(news: Partial<WorkFacts>) {
       known = { ...known, ...news };
       revision++;

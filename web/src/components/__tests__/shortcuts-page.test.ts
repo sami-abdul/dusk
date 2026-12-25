@@ -37,9 +37,14 @@ it('the list leaves out the keys that do nothing on the open card', () => {
   expect(asked('secret_request')).toEqual([queue]);
   expect(asked('approval_request')).toEqual([queue, reply]);
   expect(keysOn({ metadata: { environment: { request: true } } })).toEqual([queue]);
-  // No agent reads an answer to these: the items of a tracker have rows of their own, and a linked account is answered there.
-  expect(keysOn({ kind: 'tracker_triage', source: undefined, threadId: null, metadata: { trackerItemIds: ['item-1'] } })).toEqual([queue]);
-  expect(keysOn({ kind: 'linked_item', source: undefined, threadId: null, channel: 'GitHub' })).toEqual([queue]);
+  // Nobody asks here, and what is typed starts an agent. Somebody's message is answered in Comms.
+  const due = { kind: 'tracker_triage', source: undefined, metadata: { trackerItemIds: ['item-1'] } };
+  expect(keysOn({ ...due, threadId: null })).toEqual([queue, reply]);
+  expect(keysOn({ kind: 'linked_item', source: undefined, threadId: null, channel: 'GitHub' })).toEqual([queue, reply]);
+  expect(keysOn({ kind: 'linked_item', source: undefined, threadId: null, channel: 'Slack', metadata: { commsId: 'comm-1' } })).toEqual([queue]);
+  // From then on the card has what that agent asks.
+  expect(keysOn({ ...due, request: {} })).toEqual([queue, reply]);
+  expect(keysOn({ ...due, request: { ask: { kind: 'decision', status: 'open', threadId: 't', items: [{}], metadata: {} } } })).toEqual([queue, questions, reply]);
   // A card that comes over a link has them all, unless it is answered in T3. What was typed before stays in reach.
   expect(keysOn({ metadata: { environment: {} } })).toEqual([queue, questions, reply]);
   expect(keysOn({ metadata: { environment: { request: { kind: 'user_input' } } } })).toEqual([queue]);

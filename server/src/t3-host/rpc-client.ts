@@ -3,14 +3,15 @@ import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import type { T3Answers } from '@dusk/shared/t3-asks';
+import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, failure, followed, message, messageStep, newThreadSettings, notGiven, project, projection,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven, project, projection,
   provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession, type Dispatch,
-  type NewThreadSettings, type ShellThread, type SignIn, type StreamEvent,
+  type Ending, type NewThreadSettings, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -36,9 +37,11 @@ const envelope = z.object({
   _tag: z.string(), requestId: z.string().optional(), values: z.array(z.unknown()).optional(),
   exit: z.object({ _tag: z.string(), value: z.unknown(), cause: z.unknown() }).optional(),
 });
-// Why T3 refused a request. A fault of T3's own comes without a sentence that can be used.
-const refusal = z.array(z.object({ error: z.object({ message: z.string() }) }).nullable().catch(null));
-const reasonIn = (cause: unknown) => refusal.safeParse(cause).data?.find((part) => part)?.error.message;
+// Why T3 refused a request, in a sentence or in a name of its own such as `agent_stopped`. A fault of T3's own comes without
+// either, and can quote what was sent.
+const maybeWords = z.string().trim().min(1).optional().catch(undefined);
+const refusal = z.array(z.object({ error: z.object({ message: maybeWords, reason: maybeWords }) }).nullable().catch(null));
+const reasonIn = (cause: unknown) => refusal.safeParse(cause).data?.map((part) => part?.error.message ?? part?.error.reason).find((said) => said !== undefined);
 // A message of T3's thread list stream. A `snapshot` is T3's full list, unless it carries
 // `resolvedRepositoryIdentityRoots`: then it brings details of the projects' repositories, and its
 // thread list is empty on purpose. T3's own client tells the two apart by that field.
@@ -799,6 +802,13 @@ export class RpcClient {
     }, { waits }));
   }
 
+  /** How a thread came to its newest message, with what its runs changed. T3 has to look for that, so it is asked only for a thread whose agent is done. */
+  async ending(id: string): Promise<Ending> {
+    return ending.parse(await this.call('orchestration.getThreadProjection', {
+      threadId: threadId.parse(id), fields: ['messages', 'runs', 'checkpoints'], acceptPrunedOffWindowMessages: true,
+    }, { waits: IDLE_READ_WAITS }));
+  }
+
   /** The newest messages of a thread, with no gap between them. `timeline` has older ones too, but not all of them. */
   async newest(id: string) {
     return projection.parse(await this.call('orchestration.getThreadProjection', {
@@ -834,10 +844,15 @@ export class RpcClient {
     return { live: projection.parse(live), item: itemId ? questionItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null : null };
   }
 
-  /** What T3 has just now of a sign-in that it asks for, or null when it has none by that ID. */
-  async signIn(id: string, itemId: string): Promise<SignIn | null> {
+  /**
+   * What T3 has just now of a sign-in that it asks for: null when the thread has none by that ID, and undefined when what it
+   * has cannot be read here.
+   */
+  async signIn(id: string, itemId: string): Promise<SignIn | null | undefined> {
     const entry = await this.call('orchestration.getTurnItem', { threadId: threadId.parse(id), itemId }, { waits: SLOW_WAITS });
-    return signInItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null;
+    const { item } = z.object({ item: z.unknown() }).parse(entry);
+    const isIt = z.object({ id: z.literal(itemId), threadId: z.literal(id) }).safeParse(item).success;
+    return item === null ? null : isIt ? signInItem.safeParse(item).data : undefined;
   }
 
   /** Answers a question that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */
@@ -847,15 +862,27 @@ export class RpcClient {
   }
 
   /**
-   * T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command, so it is not
-   * interrupted, and the next try finds what it did.
+   * Hands T3 what a person gives for a sign-in, as T3's own page does. Nothing here keeps it. T3 has no name for such a
+   * try and takes one answer: after an `UnknownOutcome` only the request itself can say whether this one arrived.
+   */
+  async answerSignIn(id: string, itemId: string, answer: SignInAnswer) {
+    if (!this.canReply) throw new HostError('This session cannot answer that thread.', 403);
+    await this.certain('secrets.answerRequest', { threadId: threadId.parse(id), turnItemId: itemId, answer }, 'answer', z.unknown());
+  }
+
+  /**
+   * T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command, so the next try finds
+   * what it did.
    */
   private async command(command: { commandId: string; type: string; [field: string]: unknown }, what: string): Promise<number> {
+    return (await this.certain('orchestration.dispatchCommand', command, what, z.object({ sequence: z.number() }))).sequence;
+  }
+
+  /** Has T3 do a thing that must not get lost, so nothing interrupts it. An error without an answer from T3 is an `UnknownOutcome`. */
+  private async certain<Answer>(tag: string, payload: object, what: string, answer: z.ZodType<Answer>): Promise<Answer> {
     if (!this.ready) throw offline();
     try {
-      const { sequence } = z.object({ sequence: z.number() })
-        .parse(await this.call('orchestration.dispatchCommand', command, { interrupt: false, waits: SLOW_WAITS }));
-      return sequence;
+      return answer.parse(await this.call(tag, payload, { interrupt: false, waits: SLOW_WAITS }));
     } catch (error) {
       if (error instanceof HostError && error.status === 502) throw error;
       throw new UnknownOutcome(`T3 did not answer, so it is not known whether your ${what} arrived.`, 503);

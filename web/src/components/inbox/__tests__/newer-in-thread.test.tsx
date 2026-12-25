@@ -31,6 +31,22 @@ describe('a newer question in the thread of the open card', () => {
     expect(newerInThread([mail, question('Another mail', 2, { threadId: null })], mail)).toBeNull();
   });
 
+  /** A card of due tasks from this hour, with an agent that asks this or nothing. */
+  const tasks = (hour: number, ask?: InboxCard) => question('2 tasks are due', hour, {
+    kind: 'tracker_triage', request: { words: 'Order the labels', state: ask ? 'asks' : 'working', ask } as InboxCard['request'],
+  });
+
+  it('is told by the time of the question, also when that stands in the card of the tasks', () => {
+    const due = tasks(1, question('Which colour?', 5));
+    expect(newerInThread([second, due], second)).toBe(due);
+    expect(newerInThread([second, due], due)).toBeNull();
+    // An agent that asks nothing in words can need a sign-in. The tasks themselves ask nothing, however new they are.
+    const signIn = question('Sign in', 2, { kind: 'auth_grant' });
+    const quiet = tasks(4);
+    expect(newerInThread([signIn, quiet], quiet)).toBe(signIn);
+    expect(newerInThread([signIn, quiet], signIn)).toBeNull();
+  });
+
   it('stands over the conversation in its own words, with the way there', () => {
     const snapshot = (cards: InboxCard[]) => ({
       cards, workspaces: [], workstreams: [], trackers: [], subscriptions: [], voiceStatus: { available: false, model: 'none' },
@@ -43,8 +59,10 @@ describe('a newer question in the thread of the open card', () => {
       </FluidProvider>
     );
     expect(page([first])).not.toContain('data-newer-in-thread');
-    const html = page([first, second]);
-    const strip = html.slice(html.indexOf('data-newer-in-thread'), html.indexOf('data-card-body'));
-    expect(strip.slice(strip.indexOf('>') + 1).replace(/<[^>]+>/g, '')).toMatch(/^Newer in this thread: “Which size\?”Open it/);
+    for (const newer of [second, tasks(1, second)]) {
+      const html = page([first, newer]);
+      const strip = html.slice(html.indexOf('data-newer-in-thread'), html.indexOf('data-card-body'));
+      expect(strip.slice(strip.indexOf('>') + 1).replace(/<[^>]+>/g, '')).toMatch(/^Newer in this thread: “Which size\?”Open it/);
+    }
   });
 });

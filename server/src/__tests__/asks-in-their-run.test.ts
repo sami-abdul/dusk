@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
-import { emptyEvidence, noteMessage, noteWindow, openClosingAsk } from '../t3-host/asks.js';
+import { emptyEvidence, noteMessage, noteWindow, openClosingAsks } from '../t3-host/asks.js';
 import { anotherMachine, at, cleanUp, DONE, dusk, FAILED, later, listed, NEEDS, said, type Machine, type Said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
@@ -289,7 +289,7 @@ describe('An ask in the middle of a run that goes on', () => {
     noteWindow(evidence, work('colour'));
     noteMessage(evidence, { ...work('colour')[2], text: NEEDS('pick a size'), updatedAt: at(20) });
     noteWindow(evidence, work('colour'));
-    expect(openClosingAsk(evidence)?.text).toContain('pick a size');
+    expect(openClosingAsks(evidence).map(({ text }) => text)).toEqual([expect.stringContaining('pick a size')]);
   });
 
   it('closes at the next read when an earlier version filed it with the time of the run\'s end', async () => {
