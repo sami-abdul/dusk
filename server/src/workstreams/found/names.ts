@@ -191,10 +191,22 @@ export function shown(text: string): string {
 
 const COUNTED = list('phase version part stage step sprint round week quarter level teil stufe woche quartal');
 const FILLING = list('the a an and of for in on to der die das und für von mit el la los las de del y le les du des et');
+const isJoining = (word = '') => word === '&' || word === '+' || FILLING.has(word.toLowerCase());
 /** What is left of a name without its first words, such as its group. "Bakery and shop check" stays whole, since "and shop check" is no name. */
 export function after(words: readonly string[], count: number): readonly string[] {
   const left = words.slice(count);
-  return left[0] === '&' || left[0] === '+' || FILLING.has(left[0]?.toLowerCase() ?? '') ? words : left;
+  return isJoining(left[0]) ? words : left;
+}
+/** What can stand between a name and the one in front of it, and the marks among that. */
+const BETWEEN = /^(?:[\s:|/：｜／–—›»>·•_]|['’]s\s|[.,]\s|-(?=[\s\p{Lu}]))/u;
+const MARKED = /^(?:\s*[:|/：｜／–—›»>·•]|\s+-\s)/u;
+/** What is left of a name without the longest one in front of it that `isStart` knows. It stays whole when that is no name, as in "Acme and Globex" and "Acme 2". */
+export function withoutStart(name: string, isStart: (start: string, isMarked: boolean) => boolean): string {
+  const [, end = ''] = [...name.matchAll(SLUG_WORDS)].map(({ index, 0: word }) => [name.slice(0, index + word.length), name.slice(index + word.length), word])
+    .findLast(([start, rest, word]) => BETWEEN.test(rest) && !isJoining(word) && isStart(start, MARKED.test(rest))) ?? [];
+  const left = trimmed(end.replace(/^['’]s\s/u, '').replace(/^[^\p{L}\p{N}([{&+]+/u, ''));
+  const isCut = /\p{L}/u.test(left) && !/^(?:[&+]|\d+(?![\p{L}\p{N}]))/u.test(left) && !isPeriod(left) && (MARKED.test(end) || !isJoining(left.split(' ')[0]));
+  return isCut ? shown(left) : name;
 }
 /** Words without the small ones, unless there are no others. */
 export function telling(words: readonly string[]): readonly string[] {
@@ -215,8 +227,15 @@ export const nameKey = remembered((text: string) => keyWords(text).join(' '));
 export const plainKey = (text: string) => text.normalize('NFC').trim().toLowerCase();
 /** Whether what Dusk finds under one name can go to what the person calls by the other, as "Shops" to "Shop". A number makes two things of it. */
 export const areAlike = (one: string, other: string) => nameKey(one) === nameKey(other) && numberIn(one) === numberIn(other);
+/** A key that tells "Website" and "Website 2" apart while folding "Shops" and "Shop" together. */
+export const alikeKey = (text: string) => `${nameKey(text)}\0${numberIn(text) ?? ''}`;
+/** A name without a trailing counter, so numbering a second "Website 2" makes "Website 3" and never "Website 2 2". */
+export function unnumbered(name: string): string {
+  const words = name.trim().split(/\s+/u);
+  return words.length > 1 && /^\d{1,2}$/u.test(words.at(-1)!) && !COUNTED.has(words.at(-2)!.toLowerCase()) ? words.slice(0, -1).join(' ') : name;
+}
 /** The number at the end, also with a mark after it, as in "Acme (2)". `nameKey` leaves that out too. */
-const numberIn = (text: string) => /\d+(?=[^\p{L}\p{N}]*$)/u.exec(text)?.[0];
+export const numberIn = (text: string) => /\d+(?=[^\p{L}\p{N}]*$)/u.exec(text)?.[0];
 
 /** Whether the longer text says the name, as "Patient app for tablets" says "Patient app". */
 export function says(text: readonly string[], name: readonly string[]): boolean {
@@ -241,6 +260,11 @@ export const saysTime = (title: string) => TIMES.test(title.replace(VERSION, ' '
 const PERIODS = list('sprint iteration cycle month monat quarter quartal q year jahr phase milestone version v release');
 /** A name that only says when, such as "18 Nov 2026" and "Sprint 12". */
 export const isPeriod = remembered((text: string) => withoutMoment(text).split(' ').every((word) => !word || PERIODS.has(word)));
+/** Groups of T3 that say when or a state, and not whose. */
+const WHEN = new Set(`urgent important priority high medium low now next soon later someday this today tomorrow week weekly month daily to do todo doing done progress wip hold ready not start started
+  finished open old new active waiting wait blocked paused parked parking follow up review backlog icebox inbox archive archived misc other`.split(/\s+/).flatMap((word) => keyWords(word)));
+/** Whether a group only says when or a state, and not whose. */
+export const saysWhen = (group: string) => isPeriod(group) || keyWords(group).every((word) => WHEN.has(word));
 
 /** What stands first in a branch for every kind of work, and says nothing of it. */
 const BRANCHES = list(`feat feature features fix bug bugfix hotfix docs doc chore refactor test tests plan t3code t3 release releases ci build perf style

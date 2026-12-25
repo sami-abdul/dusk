@@ -111,8 +111,8 @@ import {
   matchesPendingQuestion,
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
+import { hasMaskedLink, matchesCleanedMaskedText, restoreTimelineLinks, stripMaskedMarkdownLinks } from './collectors/t3-sign-in-links.js';
 import { inOrder } from './t3-host/conversation.js';
-import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
@@ -2159,7 +2159,15 @@ export async function createApp(opts?: {
 
   /** Whether a card still shows the items its sender saw. */
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
-    (!expectedItems || cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item)))) &&
+    (!expectedItems ||
+      cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item))) ||
+      (card.items.length === expectedItems.length &&
+        card.items.every((item, idx) =>
+          matchesCleanedMaskedText(item.ask, expectedItems[idx].ask) &&
+          matchesCleanedMaskedText(item.context ?? '', expectedItems[idx].context ?? '') &&
+          matchesCleanedMaskedText(item.defaultAction, expectedItems[idx].defaultAction) &&
+          (item.deadlinePkt ?? null) === (expectedItems[idx].deadlinePkt ?? null)
+        ))) &&
     (!expectedItemHashes || cardItemsMatch(card, expectedItemHashes));
 
   type CardRetry = { id: string; message: string; messageId: string | null; sentAt: string };
@@ -2608,7 +2616,7 @@ export async function createApp(opts?: {
     broadcast: (event) => pages.send('workstreams_updated', event),
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
-    onRead: () => foundWorkstreams.noticed(),
+    onRead: (isOver) => foundWorkstreams.noticed(isOver),
     onPulls: (open) => knownPulls.takeBoard(open),
     ...opts?.trackerDeps,
   });
@@ -2861,11 +2869,11 @@ export async function createApp(opts?: {
     hostAdapters.lanes.isAvailable() ? body : { ...body, lane: null };
 
   /** Starts the agent of a request, which its card shows from then on. */
-  async function startFor(request: KeptRequest): Promise<StartAnswer> {
+  async function startFor(request: KeptRequest, isQuiet = false): Promise<StartAnswer> {
     const { environmentId, projectId, plan, worktree, text } = request;
     const got = await startOnMachine(environmentId, request.press, {
       projectId, message: text, ...(plan && { plan }), ...(worktree && { worktree: 'HEAD' }),
-    }, request.words);
+    }, request.words, isQuiet);
     if (got.code === 200) cardRequests.kept.started(request);
     // T3 made no thread of it, so the card is as before. While nobody knows, it stays with this request.
     else if (!(got.answer as ReplyFailure).mayHaveArrived) cardRequests.kept.drop(request);
@@ -3020,10 +3028,14 @@ export async function createApp(opts?: {
         if (!checkRecipient && body.expectedBodyHash === undefined && body.expectedDraftBody === undefined) return true;
         const draft = cardDraft(current);
         const text = draft.body ?? current.body;
+        const bodyHashMatched = body.expectedBodyHash !== undefined && (
+          matchesDraftBodyHash(text, body.expectedBodyHash) ||
+          (hasMaskedLink(text) && matchesDraftBodyHash(stripMaskedMarkdownLinks(text), body.expectedBodyHash))
+        );
         return (body.expectedDraftId === undefined || body.expectedDraftId === draft.id) &&
           matchesDraftRecipient(draft, body.expectedDraftContact, body.expectedDraftChannel) &&
-          (body.expectedDraftBody === undefined || body.expectedDraftBody.trim() === text.trim()) &&
-          (body.expectedBodyHash === undefined || matchesDraftBodyHash(text, body.expectedBodyHash));
+          (body.expectedBodyHash === undefined || bodyHashMatched) &&
+          ((bodyHashMatched && hasMaskedLink(text)) || body.expectedDraftBody === undefined || matchesCleanedMaskedText(text, body.expectedDraftBody));
       };
       const rejectStaleReply = (current: InboxCard | null) => {
         if (current && !matchesExpectedDraft(current)) {
@@ -3980,14 +3992,14 @@ export async function createApp(opts?: {
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
-            if (exp.expectedAsk !== undefined && exp.expectedAsk.trim() !== item.ask.trim()) {
+            if (exp.expectedAsk !== undefined && !matchesCleanedMaskedText(item.ask, exp.expectedAsk)) {
               return reply.code(409).send({
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
               exp.expectedContext !== undefined &&
-              (exp.expectedContext ?? '').trim() !== (item.context ?? '').trim()
+              !matchesCleanedMaskedText(item.context ?? '', exp.expectedContext ?? '')
             ) {
               return reply.code(409).send({
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
@@ -3995,7 +4007,7 @@ export async function createApp(opts?: {
             }
             if (
               exp.expectedDefaultAction !== undefined &&
-              exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
+              !matchesCleanedMaskedText(item.defaultAction, exp.expectedDefaultAction)
             ) {
               return reply.code(409).send({
                 error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
@@ -4529,9 +4541,10 @@ export async function createApp(opts?: {
   /**
    * Starts a thread on a paired machine, over its connection alone. The IDs are made from the press, so a further
    * try is the same start to T3, which never makes a second thread of it. `words` are the person's own, when the first
-   * message holds more than those.
+   * message holds more than those. With `isQuiet` Recent activity says where it started and not what for: the words can
+   * name a group that is hidden, now or later, and are no part of the thread that would hide the line.
    */
-  function startOnMachine(environmentId: string, press: string, asked: NewThread, words = asked.message): Promise<StartAnswer> {
+  function startOnMachine(environmentId: string, press: string, asked: NewThread, words = asked.message, isQuiet = false): Promise<StartAnswer> {
     const { ids, key } = overConnection(environmentId, press, { projectId: asked.projectId, message: words });
     const failed = (error: string, code: number, unclear: boolean): StartAnswer => ({ code, answer: {
       error, ...(code === 503 && { repeat: true }), ...(unclear ? { mayHaveArrived: true } : { dispatchFailedBeforeDelivery: true }),
@@ -4550,7 +4563,7 @@ export async function createApp(opts?: {
         try {
           store.recordAudit({
             action: 'start_workstream', targetType: 'thread', targetId: scoped(environmentId, threadId),
-            summary: `Started a thread in ${project} on ${machine}${asked.title ? `: ${asked.title}` : ''}`, detail: words.slice(0, 240),
+            summary: `Started a thread in ${project} on ${machine}${asked.title && !isQuiet ? `: ${asked.title}` : ''}`, detail: isQuiet ? null : words.slice(0, 240),
           });
         } catch (err) {
           console.warn('[threads/start] recordAudit failed after start:', err);
@@ -4837,10 +4850,10 @@ export async function createApp(opts?: {
       const { activeRun, partial, messages, held } = timeline;
       if (partial) missing();
       const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
-      const restored = await restoreTimelineLinks(config, threadId, attributed, missing);
+      const restored = await restoreTimelineLinks(config, threadId, attributed, missing, environments.localLinks);
       if (!held?.length) return { messages: restored, activeRun };
       const attributedHeld = await attributeHeldMessages(config, threadId, held, receipts, missing);
-      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missing);
+      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missing, environments.localLinks);
       return { messages: restored, held: restoredHeld, activeRun };
     }));
     reply.header('Cache-Control', 'private, no-store');
@@ -4856,12 +4869,12 @@ export async function createApp(opts?: {
     const read = await fromHistory(threadId, () => ifAllowed(threadId, () => getThreadSingleMessage(config, threadId, messageId)));
     const message = read === null
       ? await environments.conversation(threadId).message(messageId)
-      : read && (await restoreTimelineLinks(config, threadId, [read]))[0];
+      : read && (await restoreTimelineLinks(config, threadId, [read], undefined, environments.localLinks))[0];
     if (!message) {
       return reply.code(404).send({ error: 'Message not found' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    return { ok: true, threadId, message: { textHash: textHash(message.text), ...message } };
+    return { ok: true, threadId, message: { textHash: textHash(read?.text ?? message.text), ...message } };
   });
 
   app.post('/api/threads/:threadId/settle', async (req, reply) => {
@@ -5616,7 +5629,11 @@ export async function createApp(opts?: {
       if (!matchesDraftRecipient(item, body.expectedContact, body.expectedChannel)) {
         return reply.code(409).send(changedDraft);
       }
-      if (body.expectedBodyHash !== undefined && !matchesDraftBodyHash(item.fullText, body.expectedBodyHash)) {
+      if (
+        body.expectedBodyHash !== undefined &&
+        !matchesDraftBodyHash(item.fullText, body.expectedBodyHash) &&
+        !(hasMaskedLink(item.fullText) && matchesDraftBodyHash(stripMaskedMarkdownLinks(item.fullText), body.expectedBodyHash))
+      ) {
         return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
       }
       if (inboundChanged(item) || (body.expectedEventId !== undefined &&
@@ -6152,7 +6169,7 @@ export async function createApp(opts?: {
       const groups = new Map(contexts.getState().contexts.map(({ contextId, label }) => [contextId, label]));
       return (card) => ({
         group: groups.get(groupOf(card) ?? '') ?? null,
-        workstream: threads.get(threadRefOf(card) ?? '') ?? cardRequests.tasksOn(card).map(({ issueKey }) => tasks.get(issueKey)).find(Boolean) ?? null,
+        workstream: threads.get(threadRefOf(card) ?? '') ?? cardRequests.tasksOn(card).map(({ source, issueKey }) => tasks.get(`${source}:${issueKey}`)).find(Boolean) ?? null,
       });
     },
     move: (cardId, to, until) => {
@@ -6195,11 +6212,11 @@ export async function createApp(opts?: {
     },
     planOn: (environmentId) => tidyingPlans([environmentId])[environmentId],
     start: async (environmentId, press, asked, words) => {
-      const { code, answer } = await startOnMachine(environmentId, press, asked, words);
+      const { code, answer } = await startOnMachine(environmentId, press, asked, words, true);
       const { error, mayHaveArrived } = answer as Partial<ReplyFailure>;
       return { code, error, unclear: mayHaveArrived };
     },
-    onCard: ({ id }, press, words, order) => {
+    onCard: ({ id }, press, words, task) => {
       const card = store.getCardById(id);
       if (!card || !takesRequest(card)) return null;
       return (async () => {
@@ -6207,10 +6224,10 @@ export async function createApp(opts?: {
         if (agent && agent.press !== press) return { code: 409, refused: 'An agent works on this card already. Write to it there.' };
         const place = cardRequests.placeFor(sync.buildSnapshot(), [], card);
         if (!place?.projectId) return { code: 409, refused: 'Pick the computer and the project for it on the card.' };
-        const next = agent ?? cardRequests.begin(card, press, { words, all: order },
+        const next = agent ?? cardRequests.begin(card, press, { words, all: words, left: task },
           { environmentId: place.environmentId, projectId: place.projectId, plan: tidyingPlans([place.environmentId])[place.environmentId] });
         if ('refused' in next) return { code: 409, refused: next.refused };
-        const { code, answer } = await startFor(next);
+        const { code, answer } = await startFor(next, true);
         const { error, mayHaveArrived } = answer as Partial<ReplyFailure>;
         return { code, error, unclear: mayHaveArrived };
       })();
@@ -6607,6 +6624,7 @@ export async function createApp(opts?: {
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
     outgoing.stop();
+    push.stop?.();
     answers.close();
     asks.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
@@ -6630,7 +6648,7 @@ export async function createApp(opts?: {
   app.addHook('onClose', async () => {
     automation.close();
     await scheduledRun;
-    await outgoing.settled();
+    await Promise.all([outgoing.settled(), push.settled?.()]);
     await sync.close();
     await connectorRuntime.signIn.sessions.close();
     voice.close();

@@ -3,8 +3,8 @@ import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../../ser
 import { DAY, isMe, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
 import { likeness } from './groups.js';
 import { keysOf } from './kept.js';
-import { keyWords, slugWords } from './names.js';
-import { Owners, type Things } from './owners.js';
+import { keyWords, nameKey, slugWords } from './names.js';
+import { Owners, type OwnerFacts, type Things } from './owners.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import { sharing, type PlaceShare, type Share } from './shares.js';
 import type { Slices } from './slices.js';
@@ -137,6 +137,29 @@ export function linked<T>(all: Iterable<T>, isLink: (one: T, other: T) => boolea
   return groups;
 }
 
+/** Generator form of `linked`, yielding between pair checks so large rows do not stall the event loop. */
+function* linkedSlices<T>(all: Iterable<T>, isLink: (one: T, other: T) => boolean): Slices<T[][]> {
+  const groups: T[][] = [];
+  for (const one of all) {
+    const hit: T[][] = [];
+    const rest: T[][] = [];
+    for (const group of groups) {
+      let matched = false;
+      for (const other of group) {
+        yield;
+        if (isLink(one, other)) {
+          matched = true;
+          break;
+        }
+      }
+      if (matched) hit.push(group);
+      else rest.push(group);
+    }
+    groups.splice(0, groups.length, ...rest, [one, ...hit.flat()]);
+  }
+  return groups;
+}
+
 /** What a thread goes along with when its row is divided: one of the person's with itself, and an agent's with the thread it works for, or else with its place. */
 export const follows = ({ threads, places }: Pick<SortedWorkstream, 'threads' | 'places'>, { own, ref, leader, place }: Thread): string | null =>
   (own ? ref : leader !== null && threads.includes(leader) ? leader : places.some(({ id }) => id === place) ? place : null);
@@ -151,6 +174,18 @@ export function partsOfThing(work: Work, { kind, ref, row }: AskedThing): Things
 export function sidesOf(owners: Owners, work: Work, all: Things, by: Iterable<string> = all.threads): Side[] {
   const known = singly(work, { threads: [...all.threads], places: [...all.places] as PlaceShare[] }).filter((single) => owners.of(single).size > 0);
   const sides = linked(known, (a, b) => owners.areOne(a, b));
+  const agents = [...all.threads].filter((ref) => !isOpen(work.threads.get(ref)));
+  return sides.length < 2 ? [{ ...all, by }] : sides.map((side) => ({ threads: [...side.flatMap(({ threads }) => [...threads]), ...agents], places: side.flatMap(({ places }) => [...places]), by }));
+}
+
+/** Generator form of `sidesOf`, yielding while grouping items by owner. */
+function* sidesOfSlices(owners: Owners, work: Work, all: Things, by: Iterable<string> = all.threads): Slices<Side[]> {
+  const known: Pick<SortedWorkstream, 'threads' | 'places'>[] = [];
+  for (const single of singly(work, { threads: [...all.threads], places: [...all.places] as PlaceShare[] })) {
+    yield;
+    if (owners.of(single).size > 0) known.push(single);
+  }
+  const sides = yield* linkedSlices(known, (a, b) => owners.areOne(a, b));
   const agents = [...all.threads].filter((ref) => !isOpen(work.threads.get(ref)));
   return sides.length < 2 ? [{ ...all, by }] : sides.map((side) => ({ threads: [...side.flatMap(({ threads }) => [...threads]), ...agents], places: side.flatMap(({ places }) => [...places]), by }));
 }
@@ -281,13 +316,20 @@ class Asking {
   private readonly me: WorkFacts['me'];
   /** The accounts by a number, at each host where nobody knows which of them is the person's own. */
   private readonly numbers: ReadonlyMap<string, number>;
-  /** The same accounts as plain words, so a found group made from one does not leak its name. */
+  /** Normalized forms of numbered accounts and full owner paths, so found groups made from them stay unnamed. */
   private readonly numbered: ReadonlySet<string>;
+  /** Lowercased numbered accounts and full owner paths, for case-insensitive path scrubbing. */
+  private readonly numberedOwnerLowers: ReadonlySet<string>;
+  /** Matches whole bare numbered account or owner names (3+ chars or multi-word) inside titles before serialization. */
+  private readonly numberedPattern: RegExp | null;
+  /** Matches two-letter numbered accounts only as a leading colon prefix (`UI: ...`). */
+  private readonly numberedPrefixPattern: RegExp | null;
   /** The accounts of which the person hid all that stands somewhere. */
   private readonly hiddenAccounts: ReadonlySet<string>;
   private readonly placeNames = new Map<string, string>();
 
-  constructor({ now, me }: Pick<WorkFacts, 'now' | 'me'>, private readonly work: Work, private readonly asked: Asked) {
+  constructor(facts: Pick<WorkFacts, 'now'> & OwnerFacts & Partial<Pick<WorkFacts, 'ownWorkspaces'>>, private readonly work: Work, private readonly asked: Asked) {
+    const { now, me, ownWorkspaces } = facts;
     this.now = now;
     const places = [...work.places.values()];
     this.codes = new Set(places.flatMap(({ codes }) => [...codes]));
@@ -299,9 +341,13 @@ class Asking {
     this.isHidden = hiding(work, asked);
     this.isHiddenName = namingHidden(asked);
     this.me = me;
-    this.whose = new Owners({ me }, work);
+    this.whose = new Owners(facts, work);
     const { sorted: { homes }, hidden } = asked;
-    const repositories = places.filter(({ kind }) => kind === 'repository').map((place) => ({ ...place, host: place.id.split(/[:/]/)[1], account: place.name.toLowerCase().split('/')[0] }));
+    const repositories = places.filter(({ kind }) => kind === 'repository').map((place) => {
+      const parts = place.name.split('/');
+      const rawOwner = parts.slice(0, -1).join('/');
+      return { ...place, host: place.id.split(/[:/]/)[1], account: parts[0].toLowerCase(), rawOwner };
+    });
     // Where a repository stands that no row has is a guess, so it shows nothing of whose it is.
     const isAway = ({ id }: Pick<Place, 'id'>) => this.isHidden(id) || hidden.has(homes.get(id) ?? '');
     const isSeen = ({ id, setting }: Pick<Place, 'id' | 'setting'>) => {
@@ -313,7 +359,43 @@ class Asking {
     // The names that the person signs in with are those of GitHub.
     const known = new Set([...Map.groupBy(repositories, ({ host }) => host)].filter(([host, its]) => !me.isUnsure && ((host === 'github.com' && me.logins.length > 0) || its.some(({ account }) => isMe(account, me)))).flatMap(([, its]) => its.map(({ account }) => account)));
     this.numbers = new Map([...new Set(repositories.map(({ account }) => account))].filter((account) => !known.has(account)).map((account, i) => [account, i + 1]));
-    this.numbered = new Set([...this.numbers.keys()].map((account) => slugWords(account).join(' ')));
+    const rawNumberedPrefixes = [...new Set(repositories.filter(({ account }) => this.numbers.has(account)).flatMap(({ rawOwner }) => {
+      const parts = rawOwner.split('/').filter(Boolean);
+      return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+    }))];
+    const numberedOwners = [...new Set(rawNumberedPrefixes.flatMap((prefix) => [prefix, prefix.toLowerCase()]))];
+    this.numbered = new Set(numberedOwners.flatMap((owner) => [slugWords(owner).join(' '), nameKey(owner)]).filter(Boolean));
+    this.numberedOwnerLowers = new Set(numberedOwners.map((owner) => owner.toLowerCase()));
+    const configuredVisible = ownWorkspaces
+      ? new Set(
+        asked.sorted.groups
+          .filter(({ key, configured }) => configured && !hidden.has(key))
+          .flatMap(({ name }) => [slugWords(name).join(' '), nameKey(name)])
+          .filter(Boolean),
+      )
+      : new Set<string>();
+    const isConfiguredPrefix = (prefix: string) => [prefix, prefix.toLowerCase()].some((form) => {
+      const words = slugWords(form).join(' ');
+      const key = nameKey(form);
+      return Boolean((words && configuredVisible.has(words)) || (key && configuredVisible.has(key)));
+    });
+    const scrubbableOwners = [...new Set(rawNumberedPrefixes.filter((prefix) => !isConfiguredPrefix(prefix)).flatMap((prefix) => [prefix, prefix.toLowerCase()]))];
+    const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const slugPatterns = scrubbableOwners
+      .map((owner) => slugWords(owner))
+      .filter((words) => words.length >= 2 && words.join('').length >= 3)
+      .map((words) => words.map(escapeRe).join('[-_\\s/]+'));
+    const scrubbableLowers = [...new Set(scrubbableOwners.map((owner) => owner.toLowerCase()))];
+    const literalPatterns = scrubbableLowers
+      .filter((owner) => owner.length >= 3)
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRe);
+    const shortPatterns = scrubbableLowers
+      .filter((owner) => owner.length === 2)
+      .map(escapeRe);
+    const patterns = [...new Set([...slugPatterns.sort((a, b) => b.length - a.length), ...literalPatterns])];
+    this.numberedPattern = patterns.length ? new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${patterns.join('|')})(?![\\p{L}\\p{N}_-])[:\\s]*`, 'giu') : null;
+    this.numberedPrefixPattern = shortPatterns.length ? new RegExp(`^\\s*(?:${shortPatterns.join('|')}):\\s*`, 'giu') : null;
   }
 
   /** Whether a place is one of a group that the person hid. No row speaks of it then, although its agents were there too. */
@@ -325,14 +407,25 @@ class Asking {
   }
 
   /**
-   * A title as it may go out: without links, addresses, sign-in names, folders, long numbers, and the numbers of its
-   * tracker. Empty when nothing is left that says anything.
+   * A title as it may go out: without links, addresses, sign-in names, folders, long numbers, tracker keys, and
+   * bare numbered accounts. Empty when nothing is left that says anything.
    */
-  private say(title: string): string {
-    const text = [sendable, this.withoutOwners, ...[ADDRESS, LOGIN, ...FOLDERS, PHONE, UNSEEN].map((pattern) => (one: string) => one.replace(pattern, ' ')), this.withoutKeys]
-      .reduce((left, clean) => clean(left), title.normalize('NFC')).replace(/\[(?:link|redacted)\]/g, ' ').replace(/\s+/gu, ' ').trim();
+  private cleanTitle(title: string, scrubNumbered: boolean): string {
+    const cleaners = [
+      sendable,
+      ...[ADDRESS, LOGIN, FOLDERS[0], FOLDERS[1]].map((pattern) => (one: string) => one.replace(pattern, ' ')),
+      this.withoutOwners,
+      ...[FOLDERS[2], PHONE, UNSEEN].map((pattern) => (one: string) => one.replace(pattern, ' ')),
+      this.withoutKeys,
+      ...(scrubNumbered ? [this.withoutNumbered] : []),
+    ];
+    const text = cleaners.reduce((left, clean) => clean(left), title.normalize('NFC')).replace(/\[(?:link|redacted)\]/g, ' ').replace(/\s+/gu, ' ').trim();
     if (NO_WORDS.test(text)) return '';
     return text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS).trimEnd()}…` : text;
+  }
+
+  private say(title: string): string {
+    return this.cleanTitle(title, true);
   }
 
   /**
@@ -340,8 +433,13 @@ class Asking {
    * sign-in name. "Northwind/Shop" with capitals is how people write a client and their work.
    */
   private readonly withoutOwners = (text: string) => text.replace(/[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+)+/gu, (path) => {
+    const plain = path.toLowerCase().replace(/(?:\.git)?[._-]*$/u, '');
+    if (this.numberedOwnerLowers.has(plain)) return ' ';
     const parts = path.split('/');
-    const isOwner = (owner: string, name: string) => this.owners.has(owner) || this.logins.has(owner.toLowerCase()) || this.repositories.has(`${owner}/${name}`.toLowerCase().replace(/(?:\.git)?[._-]*$/u, ''));
+    const isOwner = (owner: string, name: string) => this.owners.has(owner)
+      || this.logins.has(owner.toLowerCase())
+      || this.numberedOwnerLowers.has(owner.toLowerCase())
+      || this.repositories.has(`${owner}/${name}`.toLowerCase().replace(/(?:\.git)?[._-]*$/u, ''));
     for (let at = 0; at < parts.length - 1; at++) {
       let end = Math.min(at + OWNER_PARTS, parts.length - 1);
       while (end > at && !isOwner(parts.slice(at, end).join('/'), parts[end])) end--;
@@ -349,6 +447,11 @@ class Asking {
     }
     return parts.join('/');
   });
+
+  private readonly withoutNumbered = (text: string) => {
+    const withoutBare = this.numberedPattern ? text.replace(this.numberedPattern, ' ') : text;
+    return this.numberedPrefixPattern ? withoutBare.replace(this.numberedPrefixPattern, '') : withoutBare;
+  };
 
   private readonly withoutKeys = (text: string) => text.replace(/[[(]?(?<![\p{L}\p{N}])(\p{L}[\p{L}\p{N}]*)-\d+(?![\p{L}\p{N}])[\])]?[:\s]*/gu, (all, code: string) => (this.codes.has(code.toLowerCase()) ? ' ' : all));
 
@@ -378,7 +481,9 @@ class Asking {
   private *tying(rows: Iterable<AskedRow>, thingsOf: ReadonlyMap<AskedRow | null, readonly AskedThing[]>): Slices<ReadonlyMap<AskedRow, readonly string[]>> {
     const isOwn = owning(this.asked.sorted.workstreams);
     const was = this.asked.was ?? ((row: SortedWorkstream) => row);
-    const all = [...rows].map((row) => {
+    const all: { row: AskedRow; sides: Side[]; here: Set<string>; out: Set<string> }[] = [];
+    for (const row of rows) {
+      yield;
       const { threads, places: held } = was(row.stream) ?? row.stream;
       const places = held.filter(isOwn);
       const here = new Set(places.map(({ id }) => id));
@@ -387,28 +492,35 @@ class Asking {
         return thread ? [...(thread.place !== null && this.whose.accountOf(thread.place) !== null ? [thread.place] : []), ...reachOf(this.work, thread)] : [];
       }), ...places.flatMap(({ id }) => [...this.work.places.get(id)?.serves.keys() ?? []])];
       // Nearly all work of an entry is in there, and ties it to none.
-      return {
-        row, sides: sidesOf(this.whose, this.work, { threads, places }),
-        here, out: new Set(at.filter((id) => !here.has(id))),
-      };
-    });
+      const sides = yield* sidesOfSlices(this.whose, this.work, { threads, places });
+      all.push({ row, sides, here, out: new Set(at.filter((id) => !here.has(id))) });
+    }
     type One = (typeof all)[number];
     const isOut = ({ out }: One, { here, out: others }: One) => [...out].some((id) => here.has(id) || others.has(id));
-    // Matches `answer.ts`: at least one pair of sides is of two owners, and every such pair passes `areShared`.
-    const canTie = (a: readonly Side[], b: readonly Side[]) => {
-      const pairs = a.flatMap((left) => b.flatMap((right) => (this.whose.areOthers(left, right) ? [[left, right] as const] : [])));
-      return pairs.length > 0 && pairs.every(([left, right]) => areShared(this.whose, this.work, left, right));
-    };
+    // Matches `answer.ts`: at least one pair of sides is of two owners, and every such pair passes `areShared`. Stops on the first failure.
+    const { whose, work } = this;
+    function* canTie(a: readonly Side[], b: readonly Side[]): Slices<boolean> {
+      let hasOther = false;
+      for (const left of a) {
+        for (const right of b) {
+          yield;
+          if (!whose.areOthers(left, right)) continue;
+          hasOther = true;
+          if (!areShared(whose, work, left, right)) return false;
+        }
+      }
+      return hasOther;
+    }
     const thingSides = new Map<AskedThing, Side[]>();
-    const ofThing = (thing: AskedThing) => {
+    function* ofThing(thing: AskedThing): Slices<Side[]> {
       let sides = thingSides.get(thing);
       if (!sides) {
-        const parts = partsOfThing(this.work, thing);
-        sides = sidesOf(this.whose, this.work, parts, thing.row ? thing.row.stream.threads : parts.threads);
+        const parts = partsOfThing(work, thing);
+        sides = yield* sidesOfSlices(whose, work, parts, thing.row ? thing.row.stream.threads : parts.threads);
         thingSides.set(thing, sides);
       }
       return sides;
-    };
+    }
     const tied = new Map<AskedRow, string[]>();
     const tie = (row: AskedRow, ids: readonly string[]) => { if (ids.length) tied.set(row, [...(tied.get(row) ?? []), ...ids]); };
     for (const [i, one] of all.entries()) {
@@ -416,18 +528,18 @@ class Asking {
       for (const other of all.slice(i + 1)) {
         if (!(isOut(one, other) || isOut(other, one))) continue;
         yield;
-        if (canTie(one.sides, other.sides)) {
+        if (yield* canTie(one.sides, other.sides)) {
           tie(one.row, [other.row.id]);
           tie(other.row, [one.row.id]);
           continue;
         }
         for (const thing of thingsOf.get(other.row) ?? []) {
           yield;
-          if (canTie(one.sides, ofThing(thing))) tie(one.row, [thing.id]);
+          if (yield* canTie(one.sides, yield* ofThing(thing))) tie(one.row, [thing.id]);
         }
         for (const thing of thingsOf.get(one.row) ?? []) {
           yield;
-          if (canTie(other.sides, ofThing(thing))) tie(other.row, [thing.id]);
+          if (yield* canTie(other.sides, yield* ofThing(thing))) tie(other.row, [thing.id]);
         }
       }
     }
@@ -473,7 +585,8 @@ class Asking {
     }
     const unnamed = new Set<string>();
     const shown = sorted.groups.filter(({ key }) => !hidden.has(key)).map(({ key, name: called, configured }) => {
-      const groupName = !configured && this.numbered.has(slugWords(called).join(' ')) ? '' : this.say(called);
+      const isNumbered = [slugWords(called).join(' '), nameKey(called)].some((one) => one && this.numbered.has(one));
+      const groupName = configured ? this.cleanTitle(called, false) : isNumbered ? '' : this.say(called);
       if (!configured && !groupName) unnamed.add(key);
       return {
         id: ids.get(key), ...(groupName ? { name: groupName } : {}), ...(configured ? { fixed: true } : {}), ...(this.work.apart.has(key) ? { apart: true } : {}), ...(loose.has(key) ? { loose: loose.get(key) } : {}),
@@ -571,4 +684,4 @@ class Asking {
   }
 }
 
-export const asking = (facts: Pick<WorkFacts, 'now' | 'me'>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);
+export const asking = (facts: Pick<WorkFacts, 'now'> & OwnerFacts & Partial<Pick<WorkFacts, 'ownWorkspaces'>>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);

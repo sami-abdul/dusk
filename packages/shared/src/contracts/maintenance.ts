@@ -87,11 +87,11 @@ export interface MaintenanceChange {
   /** Where the person sees it. */
   to: MaintenanceDoor | null;
   /**
-   * `done`: Undo takes it back. `undone`: it was taken back. `kept`: it is done and cannot be taken back, or not any more.
+   * `done`: Undo takes it back. `undone`: it was taken back. `kept`: it is done and cannot be taken back.
    * `refused`: it was not done.
    */
   state: 'done' | 'undone' | 'kept' | 'refused';
-  /** Why it was refused or is kept, in one sentence. Null for the other two. */
+  /** Why it was refused or is kept, in one sentence. On one that is done: why Undo changed nothing when it was pressed last. */
   why: string | null;
 }
 

@@ -1,7 +1,8 @@
 import { act } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { ComposerFrame } from '@/components/comms/ComposerFrame';
-import { WholeDraft, type DraftComposerProps } from '@/components/comms/DraftComposer';
+import { DraftComposer, WholeDraft, type DraftComposerProps } from '@/components/comms/DraftComposer';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
@@ -164,5 +165,32 @@ describe('the note that asks the agent for a change', () => {
     expect(await returnSends(false)).toBe(true);
     expect(await returnSends(true)).toBe(false);
     expect(await returnSends(true, true)).toBe(true);
+  });
+
+  it('holds Copy and Slide when a draft has missing links, as for a cut draft', () => {
+    installBrowser();
+    const item: CommsItem = {
+      ...draft({ id: 'missing-links', contact: 'Dana Reyes', threadId: 'thread-missing', text: 'The plan is in this file (link missing).' }),
+      missingLinks: true,
+    };
+    const html = renderToStaticMarkup(
+      <DraftComposer
+        item={item}
+        closed={false}
+        waiting={new Set([item.id])}
+        to="Dana Reyes"
+        account={null}
+        offline={false}
+        stamp="1"
+        onSnapshot={vi.fn()}
+        onConfirmed={vi.fn()}
+        onUnsaved={vi.fn()}
+      />
+    );
+    expect(html).toContain('data-draft-missing-links');
+    expect(html).toContain('Draft, link missing');
+    expect(html).toContain('The plan is in this file (link missing).');
+    expect(html).not.toContain('data-copy-draft');
+    expect(html).not.toContain('data-confirm-slider');
   });
 });

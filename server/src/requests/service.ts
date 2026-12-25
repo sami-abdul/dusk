@@ -74,10 +74,10 @@ export class CardRequests {
 
   /**
    * Keeps what a press asks for, before anything goes out. Every further try of it sends the same, so T3 has one thread,
-   * whatever becomes of the tasks meanwhile. `all` holds the files too that go with the words. Or it says why nothing
-   * starts: words about tasks that are gone are no order for those that came later, and no agent works out of sight.
+   * whatever becomes of the tasks meanwhile. `all` holds the files too that go with the words, and
+   * `left` what the maintenance agent left of them. Or it says why nothing starts: words about tasks that are gone are no order for those that came later, and no agent works out of sight.
    */
-  begin(card: InboxCard, press: string, { words, all }: { words: string; all: string },
+  begin(card: InboxCard, press: string, { words, all, left }: { words: string; all: string; left?: string },
     { environmentId, projectId, plan }: { environmentId: string; projectId: string; plan?: NewThread['plan'] }, seen?: readonly string[]): KeptRequest | Refused {
     const hidden = this.deps.hiddenGroups();
     if (isHidden(card, hidden)) return { refused: 'This card is in a hidden group now. Show that group first.' };
@@ -89,7 +89,7 @@ export class CardRequests {
     }
     const { threadId, messageId } = startIds(environmentId, projectId, press, words);
     const request: KeptRequest = {
-      cardIds: [card.id], press, words, text: requestWords(all, card, tasks), environmentId, machine: place.machine, projectId, project: place.project.title,
+      cardIds: [card.id], press, words, text: requestWords(all, card, tasks, undefined, left), environmentId, machine: place.machine, projectId, project: place.project.title,
       plan: plan ?? null, worktree: card.kind !== 'tracker_triage' && this.givesWorktree(environmentId, place.project), threadId, messageId,
       told: tasks.map(({ id }) => id), askedAt: new Date().toISOString(), startedAt: null, run: null, runId: null, runAt: null,
     };

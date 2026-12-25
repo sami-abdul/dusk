@@ -66,14 +66,15 @@ export class ItselfHand implements Hand {
       if (!standsIn(text, words)) return [{ text: 'Not remembered', name: nameOf(text), refused: 'It is not what you wrote.' }];
       const id = crypto.randomUUID();
       const kept = remembered.add({ id, text });
-      note('maintenance_remember', `You asked to remember: ${nameOf(kept)}`, null);
+      // The sentence can name a group that is hidden later, and nothing would hide this line then.
+      note('maintenance_remember', 'You asked to remember a sentence', null);
       return [{ text: 'Remembered', name: nameOf(kept), to: WHERE, undo: { forget: id, text: kept } satisfies Undo, made: { kind: 'sentence', id, name: nameOf(kept) } }];
     }
     if (!things.length) return [{ text: 'Not forgotten', refused: 'The plan did not say which sentence.' }];
     return things.map((thing: Named) => {
       const was = thing.kind === 'sentence' ? remembered.remove(thing.id) : null;
       if (!was) return { text: 'Not forgotten', name: thing.name, refused: 'It is no longer remembered.' };
-      note('maintenance_forget', `You asked to forget: ${nameOf(was.text)}`, null);
+      note('maintenance_forget', 'You asked to forget a sentence', null);
       return { text: 'Not remembered any more', name: nameOf(was.text), to: WHERE, undo: { remember: was } satisfies Undo };
     });
   }

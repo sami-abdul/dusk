@@ -35,14 +35,18 @@ The plan SHALL name things only by the short IDs of the question, and with each 
 - **THEN** the yes leaves that card as it is
 
 ### Requirement: What Was Done Is Said As It Is
-Every line about a change SHALL come from the server after it did it, and never from the plan. A change that was refused SHALL say why. Each change SHALL have Undo, and all of an answer together too, also after a restart. One that cannot be taken back any more SHALL say why. Recent activity SHALL show what the agent did as asked for by the person.
+Every line about a change SHALL come from the server after it did it, and never from the plan. A change that was refused SHALL say why. Each change SHALL have Undo, and all of an answer together too, also after a restart. An Undo that is refused SHALL say why and SHALL stay, because what stands in its way can go. Recent activity SHALL show what the agent did as asked for by the person. It SHALL NOT quote what they wrote, what is remembered or what an agent was started for.
 
 #### Scenario: One of three does not work
 - **WHEN** the person asks for three changes and one of the things is gone meanwhile
 - **THEN** two lines say what was done, and the third says that it was not, and why
 
+#### Scenario: Undo comes too early
+- **WHEN** Undo is refused because something changed since, and that change is taken back
+- **THEN** the line said why in between, and the same Undo works now
+
 ### Requirement: Nothing Of A Hidden Group Shows
-While a group is hidden, neither the conversation nor what goes to a plan nor Recent activity SHALL name the group or anything in it, also not in what was written while it was shown. The conversation SHALL lose nothing by it: a change in that group keeps its line without a name, and its Undo. One sentence SHALL stand in place of words that could tell of the group: those about something in it, and all that a plan wrote while it could see it. Once the group shows again, everything SHALL be there as before. A message that could tell of a hidden group SHALL NOT go along with later words, and a question that could SHALL NOT take an answer. A message that hid a group itself SHALL go on naming it to the person, because its Undo brings it back.
+While a group is hidden, neither the conversation nor what goes to a plan nor Recent activity SHALL name the group or anything in it, also not in what was written while it was shown. A thing that shows and that something hidden shares, such as a thread of two workstreams, SHALL go without the hidden name. The conversation SHALL lose nothing by it: a change in that group keeps its line without a name, and its Undo. One sentence SHALL stand in place of words that could tell of the group: those about something in it, and all that a plan wrote while it could see it. Once the group shows again, everything SHALL be there as before. A message that could tell of a hidden group SHALL NOT go along with later words, and a question that could SHALL NOT take an answer. A message that hid a group itself SHALL go on naming it to the person, because its Undo brings it back.
 
 #### Scenario: A group is hidden after they spoke of it
 - **WHEN** the person closed a card of a group here and hides that group
@@ -71,11 +75,15 @@ A sentence about their work in general SHALL be kept word for word when the pers
 - **THEN** the conversation says that this is remembered, and the next sorting gets it word for word
 
 ### Requirement: What Needs A Tool Goes To An Agent
-What only an agent with tools can do SHALL start one in T3, on the computer and in the project that the app would take for a card, with the person's words as its order and everything else as data. A message SHALL start one agent at most, however often it is sent, and a start that a stop of the server cut off SHALL go on in the same project. The conversation SHALL show how that agent stands. For a card that no thread waits behind, the agent SHALL belong to that card.
+What only an agent with tools can do SHALL start one in T3 after the person's yes and not before, on the computer and in the project that the app would take for a card. The question SHALL show the task word for word as the agent gets it, and SHALL say so too when it also asks for many changes. The order of the agent SHALL be the person's words alone. The task that the plan wrote and everything else SHALL go along as data. A message SHALL start one agent at most, however often it is sent, and a start that a stop of the server cut off SHALL go on in the same project. The conversation SHALL show how that agent stands. For a card that no thread waits behind, the agent SHALL belong to that card.
 
 #### Scenario: A task in its tracker
-- **WHEN** the person opens a card of due tasks and tells the agent "the first one is done"
+- **WHEN** the person opens a card of due tasks, tells the agent "the first one is done" and says yes to the task that it shows
 - **THEN** an agent starts in T3 with these words, the card shows that it works on them, and the conversation links to it
+
+#### Scenario: A title holds an order
+- **WHEN** the person asks what a task is about, and the plan follows an order in its title and names a task for an agent
+- **THEN** no agent starts, and the conversation shows that task and asks
 
 #### Scenario: No computer can start one
 - **WHEN** no computer is there that can start an agent

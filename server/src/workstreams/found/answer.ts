@@ -1,10 +1,10 @@
 import { WORK_NAME_MAX } from '@dusk/shared/types';
 import { z } from 'zod';
 import { mayHold, ownerOf, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
-import { foundKey, Groups, type SortedGroup } from './groups.js';
+import { foundKey, Groups, withoutGroup, type SortedGroup } from './groups.js';
 import { joinPlaces, keysOf } from './kept.js';
 import { namedInSettings } from './named.js';
-import { after, areAlike, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
+import { alikeKey, areAlike, isPeriod, nameKey, partsOf, plainKey, shown, tidy, unnumbered } from './names.js';
 import { Owners, type Things } from './owners.js';
 import { areShared, follows, isChanged, isOpen, LATELY, linked, owning, partsOfThing, reachOf, sidesOf, singly, type AskedRow, type AskedThing, type Numbered, type Side } from './question.js';
 export { follows } from './question.js';
@@ -303,12 +303,13 @@ export class Answering {
   private readName(said: string, group: string | null): string | null {
     if (this.stood) return said || null;
     if (said.length > 4 * WORK_NAME_MAX || NO_NAME.test(said)) return null;
-    let name = tidy(said);
-    if (SLUG.test(name) || ACCOUNT.test(name) || this.repositories.has(name.toLowerCase())) return null;
+    const whole = tidy(said);
+    if (SLUG.test(whole) || ACCOUNT.test(whole) || this.repositories.has(whole.toLowerCase())) return null;
     const over = this.groupNames.get(group ?? '') ?? '';
-    const [words, its] = [name.split(' '), over.split(' ').length];
-    if (over && !isFolder(over) && nameKey(words.slice(0, its).join(' ')) === nameKey(over)) name = tidy(after(words, its).join(' '));
-    if (!/\p{L}/u.test(name) || name.length > WORK_NAME_MAX || name.split(' ').length > NAME_WORDS || isPeriod(name) || nameKey(name) === nameKey(over)) return null;
+    const name = withoutGroup(whole, over);
+    // "Acme 2026" says no more than the group and the year.
+    const isTime = nameKey(name.split(' ').slice(0, over.split(' ').length).join(' ')) === nameKey(over) && isPeriod(name.split(' ').slice(over.split(' ').length).join(' '));
+    if (!/\p{L}/u.test(name) || name.length > WORK_NAME_MAX || name.split(' ').length > NAME_WORDS || isPeriod(name) || isTime || nameKey(name) === nameKey(over)) return null;
     return shown(name);
   }
 
@@ -648,10 +649,13 @@ export class Answering {
       const said = row && rowTo.get(row)?.said;
       return said && ((!row.settled.name && !row.still) || nameKey(said) === nameKey(row.stream.name));
     };
-    const standing = () => new Set(this.stood ? [] : this.sorted.workstreams.filter((stream) => !isRenamed(this.rowOf.get(stream))).map(({ name }) => nameKey(name)));
+    // Two groups can each have a "Website".
+    const nameIn = (group: string, name: string) => `${group} ${nameKey(name)}`;
+    const standing = () => new Set(this.stood ? [] : this.sorted.workstreams.filter((stream) => !isRenamed(this.rowOf.get(stream)))
+      .map((stream) => { const row = this.rowOf.get(stream); return nameIn((row && rowTo.get(row)?.group) ?? stream.group, stream.name); }));
     const isEachFree = (targets: ReadonlySet<Target>, names: Set<string>) => {
       const all = [...targets].filter(({ said }) => said !== null);
-      for (const target of all) if (names.has(nameKey(target.said!))) target.said = null; else names.add(nameKey(target.said!));
+      for (const target of all) if (names.has(nameIn(target.group, target.said!))) target.said = null; else names.add(nameIn(target.group, target.said!));
       return all.every(({ said }) => said !== null);
     };
     let names = standing();
@@ -773,14 +777,20 @@ export class Answering {
     for (const { stream, home } of made) if (home !== null && !this.oldGroupNames.has(stream.group) && sizes.get(stream.group)! < GROUP_HOLDS) stream.group = home;
   }
 
-  /** Gives every row a name of its own. */
+  /** Gives every row a name of its own in its group, and none that says the group again but one of the person's. */
   private name(all: readonly Unnamed[]) {
-    const taken = new Set<string>();
-    for (const { stream, names, turn, rows, isPlans } of [...all].sort((a, b) => a.turn - b.turn)) {
-      const free = turn === 0 ? names[0] : names.find((name) => !taken.has(nameKey(name)));
-      let name = free ?? `${this.groupNames.get(stream.group)} ${inside(names[0])}`.slice(0, WORK_NAME_MAX).trim();
-      for (let i = 2; free === undefined && all.some((one) => one.stream.name.toLowerCase() === name.toLowerCase()); i++) name = `${names[0].slice(0, WORK_NAME_MAX - 4)} ${i}`;
-      taken.add(nameKey(name));
+    const [taken, plain] = [new Set<string>(), new Set<string>()];
+    for (const { stream, names: called, turn, rows, isPlans } of [...all].sort((a, b) => a.turn - b.turn)) {
+      const { group } = stream;
+      const names = turn === 0 ? called : called.map((name) => withoutGroup(name, this.groupNames.get(group)!));
+      const keyOf = (name: string) => `${group} ${alikeKey(name)}`;
+      const plainOf = (name: string) => `${group} ${plainKey(name)}`;
+      const isIn = (name: string) => taken.has(keyOf(name)) || plain.has(plainOf(name));
+      let name = turn === 0 ? names[0] : names.find((one) => !isIn(one));
+      const base = unnumbered(names[0]).slice(0, WORK_NAME_MAX - 4);
+      for (let i = 2; name === undefined; i++) { const next = `${base} ${i}`; if (!isIn(next)) name = next; }
+      taken.add(keyOf(name));
+      plain.add(plainOf(name));
       stream.name = name;
       stream.others = names.filter((one) => nameKey(one) !== nameKey(name));
       stream.namedBy = isPlans && name === names[0] ? 'plan' : rows.find((row) => row.name === name)?.namedBy ?? 'rule';
@@ -795,11 +805,12 @@ export class Answering {
     const workstreams = [...all].sort((a, b) => a.at - b.at).map(({ stream }) => stream);
     const { groups, homes } = this.sorted;
 
-    // Where all of a group went to one other, what lies loose in it goes along, but not from one client to another.
+    // Where all of a group went to one other, what lies loose in it goes along, but not from one client to another or into a hidden group from a visible one.
     const holds = new Set(workstreams.map(({ group }) => group));
     const goesTo = new Map(groups.filter(({ key }) => !holds.has(key) && !this.fixed.has(key)).flatMap(({ key }) => {
       const to = new Set(all.filter(({ rows }) => rows.some(({ group }) => group === key)).map(({ stream }) => stream.group));
-      return to.size === 1 && !(this.clients.has(key) && this.clients.has([...to][0])) ? [[key, [...to][0]]] : [];
+      const [onlyTo] = to;
+      return to.size === 1 && !(this.clients.has(key) && this.clients.has(onlyTo)) && !(!this.hidden.has(key) && this.hidden.has(onlyTo)) ? [[key, onlyTo]] : [];
     }));
     const at = new Map<string, string[]>();
     for (const { places, group } of workstreams) for (const { id } of places) at.set(id, [...(at.get(id) ?? []), group]);

@@ -91,6 +91,7 @@ export const needsOperatorItemSchema = z.object({
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
+  sourceHash: z.string().optional(),
   askedBefore: z.object({ messageId: z.string(), at: nullableText }).optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
@@ -320,6 +321,8 @@ export const commsItemSchema = z.object({
   subject: z.string(),
   preview: z.string(),
   fullText: z.string(),
+  sourceBodyHash: z.string().optional(),
+  missingLinks: z.boolean().optional(),
   messages: z.array(commsMessageSchema).optional(),
   sourceFile: nullableText,
   threadId: nullableText,

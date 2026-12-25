@@ -187,7 +187,9 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
             message: text || FILES_ONLY_MESSAGE,
             options: {
               ...about,
-              expectedItems: buildExpectedReplyItems(card),
+              ...(card.items.length > 0 && card.items.every((it) => Boolean(it.sourceHash))
+                ? { expectedItemHashes: card.items.map((it) => it.sourceHash!) }
+                : { expectedItems: buildExpectedReplyItems(card) }),
               // The server leaves the card open for a question back, and while several questions wait.
               markDone: card.kind !== 'outbound_draft',
               ...(start && { start }),
