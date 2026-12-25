@@ -71,6 +71,8 @@ export interface NeedsOperatorItem {
   itemNumber?: number;
   ask: string;
   context?: string | null;
+  /** What stands among the closing lines and belongs to none of the asks, such as a link to the work. It says nothing about this one. */
+  beside?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
   /** The agent's default line when it proposes no step, such as "wait". */
@@ -664,6 +666,11 @@ export interface DashboardSnapshot {
   tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
+  /**
+   * How many workstreams stand as done, without those of hidden groups. The sidebar has a dot for them. Missing on servers
+   * older than this field.
+   */
+  workDone?: number;
   /**
    * The plan picked for tidying, by the machines where a thread can start with it now. The agent that a card goes to
    * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.

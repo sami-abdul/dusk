@@ -3,9 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { afterEach, expect, it, vi } from 'vitest';
+import { personToday } from '../../person-time.js';
 import { anotherMachine, cleanup, cleanUp, DONE, dusk, listed, NEEDS, said } from '../../__tests__/fixtures/linked-machine.js';
 
 afterEach(cleanUp);
+
+/** The day of a moment on the person's clock, as this server knows it. */
+const personDay = (iso: string) => personToday(new Date(iso));
 
 it('finds the work on a linked machine, with what is asked there, and has it after a restart without that machine', async () => {
   const t3 = await anotherMachine();
@@ -31,6 +35,34 @@ it('finds the work on a linked machine, with what is asked there, and has it aft
   const after = await list(again);
   expect(after.workstreams.map(({ id, name, groupId }) => [id, name, groupId])).toEqual(workstreams.map(({ id, name, groupId }) => [id, name, groupId]));
   expect([after.groups.map(({ id }) => id), after.finding.state]).toEqual([groups.map(({ id }) => id), 'done']);
+}, 20_000);
+
+it('says when the person is needed next, also after they put the question off, and in that workstream alone', async () => {
+  const t3 = await anotherMachine();
+  t3.hold(listed('checkout', 'Northwind: Checkout'), [said('u1', 'user', 'Pick one', 0), said('ask-colour', 'assistant', NEEDS('pick a colour'), 1)]);
+  t3.hold(listed('returns', 'Northwind: Returns'), [said('u2', 'user', 'Check them', 0), said('done', 'assistant', DONE, 1)]);
+  const inbox = await dusk(t3);
+  await vi.waitFor(async () => expect([await inbox.threads(), await inbox.cards()]).toEqual([['checkout', 'returns'], ['checkout']]), { timeout: 5000 });
+  await inbox.call('POST', '/workstreams/find');
+  const list = async () => workstreamsAnswerSchema.strict().parse((await inbox.call('GET', '/workstreams')).body);
+  await vi.waitFor(async () => expect((await list()).finding.state).toBe('done'), { timeout: 5000 });
+  const next = async () => {
+    const { groups: [group], workstreams } = await list();
+    const [checkout, returns] = ['Checkout', 'Returns'].map((name) => workstreams.find((one) => one.name === name)!);
+    expect([group.nextNeeded, returns.nextNeeded]).toEqual([null, null]);
+    return [checkout.standing, checkout.asks, checkout.nextNeeded];
+  };
+  const card = (await inbox.board())['Northwind: Checkout'].id;
+  const need = { what: 'pick a colour', card, about: null, url: null };
+  expect(await next()).toEqual(['needs_you', 1, { ...need, now: true, day: null, at: null, is: 'by' }]);
+
+  const until = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  const sets = (to: object) => inbox.call('POST', `/cards/${encodeURIComponent(card)}/status`, to);
+  expect((await sets({ status: 'snoozed', snoozedUntil: until })).status).toBe(200);
+  // It stands as it does without that question: something happened there a moment ago.
+  expect(await next()).toEqual(['moving', 0, { ...need, now: false, day: personDay(until), at: until, is: 'from' }]);
+  expect((await sets({ status: 'open' })).status).toBe(200);
+  expect(await next()).toEqual(['needs_you', 1, { ...need, now: true, day: null, at: null, is: 'by' }]);
 }, 20_000);
 
 /** The folder of the T3 on this computer, with one plan. Its program puts all that it is asked about into one workstream, and keeps the questions. */

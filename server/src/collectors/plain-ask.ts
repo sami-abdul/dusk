@@ -363,6 +363,26 @@ const TOLD_NEXT = any(ANSWERED.source, "^(?:you (?:can|could|just|only)|i(?:'d| 
 /** What the agent did it knows itself, unless it looks for a fault of its own: "What did I change?" */
 const OWN_WORK = /^(?:(?:and|so|but|then|now) )*(?:what|which|how|when|where|why)\b.* did i\b(?! (?:miss|get|forget|overlook|misread|misunderstand|break|do wrong|send you|give you|tell you)\b)/;
 
+/** Wants a look at what is done: "Can you have a look?", "Does it look right to you?", "Try it and tell me what you think." */
+const LOOK = any(...[
+  '(?:(?:can|could|would|will) you (?:\\w+ )?)?(?:(?:have|take) an? (?:\\w+ )?look|look (?:at|over|through)|test|try|review|go through|open (?:it|this|that)|see (?:if|whether|how))\\b',
+  '(?:(?:can|could|would|will) you (?:\\w+ )?)?check (?:it|this|that|them|if|whether|how|the (?:new|page|preview|result|site|app|pull request|pr))\\b',
+  '(?:how )?do(?:es)? (?:it|this|that|they|everything|the (?:\\w+ ){1,5}?) ?(?:\\w+ )?(?:look|feel|sound|read)\\b', 'does (?:it|this|that) work (?:on|in|with) your\\b',
+  'what do you think\\b', '(?:how )?do you like (?:it|this|that|the)\\b', '(?:are you )?happy with (?:it|this|that|the)\\b', 'is (?:it|this|that) (?:what|how|the way) you\\b',
+  'any (?:feedback|thoughts|comments)\\b', '(?:tell me|let me know) (?:what you think|how (?:it|this|that) (?:looks|feels|works|goes))\\b',
+  '.*\\b(?:wait(?:ing)?|need|like|want)\\b.{0,20}\\byour (?:\\w+ )?(?:review|look|feedback|tests?|testing|opinion|thoughts|comments)\\W*$',
+].map((wish) => `^(?:(?:and|so|but|then|now|please|just) )*(?:${wish})`));
+/** What can follow "and" in the wish for a look. Any other word can be something to do, such as "send it to the bank". */
+const LOOKS_ON = '(?:(?:then|also|please|just|maybe) )*(?:look|(?:have|take) an? (?:\\w+ )?look|test|try|check|see|tell me|let me know|say (?:what|how)|' +
+  'the|an?|this|that|these|those|it|its|they|them|their|your|my|our|all|both|every\\w*|any\\w*|whether|how|what)\\b';
+/** With a choice in it, something to do, send or say, or what the agent does next, that is more than a look. */
+const MORE_THAN_LOOK = any(
+  `\\b(?:and|then),? (?!${LOOKS_ON})\\w`,
+  '\\b(?:which|or|should|(?:send|give|show) me|(?:and|so|then|before|when|until) (?:i|we)|(?:i|we) can|can (?:i|we))\\b',
+  '\\b(?:approve|confirm|merge|sign|pay|fill in|choose|pick|decide|publish|deploy|delete|reply|answer)\\b',
+  '\\b(?:tell me|let me know) (?!what you (?:think|like)|what (?:is|to|should)|how|if|whether|that|about|your (?:thoughts|opinion))',
+);
+
 /** What says that the asked work is not done, in the first paragraph of a message. */
 const OPEN = any(
   "\\b(?:haven't|have not|hasn't been|couldn't|could not|can't|cannot|wasn't able|unable|didn't|did not|won't)\\b", '\\bnothing\\b', '\\bno (?:\\w+ ){1,3}(?:was|were|has been|have been)\\b',
@@ -412,7 +432,8 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
   return !request && THEN.test(words) ? 'leave' : null;
 }
 
-export function readPlainAsk(text: string): PlainAsk | null {
+/** `isDone`: the agent says that its work is done. A look at that is what it is there for, so the wish for one asks for nothing. */
+export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | null {
   const parts = partsOf(text);
   const sentences = parts.flatMap((part, at) => sentencesOf(part, at));
   if (!sentences.length) return null;
@@ -433,8 +454,12 @@ export function readPlainAsk(text: string): PlainAsk | null {
     return said.size > 1 && YES_OR_NO.test(below[0].words) ? '' : below[0]?.words ?? '';
   };
   sentences.forEach((sentence, at) => {
-    sentence.act = isReported(sentence.part) ? null
-      : actOf(sentence, after(at), parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null);
+    const reported = isReported(sentence.part);
+    const look = isDone && !reported && LOOK.test(sentence.words);
+    // "Have a look and send it to the bank" is an order, and `actOf` knows of none.
+    const order = look && MORE_THAN_LOOK.test(sentence.words);
+    sentence.act = reported || (look && !order) ? null
+      : actOf(sentence, after(at), parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null) ?? (order ? 'asks' : null);
   });
 
   const leadsList = (sentence: Sentence) => parts[sentence.part].kind !== 'item' && parts[sentence.part + 1]?.kind === 'item'

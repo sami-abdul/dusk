@@ -11,6 +11,7 @@ import {
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
 import { dueItems, isPutOff } from '@dusk/shared/sorting';
+import { headingOfDefault, ownWords } from '../collectors/closing-card.js';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import { endOfPersonDay, personClock } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
@@ -78,9 +79,24 @@ export function staleDecisionError(itemNumber: number, answer?: StoredAnsweredDe
 export const isPressedAfter = (answer: StoredAnsweredDecision | undefined, pressedAt: number | null): boolean =>
   answer?.by === 'words' && answer.whose !== 'agent' && pressedAt !== null && pressedAt > Date.parse(answer.answeredAt);
 
+/**
+ * Where each question of an ask stood on its card, when an older version took other questions from the same text of the agent: the only one
+ * there was, or the one with the same words of its own. -1 for none.
+ */
+export function placesBefore(before: readonly Pick<NeedsOperatorItem, 'ask'>[], now: readonly Pick<NeedsOperatorItem, 'ask'>[]): number[] {
+  const [was, is] = [before, now].map((items) => items.map(({ ask }) => ask.trim()));
+  const isOnce = (all: readonly string[], words: string) => all.indexOf(words) >= 0 && all.indexOf(words) === all.lastIndexOf(words);
+  return is.map((words) => (was.length === 1 ? 0 : isOnce(was, words) && isOnce(is, words) ? was.indexOf(words) : -1));
+}
+
+/**
+ * What the person did with each question of a card. `previousItems`: the questions it had until now. `isSameText`: the message has the
+ * text that they saw on it, and only the rules read it another way.
+ */
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
-  previousItems = card.items
+  previousItems = card.items,
+  isSameText = false
 ): DecisionProgress {
   const progress: DecisionProgress = { askMessageId: card.askMessageId ?? null, items: {}, revisions: {} };
   const raw = card.metadata?.answeredDecisions;
@@ -101,6 +117,7 @@ export function extractDecisionProgress(
     for (const h of prevHashes) prevHashCounts.set(h, (prevHashCounts.get(h) ?? 0) + 1);
     for (const h of nextHashes) nextHashCounts.set(h, (nextHashCounts.get(h) ?? 0) + 1);
   }
+  const places = remapping && isSameText ? placesBefore(previousItems, card.items) : [];
 
   for (let i = 0; i < card.items.length; i++) {
     const expectedHash = nextHashes[i];
@@ -112,22 +129,25 @@ export function extractDecisionProgress(
         // Carry over saved receipts and deferral revisions when parser cleanup removes an
         // informational row and shifts remaining items, ONLY when the question+default pair is unique.
         srcIdx = prevHashes.indexOf(expectedHash);
+      } else if (places[i] >= 0) {
+        srcIdx = places[i];
       } else {
         continue;
       }
     }
+    const storedHash = prevHashes?.[srcIdx] ?? expectedHash;
     const stored = entries[srcIdx];
     const moved = stored ? undefined : state?.moved?.[srcIdx];
-    if (moved?.itemHash === expectedHash) (progress.moved ??= {})[i] = moved;
+    if (moved?.itemHash === storedHash) (progress.moved ??= {})[i] = { ...moved, itemHash: expectedHash };
     const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
-    const legacyHash = legacyHashDecisionItem(card.items[i]);
-    if (stored?.itemHash && stored.itemHash !== expectedHash && stored.itemHash !== legacyHash) {
+    const legacyHash = legacyHashDecisionItem(previousItems[srcIdx] ?? card.items[i]);
+    if (stored?.itemHash && stored.itemHash !== storedHash && stored.itemHash !== legacyHash) {
       continue;
     }
     // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
     const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
-    if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
+    if (stored?.choice === 'default' && storedHash === expectedHash && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored && state?.held?.[srcIdx] === revision) (progress.held ??= {})[i] = revision!;
     if (!stored || typeof stored !== 'object') {
@@ -181,11 +201,11 @@ export function extractValidAnsweredDecisions(
 }
 
 export function isDecisionItemSensitive(
-  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction'>
+  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'beside'>
 ): boolean {
   const classified = inferCardKindAndPriority(
     'NEEDS YOU',
-    [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'),
+    [item.ask, item.context, headingOfDefault(item), item.defaultAction].filter(Boolean).join('\n'),
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
@@ -203,7 +223,7 @@ const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|i
  * never takes away what the rules know. `sensitiveCard`: the whole card is a draft or an access.
  */
 export function asksOnceMore(
-  { ask, context, defaultAction, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'reading'>,
+  { ask, context, defaultAction, beside, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'beside' | 'reading'>,
   offered: DecisionSelectionInput['offered'],
   sensitiveCard = false
 ): boolean {
@@ -219,7 +239,7 @@ export function asksOnceMore(
     does = reading.default!.does;
     if (reading.default!.waits && !proposedDefaultAction(does)) return false;
   }
-  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, defaultAction: `${defaultAction}\n${does}` }) ||
+  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, beside, defaultAction: `${defaultAction}\n${does}` }) ||
     [ask, reading.quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
 }
 
@@ -234,9 +254,8 @@ export function remainingDecisionSummary(card: InboxCard) {
   const first = waiting[0] ?? remaining[0];
   const earliest = dueItems(remaining).filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  const priorities = waiting.map((item) => inferCardKindAndPriority(
-    'NEEDS YOU', [item.ask, item.context, item.defaultAction].join(' '), false
-  ).priority);
+  const priorities = ownWords(card.items).flatMap((words, i) =>
+    (waiting.includes(card.items[i]) ? [inferCardKindAndPriority('NEEDS YOU', words, false).priority] : []));
   const priority: Priority = priorities.includes('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now())
     ? 'urgent' : priorities.includes('high') ? 'high' : 'normal';
   const defaults = remaining.flatMap((item) => {
@@ -381,7 +400,7 @@ export function validateAndComposeDecisions(
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
       return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };
     }
-    const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
+    const defaultInfo = classifyDefaultAction(item.defaultAction, [item.ask, item.context, headingOfDefault(item)].filter(Boolean).join(' '));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     // A default that names no step, such as "wait". Agreeing with one that rests grants nothing and sends nothing to
     // anybody, so it answers a sign-in too, and never says that it was done.

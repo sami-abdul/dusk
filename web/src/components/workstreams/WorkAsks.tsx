@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { MessageCircleQuestion } from 'lucide-react';
 import { plainWords } from '@dusk/shared/markdown';
+import { whenWordsInSentence } from '@dusk/shared/when-needed';
 import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { CardDetail, type CardDetailProps } from '@/components/inbox/CardDetail';
@@ -19,6 +20,7 @@ import { isShortcutSuppressedAfterInvoluntaryBlur } from '@/lib/shortcut-guard';
 import type { InboxCard } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { asksInOrder, countWords } from './asks';
+import { showLine } from './show-line';
 import './asks.css';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
@@ -60,6 +62,8 @@ function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(register, index, ref);
   const words = cardHeadline(card);
+  /** Until when the person put it off. */
+  const until = card.status === 'snoozed' ? card.snoozedUntil : null;
   return (
     <button
       ref={ref}
@@ -82,7 +86,9 @@ function AskLine({ card, open, index, register, name, outbox, nowMs, onOpen }: {
         {name && <span className="block truncate text-[12px] leading-[17px] text-[var(--ink-tertiary)]">{name}</span>}
       </span>
       {outbox ? <span className="-my-px ml-1.5 flex"><OutboxMark badge={outbox} /></span> : (
-        <span title={fullMoment(card.askCreatedAt)} className="ml-1.5 text-[12px] leading-[18px] whitespace-nowrap text-[var(--ink-tertiary)]">{sinceWords(card.askCreatedAt, nowMs)}</span>
+        <span title={fullMoment(until ?? card.askCreatedAt)} className="ml-1.5 text-[12px] leading-[18px] whitespace-nowrap text-[var(--ink-tertiary)]">
+          {until ? whenWordsInSentence({ day: null, at: until, is: 'from' }, nowMs) : sinceWords(card.askCreatedAt, nowMs)}
+        </span>
       )}
     </button>
   );
@@ -168,6 +174,8 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
   /** The line in the list was pressed, so the list stays where it is. */
   const pressed = useRef(false);
   const openId = open?.id;
+  /** The one that is open was asked for once more, so its line comes back into sight. */
+  const isWanted = openId !== undefined && openId === wanted;
   const shownId = useRef(openId);
   const press = useCallback((id: string) => {
     // A press on the one that is open changes nothing, so it says nothing about the next one either
@@ -175,19 +183,14 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
     pick(id);
   }, [pick]);
   useIsoLayoutEffect(() => {
-    const line = list.current?.querySelector<HTMLElement>('[aria-current]');
-    const view = list.current;
-    if (line && view) {
-      const [one, room] = [line.getBoundingClientRect(), view.getBoundingClientRect()];
-      // With the ones before and after it, unless a press put it there: nothing moves under the hand
-      const beside = pressed.current ? 12 : Math.min(one.height, (room.height - one.height) / 2);
-      view.scrollTop += Math.min(0, one.top - room.top - beside) + Math.max(0, one.bottom - room.bottom + beside);
-    }
+    const line = list.current?.querySelector('[aria-current]');
+    // With the ones before and after it, unless a press put it there: nothing moves under the hand
+    if (list.current && line) showLine(list.current, line, pressed.current ? 12 : undefined);
     pressed.current = false;
     if (shownId.current === openId) return;
     shownId.current = openId;
     takeFocus();
-  }, [openId, takeFocus]);
+  }, [openId, isWanted, takeFocus]);
 
   useEffect(() => {
     if (!here || !keysEnabled || asks.length < 2 || typeof window === 'undefined') return;

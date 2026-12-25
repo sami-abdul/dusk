@@ -60,6 +60,18 @@ function firstWords(text: string): string | undefined {
   return lines.slice(0, closing < 0 ? undefined : closing).find((line) => line.replaceAll('*', '').length > 12)?.slice(0, 160);
 }
 
+/**
+ * The words that decide what kind each ask is and how urgent. A default that stands for several of them is shown with
+ * each, and says nothing of the one.
+ */
+export function ownWords(items: readonly Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction'>[]): string[] {
+  const uses = new Map<string, number>();
+  for (const { defaultAction } of items) uses.set(defaultAction, (uses.get(defaultAction) ?? 0) + 1);
+  return items.map((item) => [item.ask, item.context, uses.get(item.defaultAction) === 1 ? item.defaultAction : ''].filter(Boolean).join('\n'));
+}
+
+/** What stands above a list of defaults, which each ask has beside it. It can say what one press does with them, as in "I send these by email:". */
+export const headingOfDefault = ({ beside }: Pick<NeedsOperatorItem, 'beside'>): string => beside?.match(/^Default: .+$/gm)?.join('\n') ?? '';
 export function readClosingAsk(
   threadId: string,
   text: string,
@@ -74,11 +86,13 @@ export function readClosingAsk(
 
   // Classify EVERY item (not just the first) so a sensitive secondary item (auth_grant / outbound_draft)
   // can NEVER pass as reversible or be authorized by one press.
+  const own = ownWords(block.items);
   const items = block.items.map((item, idx): NeedsOperatorItem => {
-    const words = [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n');
-    const itemClass = inferCardKindAndPriority(state, words, false);
+    const itemClass = inferCardKindAndPriority(state, own[idx], false);
     if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) kind = itemClass.kind;
     if (PRIORITY_SEVERITY[itemClass.priority] > PRIORITY_SEVERITY[priority]) priority = itemClass.priority;
+    // One press would send the default, so here its words count, whatever it stands for.
+    const words = [item.ask, item.context, headingOfDefault(item), item.defaultAction].filter(Boolean).join('\n');
     // A failed run asks for the same things as any other, and its card keeps the name of a failed run, also with a draft.
     const asksFor = inferCardKindAndPriority('NEEDS YOU', words, false).kind;
     const sensitive = asksFor === 'auth_grant' || asksFor === 'outbound_draft' || (state === 'FAILED' && drafts.length > 0);

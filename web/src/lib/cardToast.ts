@@ -3,6 +3,7 @@ import { ALL_ANSWERED, RUN_STOPPED } from '@dusk/shared';
 import type { ToastOptions } from '@ui-sdk/react/toast';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { cardHeadline } from './card-kinds';
+import { isFinishedCard } from './finished-card';
 import type { InboxCard } from './types';
 
 /**
@@ -54,7 +55,8 @@ export function buildCardToastOptions(
   options: CardToastOptions
 ): ToastOptions<ReactNode> {
   const { cardId, cardTitle, data, ...rest } = options;
-  const trimmedId = cardId.trim();
+  // Nothing opens under the ID of the card that stands for finished work
+  const trimmedId = isFinishedCard(cardId) ? '' : cardId.trim();
   const trimmedTitle = cardTitle?.trim() || undefined;
   return {
     ...rest,
