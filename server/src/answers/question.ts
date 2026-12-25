@@ -167,6 +167,9 @@ export const safeWords = (text: string, isPasswordAsked = false) => withoutPassw
 export const saysAll = (text: string) => !safeWords(text).includes(LEFT_OUT);
 
 const OTHER_SECRETS = wordsOf('pin otp code token secret key');
+/** Whether an item itself asks for a password, PIN, code, token, secret or key. */
+const SECRET_ASK = /(?:password|passphrase|passcode|passwort|kennwort|zugangscode|sicherheitscode|einmalcode|schl(?:ü|ue)ssel)(?:e?s)?(?!\p{L})|(?<!\p{L})(?:passwd|pwd|pw|pin|otp|code|token|secret|key)s?(?!\p{L})/iu;
+const asksForSecret = ({ ask }: Pick<AnswerQuestion['items'][number], 'ask'>) => SECRET_ASK.test(ask);
 /** Finite verbs that make a password clause an independent statement ("the password is [left out]", "das Passwort habe ich nicht [left out]"). */
 const STATEMENT_VERBS = wordsOf("is are was were isn't aren't wasn't weren't has have had haven't hasn't hadn't don't doesn't didn't " +
   'ist sind war waren hat habe haben lautet heißt es son fue está están est sont');
@@ -186,12 +189,46 @@ const DEPENDENT_END = wordsOf('if when unless until before after while once beca
 /** Words that make a following clause hang on a password statement before it ("the password is [left out], so publish it"). */
 const CONSEQUENTIAL_START = wordsOf('so then therefore thus hence accordingly consequently otherwise else ' +
   'dann deshalb daher darum sonst andernfalls entonces sino');
+/** Words anywhere in a kept clause that signal a condition tying it to the password statement beside it. */
+const CONDITION_ANYWHERE = wordsOf('condition conditions conditional case provided assuming contingent depending subject ' +
+  'bedingung bedingungen bedingt fall falle falls vorausgesetzt voraussetzung sofern angenommen abhängig abhaengig ' +
+  'condición condicion caso');
+/** Whole phrases of bare assent, refusal, acknowledgment or handoff that never form an explicit answer beside a password clause. */
+const ASSENT_PHRASES = [
+  'of course', 'go ahead', 'go for it', 'got it', 'no problem', 'no prob', 'no worries', 'no issue', 'no issues',
+  'not a problem', 'here you go', 'here ya go', 'here it is', 'here they are', 'there you go',
+  'makes sense', 'make sense', 'sounds good', 'sounds great', 'sounds fine', 'sounds right',
+  'looks good', 'looks great', 'looks fine', 'all good', 'all set', 'all right', 'sure thing', 'for sure',
+  'by all means', 'with pleasure', 'happy to', 'glad to', 'will do', 'on it', 'right away',
+  'you bet', 'you got it', 'count me in', 'fair enough', 'fine by me', 'works for me', 'good for me',
+  'good with me', 'good to go', 'cool with me', 'copy that', 'roger that', 'please do', 'carry on',
+  'as you like', 'up to you', 'whatever works', "don't worry", 'dont worry', 'never mind', 'forget it',
+  'leave it', 'hold on', 'hang on', 'one sec', 'one second', 'one moment', 'just a sec', 'just a moment',
+  'wait a sec', 'wait a moment', 'give me a sec', 'give me a moment', 'give me a minute',
+  'let me check', 'let me see', 'i will check', "i'll check", 'checking now',
+  'no way', 'no thanks', 'no thank you', 'not really', 'not sure', 'not now', 'not yet',
+  "i don't know", 'i dont know', "don't know", 'dont know', 'no idea', 'my bad', 'afraid not',
+  "i'm afraid not", 'im afraid not', "i don't think so", 'i dont think so',
+  'alles klar', 'kein problem', 'keine ursache', 'kein ding', 'sehr gerne', 'mach weiter', 'mach das', 'mach ruhig',
+  'leg los', "los geht's", 'los gehts', 'passt schon', 'passt so', 'klingt gut', 'sieht gut aus',
+  'macht sinn', 'ergibt sinn', 'auf jeden fall', 'bitte sehr', 'hier bitte', 'da bitte', 'gute idee',
+  'in ordnung', 'geht klar', 'bin dabei', 'tut mir leid', 'keine ahnung', 'ich weiß nicht', 'ich weiss nicht',
+  'weiß nicht', 'weiss nicht', 'einen moment', 'kurz warten',
+  'por supuesto', 'claro que sí', 'claro que si', 'sin problema', 'no hay problema', 'de acuerdo',
+  'aquí tienes', 'aqui tienes', 'tiene sentido', 'bien sûr', 'bien sur', 'pas de problème', 'pas de probleme',
+  'sans problème', 'sans probleme', 'avec plaisir', 'vas-y', 'allez-y', 'ça marche', 'ca marche',
+  'très bien', 'tres bien', 'pas du tout', 'je ne sais pas',
+];
+const ASSENT_PHRASE_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${ASSENT_PHRASES.map((phrase) => phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')).join('|')})(?![\\p{L}\\p{N}])`,
+  'giu'
+);
 /** Bare assent, refusal, politeness and filler words that never form an explicit answer beside a password clause. */
 const BARE_ASSENT_OR_FILLER = wordsOf('yes yep yup yeah yea ya yah aye y ok okay okey k kk okidoki sure fine alright aight right correct agreed approved confirmed ' +
-  'good great cool perfect exactly indeed absolutely definitely certainly affirmative ' +
-  'no nope nah naw nay n not none never negative ' +
-  'ja jup jop jo jawohl klar genau passt stimmt richtig einverstanden gut super nein nee ne nö noe nicht kein keine ' +
-  "si sí claro vale bueno oui ouais bien parfait non d'accord " +
+  'good great cool perfect exactly indeed absolutely definitely certainly affirmative totally obviously naturally gladly proceed understood acknowledged noted roger works np ' +
+  'no nope nah naw nay n not none never negative sorry apologies unfortunately sadly nevermind ' +
+  'ja jup jop jo jawohl klar klaro genau passt stimmt richtig einverstanden gut super natürlich natuerlich selbstverständlich selbstverstaendlich gerne gern logisch sicher sicherlich verstanden notiert abgemacht bitteschön bitteschoen leider moment nein nee ne nö noe nicht kein keine ' +
+  "si sí claro vale bueno perfecto entendido adelante dale listo oui ouais bien parfait non d'accord entendu compris voilà voila désolé desole " +
   'please pls plz thanks thank thx ty cheers bitte danke gracias merci well so and or but also too just really very actually honestly even still yet now then here there ' +
   'oh ah uh um hm hmm hey hi hello hallo a an the my our your his her their its this that these those it i we you he she they me us him them ' +
   'be am is are was were been have has had do does did will would shall should can could may might must ' +
@@ -201,8 +238,12 @@ const BARE_ASSENT_OR_FILLER = wordsOf('yes yep yup yeah yea ya yah aye y ok okay
 
 const isWord = (one: string) => /[\p{L}\p{N}]/u.test(one);
 const isSecretWord = (one: string) => PASSWORD.test(one) || OTHER_SECRETS.has(bare(one));
+const hasConditionWord = (clause: string) => clause.replace(/[()]/g, ' ').trim().split(/\s+/).some((word) => CONDITION_ANYWHERE.has(bare(word)));
 /** Whether words carry an explicit choice or instruction rather than bare assent, refusal or filler. */
-const hasOwnAnswer = (part: string) => part.split(' ').some((one) => isWord(one) && !BARE_ASSENT_OR_FILLER.has(bare(one)));
+function hasOwnAnswer(part: string): boolean {
+  const cleaned = part.replace(ASSENT_PHRASE_RE, ' ').trim();
+  return cleaned.length > 0 && cleaned.split(/\s+/).some((one) => isWord(one) && !BARE_ASSENT_OR_FILLER.has(bare(one)));
+}
 
 /**
  * Whether a clause is an independent password statement, such as "the password is [left out]" or "password: [left out]".
@@ -322,7 +363,9 @@ function keptOutsidePassword(sentence: string): Span[] | null {
   if (firstDropped < 0) return null;
   for (let i = 0; i < entries.length; i += 1) {
     if (!entries[i].kept) continue;
-    const { first, last } = edgeWords(sentence.slice(entries[i].span.start, entries[i].span.end));
+    const clause = sentence.slice(entries[i].span.start, entries[i].span.end);
+    if (hasConditionWord(clause)) return null;
+    const { first, last } = edgeWords(clause);
     if (i < lastDropped && (DEPENDENT_END.has(last) || SUBORDINATOR.has(first))) return null;
     if (i > firstDropped && CONSEQUENTIAL_START.has(first)) return null;
   }
@@ -375,7 +418,8 @@ function trimWithinMatch(slice: string): Span | null {
       if (part.end < text.length) run = null;
     }
   }
-  return droppedAny && kept.length === 1 ? kept[0] : null;
+  if (!droppedAny || kept.length !== 1) return null;
+  return hasConditionWord(slice.slice(kept[0].start, kept[0].end)) ? null : kept[0];
 }
 
 /** Whether one of these asks wants a password. */
@@ -542,9 +586,9 @@ const NUMBER_ALONE = /^\W{0,3}(\d{1,3})[*_]{0,3} ?[.):]?[*_]{0,3}$/;
  * the message, from the start of a word to the end of one, and not in a question or in what the person quotes. In a sentence with a
  * word that was left out, only what stands apart from it counts. A line under the number of another open item is about that one.
  */
-function settledBy(quote: string, words: string, number: number, numbers: ReadonlySet<number>): string | null {
+function settledBy(quote: string, words: string, number: number, numbers: ReadonlySet<number>, allowBesidePassword = true): string | null {
   const whole = even(quote).toLowerCase();
-  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(whole)) return null;
+  if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(whole) || (!allowBesidePassword && whole.includes(LEFT_OUT))) return null;
   const text = withoutQuotes(words).split('\n').map(even).filter(Boolean).join('\n');
   const all = text.toLowerCase().replace(/\n/g, ' ');
   // Few letters have a small form of another length, and then the places in the two texts differ.
@@ -581,6 +625,7 @@ function settledBy(quote: string, words: string, number: number, numbers: Readon
     const sentEnd = stop?.index ?? text.length;
     const sentence = text.slice(sentStart, sentEnd);
     if (sentence.includes(LEFT_OUT)) {
+      if (!allowBesidePassword) continue;
       const kept = keptOutsidePassword(sentence.toLowerCase());
       const trimmedLen = part.replace(/[.!;]+$/, '').length;
       if (!kept || !hasOwnAnswer(part) || !kept.some(({ start, end }) => subAt - sentStart >= start && subAt - sentStart + trimmedLen <= end)) continue;
@@ -600,9 +645,11 @@ function settledBy(quote: string, words: string, number: number, numbers: Readon
 export function checked(question: AnswerQuestion, reading: AnswerReading): Map<number, Verdict> {
   const said = new Map(reading.items.map((item) => [item.number, item]));
   const numbers = new Set(question.items.map((item) => item.number));
-  const verdict = ({ number, settledBy: before }: AnswerQuestion['items'][number]): Verdict => {
+  const verdict = (askItem: AnswerQuestion['items'][number]): Verdict => {
+    const { number, settledBy: before } = askItem;
     const item = said.get(number);
-    const words = item?.settled === 'yes' || item?.settled === 'moved' ? settledBy(item.words, question.words, number, numbers) : null;
+    const allowBesidePassword = item?.settled === 'moved' || !asksForSecret(askItem);
+    const words = item?.settled === 'yes' || item?.settled === 'moved' ? settledBy(item.words, question.words, number, numbers, allowBesidePassword) : null;
     if (words && item?.settled === 'yes') return { settled: 'yes', words };
     const later = words ? laterDay(item?.day ?? '', item?.time, question.writtenAt) : null;
     if (words && later && namesThisDay(words, later, question.writtenAt, number)) return { settled: 'moved', words, ...later };

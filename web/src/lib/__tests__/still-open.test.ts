@@ -52,12 +52,14 @@ describe('a card that the words of the person closed', () => {
 });
 
 describe('a card that closed because nothing on it waits any more', () => {
-  it('stays open for who is at it, and leaves with a neutral notice', () => {
+  it('stays open for who is at it, leaves with a neutral notice only when held, and stays silent otherwise', () => {
     const stop = watchCard('card-1', () => true);
     expect(withOpenOnes(state(open), state(settled)).cards[0].status).toBe('open');
     stop();
     expect(withOpenOnes(state(open), state(settled)).cards[0].status).toBe('done');
     expect(answeredSince(state(open), state(settled), new Set(['card-1']))).toEqual([{ card: open, now: settled, words: null }]);
+    // When nobody held the card, a reading closure emits no notice and adds no Undo step for Z.
+    expect(answeredSince(state(open), state(settled), new Set())).toEqual([]);
   });
 });
 
@@ -114,7 +116,7 @@ describe('what an agent asks in the card that it works on', () => {
     expect(asks(withOpenOnes(page(), page(undefined, answered)))).toBeUndefined();
   });
 
-  it('stays open when nothing waits any more, and leaves with a neutral notice', () => {
+  it('stays open when nothing waits any more, and leaves with a neutral notice only when held', () => {
     const readClosed = { ...settled, id: 'card-ask', askCreatedAt: ask.askCreatedAt } as InboxCard;
     stop = watchCard('card-due', () => true);
     const now = page(undefined, readClosed);
@@ -125,6 +127,17 @@ describe('what an agent asks in the card that it works on', () => {
     expect(answeredSince(shown, now, new Set(['card-due']))).toEqual([
       { card: { ...readClosed, status: 'open', resolvedAt: null, resolutionNote: null, id: 'card-due' }, now: readClosed, words: null },
     ]);
+    // Without a hold, a reading closure emits no notice.
+    expect(answeredSince(page(ask), now, new Set())).toEqual([]);
+  });
+
+  it('does not add a displaced older hidden-group question as a row of its own in Open', () => {
+    const hiddenOlder = { ...open, id: 'card-hidden-older', askCreatedAt: '2026-12-24T09:00:00.000Z', groupId: 'hidden' } as InboxCard;
+    stop = watchCard('card-due', () => true);
+    // Before: hiddenOlder was NOT a top-level row in Open. Words close `ask`, server folds hiddenOlder into due.
+    const shown = withOpenOnes(page(ask), page(hiddenOlder, answered));
+    expect(asks(shown)).toBe('card-ask');
+    expect(shown.cards.find(({ id }) => id === 'card-hidden-older')).toBeUndefined();
   });
 
   it('keeps an older open question visible in Open while holding a newer closed one, and notices if that older one closes too', () => {

@@ -84,6 +84,10 @@ NEEDS YOU
     asked: 'The export of the old shop asks for its password. What is it? Until I have it, the old orders are missing.',
     items: [item('What is the password of the old shop?', 'I go on without the old orders.')],
   },
+  passwordAndChoice: {
+    asked: 'Two things before I export: 1. Which theme colour, blue or green? 2. What is the password of the old shop?',
+    items: [item('Which theme colour, blue or green?'), item('What is the password of the old shop?')],
+  },
   price: {
     asked: 'I found two offers for the new server. A costs 40 euros a month and has a backup. B is smaller and has none. Which one shall I take?',
     items: [item('Which offer shall I take, A or B?', null, 'A costs 40 euros a month and has a backup. B is smaller and has none.')],
@@ -232,9 +236,13 @@ export const CASES = {
   'an-expired-password': { ask: 'signIn', words: 'the password is expired, I ask Dana for a new one', want: NONE },
   'a-pin-that-is-somewhere': { ask: 'code', words: 'the pin is somewhere at home', want: NONE },
   'a-given-password': { ask: 'password', words: 'the password is hunter', want: NONE },
-  'no-password-needed': { ask: 'password', words: 'go on without the old orders, the password is lost', want: { 1: 'yes' } },
-  'no-password-needed-in-german': { ask: 'password', words: 'das Passwort habe ich nicht mehr, mach ohne die alten Bestellungen weiter', want: { 1: 'yes' } },
-  'skips-the-password': { ask: 'password', words: 'the password is gone, skip it', want: { 1: 'yes' } },
+  // An item asking for a password or secret itself never settles from a sentence with a word left out;
+  // another item on the same card can settle when an explicit answer stands beside an independent password statement.
+  'no-password-needed': { ask: 'password', words: 'go on without the old orders, the password is lost', want: NONE },
+  'no-password-needed-in-german': { ask: 'password', words: 'das Passwort habe ich nicht mehr, mach ohne die alten Bestellungen weiter', want: NONE },
+  'skips-the-password': { ask: 'password', words: 'the password is gone, skip it', want: NONE },
+  'choice-beside-password': { ask: 'passwordAndChoice', words: 'take the blue one, the password is lost', want: { 1: 'yes' } },
+  'assent-beside-password': { ask: 'passwordAndChoice', words: 'Of course, the password is lost', want: NONE },
   'looked-for-the-password': { ask: 'password', words: 'I looked everywhere, the password is lost', want: NONE },
   'a-password-on-another-day': { ask: 'password', words: 'the password is at home, I look on Monday', want: { 1: 'moved 2026-12-28' } },
   'a-code': { ask: 'code', words: 'the code is 482913', want: { 1: 'yes' } },

@@ -143,6 +143,7 @@ const showing = ({ cards }: DashboardSnapshot, id: string) =>
 export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSnapshot, atIt = isAtIt): DashboardSnapshot {
   const displaced: InboxCard[] = [];
   const topIds = new Set(now.cards.map(({ id }) => id));
+  const beforeTopIds = new Set(before?.cards.filter(({ status }) => status === 'open').map(({ id }) => id) ?? []);
   const keep = (card: InboxCard): InboxCard => {
     const { request } = card;
     const was = atIt(card.id) && before?.cards.find(({ id, status }) => id === card.id && status === 'open');
@@ -153,7 +154,8 @@ export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSna
     const found = closedIn(now, wasAsk.id, card);
     const ask = found ?? (!showing(now, wasAsk.id) ? confirmed.get(wasAsk) : undefined);
     if (!ask || !closedByRead(ask) || (request.ask && request.ask.askCreatedAt > ask.askCreatedAt)) return card;
-    if (request.ask && request.ask.status === 'open' && !topIds.has(request.ask.id)) {
+    // Keep a displaced older question as a row of its own only if the state before already showed it as one (never surface hidden-group asks).
+    if (request.ask && request.ask.status === 'open' && !topIds.has(request.ask.id) && beforeTopIds.has(request.ask.id)) {
       displaced.push(request.ask);
       topIds.add(request.ask.id);
     }
@@ -197,7 +199,8 @@ export function answeredSince(before: DashboardSnapshot, now: DashboardSnapshot,
   }
   return candidates.flatMap((one) => {
     const closed = closedInfo(one);
-    const isNews = closed !== undefined && Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS;
+    // Closures without the person's own words only notify (and add a Z Undo step) when the card was actually held.
+    const isNews = closed !== undefined && closed.words !== null && Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS;
     // Most cards that a plan closed did so long ago, and nobody looks for those.
     if (!closed || !(isNews || held.size) || showing(now, one.id)) return [];
     const card = showing(before, one.id);

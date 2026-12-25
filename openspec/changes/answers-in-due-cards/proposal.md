@@ -7,8 +7,8 @@ The plan reads what a person answers in their own words. Two answers did not do 
 
 ## What Changes
 
-- What an agent asks in a card of due tasks stays there while the person is still at it, like the items of any other card, also when it comes from a hidden group or falls behind 60 newer closed cards. Older open questions of the same thread stay visible while the held one waits. Then it goes with a notice ("Your answer settled this question" for personal words, or a neutral notice when a reading closed it) and Undo, which opens whichever card displays the question again. The card itself stays.
-- An answer in a clause beside an independent password statement counts when it gives an explicit choice or instruction. Dependent lead-ins, bare assent or refusal, and quoted lines stay rejected.
+- What an agent asks in a card of due tasks stays there while the person is still at it, like the items of any other card, also when it comes from a hidden group or falls behind 60 newer closed cards. Older open questions of the same thread that already stood in Open stay visible while the held one waits (hidden-group ones are never surfaced as separate rows). Then it goes with a notice ("Your answer settled this question" for personal words, or a neutral notice when a reading closed a held question) and Undo, which opens whichever card displays the question again. Unheld reading closures stay silent and do not disturb Z Undo. The card itself stays.
+- An answer in a clause beside an independent password statement counts for other items on the card when it gives an explicit choice or instruction. Items asking for a password, PIN, code, token, secret or key itself stay open whenever a word in the same sentence is left out; whole-phrase bare assent or refusal, conditional phrases ("condition", "case", "provided", dependent lead-ins), and quoted lines stay rejected.
 
 ## Capabilities
 
