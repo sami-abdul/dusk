@@ -563,6 +563,79 @@ describe('turn question packing and code checks', () => {
     }
   });
 
+  it('keeps WhatsApp Mac own-sticker replies protected in both media and direct-question guards (R3 #1)', () => {
+    const chat = makeChat('r3-1-sticker', [
+      msg('s1', 'Dana Reyes', 'Can we meet at 5?', { sentAt: '2026-12-24T10:00:00Z' }),
+      msg('s2', 'Alex Morgan', '[Sticker]', { sentAt: '2026-12-24T10:01:00Z' }),
+    ], { conversationKey: 'whatsapp-mac:15550101001@s.whatsapp.net' });
+    const [batch] = packTurnQuestions([chat], { now: NOW, deterministic: true });
+    expect(batch.prompt).toContain('[sticker]');
+    expect(batch.chats[0].hasUnreadVoiceOrMedia).toBe(true);
+    expect(batch.chats[0].hasOpenDirectQuestion).toBe(true);
+    expect(batch.chats[0].isSolitaryDirectQuestion).toBe(true);
+    const checked = checkTurnAnswer(batch, {
+      chats: [{ id: batch.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Sticker replied.', youAuthors: [] }],
+    }).get('r3-1-sticker')!;
+    expect(checked).toMatchObject({ waits: true, override: 'voice_note', sinceId: 's1' });
+
+    // Non-WhatsApp-Mac vault chat with own [Sticker] stub still gets direct-question protection.
+    const vaultChat = makeChat('r3-1-vault', [
+      msg('v1', 'Dana Reyes', 'Can we meet at 5?', { sentAt: '2026-12-24T10:00:00Z' }),
+      msg('v2', 'Alex Morgan', '[Sticker]', { sentAt: '2026-12-24T10:01:00Z' }),
+    ], { conversationKey: 'whatsapp:2026-12-24-dana' });
+    const [vaultSolo] = packTurnQuestions([vaultChat], { now: NOW, deterministic: true });
+    expect(vaultSolo.chats[0].hasOpenDirectQuestion).toBe(true);
+    expect(vaultSolo.chats[0].isSolitaryDirectQuestion).toBe(true);
+    expect(checkTurnAnswer(vaultSolo, {
+      chats: [{ id: vaultSolo.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Sticker.', youAuthors: [] }],
+    }).get('r3-1-vault')).toMatchObject({ waits: true, override: 'direct_question' });
+  });
+
+  it('guards a Missive teammate internal direct question after an external FYI or Cc-only email (R3 #2)', () => {
+    const cases = [
+      {
+        id: 'r3-2-fyi',
+        ext: msg('e1', 'Dana Reyes', 'FYI, we updated our billing address.', { external: true, sentAt: '2026-12-24T10:00:00Z' }),
+      },
+      {
+        id: 'r3-2-cc',
+        ext: msg('e1', 'Dana Reyes', 'Lee, can you confirm the shipment?', { external: true, recipientRole: 'cc', sentAt: '2026-12-24T10:00:00Z' }),
+      },
+    ];
+    for (const { id, ext } of cases) {
+      const victim = makeChat(id, [
+        ext,
+        msg('i1', 'Alex Morgan', 'Noted.', { external: false, sentAt: '2026-12-24T10:05:00Z' }),
+        msg('i2', 'Lee Park', 'Alex, can you approve the budget?', { external: false, sentAt: '2026-12-24T10:10:00Z' }),
+      ], { channel: 'Missive', conversationKey: `missive:${id}` });
+      const other = makeChat('other', [msg('o1', 'Nora Weber', 'The build is green.')]);
+      const [batch] = packTurnQuestions([victim, other], { now: NOW, deterministic: true });
+      const prepared = batch.chats.find((c) => c.id === id)!;
+      expect(prepared.hasOpenDirectQuestion, id).toBe(true);
+      expect(prepared.isSolitaryDirectQuestion, id).toBe(true);
+      const batchChecked = checkTurnAnswer(batch, {
+        chats: batch.chats.map((c) => ({ id: c.promptId, waits: 'no' as const, since: 0, wants: '', why: 'FYI.', youAuthors: [] })),
+      }).get(id)!;
+      expect(batchChecked, `${id}:batch`).toMatchObject({ waits: true, override: 'batch_recheck', needsRecheck: true });
+
+      const [solo] = packTurnQuestions([victim], { now: NOW, deterministic: true });
+      const soloChecked = checkTurnAnswer(solo, {
+        chats: [{ id: solo.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'FYI.', youAuthors: [] }],
+      }).get(id)!;
+      expect(soloChecked, `${id}:solo`).toMatchObject({ waits: true, override: 'direct_question' });
+    }
+
+    // A plain Cc-only email with NO teammate internal ask still allows solo plan clearing.
+    const ccOnly = makeChat('r3-2-cc-plain', [
+      msg('c1', 'Dana Reyes', 'Lee, can you confirm the shipment?', { external: true, recipientRole: 'cc', sentAt: '2026-12-24T10:00:00Z' }),
+    ], { channel: 'Missive', conversationKey: 'missive:cc-plain' });
+    const [ccSolo] = packTurnQuestions([ccOnly], { now: NOW, deterministic: true });
+    expect(ccSolo.chats[0].isSolitaryDirectQuestion).toBe(false);
+    expect(checkTurnAnswer(ccSolo, {
+      chats: [{ id: ccSolo.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only in Cc for Lee.', youAuthors: [] }],
+    }).get('r3-2-cc-plain')).toMatchObject({ waits: false, override: null });
+  });
+
   it('fixes Missive private attentionText (#4), first-email teammate name (#5), and scoped self-withdrawal (#6)', () => {
     // #4: External Missive request followed by operator private "Thanks" must stay needs_reply.
     const missivePrivateThanks = `---\nsource: missive\n---\n~~~json\n${JSON.stringify({

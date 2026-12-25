@@ -900,12 +900,32 @@ describe('WhatsApp routes', () => {
       ({
         conversationKey: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', contact: 'Alex Example', preview: '', fullText: '',
         direction: 'inbound', state: 'needs_reply',
-        messages: messages.map((m, i) => ({ id: String(i), sender: m.isOperator ? 'You' : 'Alex Example', sentAt: null, ...m })),
+        messages: messages.map((m, i) => ({
+          id: String(i), sender: m.isOperator ? 'You' : 'Alex Example', sentAt: '2026-12-20T11:50:00Z', ...m,
+        })),
       }) as unknown as CommsItem;
     const voice = item([{ isOperator: false, text: 'Can you explain the invoice?' }, { isOperator: true, text: '[Voice note]' }]);
     expect(classifyStoredCommsItem(voice)).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
+    const [voiceBatch] = packTurnQuestions([{
+      id: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', conversationKey: `whatsapp-mac:${PERSON}`, isGroup: false,
+      contact: 'Alex Example', subject: null, messages: voice.messages!, team: [], operatorNames: ['You'],
+      newestAtMs: NOW, firstLookWaits: false,
+    }], { now: NOW, deterministic: true });
+    expect(voiceBatch.chats[0].hasUnreadVoiceOrMedia).toBe(false);
+
     const sticker = item([{ isOperator: false, text: 'Can we meet at 5?' }, { isOperator: true, text: '[Sticker]' }]);
     expect(classifyStoredCommsItem(sticker)).toMatchObject({ state: 'needs_reply' });
+    const [stickerBatch] = packTurnQuestions([{
+      id: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', conversationKey: `whatsapp-mac:${PERSON}`, isGroup: false,
+      contact: 'Alex Example', subject: null, messages: sticker.messages!, team: [], operatorNames: ['You'],
+      newestAtMs: NOW, firstLookWaits: true,
+    }], { now: NOW, deterministic: true });
+    expect(stickerBatch.chats[0].hasUnreadVoiceOrMedia).toBe(true);
+    expect(stickerBatch.chats[0].isSolitaryDirectQuestion).toBe(true);
+    const stickerChecked = checkTurnAnswer(stickerBatch, {
+      chats: [{ id: stickerBatch.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'done', youAuthors: [] }],
+    }).get(`whatsapp-mac:${PERSON}`);
+    expect(stickerChecked).toMatchObject({ waits: true, override: 'voice_note' });
   });
 
   it('keeps an unread voice note from ever being cleared by the plan, while a trailing sticker is a stub', () => {

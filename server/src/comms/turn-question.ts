@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import { clipLine, commsDisplayName, hasQuestionMark, normalizeChannelGroup, readCommsRow } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
-import { askingParts, ownWords, teamBesides, teamOrMachine, withdrawalScope } from '../collectors/comms.js';
+import { askingParts, countsAsUserAnswer, ownWords, teamBesides, teamOrMachine, withdrawalScope } from '../collectors/comms.js';
 import { personClock, personOffsetMs, personToday } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../services/automation-llm.js';
 import type { CommsItem, CommsWaitReason } from '../types.js';
@@ -208,7 +208,7 @@ function analyzeDirectQuestions(
   if (msgs.length === 0) return { hasOpenDirectQuestion: false, isSolitaryDirectQuestion: false };
   const hasExternal = msgs.some((m) => m.external === true);
   const isEffectiveExternalOp = (m: TurnInputMessage) =>
-    m.isOperator && (!hasExternal || m.external !== false);
+    countsAsUserAnswer(m) && (!hasExternal || m.external !== false);
 
   let extStart = msgs.length;
   while (extStart > 0 && !isEffectiveExternalOp(msgs[extStart - 1])) extStart -= 1;
@@ -218,20 +218,21 @@ function analyzeDirectQuestions(
   ).filter((m) => !m.isOperator && !hasOwnReaction(m));
 
   let opStart = msgs.length;
-  while (opStart > 0 && !msgs[opStart - 1].isOperator) opStart -= 1;
+  while (opStart > 0 && !countsAsUserAnswer(msgs[opStart - 1])) opStart -= 1;
   const tailRun = msgs.slice(opStart).filter((m) => !m.isOperator && !hasOwnReaction(m));
 
-  const openTail = visibleRun.length > 0 ? visibleRun : tailRun;
-  const hasOpenDirectQuestion = openTail.some((m) => isDirectAskText(m.text));
+  const hasOpenDirectQuestion =
+    visibleRun.some((m) => isDirectAskText(m.text)) ||
+    tailRun.some((m) => isDirectAskText(m.text));
 
-  const allCcOnly = openTail.length > 0 && openTail.every((m) => m.recipientRole === 'cc');
   const firstLookWaits = chat.firstLookWaits ?? true;
-  if (!firstLookWaits || chat.isGroup || allCcOnly || !hasOpenDirectQuestion) {
+  if (!firstLookWaits || chat.isGroup || !hasOpenDirectQuestion) {
     return { hasOpenDirectQuestion, isSolitaryDirectQuestion: false };
   }
 
   const checkSolitaryRun = (run: readonly TurnInputMessage[]): boolean => {
     if (run.length === 0) return false;
+    if (run.every((m) => m.recipientRole === 'cc')) return false;
     const distinctSenders = new Set(run.map((m) => m.sender.trim().toLowerCase()).filter(Boolean));
     if (distinctSenders.size > 1) return false;
     const askingMessages = run.filter((m) => isDirectAskText(m.text));
@@ -402,7 +403,7 @@ const INSTRUCTION = [
   'A yes, a no, a thumbs-up, or a short "yep", "sure" or "will do" IS a complete answer ("no"), even if you wrote more things after it: agreeing to do a task settles the chat, because what you still have to do is a task and nobody waits for a reply.',
   'When in doubt between "yes" and "no", prefer "yes" or "unsure" rather than clearing a conversation where somebody still waits.',
   '"no" only when nothing waits for your reply: a report or status update, a thank you, an apology, a goodbye, small talk, an offer nobody asked for, a word addressed to somebody else, an email with "addressed": "cc_only" (only in Cc) unless it asks you by name, or a question that you or a colleague answered (including with "yep", "no", "will do", or an own emoji reaction) or that the sender withdrew.',
-  '"unsure" when you cannot know, such as after a [voice note], [photo], [video] or [document] that you cannot hear or see, or an incomplete log note with only headers and no message text.',
+  '"unsure" when you cannot know, such as after a [voice note], [photo], [video], [document] or [sticker] that you cannot hear or see, or an incomplete log note with only headers and no message text.',
   '"since": the integer number of the first message that still waits (0 when "waits" is "no").',
   '"wants": with "yes", what they want, in one plain English sentence of at most 15 words that stands alone, such as "Dana wants to know whether Friday works." Leave "" otherwise.',
   '"why": with "no", the reason in a few plain English words, such as "Lee only says that the post is online." Leave "" otherwise.',
@@ -456,12 +457,17 @@ export function prepareTurnChat(
   const omittedOpenMessage = origOpenAll.some((m) => !selectedSet.has(m));
   const earlierOmitted = chat.messages.some((m) => m.earlierMessagesOmitted === true);
   const isWaMac = isWhatsAppMacConversation(chat.conversationKey);
+  const unansweredFrom = chat.messages.findLastIndex(countsAsUserAnswer) + 1;
+  const waMacUnreadMedia =
+    isWaMac &&
+    chat.messages.slice(unansweredFrom).some((m) => m.isOperator || (!hasOwnReaction(m) && hasWhatsAppMedia(m.text ?? '')));
   const voiceOrMediaMsg =
     origOpenAll.find((m) => isVoiceNoteText(m.text)) ??
     (isWaMac ? origOpenAll.find((m) => hasWhatsAppMedia(m.text ?? '')) : undefined) ??
     null;
   const hasUnreadVoiceOrMedia =
     Boolean(voiceOrMediaMsg) ||
+    waMacUnreadMedia ||
     hasUnreadVoiceNote(chat.messages);
   const firstOpenFallback = origOpenAll[0] ?? null;
   const { hasOpenDirectQuestion, isSolitaryDirectQuestion } = analyzeDirectQuestions(chat);
