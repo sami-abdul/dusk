@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it } from 'vitest';
 import { putOffWords } from '@dusk/shared/decisions';
 import { numberedAnswers, withTypedAnswers } from '../answers/numbered.js';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
@@ -6,6 +7,9 @@ import { personToday } from '../person-time.js';
 import { heldUntil, validateAndComposeDecisions, wordsAskOnceMore, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
+import { anotherMachine, cleanUp, database, DONE, dusk, listed, ownHistory, said } from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
 
 // A Dusk on another computer reads the same thread and has no record of what this one sent. There the words alone
 // say whether a question is answered, so whoever changes them here has to know that they are still understood.
@@ -280,5 +284,92 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
     }
     expect(classifyDefaultAction('Pick 1', '1. Delete the production database\n2. Keep it').reversible).toBe(false);
     expect(classifyDefaultAction('Pick 2', '1. Delete the production database\n2. Keep it').reversible).toBe(true);
+  });
+
+  it('does not treat descriptive third-person "wait/waiting" in an answer as a deferral, while keeping true deferrals open', async () => {
+    for (const answer of [
+      'Offline mode, because people wait for it.',
+      'Offline mode, because customers are waiting for it.',
+      'Offline mode, because people are still waiting for it.',
+      'Offline mode, users have been waiting on this since October.',
+      'Ship it, the team is waiting for it.',
+      'Fix checkout first, buyers keep waiting on the payment step.',
+      'Fix the worker waiting for a lock.',
+      'Retry the jobs waiting on the queue.',
+      'Tell customers to wait for v2.',
+      'Fix checkout, customers have to wait on the spinner.',
+      'Blue. People are waiting for it.',
+      'Use the zero-wait queue.',
+    ]) {
+      expect(isGeneralFollowUp(answer), `answer should close: ${answer}`).toBe(false);
+    }
+
+    for (const deferral of [
+      'Wait.',
+      'Wait a bit.',
+      'Wait for me.',
+      'Wait for my approval.',
+      'Please wait for my decision.',
+      'Blue, wait until tomorrow.',
+      'Yes, wait until tomorrow.',
+      'I will wait for approval.',
+      'I will wait for the team before choosing Paper.',
+      'We are still waiting on legal.',
+      'Still waiting for confirmation.',
+      'Keep waiting.',
+      'Will wait for Bob.',
+      'This can wait until Monday.',
+      'Can you wait for my review?',
+      'Hold on and wait for me.',
+      'Need to wait on finance.',
+      'Waiting on Sarah.',
+    ]) {
+      expect(isGeneralFollowUp(deferral), `deferral should keep open: ${deferral}`).toBe(true);
+    }
+
+    // End-to-end: answering a single-question Default: none card over the paired link while the
+    // local reader is broken closes the card immediately and keeps it closed after DONE + recovery.
+    const askText = [
+      'I have the layout ready, and I cannot tell which one you want people to remember.',
+      '',
+      'NEEDS YOU',
+      'Needs operator: What is the one thing the January newsletter should announce?',
+      'Default: none',
+    ].join('\n');
+    const replyText = 'Offline mode, because people wait for it.';
+    const t3 = await anotherMachine('studio', 'Studio');
+    t3.hold(listed('news', 'January newsletter'), [said('ask-1', 'assistant', askText, 1)]);
+    const own = ownHistory('studio');
+    own.hold(listed('news', 'January newsletter'), [said('ask-1', 'assistant', askText, 1)]);
+    const app = await dusk(t3, database(), { ...own.config, t3EnvironmentId: 'studio' });
+    await app.shows('January newsletter');
+    await app.sync.syncNow();
+
+    // Break the local reader so Dusk hands the card to the paired link, then answer with markDone: true.
+    own.breaks();
+    await app.environments.checkLocal();
+    const beforeCard = (await app.board())['January newsletter'];
+    expect(beforeCard.status).toBe('open');
+    const res = await app.call('POST', `/cards/${encodeURIComponent(beforeCard.id)}/reply`, {
+      message: replyText,
+      markDone: true,
+      expectedAskMessageId: beforeCard.askMessageId,
+      clientRequestId: randomUUID(),
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.keptOpen).toBe(false);
+    expect((await app.board())['January newsletter'].status).toBe('done');
+
+    // Agent replies DONE and local reader recovers: the card stays closed.
+    const afterMessages = [
+      said('ask-1', 'assistant', askText, 1),
+      said('user-1', 'user', replyText, 2),
+      said('done-1', 'assistant', DONE, 3),
+    ];
+    t3.hold(listed('news', 'January newsletter'), afterMessages);
+    own.hold(listed('news', 'January newsletter'), afterMessages);
+    own.works();
+    await app.sync.syncNow();
+    expect((await app.board())['January newsletter'].status).toBe('done');
   });
 });
