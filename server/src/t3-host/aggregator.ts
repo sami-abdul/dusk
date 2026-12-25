@@ -978,6 +978,12 @@ export class EnvironmentAggregator {
     return [...this.hosts.values()].some(({ back }) => back?.cards.has(card.id));
   }
 
+  /** Whether the machine of this card has yet to say how the card stands, since this start or since it is back. */
+  awaits(card: InboxCard): boolean {
+    const host = this.hosts.get(linkedSource(card)?.environmentId ?? '');
+    return Boolean(host && (host.heardAt === -Infinity || host.back));
+  }
+
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
   private file(): boolean {
     this.drafts.nameThreads();
@@ -1928,6 +1934,17 @@ export class EnvironmentAggregator {
   /** What a thread is called and the project that it is in, as its machine says now. */
   threadNow(environmentId: string, thread: string): ReturnType<WorkList['threadNow']> {
     return this.hosts.get(environmentId)?.adapter.work.threadNow(thread) ?? null;
+  }
+
+  /** When something happened last in each of these threads and whether its agent works now, by the name that a card has for it. */
+  activityOf(names: Iterable<string>): Map<string, { at: string; isRunning: boolean }> {
+    const found = new Map<string, { at: string; isRunning: boolean }>();
+    for (const name of names) {
+      const [, environmentId = this.config.t3EnvironmentId, threadId = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+      const thread = this.hosts.get(environmentId)?.threads.get(threadId);
+      if (thread) found.set(name, { at: thread.row.updatedAt, isRunning: statusOf(thread, false) === 'running' });
+    }
+    return found;
   }
 
   /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */

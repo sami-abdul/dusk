@@ -239,6 +239,7 @@ describe('the head of the panel', () => {
     expect(page).toMatch(/data-kept-open.*?Kept open, because you moved something<.*?aria-label="Undo, these words move nothing".*?data-answer-words[^>]*>“Move the standup to Friday too.”</);
     expect(page.indexOf('data-kept-open')).toBeLessThan(page.indexOf('data-decision-rows'));
     expect(kept('Please move it to Tuesday next week.')).toContain('Kept open, because you moved it<');
+    expect(kept('Not now, I will come back to it.')).toMatch(/Kept open, because you put it off<.*?aria-label="Undo, these words put nothing off"/);
     expect(panel(false, card(), { kept: { messageId: 'message-1', quote: 'Move it to Tuesday.' }, movingBack: (index) => index === null })).toMatch(/<button[^>]*disabled=""[^>]*data-undo-move|<button[^>]*data-undo-move[^>]*disabled=""/);
     expect(panel(false, card())).not.toContain('data-kept-open');
   });

@@ -4,6 +4,7 @@ import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
+import type { AskReader } from './asks/reader.js';
 import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
@@ -141,6 +142,8 @@ const T3_DURING_ACCOUNTS_MS = 2000;
 const T3_LOOK_MS = 10_000;
 /** What T3 says within this time of an ask, such as that its run has ended, goes into the same look. */
 const T3_JOIN_MS = 250;
+/** So long the alert of a day waits at most for cards that T3 has yet to be read again for. */
+const DAY_WAITS_MS = 60_000;
 
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
@@ -152,6 +155,8 @@ export class SyncEngine {
    * nor one that `notifyTogether` is about to tell of.
    */
   environmentShows?: (card: InboxCard) => boolean;
+  /** Whether the machine of a card has yet to say how the card stands, since this start or since it is back. */
+  environmentAwaits?: (card: InboxCard) => boolean;
   /** Paired machines that must be connected again, as cards that alert. They are not stored. */
   environmentAlerts?: () => InboxCard[];
   /** The group of a paired machine's thread key, such as `@machine/thread`, when it is known. */
@@ -181,6 +186,8 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
+  /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
+  asks?: Pick<AskReader, 'isAwaited'>;
   /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
   unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
@@ -233,6 +240,8 @@ export class SyncEngine {
   private readonly freshPushReads = new Map<string, number>();
   /** Held alerts waiting for the fresh read that sends them. */
   private readonly pendingFreshPushKeys = new Set<string>();
+  /** Since when the alert of a day waits for some of its cards. */
+  private dayHeldSince: number | null = null;
   // A successful row action can land while collectors are reading an older snapshot.
   private readonly settledDuringSync = new Set<string>();
   private readonly localSettlements = new Map<string, number>();
@@ -391,11 +400,24 @@ export class SyncEngine {
     };
   }
 
+  /** Whether a plan is about to say that nothing on this card waits for the person. Until then nobody is alerted about it. */
+  private isBeingRead(card: InboxCard): boolean {
+    return this.answers?.readingOf(card) !== undefined || this.asks?.isAwaited(card) === true;
+  }
+
+  /** A plan has read what the agent asks on this card, or none can. An alert that waited for that goes out now. */
+  askRead(read: InboxCard): void {
+    if (this.closing) return;
+    const machineOf = this.push.toldWith?.() ?? (() => null);
+    this.pushOpenCards((card) => card.id === read.id || (machineOf(card) !== null && machineOf(card) === machineOf(read)));
+    this.announce();
+  }
+
   /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their group is hidden. */
   notifyCards(cards: readonly InboxCard[]): void {
     const mayAlert = this.contexts.pushFilter();
     // The list can be newer than the card. Then the stored one stands in its new group already.
-    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card) && !this.answers?.readingOf(card));
+    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card) && !this.isBeingRead(card));
     this.alert(allowed.map((card) => this.push.notifyForCard(card)));
   }
 
@@ -429,9 +451,15 @@ export class SyncEngine {
    */
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
-    // A card may be about to close with what the person wrote. It alerts once it is known that something is open.
-    const shown = this.store.listCards('open').filter((card) => (this.environmentShows?.(card) ?? true) && !this.answers?.readingOf(card));
-    let stored = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter).filter(only);
+    // A card may be about to close with what the person wrote. It alerts once it is known that something is open, and one alert
+    // for several cards once that is known of each.
+    const open = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true);
+    const machineOf = this.push.toldWith?.() ?? (() => null);
+    const unclear = open.filter((card) => this.isBeingRead(card));
+    const machines = new Set(unclear.map(machineOf));
+    const shown = open.filter((card) => !unclear.includes(card) && (machineOf(card) === null || !machines.has(machineOf(card))));
+    const all = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter);
+    let stored = all.filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
     // only after T3 is read again. A paired link keeps its cards itself, from what T3 sends it.
@@ -454,26 +482,52 @@ export class SyncEngine {
         }
       }
     }
-    const { alone, together } = this.push.sortOut?.(stored) ?? { alone: stored, together: [] };
-    this.alert([...alone.map((card) => this.checkThenNotify(card)), ...together.map((cards) => this.push.notifyTogether(cards))]);
+    const { alone, together, ofTheDay } = this.push.sortOut?.(stored) ?? { alone: stored, together: [], ofTheDay: [] };
+    const looked = new Set(stored);
+    const others = this.push.sortOut?.(all.filter((card) => !looked.has(card))).ofTheDay ?? [];
+    this.alert([
+      ...alone.map((card) => this.checkThenNotify(card)),
+      ...together.map((cards) => this.push.notifyTogether(cards)),
+      ...this.alertOfDay(ofTheDay, others),
+    ]);
   }
 
   /**
-   * Pushes a due alert for a card the history reader keeps only after one read by ID shows its thread
-   * under an allowed title and, for a request card, the request still active. Anything else holds it,
-   * and it goes on a later sync if it is still due.
+   * The one alert for all cards whose day has come, `looked` and the `others` that this pass is not about. It waits a
+   * little for those that T3 has yet to be read again for, here or on a machine that is not back yet.
    */
+  private alertOfDay(looked: readonly InboxCard[], others: readonly InboxCard[]): Promise<boolean>[] {
+    const isReadHere = (card: InboxCard) => Boolean(card.threadId) && !linkedSource(card) && t3HistoryAvailable(this.config);
+    const cards = [...looked, ...others.filter((card) => !isReadHere(card))];
+    const waits = others.some(isReadHere) || cards.some((card) => this.environmentAwaits?.(card));
+    this.dayHeldSince = waits ? this.dayHeldSince ?? performance.now() : null;
+    const isHeld = this.dayHeldSince !== null && performance.now() - this.dayHeldSince <= DAY_WAITS_MS;
+    return isHeld || cards.length === 0 ? [] : [this.checkThenNotifyOfDay(cards)];
+  }
+
   private async checkThenNotify(card: InboxCard): Promise<boolean> {
+    return (await this.isStillDue(card)) && this.push.notifyForCard(card);
+  }
+
+  private async checkThenNotifyOfDay(cards: readonly InboxCard[]): Promise<boolean> {
+    const due = await Promise.all(cards.map((card) => this.isStillDue(card)));
+    return this.push.notifyOfDay(cards.filter((_card, index) => due[index]));
+  }
+
+  /**
+   * Whether an alert may go for a card. For one that the history reader keeps, one read by ID has to show its thread
+   * under an allowed title and, for a request card, the request still active. Anything else holds it, and it goes on
+   * a later sync if it is still due.
+   */
+  private async isStillDue(card: InboxCard): Promise<boolean> {
     const local = card.threadId && !linkedSource(card) && t3HistoryAvailable(this.config);
-    if (local && (this.push.wouldNotify?.(card) ?? true)) {
-      // First, because Tailscale can take seconds to answer, and the read below is the last word on the card.
-      await this.push.recheck?.();
-      const requestId = card.metadata?.t3RuntimeRequest ? String((card.metadata.t3RuntimeRequest as { turnItemId?: unknown }).turnItemId ?? '') : null;
-      const answered = this.store.answeredThreads().has(card.threadId!);
-      const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId, answered }).catch(() => 'unreadable' as const);
-      if (now !== 'due') return false;
-    }
-    return this.push.notifyForCard(card);
+    if (!local || !(this.push.wouldNotify?.(card) ?? true)) return true;
+    // First, because Tailscale can take seconds to answer, and the read below is the last word on the card.
+    await this.push.recheck?.();
+    const requestId = card.metadata?.t3RuntimeRequest ? String((card.metadata.t3RuntimeRequest as { turnItemId?: unknown }).turnItemId ?? '') : null;
+    const answered = this.store.answeredThreads().has(card.threadId!);
+    const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId, answered }).catch(() => 'unreadable' as const);
+    return now === 'due';
   }
 
   /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */

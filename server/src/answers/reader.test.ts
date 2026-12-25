@@ -710,6 +710,28 @@ it('keeps an ask put off once something of it was moved, until the words turn ou
   expect(isPutOff()).toBe(false);
 });
 
+it('has words read anew in which an earlier question to the plan found nothing, and keeps what it settled', async () => {
+  const { answers, asked, says, file, folded, store } = reader();
+  const card = file('ask-1');
+  const words = [wrote('Accept A, B and C.'), wrote('Not now for the rest, I will come back to it.')];
+  answers.look(card, words);
+  says({ 1: 'Accept A, B and C.' });
+  await soon(() => expect(asked).toHaveLength(2));
+  says({});
+  await soon(() => expect(answers.hasRead(card, words[1].messageId)).toBe(true));
+  store.db.exec('UPDATE answer_readings SET question = 1');
+  answers.close();
+
+  const reads = plan();
+  const later = new AnswerReader({ store, canRead: () => true, read: reads.readAnswer, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
+  open.push(later);
+  later.look(card, words);
+  expect(reads.asked.map(({ question }) => question.words)).toEqual([words[1].text]);
+  reads.says({}, { moved: { 2: { words: 'Not now for the rest', day: '' } } });
+  await soon(() => expect([later.isPutOff(card, itemsOf(card)[1].mark), later.isPutOff(card, itemsOf(card)[0].mark)]).toEqual([true, false]));
+  expect(folded(card)).toEqual(['Accept A, B and C.']);
+});
+
 it('keeps an ask put off when this stops while a plan reads the words of its card, and has them read once more', async () => {
   const { answers, asked, file, store, now } = reader();
   const card = file('ask-1');
@@ -793,6 +815,19 @@ it('holds nothing for words beside a button once the person has opened the card 
   asked[0].answer(null);
   await pause();
   expect([now(card).status, answers.keptBy(now(card)), answers.isPutOff(card)]).toEqual(['open', undefined, false]);
+});
+
+it('leaves the item of a "Not now" put off when the person says that the line below it moves nothing', async () => {
+  const { answers, says, file, now } = reader();
+  const card = file('ask-1');
+  const words = wrote('1. Not now. Do not act on this yet.\n2. Move it to Friday.');
+  answers.look(card, [words]);
+  says({});
+  await soon(() => expect(answers.keptBy(now(card))).toEqual({ messageId: words.messageId, quote: 'Move it to Friday.' }));
+  const isPutOff = () => itemsOf(card).map(({ mark }) => answers.isPutOff(card, mark));
+  expect(isPutOff()).toEqual([true, true, false]);
+  expect(answers.movedNothing(now(card), words.messageId)).toBe(true);
+  expect(isPutOff()).toEqual([true, false, false]);
 });
 
 it('opens a card that its button had closed when the plan finds late that the words move it, and leaves the answer of the button', async () => {

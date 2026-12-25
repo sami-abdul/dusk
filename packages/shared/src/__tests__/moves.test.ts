@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lineThatMovesIt, movesAway, movesItem, movingWords, namesDay } from '../moves.js';
+import { lineThatMovesIt, movesAway, movesItem, movingWords, namesDay, speaksOfMove } from '../moves.js';
 
 describe('Moving an item to another day', () => {
   it('needs a word that moves at the start of a line, and a day in it', () => {
@@ -24,6 +24,11 @@ describe('Moving an item to another day', () => {
     expect(movingWords('All fine.\n3) reschedule to Friday\nThanks')).toBe('reschedule to Friday');
     expect(movingWords(' Move it to Tuesday ')).toBe('Move it to Tuesday');
     expect(movingWords('2. Done.\n\nMove the first one, please.\nTuesday is fine.')).toBe('Move the first one, please.\nTuesday is fine.');
+  });
+
+  it('is told from putting something off', () => {
+    expect(['Move the first one, please.', 'Thanks.\n2. Shift it to Friday.'].filter((text) => !speaksOfMove(text))).toEqual([]);
+    expect(['Not now, I will come back to it.', 'Later. The movers come first.', ''].filter(speaksOfMove)).toEqual([]);
   });
 
   it('knows a day in each way that people write it', () => {
