@@ -35,6 +35,16 @@ The note that a draft went out SHALL name in its ID the ask with that draft when
 - **WHEN** the person says that the first one went out
 - **THEN** the card stays on both computers until the second one went out too
 
+#### Scenario: A question about one more draft
+- **GIVEN** an ask with "1. Send both drafts" and "2. Shall I draft one for Kim too?"
+- **WHEN** the person says that both drafts went out
+- **THEN** the second item stays open on both computers
+
+#### Scenario: The next draft has the same row
+- **GIVEN** an ask "Send it" with a draft for one person, and a later ask "Send it" with a draft for another person
+- **WHEN** the person says that the first draft went out
+- **THEN** the later ask stays open on every computer
+
 ### Requirement: An Answer for the Ask Before
 An answer whose ID names an ask SHALL close no other ask that the agent finished after it was sent, also when no plan can read it.
 

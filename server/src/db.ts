@@ -313,6 +313,9 @@ export interface DraftNote {
   change: string | null;
 }
 
+/** Names the drafts at hand, as in "Look at both drafts". "Shall I draft one for Kim too?" is another question. */
+const THE_DRAFTS = /\b(?:the|this|these|those|both|your|my|each|all|two|three)\s(?:[\w-]+\s){0,2}drafts?\b/i;
+
 /** Long enough to look at the thread and at the app the message goes out from. */
 const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
 /** Longer than a sync takes to read T3. */
@@ -2522,7 +2525,7 @@ export class Store {
     const { items: answered } = extractDecisionProgress(card);
     const left = card.items.filter((_, i) => !answered[i]);
     const aboutDrafts = left.filter(({ ask }) =>
-      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+      THE_DRAFTS.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask.replace(/\bdrafts\b/gi, 'draft'), false).kind === 'outbound_draft');
     const { drafts, waiting } = this.db.prepare(
       `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
        WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`

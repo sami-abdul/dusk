@@ -26,3 +26,4 @@ Since answers are read at once, the ID of an answer names its ask, so every comp
 - `server/src/answers/`: which asks can be answered in words, and an answer without a number
 - `server/src/collectors/t3.ts`: words that name the ask before
 - `server/src/index.ts`: the ID of a note about a draft
+- `server/src/db.ts`: whether a draft is the last thing that its card waits for

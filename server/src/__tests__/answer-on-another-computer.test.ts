@@ -67,6 +67,7 @@ it('counts for no newer ask when the person closed its own one by hand on this c
 
 describe('The note that a draft went out', () => {
   const [DRAFT, SEND] = ['**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, the new header is live. Shall we talk on Monday?', 'Send it'];
+  const LEES = DRAFT.replaceAll('Dana', 'Lee').replace('Reyes', 'Marsh');
   const WHERE = ['in Comms', 'on its card'] as const;
 
   /** Two computers with the draft on a card that asks these. */
@@ -77,7 +78,7 @@ describe('The note that a draft went out', () => {
     return { t3, desk, laptop };
   }
   async function saysItWent({ store, post }: Inbox, where: (typeof WHERE)[number], sendAnyway?: string) {
-    const [draft] = store.listComms().filter(({ direction }) => direction === 'outbound_draft');
+    const [draft] = store.listComms().filter(({ direction, contact }) => direction === 'outbound_draft' && contact === 'Dana Reyes');
     const card = store.listCards('open').find(({ metadata }) => metadata.draftId === draft.id);
     const how = { clientRequestId: randomUUID(), sendAnyway };
     expect(await (where === 'in Comms' ? post(`/api/comms/${draft.id}/action`, { action: 'approved_sent', ...how })
@@ -109,6 +110,16 @@ describe('The note that a draft went out', () => {
     expect([listed(laptop), t3.answers()]).toEqual([[[COLOUR]], [expect.stringContaining('Sent message to Dana Reyes.')]]);
   });
 
+  it('leaves the next draft open there, though its row has the same words', async () => {
+    const { t3, desk, laptop } = await written(SEND);
+    const newer = t3.agent(asking(SEND).replace('NEEDS YOU', `${LEES}\n\nNEEDS YOU`));
+    const next = () => laptop.store.getCardByAsk('@studio/thread-1', newer)?.status;
+    await vi.waitFor(() => expect(next()).toBe('open'), { timeout: 5000 });
+    await saysItWent(desk, 'in Comms', newer);
+    await rest();
+    expect([next(), t3.answers()]).toEqual(['open', [expect.stringContaining('Sent message to Dana Reyes.')]]);
+  });
+
   it.each(WHERE)('leaves open there what else the card of the draft asks: said %s', async (where) => {
     const { desk, laptop } = await written(SEND, COLOUR);
     await saysItWent(desk, where);
@@ -125,12 +136,14 @@ describe('The note that a draft went out', () => {
     for (const one of [desk, laptop]) await soon(one);
   });
 
-  it('leaves the card there while another draft of it waits', async () => {
-    const both = `${DRAFT}\n\n${DRAFT.replaceAll('Dana', 'Lee').replace('Reyes', 'Marsh')}`;
-    const t3 = await fakeT3('studio', '', asking('Send both').replace('NEEDS YOU', `${both}\n\nNEEDS YOU`));
+  it.each([
+    ['another draft of it waits', ['Send both'], []],
+    ['a question about one more draft waits', ['Send both drafts', 'Shall I draft one for Kim too?'], [['Send both drafts', 'Shall I draft one for Kim too?']]],
+  ])('leaves the card there while %s', async (_what, asks, end) => {
+    const t3 = await fakeT3('studio', '', asking(...asks).replace('NEEDS YOU', `${DRAFT}\n\n${LEES}\n\nNEEDS YOU`));
     const [desk, laptop] = [await computer(t3), await computer(t3)];
-    for (const one of [desk, laptop]) await soon(one, ['Send both']);
-    for (const left of [[['Send both']], []]) {
+    for (const one of [desk, laptop]) await soon(one, asks);
+    for (const left of [[asks], end]) {
       const [draft] = desk.store.listComms().filter(({ direction, state }) => direction === 'outbound_draft' && state === 'pending_review');
       expect(await desk.post(`/api/comms/${draft.id}/action`, { action: 'approved_sent', clientRequestId: randomUUID() })).toMatchObject({ status: 200, ok: true });
       await rest();

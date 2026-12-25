@@ -6,7 +6,7 @@ import { extractDecisionProgress } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import { askOfReply } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
-import { draftWentOut, numberedAnswers, onlyAnswer } from './numbered.js';
+import { draftWentOut, isDraftNote, numberedAnswers, onlyAnswer } from './numbered.js';
 import { answerQuestion, beginning, checked, itemsOf, momentOn, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
 import { AnswerReadings, isPutOffBy, OLDEST_MS, type Reading, type Verdict } from './readings.js';
 
@@ -429,6 +429,11 @@ export class AnswerReader {
     let isMoving = false;
     for (const found of words) {
       const { messageId, isElsewhere = false, isForAnother = false } = found;
+      // A note about a draft is for the ask that its ID names, and for no other one with the same rows.
+      if (askOfReply(messageId, [ask.askMessageId]) === null && isDraftNote(found.text)) {
+        how.set(messageId, Date.parse(found.at) >= this.from ? 'read' : 'rules');
+        continue;
+      }
       const isFor = isElsewhere ? found.to : ask;
       if (isFor) this.remember(isFor, found);
       if (found.isMaybe) this.noteMove(ask, { messageId, text: found.text, at: found.at, isMaybe: true });

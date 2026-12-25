@@ -118,6 +118,9 @@ export function onlyAnswer(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | '
   return isPress(ask, only, words) || (!isPlanAsked && isAnswer(only, words, isTheirs(ask, only))) ? settles(ask, words) : null;
 }
 
+/** Whether a message is a note about a draft, that it went out or that its text shall change. */
+export const isDraftNote = (text: string): boolean => [WENT_OUT, ASKS_CHANGE].some((note) => note.test(ownWords(text)));
+
 /** The same for the note that the draft of an ask went out, which names that ask only when nothing else there waits. */
 export function draftWentOut(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string): NumberedAnswers | null {
   const words = ownWords(text);

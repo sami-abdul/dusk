@@ -2,6 +2,7 @@ import type { StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, expect, it, vi } from 'vitest';
 import { askCard, item, plan, THREE } from '../__tests__/fixtures/answers.js';
 import { Store } from '../db.js';
+import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf } from './question.js';
 import { AnswerReader, type AboutReading, type PersonsWords } from './reader.js';
@@ -113,6 +114,19 @@ it('counts what was written while the agent still wrote its question for an earl
   expect(how(answers, alone, wrote('yes to 1'))).toEqual(['wait']);
   says({ 1: 'yes to 1' });
   await soon(() => expect(folded(alone)).toEqual(['yes to 1']));
+});
+
+it('counts the note that a draft went out for the ask in its ID alone, also when the next one has the same row', async () => {
+  const { answers, file, now } = reader({ canRead: () => false });
+  const draft = { kind: 'outbound_draft' as const, items: [item('Send it')] };
+  const first = file('ask-1', draft);
+  const note = wrote('Sent message to Dana Reyes. This is about your Mail draft that reads "Hi Dana.".', { messageId: forAsk(replyIds('note', 'draft-1'), 'ask-1').messageId });
+  answers.look(first, [{ ...note, isForIt: true }]);
+  await soon(() => expect(now(first).status).toBe('done'));
+  const second = file('ask-2', { ...draft, askCreatedAt: soonAfter() });
+  for (const seen of [{ ...note, to: first, isForAnother: true as const }, { ...note, at: soonAfter(), isForIt: true as const }]) {
+    expect(answers.look(second, [seen])).toMatchObject({ closed: null, words: new Map([[note.messageId, 'read']]) });
+  }
 });
 
 it('takes words for older than a question when the clock of either computer says so', async () => {
