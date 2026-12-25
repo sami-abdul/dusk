@@ -3,13 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { evaluateT3ThreadAsks, type ThreadEvalMessage } from '../collectors/t3.js';
+import { readClosingAsk } from '../collectors/closing-card.js';
+import { evaluateT3ThreadAsks, parseClosingBlock, type ThreadEvalMessage } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import type { PushService } from '../services/push.js';
 import type { VoiceService } from '../services/voice.js';
 import { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
+import { sideBySide } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: vi.fn(async () => ({
@@ -55,12 +57,15 @@ if (args[0] === 'sql') {
 }
 `;
 
+/** Two questions wait side by side, because the person opened the older one again. */
 interface IsolationScenario {
   id: string;
   kind: 'access' | 'decision';
   reply: string | null;
   ack: string | null;
   expectedOpen: string[];
+  /** Whether the newer question still waits after the same words when it waits alone. */
+  aloneStays: boolean;
 }
 
 const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
@@ -70,6 +75,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'I signed in to Copper.',
     ack: null,
     expectedOpen: ['Paper'],
+    aloneStays: false,
   },
   {
     id: 'both-signins',
@@ -77,6 +83,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'I signed in to both Copper and Paper.',
     ack: null,
     expectedOpen: [],
+    aloneStays: false,
   },
   {
     id: 'still-needed',
@@ -84,6 +91,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'Copper is signed in. I still need a new link for Paper.',
     ack: null,
     expectedOpen: ['Paper'],
+    aloneStays: true,
   },
   {
     id: 'question-only',
@@ -91,6 +99,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'Can I have a fresh link for Copper?',
     ack: null,
     expectedOpen: ['Copper', 'Paper'],
+    aloneStays: true,
   },
   {
     id: 'one-scope',
@@ -98,6 +107,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'Use Blue for Copper.',
     ack: null,
     expectedOpen: ['Paper'],
+    aloneStays: false,
   },
   {
     id: 'both-decisions',
@@ -105,6 +115,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'Use Blue for Copper and Red for Paper.',
     ack: null,
     expectedOpen: [],
+    aloneStays: false,
   },
   {
     id: 'follow-up',
@@ -112,6 +123,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'What happens if I choose Red for Paper?',
     ack: null,
     expectedOpen: ['Copper', 'Paper'],
+    aloneStays: true,
   },
   {
     id: 'one-confirmed',
@@ -119,6 +131,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: null,
     ack: 'Copper login complete. I verified the connection.',
     expectedOpen: ['Paper'],
+    aloneStays: false,
   },
   {
     id: 'confirmed-all',
@@ -126,6 +139,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: null,
     ack: 'DONE\nNeeds operator: nothing.\nDefault: none.',
     expectedOpen: [],
+    aloneStays: false,
   },
   {
     id: 'other-task',
@@ -133,6 +147,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'What is the status of the other demo?',
     ack: null,
     expectedOpen: ['Copper', 'Paper'],
+    aloneStays: true,
   },
   {
     id: 'needs-login',
@@ -140,6 +155,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'resume',
     ack: 'I am still waiting on the Paper login.\nRUNNING\nNeeds operator: Please finish signing in to Paper.\nDefault: wait.',
     expectedOpen: ['Copper', 'Paper'],
+    aloneStays: true,
   },
   {
     id: 'direct-answer',
@@ -147,6 +163,7 @@ const ISOLATION_SCENARIOS: readonly IsolationScenario[] = [
     reply: 'Put the Friday demo on the calendar.',
     ack: 'Copper updated. I am waiting on your choice of Red or Blue for Paper.',
     expectedOpen: ['Copper', 'Paper'],
+    aloneStays: false,
   },
 ];
 
@@ -337,8 +354,9 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     ISOLATION_SCENARIOS.map((s) => [s.id, [...s.expectedOpen].sort()])
   );
   const allBothOpen = Object.fromEntries(ISOLATION_SCENARIOS.map((s) => [s.id, ['Copper', 'Paper']]));
+  const newestAlone = Object.fromEntries(ISOLATION_SCENARIOS.map((s) => [s.id, s.aloneStays ? ['Paper'] : []]));
 
-  it('resolves all 12 answer-isolation scenarios accurately on cold import and repeated syncs', async () => {
+  it('shows the newest question alone on a cold import, and weighs all 12 answers for that one', async () => {
     const cold = createHarness();
     activeCleanups.push(cold.cleanup);
 
@@ -359,23 +377,23 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     }
 
     const coldFirst = await cold.syncEngine.syncNow(false);
-    expect(cold.openScopesByThread(coldFirst)).toEqual(expectedMap);
+    expect(cold.openScopesByThread(coldFirst)).toEqual(newestAlone);
     expect(coldFirst.cards.filter((c) => c.threadId === 'check' && c.status === 'open')).toHaveLength(1);
 
     // Repeated full sync & fast sync must preserve exact cold-import results
     const coldSecond = await cold.syncEngine.syncNow(false);
-    expect(cold.openScopesByThread(coldSecond)).toEqual(expectedMap);
+    expect(cold.openScopesByThread(coldSecond)).toEqual(newestAlone);
     await cold.syncEngine.syncT3Fast({ force: true });
-    expect(cold.openScopesByThread(cold.syncEngine.buildSnapshot())).toEqual(expectedMap);
+    expect(cold.openScopesByThread(cold.syncEngine.buildSnapshot())).toEqual(newestAlone);
 
     // Workstream blocked counts must stay in lockstep with open cards
     for (const s of ISOLATION_SCENARIOS) {
       const ws = coldSecond.workstreams.find((w) => w.threadId === s.id);
-      expect(ws?.blockedOnMeCount).toBe(s.expectedOpen.length);
+      expect(ws?.blockedOnMeCount).toBe(s.aloneStays ? 1 : 0);
     }
   }, 15_000);
 
-  it('matches cold import 100% on warm sync (syncNow) and does not falsely close remaining single cards on Pass 3', async () => {
+  it('closes only what the words are for on warm sync (syncNow), and no remaining single card on Pass 3', async () => {
     const warm = createHarness();
     activeCleanups.push(warm.cleanup);
 
@@ -393,8 +411,8 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
       warm.seedNote(`${s.id}_Paper`, s.id, askBody(s.kind, 'Paper'), 'assistant', 330);
     }
 
-    const warmBefore = await warm.syncEngine.syncNow(false);
-    expect(warm.openScopesByThread(warmBefore)).toEqual(allBothOpen);
+    await sideBySide(warm, minsAgo(200));
+    expect(warm.openScopesByThread(warm.syncEngine.buildSnapshot())).toEqual(allBothOpen);
 
     for (const s of ISOLATION_SCENARIOS) {
       if (s.reply) warm.seedNote(`reply-${s.id}`, s.id, s.reply, 'user', 95);
@@ -415,7 +433,7 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     }
   }, 15_000);
 
-  it('matches cold import 100% on warm sync via syncT3Fast (live SSE fast watch path)', async () => {
+  it('closes only what the words are for via syncT3Fast (live SSE fast watch path)', async () => {
     const fast = createHarness();
     activeCleanups.push(fast.cleanup);
 
@@ -424,7 +442,7 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
       fast.seedNote(`${s.id}_Copper`, s.id, askBody(s.kind, 'Copper'), 'assistant', 510);
       fast.seedNote(`${s.id}_Paper`, s.id, askBody(s.kind, 'Paper'), 'assistant', 330);
     }
-    await fast.syncEngine.syncNow(false);
+    await sideBySide(fast, minsAgo(200));
     expect(fast.openScopesByThread(fast.syncEngine.buildSnapshot())).toEqual(allBothOpen);
 
     for (const s of ISOLATION_SCENARIOS) {
@@ -447,7 +465,8 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     h.seedNote('seq_Copper', 'seq-1', askBody('decision', 'Copper'), 'assistant', 500);
     h.seedNote('seq_Paper', 'seq-1', askBody('decision', 'Paper'), 'assistant', 400);
 
-    let snap = await h.syncEngine.syncNow(false);
+    await sideBySide(h, minsAgo(350));
+    let snap = h.syncEngine.buildSnapshot();
     expect(
       snap.cards
         .filter((c) => c.threadId === 'seq-1' && c.status === 'open')
@@ -480,11 +499,15 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
   }, 15_000);
 
   it('isolates multi-ask clauses, quantifiers, contrastive vetoes, conditional assistant prose, and mixed ask kinds', () => {
+    /** The person opened the first question again after the second had taken its place. */
     const evalThread = (messages: ThreadEvalMessage[]) => {
+      const first = messages[0];
+      const { fingerprint } = readClosingAsk('thread-eval', first.text!, parseClosingBlock(first.text!, first.created_at)!);
       const res = evaluateT3ThreadAsks({
         threadId: 'thread-eval',
         messages,
         dispatches: new Map(),
+        cardMarks: [{ fingerprint, askMessageId: first.message_id, at: minsAgo(300), open: true }],
       });
       return res.unresolvedAsks.map((a) => a.messageId?.split('_')[1]).sort();
     };
@@ -597,9 +620,10 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     // Unrelated decision phrasing naming Copper must NOT resolve Copper's auth_grant ask
     expect(evalThread([...mixedBase, userMsg('Use Blue for Copper.')])).toEqual(['Copper', 'Paper']);
 
-    // Pre-window stored card + in-window ask resolves ONLY the targeted pre-window card
+    // Pre-window stored card, opened again, + in-window ask resolves ONLY the targeted pre-window card
     const preWindowEval = evaluateT3ThreadAsks({
       threadId: 'thread-pre',
+      cardMarks: [{ fingerprint: 'fp-copper-pre', askMessageId: 'm_Copper', at: minsAgo(200), open: true }],
       messages: [
         {
           message_id: 'm_Paper',

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { lastMoveAt, moveCards, noticesWithRoom, openCardsWith, prioritizeCard, sayAnswered, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { lastMoveAt, moveCards, noticesWithRoom, openAgain, openCardsWith, prioritizeCard, sayAnswered, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -56,7 +56,8 @@ function serve(...cards: InboxCard[]) {
       for (const entry of body.entries ?? []) {
         const now = kept.get(entry.id);
         const { status, snoozedUntil, resolvedAt, resolutionNote } = entry;
-        const same = now?.status === entry.expectedStatus && now?.snoozedUntil === entry.expectedSnoozedUntil &&
+        const same = now?.status === entry.expectedStatus &&
+          (entry.expectedSnoozedUntil === undefined || now?.snoozedUntil === entry.expectedSnoozedUntil) &&
           (entry.expectedResolutionNote === undefined || now?.resolutionNote === entry.expectedResolutionNote) &&
           (entry.expectedAskMessageId === undefined || now?.askMessageId === entry.expectedAskMessageId);
         if (same) change(entry.id, { status, snoozedUntil, resolvedAt, resolutionNote });
@@ -482,6 +483,50 @@ describe('several cards', () => {
     await moveCards([card('a'), card('b')], 'done', { show });
     expect(notices()).toEqual(['Some of these cards have just changed | You see them as they are now.']);
     expect(dusk.card('a').status).toBe('open');
+  });
+});
+
+describe('cards that closed by themselves', () => {
+  const REPLACED = { status: 'done', resolutionNote: 'asked_again_later', resolvedAt: '2026-12-24T04:00:00.000Z' } as const;
+  /** What an entry of Recent activity keeps about a card. */
+  const kept = (id: string, before: Partial<CardStateSnapshot> = {}): CardStateSnapshot => ({
+    id, status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: 'done', expectedResolutionNote: 'asked_again_later', ...before,
+  });
+
+  it('come back from Recent activity, and a single one opens', async () => {
+    const cards = [card('a', REPLACED), card('b', REPLACED), card('c', REPLACED)];
+    const dusk = serve(...cards);
+    await openAgain([kept('a')], cards, show);
+    expect(dusk.card('a')).toMatchObject({ status: 'open', resolvedAt: null, resolutionNote: null });
+    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
+    expect(opened.mock.calls).toEqual([['a']]);
+
+    await openAgain([kept('b'), kept('c')], cards, show);
+    expect([dusk.card('b').status, dusk.card('c').status]).toEqual(['open', 'open']);
+    expect(notices()[0]).toBe('2 cards back in Open');
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it('stay when something else happened to them since', async () => {
+    const cards = [card('a', REPLACED), card('b', { ...REPLACED, resolutionNote: 'answered_in_t3' })];
+    const dusk = serve(...cards);
+    await openAgain([kept('a'), kept('b')], cards, show);
+    expect(notices()).toEqual(['1 of 2 cards back in Open | The others have changed since, so they stay as they are.']);
+    await openAgain([kept('b')], cards, show);
+    expect(notices()[0]).toBe('Not taken back | Pick a colour for b | This card has changed since, so it stays as it is.');
+    expect(dusk.card('b').status).toBe('done');
+    expect(opened).not.toHaveBeenCalled();
+  });
+
+  it('are asked for again when nothing answers', async () => {
+    const cards = [card('a', REPLACED)];
+    const dusk = serve(...cards);
+    dusk.trouble.push('down');
+    await openAgain([kept('a')], cards, show);
+    expect(notices()).toEqual(['Not taken back | Pick a colour for a | Dusk does not answer. | Try again']);
+    await press();
+    expect(dusk.card('a').status).toBe('open');
+    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
   });
 });
 

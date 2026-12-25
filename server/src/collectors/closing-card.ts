@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { RUN_STOPPED } from '@dusk/shared/types';
 import type { ClosedByWords } from '@dusk/shared/decisions';
+import { keeping } from '../long-texts.js';
+import { extractDecisionProgress } from '../services/decisions.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import type { PlainAsk } from './plain-ask.js';
 import {
@@ -37,6 +39,18 @@ const PRIORITY_SEVERITY: Record<Priority, number> = {
   low: 1,
 };
 
+/** An agent that goes on waits only for a sign-in. One that is done waits for nothing. */
+export function calmPriority(state: ParsedClosingBlock['state'] | undefined, kind: CardKind, priority: Priority): Priority {
+  if (state === 'DONE') return 'low';
+  return state === 'RUNNING' && kind !== 'auth_grant' && PRIORITY_SEVERITY[priority] > PRIORITY_SEVERITY.normal ? 'normal' : priority;
+}
+
+const inFull = (item: NeedsOperatorItem) => [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n');
+
+const asksToSignIn = keeping((text) => inferCardKindAndPriority('NEEDS YOU', text, false).kind === 'auth_grant');
+/** Whether a question asks the person to sign in or to grant something. */
+export const isSignIn = (item: NeedsOperatorItem): boolean => asksToSignIn(inFull(item));
+
 /** What a message asks of the person. */
 export interface ClosingAsk {
   state: ParsedClosingBlock['state'];
@@ -61,6 +75,12 @@ function firstWords(text: string): string | undefined {
 }
 
 /**
+ * Names what an agent asks in passing: while it goes on, or once it is done. A thread has one card for that, which
+ * shows the newest such message, because an agent that reports every hour words its questions anew each time.
+ */
+export const passingFingerprint = (threadId: string) => fingerprintAsk(threadId, 'report', '');
+
+/**
  * The words that decide what kind each ask is and how urgent. A default that stands for several of them is shown with
  * each, and says nothing of the one.
  */
@@ -79,7 +99,7 @@ export function readClosingAsk(
   /** Those of the whole message, when `text` leaves something out. */
   drafts: readonly DraftBlock[] = extractDraftBlocks(text)
 ): ClosingAsk {
-  const state = block.state as 'NEEDS YOU' | 'FAILED';
+  const state = block.state === 'FAILED' ? 'FAILED' : 'NEEDS YOU';
   // The name of the thread is no part of it: a person can change that, and the ask stays the same.
   const summary = block.items[0]?.ask ?? firstWords(text) ?? (state === 'FAILED' ? RUN_STOPPED : 'Reply requested');
   let { kind, priority } = inferCardKindAndPriority(state, summary, drafts.length > 0);
@@ -99,8 +119,12 @@ export function readClosingAsk(
     return { ...item, itemNumber: item.itemNumber ?? idx + 1, reversible: sensitive ? false : item.reversible };
   });
 
+  priority = calmPriority(block.state, kind, priority);
+
   const askText = items.length > 1 ? items.map((item) => item.ask).join('\n') : summary;
-  const fingerprint = fingerprintAsk(
+  // A draft waits for an answer of its own, whatever the agent does meanwhile.
+  const isPassing = (block.state === 'RUNNING' || block.state === 'DONE') && !drafts.length;
+  const fingerprint = isPassing ? passingFingerprint(threadId) : fingerprintAsk(
     threadId,
     kind,
     askText.length > 140 ? crypto.createHash('sha256').update(askText).digest('hex') : askText
@@ -108,22 +132,35 @@ export function readClosingAsk(
   return { state: block.state, kind, priority, summary, askText, fingerprint, items, drafts };
 }
 
-/**
- * The same for a question in plain words, as if its closing lines had held that one ask without a default.
- * An offer of more work gets the priority that never alerts.
- */
+/** The closing lines that a question in plain words stands for: that one ask, without a default. */
+export const plainLines = (ask: string): ParsedClosingBlock => ({
+  state: 'NEEDS YOU', hadExplicitAskLine: true,
+  items: [{ itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null }],
+});
+
+/** The same for a question in plain words. An offer of more work gets the priority that never alerts. */
 export function readPlainQuestion(threadId: string, text: string, { ask, offer }: Pick<PlainAsk, 'ask' | 'offer'>,
   drafts?: readonly DraftBlock[]): ClosingAsk {
-  const said = readClosingAsk(threadId, text, {
-    state: 'NEEDS YOU', hadExplicitAskLine: true,
-    items: [{ itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null }],
-  }, drafts);
+  const said = readClosingAsk(threadId, text, plainLines(ask), drafts);
   return {
     ...said,
     // It speaks of a message to somebody, and hands over no draft that could be sent from the card.
     kind: said.kind === 'outbound_draft' && !said.drafts.length ? 'decision' : said.kind,
     priority: offer ? 'low' : said.priority,
   };
+}
+
+/** The card with some of its questions, once the person dealt with the others. What they said about one of these stays with it. */
+export function withItems<T extends Omit<InboxCard, 'id' | 'updatedAt'>>(card: T, items: NeedsOperatorItem[]): T {
+  if (items.length === card.items.length) return card;
+  const { threadId, threadTitle, threadLink, workspace, body, buriedTurns, metadata } = card;
+  const state = card.metadata.closingState as ParsedClosingBlock['state'];
+  const ask = readClosingAsk(threadId!, body, { state, items, hadExplicitAskLine: true });
+  const { fingerprint: _, ...rest } = closingCard(ask, {
+    threadId: threadId!, threadTitle: threadTitle!, threadLink, workspace, text: body, messageId: card.askMessageId ?? null, createdAt: card.askCreatedAt, buriedTurns,
+  });
+  const answeredDecisions = metadata.answeredDecisions && extractDecisionProgress({ askMessageId: card.askMessageId, items, metadata }, card.items);
+  return { ...card, ...rest, ...(answeredDecisions ? { metadata: { ...metadata, answeredDecisions } } : {}) };
 }
 
 /** Where the ask was read. */

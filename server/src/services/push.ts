@@ -5,6 +5,7 @@ import { BRAND, brandLink } from '@dusk/shared/brand';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { TEST_ALERT_TAG, type AlertRefusal, type AlertSettings, type QuietHoursConfig, type TestAlertResult } from '@dusk/shared/types';
 import { compareCardWhen, isNeededTodayOrOverdue, neededTogether, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
+import { isSignIn } from '../collectors/closing-card.js';
 import type { Store } from '../db.js';
 import { lineOf } from '../long-texts.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
@@ -13,7 +14,7 @@ import { personTimeZone } from '../person-time.js';
 import { stands } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
-import { askDay } from './alert-days.js';
+import { askDay, askedForItsDay, goesOn } from './alert-days.js';
 import { extractDecisionProgress } from './decisions.js';
 import { PageAlerts, type Asked } from './page-alerts.js';
 
@@ -112,7 +113,7 @@ const LISTED_KINDS: readonly InboxCard['kind'][] = ['linked_item', 'tracker_tria
 
 /** Whether a card may alert now. What an agent asks always may, whatever words are in it. */
 export function isTier1PushWorthy(
-  card: InboxCard,
+  card: InboxCard & Pick<News, 'day'>,
   nowDate: Date,
   quietHours: QuietHoursConfig
 ): { shouldSend: boolean; reason: string } {
@@ -122,8 +123,15 @@ export function isTier1PushWorthy(
   if (LISTED_KINDS.includes(card.kind)) {
     return { shouldSend: false, reason: 'non_tier1_kind' };
   }
-  if (card.priority === 'low') {
+  // What an agent asks once it is done is low by itself. When its day has come, it stays silent only where the person or a rule wants that.
+  const { closingState } = card.metadata ?? {};
+  const isLowByItself = closingState === 'DONE' && !card.manualPriorityOverride && !card.appliedRuleIds?.length;
+  if (card.priority === 'low' && !(card.day && isLowByItself)) {
     return { shouldSend: false, reason: 'low_priority' };
+  }
+  // As it comes, an agent that goes on waits only for a sign-in or a grant, whatever a rule says of the card. One that is done waits for nothing.
+  if (!card.day && (closingState === 'DONE' || (closingState === 'RUNNING' && card.kind !== 'auth_grant'))) {
+    return { shouldSend: false, reason: 'agent_does_not_wait' };
   }
   if (card.kind === 'connector_alert') {
     const checkId = String(card.metadata?.checkId ?? '');
@@ -145,6 +153,12 @@ export function isTier1PushWorthy(
     return { shouldSend: false, reason: 'quiet_hours' };
   }
   return { shouldSend: true, reason: 'tier1_alert' };
+}
+
+/** What an alert says of a card. Of what an agent asks without stopping it names what it is about: what has come to its day, or the sign-in. */
+function alertWords(card: InboxCard & Pick<News, 'day'>): { title: string; body: string } {
+  const named = !goesOn(card) ? undefined : card.day ? card.items[0] : card.items.find(isSignIn);
+  return named ? { title: `${card.threadTitle}: ${named.ask}`, body: named.ask } : { title: card.title, body: card.summary };
 }
 
 /** The key of a card's own alert in the push log. A card whose ask changed is a new alert. */
@@ -215,8 +229,14 @@ export interface AlertAccess {
 const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
 /** The first start of a version that alerts when the day of an ask has come. What was due before it is no news. */
 const DAYS_ALERT_SINCE_KEY = 'alerts_on_its_day_since';
+/** What there was before the first start of a version that finds more in an agent's closing lines. */
+const BEFORE_MORE_FINDS_KEY = 'before_more_finds';
+/** What an agent needs stands in a list below this line, where no earlier version read it. */
+const LISTED_BELOW = /^[^\w\n]*Needs operator:[^\w\n]*$/im;
 /** The cards that alert together with the others of their machine, by their ID. */
 const TOGETHER_KEY = 'alerts_together';
+
+const wasAskedBefore = (card: Pick<InboxCard, 'askCreatedAt'>, time: string | null) => time !== null && Date.parse(card.askCreatedAt) < Date.parse(time);
 
 export class PushService {
   private keys: VapidKeys | null = null;
@@ -224,6 +244,8 @@ export class PushService {
   private readonly refusals = new Map<string, AlertRefusal>();
   private readonly nobodyLeftOutSince: string;
   private readonly daysAlertSince: string;
+  /** When an earlier version last looked, or null without one, and its cards that nobody had been told of yet, such as in the quiet hours. */
+  private readonly before: { lookedAt: string | null; untold: string[] };
   /** The open pages, which hear of a card first. */
   readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
 
@@ -233,13 +255,18 @@ export class PushService {
     private readonly dataDir: string | null,
     private readonly access: AlertAccess
   ) {
-    const firstStart = (key: string) => {
-      const since = store.getMeta(key) ?? new Date().toISOString();
-      store.setMeta(key, since);
-      return since;
+    const firstStart = (key: string, value = () => new Date().toISOString()) => {
+      const kept = store.getMeta(key) ?? value();
+      store.setMeta(key, kept);
+      return kept;
     };
     this.nobodyLeftOutSince = firstStart(NOBODY_LEFT_OUT_SINCE_KEY);
     this.daysAlertSince = firstStart(DAYS_ALERT_SINCE_KEY);
+    const isTold = (card: InboxCard) => alertKeys(card, config.t3EnvironmentId).some((key) => store.hasPushBeenSent(key));
+    this.before = JSON.parse(firstStart(BEFORE_MORE_FINDS_KEY, () => JSON.stringify({
+      lookedAt: store.getMeta('last_synced_at'),
+      untold: [...store.listCards('open'), ...store.listCards('snoozed')].filter((card) => !isTold(card)).map(({ id }) => id),
+    }))) as PushService['before'];
     this.initVapid();
   }
 
@@ -361,10 +388,9 @@ export class PushService {
   private browsersFor(...cards: readonly Pick<InboxCard, 'kind' | 'askCreatedAt'>[]) {
     if (!this.keys) return [];
     return this.devices().filter((sub) => cards.some((card) => {
-      const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
       // What was left out until the update stays so while it waits, or all of it rings at once.
-      const leftOut = cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple');
-      return !leftOut && !cameBefore(sub.createdAt);
+      const leftOut = wasAskedBefore(card, this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple');
+      return !leftOut && !wasAskedBefore(card, sub.createdAt);
     }));
   }
 
@@ -376,6 +402,18 @@ export class PushService {
   /** Whether anybody would hear of one of these cards: a browser that gets alerts, or a page that is open. */
   private reachesSomebody(cards: readonly InboxCard[]): boolean {
     return this.browsersFor(...cards).length > 0 || cards.some((card) => this.openPages.hears(card));
+  }
+
+  /**
+   * Whether an agent asked this in closing lines that an earlier version had read, and that version showed no card
+   * for it. A linked machine can have been away until the update. Of what was asked there, that is only what no
+   * earlier version read as a question: what an agent asks while it goes on or when it is done, and a list below an
+   * empty line.
+   */
+  private isFoundLate(card: InboxCard): boolean {
+    const state = card.metadata?.closingState;
+    if (!state || !card.askMessageId || !wasAskedBefore(card, this.before.lookedAt) || this.before.untold.includes(card.id)) return false;
+    return !linkedSource(card) || state === 'RUNNING' || state === 'DONE' || LISTED_BELOW.test(card.body);
   }
 
   /** Whether the person wants alerts for a card like this. */
@@ -395,23 +433,30 @@ export class PushService {
     // A computer can sleep from the move on until that day, before a look at the cards noted that this one waits.
     const isMovedTo = ({ day: date, at, movedAt }: (typeof moves)[number]) =>
       (date === day!.names || (at !== null && Date.parse(at) === Date.parse(day!.names))) && Date.parse(movedAt) < day!.alertsAt;
-    // Nor may anybody have looked at one that came for a later day while the server was off.
+    // Nor may anybody have looked at one that came for a later day while the server was off. What an agent asks in passing is silent as
+    // it comes, so there the alert for a later day also goes out when that was due before the ask came.
+    const inPassing = goesOn(card);
+    const asked = Date.parse(card.askCreatedAt);
     const cameBefore = () => {
-      const then = asks.some(isTaken) || moves.length > 0 ? null : askDay(card, Date.parse(card.askCreatedAt), this.quietHours());
-      return Boolean(then?.waits) && then!.names === day!.names;
+      const then = asks.some(isTaken) || moves.length > 0 ? null : askDay(card, asked, this.quietHours());
+      return Boolean(inPassing ? then?.isLater : then?.waits) && then!.names === day!.names;
     };
     // What the person opened again or gave another day themself is no news to them. A later question on the same card is.
     const isKnownSince = (time: number) => [card.reopenedAt ?? '', ...moves.map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= time);
-    const wasMissed = () => day!.alertsAt >= Date.parse(this.daysAlertSince) && (moves.some(isMovedTo) || cameBefore());
+    // A day from before the update is over, also for an ask that no earlier version had shown.
+    const sinceUpdate = Math.max(Date.parse(this.daysAlertSince), this.isFoundLate(card) ? Date.parse(this.before.lookedAt!) : 0);
+    const wasMissed = () => day!.alertsAt >= sinceUpdate && (moves.some(isMovedTo) || cameBefore());
     if (day && (asks.some((key) => isTaken(waitsKey(day.names, key))) || wasMissed())) {
-      if (day.alertsAt <= nowDate.getTime()) {
-        if (days.some(isTaken) || isKnownSince(day.alertsAt)) return null;
-        const since = new Date(day.alertsAt).toISOString();
-        return { ...card, askCreatedAt: since, day: day.names, keys: [...days, ...asks.filter((key) => !isTaken(key))] };
+      const isDue = day.alertsAt <= nowDate.getTime();
+      if (isDue || (inPassing && day.isLate)) {
+        const since = Math.max(isDue ? day.alertsAt : 0, asked);
+        if (days.some(isTaken) || isKnownSince(since)) return null;
+        return { ...askedForItsDay(card, nowDate.getTime()), askCreatedAt: new Date(since).toISOString(), day: day.names,
+          keys: [...days, ...asks.filter((key) => !isTaken(key))] };
       }
       if (!day.isLate) return null;
     }
-    if (isKnownSince(Date.parse(card.askCreatedAt))) return null;
+    if (isKnownSince(asked) || this.isFoundLate(card)) return null;
     // One that tells of itself because its day would be too late says nothing more on that day.
     return asks.some(isTaken) ? null : { ...card, keys: day?.isLate ? [...asks, ...days] : asks };
   }
@@ -443,7 +488,6 @@ export class PushService {
 
   /** Whether an alert would go out for this card now, by itself or with the others of its day, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date(), quietHours = this.quietHours()): boolean {
-    if (!isTier1PushWorthy(card, nowDate, quietHours).shouldSend) return false;
     const news = this.newsOf(card, nowDate);
     return Boolean(news && this.mayGo(news, nowDate, quietHours) && this.reachesSomebody([news]));
   }
@@ -589,12 +633,12 @@ export class PushService {
   private alertFor(cards: readonly News[], silent: boolean): string {
     const [card] = cards;
     const zone = personTimeZone() ?? undefined;
-    const names = cards.slice(0, NAMED).map(({ title }) => lineOf(title, 80));
+    const names = cards.slice(0, NAMED).map((one) => lineOf(alertWords(one).title, 80));
+    const words = alertWords(card);
     const [title, body] =
       cards.length > 1 && card.day ? [`${cards.length} cards need you ${neededTogether(cards, Date.now(), zone)}`.trimEnd(), [...names, ...(cards.length > NAMED ? [`and ${cards.length - NAMED} more`] : [])].join('\n')]
-      : cards.length > 1 ? [`${linkedSource(card)?.environmentName}: ${cards.length} cards need you`, lineOf(card.title, 180)]
-      : card.day ? [card.title, lineOf(`${neededWords(card, Date.now(), zone)}. ${card.summary}`, 180)]
-      : [card.title, lineOf(card.summary, 180)];
+      : cards.length > 1 ? [`${linkedSource(card)?.environmentName}: ${cards.length} cards need you`, lineOf(words.title, 180)]
+      : [words.title, lineOf(card.day ? `${neededWords(card, Date.now(), zone)}. ${words.body}` : words.body, 180)];
     return JSON.stringify({
       // A push service refuses an alert of more than about 4,000 bytes.
       title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${lineOf(title, 180)}`,

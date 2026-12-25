@@ -9,7 +9,7 @@ The collector SHALL suppress clause-bounded no-op closing lines (`None`, `None r
 - **AND** the ask from after it remains visible until resolved
 
 #### Scenario: Single-card reply dispatched from Command Inbox preserves sibling asks
-- **WHEN** a thread has two open asks in the current cycle and the operator replies to one ask from Command Inbox
+- **WHEN** a thread has two open cards, such as a question and a draft that waits, and the operator replies to one of them from Command Inbox
 - **THEN** only the replied card marks done and the sibling ask remains open across subsequent syncs, while direct T3 replies with the same text outside the dispatch window remain recognized
 
 ## ADDED Requirements
@@ -18,28 +18,28 @@ The collector SHALL suppress clause-bounded no-op closing lines (`None`, `None r
 A DONE from the agent SHALL leave open every question that nobody answered, however many answers and DONEs came before it, also after a restart of the server. A DONE SHALL still close all questions of its thread when all it answers is a question the operator typed in T3 about how things stand. It SHALL close a question of its own run after which nobody wrote. It SHALL close a question whose default was due, and a failure that asked for nothing, when no message of the operator led to it. While T3 does not show what led to it, that closes nothing. It SHALL close the question under which the operator typed words in T3 that name none of several open questions, when it is the DONE to these words or a later one. What a DONE answers SHALL be read from the run T3 names on it, and from the order of the messages where T3 names none. A question a DONE left open SHALL close only by an answer on its card, by words that name it or by the very words it asks for, unless the DONE answered a question back. What was written before the first start with this rule SHALL be read as before, so that no card comes back with an update. The draft of an open question SHALL wait as long as the question. A card that asks for more than the drafts of its message SHALL stay open when these are confirmed or sent back in Comms, and when the agent is done with that.
 
 #### Scenario: Two of three answered
-- **WHEN** three questions wait in one thread, the operator answers two on their cards, one after the other, and the agent says DONE to each
-- **THEN** the third card is still open
+- **WHEN** an agent asks three things in one message, the operator answers two of them on the card, one after the other, and the agent says DONE to each
+- **THEN** the card is still open with the third
 
 #### Scenario: A restart between the two
 - **WHEN** the server restarts between these two DONEs
-- **THEN** the third card is still open
+- **THEN** the card is still open with the third
 
 #### Scenario: One DONE for two answers
-- **WHEN** the operator answers two of three cards and the agent says DONE once for both
-- **THEN** the third card is still open, also after a later DONE for something else
+- **WHEN** the operator answers two of these three things and the agent says DONE once for both
+- **THEN** the card is still open with the third, also after a later DONE for something else
 
 #### Scenario: An answer typed in T3
-- **WHEN** two questions wait, the operator types an answer in T3 that names neither, and the agent says DONE
-- **THEN** the newer question closes and the older one stays open
+- **WHEN** a draft waits in a thread, the agent then asks something, the operator types an answer in T3 that names neither, and the agent says DONE
+- **THEN** the question closes and the draft still waits
 
 #### Scenario: Words that wait behind an answer
-- **WHEN** two questions wait, the operator answers the older one on its card and at once types in T3 "Make it short, please"
-- **THEN** the agent's DONE to the first leaves the newer card open, and its DONE to these words closes it
+- **WHEN** a draft waits and the agent asks something after it, the operator answers the draft on its card and at once types in T3 "Make it short, please"
+- **THEN** the agent's DONE to the draft leaves the question open, and its DONE to these words closes it
 
 #### Scenario: A question back
-- **WHEN** the operator asks something back about one of three questions, on its card or in T3, and the agent answers DONE
-- **THEN** all three cards are still open
+- **WHEN** the operator asks something back about one of three things that a card asks, on the card or in T3, and the agent answers DONE
+- **THEN** the card is still open with all three
 
 #### Scenario: A note about a draft
 - **WHEN** a draft and a question wait in one thread, the operator confirms the draft, and the agent says DONE
@@ -70,7 +70,7 @@ A DONE from the agent SHALL leave open every question that nobody answered, howe
 - **THEN** the card is still open
 
 #### Scenario: An answer to the older question
-- **WHEN** a DONE left a question about a label open, the agent asks about a menu, and the operator types "Red for the label, and look at the logs"
+- **WHEN** a question about a menu took the place of one about a label, the operator opened the older one again, and types in T3 "Red for the label, and look at the logs"
 - **THEN** both cards are still open
 
 #### Scenario: A yes after long work
@@ -86,7 +86,7 @@ A DONE from the agent SHALL leave open every question that nobody answered, howe
 - **THEN** the question has a card after the next start, also when the first read of the older messages failed
 
 ### Requirement: A Card Opened Again By Hand Stays Open
-A card that the operator opened again, alone, in a batch or with Undo, SHALL stay open until it is answered or something newer settles it: a DONE, a new question in its place, or a settled thread. What was written before it was opened again SHALL NOT close it, and neither SHALL a rule, a merged pull request, a duplicate, the limit of open cards per thread, or a sync that was reading at that time, also when the agent asked the same again since. It SHALL take an answer like any other card, also in a thread that was settled before. An answer typed in T3 after that SHALL close it. A health alert, a tracker card, an item of a linked service and a request of T3 SHALL follow their source as before.
+A card that the operator opened again, alone, in a batch or with Undo, SHALL stay open until it is answered or something newer settles it: a DONE, the same question asked again, or a settled thread. What was written before it was opened again SHALL NOT close it, and neither SHALL a rule, a merged pull request, a duplicate, a newer question about something else, or a sync that was reading at that time, also when the agent asked the same again since. It SHALL take an answer like any other card, also in a thread that was settled before. An answer typed in T3 after that SHALL close it. A health alert, a tracker card, an item of a linked service and a request of T3 SHALL follow their source as before.
 
 #### Scenario: Opened again after a DONE
 - **WHEN** a DONE closed a card, the operator opens it again, and syncs follow
