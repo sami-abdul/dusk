@@ -165,9 +165,9 @@ function withNumbered(said: Reading['items'], numbered: Numbered | null): Readin
   return { ...said, ...Object.fromEntries(own) };
 }
 
-/** A day that the person gave an item, as its card keeps it. */
+/** A day that the person gave an item, as its card keeps it. One from the button "Not now" has no words of theirs. */
 const movedBy = ({ words, day = '', time = null }: Verdict, messageId: string, itemHash: string, movedAt: string): MovedDecision =>
-  ({ day, at: time && momentOn(day, time), is: 'from', quote: words, messageId, saidBy: 'person', movedAt, itemHash });
+  ({ day, at: time && momentOn(day, time), is: 'from', quote: words, messageId: words ? messageId : null, saidBy: 'person', movedAt, itemHash });
 
 /** One message that a plan reads now, or once the messages before it are read. */
 interface Going {
@@ -240,6 +240,11 @@ const keptWords = (text: string) => safeWords(beginning(ownWords(text), REMEMBER
 /** Words that name `to` as the ask that they are for, as that one takes them. */
 const asItsOwn = ({ isElsewhere, ...words }: PersonsWords): PersonsWords => (isElsewhere ? { ...words, isForIt: true } : words);
 
+/** Whether a message was only pressed: each item that it says something of has the choice of a button, or a day from "Not now", which has no words. */
+const isPressOnly = (items: Reading['items']) => {
+  const said = Object.values(items).filter(({ settled }) => settled !== 'no');
+  return said.length > 0 && said.every(({ settled, words, choice }) => choice !== undefined || (settled === 'moved' && !words));
+};
 /** What was read of a message whose whole text is not at hand any more. */
 const quotesOf = (items: Reading['items']) => [...new Set(Object.values(items).map((verdict) => verdict.words).filter(Boolean))].join(' ');
 
@@ -434,15 +439,24 @@ export class AnswerReader {
   /**
    * T3 has what the person `pressed` on these items of a card at `at`. It counts more than words from before it, so these say
    * nothing of those items any more. An item that is open after the press, such as one on Hold, opens a card that words had
-   * closed. `card` is as it was, and the store has the press.
+   * closed. `card` is as it was, and the store has the press. `days` are the items that they put off to a day, which counts like
+   * words that move them: until then the ask stays, whatever the agent does.
    */
-  notePress(card: InboxCard, messageId: string | null, text: string, at: string, pressed: readonly number[]): void {
+  notePress(card: InboxCard, messageId: string | null, text: string, at: string, pressed: readonly number[], days: ReadonlyMap<number, string> = new Map()): void {
     if (messageId) this.remember(card, { messageId, text, at }, { isPress: true });
     const now = this.cardOf(card);
     if (!now) return;
     const marks = new Set(itemsOf(card).filter(({ index }) => pressed.includes(index)).map(({ mark }) => mark));
     for (const reading of this.readings.ofAsk(now.threadId!, now.askMessageId!)) {
       if (Date.parse(reading.writtenAt) < Date.parse(at)) this.readings.put(without(reading, (mark) => marks.has(mark)));
+    }
+    if (messageId && days.size) {
+      const said = this.pressed(now.threadId!, messageId);
+      this.readings.put({
+        threadId: now.threadId!, messageId, askMessageId: now.askMessageId!, wordsHash: hashOf(text), writtenAt: at, state: 'read', asksBack: false,
+        items: Object.fromEntries(itemsOf(card).map(({ index, mark }) =>
+          [mark, days.has(index) ? { settled: 'moved', words: '', day: days.get(index), time: null } : said[mark] ?? NOTHING])),
+      });
     }
     const { items } = extractDecisionProgress(now);
     const again = itemsOf(now).filter(({ index, mark }) => marks.has(mark) && !items[index]);
@@ -455,12 +469,12 @@ export class AnswerReader {
    * says which items it is for, so it counts `withPresses` alone.
    */
   writtenSince({ threadId, askMessageId = null, metadata, resolvedAt }: InboxCard, at: number, withPresses: boolean): string | null {
-    const all = (this.lastWords.get(threadId ?? '') ?? []).filter((one) => one.asks.has(askMessageId) && (withPresses || !one.isPress))
-      .map((one) => ({ id: one.id, at: one.at, text: one.text }));
-    const isNew = (id: string | undefined) => all.every((one) => one.id !== id);
+    const known = (this.lastWords.get(threadId ?? '') ?? []).filter((one) => one.asks.has(askMessageId));
+    const all = known.filter((one) => withPresses || !one.isPress).map((one) => ({ id: one.id, at: one.at, text: one.text }));
+    const isNew = (id: string | undefined) => known.every((one) => one.id !== id);
     // After a start of this server only what was read is still there, and what closed the card.
     for (const { messageId: id, writtenAt, items, state } of this.readings.ofAsk(threadId ?? '', askMessageId ?? '')) {
-      if (state !== 'gone' && isNew(id)) all.push({ id, at: Date.parse(writtenAt), text: quotesOf(items) });
+      if (state !== 'gone' && isNew(id) && (withPresses || !isPressOnly(items))) all.push({ id, at: Date.parse(writtenAt), text: quotesOf(items) });
     }
     const by = closedByWords({ metadata });
     if (by && isNew(by.said)) all.push({ id: by.said ?? '', at: closedAt({ metadata, resolvedAt }), text: by.words });
@@ -617,7 +631,7 @@ export class AnswerReader {
     return Boolean(threadId && askMessageId && this.readings.get(threadId, messageId, askMessageId)?.items[mark]?.keeps);
   }
 
-  /** The person takes back the day that their words gave an item. It stands where the agent had put it, and stays open. */
+  /** The person takes back the day that they gave an item. It stands where the agent had put it, and stays open. */
   undoMove(card: InboxCard, index: number): void {
     const progress = extractDecisionProgress(card);
     const mark = itemsOf(card)[index]?.mark;
@@ -1439,12 +1453,25 @@ export class AnswerReader {
     if (after) this.deps.store.movedByHand([card.id], after);
   }
 
+  /**
+   * Whether an item has its day from this message. A day from the button "Not now" does not name its message, and what was read of that one
+   * does. Another message that the agent has can have given it the same day.
+   */
+  private isDayOf(messageId: string, card: InboxCard, index: number, { messageId: from, day }: MovedDecision): boolean {
+    if (from !== null) return from === messageId;
+    const mark = itemsOf(card)[index]?.mark ?? '';
+    const gave = this.readings.ofAsk(card.threadId!, card.askMessageId ?? '').filter(({ items }) => items[mark]?.settled === 'moved' && items[mark].day === day);
+    return gave.some((one) => one.messageId === messageId) && !gave.some((one) => one.messageId !== messageId && one.state === 'read');
+  }
+
   /** Takes what one message settled off a card. Returns whether it had settled something there. */
   private withdraw(card: InboxCard, messageId: string, opens: boolean): boolean {
     const { store } = this.deps;
     const before = extractDecisionProgress(card);
-    const days = Object.keys(before.moved ?? {}).filter((index) => before.moved![index].messageId === messageId);
+    const days = Object.keys(before.moved ?? {}).filter((index) => this.isDayOf(messageId, card, Number(index), before.moved![index]));
     const progress = withoutDays(before, days) as typeof before;
+    // The agent heard no "Not now" either
+    for (const index of days) if (before.moved![index].messageId === null) delete progress.held?.[index];
     const mine = Object.keys(progress.items).filter((index) => progress.items[index].by === 'words' && progress.items[index].said === messageId);
     const { closedByWords: by, ...metadata } = card.metadata;
     const last = closedByWords(card)?.said;

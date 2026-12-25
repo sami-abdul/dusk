@@ -26,9 +26,10 @@ import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
 import { fieldIn, fieldKeeper, footIn, placeKeeper, showSent, whatIsAsked } from '@/components/inbox/place-keeper';
-import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
+import { askedNow, hasMultipleDecisionAsksInPlay, holdsWork } from '@/components/decision/logic';
 import { KeptLine } from '@/components/decision/MovedLine';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { useSteadyAsk } from '@/components/decision/useSteadyAsk';
 import { AnswerInComms } from '@/components/inbox/AnswerInComms';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
@@ -76,7 +77,7 @@ import { draftsOfCard } from '@/lib/comms-people';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
-import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
+import { askOf, isHeld, outgoing, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { unlessKept, useReading, useStaysFor } from '@/lib/still-open';
@@ -329,7 +330,10 @@ export function CardDetail({
     // While the machine is away the reads fail, and the page says why. As soon as it is back they work again.
     void refreshTimeline();
   }, [stale, refreshTimeline]);
-  const decision = useDecisionDraft(useAnswersOnTheirWay(asked));
+  const atWork = useRef<(waits: boolean) => boolean>(() => false);
+  const atQuestions = useRef<() => boolean>(() => false);
+  const { ask, reads } = useSteadyAsk(asked, atWork);
+  const decision = useDecisionDraft(useAnswersOnTheirWay(ask));
   const mine = useOutgoing().filter(({ cardId }) => cardId === card.id);
   const onItsWay = mine.some((one) => !isHeld(one, mine));
   // ── Tracker triage rows ride under the ask ──
@@ -354,6 +358,10 @@ export function CardDetail({
     };
   }, []);
 
+  // A refused answer shows the questions as they are now. While the place of the buttons waits, nothing there can change under a hand.
+  atWork.current = (waits) => !outgoing().some(({ cardId, stopped }) => cardId === card.id && stopped) &&
+    (decision.draft.reopened.length > 0 || Object.values(decision.draft.rows).some(holdsWork) || (!waits && atQuestions.current()));
+
   const siblingAskSummaries = useMemo(() => {
     if (!card.threadId) return [];
     const out: string[] = [];
@@ -370,6 +378,7 @@ export function CardDetail({
 
   const reply = useCardReply({
     card: asked,
+    shown: ask,
     decision,
     send: outbox.send,
     problem: starting ? null : agentStart?.problem,
@@ -391,7 +400,7 @@ export function CardDetail({
     flushSync(() => outbox.edit(id, reply));
     composerRef.current?.focus();
   };
-  const { sendAtOnce, gone } = useSendAtOnce(asked, reply);
+  const { sendAtOnce, sendBox, gone, standing } = useSendAtOnce(asked, reply, decision.selections);
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
@@ -859,7 +868,7 @@ export function CardDetail({
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
-  const unchosen = decision.pending.filter(
+  const unchosen = askedNow(decision.pending).filter(
     ({ index }) => !decision.selections.some((s) => s.index === index) || decision.staleRows.some((row) => row.index === index)
   ).length;
 
@@ -940,12 +949,16 @@ export function CardDetail({
       state={decision}
       disabled={reply.missingFiles.length > 0}
       hasNote={reply.hasNote}
+      speaks={reply.speaks}
       fileCount={reply.files.length}
       lane={reply.lane}
       previewText={reply.previewText}
-      onSend={() => reply.submit()}
+      onSend={sendBox}
       onSendSelections={sendAtOnce}
       gone={gone}
+      standing={standing}
+      reads={reads}
+      onOpenComms={onOpenComms}
       kept={asked.keptBy}
       onUndoMove={undoMove}
       movingBack={movingBack}
@@ -953,6 +966,7 @@ export function CardDetail({
       phone={phone}
       inTalk={tight}
       sendSlot={sendSlot}
+      isThere={atQuestions}
     />
   );
   const onSent = (row: Element): boolean => {
@@ -1155,12 +1169,12 @@ export function CardDetail({
 
       {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
       {away && (timeline.error || open) ? (
-        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} nowMs={nowMs} />
+        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />
       ) : timeline.error && (
         <div
           role="alert"
           data-thread-state="error"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
         >
           <span>
             {timeline.error === 'tooLong'
@@ -1461,7 +1475,11 @@ export function CardDetail({
         className={
           tight
             ? 'flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))] has-[>div:empty]:hidden'
-            : 'flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible has-[>div:empty]:hidden'
+            : cn(
+                'flex shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible has-[>div:empty]:hidden',
+                // Questions that were read say all of the message themselves, so its last lines are enough above them.
+                ask.askReading ? 'max-h-[calc(100%-140px)]' : 'max-h-[66%]'
+              )
         }
       >
         {/* Where there is little room the dock scrolls, so its column keeps its height, and the padding at the foot with it */}
@@ -1496,7 +1514,7 @@ export function CardDetail({
             <div
               role="alert"
               data-uncertain-confirm
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>
                 A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
@@ -1582,7 +1600,7 @@ export function CardDetail({
             <div
               role="alert"
               data-ask-full-error
-              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>The middle of this long ask was shortened and could not be loaded.</span>
               <Button
@@ -1613,7 +1631,7 @@ export function CardDetail({
             <PromptComposer
               ref={composerRef}
               card={asked}
-              reply={reply}
+              reply={{ ...reply, submit: sendBox }}
               start={agentStart}
               snapshot={snapshot}
               onSnapshot={onSnapshot}

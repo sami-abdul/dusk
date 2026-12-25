@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hashDecisionItem, type ClosedByWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
+import { hashDecisionItem, putOffWords, type ClosedByWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { momentOn } from '../answers/question.js';
 import { endOfPersonDay } from '../person-time.js';
@@ -285,6 +285,55 @@ describe('An item that the person moves to another day', () => {
     expect(await press(0, 'override', 0, { expectedPriorAnsweredAt: revisions![0] })).toMatchObject({ status: 200 });
     expect(days()).toEqual([null, null, null]);
     expect(answered().map(([number]) => number)).toEqual([1, 2]);
+  });
+
+  it('gets its day from the button "Not now" too, with the same Undo, and an answer or "Without a day" takes it off', async () => {
+    const { t3, reads, press, now, days, answered, undoMove, shown } = await laptop(DUE);
+    const revision = () => (now().metadata.answeredDecisions as StoredAnsweredDecisionsState | undefined)?.revisions?.[0] ?? null;
+    const holds = (until?: string | null) => press(0, 'hold', 0, { until, expectedPriorAnsweredAt: revision() });
+    expect(await holds(TUESDAY)).toMatchObject({ status: 200, allResolved: false });
+    expect(t3.answers()).toEqual([expect.stringMatching(new RegExp(`\\n1\\. ${putOffWords(TUESDAY)}$`))]);
+    expect(days()).toEqual([TUESDAY, null, null]);
+    expect((await shown()).items[0]).toMatchObject({ deadlineAt: endOfPersonDay(TUESDAY), needed: {
+      day: TUESDAY, at: null, is: 'from', quote: '', messageId: null, saidBy: 'person' } });
+    // The others have no date, so nothing on the card presses any more.
+    expect(now()).toMatchObject({ status: 'open', dueAt: null, priority: 'normal' });
+
+    expect(await undoMove(0)).toMatchObject({ status: 200, ok: true });
+    expect([days(), now().items[0].deadlineAt]).toEqual([[null, null, null], today]);
+    // A page from before this knows of no day, and changes none.
+    expect(await holds(LAST)).toMatchObject({ status: 200 });
+    expect(await holds()).toMatchObject({ status: 200 });
+    expect(days()).toEqual([LAST, null, null]);
+    expect(await holds(dayIn(-1))).toMatchObject({ status: 400, error: 'Pick another day for question 1. That one is over, or more than a year away.' });
+    expect(await holds('Tuesday')).toMatchObject({ status: 400 });
+    expect(days()).toEqual([LAST, null, null]);
+    expect(await holds(null)).toMatchObject({ status: 200 });
+    expect(days()).toEqual([null, null, null]);
+    expect(await holds(TUESDAY)).toMatchObject({ status: 200 });
+    expect(await press(0, 'override', 0, { expectedPriorAnsweredAt: revision() })).toMatchObject({ status: 200 });
+    expect([days(), answered().map(([number]) => number)]).toEqual([[null, null, null], [1]]);
+    expect(reads.asked).toHaveLength(0);
+  });
+
+  it('loses the day of the button when its message leaves the queue of T3 before the agent has it, unless a later press gave the same, and has it once more when the agent gets it', async () => {
+    const { t3, inbox, press, now, days } = await laptop(DUE);
+    const state = () => now().metadata.answeredDecisions as StoredAnsweredDecisionsState | undefined;
+    const holds = () => press(0, 'hold', 0, { until: TUESDAY, expectedPriorAnsweredAt: state()?.revisions?.[0] ?? null });
+    const gone = (place: number) => inbox.answers.gone('thread-1', t3.answerIds()[place]);
+    expect(await holds()).toMatchObject({ status: 200 });
+    expect([days(), Object.keys(state()!.held!)]).toEqual([[TUESDAY, null, null], ['0']]);
+    gone(0);
+    // The agent has heard of no "Not now", so the card does not say so either.
+    expect([days(), Object.keys(state()!.held ?? {})]).toEqual([[null, null, null], []]);
+    // It went from the queue into the run that was under way.
+    inbox.answers.reached('thread-1', [t3.answerIds()[0]]);
+    expect(days()).toEqual([TUESDAY, null, null]);
+    expect(await holds()).toMatchObject({ status: 200 });
+    gone(0);
+    expect(days()).toEqual([TUESDAY, null, null]);
+    gone(1);
+    expect(days()).toEqual([null, null, null]);
   });
 
   it('stays as it was for a day that is over or that no calendar has, and for words that nobody wrote', async () => {

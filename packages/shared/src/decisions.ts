@@ -32,6 +32,11 @@ export interface DecisionSelection {
   confirmed?: boolean;
   /** Approve the plan only. The operator still has to complete the external step. */
   awaitOperator?: boolean;
+  /**
+   * With `hold`: the day on which the operator comes back to it, such as "2026-12-29", on their own calendar. The item stays
+   * open and waits for that day. Null for none. A page from before this says nothing, and a day from earlier stays then.
+   */
+  until?: string | null;
   /** Required for `default` and `approve`: the exact default the operator saw. */
   expectedDefaultAction?: string;
   expectedAsk?: string;
@@ -72,9 +77,9 @@ export interface ClosedByWords {
   said?: string;
 }
 
-/** An item that the person moved to another day in their own words. It is still open, and nothing is needed for it until then. */
+/** An item that the person moved to another day, in their own words or with "Not now". It is still open, and nothing is needed for it until then. */
 export interface MovedDecision extends Needed {
-  /** When they wrote these words. */
+  /** When they wrote these words, or pressed. */
   movedAt: string;
   itemHash: string;
 }
@@ -290,6 +295,16 @@ export function offeredPress(
   return (offered === 'default' ? reading.default : reading.answers[offered]) ?? null;
 }
 
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** What the agent hears for an item that the person puts off, with the day on which they come back to it, if they gave one. */
+export function putOffWords(until?: string | null): string {
+  const day = new Date(`${until}T00:00:00.000Z`);
+  if (!until || Number.isNaN(day.getTime())) return 'Not now. Do not act on this yet.';
+  return `Not now, I come back to this on ${WEEKDAYS[day.getUTCDay()]} ${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}. Do not act on this yet.`;
+}
+
 /** So much of an agent's own words is enough for it to know them again. */
 const KNOWN_BY = 80;
 
@@ -308,17 +323,36 @@ export function sentWords(to: string | null, text: string, changed = false): str
   return changed ? `${sent}this text: “${text.trim()}”` : `${sent}your text “${startOf(text)}”`;
 }
 
+/** The number that the person sees on an item: the one that the agent gave it. Null when a plan read that it gave none. */
+export const shownNumber = ({ itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number): number | null =>
+  (reading ? reading.number : itemNumber ?? index + 1);
+
 /**
  * How a reply says which item it is for: by the number that the agent gave it, or by the agent's own words where it has none
  * or shares it. '' for the only one.
  */
 export function itemPrefix(
-  { itemNumber, reading }: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number, several: boolean
+  item: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number, several: boolean
 ): string {
+  const { reading } = item;
   if (!several && !reading?.oneOfSeveral) return '';
-  const number = reading ? reading.number : itemNumber ?? index + 1;
+  const number = shownNumber(item, index);
   if (number !== null && !reading?.sharesNumber) return `${number}. `;
   return `${number === null ? 'On' : `${number},`} “${startOf(reading!.quote)}”${reading!.nth ? ` (${reading!.nth})` : ''}: `;
+}
+
+/** An answer that names its item by the agent's own words, as `itemPrefix` writes it: `On “…”: ` or `2, “…” (1): `. */
+const QUOTED_LINE = /^(?:On|(\d{1,3}),) “([^”]+)”(?: \((\d+)\))?: (\S.*)$/;
+
+/** Which item such a line is for, and what it says of it. Null when it names none of them, or more than one. */
+export function quotedAnswer(items: readonly Pick<NeedsOperatorItem, 'ask' | 'itemNumber' | 'reading'>[], line: string): { index: number; words: string } | null {
+  const [, number, quote, nth, words] = QUOTED_LINE.exec(line) ?? [];
+  const named = items.flatMap((item, index) => {
+    const { ask, reading } = item;
+    if (!quote || startOf(reading?.quote ?? ask) !== quote || (number && shownNumber(item, index) !== Number(number))) return [];
+    return nth && reading?.nth && reading.nth !== Number(nth) ? [] : [{ index, words }];
+  });
+  return named.length === 1 ? named[0] : null;
 }
 
 /** What an `offered` answer says to the agent, without the name of its item. Null when the item has no such answer. */

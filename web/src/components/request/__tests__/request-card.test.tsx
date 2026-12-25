@@ -281,6 +281,15 @@ describe('The card of an agent', () => {
     expect(told('success')).toEqual([['Answer sent', undefined]]);
   });
 
+  it('takes the day off its question at "Undo", not off the card', async () => {
+    const needed = { day: '2026-12-08', at: null, is: 'from', quote: '', messageId: 'message-3', saidBy: 'person' } as const;
+    const ask = ownAsk({ items: [{ ...ownAsk().items[0], needed }] });
+    const page = await open(cardAtWork({ state: 'asks', ask }, { askMessageId: 'message-ask' }));
+    const panel = byType(page.view(), DecisionPanel) as unknown as ComponentProps<typeof DecisionPanel>;
+    await act(async () => panel.onUndoMove!(0, needed));
+    expect(sent).toEqual([{ to: '/api/cards/card-ask/undo-move', body: { index: 0, day: '2026-12-08', messageId: 'message-3' } }]);
+  });
+
   it('takes an answer in own words the same way', async () => {
     const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ items: [] }) }, { askMessageId: 'message-ask' }));
     await write(page, 'The one of Monday.');

@@ -1,9 +1,10 @@
 import { proposedDefaultAction } from '@dusk/shared/decision-policy';
+import { quotedAnswer } from '@dusk/shared/decisions';
 import { lineThatMovesIt, movesAway, MOVES_IT, movesItem, namesDay, NUMBERED_LINE } from '@dusk/shared/moves';
 import { parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personClock, personToday } from '../person-time.js';
-import { DEFERS, extractDecisionProgress, hashDecisionItem, isDecisionItemSensitive, isHold, type DecisionRequestPayload } from '../services/decisions.js';
+import { DEFERS, extractDecisionProgress, hashDecisionItem, heldUntil, isDecisionItemSensitive, isHold, type DecisionRequestPayload } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf, laterDay, ownWords, safeWords, saysAll, type AskItem } from './question.js';
 
@@ -37,7 +38,7 @@ const ORDERS = /^(?:please )?(?:cancel|drop|forget|leave|remove|do not|don'?t|st
 export interface NumberedAnswers {
   /** By the index of the item, the words that answer it. */
   settled: Map<number, string>;
-  /** The items whose line moves them, with the day of an exact date such as "Move to 31 Dec.". Only a plan can tell any other. */
+  /** The items whose line moves them, with the day of an exact date such as "Move to 31 Dec." or of "Not now". Only a plan can tell any other. */
   moved: Map<number, { words: string; day?: string; time?: string | null }>;
   /** The items whose line asks something or puts them off, also to another day. */
   leftOpen: number[];
@@ -48,15 +49,17 @@ export interface NumberedAnswers {
 }
 
 /**
- * The lines of a text by their numbers, or null when it says anything else, or something twice for one number. What Defer writes
- * for an item gives way to the line that the person typed for it.
+ * The lines of a text by the index of the item that each is for, or null when it says anything else, or something twice for one item. What
+ * Defer writes for an item gives way to the line that the person typed for it.
  */
-function linesOf(text: string): Map<number, string> | null {
+function linesOf(text: string, all: readonly AskItem[], items: InboxCard['items']): Map<number, string> | null {
   const lines = new Map<number, string>();
   for (const line of text.split(/\r?\n/).map((one) => one.trim()).filter(Boolean)) {
     const [, number, words] = NUMBERED_LINE.exec(line) ?? [];
-    if (!number || !isHold(lines.get(Number(number)) ?? DEFERS)) return null;
-    lines.set(Number(number), words);
+    const [item, another] = number ? all.filter(({ shown }) => shown === Number(number)) : [];
+    const said = number ? item && !another && { index: item.index, words } : quotedAnswer(items, line);
+    if (!said || !isHold(lines.get(said.index) ?? DEFERS)) return null;
+    lines.set(said.index, said.words);
   }
   return lines.size ? lines : null;
 }
@@ -64,29 +67,33 @@ function linesOf(text: string): Map<number, string> | null {
 /**
  * What a person answered in lines with the numbers of the items, one for each: "1. yes", "2. the blue one". Such a line
  * needs nobody to read it. One that puts its item off, moves it, asks something or could mean something else is left to a plan.
- * Null for a message that says anything beside such lines, or has a number that the card does not have.
+ * An item without a number is named by the agent's words there, as Dusk writes it. Null for a message that says anything beside
+ * such lines, or has a number that the card does not have, or has twice.
  */
 export function numberedAnswers(ask: Asked, text: string, writtenAt = new Date().toISOString()): NumberedAnswers | null {
   const own = ownWords(text);
-  const [only, ...others] = itemsOf(ask);
-  // Whoever moves "it" to a day needs no number for the only thing there is. Any other thing that they move is for a plan to tell, and
-  // so is what they say after it: that can take it back.
-  const move = others.length ? null : lineThatMovesIt(own.split('\n').at(-1)!);
-  return whatLinesSay(ask, linesOf(own) ?? (move === null ? null : new Map([[only.number, move]])), writtenAt);
+  const all = itemsOf(ask);
+  const [only, ...others] = all;
+  // Whoever moves "it" to a day needs no number for the only thing there is, and the button "Not now" writes none there. Any other
+  // thing that they move is for a plan to tell, and so is what they say after it: that can take it back.
+  const move = others.length ? null : heldUntil(own, writtenAt) ? own : lineThatMovesIt(own.split('\n').at(-1)!);
+  return whatLinesSay(ask, all, linesOf(own, all, ask.items) ?? (move === null ? null : new Map([[only.index, move]])), writtenAt);
 }
 
 type Asked = Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>;
-function whatLinesSay(ask: Asked, lines: ReadonlyMap<number, string> | null, writtenAt: string): NumberedAnswers | null {
-  const items = new Map(itemsOf(ask).map((item) => [item.number, item]));
-  if (!lines || [...lines.keys()].some((number) => !items.has(number))) return null;
+function whatLinesSay(ask: Asked, all: readonly AskItem[], lines: ReadonlyMap<number, string> | null, writtenAt: string): NumberedAnswers | null {
+  if (!lines) return null;
   const said: NumberedAnswers = { settled: new Map(), moved: new Map(), leftOpen: [], held: [], isWhole: false };
-  for (const [number, words] of lines) {
-    const item = items.get(number)!;
+  for (const [index, words] of lines) {
+    const item = all[index];
     const isMove = movesAway(words);
-    if (isHold(words)) said.held.push(item.index);
-    if (!isMove && isAnswer(item, words, isTheirs(ask, item))) said.settled.set(item.index, safeWords(words));
-    else if (isMove || isHold(words) || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(item.index);
-    if (isMove) said.moved.set(item.index, { words: safeWords(words), ...exactDay(words, writtenAt) });
+    if (isHold(words)) said.held.push(index);
+    if (!isMove && isAnswer(item, words, isTheirs(ask, item))) said.settled.set(index, safeWords(words));
+    else if (isMove || isHold(words) || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(index);
+    const until = heldUntil(words, writtenAt);
+    // A day from a button has no words of theirs.
+    if (until) said.moved.set(index, { words: '', day: until, time: null });
+    else if (isMove) said.moved.set(index, { words: safeWords(words), ...exactDay(words, writtenAt) });
   }
   said.isWhole = said.settled.size + said.held.length === lines.size;
   return said;
@@ -151,7 +158,8 @@ function exactDay(words: string, writtenAt: string): { day: string; time: string
  */
 export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'moved' | 'toRead' | 'mayMove'> {
   const note = (payload.note ?? '').trim();
-  const said = note && card.items.length ? whatLinesSay(card, linesOf(ownWords(note)), new Date().toISOString()) : null;
+  const all = itemsOf(card);
+  const said = note && card.items.length ? whatLinesSay(card, all, linesOf(ownWords(note), all, card.items), new Date().toISOString()) : null;
   const changed = new Set(Array.isArray(card.metadata.changedItemIndices) ? card.metadata.changedItemIndices as unknown[] : []);
   const typed = [...said?.settled ?? []].filter(([index]) => !changed.has(index));
   const { items: answered, revisions } = extractDecisionProgress(card);
@@ -159,8 +167,8 @@ export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: I
   const pressed = payload.decisions.filter(({ index }) => !indices.includes(index) && !said?.leftOpen.includes(index));
   const wordsOn = ({ choice, overrideText }: (typeof pressed)[number]) => (choice === 'override' ? overrideText ?? '' : '');
   const isMove = !said && movesAway(note);
-  // One that the person puts on Hold, or wants to do first, can get its day from words that move something.
-  const waits = movesAway(note) ? pressed.filter(({ choice, awaitOperator }) => choice === 'hold' || awaitOperator).map(({ index }) => index) : [];
+  // One that the person puts on Hold without a day, or wants to do first, can get its day from words that move something.
+  const waits = movesAway(note) ? pressed.filter(({ choice, until, awaitOperator }) => (choice === 'hold' && !until) || awaitOperator).map(({ index }) => index) : [];
   // "Move it to Tuesday" is about what was put off in the same message, or about the only item there is. "Both" can be about others too.
   const isOnlyIt = (line: string | null) => line !== null && !MOVES_SEVERAL.test(line);
   const movesIt = isMove && lineThatMovesIt(note) !== null &&
