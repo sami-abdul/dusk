@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ActivityDrawer } from '@/components/ActivityDrawer';
 import { findAll, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
@@ -108,7 +109,9 @@ it('offers a sibling Undo button for plan-cleared comms rows still waiting as re
   });
   const undoBtn = findAll(drawer.view(), (el) => el.props['data-undo-comms'] === 'comms-1');
   expect(undoBtn).toHaveLength(1);
-  await (undoBtn[0].props.onClick as () => Promise<void>)();
+  await act(async () => {
+    await (undoBtn[0].props.onClick as () => Promise<void>)();
+  });
   expect(undone).toEqual(['comms-1']);
   expect(calls).toEqual([]);
 

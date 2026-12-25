@@ -162,17 +162,17 @@ export function firstLookSettled(
         settled = i;
         by = 'operator';
         hasUnsettledExternal = false;
+      } else if (isTeamPublicReply) {
+        lastNonReactionSettled = i;
+        settled = i;
+        by = 'team';
+        hasUnsettledExternal = false;
       } else if (isReact) {
         if (!unsettledByOwnReaction(messages, i, lastNonReactionSettled)) {
           settled = i;
           by = 'reaction';
           hasUnsettledExternal = false;
         }
-      } else if (isTeamPublicReply) {
-        lastNonReactionSettled = i;
-        settled = i;
-        by = 'team';
-        hasUnsettledExternal = false;
       } else if (hasExternal && m.external === true) {
         hasUnsettledExternal = true;
       }

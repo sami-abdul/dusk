@@ -7,12 +7,14 @@ import { aboutPerson, type AboutDeps } from '../comms/about.js';
 import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
 import { CommsSummaries } from '../comms/summaries.js';
+import { CommsTurns } from '../comms/turns.js';
 import { loadConfig, t3ProfileOnDisk } from '../config.js';
-import { ContextService } from '../contexts/service.js';
+import { ContextService, isHidden } from '../contexts/service.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
 import { setPersonTimeZone } from '../person-time.js';
+import { PlanAtOnce } from '../services/ask-at-once.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService } from '../services/automation.js';
 import type { CommsAbout, CommsItem, CommsMessage, RuntimeConfig, WorkspaceDefinition } from '../types.js';
@@ -74,6 +76,17 @@ beforeEach(() => {
     models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
   }));
   tidying = new AutomationService(store, config, () => {}, { candidates: async () => ({ candidates: plans, leftOut: [], notes: [] }) } as never, comms);
+  const planAtOnce = new PlanAtOnce({ config, store, automation: tidying });
+  tidying.setCommsTurns(new CommsTurns({
+    store,
+    config,
+    askAtOnce: planAtOnce.ask,
+    mayRead: (row) => config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, new Set(hidden)),
+    isEnabled: () => tidying.settings.enabled && tidying.settings.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
+    canReadAllChats: () => tidying.settings.commsTurns === true,
+    onChanged: () => {},
+    cooldownMs: 0,
+  }));
 });
 
 afterEach(() => {
@@ -262,11 +275,12 @@ describe('what goes to a plan', () => {
     agree();
     config.workspaces[0].teamMemberNames = ['Lee Park', 'Nora Quist'];
     chat('Max Vogel', ['Can you look?', '@Lee Park: I did.', 'And the other one?', '@Lee Park: That too.']);
-    const asked = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: true, data: { resolvedIds: [] } });
+    const asked = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: true, data: { chats: [] } });
     await tidying.run('reconcile_comms');
     expect(asked).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(asked.mock.calls[0][2]).split('\n').at(-1)!).team).toEqual(['Lee Park']);
-    expect(String(asked.mock.calls[0][2])).not.toContain('Nora Quist');
+    const promptSent = String(asked.mock.calls[0][2]);
+    expect(promptSent).toContain('"by":"team","name":"Lee Park"');
+    expect(promptSent).not.toContain('Nora Quist');
   });
 
   it('holds nothing of a context that is not in the settings any more, also when it goes meanwhile', async () => {
@@ -512,7 +526,7 @@ describe('what comes back', () => {
     const result = await summarize();
     const listed = { id: expect.any(String), itemId: item.id };
     expect(about(item)).toMatchObject({
-      status: { line: 'They asked: “Can you send me the price list?” You wrote since, but this is still open.' },
+      status: { line: 'One thing waits for you.' },
       summary: {
         text: 'Dana needs the price list by Friday 18 December, she asked twice.',
         waitingOnYou: [{ ...listed, text: 'Send the price list by Friday 18 December', at: item.messages![0].sentAt, messageId: item.messages![0].id }],
@@ -714,12 +728,12 @@ describe('what comes back', () => {
 
   it('lists three points a side at most, each with a message, and what was found besides them', async () => {
     agree();
-    const item = chat('Dana Reyes', ['Can you send the menu?', 'Who books the hall?', '> When does it start?', 'What about the band?', 'Is there parking?']);
+    const item = chat('Dana Reyes', ['> When does it start?', 'Can you send the menu?', 'Who books the hall?', 'What about the band?', 'Is there parking?']);
     plan(() => ({
       waitingOnYou: [
         // Three that cannot be shown, so what they claim to stand for stays too.
-        point('Answer from nowhere', [], ['f1']), point('Answer number nine', [9], ['f2']), point(' ', [1], ['f3']),
-        point('Send the menu', [1], ['f1']), point(`Say ${'who books the hall '.repeat(20)}`, [2], ['f2']),
+        point('Answer from nowhere', [], ['f1']), point('Answer number nine', [9], ['f2']), point(' ', [2], ['f3']),
+        point('Send the menu', [2], ['f1']), point(`Say ${'who books the hall '.repeat(20)}`, [3], ['f2']),
         point('Say what the band does', [4], ['f3']), point('One too many', [5], ['f4']),
       ],
       waitingOnThem: [],

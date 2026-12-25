@@ -488,7 +488,7 @@ export class AutomationService {
     const taken = chosen ?? pick;
     if (!taken.provider || !taken.model) return { none: 'no-room', why: `${NONE_CAN}.` };
     const model = this.planModels.get(taken.provider)?.find(({ id }) => id === taken.model);
-    const plan = quick && model?.efforts.some(({ value }) => value === 'low') ? { ...taken, effort: 'low' } : taken;
+    const plan = quick && model?.efforts?.some(({ value }) => value === 'low') ? { ...taken, effort: 'low' } : taken;
     const basis = { ...pick, profile: profileOnDisk(this.config) };
     const stop = signal ? AbortSignal.any([signal, changed]) : changed;
     return {
@@ -1009,6 +1009,7 @@ async function reconcileComms({ store, config, settings, signal, byHand, commsTu
   if (!configured(settings) || !commsTurns) return ended(soFar(), conversationsCleared(0));
   const res = await commsTurns.runNow({ signal, force: byHand });
   count += res.cleared;
+  if (signal.aborted) return { summary: soFar(), did: soFar(), error: INTERRUPTED };
   return ended(soFar(), conversationsCleared(0), res.stopped ?? '');
 }
 

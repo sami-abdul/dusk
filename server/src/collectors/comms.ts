@@ -2332,7 +2332,16 @@ const FIRST_LOOK_HELPERS: FirstLookHelpers = {
   isForOthers,
   mentionsOperatorDirectly,
   isClosingAcknowledgment,
-  isWithdrawal: (text) => withdrawalScope(text) !== null,
+  isWithdrawal: (text) => {
+    if (withdrawalScope(text) !== null) return true;
+    const masked = withoutLinkMarks(text);
+    const lastQ = Math.max(masked.lastIndexOf('?'), masked.lastIndexOf('？'), masked.lastIndexOf('؟'));
+    if (lastQ < 0) return false;
+    const tail = text.slice(lastQ + 1).trim();
+    if (!tail) return false;
+    const scope = withdrawalScope(tail);
+    return scope !== null && scope.topic === null;
+  },
   isTeammate,
   senderIdentity,
   stripForwardedAndQuoted,

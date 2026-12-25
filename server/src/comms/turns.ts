@@ -170,6 +170,8 @@ export class CommsTurns {
         continue;
       }
 
+      if (this.stopped || signal?.aborted || !this.deps.isEnabled()) break;
+
       const checked = checkTurnAnswer(batch, answer.data);
       let anyMutated = false;
       const nowIso = new Date((this.deps.now ?? Date.now)()).toISOString();

@@ -72,7 +72,19 @@ if (args[0] === '--version') {
       step(tries * 2, 'finish', tries === says.tries ? 'DONE' : 'ERROR');
     }
     if (says.goesOn) return wait();
-    const structured_output = says.answer ?? Object.fromEntries(Object.keys(schema.properties ?? {}).map((name) => [name, []]));
+    let structured_output = says.answer ?? Object.fromEntries(Object.keys(schema.properties ?? {}).map((name) => [name, []]));
+    if (says.clearMatch) {
+      const content = JSON.parse(input).message.content;
+      const blocks = content.split(/=== CHAT [^\\n]+ ===\\n/g).slice(1);
+      const chats = [];
+      for (const body of blocks) {
+        const m = /"id":"(k_[0-9a-f]+)"/.exec(body);
+        if (!m) continue;
+        const clear = body.includes(says.clearMatch);
+        chats.push({ id: m[1], waits: clear ? 'no' : 'yes', since: clear ? 0 : 1, until: '', wants: clear ? '' : 'Dana wants an update.', why: clear ? 'Status update only.' : '', youAuthors: [] });
+      }
+      structured_output = { chats };
+    }
     say({ event: 'result', result: { status: says.status ?? 'SUCCESS', response: JSON.stringify(structured_output) + '\\n', num_turns: 1, structured_output } });
   });
 }
@@ -532,27 +544,8 @@ describe('What is too long for one question', () => {
   it('caps long messages so every waiting chat fits in the question and resolves via the plan', async () => {
     const { store, automation } = tidying();
     waiting(store, 'long', 'hello world '.repeat(400));
-    waiting(store, 'short');
-    const [batch] = packTurnQuestions(
-      ['short', 'long'].map((id) => {
-        const row = store.getCommsById(id)!;
-        return {
-          id: row.conversationKey!, channel: row.channel, isGroup: false, contact: row.contact, subject: null,
-          messages: row.messages!, team: [], operatorNames: ['Operator'], newestAtMs: Date.now(), firstLookWaits: true,
-        };
-      }),
-      { deterministic: true }
-    );
-    const shortPromptId = batch.chats.find((c) => c.id === 'whatsapp-mac:short')!.promptId;
-    const longPromptId = batch.chats.find((c) => c.id === 'whatsapp-mac:long')!.promptId;
-    program('bin', {
-      answer: {
-        chats: [
-          { id: shortPromptId, waits: 'no', since: 0, until: '', wants: '', why: 'Status update only.', youAuthors: [] },
-          { id: longPromptId, waits: 'yes', since: 1, until: '', wants: 'Dana wants an update.', why: '', youAuthors: [] },
-        ],
-      },
-    });
+    waiting(store, 'short', 'The draft is with the printer.');
+    program('bin', { clearMatch: 'The draft is with the printer.' });
     expect((await automation.run('reconcile_comms')).run).toMatchObject({ status: 'ok', error: null });
     expect(asked().length).toBe(1);
     expect(asked()[0].length).toBeLessThanOrEqual(MAX_QUESTION_CHARS);

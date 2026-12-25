@@ -148,7 +148,7 @@ describe('Automation API and schedule', () => {
     // may sort is kept beside it, for each profile. What a task waits for is made of all that.
     const tasks = saved.tasks.map((task: { id: string }) =>
       (task.id === 'summarize_comms' ? { ...task, waitsFor: 'This starts once T3 runs on this computer and you pick one of its plans.' } : task));
-    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
+    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false, commsTurns: false });
   });
 
   it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {
@@ -229,16 +229,17 @@ describe('Automation API and schedule', () => {
     });
     server.store.upsertCommsItem(multi);
     await patch(model);
-    const pending = Promise.withResolvers<llm.LlmResult<{ resolvedIds: string[] }>>();
+    const pending = Promise.withResolvers<llm.LlmResult<{ chats: { id: string; waits: 'no'; since: number; until: string; wants: string; why: string; youAuthors: string[] }[] }>>();
     const assist = vi.spyOn(llm, 'runStructuredLlm').mockReturnValue(pending.promise);
     const active = run('reconcile_comms');
     await vi.waitFor(() => expect(assist).toHaveBeenCalledOnce());
+    const promptId = /"id":"(k_[0-9a-f]+)"/.exec(assist.mock.calls[0][2])![1];
     const duplicate = await run('reconcile_comms');
     expect(duplicate.run.status).toBe('skipped');
     expect(duplicate.settings.tasks[1].lastStatus).toBe('running');
     await patch({ intervalMinutes: 30 });
     server.store.upsertCommsItem(comm({ sourceMessageId: 'event-3', lastInboundAt: second }));
-    pending.resolve({ ok: true, data: { resolvedIds: ['conversation'] } });
+    pending.resolve({ ok: true, data: { chats: [{ id: promptId, waits: 'no', since: 0, until: '', wants: '', why: 'Sent already.', youAuthors: [] }] } });
     expect((await active).settings.intervalMinutes).toBe(30);
     expect(assist).toHaveBeenCalledOnce();
     expect(server.store.getCommsById('conversation')?.state).toBe('needs_reply');
@@ -792,7 +793,9 @@ describe('Structured provider checks', () => {
       "const schema = schemaPath ? fs.readFileSync(schemaPath, 'utf8') : args[args.indexOf('--json-schema') + 1];",
       "fs.writeFileSync(__dirname + '/invocation', JSON.stringify({ args, schemaPath, schema, prompt,",
       '  home: process.env.CODEX_HOME || process.env.CLAUDE_CONFIG_DIR }));',
-      "process.stdout.write(fs.readFileSync(__dirname + '/output'));",
+      "const rawOut = fs.readFileSync(__dirname + '/output', 'utf8');",
+      "const pid = (/\"id\":\"(k_[0-9a-f]+)\"/.exec(prompt) || [])[1] || '';",
+      "process.stdout.write(pid ? rawOut.replaceAll('__CHAT_ID__', pid) : rawOut);",
     ].join('\n'), { mode: 0o700 });
   }
   const invocation = () => JSON.parse(fs.readFileSync(file('invocation'), 'utf8'));
@@ -856,7 +859,11 @@ describe('Structured provider checks', () => {
     });
     const { store } = server;
     store.upsertCommsItem(original);
-    fixture('claudeAgent', { structured_output: { resolvedIds: [original.id] } });
+    fixture('claudeAgent', {
+      structured_output: {
+        chats: [{ id: '__CHAT_ID__', waits: 'no', since: 0, until: '', wants: '', why: 'Helper sent the report.', youAuthors: [] }],
+      },
+    });
     await patch(model);
     expect((await run('reconcile_comms')).ok).toBe(true);
     const resolved = { waitReason: 'resolved_by_reconciler', state: 'waiting' };
@@ -867,13 +874,23 @@ describe('Structured provider checks', () => {
     expect(store.getCommsById(original.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
   });
 
-  it('never lets an LLM clear a solitary unanswered direct question', async () => {
-    const solo = comm();
-    server.store.upsertCommsItem(solo);
-    fixture('claudeAgent', { structured_output: { resolvedIds: [solo.id] } });
+  it('never lets an LLM clear an unread voice note', async () => {
+    const voice = comm({
+      conversationKey: 'whatsapp-mac:15550009999@s.whatsapp.net',
+      sourceFile: null,
+      messages: [{ id: 'voice-1', isOperator: false, sender: 'Contact', sentAt: first, text: '[Voice note]' }],
+      preview: 'Contact: [Voice note]',
+      fullText: '[Voice note]',
+    });
+    server.store.upsertCommsItem(voice);
+    fixture('claudeAgent', {
+      structured_output: {
+        chats: [{ id: '__CHAT_ID__', waits: 'no', since: 0, until: '', wants: '', why: 'Done.', youAuthors: [] }],
+      },
+    });
     await patch(model);
     expect((await run('reconcile_comms')).ok).toBe(true);
-    expect(server.store.getCommsById(solo.id)?.state).toBe('needs_reply');
+    expect(server.store.getCommsById(voice.id)?.state).toBe('needs_reply');
   });
 
   it('ignores in-flight model advice after the operator disables automation', async () => {
@@ -884,13 +901,14 @@ describe('Structured provider checks', () => {
       ],
     }));
     await patch(model);
-    const pending = Promise.withResolvers<llm.LlmResult<{ resolvedIds: string[] }>>();
+    const pending = Promise.withResolvers<llm.LlmResult<{ chats: { id: string; waits: 'no'; since: number; until: string; wants: string; why: string; youAuthors: string[] }[] }>>();
     const assist = vi.spyOn(llm, 'runStructuredLlm').mockReturnValue(pending.promise);
     const active = run('reconcile_comms');
     await vi.waitFor(() => expect(assist).toHaveBeenCalledOnce());
+    const promptId = /"id":"(k_[0-9a-f]+)"/.exec(assist.mock.calls[0][2])![1];
     await patch({ enabled: false });
     expect(assist.mock.calls[0][5]?.aborted).toBe(true);
-    pending.resolve({ ok: true, data: { resolvedIds: ['conversation'] } });
+    pending.resolve({ ok: true, data: { chats: [{ id: promptId, waits: 'no', since: 0, until: '', wants: '', why: 'Sent.', youAuthors: [] }] } });
     expect((await active).run.status).toBe('error');
     expect(server.store.getCommsById('conversation')?.state).toBe('needs_reply');
   });
