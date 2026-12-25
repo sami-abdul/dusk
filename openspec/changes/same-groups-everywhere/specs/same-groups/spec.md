@@ -24,8 +24,8 @@ Every card, draft, thread, task and T3 project SHALL stand in the group that the
 - **THEN** both cards stand in the same group
 
 #### Scenario: A card that counts due tasks
-- **WHEN** a card counts due tasks of the groups "Acme" and "Northwind"
-- **THEN** it shows under each of them, and with "Northwind" hidden it counts and names only the task of "Acme"
+- **WHEN** tasks of the groups "Acme" and "Northwind" are due in the same tracker
+- **THEN** each of the groups has a card of its own with its own tasks, and with "Northwind" hidden no card counts or names a task of it
 
 #### Scenario: A due task that is done
 - **WHEN** a closed card counts a task of the hidden group "Northwind" that has since left the tracker

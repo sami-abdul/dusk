@@ -298,6 +298,20 @@ describe('The card of an agent', () => {
     expect(sent[0].body).not.toHaveProperty('tasks');
   });
 
+  it('says why the ask stays open for words that move something, and takes them back on the ask', async () => {
+    const kept = { messageId: 'message-2', quote: 'Move the first one to Friday.' };
+    const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ keptBy: kept }) }, { askMessageId: 'message-ask' }));
+    expect(words(page.markup())).toContain('Kept open, because you moved something');
+    const panel = byType(page.view(), DecisionPanel) as unknown as ComponentProps<typeof DecisionPanel>;
+    answer = () => taken(cardAtWork());
+    await act(async () => panel.onUndoMove!(null, kept));
+    await act(async () => panel.onUndoMove!(0, { day: '2026-12-04', messageId: 'message-2' } as Parameters<NonNullable<typeof panel.onUndoMove>>[1]));
+    expect(sent).toEqual([{ to: '/api/cards/card-ask/undo-move', body: { messageId: 'message-2' } },
+      { to: '/api/cards/card-ask/undo-move', body: { index: 0, day: '2026-12-04', messageId: 'message-2' } }]);
+    // Without a list of questions the line stands above the box.
+    expect(markup(cardAtWork({ state: 'asks', ask: ownAsk({ items: [], keptBy: kept }) }))).toContain('data-kept-open');
+  });
+
   it('sends the answer to a question of T3 to the ask too, and its notice leads to the card', async () => {
     const question = { requestId: 'request-1', mark: 'mark-1', questions: [{ id: 'q', question: 'Which branch?', options: [{ label: 'main' }], picksMany: false }] } as unknown as CardQuestion;
     const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ items: [], askMessageId: null, metadata: { t3Question: question } }) }));

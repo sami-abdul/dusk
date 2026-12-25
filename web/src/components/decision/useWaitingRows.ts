@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type Hand, hasOpenMenu, watchHand } from '@/lib/hand';
 import { mayGo, watchCard } from '@/lib/still-open';
+import type { InboxCard } from '@/lib/types';
 import { settledByWords, type RowModel } from './logic';
 
 const FOLD: KeyframeAnimationOptions = { duration: 160, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
@@ -28,8 +29,10 @@ export interface WaitingRows {
   moves: ReadonlySet<number>;
   /** A row with the day that it shows. */
   shown: (row: RowModel) => RowModel;
-  /** The next day of this row shows at once, because the person pressed Undo there. */
-  movesNow: (index: number) => void;
+  /** The words that keep the card open, as the line above the rows shows them. */
+  kept: InboxCard['keptBy'];
+  /** The next day of this row shows at once, because the person pressed Undo there. Null is for the words that keep the card open. */
+  movesNow: (index: number | null) => void;
   /** Whether somebody is at the questions right now: with the pointer, a finger or the keyboard, or in the menu of one. */
   isThere: () => boolean;
 }
@@ -40,7 +43,7 @@ export interface WaitingRows {
  * may be on the panel. Nothing changes its place below them. Such a row folds, opens or shows its new day, and the card
  * leaves, as soon as they are elsewhere.
  */
-export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObject<HTMLElement | null>): WaitingRows {
+export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObject<HTMLElement | null>, keptBy?: InboxCard['keptBy']): WaitingRows {
   // What was settled when the card opened is folded from the start.
   const [folded, setFolded] = useState<Folded>(() => new Map(rows.filter(settledByWords).map((row) => [row.index, row])));
   /** Whether a row stands folded because of the words. A newer ask can have another item in its place. */
@@ -57,7 +60,9 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     // A day from "Not now" comes with the press on it, like any answer from a button.
     return before?.ask === row.ask && moveOf(before) !== moveOf(row) && row.moved?.messageId !== null;
   };
-  const undone = useRef(new Set<number>());
+  // A line that comes or goes above the rows would move them.
+  const [kept, setKept] = useState(keptBy);
+  const undone = useRef(new Set<number | null>());
   const hand = useRef<Hand | null>(null);
   const heights = useRef(new Map<number, number>());
   const rowOf = (index: number) => panel.current?.querySelector<HTMLElement>(`[data-decision-row][data-index="${index}"]`) ?? null;
@@ -71,6 +76,7 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
       return (!before || dayOf(before) !== dayOf(row)) && (!isMove(row) || undone.current.delete(row.index) || isFree(row));
     });
     if (due.length > 0) setDays((before) => new Map([...before, ...due.map((row) => [row.index, row] as const)]));
+    if (kept?.messageId !== keptBy?.messageId && (undone.current.delete(null) || !held)) setKept(keptBy);
     const free = waiting.filter(isFree);
     if (free.length + over.length === 0) return;
     for (const { index } of free) heights.current.set(index, rowOf(index)?.offsetHeight ?? 0);
@@ -126,6 +132,7 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     open: (index) => setFolded((before) => new Map([...before].filter(([one]) => one !== index))),
     moves: new Set(rows.filter(isMove).map(({ index }) => index)),
     shown: (row) => (isMove(row) ? { ...row, deadline: days.get(row.index)!.deadline, moved: days.get(row.index)!.moved } : row),
+    kept,
     movesNow: (index) => void undone.current.add(index),
     isThere: () => isHeld() || isPicked(panel.current),
   };

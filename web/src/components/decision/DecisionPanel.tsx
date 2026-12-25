@@ -8,6 +8,7 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
+import type { InboxCard } from '@/lib/types';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { KeyCaps } from '@/lib/key-cap';
 import { keysHere } from '@/lib/keys';
@@ -43,6 +44,7 @@ import {
   type Answer,
   type RowModel,
 } from './logic';
+import { KeptLine, keptWords } from './MovedLine';
 import { WHY_ONCE_MORE } from './OnceMore';
 import type { DecisionDraftState } from './useDecisionDraft';
 import { LOOK_AGAIN_MS, useLookAgain } from './useSteadyAsk';
@@ -77,10 +79,12 @@ export interface DecisionPanelProps {
   reads?: boolean;
   /** Opens the conversation in Comms with somebody that a question is about. */
   onOpenComms?: (id: string) => void;
-  /** Gives an item its old day back, which the person had moved to another one. */
-  onUndoMove?: (index: number, move: NonNullable<RowModel['moved']>) => void;
-  /** Whether that is on its way for an item. */
-  movingBack?: (index: number) => boolean;
+  /** The person's words that keep the card open because they move something, when nobody could read what. */
+  kept?: InboxCard['keptBy'];
+  /** Gives an item its old day back, which the person had moved to another one. Null says that the words of `kept` move nothing. */
+  onUndoMove?: (index: number | null, move: NonNullable<RowModel['moved'] | InboxCard['keptBy']>) => void;
+  /** Whether that is on its way. */
+  movingBack?: (index: number | null) => boolean;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
   /** On a phone everything has the size of a thumb. */
@@ -130,6 +134,7 @@ export function DecisionPanel({
   standing,
   reads: planReads = false,
   onOpenComms,
+  kept,
   onUndoMove,
   movingBack,
   keysEnabled,
@@ -158,7 +163,7 @@ export function DecisionPanel({
   const footerRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   /** The rows that the person's words settled, opened again or moved while somebody is at the panel. */
-  const waiting = useWaitingRows(cardId, rows, panelRef);
+  const waiting = useWaitingRows(cardId, rows, panelRef, kept);
   useEffect(() => {
     if (isThere) isThere.current = waiting.isThere;
   });
@@ -480,7 +485,7 @@ export function DecisionPanel({
       aria-label={title}
       className="flex min-h-0 shrink flex-col"
     >
-      <ReadingAloud reading={reading} count={count} />
+      <ReadingAloud reading={reading} count={kept ? `${count}. ${keptWords(kept)}` : count} />
       {head && <header
         className={cn(
           'flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1',
@@ -544,6 +549,21 @@ export function DecisionPanel({
           )
         )}
       </header>}
+
+      {waiting.kept && onUndoMove && (
+        <div data-kept-open className="shrink-0 px-1 pb-2">
+          <KeptLine
+            kept={waiting.kept}
+            roomy={phone}
+            disabled={disabled || busy || movingBack?.(null) === true}
+            onUndo={() => {
+              waiting.movesNow(null);
+              rowRefs.current.get(pending[0]?.index ?? -1)?.focus({ preventScroll: true });
+              onUndoMove(null, waiting.kept!);
+            }}
+          />
+        </div>
+      )}
 
       <div
         id={listId}

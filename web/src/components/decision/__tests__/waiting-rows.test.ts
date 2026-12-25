@@ -35,11 +35,11 @@ describe('the rows that the words of the person change', () => {
   const panel = { current: Object.assign(new EventTarget(), {
     matches: () => false, querySelector: (what: string) => ((what === 'textarea:focus' && typing) || (what === ':focus-visible' && picked) ? {} : null),
   }) as unknown as HTMLElement };
-  function Panel({ now }: { now: ReturnType<typeof rows> }) {
-    waiting = useWaitingRows('card-1', now, panel);
+  function Panel({ now, kept }: { now: ReturnType<typeof rows>; kept?: InboxCard['keptBy'] }) {
+    waiting = useWaitingRows('card-1', now, panel, kept);
     return null;
   }
-  const receive = (now: ReturnType<typeof rows>) => act(async () => root.render(createElement(Panel, { now })));
+  const receive = (now: ReturnType<typeof rows>, kept?: InboxCard['keptBy']) => act(async () => root.render(createElement(Panel, { now, kept })));
   const moved = (now: ReturnType<typeof rows>) => waiting.shown(now[1]).moved?.day;
 
   beforeEach(async () => {
@@ -130,5 +130,23 @@ describe('the rows that the words of the person change', () => {
     const now = rows({}, { ...tuesday, is: 'from', quote: '', messageId: null });
     await receive(now);
     expect([moved(now), waiting.moves.size]).toEqual(['2026-12-29', 0]);
+  });
+
+  it('have the line above them that says why the card is still open come and go only once the hand has gone, and go at once after Undo', async () => {
+    const kept = { messageId: 'message-1', quote: 'Move it to Tuesday.' };
+    hand.here = true;
+    await receive(rows(), kept);
+    expect(waiting.kept).toBeUndefined();
+    hand.here = false;
+    await act(async () => hand.gone());
+    expect(waiting.kept).toEqual(kept);
+
+    hand.here = true;
+    await receive(rows());
+    expect(waiting.kept).toEqual(kept);
+    await receive(rows(), kept);
+    waiting.movesNow(null);
+    await receive(rows());
+    expect(waiting.kept).toBeUndefined();
   });
 });

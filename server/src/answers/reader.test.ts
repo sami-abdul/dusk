@@ -1,6 +1,6 @@
 import { putOffWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, expect, it, vi } from 'vitest';
-import { askCard, item, plan, THREE } from '../__tests__/fixtures/answers.js';
+import { askCard, item, plan, THREE, TUESDAY } from '../__tests__/fixtures/answers.js';
 import { Store } from '../db.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf } from './question.js';
@@ -696,11 +696,11 @@ it('keeps an ask put off once something of it was moved, until the words turn ou
   const card = file('ask-1');
   const isPutOff = () => answers.isPutOff(card);
   expect(isPutOff()).toBe(false);
-  const words = wrote('Move the first to 31 January, please.');
+  const words = wrote('Move the first to Tuesday next week, please.');
   answers.look(card, [words]);
   // Also while a plan reads it.
   expect(isPutOff()).toBe(true);
-  says({}, { moved: { 1: { words: 'Move the first to 31 January', day: `${new Date().getFullYear() + 1}-01-31` } } });
+  says({}, { moved: { 1: { words: 'Move the first to Tuesday next week', day: TUESDAY } } });
   await soon(() => expect(now(card).items[0].needed?.saidBy).toBe('person'));
   answers.undoMove(now(card), 0);
   expect([isPutOff(), now(card).items[0].needed?.saidBy, answers.look(card, [words]).keepsOpen]).toEqual([true, undefined, true]);
@@ -771,17 +771,117 @@ it('keeps an ask put off when this stops while a plan reads the words of its car
   const later = new AnswerReader({ store, canRead: () => true, read: reads.readAnswer, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
   open.push(later);
   expect(later.isPutOff(card)).toBe(true);
+  // The last words say meanwhile why the card is still there.
+  expect(later.keptBy(card)).toEqual({ messageId: other.messageId, quote: other.text });
   // Nobody has read them, so a second try of the page has them read, and so has a reader of T3 that finds them.
   expect(later.hasRead(card, words.messageId)).toBe(false);
   expect(later.readFor('thread-1', 'ask-1').map(({ messageId }) => messageId)).toEqual([words.messageId, other.messageId]);
   expect(later.look(card, [words])).toMatchObject({ keepsOpen: true, closed: null });
-  const day = `${new Date().getFullYear() + 1}-01-31`;
-  reads.says({}, { moved: { 1: { words: 'Move all of it to Tuesday', day }, 2: { words: 'Move all of it to Tuesday', day } } });
-  await soon(() => expect(now(card).items.map(({ needed }) => needed?.day === day && needed.saidBy === 'person')).toEqual([true, true, false]));
+  const move = { words: 'Move all of it to Tuesday next week', day: TUESDAY };
+  reads.says({}, { moved: { 1: move, 2: move } });
+  await soon(() => expect(now(card).items.map(({ needed }) => needed?.day === TUESDAY && needed.saidBy === 'person')).toEqual([true, true, false]));
   expect([later.isPutOff(card), later.hasRead(card, words.messageId)]).toEqual([true, true]);
   // The agent never got either of them.
   for (const { messageId } of [words, other]) later.gone('thread-1', messageId);
   expect(later.isPutOff(card)).toBe(false);
+});
+
+it('takes back what a button answered when words by themselves move it, and for nothing else', async () => {
+  const { answers, asked, says, file, now, folded, press } = reader();
+  const card = file('ask-1');
+  for (const number of [1, 2]) press(now(card), number, soonAfter(), `button ${number}`);
+  answers.look(card, [wrote('Move the first one to Tuesday after all.')]);
+  expect(asked[0].question.items.map(({ number, settledBy }) => [number, settledBy])).toEqual([[1, 'button 1'], [2, 'button 2'], [3, null]]);
+  says({}, { again: [2], moved: { 1: { words: 'Move the first one to Tuesday after all', day: TUESDAY } } });
+  await soon(() => expect(now(card).items.map(({ needed }) => needed?.day)).toEqual([TUESDAY, undefined, undefined]));
+  expect(folded(card)).toEqual(['button 2']);
+  // Any other words are not asked about it.
+  answers.look(card, [wrote('What does the second one cost?')]);
+  expect(asked[1].question.items.map(({ number }) => number)).toEqual([1, 3]);
+});
+
+it.each([
+  ['closes it when they move nothing', true, {}, ['done', '0 1 2', undefined, false]],
+  ['opens what they move', true, { moved: { 1: { words: 'Move the first one to Tuesday after all', day: TUESDAY } } }, ['open', '1 2', TUESDAY, false]],
+  ['says why it is open when no plan can read any more', false, {}, ['open', '0 1 2', undefined, true]],
+])('has words beside the last buttons of a card read once more when this stopped meanwhile, and %s', async (_name, canRead, says, expected) => {
+  const { answers, store, file, now, press } = reader();
+  const card = file('ask-1');
+  press(now(card), 1, soonAfter(), 'I did it.');
+  const words = wrote('2. Done.\n3. Done.\n\nMove the first one to Tuesday after all.', { isForIt: true });
+  const onTheirWay = answers.begin(now(card), words.text, words.at, { closes: false, close: () => {} }, { toRead: [], mayMove: true, pressed: { 1: 'I did it.', 2: 'I did it.' } });
+  for (const number of [2, 3]) press(now(card), number, words.at, 'I did it.');
+  onTheirWay.sent(words.messageId, soonAfter());
+  answers.close();
+
+  const reads = plan();
+  const later = new AnswerReader({ store, canRead: () => canRead, read: reads.readAnswer, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
+  open.push(later);
+  expect(later.keptBy(now(card))).toEqual({ messageId: words.messageId, quote: 'Move the first one to Tuesday after all.' });
+  later.look(now(card), [words]);
+  if (canRead) reads.says({ 2: '2. Done.', 3: '3. Done.' }, says);
+  const answered = () => Object.keys((now(card).metadata.answeredDecisions as StoredAnsweredDecisionsState).items).join(' ');
+  await soon(() => expect([now(card).status, answered(), now(card).items[0].needed?.day, !!later.keptBy(now(card))]).toEqual(expected));
+  expect(reads.asked).toHaveLength(canRead ? 1 : 0);
+});
+
+it('holds nothing for words beside a button once the person has opened the card again that the button closed', async () => {
+  const { answers, asked, store, file, now } = reader({ waitMs: 5 });
+  const card = file('ask-1', { items: THREE.slice(0, 1) });
+  const words = wrote('Done.\n\nMove the standup to Friday too.');
+  answers.begin(card, words.text, words.at, { closes: true, close: (_messageId, at) => store.updateCardStatus(card.id, 'done', { resolutionNote: 'Done.', resolvedAt: at }) },
+    { toRead: [], mayMove: true, pressed: { 0: 'Done.' } }).sent(words.messageId, words.at);
+  // The plan takes too long, so the card goes by its button, with Undo. Then no answer comes.
+  await soon(() => expect(now(card).metadata.closedByWords).toMatchObject({ said: words.messageId }));
+  const closed = now(card);
+  store.updateCardStatus(card.id, 'open');
+  store.updateCardMetadata(card.id, {});
+  answers.takenBack(closed);
+  asked[0].answer(null);
+  await pause();
+  expect([now(card).status, answers.keptBy(now(card)), answers.isPutOff(card)]).toEqual(['open', undefined, false]);
+});
+
+it('leaves the item of a "Not now" put off when the person says that the line below it moves nothing', async () => {
+  const { answers, says, file, now } = reader();
+  const card = file('ask-1');
+  const words = wrote('1. Not now. Do not act on this yet.\n2. Move it to Friday.');
+  answers.look(card, [words]);
+  says({});
+  await soon(() => expect(answers.keptBy(now(card))).toEqual({ messageId: words.messageId, quote: 'Move it to Friday.' }));
+  const isPutOff = () => itemsOf(card).map(({ mark }) => answers.isPutOff(card, mark));
+  expect(isPutOff()).toEqual([true, true, false]);
+  expect(answers.movedNothing(now(card), words.messageId)).toBe(true);
+  expect(isPutOff()).toEqual([true, false, false]);
+});
+
+it('opens a card that its button had closed when the plan finds late that the words move it, and leaves the answer of the button', async () => {
+  const { answers, says, store, file, now, press, folded } = reader({ waitMs: 5 });
+  const card = file('ask-1', { items: THREE.slice(0, 1) });
+  const words = wrote('Done.\n\nMove the review to Friday.');
+  press(card, 1, words.at, 'Done.');
+  answers.begin(now(card), words.text, words.at, { closes: true, close: (_messageId, at) => store.updateCardStatus(card.id, 'done', { resolutionNote: 'Done.', resolvedAt: at }) },
+    { toRead: [], mayMove: true, pressed: { 0: 'Done.' } }).sent(words.messageId, words.at);
+  await soon(() => expect(now(card).status).toBe('done'));
+  says({}, { moved: { 1: { words: 'Move the review to Friday', day: TUESDAY } } });
+  await soon(() => expect(now(card).status).toBe('open'));
+  expect([folded(card), answers.keptBy(now(card))?.quote]).toEqual([['Done.'], 'Move the review to Friday']);
+  expect(answers.movedNothing(now(card), words.messageId)).toBe(true);
+  expect([now(card).status, folded(card)]).toEqual(['done', ['Done.']]);
+});
+
+it('counts a press that waited for a connection from when the person pressed, for later words that move its item', async () => {
+  const { answers, asked, says, store, file, now, folded, press } = reader();
+  const card = file('ask-1');
+  const [pressedAt, words, arrivedAt] = [soonAfter(), wrote('Move the first one to Tuesday after all.'), soonAfter()];
+  press(now(card), 1, arrivedAt, 'button 1');
+  const { answeredDecisions: answered } = now(card).metadata as { answeredDecisions: StoredAnsweredDecisionsState };
+  store.updateCardMetadata(card.id, { answeredDecisions: { ...answered, revisions: { 0: pressedAt } } });
+  answers.look(card, [words]);
+  expect(asked[0].question.items[0]).toMatchObject({ number: 1, settledBy: 'button 1' });
+  says({}, { moved: { 1: { words: 'Move the first one to Tuesday after all', day: TUESDAY } } });
+  await soon(() => expect(now(card).items[0].needed?.day).toBe(TUESDAY));
+  expect(folded(card)).toEqual([]);
 });
 
 it('keeps an ask put off when no plan can tell what was moved, or to which day, and says nothing for words that move nothing', () => {

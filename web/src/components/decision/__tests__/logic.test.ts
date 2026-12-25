@@ -623,6 +623,9 @@ describe('selections sent to the server', () => {
     expect([previewReply(tasks, moved), willResolve(tasks, moved), remainingAfter(tasks, moved)]).toEqual(['1. Done.\n2. Move to Tuesday next week', false, 1]);
     const signed = typed('Signed on Tuesday');
     expect([previewReply(tasks, signed), willResolve(tasks, signed)]).toEqual(['1. Done.\n2. Answer: Signed on Tuesday', true]);
+    // An answer in the first line stays one, whatever the second one moves.
+    const both = typed('The blue one.\nMove the standup to Friday.');
+    expect([previewReply(tasks, both), willResolve(tasks, both)]).toEqual(['1. Done.\n2. Answer: The blue one.\nMove the standup to Friday.', true]);
   });
 });
 
@@ -700,8 +703,8 @@ describe('reply preview', () => {
   });
 
   it('says what a send does to the card, or what is missing first', () => {
-    const outcome = (rows: ReturnType<typeof buildRowModels>, choices: DecisionDraft['rows'], stale: number[] = []) => {
-      const draft = { ...emptyDraft('msg_1'), rows: choices };
+    const outcome = (rows: ReturnType<typeof buildRowModels>, choices: DecisionDraft['rows'], stale: number[] = [], note = '') => {
+      const draft = { ...emptyDraft('msg_1'), rows: choices, note };
       return outcomeWords(rows, draft, buildSelections(rows, draft), stale.map((index) => rows[index]));
     };
     const chosen = (choice: 'default' | 'hold' | 'override', text = '') => ({ choice, text });
@@ -713,6 +716,15 @@ describe('reply preview', () => {
     expect(outcome(three, { 0: chosen('default'), 1: chosen('override') })).toBe('Question 2 needs your answer');
     expect(outcome(three, { 0: chosen('default'), 1: chosen('default') })).toBe('1 question stays open');
     expect(outcome(three, { 0: chosen('hold') })).toBe('3 questions stay open');
+    // Words beside the presses that move something. Only a reader can tell what, unless they move the only question there is.
+    const mayStay = 'Closes the card, unless your words move something';
+    expect(outcome(one, { 0: chosen('default') }, [], 'Move the standup to Friday too.')).toBe(mayStay);
+    expect(outcome(one, { 0: chosen('default') }, [], 'Move it to Friday.')).toBe('The card stays open');
+    expect(outcome(one, { 0: chosen('override', 'Five.\nMove the standup to Friday.') })).toBe(mayStay);
+    const all = { 0: chosen('default'), 1: chosen('default'), 2: chosen('default') };
+    expect(outcome(three, all, [], 'Move it to Friday.')).toBe(mayStay);
+    expect(outcome(three, all, [], 'Thanks!')).toBe('Closes the card');
+    expect(outcome(three, { 0: chosen('default'), 1: chosen('default') }, [], 'Move the standup to Friday.')).toBe('1 question stays open');
     const old = { ...chosen('default'), baseAnsweredAt: null, baseDefaultAction: 'Use two retries' };
     expect(outcome(one, { 0: old }, [0])).toBe('The default changed. Review it first.');
     expect(outcome(three, { 1: old }, [1])).toBe('The default of question 2 changed. Review it first.');

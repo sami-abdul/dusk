@@ -16,6 +16,7 @@ import {
   choiceLabel,
   choicesFor,
   chosenPress,
+  dayWords,
   goesAtOnce,
   pressWords,
   proposalLine,
@@ -348,7 +349,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           )}
           {row.askedBefore?.at && <p className={cn('mt-1', note)}>Asked {whenWords(row.askedBefore.at, now)}.</p>}
           {row.moved && onUndoMove && (
-            <MovedLine moved={row.moved} item={number ? `question ${number}` : 'this question'} roomy={roomy} disabled={disabled || busy || movingBack} onUndo={onUndoMove} />
+            <div data-decision-moved className="mt-1">
+              <MovedLine says={`Moved to ${dayWords(row.moved)}`} quote={row.moved.quote} undo={`Undo the move of ${number ? `question ${number}` : 'this question'}`}
+                roomy={roomy} disabled={disabled || busy || movingBack} onUndo={onUndoMove} />
+            </div>
           )}
           {wrote && (
             <p data-decision-put-off className={cn('mt-1', note, 'text-[var(--ink-secondary)]')}>

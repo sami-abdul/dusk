@@ -24,7 +24,7 @@ it('gathers for a group what waits in its workstreams and in none of them, and n
     // The workstream says where a card stands, also when its own group is another one
     question('shop-1', 'In the shop', { groupId: 'harbor' }), question('site-1', 'On the site', { groupId: 'north' }),
     question('loose', 'In no workstream'), question('late', 'Answered', { status: 'done' }), question('nowhere', 'In no group', { groupId: null }),
-    question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: null, taskGroups: { one: 'north' } }),
+    question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: 'north' }),
     question('disk', 'The disk is full', { source: 'health', metadata: { host: 'studio' } }),
   ];
   const inGroups = (...askCards: string[][]) => ['north', 'harbor'].map((id, at) => group(id, id, { askCards: askCards[at] }));

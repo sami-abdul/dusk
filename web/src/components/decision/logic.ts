@@ -9,7 +9,9 @@ import {
   isImplicitReferenceApproval,
   isPlainQuestion,
   itemPrefix,
+  lineThatMovesIt,
   movesAway,
+  movesItem,
   NUMBERED_LINE,
   offeredPress,
   offeredWords,
@@ -1157,17 +1159,19 @@ export function decisionContextCard<
   return ask ? { ...card, summary: ask } : card;
 }
 
+type Typed = Pick<DecisionSelection, 'choice' | 'overrideText'>;
+const typedOn = (s: Typed): string => (s.choice === 'override' ? s.overrideText ?? '' : '');
 /** Whether these words, typed on an item, move it to another day. That is no answer to it. */
-const isMove = (s: Pick<DecisionSelection, 'choice' | 'overrideText'>): boolean => s.choice === 'override' && movesAway(s.overrideText ?? '');
+const isMove = (s: Typed): boolean => movesItem(typedOn(s));
 
 /** Whether an item stays open after this answer: it is deferred, moved to another day, waits for the person, or asks for what is missing. */
 const leavesItOpen = (s: DecisionSelection): boolean =>
   s.choice === 'hold' || Boolean(s.awaitOperator) || (s.choice === 'offered' && s.offered === 'missing') || isMove(s);
 
-/** Whether sending these selections answers every item and so closes the card. */
-export function willResolve(rows: RowModel[], selections: DecisionSelection[]): boolean {
+/** Whether sending these selections answers every item and so closes the card. "Move it to Tuesday" beside them is about the only one there is. */
+export function willResolve(rows: RowModel[], selections: DecisionSelection[], note = ''): boolean {
   if (rows.length === 0) return false;
-  if (selections.some(leavesItOpen)) return false;
+  if (selections.some(leavesItOpen) || (rows.length === 1 && lineThatMovesIt(note) !== null)) return false;
   const sent = new Set(selections.map((s) => s.index));
   return rows.every((row) => sent.has(row.index) || row.answered !== null);
 }
@@ -1201,7 +1205,12 @@ export function outcomeWords(
   if (problems.length > 0) return problems[0].message;
   const lines = linesFor(rows, draft);
   const others = rows.filter(({ index }) => !lines.has(index));
-  if (willResolve(others, selections)) return lines.size > 0 ? '' : 'Closes the card';
+  if (willResolve(others, selections, multi ? '' : draft.note)) {
+    if (lines.size > 0) return '';
+    // Only a reader can tell what "Move the standup too" is about, and an item that it moves is open again.
+    const mayMove = [draft.note, ...selections.map(typedOn)].some(movesAway);
+    return mayMove ? 'Closes the card, unless your words move something' : 'Closes the card';
+  }
   if (!multi) return 'The card stays open';
   const left = remainingAfter(others, selections);
   return left === 1 ? '1 question stays open' : `${left} questions stay open`;
