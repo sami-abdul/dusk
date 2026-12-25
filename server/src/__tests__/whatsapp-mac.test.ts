@@ -6,9 +6,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FULL_DISK_ACCESS_SETTINGS_URL, type FullDiskAccessHelp } from '@dusk/shared/whatsapp';
 import { createWhatsAppMacAdapter, defaultWhatsAppMacPaths, type WhatsAppMacOptions, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
-import { classifyStoredCommsItem } from '../collectors/comms.js';
+import { firstLookOfStoredItem, classifyStoredCommsItem } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
-import { buildReconcileCommsEvidence } from '../services/automation.js';
+import { hasUnreadVoiceNote } from '../comms/first-look.js';
+import { packTurnQuestions } from '../comms/turn-question.js';
+import { checkTurnAnswer } from '../comms/turn-reading.js';
 import * as llm from '../services/automation-llm.js';
 import { commsEventKey, Store } from '../db.js';
 import { createApp } from '../index.js';
@@ -892,20 +894,7 @@ describe('WhatsApp routes', () => {
     expect(classifyStoredCommsItem(own)).toMatchObject({ state: 'waiting', waitReason: 'acknowledged' });
   });
 
-  it('does not count a sticker from the user as an answer, in the rules or for the model', () => {
-    const chat = {
-      conversationKey: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', contact: 'Alex Example', preview: '', fullText: '',
-      direction: 'inbound', state: 'needs_reply',
-      messages: [
-        { id: '1', sender: 'Alex Example', isOperator: false, sentAt: null, text: '[Photo] the receipt' },
-        { id: '2', sender: 'You', isOperator: true, sentAt: null, text: '[Sticker]' },
-      ],
-    } as unknown as CommsItem;
-    expect(classifyStoredCommsItem(chat)).toMatchObject({ state: 'needs_reply' });
-    expect(buildReconcileCommsEvidence(chat).complete).toBe(false);
-  });
-
-  it('counts a voice note from the user as an answer, and keeps the model off a sticker-only answer', () => {
+  it('treats an own sticker or voice note as an own message in the exact first look', () => {
     const item = (messages: { isOperator: boolean; text: string }[]) =>
       ({
         conversationKey: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', contact: 'Alex Example', preview: '', fullText: '',
@@ -914,29 +903,33 @@ describe('WhatsApp routes', () => {
       }) as unknown as CommsItem;
     const voice = item([{ isOperator: false, text: 'Can you explain the invoice?' }, { isOperator: true, text: '[Voice note]' }]);
     expect(classifyStoredCommsItem(voice)).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
-    expect(buildReconcileCommsEvidence(voice).complete).toBe(true);
     const sticker = item([{ isOperator: false, text: 'Can we meet at 5?' }, { isOperator: true, text: '[Sticker]' }]);
-    expect(classifyStoredCommsItem(sticker)).toMatchObject({ state: 'needs_reply' });
-    expect(buildReconcileCommsEvidence(sticker).complete).toBe(false);
+    expect(classifyStoredCommsItem(sticker)).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
   });
 
-  it('keeps the model off chats waiting on media, captioned or not, until the user answers', () => {
+  it('keeps an unread voice note from ever being cleared by the plan, while a trailing sticker is a stub', () => {
     const msg = (id: string, isOperator: boolean, text: string) =>
-      ({ id, sender: isOperator ? 'You' : 'Alex Example', isOperator, sentAt: null, text });
-    const chat = (messages: ReturnType<typeof msg>[], conversationKey = `whatsapp-mac:${PERSON}`) =>
-      ({ conversationKey, messages }) as unknown as CommsItem;
-    const open = [msg('1', false, 'Hi'), msg('2', true, 'Hello'), msg('3', false, '[Photo] the receipt')];
-    expect(buildReconcileCommsEvidence(chat(open)).complete).toBe(false);
-    expect(buildReconcileCommsEvidence(chat([msg('1', false, '[Voice note]')])).complete).toBe(false);
+      ({ id, sender: isOperator ? 'You' : 'Alex Example', isOperator, sentAt: '2026-12-20T11:50:00Z', text });
+    const voiceMsgs = [msg('1', false, '[Voice note]')];
+    expect(hasUnreadVoiceNote(voiceMsgs)).toBe(true);
+    const [batch] = packTurnQuestions([{
+      id: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', isGroup: false, contact: 'Alex Example',
+      subject: null, messages: voiceMsgs, team: [], operatorNames: ['You'], newestAtMs: NOW, firstLookWaits: true,
+    }], { now: NOW, deterministic: true });
+    const checked = checkTurnAnswer(batch, {
+      chats: [{ id: batch.chats[0].promptId, waits: 'no', since: 0, until: '', wants: '', why: 'done', youAuthors: [] }],
+    });
+    expect(checked.get(`whatsapp-mac:${PERSON}`)).toMatchObject({ waits: true, override: 'voice_note' });
+
     const answered = [msg('1', false, '[Voice note]'), msg('2', true, 'Got it, thanks'), msg('3', false, 'Great')];
-    expect(buildReconcileCommsEvidence(chat(answered)).complete).toBe(true);
-    // A sticker after the user's answer is a reaction: it waits on nobody, and the model may decide.
+    expect(hasUnreadVoiceNote(answered)).toBe(false);
+
+    // A sticker after the user's answer is a reaction stub: it waits on nobody.
     const sticker = [msg('1', false, 'Can you send it?'), msg('2', true, 'Sent'), msg('3', false, '[Sticker]')];
-    expect(buildReconcileCommsEvidence(chat(sticker)).complete).toBe(true);
-    expect(classifyStoredCommsItem({ ...chat(sticker), channel: 'WhatsApp', preview: '', fullText: '', contact: 'Alex Example', direction: 'inbound', state: 'needs_reply' } as CommsItem))
-      .toMatchObject({ state: 'waiting', waitReason: 'bridge_stub' });
-    // A vault log's stub is not media Dusk read, so the usual rules apply.
-    expect(buildReconcileCommsEvidence(chat([msg('1', false, '[Voice note]')], 'whatsapp:2026-12-20-example')).complete).toBe(true);
+    expect(firstLookOfStoredItem({
+      conversationKey: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', preview: '', fullText: '',
+      contact: 'Alex Example', direction: 'inbound', state: 'needs_reply', messages: sticker,
+    } as CommsItem)).toMatchObject({ state: 'waiting', waitReason: 'bridge_stub' });
   });
 
   it('never lets the model clear a chat waiting on a voice note it cannot hear', async () => {
@@ -967,7 +960,13 @@ describe('WhatsApp routes', () => {
     await sync();
     const before = await voiceNote();
     expect(before).toMatchObject({ state: 'needs_reply' });
-    const model = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: true, data: { resolvedIds: [before!.id] } });
+    const model = vi.spyOn(llm, 'runStructuredLlm').mockImplementation(async (_cfg, _settings, promptText) => {
+      const ids = [...promptText.matchAll(/"id":"(k_[0-9a-f]+)"/g)].map((m) => m[1]);
+      return {
+        ok: true,
+        data: { chats: ids.map((id) => ({ id, waits: 'no', since: 0, until: '', wants: '', why: 'Cleared.', youAuthors: [] })) },
+      };
+    });
     try {
       await app.inject({ method: 'POST', url: '/api/automation/run', payload: { taskId: 'reconcile_comms' } });
       expect(await voiceNote()).toMatchObject({ state: 'needs_reply' });

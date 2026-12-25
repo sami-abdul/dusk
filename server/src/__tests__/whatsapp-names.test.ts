@@ -389,7 +389,8 @@ describe('Stored conversations of a group', () => {
   });
 
   it.each<[about: string, said: Said[], verdict: string]>([
-    ['answers', [[2, 'Can you send me the file?', 9], [1, 'Sent the file', 5]], 'handled_by_team'],
+    // In a group chat, a colleague's word stays needs_reply in the first look (the plan decides whether it settled the ask).
+    ['answers in a group', [[2, 'Can you send me the file?', 9], [1, 'Sent the file', 5]], 'needs_reply'],
     ['answers, and asks somebody else', [[2, 'Can you send me the file?', 9], [1, `Sent the file. @${linked(2)} can you check it?`, 5]], 'for_someone_else'],
     ['told the user something', [[1, `@${linked(9)} the file is broken`, 9], [2, toRiley, 5]], 'needs_reply'],
     ['comes back to the user once all is settled', [[2, 'Can you send me the file?', 9], [null, 'Sent the file', 8], [1, `@${linked(9)} the file is broken`, 5]], 'needs_reply'],

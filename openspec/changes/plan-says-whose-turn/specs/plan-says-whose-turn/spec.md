@@ -32,7 +32,23 @@ Within seconds of new messages being stored, Dusk SHALL batch eligible conversat
 
 #### Scenario: Unsure verdict leaves the first look unchanged
 - **WHEN** the plan returns `waits: "unsure"` for a chat
-- **THEN** Dusk keeps a chat waiting with a plain code-generated sentence if the first look marked it waiting, and puts nothing back if the first look did not mark it waiting
+- **THEN** Dusk keeps a chat waiting with a plain code-generated sentence that never names the person themself if the first look marked it waiting, and puts nothing back if the first look did not mark it waiting
+
+#### Scenario: Operator named a future day to follow up
+- **WHEN** the operator replies to a request with a named future day or time (such as "I will send the proposal next week")
+- **THEN** the plan returns `waits: "no"` with `until` set to that future `YYYY-MM-DD`, Dusk stores `until_day` in `comms_turns` so the chat stays off "Waiting on you" until that day, and once `until_day` arrives `CommsTurns` re-reads the chat so it can return to "Waiting on you"
+
+#### Scenario: Unparsed note row is never put onto the waiting list
+- **WHEN** a row has first-look reason `unparsed` (such as a header-only email note with no readable message body) and the plan returns `waits: "yes"` or `waits: "unsure"`
+- **THEN** code checks prevent putting the row onto "Waiting on you" while still allowing a `waits: "no"` reading to clear a waiting row
+
+#### Scenario: Operator appears under another spelling of their own name
+- **WHEN** a tool writes the operator's name under a fuller spelling than Dusk knows in `comms/me.ts` and that message is the latest turn in the chat
+- **THEN** Dusk passes `your_names` and each message's written `name`, the plan lists the alternate spelling in `youAuthors` before deciding whose turn it is, code validates `youAuthors` against exact non-operator names in that chat, and neither `since` nor an `unsure` sentence attributes that message to another person
+
+#### Scenario: Email with operator only in Cc
+- **WHEN** an email is addressed to somebody else with the operator only in `Cc` and does not ask the operator by name
+- **THEN** the plan returns `waits: "no"`, whereas an email in `Cc` that asks the operator by name returns `waits: "yes"`
 
 #### Scenario: Dismissed or archived chat is never restored
 - **WHEN** the operator dismissed or archived a conversation and no new inbound message arrived

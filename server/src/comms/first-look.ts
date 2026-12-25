@@ -16,6 +16,35 @@ export type FirstLookMessage = CommsMessage & {
 
 const VOICE_NOTE_RE = /^\[(?:voice(?: note)?|audio)(?:\s+omitted)?\](?:\s|$)/i;
 const ALREADY_REPLIED_RE = /\b(?:already replied|replied\s+['"“‘]done[.!]?['"”’])/i;
+const URL_RE = /\b(?:https?:\/\/|www\.)\S+/gi;
+
+/** Whether a message carries a standing reaction from the operator themself. */
+export function hasOwnReaction(message: Pick<FirstLookMessage, 'isOperator' | 'reactions'>): boolean {
+  return !message.isOperator && Boolean(message.reactions?.some((r) => r.by === 'you'));
+}
+
+/** Whether message text contains a question mark outside URLs (code-only, no word list). */
+function hasQuestionMarkOutsideUrls(text: string): boolean {
+  return /[?？؟]/.test(text.replace(URL_RE, ' '));
+}
+
+/**
+ * Whether an own reaction at `reactionIndex` leaves an earlier open question unsettled: true when
+ * any non-operator message between `afterIndex` and `reactionIndex` has no own reaction and carries
+ * a question mark outside URLs.
+ */
+export function unsettledByOwnReaction(
+  messages: readonly FirstLookMessage[],
+  reactionIndex: number,
+  afterIndex = -1
+): boolean {
+  for (let i = afterIndex + 1; i < reactionIndex; i += 1) {
+    const m = messages[i];
+    if (m.isOperator || hasOwnReaction(m)) continue;
+    if (hasQuestionMarkOutsideUrls(m.text)) return true;
+  }
+  return false;
+}
 
 /** Whether a message carries a voice note or audio clip that a text plan cannot hear. */
 export function isVoiceNoteText(text: string): boolean {
@@ -26,32 +55,37 @@ export function isVoiceNoteText(text: string): boolean {
  * The place of the last message that the person dealt with, by an own word (including a photo or
  * sticker) or an own reaction, or -1 when none. In a shared inbox with external messages, an
  * internal comment (`external === false`) does not answer an earlier unsettled external message.
+ * An own reaction settles its own message and earlier non-question messages, while leaving any
+ * earlier open inbound message with a question mark outside URLs unsettled (`-1` or last own word).
  */
 export function dealtWithUpTo(messages: readonly FirstLookMessage[]): number {
   const hasExternal = messages.some((m) => m.external === true);
-  if (!hasExternal) {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
-      if (m.isOperator || (!m.isOperator && m.reactions?.some((r) => r.by === 'you'))) {
-        return i;
-      }
-    }
-    return -1;
-  }
+  let lastOwnWord = -1;
   let settled = -1;
   let hasUnsettledExternal = false;
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
-    const isOwnReaction = !m.isOperator && Boolean(m.reactions?.some((r) => r.by === 'you'));
-    if (m.external !== false) {
-      if (m.isOperator || isOwnReaction) {
+    const isReact = hasOwnReaction(m);
+    if (!hasExternal || m.external !== false) {
+      if (m.isOperator) {
+        lastOwnWord = i;
         settled = i;
         hasUnsettledExternal = false;
-      } else if (m.external === true) {
+      } else if (isReact) {
+        if (!unsettledByOwnReaction(messages, i, lastOwnWord)) {
+          settled = i;
+          hasUnsettledExternal = false;
+        }
+      } else if (hasExternal && m.external === true) {
         hasUnsettledExternal = true;
       }
-    } else if (!hasUnsettledExternal && (m.isOperator || isOwnReaction)) {
-      settled = i;
+    } else if (!hasUnsettledExternal) {
+      if (m.isOperator) {
+        lastOwnWord = i;
+        settled = i;
+      } else if (isReact && !unsettledByOwnReaction(messages, i, lastOwnWord)) {
+        settled = i;
+      }
     }
   }
   return settled;
@@ -66,8 +100,7 @@ export function lastOwnReactionIndex(messages: readonly FirstLookMessage[]): num
   const hasExternal = messages.some((m) => m.external === true);
   if (!hasExternal) {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
-      if (!m.isOperator && m.reactions?.some((r) => r.by === 'you')) return i;
+      if (hasOwnReaction(messages[i])) return i;
     }
     return -1;
   }
@@ -75,27 +108,27 @@ export function lastOwnReactionIndex(messages: readonly FirstLookMessage[]): num
   let hasUnsettledExternal = false;
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
-    const isOwnReaction = !m.isOperator && Boolean(m.reactions?.some((r) => r.by === 'you'));
+    const isReact = hasOwnReaction(m);
     if (m.external !== false) {
-      if (m.isOperator || isOwnReaction) {
+      if (m.isOperator || isReact) {
         hasUnsettledExternal = false;
-        if (isOwnReaction) lastReact = i;
+        if (isReact) lastReact = i;
       } else if (m.external === true) {
         hasUnsettledExternal = true;
       }
-    } else if (!hasUnsettledExternal && isOwnReaction) {
+    } else if (!hasUnsettledExternal && isReact) {
       lastReact = i;
     }
   }
   return lastReact;
 }
 
-/** Whether any non-operator message after `dealtWithUpTo` is a voice note. */
+/** Whether any non-operator, non-own-reacted message after `dealtWithUpTo` is a voice note. */
 export function hasUnreadVoiceNote(messages: readonly FirstLookMessage[]): boolean {
   const settled = dealtWithUpTo(messages);
   for (let i = settled + 1; i < messages.length; i += 1) {
     const m = messages[i];
-    if (!m.isOperator && isVoiceNoteText(m.text)) return true;
+    if (!m.isOperator && !hasOwnReaction(m) && isVoiceNoteText(m.text)) return true;
   }
   return false;
 }
@@ -103,8 +136,9 @@ export function hasUnreadVoiceNote(messages: readonly FirstLookMessage[]): boole
 export type SettledBy = 'operator' | 'reaction' | 'team' | null;
 
 /**
- * Finds the last index settled by exact facts: the operator's own message or reaction, or (in a
- * shared inbox) a teammate's public reply to the outside (`external === true`).
+ * Finds the last index settled by exact facts: the operator's own message or reaction (when no
+ * earlier open question mark stands before that reaction), or (in a shared inbox) a teammate's
+ * public reply to the outside (`external === true`).
  */
 export function firstLookSettled(
   messages: readonly FirstLookMessage[],
@@ -112,42 +146,40 @@ export function firstLookSettled(
   isSharedInbox: boolean
 ): { index: number; by: SettledBy } {
   const hasExternal = messages.some((m) => m.external === true);
-  if (!hasExternal && !isSharedInbox) {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
-      if (m.isOperator) return { index: i, by: 'operator' };
-      if (m.reactions?.some((r) => r.by === 'you')) return { index: i, by: 'reaction' };
-    }
-    return { index: -1, by: null };
-  }
+  let lastNonReactionSettled = -1;
   let settled = -1;
   let by: SettledBy = null;
   let hasUnsettledExternal = false;
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
-    const isOwnReaction = !m.isOperator && Boolean(m.reactions?.some((r) => r.by === 'you'));
+    const isReact = hasOwnReaction(m);
     const isTeamPublicReply = isSharedInbox && !m.isOperator && m.external === true && isTeam(m.sender);
-    if (m.external !== false) {
+    if (!hasExternal || m.external !== false) {
       if (m.isOperator) {
+        lastNonReactionSettled = i;
         settled = i;
         by = 'operator';
         hasUnsettledExternal = false;
-      } else if (isOwnReaction) {
-        settled = i;
-        by = 'reaction';
-        hasUnsettledExternal = false;
+      } else if (isReact) {
+        if (!unsettledByOwnReaction(messages, i, lastNonReactionSettled)) {
+          settled = i;
+          by = 'reaction';
+          hasUnsettledExternal = false;
+        }
       } else if (isTeamPublicReply) {
+        lastNonReactionSettled = i;
         settled = i;
         by = 'team';
         hasUnsettledExternal = false;
-      } else if (m.external === true) {
+      } else if (hasExternal && m.external === true) {
         hasUnsettledExternal = true;
       }
     } else if (!hasUnsettledExternal) {
       if (m.isOperator) {
+        lastNonReactionSettled = i;
         settled = i;
         by = 'operator';
-      } else if (isOwnReaction) {
+      } else if (isReact && !unsettledByOwnReaction(messages, i, lastNonReactionSettled)) {
         settled = i;
         by = 'reaction';
       }
@@ -259,7 +291,7 @@ export function firstLookClassify(input: FirstLookInput, helpers: FirstLookHelpe
   const isSharedInbox = channel === 'Missive' || input.messages.some((m) => m.external === true);
   const isTeam = (sender: string) => team.length > 0 && helpers.isTeammate(sender, team);
   const { index: settledAt, by: settledBy } = firstLookSettled(input.messages, isTeam, isSharedInbox);
-  const tail = input.messages.slice(settledAt + 1).filter((m) => !m.isOperator);
+  const tail = input.messages.slice(settledAt + 1).filter((m) => !m.isOperator && !hasOwnReaction(m));
 
   if (tail.length === 0) {
     if (settledBy === 'team') {

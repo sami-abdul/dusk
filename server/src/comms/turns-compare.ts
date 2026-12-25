@@ -43,6 +43,10 @@ export interface MadeUpCase {
     waits: boolean;
     since: number | number[] | null;
     allowUnsure?: boolean;
+    /** When true, expects a valid future YYYY-MM-DD `until` date; when string, expects that exact date. */
+    until?: boolean | string;
+    /** Author name(s) that the plan should recognize as the person under another spelling. */
+    youAuthors?: string[];
   };
 }
 
@@ -120,6 +124,41 @@ function rowToCommsReadOnly(r: Record<string, unknown>): CommsItem {
   };
 }
 
+/** Reads known operator names saved in `kv_meta` by `comms/me.ts`, if present. */
+function readKnownOwnNames(db: DatabaseSync): string[] {
+  const names = new Set<string>();
+  try {
+    const marked = db.prepare("SELECT value FROM kv_meta WHERE key = 'comms_marked_for'").get() as { value?: string } | undefined;
+    if (marked?.value) {
+      const parsed = JSON.parse(marked.value) as unknown[];
+      if (Array.isArray(parsed)) {
+        if (Array.isArray(parsed[1])) {
+          for (const n of parsed[1]) if (typeof n === 'string' && n.trim()) names.add(n.trim());
+        }
+        const me = parsed[3] as { names?: unknown[]; said?: Record<string, { name?: string; mine?: boolean }> } | undefined;
+        if (Array.isArray(me?.names)) {
+          for (const n of me.names) if (typeof n === 'string' && n.trim()) names.add(n.trim());
+        }
+        if (me?.said && typeof me.said === 'object') {
+          for (const entry of Object.values(me.said)) {
+            if (entry?.mine === true && typeof entry.name === 'string' && entry.name.trim()) names.add(entry.name.trim());
+          }
+        }
+      }
+    }
+    const saidRow = db.prepare("SELECT value FROM kv_meta WHERE key = 'comms_my_names'").get() as { value?: string } | undefined;
+    if (saidRow?.value) {
+      const said = JSON.parse(saidRow.value) as Record<string, { name?: string; mine?: boolean }>;
+      for (const entry of Object.values(said ?? {})) {
+        if (entry?.mine === true && typeof entry.name === 'string' && entry.name.trim()) names.add(entry.name.trim());
+      }
+    }
+  } catch {
+    // Older DB without kv_meta or unreadable entry: fall back to CLI flags.
+  }
+  return [...names];
+}
+
 /** Loads chats from the last 30 days out of a read-only SQLite database copy. */
 export function loadChatsFromDb(
   dbPath: string,
@@ -127,17 +166,19 @@ export function loadChatsFromDb(
 ): CompareChat[] {
   const now = opts.now ?? Date.now();
   const cutoff = now - AGE_CUTOFF_MS;
-  const operatorNames = opts.operatorNames ?? [];
   const team = opts.teamMemberNames ?? [];
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   let items: CommsItem[];
+  let dbOperatorNames: string[];
   try {
     const rows = db.prepare('SELECT * FROM comms_items').all() as Record<string, unknown>[];
     items = rows.map(rowToCommsReadOnly);
+    dbOperatorNames = readKnownOwnNames(db);
   } finally {
     db.close();
   }
+  const operatorNames = [...new Set([...dbOperatorNames, ...(opts.operatorNames ?? [])])];
 
   // Group eligible chat rows by (workspace, chatKey), matching `readCommsRow`.
   const groups = new Map<string, { workspace: string; chatKey: string; isGroup: boolean; rows: { item: CommsItem; time: number; subject: string | null }[] }>();
@@ -217,6 +258,7 @@ export function loadChatsFromDb(
         newestAtMs: newest.time,
         firstLookOpenIds: firstLook.open.map((m) => m.id).filter(Boolean),
         firstLookWaits: firstLook.state === 'needs_reply',
+        firstLookReason: firstLook.waitReason,
       },
     });
   }
@@ -276,6 +318,7 @@ export async function loadMadeUpCases(filePath = DEFAULT_CASES_PATH, filters: st
         newestAtMs,
         firstLookOpenIds: firstLook.open.map((m) => m.id).filter(Boolean),
         firstLookWaits: firstLook.state === 'needs_reply',
+        firstLookReason: firstLook.waitReason,
       },
       expected: c.expect,
       note: c.note,
@@ -310,6 +353,20 @@ export function judgeCase(chat: CompareChat, reading: CheckedTurnReading | undef
     if (reading.sinceNumber === null || !allowed.includes(reading.sinceNumber)) {
       wrongSince = true;
       reasons.push(`wrong since: got #${reading.sinceNumber ?? 'none'}, expected #${allowed.join('/')}`);
+    }
+  }
+  if (expect.until !== undefined && !reading.waits) {
+    if (expect.until === true && !reading.untilDay) {
+      reasons.push('missing until date');
+    } else if (typeof expect.until === 'string' && reading.untilDay !== expect.until) {
+      reasons.push(`wrong until: got ${reading.untilDay ?? 'none'}, expected ${expect.until}`);
+    }
+  }
+  if (expect.youAuthors && expect.youAuthors.length > 0) {
+    for (const expectedName of expect.youAuthors) {
+      if (!reading.youAuthors.includes(expectedName)) {
+        reasons.push(`missed youAuthor: ${expectedName}`);
+      }
     }
   }
   return { ok: reasons.length === 0, missedWait, falseWait, wrongSince, notRead: false, reasons };
@@ -405,7 +462,7 @@ export function formatReport(
       ? ''
       : !reading
         ? ` | plan: none`
-        : ` | plan: ${reading.waits ? 'waits' : 'no'} (raw=${reading.rawWaits}${reading.override ? `, guard=${reading.override}` : ''}${reading.sinceNumber ? `, since=#${reading.sinceNumber}` : ''}${reading.droppedSentence ? ', dropped-text' : ''})`;
+        : ` | plan: ${reading.waits ? 'waits' : 'no'} (raw=${reading.rawWaits}${reading.override ? `, guard=${reading.override}` : ''}${reading.sinceNumber ? `, since=#${reading.sinceNumber}` : ''}${reading.untilDay ? `, until=${reading.untilDay}` : ''}${reading.youAuthors.length ? `, youAuthors=${opts.numbers ? reading.youAuthors.length : reading.youAuthors.join(',')}` : ''}${reading.droppedSentence ? ', dropped-text' : ''})`;
 
     lines.push(`${head}${sec} | ${mark}`);
     lines.push(`  stored: ${storedDesc} | first-look: ${flDesc}${planSummary}`);

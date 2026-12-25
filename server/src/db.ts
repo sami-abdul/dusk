@@ -13,6 +13,9 @@ import {
   extractVaultFileDate,
   isFromSomebodyElse,
 } from './collectors/comms.js';
+import { chatIdentityForRow, chatTurnStateForChat, mergeChatMessages } from './comms/turn-question.js';
+import type { CheckedTurnReading } from './comms/turn-reading.js';
+import type { FirstLookMessage } from './comms/first-look.js';
 import { sameStart, sameWords } from './collectors/masked-words.js';
 import { shownEntry } from './activity.js';
 import {
@@ -24,7 +27,7 @@ import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
-import { latestTime } from './person-time.js';
+import { latestTime, personToday } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
 import {
@@ -333,6 +336,19 @@ const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, group_id, ${COMMS
   WHERE (${COMMS_COLUMNS.map((column) => `comms_items.${column}`).join(', ')})
     IS NOT (${COMMS_COLUMNS.map((column) => `excluded.${column}`).join(', ')})`;
 
+export interface StoredTurnReading {
+  workspace: string;
+  chat: string;
+  state: string;
+  waits: boolean;
+  sinceId: string | null;
+  untilDay: string | null;
+  wants: string;
+  why: string;
+  undone: boolean;
+  readAt: string;
+}
+
 export class Store {
   private readonly heldDrafts = new Map<string, number>();
   /** Held drafts that a newer one replaced, with their thread. They close when their time is over, also if that one is finished by then. */
@@ -485,6 +501,20 @@ export class Store {
         thread_link TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS comms_turns (
+        workspace TEXT NOT NULL,
+        chat TEXT NOT NULL,
+        state TEXT NOT NULL,
+        waits INTEGER NOT NULL,
+        since_id TEXT,
+        until_day TEXT,
+        wants TEXT NOT NULL,
+        why TEXT NOT NULL,
+        undone INTEGER NOT NULL DEFAULT 0,
+        read_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, chat)
       );
 
       -- Waiting drafts of machines that are turned off or not in Connections, as they were in comms_items.
@@ -3892,14 +3922,25 @@ export class Store {
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
 
     // A draft's ID is made of its words, so a new version is another draft and a closed one stays closed.
-    const state = existing && (existing.state === 'approved' ||
+    const rawState = existing && (existing.state === 'approved' ||
       (existing.state === 'archived' && !(inbound && changed)))
       ? existing.state
       : suppressed ? 'waiting' : item.state;
     const suppressedReason: SuppressedWaitReason | null = sameSettledReason
       ?? (suppressedByMeta ? storedSuppression!.reason : null);
-    const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
+    const rawWaitReason: CommsWaitReason | null = rawState !== 'waiting' ? null
       : suppressedReason ?? item.waitReason ?? null;
+    const turned = this.applyStoredTurn({
+      ...item,
+      channel: normalizedChannel,
+      conversationKey,
+      direction: item.direction,
+      state: rawState,
+      waitReason: rawWaitReason,
+    });
+    const direction = turned.direction;
+    const state = turned.state;
+    const waitReason = turned.waitReason;
     const effectiveUpdatedAt =
       existing &&
       (existing.state === 'approved' || existing.state === 'archived') &&
@@ -3920,7 +3961,7 @@ export class Store {
         item.groupId ?? null,
         item.workspace,
         normalizedChannel,
-        item.direction,
+        direction,
         state,
         item.contact,
         item.subject,
@@ -4019,35 +4060,268 @@ export class Store {
     return true;
   }
 
-  /** Puts a dismissed conversation back under "Waiting on you" when nothing newer has arrived. */
+  /** Puts a dismissed or plan-cleared conversation back under "Waiting on you" when nothing newer has arrived. */
   restoreDismissedCommsEvent(item: CommsItem): boolean {
     const current = this.getCommsById(item.id);
     if (!current || current.direction !== 'inbound' || current.state !== 'waiting' ||
-        current.waitReason !== 'dismissed' || current.workspace !== item.workspace ||
+        (current.waitReason !== 'dismissed' && current.waitReason !== 'resolved_by_reconciler') ||
+        current.workspace !== item.workspace ||
         commsEventKey(current) !== commsEventKey(item)) return false;
     const card = current.linkedReply ? this.getCardByFingerprint(item.id) : null;
     if (card?.kind === 'linked_item' && typeof card.metadata.linkedMissingSince === 'string' && card.metadata.linkedMissingSince.length > 0) {
       return false;
     }
-    this.runInTransaction(() => {
-      const suppression = suppressionKey(current);
-      if (decodeSuppression(this.getMeta(suppression))?.key === commsEventKey(current)) {
+    const wasPlanCleared = current.waitReason === 'resolved_by_reconciler';
+    const { chatKey } = chatIdentityForRow(current);
+    const restoreRow = (row: CommsItem) => {
+      const suppression = suppressionKey(row);
+      if (decodeSuppression(this.getMeta(suppression))?.key === commsEventKey(row)) {
         this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
       }
       this.db.prepare("UPDATE comms_items SET state = 'needs_reply', wait_reason = NULL WHERE id = ?")
-        .run(item.id);
-      if (card?.kind === 'linked_item' && card.status === 'done' && card.resolutionNote === 'comms_closed') {
-        const priorSnoozedUntil = typeof card.metadata.linkedSnoozedUntil === 'string' ? card.metadata.linkedSnoozedUntil : null;
+        .run(row.id);
+      const rowCard = row.linkedReply ? this.getCardByFingerprint(row.id) : null;
+      if (rowCard?.kind === 'linked_item' && rowCard.status === 'done' && rowCard.resolutionNote === 'comms_closed') {
+        const priorSnoozedUntil = typeof rowCard.metadata.linkedSnoozedUntil === 'string' ? rowCard.metadata.linkedSnoozedUntil : null;
         if (priorSnoozedUntil && Date.parse(priorSnoozedUntil) > Date.now()) {
-          this.updateCardStatus(card.id, 'snoozed', { snoozedUntil: priorSnoozedUntil });
+          this.updateCardStatus(rowCard.id, 'snoozed', { snoozedUntil: priorSnoozedUntil });
         } else {
-          this.updateCardStatus(card.id, 'open');
+          this.updateCardStatus(rowCard.id, 'open');
         }
         this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedSnoozedUntil') WHERE id = ?`)
-          .run(card.id);
+          .run(rowCard.id);
+      }
+      this.changedComms.add(row.id);
+    };
+    this.runInTransaction(() => {
+      restoreRow(current);
+      if (wasPlanCleared) {
+        for (const sibling of this.listCommsInWorkspace(current.workspace)) {
+          if (sibling.id === current.id || sibling.state !== 'waiting' || sibling.waitReason !== 'resolved_by_reconciler') continue;
+          if (chatIdentityForRow(sibling).chatKey !== chatKey) continue;
+          restoreRow(sibling);
+        }
+        this.markCommsTurnUndone(current.workspace, chatKey);
       }
     });
     return true;
+  }
+
+  getCommsTurn(workspace: string, chat: string): StoredTurnReading | null {
+    const row = this.db.prepare(
+      'SELECT workspace, chat, state, waits, since_id, until_day, wants, why, undone, read_at FROM comms_turns WHERE workspace = ? AND chat = ?'
+    ).get(workspace, chat) as {
+      workspace: string; chat: string; state: string; waits: number; since_id: string | null; until_day: string | null;
+      wants: string; why: string; undone: number; read_at: string;
+    } | undefined;
+    if (!row) return null;
+    return {
+      workspace: row.workspace,
+      chat: row.chat,
+      state: row.state,
+      waits: row.waits === 1,
+      sinceId: row.since_id,
+      untilDay: row.until_day,
+      wants: row.wants,
+      why: row.why,
+      undone: row.undone === 1,
+      readAt: row.read_at,
+    };
+  }
+
+  listCommsTurns(workspace?: string): StoredTurnReading[] {
+    const rows = (workspace
+      ? this.db.prepare('SELECT workspace, chat, state, waits, since_id, until_day, wants, why, undone, read_at FROM comms_turns WHERE workspace = ?').all(workspace)
+      : this.db.prepare('SELECT workspace, chat, state, waits, since_id, until_day, wants, why, undone, read_at FROM comms_turns').all()
+    ) as {
+      workspace: string; chat: string; state: string; waits: number; since_id: string | null; until_day: string | null;
+      wants: string; why: string; undone: number; read_at: string;
+    }[];
+    return rows.map((row) => ({
+      workspace: row.workspace,
+      chat: row.chat,
+      state: row.state,
+      waits: row.waits === 1,
+      sinceId: row.since_id,
+      untilDay: row.until_day,
+      wants: row.wants,
+      why: row.why,
+      undone: row.undone === 1,
+      readAt: row.read_at,
+    }));
+  }
+
+  saveCommsTurn(reading: {
+    workspace: string; chat: string; state: string; waits: boolean; sinceId: string | null; untilDay?: string | null;
+    wants: string; why: string; undone?: boolean; readAt?: string;
+  }): void {
+    this.db.prepare(`INSERT OR REPLACE INTO comms_turns (workspace, chat, state, waits, since_id, until_day, wants, why, undone, read_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      reading.workspace,
+      reading.chat,
+      reading.state,
+      reading.waits ? 1 : 0,
+      reading.sinceId,
+      reading.untilDay ?? null,
+      reading.wants,
+      reading.why,
+      reading.undone ? 1 : 0,
+      reading.readAt ?? new Date().toISOString()
+    );
+  }
+
+  markCommsTurnUndone(workspace: string, chat: string): void {
+    this.db.prepare('UPDATE comms_turns SET undone = 1 WHERE workspace = ? AND chat = ?').run(workspace, chat);
+  }
+
+  /**
+   * Re-applies a matching stored plan reading so subsequent syncs, vault reclassifications, and
+   * own-message repairs never overturn a reading for the exact same messages. Dismissed, archived
+   * and approved rows always win.
+   */
+  private applyStoredTurn(item: CommsItem): { direction: CommsItem['direction']; state: CommsItem['state']; waitReason: CommsWaitReason | null } {
+    const base = { direction: item.direction, state: item.state, waitReason: item.waitReason ?? null };
+    if (
+      item.direction === 'outbound_draft' ||
+      item.channel === 'Calls' ||
+      item.state === 'archived' ||
+      item.state === 'approved' ||
+      item.waitReason === 'dismissed'
+    ) {
+      return base;
+    }
+    const { chatKey, isGroup, subject } = chatIdentityForRow(item);
+    const turn = this.getCommsTurn(item.workspace, chatKey);
+    if (!turn || turn.undone) return base;
+    const singleHash = chatTurnStateForChat((item.messages ?? []) as FirstLookMessage[], item.channel, subject, isGroup);
+    let matches = singleHash === turn.state;
+    if (!matches && item.linkedReply) {
+      const siblings = this.listCommsInWorkspace(item.workspace).filter((row) => row.id !== item.id && chatIdentityForRow(row).chatKey === chatKey);
+      if (siblings.length > 0) {
+        const merged = mergeChatMessages([...siblings, item]);
+        matches = chatTurnStateForChat(merged, item.channel, subject, isGroup) === turn.state;
+      }
+    }
+    if (!matches) return base;
+    if (!turn.waits) {
+      if (turn.untilDay && personToday(new Date()) >= turn.untilDay) return base;
+      if (item.state === 'needs_reply') {
+        return { direction: 'inbound', state: 'waiting', waitReason: 'resolved_by_reconciler' };
+      }
+      return base;
+    }
+    if (
+      item.state === 'waiting' &&
+      item.waitReason !== 'automated' &&
+      item.waitReason !== 'call' &&
+      item.waitReason !== 'archive_backfill' &&
+      item.waitReason !== 'unparsed'
+    ) {
+      const sup = decodeSuppression(this.getMeta(suppressionKey(item)));
+      if (sup?.reason === 'dismissed' && sup.key === commsEventKey(item)) return base;
+      return { direction: 'inbound', state: 'needs_reply', waitReason: null };
+    }
+    return base;
+  }
+
+  /**
+   * Atomically persists a validated plan reading and updates affected rows when the chat still
+   * holds the exact `state` hash that was read. Never overrides a dismissed or archived row, and
+   * never re-clears a chat whose reading for these exact messages was undone.
+   */
+  applyCommsTurnReading(input: {
+    workspace: string;
+    chatKey: string;
+    rowIds: readonly string[];
+    contact: string;
+    channel: string;
+    reading: CheckedTurnReading;
+    verifyState: () => string | null;
+    nowIso?: string;
+  }): { applied: boolean; cleared: number; restored: number } {
+    let outcome = { applied: false, cleared: 0, restored: 0 };
+    this.runInTransaction(() => {
+      const liveState = input.verifyState();
+      if (!liveState || liveState !== input.reading.state) return;
+      const prev = this.getCommsTurn(input.workspace, input.chatKey);
+      if (prev && prev.state === input.reading.state && prev.undone && !input.reading.waits) return;
+      this.saveCommsTurn({
+        workspace: input.workspace,
+        chat: input.chatKey,
+        state: input.reading.state,
+        waits: input.reading.waits,
+        sinceId: input.reading.sinceId,
+        untilDay: input.reading.untilDay,
+        wants: input.reading.wants,
+        why: input.reading.why,
+        undone: false,
+        readAt: input.nowIso,
+      });
+      for (const id of input.rowIds) this.changedComms.add(id);
+
+      const rows = input.rowIds.map((id) => this.getCommsById(id)).filter((r): r is CommsItem => r !== null);
+      let cleared = 0;
+      let restored = 0;
+      if (!input.reading.waits) {
+        const clearedRows: CommsItem[] = [];
+        for (const row of rows) {
+          if (row.direction === 'inbound' && row.state === 'needs_reply') {
+            if (this.resolveCommsEvent(row, 'resolved_by_reconciler')) {
+              cleared += 1;
+              clearedRows.push(row);
+            }
+          }
+        }
+        if (clearedRows.length > 0) {
+          this.recordAudit({
+            action: 'comms_turn_cleared',
+            targetType: 'comms',
+            targetId: clearedRows[0].id,
+            summary: input.reading.why ? `${input.contact}: ${input.reading.why}` : `${input.contact}: Nobody waits for you.`,
+            detail: input.channel,
+          });
+        }
+      } else if (!rows.some((r) => r.state === 'needs_reply')) {
+        const target =
+          (input.reading.sinceItemId ? rows.find((r) => r.id === input.reading.sinceItemId) : undefined) ??
+          (input.reading.sinceId ? rows.find((r) => r.messages?.some((m) => m.id === input.reading.sinceId)) : undefined) ??
+          rows[rows.length - 1];
+        if (
+          target &&
+          target.direction !== 'outbound_draft' &&
+          target.state === 'waiting' &&
+          target.waitReason !== 'dismissed' &&
+          target.waitReason !== 'automated' &&
+          target.waitReason !== 'call' &&
+          target.waitReason !== 'archive_backfill' &&
+          target.waitReason !== 'unparsed'
+        ) {
+          const suppression = suppressionKey(target);
+          const sup = decodeSuppression(this.getMeta(suppression));
+          if (!(sup?.reason === 'dismissed' && sup.key === commsEventKey(target))) {
+            if (sup?.reason === 'resolved_by_reconciler' && sup.key === commsEventKey(target)) {
+              this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
+            }
+            this.db.prepare("UPDATE comms_items SET direction = 'inbound', state = 'needs_reply', wait_reason = NULL WHERE id = ?")
+              .run(target.id);
+            const rowCard = target.linkedReply ? this.getCardByFingerprint(target.id) : null;
+            if (rowCard?.kind === 'linked_item' && rowCard.status === 'done' && rowCard.resolutionNote === 'comms_closed') {
+              const priorSnoozedUntil = typeof rowCard.metadata.linkedSnoozedUntil === 'string' ? rowCard.metadata.linkedSnoozedUntil : null;
+              if (priorSnoozedUntil && Date.parse(priorSnoozedUntil) > Date.now()) {
+                this.updateCardStatus(rowCard.id, 'snoozed', { snoozedUntil: priorSnoozedUntil });
+              } else {
+                this.updateCardStatus(rowCard.id, 'open');
+              }
+              this.db.prepare(`UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedSnoozedUntil') WHERE id = ?`)
+                .run(rowCard.id);
+            }
+            restored = 1;
+          }
+        }
+      }
+      outcome = { applied: true, cleared, restored };
+    });
+    return outcome;
   }
 
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
@@ -4170,10 +4444,11 @@ export class Store {
       const item = this.rowToComms(raw);
       if (refreshedIds.has(item.id)) continue;
       const verdict = classify(item);
-      if (verdict.state !== 'waiting') continue;
+      const effective = this.applyStoredTurn({ ...item, state: verdict.state, waitReason: verdict.waitReason });
+      if (effective.state !== 'waiting') continue;
       this.db
         .prepare(`UPDATE comms_items SET state = 'waiting', wait_reason = ? WHERE id = ?`)
-        .run(verdict.waitReason, item.id);
+        .run(effective.waitReason, item.id);
       changed++;
     }
     return changed;
@@ -4195,7 +4470,7 @@ export class Store {
       const settled = before.state === 'archived' || before.state === 'approved' ||
         before.waitReason === 'resolved_by_reconciler' || before.waitReason === 'dismissed' ||
         Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
-      const { direction, state, waitReason } = settled ? before : item;
+      const { direction, state, waitReason } = settled ? before : this.applyStoredTurn(item);
       // Without this the next read would take it for a new message, and bring back what was put away.
       const key = commsEventKey(item);
       const suppression = suppressionKey(before);
@@ -4210,6 +4485,15 @@ export class Store {
       if (state !== 'needs_reply') this.closeLinkedCommsCard(id);
       else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
     }
+  }
+
+  /** All conversations stored in one workspace, newest first. */
+  listCommsInWorkspace(workspace: string): CommsItem[] {
+    const rows = this.db
+      .prepare('SELECT id FROM comms_items WHERE workspace = ? ORDER BY updated_at DESC, rowid')
+      .all(workspace);
+    return this.keptComms.list(idsOf(rows))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /**

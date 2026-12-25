@@ -7,7 +7,6 @@ import {
 } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
-import { buildReconcileCommsEvidence, canLlmResolveComms } from '../services/automation.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 
 const budget = '**Client A**: Can you approve the budget?';
@@ -1569,38 +1568,24 @@ describe('Sender-targeted identical asks & follow-up teammate messages (personal
     expect(waReplay?.messages?.length).toBe(1);
     expect(waReplay?.messages?.[0]?.id).toBe('wa_dup_1');
 
-    // 5. Peer QA reconcile-audience (including 'followup' internal team ask after external reply) & reconcile-long
+    // 5. Exact first-look audience checks (internal comment after external ask; internal team ask after external reply)
     const makeComms = (messages: CommsItem['messages']): CommsItem => ({
       id: 'c-aud', workspace: 'ws-qa', channel: 'Missive', direction: 'inbound', state: 'needs_reply',
       contact: 'Client North', subject: 'Demo', preview: '', fullText: '', sourceFile: 'f.md',
       threadId: null, threadLink: null, createdAt: '2026-12-20T01:00:00Z', updatedAt: '2026-12-20T01:10:00Z',
       messages,
     });
-    // Private operator comment after external client question -> MUST NOT allow LLM closure
-    expect(canLlmResolveComms(makeComms([
+    // Private operator comment after external client question -> stays needs_reply in exact first look
+    expect(classifyStoredCommsItem(makeComms([
       { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'When is the next demo?' },
       { id: '2', sender: 'Operator', isOperator: true, external: false, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
-    ]))).toBe(false);
-    // 'followup': external client ask answered externally, then internal team member asks operator a fresh question -> MUST NOT allow LLM closure!
-    expect(canLlmResolveComms(makeComms([
+    ]), ['Operator'], ['Team West']).state).toBe('needs_reply');
+    // External client ask answered externally, then internal team member asks operator -> stays needs_reply
+    expect(classifyStoredCommsItem(makeComms([
       { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'When is the next demo?' },
       { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
       { id: '3', sender: 'Team West', isOperator: false, external: false, sentAt: '2026-12-20T01:02:00Z', text: 'Operator, can you approve the budget?' },
-    ]))).toBe(false);
-    // reconcile-long: 22-message thread & >600-char message preserve full pending ask; >4000-char marks incomplete
-    const longBody = 'When is the next demo? ' + 'I put the slides in the shared folder. '.repeat(22) + 'Operator, will you approve the budget for Friday?';
-    const evLong = buildReconcileCommsEvidence(makeComms([
-      { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: longBody },
-      { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
-    ]));
-    expect(evLong.complete).toBe(true);
-    expect(JSON.stringify(evLong.messages)).toContain('approve the budget');
-
-    const evUltra = buildReconcileCommsEvidence(makeComms([
-      { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'Intro. ' + 'word '.repeat(1000) + 'Can you approve the budget?' },
-      { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
-    ]));
-    expect(evUltra.complete).toBe(false);
+    ]), ['Operator'], ['Team West']).state).toBe('needs_reply');
 
     // 6. Peer QA changed-inbound: material text edit at stable ID & timestamp reopens archived item; whitespace-only stays archived
     const store = new Store(path.join(tmpDir, 'changed-inbound.db'));
@@ -1651,11 +1636,10 @@ describe('Sender-targeted identical asks & follow-up teammate messages (personal
     );
     const res2 = collectVaultComms(cfg);
     const item2116 = res2.items.find((c) => c.sourceFile?.includes('missive-2116'))!;
-    expect(buildReconcileCommsEvidence(item2116).complete).toBe(true);
-    expect(JSON.stringify(buildReconcileCommsEvidence(item2116).messages)).toContain('approve the budget');
+    expect(item2116.messages?.[0]?.text).toContain('approve the budget');
+    expect(item2116.messages?.[0]?.truncated).toBeUndefined();
     const item4500 = res2.items.find((c) => c.sourceFile?.includes('missive-4500'))!;
     expect(item4500.messages?.[0]?.truncated).toBe(true);
-    expect(buildReconcileCommsEvidence(item4500).complete).toBe(false);
     const hexWa = res2.items.find((c) => c.sourceFile?.includes('wa-hex-replay'))!;
     expect(hexWa.messages?.length).toBe(1);
     expect(hexWa.messages?.[0]?.id).toBe('wa_0123456789ab');

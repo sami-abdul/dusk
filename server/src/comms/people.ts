@@ -1,10 +1,12 @@
 import { commsCallDay, commsItemIdOf, groupCommsRows, normalizeChannelGroup, readCommsRow, type CommsRow } from '@dusk/shared/comms-people';
 import { isWaitingOnOperator } from '@dusk/shared/sorting';
-import { openMessages, teamBesides, teamOrMachine } from '../collectors/comms.js';
-import type { Store } from '../db.js';
+import { openMessages, ownWords, teamBesides, teamOrMachine } from '../collectors/comms.js';
+import type { Store, StoredTurnReading } from '../db.js';
 import { momentOf } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
+import type { FirstLookMessage } from './first-look.js';
 import { namesOf } from './own-messages.js';
+import { chatIdentityForRow, chatTurnStateForChat } from './turn-question.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
 const LISTED_PEOPLE = 500;
@@ -27,6 +29,8 @@ export interface StoredRow {
   threadId: string | null;
   /** The messages that wait for an answer, with what they ask. */
   open: { message: CommsMessage; asks: string[] }[];
+  /** Matching plan turn reading for this chat's current messages, or null. */
+  turnReading: StoredTurnReading | null;
 }
 
 /** What the panel needs of a workspace besides the person's own rows. */
@@ -132,11 +136,23 @@ export class CommsPeople {
     const item = withoutSlackMarks(stored);
     const team = this.teamOf(item.workspace);
     const isSomeoneElse = teamOrMachine(teamBesides(team, [item.contact]));
-    const open = isWaitingOnOperator(item) ? openMessages(item, namesOf(this.config), team) : [];
+    const { chatKey, isGroup, subject } = chatIdentityForRow(item);
+    const storedTurn = this.store.getCommsTurn(item.workspace, chatKey);
+    const turnReading = storedTurn && !storedTurn.undone &&
+      storedTurn.state === chatTurnStateForChat((item.messages ?? []) as FirstLookMessage[], item.channel, subject, isGroup)
+      ? storedTurn
+      : null;
+    const sinceMsg = turnReading?.waits && turnReading.sinceId
+      ? (item.messages ?? []).find((m) => m.id === turnReading.sinceId)
+      : undefined;
+    let open = isWaitingOnOperator(item) ? openMessages(item, namesOf(this.config), team) : [];
+    if (isWaitingOnOperator(item) && open.length === 0 && sinceMsg) {
+      open = [{ message: { ...sinceMsg, text: ownWords(sinceMsg.text) }, asks: [] }];
+    }
     const dated = open.map(({ message }) => message).filter((message) => message.sentAt);
     // A question a teammate left for the operator is no word of the person. Alone it still waits.
     const theirs = dated.find((message) => message.external !== false && !isSomeoneElse(message.sender)) ?? dated[0];
-    const row = readCommsRow(item, { waitingSince: theirs?.sentAt, isSomeoneElse });
+    const row = readCommsRow(item, { waitingSince: sinceMsg?.sentAt ?? theirs?.sentAt, isSomeoneElse });
     const said = row.kind === 'chat' ? (item.messages ?? []).filter((message) => message.sentAt && message.external !== false) : [];
     // In a group everyone but the operator is the other side.
     const isNotThem = row.group ? teamOrMachine([]) : isSomeoneElse;
@@ -155,6 +171,7 @@ export class CommsPeople {
       lastContact: row.kind === 'call' ? latestCallTime(item) : Math.max(...[firstAt, said.at(-1)?.sentAt, yoursAt].map((at) => Date.parse(at ?? '') || 0)),
       threadId: row.kind === 'draft' ? item.threadId : null,
       open,
+      turnReading,
     };
   }
 

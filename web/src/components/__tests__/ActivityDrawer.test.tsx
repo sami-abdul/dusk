@@ -7,12 +7,23 @@ const calls: string[] = [];
 const entry = (id: string, over: Partial<AuditEntry> = {}): AuditEntry => ({
   id, action: 'card_done', targetType: 'card', targetId: 'card-1', summary: `Entry ${id}`, detail: null, createdAt: '2026-12-24T08:00:00.000Z', ...over,
 });
-const show = (recentAudit: AuditEntry[]) => mount(() => ActivityDrawer({
+const show = (
+  recentAudit: AuditEntry[],
+  opts: {
+    comms?: Partial<DashboardSnapshot['comms'][number]>[];
+    onUndoComms?: (id: string) => void | Promise<void>;
+  } = {}
+) => mount(() => ActivityDrawer({
   open: true,
   onClose: () => calls.push('closed'),
   onSelectCard: (id) => calls.push(`card ${id}`),
   onSelectComms: (id) => calls.push(`comms ${id}`),
-  snapshot: { recentAudit, cards: [{ id: 'card-1' }], comms: [{ id: 'comms-1' }] } as DashboardSnapshot,
+  onUndoComms: opts.onUndoComms,
+  snapshot: {
+    recentAudit,
+    cards: [{ id: 'card-1' }],
+    comms: opts.comms ?? [{ id: 'comms-1' }],
+  } as DashboardSnapshot,
 }));
 
 beforeEach(() => {
@@ -51,4 +62,31 @@ it('says on the clock of the browser until when a card sleeps', async () => {
   expect(markup).toContain('>Until 25 Dec, 09:00<');
   expect(markup).toContain('>2026-12-25T03:30:00.000Z is the time of the call<');
   expect(markup).toContain('24 Dec, 13:30<');
+});
+
+it('offers a sibling Undo button for plan-cleared comms rows still waiting as resolved_by_reconciler', async () => {
+  const undone: string[] = [];
+  const clearedEntry = entry('c1', {
+    action: 'comms_turn_cleared',
+    targetType: 'comms',
+    targetId: 'comms-1',
+    summary: 'Dana Reyes: Lee only says the post is live.',
+    detail: 'WhatsApp',
+  });
+  const drawer = await show([clearedEntry], {
+    comms: [{ id: 'comms-1', direction: 'inbound', state: 'waiting', waitReason: 'resolved_by_reconciler' }],
+    onUndoComms: (id) => { undone.push(id); },
+  });
+  const undoBtn = findAll(drawer.view(), (el) => el.type === 'button' && el.props['data-undo-comms'] === 'comms-1');
+  expect(undoBtn).toHaveLength(1);
+  await (undoBtn[0].props.onClick as () => Promise<void>)();
+  expect(undone).toEqual(['comms-1']);
+  expect(calls).toEqual([]);
+
+  // Once the row is back to needs_reply, Undo disappears.
+  const after = await show([clearedEntry], {
+    comms: [{ id: 'comms-1', direction: 'inbound', state: 'needs_reply', waitReason: null }],
+    onUndoComms: (id) => { undone.push(id); },
+  });
+  expect(findAll(after.view(), (el) => el.type === 'button' && el.props['data-undo-comms'] === 'comms-1')).toHaveLength(0);
 });

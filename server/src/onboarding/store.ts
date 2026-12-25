@@ -461,8 +461,15 @@ export class OnboardingStore {
     this.store.transaction(() => {
       const current = this.read();
       const before = current.preferences.maintenanceConsent;
-      const agreed = consent && before?.sorting && before.profile === consent.profile
-        && before.plan.providerInstanceId === consent.plan.providerInstanceId ? { ...consent, sorting: before.sorting } : consent;
+      const same = consent && before && before.profile === consent.profile
+        && before.plan.providerInstanceId === consent.plan.providerInstanceId;
+      const agreed = consent
+        ? {
+            ...consent,
+            ...(same && before.sorting ? { sorting: before.sorting } : {}),
+            ...(same && before.commsTurns ? { commsTurns: before.commsTurns } : {}),
+          }
+        : consent;
       const preferences = { ...current.preferences, maintenanceModel: agreed?.plan ?? null, maintenanceConsent: agreed };
       // With nothing new to show, a setup window that is open can still save.
       if (!isDeepStrictEqual(preferences, current.preferences)) this.write({ ...current, preferences });

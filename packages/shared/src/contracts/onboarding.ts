@@ -114,6 +114,11 @@ export interface MaintenanceConsent {
    * asked for, so nothing goes out for sorting on that one.
    */
   sorting?: true;
+  /**
+   * The sentence also named conversations in which somebody wrote something new (not only those the
+   * first look calls waiting). Absent from an earlier agreement, so only waiting chats are read.
+   */
+  commsTurns?: true;
 }
 
 export interface OnboardingPreferences {
@@ -359,7 +364,7 @@ export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that n
  * person answers has no mark: whoever agreed before these words named it is not asked again.
  */
 export const TIDYING_DISCLOSURE =
-  'The plan you pick gets what your agents ask and what you answer them, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
+  'The plan you pick gets what your agents ask and what you answer them, failed checks and conversations in which somebody wrote you something new, each message with its sender, channel, subject and day. ' +
   "When it can't run, another of your plans gets them. " +
   'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add.';
 

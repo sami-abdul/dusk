@@ -316,15 +316,25 @@ describe('Comms attention and event identity', () => {
     expect(classify('operator', 'At noon').waitReason).toBe('operator_replied');
     expect(classify('Contact', 'Thanks!').state).toBe('needs_reply');
     expect(classify('Teammate', 'Thanks!').state).toBe('needs_reply');
-    expect(classify('Teammate', 'At noon').waitReason).toBe('handled_by_team');
+    // Colleague words in a chat (not a shared inbox) are ordinary text for the exact first look; the plan judges them.
+    expect(classify('Teammate', 'At noon').state).toBe('needs_reply');
     expect(classify('Teammate', 'Operator, can you confirm?').state).toBe('needs_reply');
     const parsed = extractLastMessages('From: Operator Support <support@example.invalid>\nHi', 'Email', ['Operator'])!;
     expect(parsed.isOperatorLast).toBe(false);
   });
 
-  it('uses workspace teammates, historical file markers, and latest received dates on backfills', async () => {
+  it('uses shared-inbox teammates, historical file markers, and latest received dates on backfills', async () => {
     fs.mkdirSync(file('meetings'));
-    fs.writeFileSync(file('meetings/group-whatsapp.md'), '---\nchannel: whatsapp\n---\n**Contact**: When?\n**Teammate**: Noon.');
+    fs.writeFileSync(
+      file('meetings/shared-missive.md'),
+      `---\nsource: missive\n---\n~~~json\n${JSON.stringify({
+        external_messages: [
+          { id: 'm1', body: 'When?', delivered_at: 1766000000, from_field: { name: 'Contact', address: 'c@example.test' } },
+          { id: 'm2', body: 'Noon.', delivered_at: 1766000060, from_field: { name: 'Teammate', address: 't@example.test' } },
+        ],
+        internal_comments: [],
+      })}\n~~~\n`
+    );
     const collected = collectVaultComms(server.config);
     expect(collected.items[0]?.waitReason).toBe('handled_by_team');
     for (const suffix of ['backlog-one', 'quoted-reply', 'archive', 'backfill']) {
@@ -996,7 +1006,7 @@ describe('Final QA hardening regressions', () => {
     expect(check([
       { id: '1', sender: 'Client', text: 'Can someone send the staging credentials?', isOperator: false, sentAt: first },
       { id: '2', sender: 'Teammate', text: 'Sent them over in the portal.', isOperator: false, sentAt: second },
-    ])).toMatchObject({ state: 'waiting', waitReason: 'handled_by_team' });
+    ])).toMatchObject({ state: 'needs_reply' });
   });
 
   it('rejects incomplete Linear and Plane tracker reads and reopens auto-cleared tracker cards on recovery', async () => {
@@ -1600,8 +1610,9 @@ else console.log('[]');
           tailBlock: `Client: ${clientText}\nTeammate: ${teamText}`,
         },
       });
-    expect(checkTeam('When is the demo?', '3pm PKT').waitReason).toBe('handled_by_team');
-    expect(checkTeam('When is the demo?', 'Friday at 3pm in the main office').waitReason).toBe('handled_by_team');
+    // In WhatsApp group chats, colleague words stay needs_reply in the exact first look (the plan judges them).
+    expect(checkTeam('When is the demo?', '3pm PKT').state).toBe('needs_reply');
+    expect(checkTeam('When is the demo?', 'Friday at 3pm in the main office').state).toBe('needs_reply');
     expect(checkTeam('When is the customer demo?', 'The office picnic is next Friday').state).toBe('needs_reply');
     expect(checkTeam('When will the customer demo start?', 'The printer is fixed').state).toBe('needs_reply');
 
@@ -2558,9 +2569,10 @@ else console.log('[]');
           tailBlock: `Client: ${ask}\nTeammate: ${reply}`,
         },
       });
-    expect(commsTeam('Hi, when is the call?', '3pm PKT on Zoom').waitReason).toBe('handled_by_team');
+    // Colleague words in WhatsApp stay needs_reply in the exact first look; the plan judges them.
+    expect(commsTeam('Hi, when is the call?', '3pm PKT on Zoom').state).toBe('needs_reply');
     expect(commsTeam('Hi, when is the call?', 'Yes').state).toBe('needs_reply');
-    expect(commsTeam("When's the call?", '3pm PKT on Zoom').waitReason).toBe('handled_by_team');
+    expect(commsTeam("When's the call?", '3pm PKT on Zoom').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the budget when you get a chance?', 'Confirmed for 5pm').state).toBe('needs_reply');
   });
 
@@ -2936,8 +2948,8 @@ else console.log('[]');
           tailBlock: `Client: ${ask}\nTeammate: ${reply}`,
         },
       });
-    expect(commsTeam('Can you approve the budget when you get a chance?', 'Approved at 5pm').waitReason).toBe('handled_by_team');
-    expect(commsTeam('Can you approve the budget when you get a chance?', 'Approved, will send the PO at 5pm').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the budget when you get a chance?', 'Approved at 5pm').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the budget when you get a chance?', 'Approved, will send the PO at 5pm').state).toBe('needs_reply');
     expect(commsTeam('When would the report be ready?', 'Yes').state).toBe('needs_reply');
     expect(commsTeam('When did you send the invoice?', 'Yes').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the budget before the call?', 'Call confirmed for 5pm').state).toBe('needs_reply');
@@ -3487,7 +3499,7 @@ else console.log('[]');
           tailBlock: `Client: ${ask}\nTeammate: ${reply}`,
         },
       });
-    expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the budget?', 'It will get approved at 5pm').state).toBe('needs_reply');
   });
 
@@ -3702,12 +3714,12 @@ esac
     expect(commsTeam('Can you approve the PO?', 'Had the PO been approved, we would have sent it').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', 'We would have sent it had the PO been approved.').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', 'We would have sent it had the PO been signed off.').state).toBe('needs_reply');
-    expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
-    expect(commsTeam('Can you approve the PO?', 'I had already approved the PO. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
-    expect(commsTeam('Can you approve the PO?', 'I had it approved this morning.').waitReason).toBe('handled_by_team');
-    expect(commsTeam('Can you approve the PO?', 'The PO had already been approved. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
-    expect(commsTeam('Can you approve the PO?', 'The PO had  already been approved. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
-    expect(commsTeam('Can you approve the PO?', 'The PO had since been approved. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'I had already approved the PO. It will be sent at 5pm.').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'I had it approved this morning.').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'The PO had already been approved. It will be sent at 5pm.').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'The PO had  already been approved. It will be sent at 5pm.').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'The PO had since been approved. It will be sent at 5pm.').state).toBe('needs_reply');
 
     // 7b. Delayed (121s+) null-ID other-card echo and "Draft for Alpha (Email):" revision reconciliation
     const r12App = await createApp({

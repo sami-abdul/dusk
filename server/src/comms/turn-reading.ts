@@ -1,5 +1,5 @@
 import { commsDisplayName } from '@dusk/shared/comms-people';
-import { dealtWithUpTo, hasUnreadVoiceNote, isVoiceNoteText, lastOwnReactionIndex, type FirstLookMessage } from './first-look.js';
+import { dealtWithUpTo, hasOwnReaction, hasUnreadVoiceNote, isVoiceNoteText, lastOwnReactionIndex, type FirstLookMessage } from './first-look.js';
 import { madeUpBeside, NO_NAME_RE, oneLine, sendable } from './summaries.js';
 import type { PreparedTurnChat, TurnAnswer, TurnAnswerEntry, TurnInputMessage, TurnQuestionBatch } from './turn-question.js';
 
@@ -11,7 +11,7 @@ export interface CheckedTurnReading {
   chatId: string;
   /** Hash of the messages that were read. */
   state: string;
-  /** Final verdict after code checks (`unsure` and unread voice notes count as waiting). */
+  /** Final verdict after code checks. */
   waits: boolean;
   /** Original raw model verdict before code overrides. */
   rawWaits: TurnAnswerEntry['waits'];
@@ -23,12 +23,16 @@ export interface CheckedTurnReading {
   sinceItemId: string | null;
   /** Timestamp of the `since` message. */
   sinceAt: string | null;
+  /** Validated future YYYY-MM-DD day when the person put off a request to a named time, else null. */
+  untilDay: string | null;
+  /** Validated author names in this chat that the plan recognized as the person under another spelling. */
+  youAuthors: string[];
   /** Checked plain-English sentence of what they want (<= 160 chars, passes `madeUpBeside`, empty if failed or not waiting). */
   wants: string;
   /** Checked plain-English reason nobody waits (<= 160 chars, passes `madeUpBeside`, empty if failed or waiting). */
   why: string;
   /** Code guard that modified the raw model answer, if any. */
-  override: 'own_reaction' | 'voice_note' | 'unsure' | 'no_inbound' | null;
+  override: 'own_reaction' | 'voice_note' | 'unsure' | 'unparsed' | 'no_inbound' | null;
   /** Whether the model's `wants` or `why` text failed safety checks and was discarded. */
   droppedSentence: boolean;
 }
@@ -37,16 +41,52 @@ const PHOTO_RE = /^\[(?:photo|image|picture)(?:\s+omitted)?\](?:\s|$)/i;
 const VIDEO_RE = /^\[(?:video)(?:\s+omitted)?\](?:\s|$)/i;
 const DOC_RE = /^\[(?:document|file|attachment)(?:\s+omitted)?\](?:\s|$)/i;
 
-function safeSpeaker(chat: PreparedTurnChat, message: FirstLookMessage | undefined): string {
+const foldName = (name: string) => name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** Whether a display name might be the person themself (used only so an `unsure` sentence never names the person). */
+function looksLikeSelfLabel(label: string, knownOwnNames: readonly string[], youAuthors: ReadonlySet<string>): boolean {
+  if (!label) return false;
+  if (youAuthors.has(label)) return true;
+  const folded = foldName(label);
+  if (!folded) return false;
+  for (const author of youAuthors) {
+    if (foldName(author) === folded) return true;
+  }
+  const words = folded.split(' ');
+  for (const own of knownOwnNames) {
+    const fOwn = foldName(own);
+    if (!fOwn) continue;
+    if (folded === fOwn) return true;
+    const ownWords = fOwn.split(' ');
+    // Never name "Mia Fernanda Costa" in an unsure sentence when Dusk knows the person as "Mia" or "Mia Costa".
+    if (ownWords.length === 1 && fOwn.length >= 2 && (words[0] === fOwn || folded.startsWith(`${fOwn} `))) return true;
+    if (ownWords.length >= 2 && ownWords.every((w) => words.includes(w))) return true;
+  }
+  return false;
+}
+
+function safeSpeaker(
+  chat: PreparedTurnChat,
+  message: FirstLookMessage | undefined,
+  youAuthors: ReadonlySet<string>
+): string {
   const fromSender = message && !message.isOperator ? sendable(commsDisplayName(message.sender)).trim() : '';
-  if (fromSender && !NO_NAME_RE.test(fromSender)) return fromSender;
-  if (!chat.isGroup && chat.safeContact) return chat.safeContact;
+  if (fromSender && !NO_NAME_RE.test(fromSender) && !looksLikeSelfLabel(fromSender, chat.knownOwnNames, youAuthors)) {
+    return fromSender;
+  }
+  if (!chat.isGroup && chat.safeContact && !looksLikeSelfLabel(chat.safeContact, chat.knownOwnNames, youAuthors)) {
+    return chat.safeContact;
+  }
   return 'They';
 }
 
-/** Code-generated plain sentence when the plan is unsure or a voice note prevents clearing. */
-export function unsureWordsFor(chat: PreparedTurnChat, message: FirstLookMessage | undefined): string {
-  const who = safeSpeaker(chat, message);
+/** Code-generated plain sentence when the plan is unsure or a voice note prevents clearing. Never names the person. */
+export function unsureWordsFor(
+  chat: PreparedTurnChat,
+  message: FirstLookMessage | undefined,
+  youAuthors: ReadonlySet<string> = new Set()
+): string {
+  const who = safeSpeaker(chat, message, youAuthors);
   const text = (message?.text ?? '').trim();
   if (isVoiceNoteText(text)) return `${who} sent a voice note.`;
   if (PHOTO_RE.test(text)) return `${who} sent a photo.`;
@@ -67,35 +107,46 @@ function checkedSentence(raw: string, isMadeUp: (text: string) => boolean): { te
   return { text: clean, dropped: false };
 }
 
+/** Validates a YYYY-MM-DD future day (real calendar date, strictly after `todayYmd`, within 366 days). */
+export function validUntilDay(raw: string | undefined, todayYmd: string): string | null {
+  const day = (raw ?? '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) return null;
+  const [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const parsed = new Date(Date.UTC(y, m - 1, d));
+  if (parsed.getUTCFullYear() !== y || parsed.getUTCMonth() + 1 !== m || parsed.getUTCDate() !== d) return null;
+  if (day <= todayYmd) return null;
+  const todayMs = Date.parse(`${todayYmd}T00:00:00Z`);
+  if (Number.isFinite(todayMs) && parsed.getTime() - todayMs > 366 * 86_400_000) return null;
+  return day;
+}
+
 function findFirstOpenAfter(
   chat: PreparedTurnChat,
   afterIndex: number,
+  isSelf: (idx: number) => boolean,
   preferVoiceNote: boolean
 ): { index: number; message: TurnInputMessage } | null {
-  const dealtAt = dealtWithUpTo(chat.messages);
+  const effectiveMessages = chat.messages.map((m, idx) => (isSelf(idx) ? { ...m, isOperator: true } : m));
+  const dealtAt = dealtWithUpTo(effectiveMessages);
+  const eligible = (idx: number) => !isSelf(idx) && !hasOwnReaction(chat.messages[idx]);
   if (preferVoiceNote) {
     for (let i = Math.max(dealtAt, afterIndex) + 1; i < chat.messages.length; i += 1) {
-      const m = chat.messages[i];
-      if (!m.isOperator && isVoiceNoteText(m.text)) return { index: i, message: m };
+      if (eligible(i) && isVoiceNoteText(chat.messages[i].text)) return { index: i, message: chat.messages[i] };
     }
   }
-  // Prefer the first message that the first look marked open (after the last own reaction).
   if (chat.firstLookOpenIds.length > 0) {
     const openSet = new Set(chat.firstLookOpenIds);
     for (let i = afterIndex + 1; i < chat.messages.length; i += 1) {
       const m = chat.messages[i];
-      if (!m.isOperator && m.id && openSet.has(m.id)) return { index: i, message: m };
+      if (eligible(i) && m.id && openSet.has(m.id)) return { index: i, message: m };
     }
   }
-  // Next prefer the first non-operator message after dealtWithUpTo.
   for (let i = Math.max(dealtAt, afterIndex) + 1; i < chat.messages.length; i += 1) {
-    const m = chat.messages[i];
-    if (!m.isOperator) return { index: i, message: m };
+    if (eligible(i)) return { index: i, message: chat.messages[i] };
   }
-  // Finally (e.g. plan put a chat back after an off-topic own reply), take the newest non-operator message after last own reaction.
-  for (let i = chat.messages.length - 1; i > afterIndex; i -= 1) {
-    const m = chat.messages[i];
-    if (!m.isOperator) return { index: i, message: m };
+  for (let i = chat.messages.length - 1; i >= 0; i -= 1) {
+    if (eligible(i)) return { index: i, message: chat.messages[i] };
   }
   return null;
 }
@@ -103,13 +154,28 @@ function findFirstOpenAfter(
 /**
  * Checks a single chat entry against all code invariants.
  */
-export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEntry): CheckedTurnReading {
-  const reactAt = lastOwnReactionIndex(chat.messages);
-  const hasInboundAfterReaction = chat.messages.some((m, idx) => idx > reactAt && !m.isOperator);
+export function checkOneChatReading(
+  chat: PreparedTurnChat,
+  entry: TurnAnswerEntry,
+  todayYmd = new Date().toISOString().slice(0, 10)
+): CheckedTurnReading {
   const isMadeUp = madeUpBeside(chat.sentText);
 
-  // An own reaction settles everything up to it: if nothing from others came after it, the plan never takes it back.
-  if (reactAt >= 0 && !hasInboundAfterReaction) {
+  // Validate `youAuthors`: accept only exact non-operator author names that actually appear in this chat.
+  const nonOpSafeNames = new Set(
+    chat.senderSafeNames.filter((name, idx) => Boolean(name) && !chat.messages[idx].isOperator)
+  );
+  const youAuthors = [...new Set((entry.youAuthors ?? []).map((n) => n.trim()).filter((n) => nonOpSafeNames.has(n)))];
+  const youAuthorSet = new Set(youAuthors);
+  const isSelf = (idx: number) => chat.messages[idx].isOperator || youAuthorSet.has(chat.senderSafeNames[idx]);
+  const effectiveMessages = chat.messages.map((m, idx) => (isSelf(idx) ? { ...m, isOperator: true } : m));
+
+  const reactAt = lastOwnReactionIndex(effectiveMessages);
+  const hasAnyUnreactedInbound = effectiveMessages.some((m) => !m.isOperator && !hasOwnReaction(m));
+  const untilDay = entry.waits === 'no' ? validUntilDay(entry.until, todayYmd) : null;
+
+  // An unparsed note row (no real message from a person) may be cleared, never put onto the waiting list.
+  if (chat.firstLookReason === 'unparsed' && !chat.firstLookWaits) {
     const whyCheck = checkedSentence(entry.why, isMadeUp);
     return {
       chatId: chat.id,
@@ -120,6 +186,29 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
       sinceId: null,
       sinceItemId: null,
       sinceAt: null,
+      untilDay: null,
+      youAuthors,
+      wants: '',
+      why: entry.waits === 'no' ? whyCheck.text : '',
+      override: entry.waits === 'no' ? null : 'unparsed',
+      droppedSentence: entry.waits === 'no' ? whyCheck.dropped : false,
+    };
+  }
+
+  // Every inbound message is already answered by an own reaction: the plan never takes an own reaction back.
+  if (reactAt >= 0 && !hasAnyUnreactedInbound) {
+    const whyCheck = checkedSentence(entry.why, isMadeUp);
+    return {
+      chatId: chat.id,
+      state: chat.state,
+      waits: false,
+      rawWaits: entry.waits,
+      sinceNumber: null,
+      sinceId: null,
+      sinceItemId: null,
+      sinceAt: null,
+      untilDay,
+      youAuthors,
       wants: '',
       why: entry.waits === 'no' ? whyCheck.text : '',
       override: entry.waits === 'no' ? null : 'own_reaction',
@@ -127,8 +216,8 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
     };
   }
 
-  // Nobody else wrote at all (operator-only chat).
-  if (!hasInboundAfterReaction) {
+  // Nobody else wrote at all (operator-only chat, including messages recognized via `youAuthors`).
+  if (!hasAnyUnreactedInbound) {
     const whyCheck = checkedSentence(entry.why, isMadeUp);
     return {
       chatId: chat.id,
@@ -139,6 +228,8 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
       sinceId: null,
       sinceItemId: null,
       sinceAt: null,
+      untilDay,
+      youAuthors,
       wants: '',
       why: entry.waits === 'no' ? whyCheck.text : '',
       override: entry.waits === 'no' ? null : 'no_inbound',
@@ -147,7 +238,7 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
   }
 
   // A voice note of theirs after dealtWithUpTo is never a "no".
-  const unreadVoice = hasUnreadVoiceNote(chat.messages);
+  const unreadVoice = hasUnreadVoiceNote(effectiveMessages);
   if (entry.waits === 'no' && !unreadVoice) {
     const whyCheck = checkedSentence(entry.why, isMadeUp);
     return {
@@ -159,6 +250,8 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
       sinceId: null,
       sinceItemId: null,
       sinceAt: null,
+      untilDay,
+      youAuthors,
       wants: '',
       why: whyCheck.text,
       override: null,
@@ -169,27 +262,13 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
   const forcedByVoice = entry.waits === 'no' && unreadVoice;
   const isUnsure = entry.waits === 'unsure';
 
-  // Validate `since`: must be a message of somebody else strictly after `reactAt`.
-  let chosenIndex = -1;
-  let chosenMessage: TurnInputMessage | undefined;
-  if (!forcedByVoice && entry.since !== null && entry.since >= 1 && entry.since <= chat.messages.length) {
-    const idx = entry.since - 1;
-    const candidate = chat.messages[idx];
-    if (!candidate.isOperator && idx > reactAt) {
-      chosenIndex = idx;
-      chosenMessage = candidate;
-    }
-  }
-  if (!chosenMessage) {
-    const fallback = findFirstOpenAfter(chat, reactAt, forcedByVoice || isUnsure);
-    if (fallback) {
-      chosenIndex = fallback.index;
-      chosenMessage = fallback.message;
-    }
-  }
-
   // `unsure` never changes what the first look says: it keeps what waits, and puts nothing back.
-  if (isUnsure && !chat.firstLookWaits) {
+  // Re-evaluate `dealtWithUpTo` after applying `youAuthors` so an own message under another spelling
+  // settles prior messages (while an internal comment still does not settle external messages).
+  const effectiveDealt = dealtWithUpTo(effectiveMessages);
+  const hasOpenAfterEffectiveDealt = effectiveMessages.some((m, idx) => idx > effectiveDealt && !m.isOperator && !hasOwnReaction(m));
+  const effectiveFirstLookWaits = chat.firstLookWaits && hasOpenAfterEffectiveDealt;
+  if (isUnsure && !effectiveFirstLookWaits) {
     return {
       chatId: chat.id,
       state: chat.state,
@@ -199,6 +278,8 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
       sinceId: null,
       sinceItemId: null,
       sinceAt: null,
+      untilDay: null,
+      youAuthors,
       wants: '',
       why: '',
       override: 'unsure',
@@ -206,7 +287,25 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
     };
   }
 
-  // For `unsure` (on a chat the first look already marks waiting) or voice-note override, code writes the sentence.
+  // Validate `since`: must be a message of somebody else (not in `youAuthors`, not answered by an own reaction).
+  let chosenIndex = -1;
+  let chosenMessage: TurnInputMessage | undefined;
+  if (!forcedByVoice && entry.since !== null && entry.since >= 1 && entry.since <= chat.messages.length) {
+    const idx = entry.since - 1;
+    if (!isSelf(idx) && !hasOwnReaction(chat.messages[idx])) {
+      chosenIndex = idx;
+      chosenMessage = chat.messages[idx];
+    }
+  }
+  if (!chosenMessage) {
+    const fallback = findFirstOpenAfter(chat, effectiveDealt, isSelf, forcedByVoice || isUnsure);
+    if (fallback) {
+      chosenIndex = fallback.index;
+      chosenMessage = fallback.message;
+    }
+  }
+
+  // For `unsure` (on a waiting chat) or voice-note override, code writes the sentence (never naming the person).
   if (forcedByVoice || isUnsure) {
     return {
       chatId: chat.id,
@@ -217,7 +316,9 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
       sinceId: chosenMessage?.id ? chosenMessage.id : null,
       sinceItemId: chosenMessage?.itemId ?? null,
       sinceAt: chosenMessage?.sentAt ?? null,
-      wants: unsureWordsFor(chat, chosenMessage),
+      untilDay: null,
+      youAuthors,
+      wants: unsureWordsFor(chat, chosenMessage, youAuthorSet),
       why: '',
       override: forcedByVoice ? 'voice_note' : 'unsure',
       droppedSentence: false,
@@ -234,6 +335,8 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
     sinceId: chosenMessage?.id ? chosenMessage.id : null,
     sinceItemId: chosenMessage?.itemId ?? null,
     sinceAt: chosenMessage?.sentAt ?? null,
+    untilDay: null,
+    youAuthors,
     wants: wantsCheck.text,
     why: '',
     override: null,
@@ -255,7 +358,7 @@ export function checkTurnAnswer(batch: TurnQuestionBatch, answer: TurnAnswer): M
     if (counts.get(entry.id) !== 1) continue;
     const chat = batch.byPromptId.get(entry.id);
     if (!chat) continue;
-    results.set(chat.id, checkOneChatReading(chat, entry));
+    results.set(chat.id, checkOneChatReading(chat, entry, batch.todayYmd));
   }
   return results;
 }

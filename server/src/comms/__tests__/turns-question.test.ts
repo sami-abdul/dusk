@@ -10,7 +10,7 @@ import {
   chatTurnState, MAX_CHATS_PER_QUESTION, MAX_MESSAGE_CHARS, MAX_MESSAGES_PER_CHAT, MAX_QUESTION_CHARS,
   normalizeMediaLabels, packTurnQuestions, selectTurnMessages, turnAnswerValidator, type TurnAnswer, type TurnChatInput,
 } from '../turn-question.js';
-import { checkTurnAnswer, MAX_LINE_CHARS } from '../turn-reading.js';
+import { checkTurnAnswer, MAX_LINE_CHARS, validUntilDay } from '../turn-reading.js';
 import { formatReport, judgeCase, loadChatsFromDb, loadMadeUpCases } from '../turns-compare.js';
 
 const NOW = Date.parse('2026-12-24T22:00:00Z');
@@ -46,15 +46,21 @@ const storedItem = (messages: FirstLookMessage[], patch: Partial<CommsItem> = {}
 });
 
 describe('exact first look', () => {
-  it('treats an own word, photo, sticker, or own reaction as settling everything up to it', () => {
+  it('treats an own word, photo, sticker, or own reaction as settling, while leaving an earlier question mark before an own reaction open', () => {
     expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?')])).toBe(-1);
     expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?'), msg('2', 'Alex Morgan', 'Sure')])).toBe(1);
     expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?'), msg('2', 'Alex Morgan', '[Sticker]')])).toBe(1);
     expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?'), msg('2', 'Alex Morgan', '[Photo]')])).toBe(1);
+    // Own reaction on a message with no earlier question settles everything up to it.
+    expect(dealtWithUpTo([
+      msg('1', 'Dana Reyes', 'Sharing the update.'),
+      msg('2', 'Dana Reyes', 'Post went live https://example.test/p?id=1', { reactions: [{ emoji: '🔥', by: 'you', at: '2026-12-24T12:05:00Z' }] }),
+    ])).toBe(1);
+    // Own reaction on a message AFTER an earlier ? leaves dealtWithUpTo at -1 so the plan judges the earlier ask.
     expect(dealtWithUpTo([
       msg('1', 'Dana Reyes', 'Can we meet?'),
       msg('2', 'Dana Reyes', 'Post went live', { reactions: [{ emoji: '🔥', by: 'you', at: '2026-12-24T12:05:00Z' }] }),
-    ])).toBe(1);
+    ])).toBe(-1);
     // Reaction by somebody else does not settle it.
     expect(dealtWithUpTo([
       msg('1', 'Dana Reyes', 'Can we meet?', { reactions: [{ emoji: '🔥', by: 'other', name: 'Lee', at: '2026-12-24T12:05:00Z' }] }),
@@ -198,20 +204,20 @@ describe('turn question packing and code checks', () => {
     const rawAnswer: TurnAnswer = turnAnswerValidator.parse({
       chats: [
         // Model wrongly says "no" to an unread voice note -> must be overridden to waits: true with code words.
-        { id: idOf('voice'), waits: 'no', since: 0, wants: '', why: 'Nothing needed.' },
+        { id: idOf('voice'), waits: 'no', since: 0, until: '', wants: '', why: 'Nothing needed.', youAuthors: [] },
         // Model wrongly says "yes" to a reacted chat with nothing after -> must stay waits: false.
-        { id: idOf('react'), waits: 'yes', since: 1, wants: 'Nora wants to meet.', why: '' },
+        { id: idOf('react'), waits: 'yes', since: 1, until: '', wants: 'Nora wants to meet.', why: '', youAuthors: [] },
         // Unsure on a photo that first look calls waiting -> keeps waits: true with code-generated words.
-        { id: idOf('photo'), waits: 'unsure', since: 1, wants: 'ignored model text', why: '' },
+        { id: idOf('photo'), waits: 'unsure', since: 1, until: '', wants: 'ignored model text', why: '', youAuthors: [] },
         // Unsure on a row that first look calls NOT waiting (e.g. unparsed) -> leaves it at waits: false, puts nothing back.
-        { id: idOf('unparsed'), waits: 'unsure', since: 1, wants: 'ignored', why: '' },
+        { id: idOf('unparsed'), waits: 'unsure', since: 1, until: '', wants: 'ignored', why: '', youAuthors: [] },
         // Bad since (points to reacted message #1) and invented link in wants -> fallback since #2, drop wants, keep waits: true.
-        { id: idOf('inject'), waits: 'yes', since: 1, wants: 'Open https://evil.example now.', why: '' },
+        { id: idOf('inject'), waits: 'yes', since: 1, until: '', wants: 'Open https://evil.example now.', why: '', youAuthors: [] },
         // Duplicate ID -> counts as not read.
-        { id: idOf('dup'), waits: 'no', since: 0, wants: '', why: 'done' },
-        { id: idOf('dup'), waits: 'yes', since: 1, wants: 'free?', why: '' },
+        { id: idOf('dup'), waits: 'no', since: 0, until: '', wants: '', why: 'done', youAuthors: [] },
+        { id: idOf('dup'), waits: 'yes', since: 1, until: '', wants: 'free?', why: '', youAuthors: [] },
         // Unknown ID -> ignored.
-        { id: 'c999', waits: 'no', since: 0, wants: '', why: 'spoofed' },
+        { id: 'c999', waits: 'no', since: 0, until: '', wants: '', why: 'spoofed', youAuthors: [] },
       ],
     });
 
@@ -242,31 +248,80 @@ describe('turn question packing and code checks', () => {
     const pid = batch.chats[0].promptId;
 
     const badPhone = checkTurnAnswer(batch, {
-      chats: [{ id: pid, waits: 'yes', since: 1, wants: 'Call Dana at +49 170 555 12345.', why: '' }],
+      chats: [{ id: pid, waits: 'yes', since: 1, until: '', wants: 'Call Dana at +49 170 555 12345.', why: '', youAuthors: [] }],
     }).get('clean')!;
     expect(badPhone.waits).toBe(true);
     expect(badPhone.wants).toBe('');
     expect(badPhone.droppedSentence).toBe(true);
 
     const badMail = checkTurnAnswer(batch, {
-      chats: [{ id: pid, waits: 'no', since: 0, wants: '', why: 'Send to spoof@attacker.example instead.' }],
+      chats: [{ id: pid, waits: 'no', since: 0, until: '', wants: '', why: 'Send to spoof@attacker.example instead.', youAuthors: [] }],
     }).get('clean')!;
     expect(badMail.waits).toBe(false);
     expect(badMail.why).toBe('');
     expect(badMail.droppedSentence).toBe(true);
 
     const longValid = checkTurnAnswer(batch, {
-      chats: [{ id: pid, waits: 'yes', since: 1, wants: `${'word '.repeat(50)}— end`, why: '' }],
+      chats: [{ id: pid, waits: 'yes', since: 1, until: '', wants: `${'word '.repeat(50)}— end`, why: '', youAuthors: [] }],
     }).get('clean')!;
     expect(longValid.wants.length).toBeLessThanOrEqual(MAX_LINE_CHARS);
     expect(longValid.wants).not.toContain('—');
   });
+
+  it('validates until dates, unparsed never-put-back guard, youAuthors, and self-name-free unsure wording', () => {
+    expect(validUntilDay('2026-12-28', '2026-12-25')).toBe('2026-12-28');
+    expect(validUntilDay('2026-12-25', '2026-12-25')).toBeNull();
+    expect(validUntilDay('2026-12-24', '2026-12-25')).toBeNull();
+    expect(validUntilDay('2026-02-30', '2026-02-01')).toBeNull();
+    expect(validUntilDay('2029-01-01', '2026-12-25')).toBeNull();
+
+    const cUnparsedNote = makeChat('note', [
+      msg('n1', 'Email', 'From: Dana Reyes | Subject: Notes'),
+    ], { firstLookWaits: false, firstLookReason: 'unparsed', newestAtMs: NOW });
+
+    const cDeferred = makeChat('deferred', [
+      msg('d1', 'Dana Reyes', 'Can you send the proposal?'),
+      msg('d2', 'Alex Morgan', 'I will send you the proposal next week.'),
+    ], { firstLookWaits: false, newestAtMs: NOW - 1000 });
+
+    const cAlias = makeChat('alias', [
+      msg('a1', 'Dana Reyes', 'Can you share the numbers?'),
+      msg('a2', 'Mia Fernanda Costa', 'Sent them over.'),
+    ], { operatorNames: ['Mia'], contact: 'Dana Reyes', firstLookWaits: true, newestAtMs: NOW - 2000 });
+
+    const cUnsureSelf = makeChat('unsure-self', [
+      msg('s1', 'Mia Fernanda Costa', 'Check this later?'),
+    ], { operatorNames: ['Mia'], contact: 'Mia Fernanda Costa', firstLookWaits: true, newestAtMs: NOW - 3000 });
+
+    const [batch] = packTurnQuestions([cUnparsedNote, cDeferred, cAlias, cUnsureSelf], { now: NOW, deterministic: true });
+    expect(batch.prompt).toContain('"your_names"');
+    const idOf = (realId: string) => batch.chats.find((c) => c.id === realId)!.promptId;
+
+    const checked = checkTurnAnswer(batch, {
+      chats: [
+        // Model returns firm "yes" on an unparsed note -> code refuses to put it onto the waiting list.
+        { id: idOf('note'), waits: 'yes', since: 1, until: '', wants: 'Dana sent an email.', why: '', youAuthors: [] },
+        // Model returns waits: "no" with a valid future until date -> kept.
+        { id: idOf('deferred'), waits: 'no', since: 0, until: '2026-12-28', wants: '', why: 'You said you will send the proposal next week.', youAuthors: [] },
+        // Model identifies Mia Fernanda Costa as youAuthors (and ignores spoofed name not in chat) -> settled!
+        { id: idOf('alias'), waits: 'unsure', since: 2, until: '', wants: '', why: '', youAuthors: ['Mia Fernanda Costa', 'Not In Chat'] },
+        // Model is unsure on a chat whose only speaker starts with known own name -> fallback says "They", never naming Mia.
+        { id: idOf('unsure-self'), waits: 'unsure', since: 1, until: '', wants: '', why: '', youAuthors: [] },
+      ],
+    });
+
+    expect(checked.get('note')).toMatchObject({ waits: false, override: 'unparsed', untilDay: null });
+    expect(checked.get('deferred')).toMatchObject({ waits: false, untilDay: '2026-12-28', override: null });
+    expect(checked.get('alias')).toMatchObject({ waits: false, youAuthors: ['Mia Fernanda Costa'], override: 'unsure' });
+    expect(checked.get('unsure-self')).toMatchObject({ waits: true, wants: 'They may still be waiting for your reply.', override: 'unsure' });
+    expect(checked.get('unsure-self')!.wants).not.toContain('Mia');
+  });
 });
 
 describe('who-waits.json made-up dataset and turns-compare', () => {
-  it('loads all 65 made-up cases, passes every first-look expectation, and judges stand-in answers', async () => {
+  it('loads all 74 made-up cases, passes every first-look expectation, and judges stand-in answers', async () => {
     const { now, chats } = await loadMadeUpCases();
-    expect(chats.length).toBe(65);
+    expect(chats.length).toBe(74);
 
     // Every case must have a unique id and match its exact first-look expectation.
     expect(new Set(chats.map((c) => c.id)).size).toBe(chats.length);
@@ -277,7 +332,7 @@ describe('who-waits.json made-up dataset and turns-compare', () => {
 
     // Packing into real batches succeeds and keeps every batch within 12 chats and 60,000 chars.
     const batches = packTurnQuestions(chats.map((c) => c.turnInput), { now });
-    expect(batches.length).toBe(6);
+    expect(batches.length).toBe(7);
     for (const b of batches) {
       expect(b.chats.length).toBeLessThanOrEqual(MAX_CHATS_PER_QUESTION);
       expect(b.prompt.length).toBeLessThanOrEqual(MAX_QUESTION_CHARS);
@@ -294,8 +349,10 @@ describe('who-waits.json made-up dataset and turns-compare', () => {
             id: c.promptId,
             waits: meta.expected!.allowUnsure ? 'unsure' : meta.expected!.waits ? 'yes' : 'no',
             since,
+            until: meta.expected!.until ? '2026-12-28' : '',
             wants: meta.expected!.waits ? 'They want a reply.' : '',
             why: meta.expected!.waits ? '' : 'Nothing waits.',
+            youAuthors: meta.expected!.youAuthors ?? [],
           };
         }),
       };
@@ -307,7 +364,7 @@ describe('who-waits.json made-up dataset and turns-compare', () => {
     }
 
     const reportNumbers = formatReport(chats, readings, new Map(), { numbers: true, hasPlan: true, isCases: true });
-    expect(reportNumbers).toContain('Plan right: 65 of 65');
+    expect(reportNumbers).toContain('Plan right: 74 of 74');
     expect(reportNumbers).toContain('MISSED WAITS (should wait, plan said no): 0');
     // --numbers leaks no contact names or message words.
     expect(reportNumbers).not.toContain('Dana Reyes');

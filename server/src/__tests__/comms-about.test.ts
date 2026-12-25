@@ -134,11 +134,16 @@ describe('where things stand with a person', () => {
     });
   });
 
-  it('lists only what is still open when they asked two things and one was answered', () => {
-    const item = chat('Dana Reyes', ['Can you send the invoice? And when do we launch?', '> The invoice is attached.']);
-    expect(about(item)).toMatchObject({
-      status: { line: 'They asked: “And when do we launch?” You wrote since, but this is still open.' },
-      waitingOnYou: [{ text: 'And when do we launch?', messageId: item.messages![0].id }],
+  it('splits two questions in one unanswered message and clears them in first look once you write back', () => {
+    const open = chat('Dana Reyes', ['Can you send the invoice? And when do we launch?']);
+    expect(about(open).waitingOnYou.map((p) => p.text)).toEqual([
+      'Can you send the invoice?',
+      'And when do we launch?',
+    ]);
+    const replied = chat('Ida Holm', ['Can you send the invoice? And when do we launch?', '> The invoice is attached.']);
+    expect(about(replied)).toMatchObject({
+      status: { line: 'You wrote last. They have not answered.', tone: 'calm' },
+      waitingOnYou: [],
     });
   });
 

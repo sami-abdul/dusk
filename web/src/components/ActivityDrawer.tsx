@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCheck,
@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils';
 
 function iconForAction(action: string) {
   if (action === 'start_workstream') return Plus;
+  if (action === 'comms_turn_cleared') return Sparkles;
   if (action.startsWith('signed_')) return Smartphone;
   if (/reply|revision|decide|respond/.test(action)) return Send;
   if (action.includes('default')) return Sparkles;
@@ -46,20 +47,47 @@ export function ActivityDrawer({
   snapshot,
   onSelectCard,
   onSelectComms,
+  onUndoComms,
 }: {
   open: boolean;
   onClose: () => void;
   snapshot: Pick<DashboardSnapshot, 'recentAudit' | 'cards' | 'comms'>;
   onSelectCard: (cardId: string) => void;
   onSelectComms: (commsId: string) => void;
+  onUndoComms?: (commsId: string) => void | Promise<void>;
 }) {
   const entries = snapshot.recentAudit;
+  const [undoingIds, setUndoingIds] = useState<ReadonlySet<string>>(() => new Set());
   /** What shows the target of an entry, or null when that is gone. An entry about several cards names the first alone. */
   const opens = ({ action, targetType, targetId }: AuditEntry) => {
     const isTarget = ({ id }: { id: string }) => id === targetId;
     if (targetType === 'card' && !action.startsWith('batch_') && snapshot.cards.some(isTarget)) return onSelectCard;
     if (targetType === 'comms' && snapshot.comms.some(isTarget)) return onSelectComms;
     return null;
+  };
+  const seenUndoTargets = new Set<string>();
+  const canUndoEntry = (entry: AuditEntry): boolean => {
+    if (!onUndoComms || entry.action !== 'comms_turn_cleared' || entry.targetType !== 'comms') return false;
+    if (seenUndoTargets.has(entry.targetId)) return false;
+    const item = snapshot.comms.find((c) => c.id === entry.targetId);
+    if (!item || item.direction !== 'inbound' || item.state !== 'waiting' || item.waitReason !== 'resolved_by_reconciler') {
+      return false;
+    }
+    seenUndoTargets.add(entry.targetId);
+    return true;
+  };
+  const handleUndo = async (commsId: string) => {
+    if (!onUndoComms || undoingIds.has(commsId)) return;
+    setUndoingIds((prev) => new Set(prev).add(commsId));
+    try {
+      await onUndoComms(commsId);
+    } finally {
+      setUndoingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(commsId);
+        return next;
+      });
+    }
   };
   const drawerRef = useRef<HTMLElement>(null);
   useFocusTrap(open, drawerRef);
@@ -125,38 +153,56 @@ export function ActivityDrawer({
                     const Icon = iconForAction(entry.action);
                     const more = moreAbout(entry);
                     const select = opens(entry);
+                    const showUndo = canUndoEntry(entry);
+                    const undoing = undoingIds.has(entry.targetId);
                     const Row = select ? 'button' : 'div';
                     return (
-                      <Row
-                        key={entry.id}
-                        {...(select && {
-                          type: 'button' as const,
-                          onClick: () => {
-                            onClose();
-                            select(entry.targetId);
-                          },
-                        })}
-                        className={cn(
-                          'flex w-full items-start gap-3 px-4 py-3 text-left',
-                          select && 'cursor-pointer outline-none transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--brand)]'
-                        )}
-                      >
-                        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--ink-secondary)] shadow-[inset_0_0_0_1px_var(--hairline)]">
-                          <Icon className="size-3.5" aria-hidden />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="line-clamp-2 text-[13px] leading-[18px] font-medium break-words text-[var(--ink)]">
-                            {entry.summary}
-                          </span>
-                          {more && (
-                            <span className="mt-0.5 line-clamp-2 text-xs break-words text-[var(--ink-secondary)]">{more}</span>
+                      <div key={entry.id} className="flex items-stretch">
+                        <Row
+                          {...(select && {
+                            type: 'button' as const,
+                            onClick: () => {
+                              onClose();
+                              select(entry.targetId);
+                            },
+                          })}
+                          className={cn(
+                            'flex min-w-0 flex-1 items-start gap-3 px-4 py-3 text-left',
+                            select && 'cursor-pointer outline-none transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--brand)]'
                           )}
-                          <span className="mt-1 block text-xs tabular-nums text-[var(--ink-tertiary)]">
-                            {formatRelativeTime(entry.createdAt)} · {formatLocalTime(entry.createdAt)}
+                        >
+                          <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-[var(--surface)] text-[var(--ink-secondary)] shadow-[inset_0_0_0_1px_var(--hairline)]">
+                            <Icon className="size-3.5" aria-hidden />
                           </span>
-                        </span>
-                        {select && <ChevronRight className="mt-1.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />}
-                      </Row>
+                          <span className="min-w-0 flex-1">
+                            <span className="line-clamp-2 text-[13px] leading-[18px] font-medium break-words text-[var(--ink)]">
+                              {entry.summary}
+                            </span>
+                            {more && (
+                              <span className="mt-0.5 line-clamp-2 text-xs break-words text-[var(--ink-secondary)]">{more}</span>
+                            )}
+                            <span className="mt-1 block text-xs tabular-nums text-[var(--ink-tertiary)]">
+                              {formatRelativeTime(entry.createdAt)} · {formatLocalTime(entry.createdAt)}
+                            </span>
+                          </span>
+                          {select && !showUndo && <ChevronRight className="mt-1.5 size-4 shrink-0 text-[var(--ink-tertiary)]" aria-hidden />}
+                        </Row>
+                        {showUndo && (
+                          <div className="flex shrink-0 items-center pr-3">
+                            <button
+                              type="button"
+                              data-undo-comms={entry.targetId}
+                              aria-label={`Undo clearing ${entry.summary}`}
+                              disabled={undoing}
+                              onClick={() => void handleUndo(entry.targetId)}
+                              className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
+                            >
+                              <RotateCcw className="size-3" aria-hidden />
+                              {undoing ? 'Undoing…' : 'Undo'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>

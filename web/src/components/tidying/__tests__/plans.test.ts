@@ -52,7 +52,7 @@ describe('what a card stands for', () => {
 
 describe('what the button would agree to', () => {
   it('is the picked plan under the profile it was listed in, only while the list offers exactly that', () => {
-    expect(planOnScreen(plans([codex, claude]), codexPick)).toEqual({ plan: codex, consent: { plan: codexPick, profile: 'env-A', sorting: true } });
+    expect(planOnScreen(plans([codex, claude]), codexPick)).toEqual({ plan: codex, consent: { plan: codexPick, profile: 'env-A', sorting: true, commsTurns: true } });
     expect(planOnScreen(plans([codex, claude]), null)).toBeNull();
     expect(planOnScreen(null, codexPick)).toBeNull();
     expect(planOnScreen(plans([claude]), codexPick)).toBeNull();

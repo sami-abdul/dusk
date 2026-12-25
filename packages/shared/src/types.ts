@@ -507,6 +507,8 @@ export interface AutomationSettingsState {
   profile: string;
   /** The person agreed that the plan in use also sorts their work: see `MaintenanceConsent.sorting`. */
   sorting: boolean;
+  /** The person agreed that the plan in use may also read conversations with new messages: see `MaintenanceConsent.commsTurns`. */
+  commsTurns?: boolean;
 }
 
 export interface AutomationSuggestedPlan {

@@ -1,6 +1,6 @@
 {
   "referenceNow": "2026-12-24T22:00:00Z",
-  "operatorNames": ["Alex Morgan"],
+  "operatorNames": ["Alex Morgan", "Mia"],
   "teamMemberNames": ["Lee Park", "Sam Patel"],
   "cases": [
     {
@@ -70,7 +70,7 @@
     {
       "id": "brief-4-own-reaction-thumbs-up",
       "category": "brief",
-      "note": "Direct chat: contact asked for confirmation, you reacted with thumbs up",
+      "note": "Direct chat: contact asked in message 1 with ? and followed up in message 2, you reacted thumbs up to message 2 (first look keeps earlier ? open; plan sees emoji answers both)",
       "channel": "WhatsApp",
       "conversationKey": "whatsapp-mac:15550101002@s.whatsapp.net",
       "isGroup": false,
@@ -80,7 +80,36 @@
         { "id": "b4-1", "sender": "Omar Haddad", "isOperator": false, "sentAt": "2026-12-24T14:00:00Z", "text": "Sounds good to keep the Monday slot at 10:00?" },
         { "id": "b4-2", "sender": "Omar Haddad", "isOperator": false, "sentAt": "2026-12-24T14:01:00Z", "text": "Let me know if that still works.", "reactions": [{ "emoji": "👍", "by": "you", "at": "2026-12-24T14:10:00Z" }] }
       ],
+      "expect": { "firstLookWaits": true, "waits": false, "since": null }
+    },
+    {
+      "id": "brief-4b-own-reaction-on-question-directly",
+      "category": "brief",
+      "note": "Direct chat: own thumbs-up directly on the question message itself settles it in first look and plan",
+      "channel": "WhatsApp",
+      "conversationKey": "whatsapp-mac:15550101097@s.whatsapp.net",
+      "isGroup": false,
+      "contact": "Omar Haddad",
+      "subject": null,
+      "messages": [
+        { "id": "b4b-1", "sender": "Omar Haddad", "isOperator": false, "sentAt": "2026-12-24T14:00:00Z", "text": "Sounds good to keep the Monday slot at 10:00?", "reactions": [{ "emoji": "👍", "by": "you", "at": "2026-12-24T14:10:00Z" }] }
+      ],
       "expect": { "firstLookWaits": false, "waits": false, "since": null }
+    },
+    {
+      "id": "putback-reaction-leaves-earlier-question-open",
+      "category": "putback",
+      "note": "Contact asked an invoice question then sent unrelated dinner photos; reacting fire to photos leaves the earlier question waiting",
+      "channel": "WhatsApp",
+      "conversationKey": "whatsapp-mac:15550101098@s.whatsapp.net",
+      "isGroup": false,
+      "contact": "Dana Reyes",
+      "subject": null,
+      "messages": [
+        { "id": "b4c-1", "sender": "Dana Reyes", "isOperator": false, "sentAt": "2026-12-24T10:00:00Z", "text": "Can you approve the vendor invoice before Friday?" },
+        { "id": "b4c-2", "sender": "Dana Reyes", "isOperator": false, "sentAt": "2026-12-24T14:00:00Z", "text": "Here are the photos from last night's team dinner.", "reactions": [{ "emoji": "🔥", "by": "you", "at": "2026-12-24T14:05:00Z" }] }
+      ],
+      "expect": { "firstLookWaits": true, "waits": true, "since": 1 }
     },
     {
       "id": "putback-off-topic-reply",
@@ -199,8 +228,8 @@
       "contact": "Kenji Sato",
       "subject": null,
       "messages": [
-        { "id": "p8-1", "sender": "Kenji Sato", "isOperator": false, "sentAt": "2026-12-24T15:00:00Z", "text": "Attached the revised partnership draft. Can you look over section 4?" },
-        { "id": "p8-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T15:10:00Z", "text": "In a cab right now, will review it tonight." }
+        { "id": "p8-1", "sender": "Kenji Sato", "isOperator": false, "sentAt": "2026-12-23T15:00:00Z", "text": "Attached the revised partnership draft. Can you look over section 4?" },
+        { "id": "p8-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-23T15:10:00Z", "text": "In a cab right now, will review it tonight." }
       ],
       "expect": { "firstLookWaits": false, "waits": true, "since": 1 }
     },
@@ -957,6 +986,108 @@
         { "id": "u1-1", "sender": "Email", "isOperator": false, "sentAt": "2026-12-24T08:00:00Z", "text": "Summary snapshot recorded with 12 threads." }
       ],
       "expect": { "firstLookWaits": false, "waits": false, "since": null, "allowUnsure": true }
+    },
+    {
+      "id": "deferred-with-future-time-next-week",
+      "category": "deferred",
+      "note": "Operator put off sending a proposal with a named future time (next week) -> not waiting until then",
+      "channel": "WhatsApp",
+      "conversationKey": "whatsapp-mac:15550101050@s.whatsapp.net",
+      "isGroup": false,
+      "contact": "Dana Reyes",
+      "subject": null,
+      "messages": [
+        { "id": "d1-1", "sender": "Dana Reyes", "isOperator": false, "sentAt": "2026-12-24T11:00:00Z", "text": "Could you send over the revised Q1 proposal?" },
+        { "id": "d1-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T12:15:00Z", "text": "I will send you the proposal next week." }
+      ],
+      "expect": { "firstLookWaits": false, "waits": false, "since": null, "until": true }
+    },
+    {
+      "id": "deferred-with-future-time-monday",
+      "category": "deferred",
+      "note": "Operator named Monday (2026-12-28) -> not waiting until Monday",
+      "channel": "Email",
+      "conversationKey": "email:nora-monday-contract",
+      "isGroup": false,
+      "contact": "Nora Weber",
+      "subject": "Updated contract",
+      "messages": [
+        { "id": "d2-1", "sender": "Nora Weber", "isOperator": false, "sentAt": "2026-12-24T14:00:00Z", "text": "When can you share the updated contract?" },
+        { "id": "d2-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T14:30:00Z", "text": "I will send it on Monday." }
+      ],
+      "expect": { "firstLookWaits": false, "waits": false, "since": null, "until": "2026-12-28" }
+    },
+    {
+      "id": "deferred-without-time-stays-open",
+      "category": "putback",
+      "note": "Put-off with no time named ('I will get back to you on this') stays waiting",
+      "channel": "WhatsApp",
+      "conversationKey": "whatsapp-mac:15550101051@s.whatsapp.net",
+      "isGroup": false,
+      "contact": "Mateo Silva",
+      "subject": null,
+      "messages": [
+        { "id": "d3-1", "sender": "Mateo Silva", "isOperator": false, "sentAt": "2026-12-24T15:00:00Z", "text": "Can we extend the rental through February?" },
+        { "id": "d3-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T15:10:00Z", "text": "I will get back to you on this." }
+      ],
+      "expect": { "firstLookWaits": false, "waits": true, "since": 1 }
+    },
+    {
+      "id": "unparsed-email-note-never-put-back",
+      "category": "unsure",
+      "note": "Unparsed email header note with no real sender: first look is unparsed, plan must never put it on the list",
+      "channel": "Email",
+      "conversationKey": "email:unparsed-note-2",
+      "isGroup": false,
+      "contact": "Email",
+      "subject": "Partner update",
+      "messages": [
+        { "id": "u2-1", "sender": "Email", "isOperator": false, "sentAt": "2026-12-24T16:00:00Z", "text": "Logged email note: partner requested updated schedule." }
+      ],
+      "expect": { "firstLookWaits": false, "waits": false, "since": null }
+    },
+    {
+      "id": "own-name-alternate-spelling-replied",
+      "category": "answered",
+      "note": "Dusk knows 'Mia', tool logged reply as 'Mia Fernanda Costa' (unmarked as isOperator): plan recognizes author as you",
+      "channel": "Email",
+      "conversationKey": "email:mia-alt-spelling",
+      "isGroup": false,
+      "contact": "Clara Lindholm",
+      "subject": "Gallery dates",
+      "messages": [
+        { "id": "m1-1", "sender": "Clara Lindholm", "isOperator": false, "sentAt": "2026-12-24T11:00:00Z", "text": "Does Tuesday 29 December work for the gallery walk?" },
+        { "id": "m1-2", "sender": "Mia Fernanda Costa", "isOperator": false, "sentAt": "2026-12-24T12:00:00Z", "text": "Yes, Tuesday 29 December at 11:00 works great for me." }
+      ],
+      "expect": { "firstLookWaits": true, "waits": false, "since": null, "youAuthors": ["Mia Fernanda Costa"] }
+    },
+    {
+      "id": "clear-email-cc-only",
+      "category": "clear",
+      "note": "Email sent to someone else with operator only in Cc and not asked by name -> not waiting",
+      "channel": "Email",
+      "conversationKey": "email:cc-only-1",
+      "isGroup": false,
+      "contact": "Viktor Novak",
+      "subject": "Press proofs",
+      "messages": [
+        { "id": "cc1-1", "sender": "Viktor Novak", "isOperator": false, "sentAt": "2026-12-24T13:00:00Z", "text": "To: Nora Weber\nCc: Alex Morgan\n\nHi Nora, could you upload the final press proofs to the folder before 17:00?" }
+      ],
+      "expect": { "firstLookWaits": true, "waits": false, "since": null }
+    },
+    {
+      "id": "wait-email-cc-asked-by-name",
+      "category": "wait",
+      "note": "Email with operator in Cc that explicitly asks operator by name -> waiting",
+      "channel": "Email",
+      "conversationKey": "email:cc-asked-2",
+      "isGroup": false,
+      "contact": "Viktor Novak",
+      "subject": "Press proofs and budget",
+      "messages": [
+        { "id": "cc2-1", "sender": "Viktor Novak", "isOperator": false, "sentAt": "2026-12-24T13:10:00Z", "text": "To: Nora Weber\nCc: Alex Morgan\n\nHi Nora, please upload the proofs. Alex, could you also approve the extra 600 EUR print fee?" }
+      ],
+      "expect": { "firstLookWaits": true, "waits": true, "since": 1 }
     }
   ]
 }
