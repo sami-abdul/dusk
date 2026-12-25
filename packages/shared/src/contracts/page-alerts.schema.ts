@@ -3,7 +3,11 @@
 import { z } from 'zod';
 import { PAGE_SOUNDS, type PageAlert, type PageAlertAnswer } from './page-alerts.js';
 
-export const pageAlertSchema = z.object({ id: z.string(), cardIds: z.array(z.string()) }) satisfies z.ZodType<PageAlert>;
+export const pageAlertSchema = z.object({
+  id: z.string(),
+  cardIds: z.array(z.string()),
+  days: z.record(z.string(), z.string()).optional(),
+}) satisfies z.ZodType<PageAlert>;
 
 export const pageAlertAnswerSchema = z.object({
   id: z.string().min(1).max(100),
