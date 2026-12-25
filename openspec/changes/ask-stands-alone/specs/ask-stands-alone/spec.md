@@ -54,7 +54,7 @@ With one question in view a press on an answer SHALL send it, and its button SHA
 - **AND** the same holds when a button answered that question, on this card or on another device
 
 ### Requirement: A Second Press Where It Cannot Be Taken Back
-An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Two things SHALL count: what a plan says that an answer sets off, and what the rules know by the words of the question, of its default and of the answer. No plan SHALL take away a press that the rules ask for. For the rules a merge can be taken back, unless the question, what it is about or its default names anything live, such as production, a release, a deploy or customers. They SHALL also know what a question asks for behind "Shall I" and "OK to". "Done", and an answer that says no or waits, SHALL go out with one press, unless the plan says that it sets something off. The strip SHALL say why it asks, and so SHALL the row that sends while the list of questions is folded.
+An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Two things SHALL count: what a plan says that an answer sets off, and what the rules know by the words of the question, of its default and of the answer. No plan SHALL take away a press that the rules ask for. For the rules a merge can be taken back, unless the question, what it is about or its default names anything live, such as production, a release, a deploy or customers. They SHALL also know what a question asks for behind "Shall I" and "OK to". Whatever the rules know of the question, three answers that were read SHALL go out with one press unless the plan says that they set something off: the report that a text was sent, a bare "Done", and a bare "No" where the question holds nothing back. For "Done" the rules SHALL judge what the agent does after the step of the person. The strip SHALL say why it asks, and so SHALL the row that sends while the list of questions is folded.
 
 #### Scenario: Texts go live
 - **WHEN** the person presses "Accept all" for texts that customers will see
@@ -71,6 +71,15 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 #### Scenario: It goes live by itself
 - **WHEN** no plan has read "Merge PR 41 into main? The site deploys from there by itself." or "Shall I publish the page?", and the default is to do it
 - **THEN** a press on "Approve default" opens the strip
+
+#### Scenario: An answer that only points
+- **WHEN** an agent writes "Option A: archive the old backups. Option B: delete the old backups. Reply "use option A" or "use option B"." and a plan calls both harmless
+- **THEN** a press on "use option B" opens the strip
+
+#### Scenario: Done, and then it goes live
+- **WHEN** an agent writes "Read the page and tell me. Then I publish it.", and the person presses "Done"
+- **THEN** a strip asks once more
+- **AND** after "Publish the page in the store and tell me." the same press sends "Done."
 
 #### Scenario: Back
 - **WHEN** the person presses Back in the strip

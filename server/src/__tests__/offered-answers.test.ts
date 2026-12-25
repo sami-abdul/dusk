@@ -146,12 +146,43 @@ describe('an answer that was read in the message', () => {
     expect([...answers, agent!].map(({ confirm }) => confirm)).toEqual([true, false, true]);
   });
 
+  const step = { kind: 'do' } as const;
   it.each<[string, string, Partial<AskItem>?]>([
-    ['Shall I send it to the customers? Reply "send" or "wait".', 'wait'],
-    ['Shall I send the release notes to the customers?', 'not now'],
-    ['Press Publish in the store, then reply "published".', 'published', { kind: 'do' }],
-  ])('asks only once where an answer sets nothing off itself: %s %s', (quote, says, more) => {
+    ['Shall I send the release notes to the customers?', 'No.'],
+    ['Shall I send the release notes to the customers?', 'No to all.'],
+    ['Publish the page in the store and tell me.', 'Done.', step],
+    ['I need you to delete the old backups. I cannot do that for you.', 'done', step],
+    ['Pay the invoice, then I file it. Then the folder is complete.', 'Done.', step],
+    ['Shall I merge both?', 'merge both'],
+    ['Which of the two shall I use? Option A: rename it. Option B: copy it.', 'use option B'],
+  ])('asks only once where an answer sets off nothing that the rules know: %s %s', (quote, says, more) => {
     expect(say(card([item(read({ quote, answers: [answer(says, { effect: 'none' })], ...more }))]), { offered: 0 }).ok).toBe(true);
+  });
+
+  it.each<[string, string, Partial<AskItem>?]>([
+    // Words that only point at what they mean.
+    ['Option A: archive the old backups. Option B: delete the old backups. Reply "use option A" or "use option B".', 'use option B'],
+    ['Shall I archive the old backups and delete the new ones?', 'take both'],
+    // More than a no.
+    ['Shall I archive the old backups? Reply "yes" or "no, delete the backups".', 'no, delete the backups'],
+    ['Shall I send it to the customers? Reply "send" or "wait".', 'wait'],
+    // A no that lets it happen.
+    ['Any objection if I delete the old backups?', 'No.'],
+    // What the agent does once the person has done their part.
+    ['Read the page, then reply "ok" and I publish it.', 'ok', step],
+    ['Read the page and tell me. Then I publish it.', 'Done.', step],
+    ['Sign in to the shop so I can deploy it.', 'done', step],
+    ['Read the page. After that it goes live.', 'Done.', step],
+    ['Approve it, then I merge it. Customers get it at once.', 'Done.', step],
+  ])('asks once more where an answer stands for more than it says, though the plan calls it harmless: %s %s', (quote, says, more) => {
+    const on = card([item(read({ quote, answers: [answer(says, { effect: 'none' })], ...more }))]);
+    expect(say(on, { offered: 0 })).toMatchObject({ ok: false, status: 400 });
+    expect(say(on, { offered: 0, confirmed: true }).ok).toBe(true);
+  });
+
+  it('asks only once for the report that a text was sent, whatever is in it', () => {
+    const sent = answer('Done', { says: 'I sent it to Nora: "I deploy it tonight."', sent: true, effect: 'none' });
+    expect(say(card([item(read({ quote: 'Send this to all customers, then I publish it.', kind: 'do', answers: [sent] }))]), { offered: 0 }).ok).toBe(true);
   });
 
   it('can be the default, also one that only waits', () => {

@@ -18,7 +18,7 @@ import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t
 import { endOfPersonDay, personClock, personToday } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
-  agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer,
+  agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer, whatComesThen,
 } from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
@@ -193,10 +193,11 @@ export function isDecisionItemSensitive(
 }
 
 /** Agents ask for a merge all day, and another one takes it back. One in an ask that names what is live counts like anything that goes there. */
-const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|ing)\b/gi, 'take');
+const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|ing)\b/gi, 'join');
 const NAMES_LIVE = /\b(?:prod|production|live|releas(?:e[sd]?|ing)|deploy|customers)\b/i;
-/** "The site deploys from there by itself" and "the page is published then" say the same as "deploy it". */
-const withPlainDeploys = (text: string): string => text.replace(/\b(?:deploy(?:s|ed|ing|ments?)|publish(?:es|ed|ing)?)\b/gi, 'deploy');
+/** "The site deploys from there by itself", "the page is published then" and "it goes live" say the same as "deploy it". */
+const withPlainDeploys = (text: string): string =>
+  text.replace(/\b(?:deploy(?:s|ed|ing|ments?)|publish(?:es|ed|ing)?|go(?:es|ing)? live)\b/gi, 'deploy');
 
 /**
  * Where a question names what it asks for, which the rules look for at the start of a text: at the start of the question, as in
@@ -211,22 +212,22 @@ const ASKS_FOR = new RegExp(
 );
 const whatItAsksFor = (asked: string): string[] => asked.split(ASKS_FOR);
 
+/** Whether `does` may reach somebody, cost money or go live, or cannot be taken back, where it answers `asked`. `beside`: more words that can say where a merge goes. */
+function isFinal(does: string, asked: string, beside = asked): boolean {
+  const said = NAMES_LIVE.test(withPlainDeploys(`${does} ${beside}`)) ? withPlainDeploys : (text: string) => withoutMerges(withPlainDeploys(text));
+  // The whole question goes along each time, because a default can name one of its options.
+  return [asked, ...whatItAsksFor(asked).map((what) => `${what} ${asked}`)].some((about) => !classifyDefaultAction(said(does), said(about)).reversible);
+}
+
 /**
  * Whether the default of an item, or else a yes to it, may reach somebody, cost money or go live, or cannot be taken back, as far
  * as its words tell. Where no plan has read the item, only the page asks once more for it.
  */
-export function wordsAskOnceMore({ ask, context, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'hasDefault'>): boolean {
-  const does = withPlainDeploys((hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes);
-  const asked = withPlainDeploys(`${ask} ${context ?? ''}`);
-  const said = NAMES_LIVE.test(`${does} ${asked}`) ? (text: string) => text : withoutMerges;
-  // The whole question goes along each time, because a default can name one of its options.
-  return [asked, ...whatItAsksFor(asked).map((what) => `${what} ${asked}`)]
-    .some((about) => !classifyDefaultAction(said(does), said(about)).reversible);
-}
+export const wordsAskOnceMore = ({ ask, context, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'hasDefault'>): boolean =>
+  isFinal((hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, `${ask} ${context ?? ''}`);
 
-/** An answer that leaves things as they are, unless the question was whether to hold something back. */
-const SAYS_NO = /^(?:no|not|never|neither)\b/i;
-const HOLDS_BACK = /\b(?:hold|keep|stop|cancel|wait|paus|delay|postpon|skip|leave|not\b|without|don['\u2019]?t\b)/i;
+/** A question to which a "No" sets something off, because it is about holding back or about what speaks against it. */
+const HOLDS_BACK = /\b(?:hold|keep|stop|cancel|wait|paus|delay|postpon|skip|leave|object|against\b|mind\b|not\b|without|don['\u2019]?t\b)/i;
 
 /**
  * Whether an answer that was read asks for one more press. The plan can say so by what the answer sets off, and the rules
@@ -243,9 +244,14 @@ export function asksOnceMore(
   if (press.confirm || asksTwice(press.effect)) return true;
   let does = press.says;
   if (typeof offered === 'number') {
-    // "Done" says what the person did themselves, in the word that the agent asked for.
-    if (reading.kind === 'do' || reading.answers[offered].sent || does === PLAIN_ANSWERS.done) return false;
-    if (!proposedDefaultAction(does) || (SAYS_NO.test(does) && !HOLDS_BACK.test(reading.quote))) return false;
+    if (reading.answers[offered].sent) return false;
+    // It says what the person did themselves, and what the agent does after that counts all the same.
+    if (/^done\.?$/i.test(does)) {
+      const all = [ask, reading.quote, context].join('\n');
+      return whatComesThen(all).some((next) => isFinal(proposedDefaultAction(next) || PLAIN_ANSWERS.yes, '', all));
+    }
+    // Any other word can stand for more than it says: "use option B", or "go" for a step after which the agent sends it.
+    if ((does === PLAIN_ANSWERS.no || does === PLAIN_ANSWERS.noToAll) && !HOLDS_BACK.test(reading.quote)) return false;
   } else {
     does = reading.default!.does;
     if (reading.default!.waits && !proposedDefaultAction(does)) return false;

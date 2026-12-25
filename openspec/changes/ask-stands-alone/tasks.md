@@ -54,3 +54,5 @@
 - [x] 8.5 "Send this answer" and Send take the place of a message that was stopped
 - [x] 8.6 An agent's own "not now" does not stand beside "Not now"
 - [x] 8.7 A running recording counts as something in the reply box
+- [x] 8.8 "Use option B", "No, delete them" and "Done" before the agent publishes something ask once more by the rules too
+- [x] 8.9 "Merge both" goes at one press, like "Merge it"

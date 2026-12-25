@@ -43,6 +43,7 @@ it.each([
   ['The page is ready. Tell me if I may delete the old one.', 'Go ahead', true],
   ['All is ready. Send it?', 'Go ahead', true],
   ['Shall I go on? The page is published then.', 'Go on', true],
+  ['Shall I go on? The page goes live then.', 'Go on', true],
   ['Merge PR 41 into main? The site deploys from there by itself.', 'Merge it', true],
   ['Shall I merge it? The customers get it a minute later.', 'Merge it', true],
   ['Shall I take option A or option B? Option A: rename it. Option B: delete all.', 'Option B', true],
@@ -53,6 +54,7 @@ it.each([
   // Another merge takes it back.
   ['Shall I merge it?', '', false],
   ['Shall I merge the pull request?', 'I merge it', false],
+  ['Shall I merge both?', 'Merge both', false],
   ['Rename the folder?', '', false],
   ['Which plan?', 'I wait for you', false],
 ])('knows by its words what no plan has read and cannot be taken back: %s %s', (ask, defaultAction, once) => {
