@@ -102,6 +102,8 @@ export interface ChatBubbleProps {
   /** Draws that name in place of plain words. */
   renderSender?: (name: string, message: ChatMessage) => ReactNode;
   channelIcon?: LucideIcon;
+  /** Off where only one other ever writes: no face beside its messages, and no room for one. */
+  face?: boolean;
   /** Spring in. Off for history that is already there when the thread opens. */
   animateIn?: boolean;
   /** A link led here: a ring shows which message it meant. */
@@ -124,7 +126,7 @@ export interface ChatBubbleProps {
  * with an urgency edge and never folds. A draft is dashed: written, not sent.
  */
 export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function ChatBubble(
-  { message, first, last, showSender = false, renderSender, channelIcon, animateIn = false, marked = false, tone = 'normal', badge, onLoadFull, children, footer },
+  { message, first, last, showSender = false, renderSender, channelIcon, face = true, animateIn = false, marked = false, tone = 'normal', badge, onLoadFull, children, footer },
   ref
 ) {
   const variant = message.variant ?? 'message';
@@ -187,7 +189,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
         reactions.length > 0 && 'mb-2.5'
       )}
     >
-      {!isOut && (last ? <ChatAvatar name={message.sender} icon={channelIcon} /> : <span className="w-6 shrink-0" aria-hidden />)}
+      {!isOut && face && (last ? <ChatAvatar name={message.sender} icon={channelIcon} /> : <span className="w-6 shrink-0" aria-hidden />)}
       <div className={cn('flex min-w-0 flex-col', isAsk ? 'flex-1' : isOut ? 'max-w-[min(100%,640px)] items-end' : 'max-w-[min(calc(100%-32px),680px)] items-start')}>
       <motion.div
         data-chat-bubble

@@ -41,7 +41,10 @@ import { syncUnsentGroups } from '@/components/inbox/unsent';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
+import { MaintenanceButton } from '@/components/maintenance/MaintenanceButton';
+import { MaintenanceChat } from '@/components/maintenance/MaintenanceChat';
 import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton';
+import type { WorkJump } from '@/components/workstreams/useWorkJump';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
@@ -77,7 +80,7 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  addressOf, commsFromLocation, isSettingsPart, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsPart,
+  addressOf, commsFromLocation, isSettingsPart, sectionFromLocation, settingsPlace, viewFromLocation, withoutParams, type CommsPlace, type SettingsPart,
   type SettingsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
@@ -98,6 +101,7 @@ import { HealthStrip } from '@/components/health/HealthStrip';
 import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { resolveFilter, shownGroups } from '@/lib/groups';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
+import { closeChat, openChat, startSaying, useMaintenanceChat } from '@/lib/maintenance-chat';
 import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -109,7 +113,7 @@ import { spring } from '@/lib/springs';
 import { useStillOpen } from '@/lib/still-open';
 import { THEME_KEY, themeWords } from '@/lib/theme';
 import { tidyNow, useTidying } from '@/lib/tidy-now';
-import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
+import type { DashboardSnapshot, MaintenanceDoor, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 // Secondary views and dialogs load after the Inbox, which keeps its own bundle light
@@ -294,6 +298,9 @@ function hidesEverything(snapshot: DashboardSnapshot, view: ViewId): boolean {
 }
 
 export function App() {
+  const phone = usePhoneLayout();
+  /** On a phone the chat lies over everything, so whatever leads somewhere closes it. */
+  const uncover = useCallback(() => { if (phone) closeChat(); }, [phone]);
   const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
   const hasSnapshotRef = useRef(false);
   hasSnapshotRef.current = snapshot !== null;
@@ -341,7 +348,8 @@ export function App() {
     setToolToConnect(toolId);
     setSettingsVisit((visits) => visits + 1);
     setView('settings');
-  }, []);
+    uncover();
+  }, [uncover]);
   const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
   const openConnectors = useCallback((toolId: string | null) => openSettingsAt('connectors', toolId), [openSettingsAt]);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
@@ -381,13 +389,10 @@ export function App() {
   const [commsJumpRequest, setCommsJumpRequest] = useState<CommsJump | null>(() =>
     linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
-  const [workJump, setWorkJump] = useState<{ id: string } | null>(null);
+  const [workJump, setWorkJump] = useState<WorkJump['jump']>(null);
   /** The card that Undo brought back while Workstreams showed. */
   const [wantedAsk, setWantedAsk] = useState<string | null>(null);
   const handleAskOpened = useCallback(() => setWantedAsk(null), []);
-  useEffect(() => {
-    if (view !== 'workstreams') setWantedAsk(null);
-  }, [view]);
   /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
   const commsPlace = useRef(linkedComms);
   const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
@@ -434,6 +439,7 @@ export function App() {
   }, [snapshot?.cards]);
   // Here and not in Comms, because a reply goes out also while the person looks at something else.
   useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms, setSnapshot) : undefined), [letIn, snapshot, setSnapshot]);
+  useEffect(() => (letIn ? startSaying() : undefined), [letIn]);
   // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
   const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
@@ -448,11 +454,10 @@ export function App() {
     snapshot?.health ?? NO_HEALTH
   );
 
-  const anyOverlayOpen = Boolean(
-    snapshot &&
-      !authRequired &&
-      (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || onboardingOpen)
-  );
+  const chatOpen = useMaintenanceChat((chat) => chat.open) && letIn;
+  const windowOpen = letIn && (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || onboardingOpen);
+  // The chat lies beside the work on a computer, which stays in use. On a phone it covers all of it.
+  const anyOverlayOpen = windowOpen || (chatOpen && phone);
   const appLayoutRef = useRef<HTMLDivElement>(null);
   const overlayReturnFocusRef = useRef<HTMLElement | null>(null);
   const wasOverlayOpenRef = useRef(false);
@@ -745,6 +750,7 @@ export function App() {
           setView('inbox');
           setSelectedCardId(cardId);
           setJumpRequest({ cardId, nonce: Date.now() });
+          uncover();
         }
       } catch {
         // ignore invalid URL
@@ -752,9 +758,9 @@ export function App() {
     };
     navigator.serviceWorker.addEventListener('message', onMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
-  }, []);
+  }, [uncover]);
 
-  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, and 1-5 view switching
+  // Global shortcuts outside inputs: Cmd+K palette, ? shortcuts guide, Z undo, T chat, and 1-5 view switching
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
@@ -793,6 +799,12 @@ export function App() {
         // Workstreams has cards too. Outside an open card, Z and Cmd+Z take a card back only while its notice shows.
         const withCards = view === 'inbox' || (view === 'workstreams' && cardKeysClaimed());
         if (e.repeat || takeBackLast(withCards)) e.preventDefault();
+        return;
+      }
+      if (e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        // Open already, it takes the caret back into its box
+        if (!e.repeat) openChat();
         return;
       }
       if (((view === 'inbox' || view === 'workstreams') && inboxBusy) || (view === 'comms' && commsBusy)) return;
@@ -854,8 +866,9 @@ export function App() {
       setView('inbox');
       setSelectedCardId(cardId);
       setJumpRequest({ cardId, nonce: Date.now() });
+      uncover();
     },
-    [snapshot, workspaceFilter]
+    [snapshot, workspaceFilter, uncover]
   );
 
   const openFromNotice = useCallback((cardId: string) => {
@@ -902,8 +915,9 @@ export function App() {
       setSelectedCommsId(commsId);
       setCommsJumpRequest({ commsId, tab, nonce: Date.now() });
       setView('comms');
+      uncover();
     },
-    [snapshot, workspaceFilter]
+    [snapshot, workspaceFilter, uncover]
   );
 
   // Undo and what went wrong with a reply lead to its conversation, unless that is in front already.
@@ -930,10 +944,11 @@ export function App() {
     [snapshot]
   );
 
-  const handleJumpToWork = useCallback((id: string) => {
-    setWorkJump({ id });
+  const handleJumpToWork = useCallback((id: string, kind?: 'group') => {
+    setWorkJump({ id, kind });
     setView('workstreams');
-  }, []);
+    uncover();
+  }, [uncover]);
   const handleWorkJumped = useCallback(() => setWorkJump(null), []);
   // Whoever left before the page was there does not land on it the next time
   useEffect(() => {
@@ -941,6 +956,16 @@ export function App() {
     setWorkJump(null);
     setWantedAsk(null);
   }, [view]);
+
+  /** Where a line or a button in the chat leads. */
+  const openDoor = useCallback((to: MaintenanceDoor) => {
+    if (to.kind === 'card') handleJumpToCard(to.id);
+    else if (to.kind === 'comms') handleJumpToComms(to.id);
+    else if (to.kind === 'settings') openSettingsAt(settingsPlace(to.id));
+    else if (to.kind === 'group') handleJumpToWork(to.id, 'group');
+    // A repository or project stands in the workstream that holds it
+    else if (to.kind === 'workstream' || to.kind === 'place') handleJumpToWork(to.kind === 'place' ? to.within ?? to.id : to.id);
+  }, [handleJumpToCard, handleJumpToComms, handleJumpToWork, openSettingsAt]);
 
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
@@ -976,7 +1001,6 @@ export function App() {
   }, [authRequired, railBadges.inbox.count]);
 
   const isDesktop = useIsDesktop();
-  const phone = usePhoneLayout();
   const takeNewest = useNewestPage(inboxBusy || commsBusy, authRequired, () =>
     addressOf(window.location.search, view, shownSection, commsPlace.current)
   );
@@ -1022,13 +1046,13 @@ export function App() {
       />
     ));
   const reconnecting = sseDisconnected && !away && !authRequired;
-  const cardInView = view === 'inbox' && cardShown ? selectedCardId : null;
+  const cardInView = view === 'inbox' && cardShown && !(chatOpen && phone) ? selectedCardId : null;
   const brand = (
     <span className="flex min-w-0 items-center gap-2">
       <span className="flex size-6 shrink-0 items-center justify-center">
         <DuskLogo />
       </span>
-      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)] max-[339px]:hidden', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
+      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)] max-[379px]:hidden', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
       {reconnecting && (
@@ -1049,15 +1073,16 @@ export function App() {
     <TooltipGroup>
       {!authRequired && (
         <>
-          {/* A narrow phone has no room for it next to "Reconnecting", and no run starts then. */}
-          {!isDesktop && <TidyNowButton {...tidyNowButton} iconOnly variant="ghost" className={cn(reconnecting && 'max-[379px]:hidden')} data-tidy-now />}
+          {/* A phone has no room for it next to "Reconnecting", and no run starts then. A narrow one has none for the check either. */}
+          {!isDesktop && <TidyNowButton {...tidyNowButton} iconOnly variant="ghost" className={cn(reconnecting && 'max-sm:hidden')} data-tidy-now />}
+          {!isDesktop && <MaintenanceButton variant="ghost" />}
           <Tooltip content="Recent activity">
             <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
               <History />
             </Button>
           </Tooltip>
           <Tooltip content="Check everything now">
-            <Button type="button" size="icon-compact" variant="ghost" aria-label="Check everything now" disabled={syncing} onClick={() => void handleSync()}>
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Check everything now" className={cn(reconnecting && 'max-[379px]:hidden')} disabled={syncing} onClick={() => void handleSync()}>
               <RefreshCw className={syncing ? 'motion-safe:animate-spin' : ''} />
             </Button>
           </Tooltip>
@@ -1089,7 +1114,7 @@ export function App() {
             side={phone ? 'top' : 'bottom'}
             align={phone ? 'center' : 'start'}
             // 10 px is the room the sidebar keeps free around its rows.
-            offset={phone ? (barsCovered ? 68 : undefined) : sidebarFootHeight + 10}
+            offset={phone ? (barsCovered || chatOpen ? 68 : undefined) : sidebarFootHeight + 10}
             // A turned device moves them from the top to the bottom. Without `top-auto` the browser's
             // own rule for a popover would hold them at the top. The sidebar is as wide with a larger
             // font, so they are too.
@@ -1101,7 +1126,7 @@ export function App() {
           />
         )}
         {!authRequired && (
-          <NewCardNotices snapshot={snapshot} phone={phone} covered={onboardingOpen} openCardId={cardInView} tallHead={view === 'comms'} onOpen={openFromNotice} />
+          <NewCardNotices snapshot={snapshot} phone={phone} covered={onboardingOpen} openCardId={cardInView} tallHead={view === 'comms'} chatOpen={chatOpen} onOpen={openFromNotice} />
         )}
 
         <div
@@ -1201,7 +1226,12 @@ export function App() {
                   <PhoneReminder show={onboarding.showPill && !phone} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
-              {!authRequired && <TidyNowButton {...tidyNowButton} variant="secondary" className="mb-2 h-8 w-full" data-tidy-now />}
+              {!authRequired && (
+                <div className="mb-2 flex gap-1.5">
+                  <TidyNowButton {...tidyNowButton} variant="secondary" className="h-8 min-w-0 flex-1" data-tidy-now />
+                  <MaintenanceButton variant="secondary" className="size-8" />
+                </div>
+              )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
             </div>
           </aside>
@@ -1436,6 +1466,9 @@ export function App() {
 
         {snapshot && !authRequired && (
           <>
+            <ChunkErrorBoundary label="the maintenance agent" inline resetKey={String(chatOpen)} onDismiss={closeChat}>
+              <MaintenanceChat phone={phone} covered={windowOpen} onOpen={openDoor} onOpenPlan={openTidyingPlan} />
+            </ChunkErrorBoundary>
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
                 label="search"
@@ -1473,6 +1506,7 @@ export function App() {
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}
                     onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                    onOpenChat={() => openChat()}
                     onOpenSettings={openSettingsAt}
                     onShowShortcuts={() => setShortcutsOpen(true)}
                     dark={dark}

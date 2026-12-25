@@ -515,6 +515,14 @@ describe('a screen that opens while Dusk is stopped', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  it('opens at once when it was loaded before, and shows the placeholder only until then', async () => {
+    const Notes = lazyPart(async () => ({ default: ({ of }: { of: string }) => <p>{`Notes of ${of}`}</p> }));
+    const html = () => renderToStaticMarkup(<Suspense fallback="On its way"><Notes of="Dana" /></Suspense>);
+    expect(html()).toContain('On its way');
+    await loadAhead();
+    expect(html()).toBe('<p>Notes of Dana</p>');
+  });
+
   it('is every part there is', () => {
     const src = new URL('../../', import.meta.url);
     const alone = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(

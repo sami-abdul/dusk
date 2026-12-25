@@ -25,6 +25,7 @@ import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
 import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { RememberedSection } from '@/components/settings/RememberedSection';
 import { RulesSection } from '@/components/settings/RulesSection';
 import { SignedInSection } from '@/components/settings/SignedInSection';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
@@ -859,6 +860,8 @@ export function AutomationSettingsView({
                 </div>
               </div>
             </section>
+
+            <RememberedSection />
 
             {/* What tidying does */}
             <section data-tidying-parts className="space-y-3">

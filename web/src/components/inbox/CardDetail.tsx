@@ -40,6 +40,7 @@ import { T3SignIn } from '@/components/inbox/T3SignIn';
 import { leftBehind } from '@/components/inbox/unsent';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
+import { aboutCard, TellAgent } from '@/components/maintenance/TellAgent';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Menu, MenuContent } from '@/components/Menu';
@@ -80,6 +81,7 @@ import {
 import { draftsOfCard } from '@/lib/comms-people';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
+import { openChat } from '@/lib/maintenance-chat';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { askOf, isHeld, outgoing, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -1060,6 +1062,7 @@ export function CardDetail({
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
             onHide={() => void hide()}
+            onTell={() => openChat(aboutCard(card))}
           />
         ) : side ? (
           <SideCardHead
@@ -1121,6 +1124,7 @@ export function CardDetail({
               </div>
             </div>
 
+            <TellAgent card={card} />
             {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
                 {threadLink && (

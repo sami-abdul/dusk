@@ -75,13 +75,15 @@ function dueOf(card: InboxCard): string {
  * Tells of each card that newly needs the person while the page is in view, or whose day has come, with the way to it.
  * Several are one notice. It goes once they are dealt with, on whatever device, or on the screen.
  */
-export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead, onOpen }: {
+export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead, chatOpen, onOpen }: {
   snapshot: DashboardSnapshot | null;
   phone: boolean;
   covered: boolean;
   openCardId: string | null;
   /** The page has a head like the one of a conversation. */
   tallHead: boolean;
+  /** The chat with the maintenance agent lies over the right part of the page. */
+  chatOpen: boolean;
   onOpen: (cardId: string) => void;
 }) {
   const queue = phone ? toast : topRight;
@@ -199,8 +201,10 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
       side="bottom"
       align="start"
       className={cn(
-        'top-[calc(var(--away-height,0px)+max(8px,var(--edge-top,env(safe-area-inset-top)))+var(--head))]! bottom-auto! start-auto! end-[calc(env(safe-area-inset-right)+20px)]!',
-        tallHead ? '[--head:166px]' : '[--head:68px]'
+        'top-[calc(var(--away-height,0px)+max(8px,var(--edge-top,env(safe-area-inset-top)))+var(--head))]! bottom-auto! start-auto! end-[calc(env(safe-area-inset-right)+var(--beside,0px)+20px)]!',
+        tallHead ? '[--head:166px]' : '[--head:68px]',
+        // Next to the chat, where the window has room for both.
+        chatOpen && 'min-[1024px]:[--beside:408px]'
       )}
       // The words of the page would be read through it.
       tint={0.9}

@@ -1,0 +1,363 @@
+import { useSyncExternalStore } from 'react';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { newsWords } from '@/components/maintenance/maintenance-words';
+import { isAnswer } from './access-api';
+import { ApiError, replyFailure } from './api';
+import { registerUnsentWorkGuard } from './chunk-recovery';
+import { subscribeMaintenance } from './live-events';
+import { maintenanceApi, newMaintenanceId } from './maintenance-api';
+import type { Outgoing } from './outgoing';
+import { canReach, subscribeReach } from './reach';
+import { waitAfter } from './sending';
+import type { MaintenanceAbout, MaintenanceChat, MaintenanceSay } from './types';
+
+/**
+ * The chat with the maintenance agent: one state for its button, for the menus that open it and for the chat itself, so
+ * that it stays as it is while the person goes from page to page.
+ */
+
+/** The person's words that the server is not known to have. How far they are is told as it is of a reply to a card. */
+export interface Unsent extends Pick<MaintenanceSay, 'id' | 'text' | 'picks'>, Pick<Outgoing, 'at' | 'since' | 'stopped' | 'mayHaveArrived' | 'reason'> {
+  about: MaintenanceAbout | null;
+}
+
+export interface ChatState {
+  open: boolean;
+  /** Counts up each time the person asks for the chat. It takes the focus then, and not when a reload finds it open. */
+  calls: number;
+  /** Null until it is read. */
+  chat: MaintenanceChat | null;
+  /** The conversation could not be read. */
+  lost: boolean;
+  unsent: readonly Unsent[];
+  /** What stands in the box. */
+  text: string;
+  /** The card, workstream, group, repository or project that "Tell the maintenance agent" was pressed on. */
+  pressed: MaintenanceAbout | null;
+  /** What is open on the page. */
+  shown: MaintenanceAbout | null;
+  /** What the words in the box are about, from the first letter on. Undefined while the box is empty. */
+  held: MaintenanceAbout | null | undefined;
+  /** What is open, and the person took it away from the box. */
+  dropped: string | null;
+  /** An answer came that nobody has seen. */
+  news: boolean;
+}
+
+const KEPT = 'ci.maintenance';
+/** Each message that is not through has a place of its own, so two windows never write over each other's. */
+const WORDS = 'ci.maintenance.';
+/** Whether it is open in this window: a page that loads itself anew after an update finds it as it was. */
+const OPEN = 'ci.maintenance-open';
+const NOTE = 'maintenance';
+const START: ChatState = {
+  open: false, calls: 0, chat: null, lost: false, unsent: [], text: '', pressed: null, shown: null, held: undefined, dropped: null, news: false,
+};
+
+/** What a reload brings back: the words in the box, and those that are not through. */
+function kept(): Partial<ChatState> {
+  try {
+    const { localStorage, sessionStorage } = window;
+    const read = <T,>(key: string) => JSON.parse(localStorage.getItem(key) ?? '{}') as T;
+    const { text = '', held } = read<Partial<ChatState>>(KEPT);
+    const unsent = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index) ?? '')
+      .filter((key) => key.startsWith(WORDS))
+      .map((key) => read<Unsent>(key))
+      // Nobody heard what became of a try that was under way.
+      .map((one) => (one.since === undefined ? one : { ...one, since: undefined, mayHaveArrived: true }))
+      .sort((a, b) => a.at - b.at);
+    return { open: sessionStorage.getItem(OPEN) !== null, text, held: text ? held ?? null : undefined, unsent };
+  } catch {
+    return {};
+  }
+}
+
+function keep(key: string, value: object | null): void {
+  try {
+    if (value) window.localStorage.setItem(key, JSON.stringify(value));
+    else window.localStorage.removeItem(key);
+  } catch {
+    // Storage can be blocked. The words then last as long as the page.
+  }
+}
+
+let state: ChatState = START;
+let isRead = false;
+const readers = new Set<() => void>();
+const watch = (reader: () => void) => {
+  readers.add(reader);
+  return () => void readers.delete(reader);
+};
+
+function set(part: Partial<ChatState>): void {
+  const { open, text, held, pressed, unsent } = state;
+  state = { ...state, ...part };
+  if (open !== state.open) {
+    try {
+      if (state.open) window.sessionStorage.setItem(OPEN, '');
+      else window.sessionStorage.removeItem(OPEN);
+    } catch {
+      // Storage can be blocked. A reload then finds it closed.
+    }
+  }
+  if (text !== state.text || held !== state.held || pressed !== state.pressed) keep(KEPT, state.text ? { text: state.text, held: aboutOf(state) } : null);
+  if (unsent !== state.unsent) {
+    for (const { id } of unsent) if (!state.unsent.some((one) => one.id === id)) keep(WORDS + id, null);
+    for (const one of state.unsent) if (!unsent.includes(one)) keep(WORDS + one.id, one);
+  }
+  for (const reader of [...readers]) reader();
+}
+
+function now(): ChatState {
+  if (!isRead) {
+    isRead = true;
+    state = { ...state, ...kept() };
+  }
+  return state;
+}
+
+/** One part of the state. `pick` gives a part as it stands there, and makes nothing new. */
+export const useMaintenanceChat = <T,>(pick: (state: ChatState) => T): T => useSyncExternalStore(watch, () => pick(now()), () => pick(START));
+
+const nameOf = (about: Pick<MaintenanceAbout, 'kind' | 'id' | 'within'> | null | undefined) => (about ? [about.kind, about.id, about.within].join(':') : null);
+export const sameAbout = (a: MaintenanceAbout | null | undefined, b: MaintenanceAbout | null | undefined): boolean => nameOf(a) === nameOf(b);
+
+/** What the next message is about, as the box says it. */
+export const aboutOf = ({ pressed, held, shown, dropped }: ChatState): MaintenanceAbout | null =>
+  pressed ?? (held !== undefined ? held : nameOf(shown) === dropped ? null : shown);
+
+/** What is open by now, when the words in the box are about something else. */
+export const openedSince = (one: ChatState): MaintenanceAbout | null =>
+  one.text && one.shown && !sameAbout(one.shown, aboutOf(one)) && nameOf(one.shown) !== one.dropped ? one.shown : null;
+
+// ---- The door ----
+
+/** Opens the chat. What the person pressed stands in the box then, and an empty box that is opened again names what is open. */
+export function openChat(about?: MaintenanceAbout): void {
+  const { open, calls, text, pressed } = now();
+  set({ open: true, calls: calls + 1, news: false, pressed: about ?? (open || text ? pressed : null) });
+  toast.dismiss(NOTE);
+  followChat();
+}
+export const closeChat = (): void => set({ open: false });
+export const toggleChat = (): void => (now().open ? closeChat() : openChat());
+
+/** The page says what is open on it, or null. */
+export function showsNow(about: MaintenanceAbout | null): void {
+  const { shown } = now();
+  if (sameAbout(shown, about) && shown?.name === about?.name) return;
+  set({ shown: about, ...(!sameAbout(shown, about) && { dropped: null }) });
+}
+
+// ---- The box ----
+
+export function write(text: string): void {
+  const before = now();
+  // What the words are about is settled with the first letter. The next card may open by itself while the person writes.
+  set({ text, held: !text ? undefined : before.held !== undefined ? before.held : aboutOf({ ...before, pressed: null }) });
+}
+
+/** Takes away what the box names. */
+export function aboutNothing(): void {
+  const before = now();
+  set({ pressed: null, held: before.text ? null : undefined, dropped: nameOf(before.shown) });
+}
+
+/** The words are about what is open by now. */
+export const aboutShown = (): void => set({ pressed: null, dropped: null, held: now().text ? now().shown : undefined });
+
+// ---- The conversation ----
+
+let following: (() => void) | null = null;
+/** Reads the conversation, and again whenever it changed anywhere. Once is enough for as long as the page lives. */
+export function followChat(): void {
+  if (following) return;
+  following = subscribeMaintenance(() => void readChat());
+  void readChat();
+}
+
+function take(chat: MaintenanceChat): void {
+  // An older answer can come after a newer one, also after that of a new conversation
+  if (state.chat && chat.revision < state.chat.revision) return;
+  const there = new Set(chat.messages.map(({ id }) => id));
+  const unsent = state.unsent.filter(({ id }) => !there.has(id));
+  set({ chat, lost: false, ...(unsent.length !== state.unsent.length && { unsent }) });
+  tell(chat);
+}
+
+/** What was sent from this page and has no answer yet. */
+const asked = new Set<string>();
+// Words on their way would be cut off by a page that loads itself anew.
+registerUnsentWorkGuard(() => state.unsent.some(({ stopped }) => !stopped));
+
+/** Says that an answer came to somebody who closed the chat meanwhile. */
+function tell({ messages }: MaintenanceChat): void {
+  for (const one of messages) {
+    if (one.from !== 'agent' || one.state === 'waits' || one.state === 'reading' || !asked.delete(one.to)) continue;
+    if (state.open || one.state === 'stopped') continue;
+    const { title, line, press, type } = newsWords(one);
+    set({ news: true });
+    toast[type](title, { id: NOTE, description: line, action: { label: press, onAction: () => openChat() } });
+  }
+}
+
+let reading: Promise<void> | null = null;
+/** It changed again while it was read. */
+let owed = false;
+/** Reads it as it is now. Many changes one after the other are one read more, not one each. */
+export function readChat(): Promise<void> {
+  owed = true;
+  const read = async () => {
+    while (owed) {
+      owed = false;
+      try {
+        take(await maintenanceApi.read());
+      } catch {
+        set({ lost: true });
+      }
+    }
+    reading = null;
+  };
+  return (reading ??= read());
+}
+
+/** Sends what stands in the box. The words stand in the conversation at once, and stay there until they are through. */
+export function say(text: string): void {
+  const about = aboutOf(now());
+  set({ text: '', held: undefined, pressed: null });
+  sayAbout(text, about);
+}
+
+/** Sends words that a button stands for. What is being typed meanwhile stays in the box. */
+export function sayAbout(text: string, about: MaintenanceAbout | null, picks?: MaintenanceSay['picks']): void {
+  // A clock that was set back must not change the order.
+  const at = Math.max(Date.now(), (now().unsent.at(-1)?.at ?? 0) + 1);
+  add({ id: newMaintenanceId(), at, text, about, ...(picks && { picks }) });
+}
+
+function add(words: Unsent): void {
+  set({ unsent: [...now().unsent, words].sort((a, b) => a.at - b.at) });
+  hurry();
+}
+/** Undo of a removal. They go on where they were. */
+export const putBack = add;
+
+const change = (id: string, part: Partial<Unsent>) => set({ unsent: now().unsent.map((one) => (one.id === id ? { ...one, ...part } : one)) });
+
+/** Sends words once more that were refused, under the ID that they had. */
+export function sayAgain(id: string): void {
+  change(id, { stopped: false, reason: undefined });
+  hurry();
+}
+
+/** The words that go out next. Those that were refused hold back nobody. */
+const nextOf = () => now().unsent.find(({ stopped }) => !stopped);
+/** Whether somebody is let in. Until then nothing goes out. */
+let isOn = false;
+let isGoing = false;
+let misses = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+/** Brings the words to the server, one after the other. Those that get no answer go out again by themselves. */
+async function bringAll(): Promise<void> {
+  clearTimeout(timer);
+  if (!isOn || isGoing || !nextOf() || !canReach()) return;
+  isGoing = true;
+  followChat();
+  // The conversation that they belong to goes along. After a reload it has to be read first.
+  if (!state.chat) await (reading ?? readChat());
+  let next = nextOf();
+  while (isOn && next && state.chat && canReach() && (await bring(next, state.chat.id))) next = nextOf();
+  isGoing = false;
+  if (isOn && next && canReach()) timer = setTimeout(() => void bringAll(), waitAfter(misses++));
+}
+
+/** Nothing has to wait longer for what stood in its way until now. */
+function hurry(): void {
+  misses = 0;
+  void bringAll();
+}
+
+/** One try. False when no answer came, so the same words are next again. The same ID never does anything twice. */
+async function bring(words: Unsent, chat: string, again = true): Promise<boolean> {
+  const { id, text, about, picks } = words;
+  asked.add(id);
+  change(id, { since: Date.now() });
+  try {
+    const thing = about && { kind: about.kind, id: about.id, ...(about.within && { within: about.within }) };
+    take(await maintenanceApi.say({ chat, id, text, about: thing, ...(picks && { picks }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
+  } catch (err) {
+    const status = err instanceof ApiError ? err.status : 0;
+    // Another device began a new conversation. These words are the first of it then.
+    if (again && status === 409) {
+      await readChat();
+      if (state.chat && state.chat.id !== chat && state.chat.plan.state === 'ready') return bring(words, state.chat.id, false);
+    }
+    // Whoever is not let in is asked to sign in, and that says nothing of the words.
+    const refused = isAnswer(err) && status !== 401;
+    change(id, { since: undefined, ...(status !== 401 && { stopped: refused, mayHaveArrived: !refused, reason: refused ? err.message : replyFailure(err).error }) });
+    if (refused && !state.open) {
+      set({ news: true });
+      toast.error('Your message was not sent', { id: NOTE, description: err.message, action: { label: 'Open', onAction: () => openChat() } });
+    }
+    return refused;
+  }
+  // The server has them, also when a new conversation began in the same moment
+  dropUnsent(id);
+  return true;
+}
+
+/** Sends as long as the page is let in, also with the chat closed. Returns how to stop. */
+export function startSaying(): () => void {
+  isOn = true;
+  // Another window brought them through, or took them back.
+  const gone = ({ key, newValue }: StorageEvent) => { if (key?.startsWith(WORDS) && newValue === null) dropUnsent(key.slice(WORDS.length)); };
+  window.addEventListener('storage', gone);
+  const leave = subscribeReach(hurry);
+  hurry();
+  return () => {
+    isOn = false;
+    clearTimeout(timer);
+    leave();
+    window.removeEventListener('storage', gone);
+  };
+}
+
+/** Takes words out of the conversation that are not through. */
+export const dropUnsent = (id: string): void => set({ unsent: now().unsent.filter((one) => one.id !== id) });
+
+/** Puts them back into the box, in front of what stands there. */
+export function editUnsent(id: string): void {
+  const before = now();
+  const words = before.unsent.find((one) => one.id === id);
+  if (!words) return;
+  set({
+    unsent: before.unsent.filter((one) => one.id !== id),
+    text: [words.text, before.text].filter(Boolean).join('\n'),
+    held: words.about,
+    pressed: null,
+  });
+}
+
+/** What a request about the conversation answers replaces it. A refused one throws. */
+const taken = async (request: Promise<MaintenanceChat>): Promise<void> => take(await request);
+export const undoChanges = (answer: string, changes: string[]) => taken(maintenanceApi.undo(answer, changes));
+export const stopAnswer = (answer: string) => taken(maintenanceApi.stop(answer));
+export const startOver = () => taken(maintenanceApi.startOver(now().chat?.id ?? ''));
+
+/** What a component reads with `useMaintenanceChat`. */
+export const stateForTest = (): ChatState => now();
+
+/** Like a reload: only what the browser keeps stays. */
+export function forgetChatForTest(): void {
+  following?.();
+  following = null;
+  asked.clear();
+  clearTimeout(timer);
+  isGoing = false;
+  reading = null;
+  owed = false;
+  state = START;
+  isRead = false;
+  readers.clear();
+}

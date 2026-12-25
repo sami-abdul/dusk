@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CardDetail } from '@/components/inbox/CardDetail';
-import { ThreadRows } from '@/components/inbox/PhoneCardHead';
+import { find } from '@/components/comms/__tests__/harness';
+import { PhoneCardHead, ThreadRows } from '@/components/inbox/PhoneCardHead';
 import { waitsBelow } from '@/components/inbox/WaitsBelow';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { pages, t3State } from '@/lib/__tests__/t3-state';
@@ -103,6 +104,17 @@ describe('a card on a phone', () => {
     expect(page).not.toContain('data-action="done"');
     expect(page).toContain('aria-label="More"');
     expect(page).toContain('data-reopen-bar');
+  });
+
+  it('has a word to the maintenance agent behind More, also once the card is closed', () => {
+    const told: string[] = [];
+    const head = PhoneCardHead({
+      title: 'Checkout', meta: '2 hours ago', headline: 'Pick a provider', level: 'normal', open: false, priority: 'normal', busy: false, finishing: false, threadLink: null,
+      thread: null, more: true, onMore: (open) => told.push(open ? 'opened' : 'closed'), moreRef: { current: null }, onTell: () => told.push('told'),
+    });
+    (find(head, (props) => props['data-tell-agent'] !== undefined)!.onClick as () => void)();
+    // The sheet closes first, so that it does not lie over the chat
+    expect(told).toEqual(['closed', 'told']);
   });
 
   it('puts the bar of a message to a person and a tool suggestion in the conversation', () => {
