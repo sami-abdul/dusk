@@ -11,7 +11,7 @@ export class RememberedError extends Error {
 
 /**
  * What the person said about their work, word for word. It goes along with every question that is put to a plan, so it holds
- * for tidying, sorting and the maintenance agent alike.
+ * for tidying, sorting and the maintenance agent alike. Only one that names a hidden group stays here, until that group shows.
  */
 export class Remembered {
   constructor(private readonly store: Store, private readonly changed: () => void = () => undefined) {
@@ -23,14 +23,18 @@ export class Remembered {
     return this.store.db.prepare('SELECT id, text, said_at AS at FROM remembered_sentences ORDER BY said_at DESC, rowid DESC').all() as unknown as RememberedSentence[];
   }
 
-  /** Remembers a sentence. The same ID again is the same sentence, also one that was removed since. */
-  add({ id, text }: RememberedNew, at = new Date().toISOString()): void {
+  /** Remembers a sentence, and gives it back as it is kept. The same ID again is the same sentence, also one that was removed since. */
+  add({ id, text }: RememberedNew, at = new Date().toISOString()): string {
     const sentence = this.checked(text);
     const all = this.all();
-    if (all.some((one) => one.id === id)) return this.change(id, sentence);
+    if (all.some((one) => one.id === id)) {
+      this.change(id, sentence);
+      return sentence;
+    }
     if (all.length >= REMEMBERED_AT_MOST) throw new RememberedError(`There are ${REMEMBERED_AT_MOST} sentences already. Remove one first.`, 409);
     this.store.db.prepare('INSERT INTO remembered_sentences (id, text, said_at) VALUES (?, ?, ?)').run(id, sentence, at);
     this.changed();
+    return sentence;
   }
 
   change(id: string, text: string): void {

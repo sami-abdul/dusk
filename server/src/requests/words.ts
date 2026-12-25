@@ -24,8 +24,8 @@ const TRACKER_NAMES: Record<TrackerItem['source'], string> = { linear: 'Linear',
 
 /** What draws nothing, or turns the text around it the other way. The joiners of emoji and of some scripts stay. */
 const UNSEEN = /[\u007f-\u009f\u00ad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]+/gu;
-/** One line for each entry, and none of them can end the block: what stands in a string never begins a line. */
-const line = (data: object) => JSON.stringify(data).replace(UNSEEN, ' ');
+/** One line for each entry, and none of them can end the block: what stands in a string never begins a line, and holds no fence. */
+export const line = (data: object) => JSON.stringify(data).replace(UNSEEN, ' ').replace(/`{3,}/g, "'''");
 const short = (text: string | null | undefined) => (text ? cutText(text, TITLE_CHARS) : undefined);
 const whole = (link: string | null | undefined) => (link && link.length <= LINK_CHARS ? link : undefined);
 

@@ -161,6 +161,7 @@ import { PRIORITY_RANK, ruleTargets } from './services/preferences.js';
 import { MaintenanceAgent } from './maintenance/agent.js';
 import { CardsHand } from './maintenance/cards.js';
 import type { Hand } from './maintenance/hand.js';
+import { isNamedIn } from './person-words.js';
 import { ItselfHand } from './maintenance/itself.js';
 import { maintenancePlan } from './maintenance/plan.js';
 import { readingSchema, readingValidator, type Reading } from './maintenance/question.js';
@@ -6004,18 +6005,33 @@ export async function createApp(opts?: {
 
   const toldMaintenance = (revision: number) => pages.send('maintenance', { revision });
   const remembered = new Remembered(store, () => maintenance.shownChanged());
-  carryAlong(config, () => remembered.all().map(({ text }) => text));
+  const namesHidden = () => {
+    const names = contexts.getState().contexts.filter(({ hidden }) => hidden).map(({ label }) => label);
+    return (text: string) => names.some((name) => isNamedIn(name, text));
+  };
+  carryAlong(config, () => {
+    const isHidden = namesHidden();
+    return remembered.all().map(({ text }) => text).filter((text) => !isHidden(text));
+  });
   const noteAsked = (action: string, summary: string, detail: string | null, targetType = 'maintenance', targetId = 'maintenance') =>
     store.recordAudit({ action, targetType, targetId, summary, detail });
+  /** The thread of a card as the workstreams name it. */
+  const threadRefOf = ({ threadId }: InboxCard) => (threadId ? (threadId.startsWith('@') ? threadId.slice(1).replace('/', ':') : `${config.t3EnvironmentId}:${threadId}`) : null);
   const cardsHand = new CardsHand({
     cards: () => sync.buildSnapshot().cards,
+    hidden: () => {
+      const hidden = contexts.hiddenGroups();
+      return (id) => {
+        const card = store.getCardById(id);
+        return card !== null && !cardsForView([card], hidden).length;
+      };
+    },
     places: () => {
       const { threads, tasks } = foundWorkstreams.names();
       const groups = new Map(contexts.getState().contexts.map(({ contextId, label }) => [contextId, label]));
       return (card) => ({
         group: groups.get(groupOf(card) ?? '') ?? null,
-        workstream: threads.get(card.threadId?.startsWith('@') ? card.threadId.slice(1).replace('/', ':') : `${config.t3EnvironmentId}:${card.threadId}`)
-          ?? cardRequests.tasksOn(card).map(({ issueKey }) => tasks.get(issueKey)).find(Boolean) ?? null,
+        workstream: threads.get(threadRefOf(card) ?? '') ?? cardRequests.tasksOn(card).map(({ issueKey }) => tasks.get(issueKey)).find(Boolean) ?? null,
       });
     },
     move: (cardId, to, until) => {
@@ -6049,7 +6065,13 @@ export async function createApp(opts?: {
   });
   const toolAgents = new ToolAgents({
     store,
-    placeFor: (about) => cardRequests.placeFor(sync.buildSnapshot(), about ? foundWorkstreams.threadsOf(about.kind === 'workstream' ? about.id : about.within ?? '') : []),
+    placeFor: (about) => {
+      const state = sync.buildSnapshot();
+      const card = about?.kind === 'card' ? state.cards.find(({ id }) => id === about.id) : undefined;
+      const thread = card && threadRefOf(card);
+      if (card && !thread) return cardRequests.placeFor(state, [], card);
+      return cardRequests.placeFor(state, thread ? [thread] : about ? foundWorkstreams.threadsOf(about.kind === 'workstream' ? about.id : about.within ?? '') : []);
+    },
     planOn: (environmentId) => tidyingPlans([environmentId])[environmentId],
     start: async (environmentId, press, asked, words) => {
       const { code, answer } = await startOnMachine(environmentId, press, asked, words);
@@ -6075,19 +6097,19 @@ export async function createApp(opts?: {
     thread: (environmentId, threadId) => environments.startedThread(environmentId, threadId),
     cardOf: (environmentId, threadId) => cardRequests.asksOf({ environmentId, threadId })[0],
     card: (cardId) => sync.buildSnapshot().cards.find(({ id }) => id === cardId),
-    shown: (about) => maintenanceHands.map((hand) => hand.more({ ...about, name: '' }, () => '')).find((more) => more !== null && more !== undefined),
+    shown: (about) => maintenanceHands.map((hand) => hand.more({ ...about, name: '' }, () => '')).find((more) => typeof more === 'object' && more !== null) ?? null,
   });
   const maintenanceHands: Hand[] = [
     cardsHand,
     new WorkstreamsHand({
       found: foundWorkstreams,
       card: (id) => sync.buildSnapshot().cards.find((one) => one.id === id),
-      threadRefOf: (card) => (card.threadId ? (card.threadId.startsWith('@') ? card.threadId.slice(1).replace('/', ':') : `${config.t3EnvironmentId}:${card.threadId}`) : null),
+      threadRefOf,
       tasksOn: (card) => cardRequests.tasksOn(card),
       note: (action, summary, detail, targetType, targetId) => noteAsked(action, summary, detail, targetType, targetId),
     }),
     new ItselfHand({
-      remembered,
+      remembered, namesHidden,
       tidy: () => {
         if (automation.busy) return 'It tidies already.';
         void automation.run().catch((err) => console.warn('[maintenance] Could not tidy:', err));
@@ -6106,7 +6128,7 @@ export async function createApp(opts?: {
       settings: automation.settings, mayAsk: Boolean(opts?.readMaintenance) || automation.mayAskAtOnce, refused: t3ProfileProblem(config),
       fault: maintenancePlanner.fault(automation, store.listSubscriptions()), plans: catalogService.getCachedCatalog(store),
     }),
-    mayRead: () => [...contexts.hiddenGroups()].sort().join('\n'),
+    hidden: () => [...contexts.hiddenGroups()].sort(),
     examples: () => {
       const { groups, workstreams } = foundWorkstreams.answer();
       const cards = sync.buildSnapshot().cards.filter(({ status }) => status === 'open').map(({ title }) => title);

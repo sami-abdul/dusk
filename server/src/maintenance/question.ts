@@ -1,7 +1,8 @@
-import { MAINTENANCE_WORDS_MAX } from '@dusk/shared';
+import { MAINTENANCE_THINGS, MAINTENANCE_WORDS_MAX } from '@dusk/shared';
 import { z } from 'zod';
 import { clockAt, momentAhead, standsIn, wallClock } from '../person-words.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../services/automation-llm.js';
+import type { MaintenanceDoor, MaintenanceThing } from '../types.js';
 import type { Named, Wanted } from './hand.js';
 import type { Marks } from './marks.js';
 
@@ -131,14 +132,12 @@ export function maintenancePrompt({ can, offsetAt, nowMs, open, shown, more, bef
 }
 
 /** One change that the server knows how to do. `to` can still be the name of something that an earlier one makes. */
-export interface Step extends Omit<Wanted, 'to' | 'at' | 'words' | 'limit'> {
+export interface Step extends Omit<Wanted, 'to' | 'at' | 'words'> {
   to: Named | string | null;
   /** An ISO time, because it is kept as JSON. */
   at: string | null;
   /** Why it is not even tried. Everything else of the answer stands. */
   refused?: string;
-  /** Confirmed concrete change count when the person approved a large batch. */
-  confirmed?: number;
 }
 
 /** What an answer comes to. */
@@ -149,7 +148,17 @@ export interface Meant {
   look: { id: string; thing: Named }[];
   options: { label: string; hint: string | null }[];
   agent: string;
-  opens: { label: string; to: { kind: string; id: string; within?: string } }[];
+  opens: { label: string; to: MaintenanceDoor }[];
+  /** All that the answer names in its own words. */
+  names: Named[];
+}
+
+const isShown = (kind: string): kind is MaintenanceThing['kind'] => (MAINTENANCE_THINGS as readonly string[]).includes(kind);
+/** Where the person sees a thing. A task or a thread stands in its workstream. Null for one that no place shows. */
+function doorTo({ kind, id, within }: Named): MaintenanceDoor | null {
+  if (isShown(kind)) return { kind, id, ...(within && { within }) };
+  if (kind === 'sentence') return { kind: 'settings', id: 'remembered' };
+  return within ? { kind: 'workstream', id: within } : null;
 }
 
 /**
@@ -172,17 +181,18 @@ export function meantBy(reading: Reading, { can, marks, words: writes, nowMs, of
   const look = [...new Set(reading.look.map((id) => id.trim().toLowerCase()))]
     .flatMap((id) => { const thing = marks.of(id); return thing ? [{ id, thing }] : []; }).slice(0, LOOK_AT_MOST);
   const short = (text: string, most: number) => text.replace(/\s+/g, ' ').trim().slice(0, most).trim();
+  const { say, options, opens, agent } = reading;
   return {
-    say: reading.say.trim().slice(0, SAY_CHARS),
+    names: marks.named([say, ...options.flatMap(({ label, hint }) => [label, hint]), ...opens.map(({ label }) => label), agent].join('\n')),
+    say: say.trim().slice(0, SAY_CHARS),
     steps, look,
-    options: reading.options.map(({ label, hint }) => ({ label: short(label, LABEL_CHARS), hint: short(hint, HINT_CHARS) || null }))
+    options: options.map(({ label, hint }) => ({ label: short(label, LABEL_CHARS), hint: short(hint, HINT_CHARS) || null }))
       .filter(({ label }) => label).slice(0, OPTIONS_AT_MOST),
-    agent: reading.agent.trim(),
-    opens: reading.opens.flatMap(({ id, label }) => {
+    agent: agent.trim(),
+    opens: opens.flatMap(({ id, label }) => {
       const place = id.trim().toLowerCase().replace(/^settings[/: ]+/, '');
       const thing = marks.of(id);
-      const to = isSettingsDoor(place) ? { kind: 'settings', id: place }
-        : thing && { kind: thing.kind, id: thing.id, ...(thing.within && { within: thing.within }) };
+      const to: MaintenanceDoor | null = isSettingsDoor(place) ? { kind: 'settings', id: place } : thing && doorTo(thing);
       return to && short(label, LABEL_CHARS) ? [{ label: short(label, LABEL_CHARS), to }] : [];
     }).slice(0, OPTIONS_AT_MOST),
   };

@@ -65,7 +65,7 @@ describe('WorkstreamsHand', () => {
         return { data: { ...NOTHING, ...plan(asked, prompt) } };
       },
       plan: () => ({ state: 'ready', name: 'Studio', provider: 'test', model: 'm1', line: null }),
-      mayRead: () => [...found.inspect().hiddenGroups].sort().join('\n'),
+      hidden: () => [...found.inspect().hiddenGroups].sort(),
       examples: () => [],
       start: async () => ({ refused: 'no tools' }),
       started: () => [],
@@ -714,7 +714,6 @@ describe('WorkstreamsHand', () => {
   it('4 & 5: omits hidden workstreams and groups from later action history and Recent activity', async () => {
     const northwind = groupCalled('Northwind')!;
     const billing = rowCalled('Billing')!;
-    const shop = rowCalled('Shop')!;
 
     // Turn 1: "pin this" on Billing (in Northwind) without typing its name.
     plan = ({ open_workstream }) => ({
@@ -745,7 +744,7 @@ describe('WorkstreamsHand', () => {
     expect(filtered).toContain('You asked to pin Shop');
     expect(filtered.join('\n')).not.toMatch(/Billing|Northwind/i);
 
-    // Also test a mixed turn (visible + destination later hidden): only the visible line stays in history, and `you` is omitted.
+    // What the plan wrote while a group was shown can name it anywhere, so all of that stays out once the group is hidden.
     const spruceId = found.makeGroup('Spruce').made!;
     plan = ({ workstreams, groups }) => ({
       say: 'Unpinned Shop and moved Website relaunch to Spruce.',
@@ -759,11 +758,15 @@ describe('WorkstreamsHand', () => {
 
     plan = () => ({ say: 'All set.' });
     await tell('what is open?');
-    const afterMixed = JSON.parse(prompts.at(-1)!.slice(prompts.at(-1)!.lastIndexOf('\n') + 1)) as { before: { app?: string[]; you?: string }[] };
-    const serializedBefore = JSON.stringify(afterMixed.before);
-    expect(serializedBefore).toContain('Unpinned Shop');
-    expect(serializedBefore).not.toMatch(/Spruce|Website relaunch/i);
-    expect(shop.id).toBeTruthy();
+    const later = JSON.parse(prompts.at(-1)!.slice(prompts.at(-1)!.lastIndexOf('\n') + 1)) as { before: unknown[] };
+    expect(later.before).toEqual([]);
+
+    // Shown again, that part of the conversation goes along again.
+    found.changeGroup(spruceId, { hidden: false });
+    await tell('and now?');
+    const again = JSON.parse(prompts.at(-1)!.slice(prompts.at(-1)!.lastIndexOf('\n') + 1)) as { before: unknown[] };
+    expect(JSON.stringify(again.before)).toContain('Spruce');
+    expect(JSON.stringify(again.before)).not.toMatch(/Billing|Northwind/i);
   });
 
   it('6: refuses Undo of a restore when the former merge target was merged back into it (prevents merge cycle)', async () => {
@@ -937,7 +940,7 @@ describe('WorkstreamsHand', () => {
     expect(blankCtx[0]).toMatchObject({ refused: 'It has no context to clear.' });
   });
 
-  it('12: counts resolved tasks on a card for confirmation and re-checks the set at execution', async () => {
+  it('12: counts the tasks of a card before it asks for a yes, and moves exactly those', async () => {
     const base = busy();
     const issues = many(27, (_, i): [string, string] => [`DUE-${i + 1}`, `Due item ${i + 1}`]);
     await bootWith(source({
@@ -976,7 +979,7 @@ describe('WorkstreamsHand', () => {
         return { data: { ...NOTHING, ...plan(asked, prompt) } };
       },
       plan: () => ({ state: 'ready', name: 'Studio', provider: 'test', model: 'm1', line: null }),
-      mayRead: () => [...found.inspect().hiddenGroups].sort().join('\n'),
+      hidden: () => [...found.inspect().hiddenGroups].sort(),
       examples: () => [],
       start: async () => ({ refused: 'no tools' }),
       started: () => [],
@@ -998,38 +1001,22 @@ describe('WorkstreamsHand', () => {
     expect(proposed.question?.options[0].label).toBe('Yes, make all 26');
     expect(found.detail(shop.id).tasks).toHaveLength(shopTasksBefore);
 
-    // If a 27th task joins the card before the person clicks Yes, execution refuses before moving anything.
+    // A task that joins the card before the yes stays where it is. Only what was counted moves, each with a line of its own.
     cardTasks.set(dueCard.id, Array.from({ length: 27 }, (_, i) => makeTask(i + 1)));
-    const pickGrowId = crypto.randomUUID();
-    const resGrow = agent.say({
-      chat: agent.chat().id, id: pickGrowId, text: 'Yes, make all 26', about: null, timeZone: 'UTC',
+    const pressed = crypto.randomUUID();
+    agent.say({
+      chat: agent.chat().id, id: pressed, text: 'Yes, make all 26', about: null, timeZone: 'UTC',
       picks: { answer: proposed.id, option: proposed.question!.options[0].id },
     });
-    expect('refused' in resGrow).toBe(false);
-    const grewAnswer = await vi.waitFor(() => {
-      const a = agent.chat().messages.find((one): one is MaintenanceAnswer => one.from === 'agent' && one.to === pickGrowId);
+    const answer = await vi.waitFor(() => {
+      const a = agent.chat().messages.find((one): one is MaintenanceAnswer => one.from === 'agent' && one.to === pressed);
       expect(a?.state).toBe('ready');
       return a!;
     }, { timeout: 5_000 });
-    expect(grewAnswer.done[0]).toMatchObject({ state: 'refused' });
-    expect(grewAnswer.done[0].why).toContain('27 items at once');
-    expect(found.detail(shop.id).tasks).toHaveLength(shopTasksBefore);
-
-    // Back at 26 tasks: asking again and confirming moves all 26 tasks cleanly.
-    cardTasks.set(dueCard.id, Array.from({ length: 26 }, (_, i) => makeTask(i + 1)));
-    const proposed2 = await tell('Move the due card to Shop');
-    const pickOkId = crypto.randomUUID();
-    agent.say({
-      chat: agent.chat().id, id: pickOkId, text: 'Yes, make all 26', about: null, timeZone: 'UTC',
-      picks: { answer: proposed2.id, option: proposed2.question!.options[0].id },
-    });
-    const okAnswer = await vi.waitFor(() => {
-      const a = agent.chat().messages.find((one): one is MaintenanceAnswer => one.from === 'agent' && one.to === pickOkId);
-      expect(a?.state).toBe('ready');
-      return a!;
-    }, { timeout: 5_000 });
-    expect(okAnswer.done[0]).toMatchObject({ state: 'done', text: `Moved to ${shop.name}` });
-    expect(found.detail(shop.id).tasks).toHaveLength(shopTasksBefore + 26);
+    expect(answer.done.map(({ text, name, state }) => [text, name, state]))
+      .toEqual(Array.from({ length: 26 }, (_, i) => [`Moved to ${shop.name}`, `DUE-${i + 1} Due item ${i + 1}`, 'done']));
+    const inShop = found.detail(shop.id).tasks;
+    expect([inShop.length, JSON.stringify(inShop).includes('DUE-27')]).toEqual([shopTasksBefore + 26, false]);
   });
 
   it('13: never treats group names shaped like invalid or valid UTC timestamps as dates in prompts', async () => {

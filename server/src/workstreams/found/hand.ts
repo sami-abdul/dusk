@@ -1,9 +1,8 @@
-import { MAINTENANCE_CHANGES_MAX } from '@dusk/shared';
 import { workGroupMakeSchema, workstreamChangeSchema } from '@dusk/shared/schemas';
 import { cutText } from '../../long-texts.js';
 import { withoutLinksAndKeys } from '../../services/automation-llm.js';
 import type { FoundWorkstream, InboxCard, MaintenanceDoor, MaintenanceThing, TrackerItem, WorkGroup, WorkPlace } from '../../types.js';
-import type { Hand, Mark, Named, Outcome, Wanted } from '../../maintenance/hand.js';
+import type { Hand, Mark, Named, Outcome, Thing, Wanted } from '../../maintenance/hand.js';
 import type { Work } from './facts.js';
 import { placeKey } from './kept.js';
 import { mentions } from './mentions.js';
@@ -186,14 +185,14 @@ export class WorkstreamsHand implements Hand {
   readonly can = {
     rename_workstream: 'renames one workstream in "ids" to "text".',
     describe_workstream: 'sets the context (what it is about and what belongs to it) of workstreams "ids" to "text". Leave "text" empty to clear it.',
-    move_workstream: 'moves workstreams "ids" to the group "to".',
+    move_workstream: 'moves workstreams "ids" with all that is in them to the group "to". When the person speaks of one card, thread or task that belongs there, move that alone, with "move_into_workstream" or "new_workstream".',
     pin_workstream: 'pins workstreams "ids" to the top of their group.',
     unpin_workstream: 'unpins workstreams "ids".',
     merge_workstreams: 'merges workstreams "ids" as duplicates into the workstream "to".',
     dismiss_workstream: 'dismisses workstreams "ids". "text" is "out_of_date" or "wrong" (or "duplicate" with "to", like "merge_workstreams").',
     restore_workstream: 'brings back dismissed workstreams "ids" from "dismissed_workstreams".',
     move_into_workstream: 'moves places (repositories or projects), threads, single tasks, or cards "ids" into the workstream "to".',
-    new_workstream: 'makes a new workstream called "text" in the group "to" (optional when "ids" says where they stand), optionally moving places, threads, tasks or cards "ids" into it.',
+    new_workstream: 'makes a new workstream called "text" in the group "to" (optional when "ids" says where they stand), optionally moving places, threads, tasks or cards "ids" into it. It is also for one that belongs to another group, such as another client, where no workstream fits it: "text" is then a short name for what it is about.',
     new_group: 'makes a new group called "text".',
     rename_group: 'renames one group in "ids" to "text".',
     describe_group: 'sets the context of groups "ids" to "text". Leave "text" empty to clear it.',
@@ -318,56 +317,35 @@ export class WorkstreamsHand implements Hand {
     return this.deps.found.revert(undo as Undo);
   }
 
-  count(step: { do: string; things: readonly Named[]; to: Named | string | null }): number {
-    if (step.do !== 'move_into_workstream' && step.do !== 'new_workstream') return Math.max(1, step.things.length);
+  expand({ do: what, things, to }: Parameters<NonNullable<Hand['expand']>>[0]): { things: Named[]; changes: number } {
+    const makes = what === 'new_workstream';
+    if (!makes && what !== 'move_into_workstream') return { things, changes: Math.max(1, things.length) };
     const state = this.deps.found.inspect();
-    const targetId = step.do === 'move_into_workstream' && step.to && typeof step.to !== 'string' && step.to.kind === 'workstream'
-      ? step.to.id
-      : null;
-    let total = 0;
-    const seen = step.do === 'new_workstream' ? new Set<string>() : null;
-    for (const thing of step.things) {
-      const resolved = this.resolveMovable(state, thing, targetId);
-      if ('why' in resolved) {
-        total += 1;
-        continue;
-      }
-      if (seen) {
-        for (const item of resolved.items) {
-          const key = item.kind === 'thread' ? `thread:${item.ref}` : `${item.kind}:${item.id}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            total += 1;
-          }
-        }
-      } else {
-        total += Math.max(1, resolved.items.length);
-      }
-    }
-    return Math.max(1, total);
+    const targetId = !makes && to && typeof to !== 'string' && to.kind === 'workstream' ? to.id : null;
+    const single = things.flatMap((thing): Named[] => {
+      const resolved = thing.kind === 'card' ? this.resolveMovable(state, thing, targetId) : null;
+      if (!resolved || 'why' in resolved) return [thing];
+      return resolved.items.map((item) => {
+        if (item.kind === 'thread') return { kind: 'thread', id: item.ref, name: thing.name };
+        const issue = state.work?.tasks.get(item.id)?.issue;
+        return { kind: item.kind, id: item.id, name: issue ? `${issue.issueKey} ${issue.title}` : thing.name };
+      });
+    });
+    const once = [...new Map(single.map((thing) => [`${thing.kind}:${thing.id}`, thing])).values()];
+    return { things: once, changes: Math.max(1, once.length + (makes ? 1 : 0)) };
   }
 
-  isHidden(thing: { kind: string; id: string; within?: string }): boolean {
+  /** Of a card its own hand says it: a card is hidden when the Inbox hides it. */
+  hidden(): (thing: Thing) => boolean {
     const state = this.deps.found.inspect();
-    const { hiddenGroups } = state;
-    if (!hiddenGroups.size) return false;
-    if (thing.kind === 'group') return hiddenGroups.has(thing.id) || state.groups.some((g) => g.id === thing.id && g.hidden);
-    if (thing.kind === 'workstream' || thing.kind === 'dismissed') return isWorkstreamHidden(state, thing.id);
-    if (thing.kind === 'place') return Boolean((thing.within && isWorkstreamHidden(state, thing.within)) || isPlaceHidden(state, thing.id));
-    if (thing.kind === 'thread') return Boolean((thing.within && isWorkstreamHidden(state, thing.within)) || isThreadHidden(state, thing.id));
-    if (thing.kind === 'task') return Boolean((thing.within && isWorkstreamHidden(state, thing.within)) || isTaskHidden(state, thing.id));
-    if (thing.kind === 'card') {
-      const card = this.deps.card(thing.id);
-      if (!card) return false;
-      const ref = this.deps.threadRefOf(card);
-      if (ref && isThreadHidden(state, ref)) return true;
-      if (state.work) {
-        const ids = this.deps.tasksOn(card).map((item) => resolveTaskId(state.work!, item)).filter((id): id is string => id !== null);
-        if (ids.some((id) => isTaskHidden(state, id))) return true;
-      }
-      return false;
-    }
-    return false;
+    const isIn = (within: string | undefined) => Boolean(within && isWorkstreamHidden(state, within));
+    return ({ kind, id, within }) => {
+      if (kind === 'group') return state.hiddenGroups.has(id);
+      if (kind === 'workstream' || kind === 'dismissed') return isWorkstreamHidden(state, id);
+      if (kind === 'place') return isIn(within) || isPlaceHidden(state, id);
+      if (kind === 'thread') return isIn(within) || isThreadHidden(state, id);
+      return kind === 'task' && (isIn(within) || isTaskHidden(state, id));
+    };
   }
 
   // ---- Visible view & details ----
@@ -634,19 +612,10 @@ export class WorkstreamsHand implements Hand {
 
   private moveIntoWorkstreams(wanted: Wanted): Outcome[] {
     const { things, to } = wanted;
-    const limit = wanted.limit ?? MAINTENANCE_CHANGES_MAX;
     if (!to || to.kind !== 'workstream') return things.map((thing) => refused(thing.name, 'Pick a workstream to move it into.'));
     const state = this.deps.found.inspect();
     const target = this.visible(state).visibleWorkstreams.find(({ id }) => id === to.id);
     if (!target) return things.map((thing) => refused(thing.name, 'The target workstream is no longer in the list.'));
-    let total = 0;
-    for (const thing of things) {
-      const resolved = this.resolveMovable(state, thing, target.id);
-      if (!('why' in resolved)) total += resolved.items.length;
-    }
-    if (total > limit) {
-      return things.map((thing) => refused(thing.name, `That would move ${total} items at once, which is more than allowed without asking again.`));
-    }
     return things.map((thing) => this.moveIntoWorkstream(thing, wanted));
   }
 
@@ -674,7 +643,7 @@ export class WorkstreamsHand implements Hand {
     });
   }
 
-  private newWorkstream({ things, to, text, words, limit }: Wanted): Outcome {
+  private newWorkstream({ things, to, text, words }: Wanted): Outcome {
     return tryOne(text.trim() || undefined, () => {
       const checked = checkName(text);
       if (!checked.ok) return refused(undefined, checked.why);
@@ -704,10 +673,6 @@ export class WorkstreamsHand implements Hand {
           seenMoves.add(moveKey);
           rawMoves.push(move);
         }
-      }
-      const max = limit ?? MAINTENANCE_CHANGES_MAX;
-      if (items.length > max) {
-        return refused(checked.name, `That would move ${items.length} items at once, which is more than allowed without asking again.`);
       }
       const changed = this.deps.found.createWorkstream(checked.name, to ? { groupId: to.id } : {}, items);
       const madeId = changed.made!;

@@ -5,7 +5,7 @@ import { youAsked } from '../activity.js';
 import { cutText } from '../long-texts.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { CardStateSnapshot, CardStatus, InboxCard, MaintenanceThing, Priority } from '../types.js';
-import type { Hand, Mark, Named, Outcome, Wanted } from './hand.js';
+import type { Hand, Mark, Named, Outcome, Thing, Wanted } from './hand.js';
 
 /** So many of each list are shown. The rest is counted. */
 const AT_MOST = { open: 200, later: 60, closed: 30 };
@@ -16,6 +16,8 @@ const PRIORITIES: readonly string[] = ['urgent', 'high', 'normal', 'low'] satisf
 export interface CardsHandDeps {
   /** The cards as the person sees them: none of a hidden group. */
   cards: () => InboxCard[];
+  /** Tells of a card by its ID whether it is out of their sight now, because its group is hidden. */
+  hidden: () => (cardId: string) => boolean;
   /** Tells the group and the workstream that a card stands in, by name. Asked once for each list. */
   places: () => PlaceOf;
   /** Moves a card as the press does, and gives back what brings it back. */
@@ -57,7 +59,7 @@ export class CardsHand implements Hand {
     hide: 'closes the cards "ids", because they are not for the person or do not matter to them. Later ones like them still come.',
     always_hide: 'hides the cards "ids", and from now on every new one of the same thread or, where a card has none, of the same sender. Only for words such as "always" or "never again".',
     open_again: 'brings the cards "ids" back to the list, from those that are put off, closed or hidden.',
-    priority: 'gives the cards "ids" another priority. "text" is "urgent", "high", "normal" or "low".',
+    priority: 'gives the cards "ids" another priority. "text" is "urgent", "high", "normal" or "low". Words that name a priority for things in the list are for this. "remember" is only for what shall hold for later ones too, such as "from now on" or "always".',
   };
 
   constructor(private readonly deps: CardsHandDeps) {}
@@ -116,6 +118,11 @@ export class CardsHand implements Hand {
     return card ? this.all(card, this.deps.places()) : null;
   }
 
+  hidden(): (thing: Thing) => boolean {
+    const isOut = this.deps.hidden();
+    return ({ kind, id }) => kind === 'card' && isOut(id);
+  }
+
   carryOut(wanted: Wanted): Outcome[] {
     const cards = new Map(this.deps.cards().map((card) => [card.id, card]));
     if (!wanted.things.length) return [{ text: 'Not changed', refused: 'The plan did not say which card.' }];
@@ -126,9 +133,8 @@ export class CardsHand implements Hand {
     });
   }
 
-  private one({ do: what, at, text, words }: Wanted, card: InboxCard): Outcome {
+  private one({ do: what, at, text }: Wanted, card: InboxCard): Outcome {
     const it = { kind: 'card', id: card.id, name: card.title };
-    const said = words.slice(0, 240);
     if (what === 'priority') {
       const to = text.trim().toLowerCase();
       if (!PRIORITIES.includes(to)) return refused(it, 'A priority is urgent, high, normal or low.');
@@ -137,7 +143,7 @@ export class CardsHand implements Hand {
       const priority = to as Priority;
       const before = { id: card.id, priority: card.priority, score: card.score, appliedRuleIds: card.appliedRuleIds, manual: Boolean(card.manualPriorityOverride), to: priority };
       this.deps.prioritize(card, priority);
-      this.deps.note('priority_change', card, youAsked(priority, card.title), said);
+      this.deps.note('priority_change', card, youAsked(priority, card.title), null);
       return { text: `Set to ${priority} priority`, name: card.title, to: doorTo(card.id), undo: { priority: before } satisfies Undo };
     }
     const to = TO[what as keyof typeof TO];
@@ -150,7 +156,7 @@ export class CardsHand implements Hand {
     const until = to === 'snoozed' ? at!.toISOString() : null;
     const back = this.deps.move(card.id, to, until);
     const rule = target ? this.deps.hideAlways(target) : undefined;
-    this.deps.note(`card_${to}`, card, to === 'open' ? `You asked for it back: ${card.title}` : youAsked(to, card.title), until ?? said);
+    this.deps.note(`card_${to}`, card, to === 'open' ? `You asked for it back: ${card.title}` : youAsked(to, card.title), until);
     const undo: Undo = { back, ...(rule && { rule }) };
     return {
       text: target ? `Hidden, and later ones ${target.matchField === 'thread_id' ? 'of this thread' : `from ${target.matchValue}`} too` : DID[to],
