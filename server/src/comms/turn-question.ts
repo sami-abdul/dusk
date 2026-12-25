@@ -355,22 +355,45 @@ export function mergeChatMessages(rows: readonly CommsItem[]): TurnInputMessage[
   return messages;
 }
 
+/**
+ * Clip-safety status across all stored messages of a chat:
+ * - `'none'`: no `earlierMessagesOmitted` mark anywhere
+ * - `'verified_clear'`: every `earlierMessagesOmitted` message explicitly verified `earlierOpenBeforeClip === false`
+ * - `'unverified_or_open'`: at least one `earlierMessagesOmitted` message has `earlierOpenBeforeClip !== false`
+ *   (either `true` or a pre-upgrade `undefined` row awaiting vault refresh)
+ */
+export type ClipStatus = 'none' | 'verified_clear' | 'unverified_or_open';
+
+export function chatClipStatus(messages: readonly TurnInputMessage[]): ClipStatus {
+  let hasOmitted = false;
+  for (const m of messages) {
+    if (m.earlierMessagesOmitted === true) {
+      hasOmitted = true;
+      if (m.earlierOpenBeforeClip !== false) return 'unverified_or_open';
+    } else if (m.earlierOpenBeforeClip === true) {
+      return 'unverified_or_open';
+    }
+  }
+  return hasOmitted ? 'verified_clear' : 'none';
+}
+
 /** Time-invariant SHA-256 hash of what the plan reads for a chat. */
 export function chatTurnStateForChat(
-  messages: readonly FirstLookMessage[],
+  messages: readonly TurnInputMessage[],
   channel: string,
   rawSubject: string | null | undefined,
   isGroup: boolean
 ): string {
   const selected = selectTurnMessages(messages);
-  return chatTurnState(selected, safeTurnSubject(channel, rawSubject), isGroup);
+  return chatTurnState(selected, safeTurnSubject(channel, rawSubject), isGroup, chatClipStatus(messages));
 }
 
-/** Deterministic SHA-256 hash of what the plan reads for one chat: ids, who, words, reactions. */
+/** Deterministic SHA-256 hash of what the plan reads for one chat: ids, who, words, reactions, and clip status. */
 export function chatTurnState(
-  messages: readonly FirstLookMessage[],
+  messages: readonly TurnInputMessage[],
   subject: string | null,
-  isGroup: boolean
+  isGroup: boolean,
+  clipStatus: ClipStatus = chatClipStatus(messages)
 ): string {
   const seen = messages.map((m) => [
     m.id,
@@ -383,7 +406,7 @@ export function chatTurnState(
     (m.reactions ?? []).map((r) => [r.by, r.emoji, r.name ?? '']),
   ]);
   return createHash('sha256')
-    .update(JSON.stringify([TURN_QUESTION_VERSION, isGroup, subject ?? null, seen]))
+    .update(JSON.stringify([TURN_QUESTION_VERSION, isGroup, subject ?? null, clipStatus, seen]))
     .digest('hex');
 }
 
@@ -476,7 +499,8 @@ export function prepareTurnChat(
   };
   const lastSettlingOpAt = chat.messages.findLastIndex(isSettlingExternalOp);
   const allKeptInternal = chat.messages.every((m) => m.external === false);
-  const hasEarlierOpenBeforeClip = chat.messages.some((m) => m.earlierOpenBeforeClip === true);
+  const clipStatus = chatClipStatus(chat.messages);
+  const hasUnverifiedOrOpenClip = clipStatus === 'unverified_or_open';
   const openBeforeSettlingOp =
     lastSettlingOpAt >= 0 &&
     chat.messages.some(
@@ -491,7 +515,7 @@ export function prepareTurnChat(
     (m, idx) =>
       m.earlierMessagesOmitted === true &&
       (allKeptInternal ||
-        hasEarlierOpenBeforeClip ||
+        hasUnverifiedOrOpenClip ||
         lastSettlingOpAt <= idx ||
         openBeforeSettlingOp)
   );
@@ -573,7 +597,7 @@ export function prepareTurnChat(
   return {
     id: chat.id,
     promptId,
-    state: chatTurnState(selected, subject, chat.isGroup),
+    state: chatTurnState(selected, subject, chat.isGroup, clipStatus),
     channel: chat.channel,
     isGroup: chat.isGroup,
     safeContact,

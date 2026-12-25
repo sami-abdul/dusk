@@ -7,7 +7,7 @@ import { classifyCommsAttention, collectVaultComms, extractLastMessages, firstLo
 import type { CommsItem } from '../../types.js';
 import { dealtWithUpTo, hasUnreadVoiceNote, isVoiceNoteText, lastOwnReactionIndex, type FirstLookMessage } from '../first-look.js';
 import {
-  chatTurnState, MAX_CHATS_PER_QUESTION, MAX_MESSAGE_CHARS, MAX_MESSAGES_PER_CHAT, MAX_OPEN_MESSAGES_PER_CHAT, MAX_QUESTION_CHARS,
+  chatTurnState, chatTurnStateForChat, MAX_CHATS_PER_QUESTION, MAX_MESSAGE_CHARS, MAX_MESSAGES_PER_CHAT, MAX_OPEN_MESSAGES_PER_CHAT, MAX_QUESTION_CHARS,
   normalizeMediaLabels, packTurnQuestions, redactBodyIdentifiers, selectTurnMessages, turnAnswerValidator,
   type TurnAnswer, type TurnChatInput, type TurnInputMessage,
 } from '../turn-question.js';
@@ -506,7 +506,7 @@ describe('turn question packing and code checks', () => {
   });
 
   it('only counts earlierMessagesOmitted when the open part reaches back to it', () => {
-    const buildKept40 = (ownAt: number | null): TurnInputMessage[] =>
+    const buildKept40 = (ownAt: number | null, earlierOpenBeforeClip: boolean | null = false): TurnInputMessage[] =>
       Array.from({ length: 40 }, (_, i) => ({
         ...msg(
           `m${i}`,
@@ -514,7 +514,7 @@ describe('turn question packing and code checks', () => {
           i === ownAt ? 'Got it, done on my side.' : `Group update ${i}.`,
           { sentAt: new Date(NOW - (45 - i) * 60_000).toISOString() }
         ),
-        ...(i === 0 ? { earlierMessagesOmitted: true } : {}),
+        ...(i === 0 ? { earlierMessagesOmitted: true, ...(earlierOpenBeforeClip !== null ? { earlierOpenBeforeClip } : {}) } : {}),
       }));
 
     // 1. Busy group: 40 kept messages, earlierMessagesOmitted on m0, own last message at 10,
@@ -571,7 +571,7 @@ describe('turn question packing and code checks', () => {
         i === 4 ? 'Can you approve the Q1 contract?' : i === 10 ? 'I will check tomorrow.' : `Update ${i}.`,
         { sentAt: new Date(NOW - (25 - i) * 60_000).toISOString() }
       ),
-      ...(i === 0 ? { earlierMessagesOmitted: true } : {}),
+      ...(i === 0 ? { earlierMessagesOmitted: true, earlierOpenBeforeClip: false } : {}),
     }));
     const earlierKeptChat = makeChat('group-open-before-own-all-selected', earlierOpen20, {
       isGroup: true,
@@ -593,7 +593,7 @@ describe('turn question packing and code checks', () => {
         i === 2 ? 'Done.' : `Follow-up ${i}.`,
         { sentAt: new Date(NOW - (20 - i) * 60_000).toISOString() }
       ),
-      ...(i === 5 ? { earlierMessagesOmitted: true } : {}),
+      ...(i === 5 ? { earlierMessagesOmitted: true, earlierOpenBeforeClip: false } : {}),
     }));
     const [bMerged] = packTurnQuestions([makeChat('merged-row-omitted-after-own', mergedOmitted, {
       isGroup: true,
@@ -613,7 +613,7 @@ describe('turn question packing and code checks', () => {
         i === 10 ? 'Looking into the Safari bug now.' : `Internal comment ${i}.`,
         { external: false, sentAt: new Date(NOW - (45 - i) * 60_000).toISOString() }
       ),
-      ...(i === 0 ? { earlierMessagesOmitted: true } : {}),
+      ...(i === 0 ? { earlierMessagesOmitted: true, earlierOpenBeforeClip: false } : {}),
     }));
     const [bMissiveInt] = packTurnQuestions([makeChat('missive-internal-only-clipped', missiveInternalOnly, {
       channel: 'Missive',
@@ -675,6 +675,23 @@ describe('turn question packing and code checks', () => {
     expect(checkTurnAnswer(bOwnZero, {
       chats: [{ id: bOwnZero.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only updates.', youAuthors: [] }],
     }).get('own-at-zero-clipped')).toMatchObject({ waits: true, override: 'incomplete_evidence' });
+
+    // 6. R2 Finding 1: Pre-upgrade clipped DB row (earlierMessagesOmitted: true, earlierOpenBeforeClip: undefined)
+    //    must stay held back as incomplete_evidence and have a distinct state hash from a clip-verified row.
+    const legacyPreUpgrade = buildKept40(10, null);
+    expect(legacyPreUpgrade[0].earlierOpenBeforeClip).toBeUndefined();
+    expect(chatTurnStateForChat(legacyPreUpgrade, 'WhatsApp', null, true)).not.toBe(
+      chatTurnStateForChat(busyMsgs, 'WhatsApp', null, true)
+    );
+    const [bLegacy] = packTurnQuestions([makeChat('pre-upgrade-unverified-clip', legacyPreUpgrade, {
+      isGroup: true,
+      firstLookWaits: true,
+      firstLookOpenIds: legacyPreUpgrade.slice(11).map((m) => m.id),
+    })], { now: NOW, deterministic: true });
+    expect(bLegacy.chats[0].openEvidenceCut).toBe(true);
+    expect(checkTurnAnswer(bLegacy, {
+      chats: [{ id: bLegacy.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only updates.', youAuthors: [] }],
+    }).get('pre-upgrade-unverified-clip')).toMatchObject({ waits: true, override: 'incomplete_evidence' });
   });
 
   it('keeps earlierOmitted active when conversationPreview clips history around an earlier open ask that would misbind on re-parse (Finding 1)', () => {
@@ -709,6 +726,7 @@ describe('turn question packing and code checks', () => {
       expect(item.state).toBe('needs_reply');
       expect(item.messages).toHaveLength(40);
       expect((item.messages![0] as TurnInputMessage).earlierMessagesOmitted).toBe(true);
+      expect((item.messages![0] as TurnInputMessage).earlierOpenBeforeClip).toBe(true);
 
       const firstLook = firstLookOfStoredItem(item, ['Alex Morgan'], ['Lee Park']);
       const [batch] = packTurnQuestions([{
@@ -753,7 +771,7 @@ describe('turn question packing and code checks', () => {
       expect(cleanItem.state).toBe('needs_reply');
       expect(cleanItem.messages).toHaveLength(40);
       expect((cleanItem.messages![0] as TurnInputMessage).earlierMessagesOmitted).toBe(true);
-      expect((cleanItem.messages![0] as TurnInputMessage).earlierOpenBeforeClip).toBeUndefined();
+      expect((cleanItem.messages![0] as TurnInputMessage).earlierOpenBeforeClip).toBe(false);
       const cleanFirstLook = firstLookOfStoredItem(cleanItem, ['Alex Morgan'], ['Lee Park']);
       const [cleanBatch] = packTurnQuestions([{
         id: cleanItem.id,

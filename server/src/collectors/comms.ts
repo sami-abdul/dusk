@@ -2629,7 +2629,7 @@ const MAX_RECENT_NON_WAITING = 500;
 const MAX_STORED_MESSAGES = 40;
 type StoredMessage = CommsMessage & {
   earlierMessagesOmitted?: true;
-  earlierOpenBeforeClip?: true;
+  earlierOpenBeforeClip?: boolean;
 };
 /** WhatsApp logs are one file per day; Email threads are one file per message. */
 const MAX_WHATSAPP_MERGE_FILES = 24;
@@ -2676,7 +2676,7 @@ function conversationPreview(
   stored[0] = {
     ...stored[0],
     earlierMessagesOmitted: true,
-    ...(earlierOpenBeforeClip ? { earlierOpenBeforeClip: true } : {}),
+    earlierOpenBeforeClip: Boolean(earlierOpenBeforeClip),
   };
   const preview = earlier.length
     ? pending.slice(0, MAX_STORED_MESSAGES).map((ask) => `${ask.sender}: ${ask.text}`).join(' · ').replace(/\s+/g, ' ').slice(0, 260)
