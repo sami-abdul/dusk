@@ -1,5 +1,5 @@
-import type { CommsAbout, CommsCall, CommsOpenPoint } from '@dusk/shared';
-import { useRef } from 'react';
+import { BRAND, type CommsAbout, type CommsCall, type CommsOpenPoint } from '@dusk/shared';
+import { useRef, type ReactNode } from 'react';
 import { CircleDot, GitPullRequest, MessagesSquare, PencilLine, Phone, RefreshCw, type LucideIcon } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SideLine, SideSection } from '@/components/side-panel';
@@ -25,8 +25,9 @@ const WORK_WORD: Record<CommsAbout['work'][number]['kind'], string> = {
 export interface AboutPanelProps {
   person: CommsPerson;
   about: CommsAbout;
-  /** `failed`: what stands here is only what the page knows. */
   state: 'loading' | 'ready' | 'failed';
+  /** Whether `about` is the server's answer. The page alone knows only what the open conversations show. */
+  answered: boolean;
   nowMs: number;
   onRetry: () => void;
   /** Opens the message a point came from, a draft or a call. */
@@ -40,7 +41,7 @@ export interface AboutPanelProps {
 const LONG_NAME = 26;
 
 /** Everything about one person in one place: where things stand, what is open on both sides, what belongs to them. */
-export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, onThisIsMe, bare = false }: AboutPanelProps) {
+export function AboutPanel({ person, about, state, answered, nowMs, onRetry, onOpen, onThisIsMe, bare = false }: AboutPanelProps) {
   const fingers = useFingers();
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
@@ -79,6 +80,11 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, onThi
       onPress={entry.itemId ? () => onOpen(entry.itemId!, null) : undefined}
     />
   );
+  /** A part with nothing in it says so in `none`. Only the server can tell that, so without its answer the part is left out. */
+  const part = (title: string, lines: readonly ReactNode[], none: string | null, counted = true) => {
+    const empty = lines.length === 0 && answered ? none : null;
+    return (lines.length > 0 || empty) && <SideSection title={title} count={counted ? lines.length : undefined} empty={empty}>{lines}</SideSection>;
+  };
 
   return (
     <div data-about={person.id} data-about-state={state}>
@@ -141,12 +147,9 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, onThi
 
       <div ref={listRef} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        <SideSection title="Waits on you" count={onYou.length} empty={onYou.length === 0 ? 'Nothing waits on you.' : null}>
-          {onYou.map((entry) => point(entry, 'you'))}
-        </SideSection>
-        <SideSection title="You wait for" count={onThem.length} empty={onThem.length === 0 ? `You wait for nothing from ${name}.` : null}>
-          {onThem.map((entry) => point(entry, 'them'))}
-        </SideSection>
+        {/* The line on top can ask for something that has no words, such as an answer to a picture */}
+        {part('Waits on you', onYou.map((entry) => point(entry, 'you')), status.tone === 'attention' ? null : 'Nothing waits on you.')}
+        {part('You wait for', onThem.map((entry) => point(entry, 'them')), `${BRAND.name} found no open question of yours.`)}
         {draft && (
           <SideSection title="Draft" empty={null}>
             <SideLine
@@ -161,28 +164,23 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, onThi
             />
           </SideSection>
         )}
-        <SideSection title="Calls" empty={calls.next || calls.last ? null : 'No call on record.'}>
-          {calls.next && call(calls.next, 'next')}
-          {calls.last && call(calls.last, 'last')}
-        </SideSection>
-        <SideSection title="Linked work" count={about.work.length} empty={about.work.length === 0 ? `No thread, issue or pull request is linked to ${name}.` : null}>
-          {about.work.map((entry) => {
-            const { link, place } = openInT3(entry.link);
-            return (
-              <SideLine
-                key={`${entry.kind}:${entry.link ?? entry.title}`}
-                index={index++}
-                register={hover.registerItem}
-                data-about-work={entry.kind}
-                icon={WORK_ICON[entry.kind]}
-                text={entry.title}
-                meta={[WORK_WORD[entry.kind], entry.state, momentWords(entry.at, nowMs), place && `In ${place}`].filter(Boolean).join(' · ')}
-                metaTitle={fullMoment(entry.at)}
-                href={link?.href}
-              />
-            );
-          })}
-        </SideSection>
+        {part('Calls', [...(calls.next ? [call(calls.next, 'next')] : []), ...(calls.last ? [call(calls.last, 'last')] : [])], 'No call on record.', false)}
+        {part('Linked work', about.work.map((entry) => {
+          const { link, place } = openInT3(entry.link);
+          return (
+            <SideLine
+              key={`${entry.kind}:${entry.link ?? entry.title}`}
+              index={index++}
+              register={hover.registerItem}
+              data-about-work={entry.kind}
+              icon={WORK_ICON[entry.kind]}
+              text={entry.title}
+              meta={[WORK_WORD[entry.kind], entry.state, momentWords(entry.at, nowMs), place && `In ${place}`].filter(Boolean).join(' · ')}
+              metaTitle={fullMoment(entry.at)}
+              href={link?.href}
+            />
+          );
+        }), `No thread, issue or pull request is linked to ${name}.`)}
       </div>
 
       {onThisIsMe && (

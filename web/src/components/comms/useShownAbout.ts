@@ -19,7 +19,11 @@ const stampOf = ({ person, status }: OpenView, synced: string) =>
  * What the panel shows of the open person: the server's answer, or what the page knows when that
  * takes long, fails or does not exist. Null for the short moment before either.
  */
-export function useShownAbout(view: OpenView | null, synced: string): Omit<AboutRead, 'about'> & { about: CommsAbout | null } {
+export function useShownAbout(view: OpenView | null, synced: string): Omit<AboutRead, 'about'> & {
+  about: CommsAbout | null;
+  /** Whether `about` is the server's answer. */
+  answered: boolean;
+} {
   const personId = view?.person.id ?? null;
   const { about, state, retry } = useCommsAbout(personId, view ? stampOf(view, synced) : synced);
   const waits = about === null && state === 'loading';
@@ -32,5 +36,5 @@ export function useShownAbout(view: OpenView | null, synced: string): Omit<About
   const own = useMemo(() => (view ? aboutFromPage(view.person, view.threads, view.status) : null), [view]);
   const known = about ?? (waits && late !== personId ? null : own);
   const shown = useMemo(() => (known && view?.status === 'open' ? withClosedDraft(known, view.person) : known), [known, view]);
-  return { about: shown, state, retry };
+  return { about: shown, state, answered: about !== null, retry };
 }

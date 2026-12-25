@@ -428,6 +428,7 @@ export function CommsView({
         person={view.person}
         about={about.about}
         state={about.state}
+        answered={about.answered}
         nowMs={nowMs}
         onRetry={about.retry}
         onOpen={askFor}
