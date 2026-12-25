@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { askTextHash } from '@dusk/shared';
+import { groupOf } from '@dusk/shared/groups';
 import { draftStorageKey, readCardDraft, subscribeCardDrafts, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import { cardSource } from '@/lib/card-kinds';
@@ -74,7 +75,7 @@ export function changeDraft(
   const isEmpty = next.note === '' && isDraftEmpty(next);
   writeCardDraft(
     key,
-    isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card), carried ?? carriedIn(raw))
+    isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card), carried ?? carriedIn(raw), groupOf(card))
   );
 }
 

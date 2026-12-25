@@ -1347,12 +1347,14 @@ export const storedDraft = (
   draft: DecisionDraft,
   items: InboxCard['items'],
   title?: string,
-  carried?: Record<string, string>
+  carried?: Record<string, string>,
+  group?: string | null
 ): string =>
   JSON.stringify({
     ...draft,
     ...(items.length > 1 && { numbers: items.map(shownNumber) }),
     title,
+    ...(group ? { group } : {}),
     ...(carried && Object.keys(carried).length > 0 && { carried }),
   });
 
@@ -1435,6 +1437,16 @@ export const titleIn = (raw: string | null): string | null => {
   try {
     const title = (JSON.parse(raw ?? 'null') as { title?: unknown } | null)?.title;
     return typeof title === 'string' ? title : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The group the card of a stored box stood in, when saved. */
+export const groupIn = (raw: string | null): string | null => {
+  try {
+    const group = (JSON.parse(raw ?? 'null') as { group?: unknown } | null)?.group;
+    return typeof group === 'string' && group ? group : null;
   } catch {
     return null;
   }

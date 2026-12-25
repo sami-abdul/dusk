@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { groupOf } from '@dusk/shared/groups';
 import { card, installSessionStorage } from '@/components/composer/__tests__/card-harness';
 import { emptyDraft, type DecisionDraft } from '@/components/decision/logic';
 import { changeDraft } from '@/components/decision/useDecisionDraft';
@@ -12,7 +13,7 @@ import {
 import { askOf, change, nextOf, outgoing, send, subscribeOutgoing, take, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { nextAskOf } from '../card-actions';
-import { deleteUnsent, leftBehind, unsentOn, useFollowAsks, useNotSent, type NotSentCard } from '../unsent';
+import { deleteUnsent, leftBehind, unsentOn, useFollowAsks, useNotSent, type GroupScope, type NotSentCard } from '../unsent';
 
 const at = (minute: number) => `2026-12-20T02:${String(minute).padStart(2, '0')}:00.000Z`;
 const item = (ask: string) => ({ ask, defaultAction: 'Blue', hasDefault: true, reversible: true, deadlinePkt: null });
@@ -27,13 +28,14 @@ const second = asks('second', 4);
 let root: Root;
 let notSent: NotSentCard[];
 /** The part of the Inbox that looks after what was written. */
-function Inbox({ cards, nowMs = Date.parse(at(10)) }: { cards: InboxCard[]; nowMs?: number }) {
-  useFollowAsks(cards, nowMs);
-  notSent = useNotSent(cards);
+function Inbox({ cards, nowMs = Date.parse(at(10)), scope }: { cards: InboxCard[]; nowMs?: number; scope?: GroupScope }) {
+  useFollowAsks(cards, nowMs, scope);
+  notSent = useNotSent(cards, scope);
   return null;
 }
 const on = (what: () => unknown) => act(async () => void what());
 const show = (...cards: InboxCard[]) => on(() => root.render(<Inbox cards={cards} />));
+const showScoped = (scope: GroupScope, ...cards: InboxCard[]) => on(() => root.render(<Inbox cards={cards} scope={scope} />));
 const showAt = (nowMs: number, ...cards: InboxCard[]) => on(() => root.render(<Inbox cards={cards} nowMs={nowMs} />));
 const write = (one: InboxCard, note: string, more: Partial<DecisionDraft> = {}) => on(() => changeDraft(one, (now) => ({ ...now, note, ...more })));
 const box = (id: string) => {
@@ -41,7 +43,7 @@ const box = (id: string) => {
   return note === undefined ? null : [note, askChanged];
 };
 const mail = (one: InboxCard, text: string, more: Partial<Outgoing> = {}) => send({
-  cardId: one.id, title: `About ${one.id}`, machine: null, ask: askOf(one), text, draft: JSON.stringify({ ...emptyDraft(one.askMessageId ?? null), note: text }),
+  cardId: one.id, title: `About ${one.id}`, group: groupOf(one), machine: null, ask: askOf(one), text, draft: JSON.stringify({ ...emptyDraft(one.askMessageId ?? null), note: text }),
   request: { to: 'reply', message: text, options: { expectedAskMessageId: one.askMessageId ?? null } }, ...more,
 });
 const stop = (id: string, more: Partial<Outgoing> = {}) => on(() => change(id, (one) => ({ ...one, stopped: true, reason: 'This card is no longer open.', ...more })));
@@ -200,8 +202,8 @@ describe('what was written for a card', () => {
     expect(notSent).toEqual([]);
     await show(closed(first, 'answered_in_t3'), closed(other, 'answered_in_t3', 6), second);
     expect(notSent).toEqual([
-      { id: 'other', title: 'Bravo', text: 'Thanks', files: ['plan.pdf'], mayHaveArrived: false },
-      { id: 'first', title: 'Alpha', text: 'Blue', files: [], mayHaveArrived: false },
+      { id: 'other', group: 'ws-alpha', title: 'Bravo', text: 'Thanks', files: ['plan.pdf'], mayHaveArrived: false },
+      { id: 'first', group: 'ws-alpha', title: 'Alpha', text: 'Blue', files: [], mayHaveArrived: false },
     ]);
     // One that is put off gets its box back.
     await show(closed(first, 'answered_in_t3'), { ...other, status: 'snoozed' });
@@ -216,7 +218,7 @@ describe('what was written for a card', () => {
     await show();
     expect(notSent.map(({ title, text }) => [title, text])).toEqual([['Alpha', 'Blue']]);
     await stop(outgoing()[0].id, { mayHaveArrived: true });
-    expect(notSent.slice(1)).toEqual([{ id: 'other', title: 'About other', text: 'Thanks', files: [], mayHaveArrived: true }]);
+    expect(notSent.slice(1)).toEqual([{ id: 'other', group: 'ws-alpha', title: 'About other', text: 'Thanks', files: [], mayHaveArrived: true }]);
     // Words that were only spoken have it too.
     await on(() => appendVoiceTranscriptToStoredCardDraft('spoken', 'ask', 'Hello there', null, 'Charlie'));
     expect(notSent.find(({ id }) => id === 'spoken')).toMatchObject({ title: 'Charlie', text: 'Hello there' });
@@ -265,7 +267,7 @@ describe('what was written for a card', () => {
     await stop(red);
     await show(gone);
     const before = notSent;
-    expect(before).toEqual([{ id: 'first', title: 'Alpha', text: 'Blue\n\nRed', files: ['plan.pdf'], mayHaveArrived: false }]);
+    expect(before).toEqual([{ id: 'first', group: 'ws-alpha', title: 'Alpha', text: 'Blue\n\nRed', files: ['plan.pdf'], mayHaveArrived: false }]);
     let undo!: () => void;
     await on(() => { undo = deleteUnsent('first'); });
     expect([notSent, box('first'), getStagedCardAttachments('first'), outgoing()]).toEqual([[], null, null, []]);
@@ -291,5 +293,96 @@ describe('what was written for a card', () => {
     expect([notSent.map(({ text }) => text), getStagedCardAttachments('first')?.uploads[fileKey(plan)].status]).toEqual([['Newer'], 'error']);
     await on(() => deleteUnsent('first'));
     expect(notSent.map(({ text }) => text)).toEqual(['Older']);
+  });
+
+  it('hides drafts, files, voice notes, and stopped replies in hidden groups, and resolves moved or workspace-scoped groups', async () => {
+    const scope = (hidden: string[], movedGroups: Record<string, string> = {}): GroupScope => ({
+      workspaces: [{ id: 'ws-nw', label: 'Northwind' }, ...(hidden.includes('acme') ? [] : [{ id: 'ws-acme', label: 'Acme' }])],
+      contextVisibility: {
+        contexts: [
+          { contextId: 'acme', label: 'Acme', description: null, workspaceIds: ['ws-acme'], hidden: hidden.includes('acme'), backgroundSyncActive: true, activeItemCount: 0, updatedAt: null },
+          { contextId: 'northwind', label: 'Northwind', description: null, workspaceIds: ['ws-nw'], hidden: hidden.includes('northwind'), backgroundSyncActive: true, activeItemCount: 0, updatedAt: null },
+        ],
+        hiddenContextIds: hidden,
+        hiddenWorkspaceIds: hidden.includes('acme') ? ['ws-acme'] : [],
+        movedGroups,
+      },
+    });
+    const acmeText = asks('acme-text', 1, { workspace: 'ws-acme', groupId: 'acme', sender: 'Acme text' });
+    const acmeFile = asks('acme-file', 2, { workspace: 'ws-acme', groupId: 'acme', sender: 'Acme file' });
+    const acmeMail = asks('acme-mail', 3, { workspace: 'ws-acme', groupId: 'acme', sender: 'Acme mail' });
+    const acmeVoice = asks('acme-voice', 4, { workspace: 'ws-acme', groupId: 'acme', sender: 'Acme voice' });
+    const nwOpen = asks('nw-open', 5, { workspace: 'ws-nw', groupId: 'northwind', sender: 'Northwind open' });
+    const nwGone = asks('nw-gone', 6, { workspace: 'ws-nw', groupId: 'northwind', sender: 'Northwind gone' });
+    const movedVisible = asks('moved-nw', 7, { workspace: 'ws-old', groupId: 'old-nw', sender: 'Moved visible' });
+    const movedHidden = asks('moved-acme', 8, { workspace: 'ws-old-acme', groupId: 'old-acme', sender: 'Moved hidden' });
+    const wsScopedHidden = asks('ws-acme-card', 9, { workspace: 'ws-acme', sender: 'Workspace Acme' });
+
+    await write(acmeText, 'Secret draft');
+    await on(() => setStagedCardAttachments('acme-file', { ask: null, files: [new File([''], 'secret.pdf')], uploads: {}, lane: null, group: 'acme' }));
+    const stoppedId = mail(acmeMail, 'Secret reply');
+    await stop(stoppedId);
+    await on(() => appendVoiceTranscriptToStoredCardDraft('acme-voice', 'ask-acme-voice', 'Secret voice note', null, 'Acme voice', 'acme'));
+    await write(nwGone, 'Visible past cap');
+    await write(movedVisible, 'Followed group move');
+    await write(movedHidden, 'Followed into hidden');
+    await write(wsScopedHidden, 'Legacy workspace group');
+    // Legacy groupless draft from before group metadata was stored.
+    await on(() => window.localStorage.setItem(draftStorageKey('legacy'), JSON.stringify({ askMessageId: 'ask', note: 'Legacy note', rows: {} })));
+
+    // Hide Acme while Northwind stays visible: Acme entries, moved-to-hidden, workspace-in-hidden, and legacy groupless drafts are all hidden.
+    await showScoped(scope(['acme'], { 'old-nw': 'northwind', 'old-acme': 'acme' }), nwOpen);
+    expect(notSent.map(({ id, group }) => [id, group])).toEqual([
+      ['nw-gone', 'northwind'],
+      ['moved-nw', 'northwind'],
+    ]);
+
+    // When Acme is shown again (with its open cards back), its drafts/files/messages stay intact and legacy groupless drafts return.
+    await showScoped(scope([], { 'old-nw': 'northwind', 'old-acme': 'acme' }), acmeText, acmeFile, acmeMail, acmeVoice, nwOpen);
+    expect(box('acme-text')).toEqual(['Secret draft', undefined]);
+    expect(getStagedCardAttachments('acme-file')?.files.map(({ name }) => name)).toEqual(['secret.pdf']);
+    expect(words('acme-mail')).toEqual(['Secret reply']);
+    expect(box('acme-voice')).toEqual(['Secret voice note', undefined]);
+    expect(notSent.map(({ id }) => id).sort()).toEqual(['legacy', 'moved-acme', 'moved-nw', 'nw-gone', 'ws-acme-card']);
+  });
+
+  it('keeps choice-only drafts on hidden-group cards across hide and unhide, while cleaning up aged-out visible-group choices', async () => {
+    const scope = (hidden: string[], movedGroups: Record<string, string> = {}): GroupScope => ({
+      workspaces: [{ id: 'ws-nw', label: 'Northwind' }, ...(hidden.includes('acme') ? [] : [{ id: 'ws-acme', label: 'Acme' }])],
+      contextVisibility: {
+        contexts: [
+          { contextId: 'acme', label: 'Acme', description: null, workspaceIds: ['ws-acme'], hidden: hidden.includes('acme'), backgroundSyncActive: true, activeItemCount: 0, updatedAt: null },
+          { contextId: 'northwind', label: 'Northwind', description: null, workspaceIds: ['ws-nw'], hidden: hidden.includes('northwind'), backgroundSyncActive: true, activeItemCount: 0, updatedAt: null },
+        ],
+        hiddenContextIds: hidden,
+        hiddenWorkspaceIds: hidden.includes('acme') ? ['ws-acme'] : [],
+        movedGroups,
+      },
+    });
+    const acmeOpen = asks('acme-open', 1, { workspace: 'ws-acme', groupId: 'acme' });
+    const acmeSnoozed = asks('acme-snoozed', 2, { workspace: 'ws-acme', groupId: 'acme', status: 'snoozed' });
+    const acmeMoved = asks('acme-moved', 3, { workspace: 'ws-old', groupId: 'old-acme' });
+    const nwOpen = asks('nw-open', 4, { workspace: 'ws-nw', groupId: 'northwind' });
+    const nwAgedOut = asks('nw-aged-out', 5, { workspace: 'ws-nw', groupId: 'northwind' });
+
+    await write(acmeOpen, '', { rows: { 0: { choice: 'default', text: '' } } });
+    await write(acmeSnoozed, '', { rows: { 0: { choice: 'default', text: '' } } });
+    await write(acmeMoved, '', { rows: { 0: { choice: 'default', text: '' } } });
+    await write(nwAgedOut, '', { rows: { 0: { choice: 'default', text: '' } } });
+    await on(() => window.localStorage.setItem(draftStorageKey('legacy-choice'), JSON.stringify({ askMessageId: 'ask', note: '', rows: { 0: { choice: 'default', text: '' } }, reopened: [] })));
+
+    // Hide Acme while Northwind still has a visible card: Acme's choice-only drafts and the legacy groupless choice survive, while aged-out visible Northwind choice is cleared.
+    await showScoped(scope(['acme'], { 'old-acme': 'acme' }), nwOpen);
+    expect(readCardDraft(draftStorageKey('acme-open'))).not.toBeNull();
+    expect(readCardDraft(draftStorageKey('acme-snoozed'))).not.toBeNull();
+    expect(readCardDraft(draftStorageKey('acme-moved'))).not.toBeNull();
+    expect(readCardDraft(draftStorageKey('legacy-choice'))).not.toBeNull();
+    expect(readCardDraft(draftStorageKey('nw-aged-out'))).toBeNull();
+
+    // Unhide Acme: its open and snoozed cards still have their staged choices, and the orphaned legacy choice can now be cleaned up.
+    await showScoped(scope([], { 'old-acme': 'acme' }), acmeOpen, acmeSnoozed, nwOpen);
+    expect(readCardDraft(draftStorageKey('acme-open'))).not.toBeNull();
+    expect(readCardDraft(draftStorageKey('acme-snoozed'))).not.toBeNull();
+    expect(readCardDraft(draftStorageKey('legacy-choice'))).toBeNull();
   });
 });

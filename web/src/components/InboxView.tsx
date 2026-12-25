@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { groupOf } from '@dusk/shared/groups';
 import { plainWords } from '@dusk/shared/markdown';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -19,7 +20,7 @@ import {
   rememberList,
   revealQueueRow,
 } from '@/components/inbox/queue-place';
-import { leftBehind, unsentOn, useFollowAsks, type NotSentCard } from '@/components/inbox/unsent';
+import { leftBehind, resolveUnsentGroup, unsentOn, useFollowAsks, type NotSentCard } from '@/components/inbox/unsent';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
@@ -398,7 +399,8 @@ export function InboxView({
   }, []);
 
   const { contextVisibility, workspaces } = snapshot;
-  const groupNames = useMemo(() => groupNamer({ contextVisibility, workspaces }), [contextVisibility, workspaces]);
+  const groupScope = useMemo(() => ({ contextVisibility, workspaces }), [contextVisibility, workspaces]);
+  const groupNames = useMemo(() => groupNamer(groupScope), [groupScope]);
   // An alert is about what every group runs on, so it names none.
   const groupLabel = (card: InboxCard) =>
     ((workspaceFilter === 'all' || !inGroup(card, workspaceFilter)) && !isHostAlert(card) ? groupNames(card) : null);
@@ -441,10 +443,13 @@ export function InboxView({
     });
   }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, groupNames]);
 
-  /** The same filters, for what was written on cards that closed. One that is gone stands in no group and no thread. */
-  const showsUnsent = (card: InboxCard | undefined, { title, text }: NotSentCard) => {
+  /** The same filters, for what was written on cards that closed. One that is gone goes by the group it was saved under. */
+  const showsUnsent = (card: InboxCard | undefined, { title, text, group }: NotSentCard) => {
     const q = queueQuery.trim().toLowerCase();
-    if (card ? !inGroup(card, workspaceFilter) || (threadFilter && card.threadId !== threadFilter.threadId) : threadFilter) return false;
+    const resolved = card ? { group: groupOf(card), hidden: false } : resolveUnsentGroup(group, groupScope);
+    if (resolved.hidden) return false;
+    if (workspaceFilter !== 'all' && resolved.group !== workspaceFilter) return false;
+    if (threadFilter && (!card || card.threadId !== threadFilter.threadId)) return false;
     return !q || `${title} ${text}`.toLowerCase().includes(q) || Boolean(card && cardText(card, trackerById).includes(q));
   };
 
@@ -566,7 +571,7 @@ export function InboxView({
     if (activeCard && !movedCard && !closedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
   }, [placeKey, statusScopedCards, activeCard, movedCard, closedCard, came]);
 
-  const went = useFollowAsks(snapshot.cards, Date.parse(snapshot.syncedAt) || nowMs);
+  const went = useFollowAsks(snapshot.cards, Date.parse(snapshot.syncedAt) || nowMs, groupScope);
   useLayoutEffect(() => {
     // The words went along to the next ask, and the caret goes with them.
     if (came === 'along') goOnTyping(cardRef.current?.querySelector<HTMLTextAreaElement>('[data-prompt-composer] textarea'), true);
@@ -737,6 +742,7 @@ export function InboxView({
         above={statusTab === 'open' && !selectMode && (
           <NotSent
             cards={snapshot.cards}
+            scope={groupScope}
             openCardId={isLargeViewport || !touch ? (activeCard?.id ?? null) : null}
             shows={showsUnsent}
             covered={cardShown && !isLargeViewport}

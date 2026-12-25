@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { askTextHash, offeredWords } from '@dusk/shared';
+import { groupOf } from '@dusk/shared/groups';
 import {
   numbersOf,
   parseStoredDraft,
@@ -171,14 +172,16 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
     const about = { expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), lane, attachments };
     const { start, tasks } = on;
     const askCardId = on.card.request?.ask?.id;
+    const group = groupOf(on.card);
     keepMessage({
       cardId: card.id,
       ...(askCardId && { askCardId }),
       title: cardToastRef(on.card).cardTitle ?? '',
+      ...(group && { group }),
       machine: start ? on.machine ?? null : source?.environmentName ?? null,
       ask: askOf(card),
       text: outgoingText,
-      draft: storedDraft(decision.draft, card.items),
+      draft: storedDraft(decision.draft, card.items, undefined, undefined, group),
       request: isFinishedCard(card.id) && card.askMessageId
         ? { to: 'finished', piece: card.askMessageId, message: text || FILES_ONLY_MESSAGE, options: about }
         : decisions.length > 0 ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }

@@ -25,6 +25,8 @@ export interface Outgoing {
   askCardId?: string;
   /** What a notice calls the card, also while another one is open. */
   title: string;
+  /** The group the card stood in when the message was sent. */
+  group?: string | null;
   /** The name of the machine that has the thread, or null for this computer. */
   machine: string | null;
   /** The ask it answers, as `askOf` names it. Messages for one ask go out in their order. */

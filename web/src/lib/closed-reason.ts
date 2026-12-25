@@ -69,7 +69,7 @@ const DONE_HERE = [
 ];
 /** Whether a person dealt with a card in the app, in whichever window. Every other end came by itself, or from T3. */
 export const endedHere = ({ resolutionNote: note }: Pick<InboxCard, 'resolutionNote'>): boolean =>
-  Boolean(note) && (DONE_HERE.includes(note!) || !isCode(note!));
+  Boolean(note) && !note!.startsWith(BY_AGENT) && (DONE_HERE.includes(note!) || !isCode(note!));
 
 /** Whether what an alert was about is over, so that nothing is left to press on it. */
 export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>

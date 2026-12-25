@@ -10,7 +10,7 @@ import { closedReason, doneLabel } from '@/lib/closed-reason';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { showAbove } from './queue-place';
-import { deleteUnsent, useNotSent, type NotSentCard } from './unsent';
+import { deleteUnsent, useNotSent, type GroupScope, type NotSentCard } from './unsent';
 
 /** What became of the card, and whether the words may have arrived all the same. */
 function whatHappened(card: InboxCard | undefined, { mayHaveArrived }: NotSentCard): string {
@@ -20,8 +20,10 @@ function whatHappened(card: InboxCard | undefined, { mayHaveArrived }: NotSentCa
 }
 
 /** Everything a person wrote for cards that closed before it was sent, above the open ones. */
-export function NotSent({ cards, openCardId, shows, covered, onOpen }: {
+export function NotSent({ cards, scope, openCardId, shows, covered, onOpen }: {
   cards: readonly InboxCard[];
+  /** Groups and hidden-group state so hidden-group cards never appear under Not sent. */
+  scope?: GroupScope;
   /** The card on the screen, when the list marks it. */
   openCardId: string | null;
   /** Whether a filter of the list lets it through. A card that Dusk no longer has comes without one. */
@@ -31,7 +33,7 @@ export function NotSent({ cards, openCardId, shows, covered, onOpen }: {
   onOpen: (cardId: string) => void;
 }) {
   const known = new Map(cards.map((card) => [card.id, card]));
-  const found = useNotSent(cards).filter((one) => shows(known.get(one.id), one));
+  const found = useNotSent(cards, scope).filter((one) => shows(known.get(one.id), one));
   const section = useRef<HTMLElement>(null);
   const wasCovered = useRef(true);
   const ids = found.map(({ id }) => id).join('|');

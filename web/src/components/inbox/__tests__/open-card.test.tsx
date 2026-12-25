@@ -34,8 +34,19 @@ function cards(...rows: [id: string, extra?: Partial<InboxCard>][]): InboxCard[]
   }) as unknown as InboxCard);
 }
 
-const snapshotOf = (list: InboxCard[], groups: string[] = Object.values(WS)) => ({
-  syncedAt: '2026-01-01T00:00:00Z', workspaces: groups.map((id) => ({ id, label: id })),
+const snapshotOf = (list: InboxCard[], groups: string[] = Object.values(WS), hidden: string[] = []) => ({
+  syncedAt: '2026-01-01T00:00:00Z',
+  workspaces: groups.filter((id) => !hidden.includes(id)).map((id) => ({ id, label: id })),
+  ...(hidden.length > 0 && {
+    contextVisibility: {
+      contexts: groups.map((id) => ({
+        contextId: id, label: id, description: null, workspaceIds: [id], hidden: hidden.includes(id),
+        backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
+      })),
+      hiddenContextIds: hidden,
+      hiddenWorkspaceIds: hidden,
+    },
+  }),
   cards: list, trackers: [], workstreams: [], comms: [], health: [], subscriptions: [], projects: [], rules: [],
 }) as unknown as DashboardSnapshot;
 
@@ -48,7 +59,7 @@ const OFFER = { source: 'health', kind: 'connector_alert', metadata: { checkId: 
 let root: Root | undefined;
 let view: ReactNode;
 let page: {
-  receive: (list: InboxCard[], groups?: string[]) => void;
+  receive: (list: InboxCard[], groups?: string[], hidden?: string[]) => void;
   setWorkspace: (id: string) => void;
   jump: (cardId: string) => void;
 };
@@ -61,7 +72,7 @@ function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace
   const [selectedCardId, setSelectedCardId] = useState(chosen);
   const [jumpRequest, setJumpRequest] = useState<{ cardId: string; nonce: number } | null>(null);
   page = {
-    receive: (next, groups) => setSnapshot(snapshotOf(next, groups)),
+    receive: (next, groups, hidden) => setSnapshot(snapshotOf(next, groups, hidden)),
     setWorkspace,
     jump: (cardId) => {
       setSelectedCardId(cardId);
@@ -641,6 +652,7 @@ describe('a card that closes with something written for it', () => {
     // What the person wrote, or chose, is the note of the card then.
     ['Yes, go with blue.', null], ['default: Blue', null], ['all_decisions_answered', null], ['marked_done_in_inbox', null],
     ['answered_in_t3', 'instead'], ['pr_merged', 'instead'], ['suppressed_by_rule', 'instead'],
+    ['agent_wrote: The branch is merged.', 'instead'],
   ])('knows the end "%s" as the person\'s own or not', async (note, how) => {
     await mount(five);
     await press('b');
@@ -721,17 +733,34 @@ describe('a card that closes with something written for it', () => {
     expect([openCard(), notSent()!.covered]).toEqual(['b', false]);
   });
 
-  it('is listed by the filters of the list, and not while cards are ticked or in another tab', async () => {
+  it('is listed by the filters of the list, and not while cards are ticked, in another tab, or in a hidden group', async () => {
     const list = [...closed('c'), ...cards(['z', { workspace: WS.shop, status: 'done' }])];
     await mount(list);
     const [c, z] = ['c', 'z'].map((id) => list.find((card) => card.id === id));
-    const shows = (card: InboxCard | undefined, text = 'Blue, please') => notSent()!.shows(card, { id: 'c', title: 'Banner', text, files: [], mayHaveArrived: false });
+    const shows = (card: InboxCard | undefined, text = 'Blue, please', group: string | null = WS.studio) =>
+      notSent()!.shows(card, { id: card?.id ?? 'gone', group, title: 'Banner', text, files: [], mayHaveArrived: false });
     expect([c, z, undefined].map((card) => shows(card))).toEqual([true, true, true]);
+    expect(shows(undefined, 'Blue, please', null)).toBe(true);
     await act(async () => queue().onQuery('blue'));
     expect([shows(c), shows(c, 'Green'), shows(undefined, 'Green')]).toEqual([true, false, false]);
     await act(async () => queue().onQuery(''));
     await act(async () => page.setWorkspace(WS.studio));
-    expect([c, z, undefined].map((card) => shows(card))).toEqual([true, false, true]);
+    // Under a group filter, gone cards only appear for that group (never another group or legacy groupless entries).
+    expect([
+      shows(c),
+      shows(z),
+      shows(undefined, 'Blue, please', WS.studio),
+      shows(undefined, 'Blue, please', WS.shop),
+      shows(undefined, 'Blue, please', null),
+    ]).toEqual([true, false, true, false, false]);
+    // Under "All visible" when a group is hidden, hidden-group and legacy groupless gone cards stay hidden.
+    await act(async () => page.setWorkspace('all'));
+    await act(async () => page.receive(closed('c'), Object.values(WS), [WS.shop]));
+    expect([
+      shows(undefined, 'Blue, please', WS.studio),
+      shows(undefined, 'Blue, please', WS.shop),
+      shows(undefined, 'Blue, please', null),
+    ]).toEqual([true, false, false]);
     await act(async () => queue().onToggleSelectMode());
     expect(notSent()).toBeNull();
     await act(async () => queue().onToggleSelectMode());

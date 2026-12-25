@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { askedWords, REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
+import { groupOf } from '@dusk/shared/groups';
 import {
   decisionContextCard,
   hasMultipleDecisionAsksInPlay,
@@ -121,6 +122,7 @@ export function useCardReply({
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
   const ask = useMemo(() => askOf(card), [card]);
+  const cardGroup = groupOf(card);
   const readStaged = useCallback(() => getStagedCardAttachments(card.id), [card.id]);
   // Uploads can finish while another card is open or after this one has remounted.
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
@@ -138,18 +140,18 @@ export function useCardReply({
     (next: 'min' | 'max' | null) => {
       const kept = readStaged();
       setStagedCardAttachments(card.id, {
-        files: [], uploads: {}, ...kept, lane: next,
+        files: [], uploads: {}, ...kept, lane: next, group: cardGroup,
         // Files for an earlier ask are still to be looked at.
         ask: kept?.files.length ? kept.ask : ask,
       });
     },
-    [card.id, ask, readStaged]
+    [card.id, ask, cardGroup, readStaged]
   );
 
   const dismissMissingFiles = useCallback(() => {
     const current = readStaged();
-    if (current) setStagedCardAttachments(card.id, { ...current, missing: [] });
-  }, [card.id, readStaged]);
+    if (current) setStagedCardAttachments(card.id, { ...current, missing: [], group: cardGroup ?? current.group });
+  }, [card.id, cardGroup, readStaged]);
 
   // An upload goes on while another card is open, so its file is there when the person comes back.
   const upload = useCallback(
@@ -246,12 +248,13 @@ export function useCardReply({
         uploads: keptUploads,
         lane: previous?.lane ?? null,
         missing: remainingReminders(previous?.missing ?? [], added),
+        group: cardGroup,
       });
       for (const file of accepted) {
         if (!keptUploads[fileKey(file)]) upload(file);
       }
     },
-    [upload, readStaged, card.id, ask, toastLink]
+    [upload, readStaged, card.id, ask, cardGroup, toastLink]
   );
 
   const addFiles = useCallback(

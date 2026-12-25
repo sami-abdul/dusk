@@ -100,6 +100,26 @@ describe('Not sent', () => {
     const page = await open({ shows: (card, { text }) => card?.id === 'invoice' && text.includes('Monday') });
     expect(read(page).slice(0, 3)).toEqual(['Not sent', '1', 'Invoice for May']);
   });
+
+  it('leaves out hidden-group drafts when those cards are omitted from the snapshot', async () => {
+    const acme = { ...banner, id: 'acme-open', status: 'open' as const, workspace: 'ws-acme', groupId: 'acme', sender: 'Acme secret' };
+    write(acme, 'Private note');
+    const page = await open({
+      cards: [invoice],
+      scope: {
+        workspaces: [{ id: 'ws-alpha', label: 'Alpha' }],
+        contextVisibility: {
+          contexts: [
+            { contextId: 'acme', label: 'Acme', description: null, workspaceIds: ['ws-acme'], hidden: true, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null },
+            { contextId: 'ws-alpha', label: 'Alpha', description: null, workspaceIds: ['ws-alpha'], hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null },
+          ],
+          hiddenContextIds: ['acme'],
+          hiddenWorkspaceIds: ['ws-acme'],
+        },
+      },
+    });
+    expect(page.view()).toBeNull();
+  });
 });
 
 describe('the list that has it above its cards', () => {

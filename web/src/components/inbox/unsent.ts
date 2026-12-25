@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useReducer, useSyncExternalStore } from 'react';
-import { carriedIn, titleIn, typedIn, withNote } from '@/components/decision/logic';
+import { groupOf } from '@dusk/shared/groups';
+import { carriedIn, groupIn, titleIn, typedIn, withNote } from '@/components/decision/logic';
 import { changeDraft, wordsAsked } from '@/components/decision/useDecisionDraft';
 import { isPutAway } from '@/lib/card-moves';
 import { cardSource } from '@/lib/card-kinds';
@@ -20,9 +21,12 @@ import {
 } from '@/lib/draft-store';
 import { asOne, share } from '@/lib/every-window';
 import { isFinishedCard } from '@/lib/finished-card';
+import { groupByNow, readGroups } from '@/lib/groups';
 import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, underWay, type Outgoing } from '@/lib/outgoing';
-import type { InboxCard } from '@/lib/types';
+import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { nextAskOf } from './card-actions';
+
+export type GroupScope = Pick<DashboardSnapshot, 'contextVisibility' | 'workspaces'>;
 
 /**
  * What a person wrote for a card that closed before it was sent. When the agent asked something newer it goes along to
@@ -140,6 +144,7 @@ function takeFiles(from: string, next: InboxCard): boolean {
     uploads: { ...staged.uploads, ...there?.uploads },
     lane: there?.lane ?? staged.lane,
     missing: [...(there?.missing ?? []), ...(staged.missing ?? [])],
+    group: groupOf(next),
   });
   setStagedCardAttachments(from, null);
   return true;
@@ -149,10 +154,11 @@ function takeMessages(from: string, next: InboxCard): boolean {
   const messages = waitingOn(from);
   if (messages.length === 0) return false;
   const title = cardToastRef(next).cardTitle ?? '';
+  const group = groupOf(next);
   // Stop trailing held messages on their own while the group moves, so another window never sees one unheld on either card.
   const held = messages.filter((one) => !one.stopped);
   for (const { id } of held) change(id, (one) => ({ ...one, stopped: true }));
-  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title }));
+  for (const { id } of messages) change(id, (one) => ({ ...one, cardId: next.id, title, group: group ?? undefined }));
   const stillHeld = (one: Outgoing) =>
     outgoing().some((other) => other.cardId === next.id && other.id !== one.id && other.stopped && other.ask === one.ask && other.at < one.at);
   for (const { id } of held) change(id, (one) => (stillHeld(one) ? { ...one, stopped: undefined } : one));
@@ -191,11 +197,58 @@ const subscribeUnsent = (reader: () => void): (() => void) => {
   return () => { for (const end of ends) end(); };
 };
 
+/** Whether any group is hidden in this snapshot. */
+const hasHiddenGroups = (scope?: GroupScope): boolean =>
+  Boolean(
+    scope?.contextVisibility &&
+      (scope.contextVisibility.hiddenContextIds.length > 0 || scope.contextVisibility.contexts.some(({ hidden }) => hidden))
+  );
+
+/**
+ * Resolves a stored group against the snapshot's groups: its current group ID (following moved groups and
+ * pre-group workspace IDs), and whether it is hidden. A legacy groupless entry counts as hidden whenever any
+ * group is hidden so nothing from a hidden group leaks or gets deleted.
+ */
+export function resolveUnsentGroup(group: string | null, scope?: GroupScope): { group: string | null; hidden: boolean } {
+  if (group === null) return { group: null, hidden: hasHiddenGroups(scope) };
+  if (!scope) return { group, hidden: false };
+  const visibility = scope.contextVisibility;
+  const resolved = groupByNow(readGroups(scope), group);
+  if (resolved) {
+    return {
+      group: resolved.contextId,
+      hidden: resolved.hidden || Boolean(visibility?.hiddenContextIds.includes(resolved.contextId)),
+    };
+  }
+  const hidden = Boolean(
+    visibility &&
+      (visibility.hiddenContextIds.includes(group) || visibility.hiddenWorkspaceIds.includes(group))
+  );
+  return { group, hidden };
+}
+
+const storedGroupsOf = (cardId: string): string[] => [
+  ...new Set(
+    [
+      groupIn(draftOf(cardId)),
+      getStagedCardAttachments(cardId)?.group ?? null,
+      ...outgoing().filter((one) => one.cardId === cardId).map((one) => one.group ?? null),
+    ].filter((group): group is string => Boolean(group))
+  ),
+];
+
+function storedGroupState(cardId: string, scope?: GroupScope): { group: string | null; hidden: boolean } {
+  const stored = storedGroupsOf(cardId);
+  if (stored.length === 0) return resolveUnsentGroup(null, scope);
+  const resolved = stored.map((group) => resolveUnsentGroup(group, scope));
+  return resolved.find(({ hidden }) => hidden) ?? resolved[0];
+}
+
 /** How long choices on a card put away in another window stay for Undo before localStorage clears them. */
 const UNDO_WINDOW_MS = 60 * 60_000;
 
 /** Lets what the person wrote follow the agent's asks while the Inbox is open. How often it went, for whoever draws it. */
-export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now()): number {
+export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now(), scope?: GroupScope): number {
   const [times, drawAgain] = useReducer((count: number) => count + 1, 0);
   useLayoutEffect(() => {
     const gaveWay = cards.flatMap((card) => {
@@ -222,37 +275,43 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now()): 
     }
     if (cards.length === 0) return;
     // Choice-only drafts whose cards have already left the snapshot can never be undone and would otherwise stay forever.
+    // Cards in hidden groups are omitted from snapshot.cards, so skip hidden groups and legacy groupless drafts while any group is hidden.
     for (const id of cardsWithInput()) {
       if (isFinishedCard(id) || known.has(id) || awaitsWords(id)) continue;
+      if (storedGroupState(id, scope).hidden) continue;
       const draft = draftOf(id);
       if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(id), null);
     }
-  }, [cards, nowMs]);
+  }, [cards, nowMs, scope]);
   return times;
 }
 
 export interface NotSentCard extends Unsent {
   id: string;
   title: string;
+  /** The resolved group this card stands in, or null when none is known. */
+  group: string | null;
 }
 
 /** What waits on cards that are closed, or that Dusk no longer has. The card that closed last comes first. */
-export function notSentOn(cards: readonly InboxCard[]): NotSentCard[] {
+export function notSentOn(cards: readonly InboxCard[], scope?: GroupScope): NotSentCard[] {
   const known = new Map(cards.map((card) => [card.id, card]));
   const closedAt = ({ id }: NotSentCard) => known.get(id)?.resolvedAt ?? '';
   return [...holding()].flatMap((id) => {
     const card = known.get(id);
     // An open card shows it in its box, and a snoozed one will. What has a newer ask goes there right now.
     if (card && (card.status === 'open' || card.status === 'snoozed' || nextAskOf(card, cards))) return [];
+    const state = card ? { group: groupOf(card), hidden: false } : storedGroupState(id, scope);
+    if (state.hidden) return [];
     const unsent = unsentOn(id);
     const title = card ? cardSource(card) : titleIn(draftOf(id)) || waitingOn(id)[0]?.title;
-    return unsent ? [{ ...unsent, id, title: title || 'A card that is no longer here' }] : [];
+    return unsent ? [{ ...unsent, id, group: state.group, title: title || 'A card that is no longer here' }] : [];
   }).sort((a, b) => closedAt(b).localeCompare(closedAt(a)));
 }
 
 /** The same, as long as none of it changes. What is typed on an open card draws nothing anew. */
-export function useNotSent(cards: readonly InboxCard[]): NotSentCard[] {
-  const read = useCallback(() => JSON.stringify(notSentOn(cards)), [cards]);
+export function useNotSent(cards: readonly InboxCard[], scope?: GroupScope): NotSentCard[] {
+  const read = useCallback(() => JSON.stringify(notSentOn(cards, scope)), [cards, scope]);
   const found = useSyncExternalStore(subscribeUnsent, read, read);
   return useMemo(() => JSON.parse(found) as NotSentCard[], [found]);
 }

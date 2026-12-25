@@ -261,6 +261,8 @@ export interface StagedCardAttachments {
   uploads: Record<string, UploadState>;
   lane: 'min' | 'max' | null;
   missing?: AttachmentReminder[];
+  /** The group the card stood in when these were staged. */
+  group?: string | null;
 }
 
 const STAGED_PREFIX = 'ci.staged.';
@@ -287,6 +289,7 @@ export function getStagedCardAttachments(cardId: string): StagedCardAttachments 
       uploads: {},
       lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
       missing: saved.attachments.filter((item: AttachmentReminder) => typeof item?.name === 'string'),
+      ...(typeof saved.group === 'string' && saved.group ? { group: saved.group } : {}),
     };
     stagedAttachmentsByCard.set(cardId, staged);
     return staged;
@@ -311,7 +314,7 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
     try {
       // File contents, upload paths and error details stay in memory only.
       window.sessionStorage.setItem(key, JSON.stringify({
-        ask: state.ask, lane: state.lane, attachments,
+        ask: state.ask, lane: state.lane, attachments, ...(state.group ? { group: state.group } : {}),
       }));
     } catch {
       // The in-memory record still prevents an automatic reload.
@@ -414,7 +417,9 @@ export function appendVoiceTranscriptToStoredCardDraft(
   /** On a paired machine's card, the hash of the words it showed when they were spoken. */
   question?: string | null,
   /** What the card is called, for the day when it is gone. */
-  title?: string
+  title?: string,
+  /** The group the card stood in, for the day when it is gone or hidden. */
+  group?: string | null
 ): void {
   const key = draftStorageKey(cardId);
   const clean = transcript.trim();
@@ -429,6 +434,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
       question?: string;
       askChanged?: string;
       title?: string;
+      group?: string;
     } = {
       askMessageId: askMessageId ?? null,
       rows: {},
@@ -445,6 +451,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
       : clean;
+    const savedGroup = group || parsed.group;
     writeCardDraft(
       key,
       JSON.stringify({
@@ -455,6 +462,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
         ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
         title: parsed.title ?? title,
+        ...(savedGroup ? { group: savedGroup } : {}),
       })
     );
   } catch {

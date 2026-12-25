@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRe
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, ChevronDown, Gauge, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
 import { BRAND } from '@dusk/shared/brand';
+import { groupOf } from '@dusk/shared/groups';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
 import { ComposerEdgeBanners } from '@/components/composer/ComposerEdgeBanners';
 import { wordsAsked } from '@/components/decision/useDecisionDraft';
@@ -246,7 +247,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       const snap = voiceCardSnapshotRef.current;
       const [capturedCardId, capturedAskRaw, capturedQuestion] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
       const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
-      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text, capturedQuestion, cardSource(card));
+      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text, capturedQuestion, cardSource(card), groupOf(card));
       cardToast.success('Voice note saved to draft', {
         cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,

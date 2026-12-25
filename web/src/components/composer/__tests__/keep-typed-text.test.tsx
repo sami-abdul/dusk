@@ -25,6 +25,8 @@ describe('typed text survives a newer ask', () => {
     await page.show(cardA());
     await act(page, () => page.seen.decision!.setChoice(0, 'default'));
     await act(page, () => page.seen.reply!.setLane('max'));
+    const { getStagedCardAttachments } = await import('@/lib/draft-store');
+    expect(getStagedCardAttachments('card-1')?.group).toBe('ws-alpha');
     await write(page, 'Blue, and make it bold.');
     expect(page.seen.reply!.askChangedLine).toBeNull();
 
@@ -125,6 +127,7 @@ describe('the text of a box', () => {
     await inBoth(() => first.seen.reply!.submit());
     expect(both()).toEqual(['', '']);
     expect([first, second].map((page) => page.outgoing().length)).toEqual([1, 1]);
+    expect(first.outgoing()[0].group).toBe('ws-alpha');
     await inBoth(() => second.seen.reply!.submit());
     expect(second.outgoing()).toHaveLength(1);
     await close();
