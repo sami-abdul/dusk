@@ -1,10 +1,11 @@
 import { NO_BUILDS, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS } from '@dusk/shared/types';
-import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace } from '../../types.js';
+import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace, WorkstreamNeed } from '../../types.js';
 import type { StandingPiece } from '../finished/finished.js';
 import { placeKey } from './kept.js';
 import type { FoundList, Listed, ListedWorkstream } from './look.js';
+import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { picks, type PlaceShare, type Share } from './shares.js';
-import { isoOf, standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
+import { isForToday, isoOf, nextOf, standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 /** What the page shows of the list: how each row stands now, where it lives and what is in it. */
 
@@ -13,6 +14,14 @@ const HOUR = 3_600_000;
 const NOTHING: Share = { threads: [], tasks: [], pulls: [] };
 /** A row that an earlier version put away has none of them. */
 const UNTOLD = { finished: [], progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
+
+/** What the threads ask of the person. */
+export interface Asked {
+  /** The asks that the Inbox shows, what needs them first in front. */
+  open: readonly OpenAsk[];
+  /** What they put off, or what an agent needs them for later. */
+  later: readonly ThreadNeed[];
+}
 
 /** The threads of a workstream, each as `<environmentId>:<threadId>`. */
 export const refsOf = ({ one, share }: Listed): string[] => [...new Set([...one.threads, ...share?.threads.map(({ ref }) => ref) ?? []])];
@@ -42,43 +51,55 @@ function placesOf({ one }: Listed, list: FoundList | null, rows: readonly Listed
   }).sort((a, b) => WORK_PLACE_KINDS.indexOf(a.kind) - WORK_PLACE_KINDS.indexOf(b.kind) || a.name.localeCompare(b.name));
 }
 
-/** One that was never on the screen, until a look says what is in it. */
-function unread(asks: readonly OpenAsk[], now: Now): Omit<FoundWorkstream, 'id' | 'groupId' | 'name' | 'namedBy' | 'context' | 'pinned' | 'backSince'> {
-  const { status, ...standing } = standingOf(NOTHING, asks, now);
-  return { about: null, places: [], ...UNTOLD, ...standing, status: asks.length ? status : null };
+type Said = 'id' | 'groupId' | 'name' | 'namedBy' | 'context' | 'pinned' | 'backSince';
+/**
+ * One that no look has read since the start: as it was last on the screen, but for the days that passed since and for what is
+ * asked there, which the Inbox knows by itself. What an earlier version put away says nothing of when it needs the person.
+ */
+function unread(before: FoundWorkstream | null, { open, later }: Asked, now: Now): Omit<FoundWorkstream, Said> {
+  const needs = needsIn(NOTHING, [...open, ...later], now);
+  const asked = standingOf(NOTHING, open, needs, now);
+  if (!before) return { about: null, places: [], ...UNTOLD, ...asked, ...(open.length ? {} : { status: null }) };
+  const { apart = before.standing === 'needs_you' ? 'moving' : before.standing } = before;
+  // A task or a review of then is known again with the look. An ask of then can be answered by now.
+  const neededThen = [before.nextNeeded, before.thenNeeded].flat().filter((need) => need && !need.card) as WorkstreamNeed[];
+  const { nextNeeded, thenNeeded } = nextOf(inOrder([...needs, ...neededThen], (need) => need, now), now);
+  const standing = isForToday(nextNeeded, now) ? 'needs_you' : apart;
+  const { status, next } = isForToday(needs[0] ?? null, now) ? asked : { status: standing === before.standing ? before.status : null, next: before.next };
+  return { ...UNTOLD, ...before, apart, nextNeeded, thenNeeded, standing, status, next, waitsOn: standing === 'waiting' ? before.waitsOn : [], asks: asked.asks, askCards: asked.askCards };
 }
 
 /** Every news of a machine asks for the whole list, and a row only changes with a look, with its asks or with the hour. */
 const known = new WeakMap<Listed, { at: string; shown: FoundWorkstream }>();
 
-function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], asks: readonly OpenAsk[], now: Now): FoundWorkstream {
+function showRow(row: Listed, list: FoundList | null, rows: readonly Listed[], all: Asked, now: Now): FoundWorkstream {
   const { one, share } = row;
   const said = { id: one.id, groupId: one.group, name: one.name, namedBy: one.namedBy, context: one.context, pinned: one.pinned, backSince: one.backSince };
-  // Until the first look after a start it is as it was last on the screen, but for what is asked there now.
-  if (!share) {
-    const { standing, status, next, waitsOn, asks: count, askCards } = unread(asks, now);
-    return { ...UNTOLD, ...(one.shown ?? unread(asks, now)), ...(asks.length ? { standing, status, next, waitsOn, asks: count, askCards } : {}), ...said };
-  }
-  const at = JSON.stringify([now.today, Math.floor(now.now / HOUR), asks]);
+  const asked: Asked = { open: from(row, all.open), later: from(row, all.later) };
+  if (!share) return { ...unread(one.shown, asked, now), ...said };
+  const at = JSON.stringify([now.today, now.zone, Math.floor(now.now / HOUR), [...now.putOff], asked]);
   const before = known.get(row);
   if (before?.at === at) return before.shown;
-  const shown: FoundWorkstream = { ...said, about: null, ...UNTOLD, ...standingOf(share, asks, now), places: placesOf(row, list, rows) };
+  const needs = needsIn(share, [...asked.open, ...asked.later], now);
+  const shown: FoundWorkstream = { ...said, about: null, ...UNTOLD, ...standingOf(share, asked.open, needs, now), places: placesOf(row, list, rows) };
   known.set(row, { at, shown });
   return shown;
 }
 
-/** A row with the work that waits in it for the person's look, the newest first. What needs them there goes before that. */
+/** A row with the work that waits in it for the person's look, the newest first. What needs them there by today goes before that. */
 function withFinished(row: FoundWorkstream, all: readonly StandingPiece[]): FoundWorkstream {
   const finished = all.map(({ piece }) => piece);
   if (!finished.length) return row;
-  return { ...row, finished, ...(row.standing === 'needs_you' ? {} : { standing: 'done', status: finished[0].what, waitsOn: [] }) };
+  return { ...row, finished, apart: 'done', ...(row.standing === 'needs_you' ? {} : { standing: 'done', status: finished[0].what, waitsOn: [] }) };
 }
 
-/** All rows of the list, in the order to show them within their group. */
-export const showRows = (rows: readonly Listed[], list: FoundList | null, asks: readonly OpenAsk[], now: Now, finished: readonly StandingPiece[] = []): FoundWorkstream[] =>
-  rows.map((row) => withFinished(showRow(row, list, rows, from(row, asks), now), from(row, finished))).sort((a, b) => Number(b.pinned) - Number(a.pinned)
-    || WORKSTREAM_STANDINGS.indexOf(a.standing) - WORKSTREAM_STANDINGS.indexOf(b.standing)
-    || (b.movedAt ?? '').slice(0, 10).localeCompare((a.movedAt ?? '').slice(0, 10)) || a.name.localeCompare(b.name));
+/** All rows of the list, in the order to show them within their group. Among those that stand alike, the one that needs the person first goes first. */
+export function showRows(rows: readonly Listed[], list: FoundList | null, asked: Asked, now: Now, finished: readonly StandingPiece[] = []): FoundWorkstream[] {
+  const shown = rows.map((row) => withFinished(showRow(row, list, rows, asked, now), from(row, finished)))
+    .sort((a, b) => (b.movedAt ?? '').slice(0, 10).localeCompare((a.movedAt ?? '').slice(0, 10)) || a.name.localeCompare(b.name));
+  return inOrder(shown, ({ nextNeeded }) => nextNeeded, now).sort((a, b) => Number(b.pinned) - Number(a.pinned)
+    || WORKSTREAM_STANDINGS.indexOf(a.standing) - WORKSTREAM_STANDINGS.indexOf(b.standing));
+}
 
 const isOpen = ({ tasks, pulls }: Share): Share => ({ threads: [], tasks: tasks.filter(({ open }) => open), pulls });
 /** What stands under a group and in none of its workstreams, as far as it is open. */

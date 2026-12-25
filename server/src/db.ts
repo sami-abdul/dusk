@@ -3287,12 +3287,12 @@ export class Store {
 
   // ---- Cards of due tasks. Which card a task is on, and what it says: `due-cards.ts` ----
 
-  /** All of them in any state, in the order they were made. Without their words, because nearly all are closed ones. */
-  listDueCards(): DueCard[] {
+  /** Those in this state, or all of them, in the order they were made. Without their words, because nearly all are closed ones. */
+  listDueCards(status: CardStatus | null = null): DueCard[] {
     const rows = this.db.prepare(
       `SELECT id, fingerprint, workspace, group_id, status, channel, ask_created_at, snoozed_until, resolved_at, resolution_note, metadata_json
-         FROM cards WHERE kind = 'tracker_triage' ORDER BY rowid`
-    ).all();
+         FROM cards WHERE kind = 'tracker_triage' AND (? IS NULL OR status = ?) ORDER BY rowid`
+    ).all(status, status);
     return rows.map((row) => ({
       kind: 'tracker_triage',
       id: String(row.id),

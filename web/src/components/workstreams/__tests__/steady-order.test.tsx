@@ -18,7 +18,7 @@ let view: Awaited<ReturnType<typeof mount<string>>>;
 
 const list = (rows: FoundWorkstream[], { of = 'all', open = true, nowMs = NOW } = {}) => function List() {
   const shown = shownWork({ groups, workstreams: rows });
-  const listed = (order: WorkOrder | null) => listWork(shown, { tab: 'all', query: '', order });
+  const listed = (order: WorkOrder | null) => listWork(shown, { tab: 'all', query: '', nowMs, order });
   const steady = useSteadyOrder(() => orderOf(listed(null)), { of, open, nowMs });
   letGo = steady.letGo;
   return listed(steady.order).flatMap(({ rows: all, quiet }) => [...all, ...quiet]).map((hit) => hit.row.id).join(' ');
