@@ -1142,9 +1142,11 @@ describe('A machine that was away for a week', () => {
     vi.useFakeTimers();
     const { store, machines, told, held, list, read, threadOf } = byHand();
     const threads = [0, 1, 2, 3, 4].map((n) => ran(`page-${n}`, `Page ${n}`, ASKED));
+    const awaits = (from = machines) => new Set(store.listCards('open').map((card) => from.awaits(card)));
     list(...threads.map(([row]) => row));
     read(threads[0]);
     read(threads[1]);
+    expect(awaits()).toEqual(new Set([true]));
     // Dusk can stop before it tells of them, so what belongs together is known at once.
     expect([told, held]).toEqual([[], ['page-0', 'page-1']]);
     // What an agent asks from now on is news by itself.
@@ -1161,6 +1163,7 @@ describe('A machine that was away for a week', () => {
     expect(told).toEqual([]);
     read(threads[4]);
     expect(told.splice(0)).toEqual([['Studio', ['page-3', 'page-4']]]);
+    expect(awaits()).toEqual(new Set([false]));
     vi.advanceTimersByTime(60_000);
     expect(told).toEqual([]);
     machines.stop();
@@ -1171,6 +1174,8 @@ describe('A machine that was away for a week', () => {
     expect([next.told, noted.map((card) => next.machines.holds(card))]).toEqual([[], [true, true]]);
     vi.advanceTimersByTime(1_000);
     expect([next.told, noted.map((card) => next.machines.holds(card))]).toEqual([[['Studio', ['page-3', 'page-4']]], [false, false]]);
+    // It has still said nothing, and neither has one of which nothing is left to tell.
+    expect([next, byHand(store, 'connecting')].map((one) => awaits(one.machines))).toEqual([new Set([true]), new Set([true])]);
     vi.useRealTimers();
   });
 
