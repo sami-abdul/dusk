@@ -528,7 +528,9 @@ describe('a card that the words of the person closed', () => {
   it('is told with those words also when the card keeps something else, as one about a sign-in does, and with the first of many', () => {
     sayAnswered([closed('a', 'I am **signed in**', 'operator_confirmed')], show);
     sayAnswered([closed('b', 'ja '.repeat(80))], show);
+    sayAnswered([closed('c', 'Move the standup to Tuesday too.')], show);
     expect(notices()).toEqual([
+      'Your answer closed this card | Pick a colour for c | You wrote “Move the standup to Tuesday too.” | Undo',
       `Your answer closed this card | Pick a colour for b | You wrote “${'ja '.repeat(46)}j…”. | Undo`,
       'Your answer closed this card | Pick a colour for a | You wrote “I am signed in”. | Undo',
     ]);

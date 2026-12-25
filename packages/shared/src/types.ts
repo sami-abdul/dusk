@@ -135,6 +135,11 @@ export interface InboxCard {
   start?: RequestPlace | null;
   /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
   reading?: { since: string };
+  /**
+   * Words of the person that move something, when nobody could read what, or to which day. The card stays open for them until the
+   * person says that they move nothing, with `POST /api/cards/:id/undo-move` and this message.
+   */
+  keptBy?: { messageId: string; quote: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
@@ -186,6 +191,8 @@ export interface RunFailure {
 }
 /** How the card of a failed run begins when its agent left no word on it. */
 export const RUN_STOPPED = 'The run stopped';
+/** How the server calls a card whose questions all have an answer. */
+export const ALL_ANSWERED = 'All decisions answered';
 
 export interface OpenPullRequest {
   repository: string;
@@ -251,6 +258,13 @@ export const THREAD_STATES: Readonly<Record<Workstream['status'], string>> = {
   needs_you: 'Needs you', running: 'Running', waiting_others: 'Waiting on others', failed: 'Failed', idle: 'Quiet',
 };
 
+export interface CommsReaction {
+  emoji: string;
+  by: 'you' | 'other';
+  name?: string;
+  at: string | null;
+}
+
 export interface CommsMessage {
   id: string;
   sender: string;
@@ -273,6 +287,8 @@ export interface CommsMessage {
   keyText?: string;
   /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
   speaksTo?: 'you' | 'others';
+  /** Standing emoji reactions on this message, oldest first. Taken-back reactions are omitted. */
+  reactions?: CommsReaction[];
 }
 
 /**
@@ -280,7 +296,7 @@ export interface CommsMessage {
  * outbound drafts. Stored so the UI can explain why something is not counted.
  */
 export type CommsWaitReason =
-  | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
+  | 'operator_replied' | 'operator_reacted' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
   | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else'
   | 'dismissed';
 
