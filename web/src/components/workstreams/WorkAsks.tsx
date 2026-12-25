@@ -174,6 +174,8 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
   /** The line in the list was pressed, so the list stays where it is. */
   const pressed = useRef(false);
   const openId = open?.id;
+  /** The one that is open was asked for once more, so its line comes back into sight. */
+  const isWanted = openId !== undefined && openId === wanted;
   const shownId = useRef(openId);
   const press = useCallback((id: string) => {
     // A press on the one that is open changes nothing, so it says nothing about the next one either
@@ -188,7 +190,7 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
     if (shownId.current === openId) return;
     shownId.current = openId;
     takeFocus();
-  }, [openId, takeFocus]);
+  }, [openId, isWanted, takeFocus]);
 
   useEffect(() => {
     if (!here || !keysEnabled || asks.length < 2 || typeof window === 'undefined') return;

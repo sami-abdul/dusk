@@ -1,4 +1,5 @@
 import { inGroup, isHostAlert } from '@dusk/shared';
+import { compareWhenPoints } from '@dusk/shared/when-needed';
 import { waitsAs } from '@/lib/card-request';
 import { doneLabel } from '@/lib/closed-reason';
 import { isKept } from '@/lib/still-open';
@@ -49,9 +50,15 @@ export function needBeside(need: WorkstreamNeed | null, shown: readonly InboxCar
   return !card || card.status === 'snoozed' ? need : null;
 }
 
-/** What a row or a group needs them for first and next, and the questions that they put off, as far as none of the questions `shown` says so. */
-export const needsBeside = ({ nextNeeded, thenNeeded }: Pick<WorkGroup, 'nextNeeded' | 'thenNeeded'>, shown: readonly InboxCard[], cards: readonly InboxCard[]): WorkstreamNeed[] =>
-  [nextNeeded, ...(thenNeeded ?? []).filter(({ card }, at) => at === 0 || card)].flatMap((need) => needBeside(need, shown, cards) ?? []);
+/**
+ * What a row or a group needs them for first, the first thing at a later time than that, and the questions that they put off,
+ * as far as none of the questions `shown` says so. A card has one line, however many questions stand on it.
+ */
+export function needsBeside({ nextNeeded, thenNeeded }: Pick<WorkGroup, 'nextNeeded' | 'thenNeeded'>, shown: readonly InboxCard[], cards: readonly InboxCard[]): WorkstreamNeed[] {
+  const later = thenNeeded?.find((need) => compareWhenPoints(nextNeeded, need) !== 0);
+  const all = [nextNeeded, ...(thenNeeded ?? []).filter((need) => need === later || need.card)].flatMap((need) => needBeside(need, shown, cards) ?? []);
+  return all.filter(({ card }, at) => !card || all.findIndex((one) => one.card === card) === at);
+}
 
 /** A question that the person had put off when they asked for it, and until when. */
 export interface PutOff {
