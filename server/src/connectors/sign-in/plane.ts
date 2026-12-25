@@ -135,7 +135,10 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
 /** Every work item of a project, the done and the archived ones too. */
 export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLists {
   type Row = Record<string, unknown>;
-  const rowsOf = (tool: string, args: Row, { most = MOST_TASKS, size = PAGE, isEnough = () => false }: { most?: number; size?: number; isEnough?: (row: Row) => boolean } = {}) => steadily(async (moved) => {
+  const rowsOf = (
+    tool: string, args: Row,
+    { most = MOST_TASKS, size = PAGE, isEnough = () => false, giveUp = false }: { most?: number; size?: number; isEnough?: (row: Row) => boolean; giveUp?: boolean } = {},
+  ) => steadily(async (moved) => {
     const rows = new Map<string, Row>();
     let cursor: string | null = null;
     let total: unknown;
@@ -160,7 +163,7 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
       if (!next || next === cursor || rows.size === before) throw new ServiceError('unexpected');
       cursor = next;
     }
-  });
+  }, giveUp ? () => null : undefined);
   const task = (row: Row, archived: boolean): SignedInTask | null => {
     // Plane says so when an item has no state any more. One whose state came odd may be done.
     if (row.state !== null && !cleanText(asRecord(row.state)?.group)) return null;
@@ -169,19 +172,26 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
   };
   const listed = { fields: FIELDS, expand: EXPAND };
   /** The module of each item of a project. An item does not say it itself, and a module does not name its archived ones. */
-  const modulesOf = async (project: string, hasArchived: boolean): Promise<Map<string, NamedPart> | null> => {
+  const modulesOf = async (project: string, archivedCount: number): Promise<Map<string, NamedPart> | null> => {
     const modules = await rowsOf('module', { action: 'list', project_id: project });
     if (!modules?.length) return modules && new Map();
     const only = { project_id: project, fields: 'id' };
     const archived = (pql: string) => rowsOf('workitem', { action: 'list_archived', pql, ...only });
-    const someArchived = hasArchived ? await archived('module IS NOT NULL') : [];
+    let someArchived: Row[] | null = archivedCount > 0 ? await archived('module IS NOT NULL') : [];
+    // A server that ignores `pql` on `list_archived` sends every archived item for both IS NOT NULL and IS NULL.
+    if (someArchived && archivedCount > 0 && someArchived.length === archivedCount) {
+      const noneArchived = await archived('module IS NULL');
+      if (!noneArchived || noneArchived.length > 0) someArchived = [];
+    }
+    const someIds = new Set((someArchived ?? []).map(({ id }) => String(id)));
     const of = new Map<string, NamedPart>();
     for (const row of modules) {
       const module = namedPart(row);
       const items = module && (row.total_issues === 0 ? [] : await rowsOf('module', { action: 'list_workitems', module_id: module.id, ...only }));
       const old = module && someArchived?.length ? await archived(`module = "${module.id}"`) : someArchived;
       if (!module || !items || !old) return null;
-      for (const { id } of [...items, ...old]) if (!of.has(String(id))) of.set(String(id), module);
+      const matchingOld = old.every(({ id }) => someIds.has(String(id))) ? old : [];
+      for (const { id } of [...items, ...matchingOld]) if (!of.has(String(id))) of.set(String(id), module);
     }
     return of;
   };
@@ -209,7 +219,7 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
       }
       if (tasks.length > MOST_TASKS) return null;
       // They only sort what is counted, so a project that does not give them is counted all the same.
-      const modules = await unlessRefused(modulesOf(place.project, tasks.some(({ archived }) => archived)).catch((error: unknown) => {
+      const modules = await unlessRefused(modulesOf(place.project, tasks.filter(({ archived }) => archived).length).catch((error: unknown) => {
         if (error instanceof ServiceError && error.problem === 'forbidden') return new Map<string, NamedPart>();
         throw error;
       }));
@@ -223,7 +233,7 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
         const [row] = needList(needRecord(await ask('workitem', { ...newestFirst, per_page: 1 })).results);
         return { tasks: [], gone: [], odd: [], newest: momentOf(asRecord(row)), counts: await countsOf() };
       }
-      const rows = await rowsOf('workitem', newestFirst, { most: MOST_MOVED, size: PAGE / 2, isEnough: (row) => (momentOf(row) ?? since) < since });
+      const rows = await rowsOf('workitem', newestFirst, { most: MOST_MOVED, size: PAGE, isEnough: (row) => (momentOf(row) ?? since) < since, giveUp: true });
       if (!rows) return null;
       const recent = rows.filter((row) => (momentOf(row) ?? since) >= since);
       const odd = recent.filter((row) => !task(row, false)).map((row): TaskPlace | null => {

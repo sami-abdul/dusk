@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
+import { ServiceError } from '../connectors/sign-in/index.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
 import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr, type OpenPulls } from './github.js';
@@ -182,7 +183,18 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       if (access?.signedIn) {
         // A browser sign-in has no key to choose. It reads by itself, and only for its own account.
         const { signedIn } = access;
-        found.set(tracker, { account, read: async () => ({ ...await readSignedIn(config, tracker, signedIn), tasks: signedInTasks(tracker, signedIn.tasks()) }) });
+        found.set(tracker, {
+          account,
+          read: async () => {
+            const brought = await readSignedIn(config, tracker, signedIn);
+            try {
+              return { ...brought, tasks: signedInTasks(tracker, signedIn.tasks()) };
+            } catch (err) {
+              if (err instanceof ServiceError && err.problem === 'gone') return brought;
+              throw err;
+            }
+          },
+        });
         continue;
       }
       // An account that waits for a new sign-in or key keeps the rows read with it, as in Needs You.

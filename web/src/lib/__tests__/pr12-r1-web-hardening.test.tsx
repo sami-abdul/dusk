@@ -930,7 +930,7 @@ describe('PR #12 Round 1 — Fix 6: Responsive CardDetail header & short-viewpor
     // Short-viewport landscape layout prevents chat from collapsing to 28px or overlapping Decisions heading
     expect(html).toMatch(/data-card-body[^>]*\[@media\(max-height:500px\)\]:overflow-y-auto/);
     expect(html).toContain('[@media(max-height:500px)]:min-h-[120px]');
-    expect(html).toMatch(/data-detail-dock[^>]*max-h-\[min\(60dvh,500px\)\][^>]*\[@media\(max-height:500px\)\]:max-h-none/);
+    expect(html).toMatch(/data-detail-dock[^>]*\[@media\(max-height:500px\)\]:max-h-none[^>]*max-h-\[66%\]/);
     expect(html).toMatch(/data-card-body.*aria-label="Conversation".*data-detail-dock.*data-decision-panel/s);
   });
 });
@@ -1484,12 +1484,10 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
 
     // 3b. [data-detail-dock] is a flex column (not dock-wide overflow-y-auto); only [data-decision-rows] scrolls while composer is pinned shrink-0
     expect(html).toMatch(
-      /data-detail-dock[^>]*class="[^"]*flex\s+max-h-\[min\(60dvh,500px\)\]\s+shrink-0\s+flex-col[^"]*"/
+      /data-detail-dock[^>]*class="[^"]*flex\s+shrink-0\s+flex-col[^"]*max-h-\[66%\][^"]*"/
     );
     expect(html).not.toMatch(/data-detail-dock[^>]*class="[^"]*overflow-y-auto[^"]*"/);
-    expect(html).toMatch(
-      /data-decision-rows[^>]*overflow-y-auto[^>]*max-h-\[min\(28dvh,320px\)\]\s+sm:max-h-\[min\(30dvh,340px\)\]/
-    );
+    expect(html).toMatch(/data-decision-rows[^>]*max-h-\[66dvh\][^>]*overflow-y-auto/);
     expect(html).toMatch(/data-composer-dock[^>]*class="[^"]*shrink-0[^"]*"/);
     expect(html).toMatch(/data-decision-panel[\s\S]*data-decision-rows[\s\S]*data-composer-dock[\s\S]*data-prompt-composer/);
   });
@@ -1569,6 +1567,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       {
         index: 2,
         choice: 'hold',
+        until: null,
         expectedAsk: 'Confirm existing cache policy',
         expectedContext: '',
         expectedPriorAnsweredAt: answeredAtT1,
@@ -2549,11 +2548,10 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
         </FluidProvider>
       );
 
-    // Partial coverage cases (threadsOmitted, asksOmitted, messageWindowsTruncated)
+    // Partial coverage cases (threadsOmitted, messageWindowsTruncated)
     for (const partial of [
-      { incomplete: true, threadsScanned: 50, threadsOmitted: 8, messageWindowsTruncated: 0, asksOmitted: 0 },
-      { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 3 },
-      { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 2, asksOmitted: 0 },
+      { incomplete: true, threadsScanned: 50, threadsOmitted: 8, messageWindowsTruncated: 0 },
+      { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 2 },
     ]) {
       const html = renderEmptyInbox(partial);
       expect(html).toContain('data-inbox-empty="partial"');
@@ -2570,7 +2568,6 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       threadsScanned: 20,
       threadsOmitted: 0,
       messageWindowsTruncated: 0,
-      asksOmitted: 0,
     });
     expect(completeHtml).toContain('data-inbox-empty="clear"');
     expect(completeHtml).toMatch(/You(?:&#x27;|')re caught up/);
@@ -2620,11 +2617,13 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'A', expectedPriorAnsweredAt: null }],
       expectedAskMessageId: 'ask-1',
       clientRequestId: 'd-1',
+      waitedMs: 0,
     });
     await api.decideCard('c-1', {
       decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'A', expectedPriorAnsweredAt: null }],
       expectedAskMessageId: 'ask-1',
       clientRequestId: 'd-1',
+      waitedMs: 0,
       confirmNotDelivered: true,
     });
     await api.confirmComms('comm-1', 'request_revision', 'Tighten tone', {
@@ -4988,13 +4987,13 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     });
     const rows = buildRowModels(legacyCard);
     expect(
-      isRowDraftStale(rows[0], { choice: 'default', text: '', baseDefaultAction: 'Deploy now', baseAsk: 'Deploy Reports.csv immediately?' }, false)
+      isRowDraftStale(rows[0], { choice: 'approve', text: '', baseDefaultAction: 'Deploy now', baseAsk: 'Deploy Reports.csv immediately?' }, false)
     ).toBe(true);
     expect(
-      isRowDraftStale(rows[0], { choice: 'default', text: '', baseDefaultAction: 'Deploy now', baseAsk: 'Deploy reports.csv immediately?' }, false)
+      isRowDraftStale(rows[0], { choice: 'approve', text: '', baseDefaultAction: 'Deploy now', baseAsk: 'Deploy reports.csv immediately?' }, false)
     ).toBe(false);
     // Missing baseAsk on legacy queued approval -> MUST be flagged stale!
-    expect(isRowDraftStale(rows[0], { choice: 'default', text: '', baseDefaultAction: 'Deploy now' }, false)).toBe(true);
+    expect(isRowDraftStale(rows[0], { choice: 'approve', text: '', baseDefaultAction: 'Deploy now' }, false)).toBe(true);
 
     // 2. Peer QA auth-sequence: findReplacementCard stays on unique refreshed Amber link instead of jumping to Birch
     const birchCard = makeCard({

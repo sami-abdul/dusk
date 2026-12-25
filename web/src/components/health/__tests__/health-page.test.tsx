@@ -142,7 +142,7 @@ describe('the strip over the other pages', () => {
 });
 
 describe('what was left out of the history of T3', () => {
-  const coverage = (patch: object) => ({ incomplete: true, threadsScanned: 400, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0, ...patch }) as never;
+  const coverage = (patch: object) => ({ incomplete: true, threadsScanned: 400, threadsOmitted: 0, messageWindowsTruncated: 0, ...patch }) as never;
 
   it('says how much and where to find the rest', () => {
     expect(coverageWords(coverage({ threadsOmitted: 1 }))).toEqual({
@@ -151,7 +151,6 @@ describe('what was left out of the history of T3', () => {
     expect(coverageWords(coverage({ messageWindowsTruncated: 3 }))).toEqual({
       title: 'Some threads were read only in part', line: 'In 3 long threads it read only the newest messages. Look for the rest in T3.',
     });
-    expect(coverageWords(coverage({ asksOmitted: 2 }))?.title).toBe('Some questions are not listed');
     expect(coverageWords(coverage({ draftsUnread: 1 }))).toEqual({
       title: 'Some drafts may be missing', line: 'In 1 very long message it could not read every draft. Look for the rest in T3.',
     });
@@ -159,9 +158,9 @@ describe('what was left out of the history of T3', () => {
       title: 'Some threads were read only in part',
       line: 'In 1 long thread it read only the newest messages. In 2 very long messages it could not read every draft. Look for the rest in T3.',
     });
-    expect(coverageWords(coverage({ threadsUnread: 1, asksOmitted: 2 }))).toEqual({
+    expect(coverageWords(coverage({ threadsUnread: 1, messageWindowsTruncated: 1 }))).toEqual({
       title: 'Some threads were read only in part',
-      line: '1 thread holds something that cannot be read, so new questions there may be missing. 2 more questions are not listed. Look for the rest in T3.',
+      line: '1 thread holds something that cannot be read, so new questions there may be missing. In 1 long thread it read only the newest messages. Look for the rest in T3.',
     });
     expect(coverageWords(coverage({ incomplete: false }))).toBeNull();
     expect(coverageWords(undefined)).toBeNull();

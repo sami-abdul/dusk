@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { answerFor, SIGNED_OUT_UNSAVED } from '../access/asker.js';
+import { ServiceError } from '../connectors/sign-in/index.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -1732,6 +1733,33 @@ describe('Plane module membership and early retries after Codex R10', () => {
     const stale = await get(true);
     expect(stale.unavailable).toEqual(['plane']);
     expect(stale.workstreams).toEqual(good.workstreams);
+  });
+
+  it('keeps signed-in board rows when tasks() reports the account generation just moved on', async () => {
+    const warn = vi.fn();
+    const signedIn = {
+      read: vi.fn(),
+      issues: vi.fn(async () => ({
+        issues: [{
+          id: 'lin-1', key: 'STU-1', title: 'Keep board rows', url: 'https://linear.app/studio/issue/STU-1',
+          stateName: 'In Progress', stateType: 'started', stateColor: null, priority: 'medium' as const,
+          mine: true, assigned: true, assigneeName: 'Dana Reyes', due: null, updatedAt: timestamp,
+          labels: [], team: { id: 't1', name: 'Studio', key: 'STU' }, project: { id: 'p1', name: 'Billing' },
+          parent: null, milestone: null, createdAt: timestamp, startedAt: null, doneAt: null,
+        }],
+        odd: new Map(), unnamed: 0, cutShort: false, missing: 0,
+      })),
+      tasks: vi.fn(() => { throw new ServiceError('gone'); }),
+    };
+    const { get } = createTrackerWorkstreamsService({
+      config: { ...config, workspaces: [{ id: 'studio', label: 'Studio', trackerSources: ['linear'] }] },
+      readKey: () => null, runGh: async () => noPrs(), warn,
+      linkedAccess: () => ({ linear: { generation: 1, signedIn }, plane: null }),
+    });
+    const snapshot = await get();
+    expect(snapshot.unavailable).toEqual([]);
+    expect(snapshot.workstreams.map((row) => [row.title, row.issues.map((i) => i.issueKey)])).toEqual([['Billing', ['STU-1']]]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('drops the early retry once a person\'s refresh reads the source that failed cold', async () => {

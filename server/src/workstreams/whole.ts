@@ -195,7 +195,7 @@ class Account {
   }
 
   private async takeChanges(reader: TaskReader): Promise<void> {
-    const since = this.newest && new Date(Date.parse(this.newest) - OVERLAP_MS).toISOString();
+    const since = this.readAt.size && this.newest ? new Date(Date.parse(this.newest) - OVERLAP_MS).toISOString() : null;
     const recent = await reader.changes(since);
     // Too much to go through one by one, or no moment to go on from.
     if (!recent || !since) for (const section of this.readAt.keys()) this.stale.add(section);

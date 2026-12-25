@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkstreamWait } from '@/lib/types';
 import {
-  briefWaitWords, dismissedWords, faceLetters, lookingWords, looseLine, movedWords, namesInShort, partWords, pullWords, statusLine, taskState, waitLineWords,
+  briefWaitWords, dismissedWords, faceLetters, leftWords, lookWords, lookingWords, looseLine, movedWords, namesInShort, partWords, pullWords, statusLine, taskState, waitLineWords,
   waitWords,
 } from '@/lib/workstreams-words';
-import { NOW, ago, pill, place, pull, row, task, waitsOn } from './work-builders';
+import { NOW, ago, piece, pill, place, pull, row, task, waitsOn } from './work-builders';
 
 const bare = { places: [], status: null, counts: { threads: 700, tasks: 0, pullRequests: 0 } };
 
@@ -15,6 +15,24 @@ describe('the words of a workstream', () => {
     expect(statusLine(row('shop', 'north', { status: null, counts: { threads: 1, tasks: 0, pullRequests: 1 } }), NOW)).toBe('One pull request is open.');
     expect(statusLine(row('shop', 'north', { status: null, counts: { threads: 1, tasks: 14, pullRequests: 2 } }), NOW)).toBe('14 tasks and two pull requests are open.');
     expect(statusLine(row('shop', 'north', { status: null }), NOW)).toBe('Nothing is open.');
+  });
+
+  it('says what is finished in place of the status, unless a question comes first', () => {
+    const finished = [piece('flow', 'The booking flow'), piece('list', 'The price list')];
+    expect(statusLine(row('shop', 'north', { standing: 'done', finished }), NOW)).toBe('The booking flow');
+    expect(statusLine(row('shop', 'north', { standing: 'needs_you', finished }), NOW)).toBe('It goes on.');
+  });
+
+  it('names what a press opens to look at something finished', () => {
+    const at = ['https://github.com/northwind/shop-web/pull/209/files', 'https://git.example.com/web/-/merge_requests/7', 'https://www.shop.example.com/gifts?step=2'];
+    expect(at.map(lookWords)).toEqual(['Open pull request #209', 'Open pull request #7', 'Open shop.example.com']);
+  });
+
+  it('says what became of words whose box is gone, with one full stop where the name of the work brings its own', () => {
+    const what = 'Invoices can be exported.';
+    expect(leftWords({ what, sent: 'no' })).toBe('You began to write about “Invoices can be exported”. That is off the list by now, so it cannot go out from here.');
+    expect(leftWords({ what, sent: 'refused' })).toBe('What you wrote about “Invoices can be exported” did not reach the agent. That is off the list by now, so it cannot go out from here.');
+    expect(leftWords({ what: null, sent: 'maybe' })).toBe('What you wrote about something finished may have reached the agent. Look in its thread before you use it again.');
   });
 
   it('says when one without a place, a task or a pull request last moved', () => {

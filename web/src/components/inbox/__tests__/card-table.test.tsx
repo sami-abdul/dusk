@@ -27,6 +27,11 @@ const without = (patch: Partial<InboxCard>): InboxCard =>
   card({ source: undefined, threadId: null, threadTitle: null, threadLink: null, askMessageId: null, ...patch });
 const linked = (channel: string, threadLink: string | null, metadata = {}) =>
   without({ kind: 'linked_item', title: 'Waiting for your review: Colours of the shop', channel, sender: 'dana-reyes', threadLink, metadata });
+/** What an agent does whom the person sent to a card of a tool. The card is one of its thread from then on. */
+const sent = (to: InboxCard, ask?: InboxCard): InboxCard => ({
+  ...to, threadId: '@studio/th-9', threadTitle: 'Look at it', threadLink: 't3-thread://v2/studio/th-9',
+  request: { words: 'Look at it', askedAt: '2026-12-20T02:00:00.000Z', press: 'press-1', messageId: 'm-1', machine: 'Studio', project: 'Shop', state: ask ? 'asks' : 'working', ask },
+});
 const alert = (patch: Partial<InboxCard>) => without({ kind: 'connector_alert', source: 'health', channel: 'Health', sender: 'Studio', ...patch });
 
 const REQUEST = { requestId: 'request-1', type: 'user_input_request' };
@@ -48,12 +53,14 @@ const TABLE: [string, InboxCard, kind: string, offers: string[]][] = [
   ['a pull request to merge', card({ kind: 'pr_review', summary: 'Merge pull request 7?', items: [item('Merge pull request 7?')] }), 'Pull request', ['questions', 'box']],
   ['a deploy that names no pull request', card({ kind: 'pr_review', summary: 'Deploy the shop?', items: [item('Deploy the shop?')] }), 'Question', ['questions', 'box']],
   ['a run that failed', card({ kind: 'failed_run', items: [] }), 'Failed run', ['box', 'tip']],
-  ['work that is due', without({ kind: 'tracker_triage', metadata: { trackerItemIds: [] } }), 'Due items', []],
-  ['a pull request on GitHub', linked('GitHub', PULL), 'GitHub', ['Open on GitHub']],
-  ['a merge request on GitLab', linked('GitLab', 'https://gitlab.com/northwind/shop/-/merge_requests/7'), 'GitLab', ['Open on GitLab']],
-  ['an issue in Linear', linked('Linear', 'https://linear.app/northwind/issue/WEB-7'), 'Linear', ['Open in Linear']],
+  ['work that is due', without({ kind: 'tracker_triage', metadata: { trackerItemIds: [] } }), 'Due items', ['box']],
+  ['work that an agent is on', sent(without({ kind: 'tracker_triage', metadata: { trackerItemIds: [] } })), 'Due items', ['box']],
+  ['a pull request on GitHub', linked('GitHub', PULL), 'GitHub', ['box', 'Open on GitHub']],
+  ['a pull request on GitHub whose agent asks', sent(linked('GitHub', PULL), card({ id: 'card-2' })), 'GitHub', ['questions', 'box', 'tip']],
+  ['a merge request on GitLab', linked('GitLab', 'https://gitlab.com/northwind/shop/-/merge_requests/7'), 'GitLab', ['box', 'Open on GitLab']],
+  ['an issue in Linear', linked('Linear', 'https://linear.app/northwind/issue/WEB-7'), 'Linear', ['box', 'Open in Linear']],
+  ['an issue without an address', linked('Linear', null), 'Linear', ['box']],
   ['a message that Comms has', linked('Slack', 'https://northwind.slack.com/archives/C1/p1', { commsId: 'comm-1' }), 'Slack', ['Reply in Comms']],
-  ['a message without an address', linked('Outlook', null), 'Outlook', []],
   ['a tool that broke', alert({ title: 'Linear refuses its key', metadata: { checkId: 'connector:linear' } }), 'Alert', []],
   ['a plan to pick for tidying', alert({ title: 'Pick a plan', metadata: { checkId: 'pick-tidying-plan' } }), 'Alert', []],
   ['a machine that can be connected', alert({ title: 'Studio can be connected', metadata: { checkId: 'connect-machine' } }), 'Alert', []],
@@ -104,8 +111,9 @@ describe('what a card is and what it has to offer', () => {
         ...(html.includes('data-connector-nudge=') ? ['tip'] : []),
         ...there,
       ]).toEqual(offers);
-      // Without an agent nobody reads an answer, so nothing on the page asks for one.
-      if (!cardFace(c).agent) expect(html).not.toMatch(/<textarea|data-choice-button|data-send-decisions/);
+      // Nothing on the page asks for what nobody reads.
+      if (!cardFace(c).agent) expect(html).not.toMatch(/data-choice-button|data-send-decisions/);
+      if (!cardFace(c).box) expect(html).not.toContain('<textarea');
     }
   });
 

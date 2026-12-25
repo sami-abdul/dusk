@@ -86,7 +86,7 @@ const JIRA_PRIORITIES = ['Medium', 'Highest', 'High', 'Medium', 'Low'];
 const LIVE = (issue: FakeIssue) => !issue.archived && !issue.trashed;
 /** Which issues each kind of list in Linear has. The deleted ones are archived too. */
 const ARCHIVE_MODES: Record<string, (issue: FakeIssue) => boolean> = {
-  active: LIVE, all: (issue) => !issue.trashed, archived: (issue) => Boolean(issue.archived) && !issue.trashed, trashed: (issue) => Boolean(issue.trashed),
+  active: LIVE, all: () => true, archived: (issue) => Boolean(issue.archived) && !issue.trashed, trashed: (issue) => Boolean(issue.trashed),
 };
 const byDay = (field: 'updated' | 'created', newestFirst: boolean) => (a: FakeIssue, b: FakeIssue) =>
   (newestFirst ? -1 : 1) * (Date.parse(a[field] ?? '2026-12-01') - Date.parse(b[field] ?? '2026-12-01'));
@@ -344,6 +344,7 @@ export class FakeCompany {
           createdAt: i.created ?? '2026-12-01T09:00:00Z', ...(i.started ? { startedAt: i.started } : {}), ...(i.done ? { completedAt: i.done } : {}),
           ...(i.parent ? { parentIssue: { id: i.parent } } : {}), ...(i.milestone ? { projectMilestone: { id: fakeId(i.milestone), name: i.milestone } } : {}),
           ...(LIVE(i) ? {} : { archivedAt: '2026-12-20T09:00:00Z' }),
+          trashed: Boolean(i.trashed),
         }).filter(([key]) => Object.hasOwn(args.select as Json, key))));
         return { generatedFilter: '{}', page: { offset: Number(args.skip ?? 0), count: issues.length, hasMore: more }, totalCount: null, issues };
       }

@@ -5,7 +5,7 @@ import { byAttr, call, click, findAll, hasAttr, mount, settle, stubWindow, unmou
 import { cardToast } from '@/lib/cardToast';
 import { arrived, askOf, change, noteArrival, noteShown, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
-import { deliveryOf, OutgoingRows, type OutgoingRowsProps } from '../OutgoingRows';
+import { deliveryOf, OutgoingRows, removeMessage, type OutgoingRowsProps } from '../OutgoingRows';
 
 const { scrollToEnd } = vi.hoisted(() => ({ scrollToEnd: vi.fn() }));
 vi.mock('@/components/ui/message-scroller', () => ({ useMessageScroller: () => ({ atEnd: false, scrollToEnd }) }));
@@ -156,10 +156,54 @@ describe('the messages under a conversation', () => {
     vi.mocked(Date.now).mockRestore();
   });
 
+  it('stand below one that T3 has taken already, also when the clock shows the same moment or was set back', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const page = await open();
+    await call(() => { write('Red'); });
+    await call(() => { noteArrival(outgoing()[0], 't3-red'); write('And bold'); });
+    await call(() => { noteArrival(outgoing()[0], 't3-bold'); clock.mockReturnValue(Date.now() - 60_000); write('More'); });
+    expect(rows(page).map(([text]) => text)).toEqual(['Red', 'And bold', 'More']);
+    // Each says when the person pressed Send.
+    const times = () => [...page.markup().matchAll(/datetime="([^"]+)"/gi)].map(([, at]) => Date.parse(at) - Date.now());
+    expect(times().at(-1)).toBe(0);
+    await call(() => { noteArrival(outgoing()[0], 't3-more'); });
+    expect(times().at(-1)).toBe(0);
+    clock.mockRestore();
+  });
+
   it('come into view when they are sent, and not when the card opens', async () => {
     write('Red');
     await open();
     expect(scrollToEnd).not.toHaveBeenCalled();
+    await call(() => write('And bold'));
+    expect(scrollToEnd).toHaveBeenCalledOnce();
+  });
+
+  it('come into view also when the clock was set back, and none does because a newer one is gone', async () => {
+    const page = await open();
+    await call(() => write('Red'));
+    // The conversation has it at once, so nothing is left that says how late it was.
+    props = { ...props, shown: [{ id: 't3-red' }] };
+    await call(() => noteArrival(outgoing()[0], 't3-red'));
+    expect(arrived()).toEqual([]);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 60_000);
+    await call(() => write('And bold'));
+    await call(() => write('More'));
+    expect([rows(page).map(([text]) => text), scrollToEnd.mock.calls.length]).toEqual([['And bold', 'More'], 3]);
+    await call(() => void take(outgoing()[1].id));
+    expect([rows(page).map(([text]) => text), scrollToEnd.mock.calls.length]).toEqual([['And bold'], 3]);
+    clock.mockRestore();
+  });
+
+  it('leave the conversation where it is when the card has put them in sight itself', async () => {
+    const onSent = vi.fn(() => true);
+    const page = await open({ onSent });
+    const row = {};
+    (byAttr(page.view(), 'data-outgoing-rows').ref as { current: unknown }).current = { lastElementChild: row };
+    await call(() => write('Red'));
+    expect(onSent).toHaveBeenCalledExactlyOnceWith(row);
+    expect(scrollToEnd).not.toHaveBeenCalled();
+    onSent.mockReturnValue(false);
     await call(() => write('And bold'));
     expect(scrollToEnd).toHaveBeenCalledOnce();
   });
@@ -195,6 +239,15 @@ describe('the messages under a conversation', () => {
     expect([said, description]).toEqual(['Message removed', 'It may already have reached the agent.']);
     await call(() => (action as unknown as { onAction: () => void }).onAction());
     expect(outgoing()).toEqual([message]);
+  });
+
+  it('go together with what was written after them, where only the first one shows', async () => {
+    for (const words of ['Red', 'And bold']) write(words);
+    removeMessage(outgoing()[0].id, shown, true);
+    const [title, { action }] = vi.mocked(cardToast.info).mock.calls.at(-1)! as unknown as [string, { action: { onAction: () => void } }];
+    expect([title, outgoing()]).toEqual(['2 messages removed', []]);
+    action.onAction();
+    expect(outgoing().map(({ text }) => text)).toEqual(['Red', 'And bold']);
   });
 
   it('say to keep the page open while the browser has no room for them', async () => {

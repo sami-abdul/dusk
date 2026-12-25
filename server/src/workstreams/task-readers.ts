@@ -15,8 +15,12 @@ import { AccountGoneError, SectionRefusedError, type PlacedTask, type TaskReader
  * those of the rows on the board: a project or a team in Linear, a project or a module in Plane.
  */
 
-/** What a signed-in service says when the account is at fault, and not the one project it was asked for. */
-const OF_THE_ACCOUNT = ['busy', 'signed_out', 'unknown_app', 'refused', 'no_such_tool'];
+/** Failures that are about the one project asked for, and not the account or a service that is down. */
+const OF_ONE_PROJECT = new Set([
+  'tool_failed', 'forbidden', 'unexpected',
+  'linear_query_failed', 'linear_malformed', 'pagination_stalled',
+  'plane_route_missing', 'plane_malformed', 'plane_page_limit', 'plane_list_moved', 'plane_modules_unavailable',
+]);
 
 /** A failure as the board knows it too, or that another account is connected by now. */
 function failure(error: unknown): unknown {
@@ -24,10 +28,12 @@ function failure(error: unknown): unknown {
   return error instanceof ServiceError ? new TrackerReadError('The signed-in tracker could not be read', error.problem, undefined, error.waitMs) : error;
 }
 
-/** Whether only what was asked for did not come. The tracker takes the account, and does not ask for a pause. */
+/** Whether only what was asked for did not come. A service that is down, silent or rate-limiting rests once for all projects. */
 function isOfOneProject(error: unknown): boolean {
-  const { status, code, retryAfterMs } = error as Partial<TrackerReadError>;
-  return !(error instanceof AccountGoneError || status === 401 || status === 429 || retryAfterMs || OF_THE_ACCOUNT.includes(code ?? ''));
+  if (error instanceof SectionRefusedError) return true;
+  if (!(error instanceof TrackerReadError) || error.retryAfterMs) return false;
+  if (error.status !== undefined) return error.status === 400 || error.status === 403 || error.status === 404;
+  return OF_ONE_PROJECT.has(error.code);
 }
 
 /** The same reader, and what fails says what it is about. */

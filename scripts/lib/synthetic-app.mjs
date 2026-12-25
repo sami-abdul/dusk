@@ -815,8 +815,15 @@ function threadRows(nowMs, mediaPath) {
     '4. Run `pnpm migrate` on production',
     '',
     'NEEDS YOU',
-    'Needs operator: four decisions on `prod-db-cutover`, listed on the card.',
-    'Default: I hold the cutover until you answer.',
+    'Needs operator:',
+    '1. Approve `prod-db-cutover` before 18:00 PKT',
+    '2. Pick the maintenance banner wording',
+    '3. Keep the old replica after the cutover?',
+    '4. Who is on call during the window?',
+    'Default:',
+    '1. Run the production cutover at 22:00 PKT',
+    '2. Show "Scheduled maintenance, back by 22:30 PKT"',
+    '3. Keep it for 7 days, then review retention',
   ].join('\n');
 
   const reportAsk = [
@@ -910,6 +917,7 @@ function threadRows(nowMs, mediaPath) {
       ],
       // More than a screen of a phone, so what stands at its end is out of sight from its beginning.
       'thread-e2e-banner': Array.from({ length: 24 }, (_, i) => agent(`msg-ban-${i + 1}`, (40 - i) * MINUTE, `Sketch ${i + 1} of the banner is ready.`)),
+      'thread-e2e-packages': Array.from({ length: 24 }, (_, i) => agent(`msg-pac-${i + 1}`, (40 - i) * MINUTE, `Part ${i + 1} of the nightly build is done.`)),
     },
     cutoverAsk,
     reportAsk,
@@ -1558,8 +1566,10 @@ export async function bootSyntheticApp(options = {}) {
 
   seedCards(store, nowMs, threads);
   seedEverythingElse(store, nowMs);
-  // It never reads its sources, so what it holds counts as read when it was made.
+  // It never reads its sources, so what it holds counts as read when it was made. The stand-in for T3's history knows
+  // no list of threads, so a look at them after an answer would take what the fixture made for gone.
   sync.lastSyncedAt = new Date(nowMs).toISOString();
+  sync.weighAgain = () => undefined;
   const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], linearEnvVar: 'LINEAR_API_KEY' });
   assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
   for (const item of vault.items) store.upsertCommsItem(item);
@@ -1580,6 +1590,7 @@ export async function bootSyntheticApp(options = {}) {
   return {
     app,
     store,
+    sync,
     environments,
     baseUrl,
     tmpRoot,
