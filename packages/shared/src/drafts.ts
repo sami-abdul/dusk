@@ -3,6 +3,9 @@
 /** So many characters of one draft are kept, and come along when its card confirms it. No app sends a longer message. */
 export const MAX_DRAFT_WORDS = 100_000;
 
+/** Prefix of Comms drafts created from a plan-read message to a person (without a `**Draft for**` header). */
+export const READ_DRAFT_PREFIX = 'draft_read_';
+
 const PERSON = String.raw`[^,\n*]+`;
 /** It starts at its first letter, so a space has one place only. */
 const CHANNEL = String.raw`[^*\s][^*\n]*`;
