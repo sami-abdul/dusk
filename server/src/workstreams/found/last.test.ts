@@ -355,6 +355,192 @@ describe('a second look', () => {
     const hidden = await askPlan(grown, () => null, { last: result.last, hidden: new Set([retailKey]), ask: silent });
     expect(hidden.list).toEqual({ Clinics: ['Alpha', 'App', 'Beta', 'Epsilon'], Retail: ['Core', 'Delta', 'Gamma'], Personal: ['Lamps'] });
     expect(hidden.question).not.toContain('Delta');
+
+    // Even when "Migration" stays in the last list (plan left a row there), a hidden owner's new project still goes to its hidden group.
+    const keptMigration = { ...base, board: [...base.board, row('linear:linearProjects', 'Shared notes', 'Migration', [['SN-1', 'Jot down']])] };
+    const { result: kept } = await askPlan(keptMigration, (ids) => but(ids, [
+      { name: 'App', group: 'N1', has: [ids.row('App')] },
+      { name: 'Alpha', group: 'N1', has: [ids.row('Alpha')] },
+      { name: 'Beta', group: 'N1', has: [ids.row('Beta')] },
+      { name: 'Gamma', group: 'N2', has: [ids.row('Gamma')] },
+      { name: 'Core', group: 'N2', has: [ids.row('Core')] },
+      { name: 'Shared notes', group: ids.group('Migration'), has: [ids.row('Shared notes')] },
+    ], [{ id: 'N1', name: 'Clinics' }, { id: 'N2', name: 'Retail' }]));
+    expect(kept.last!.groups.some(({ key }) => key === 'found:migration')).toBe(true);
+    const grownKept = { ...keptMigration, board: [...keptMigration.board, row('linear:linearProjects', 'Delta', 'Migration', [['BS-5', 'Five']])] };
+    const retailKept = kept.last!.groups.find(({ name }) => name === 'Retail')!.key;
+    const afterKept = await askPlan(grownKept, () => null, { last: kept.last, hidden: new Set([retailKept]), ask: silent });
+    expect(afterKept.list.Retail).toEqual(['Core', 'Delta', 'Gamma']);
+    expect(afterKept.list.Migration).toEqual(['Shared notes']);
+    expect(afterKept.question).not.toContain('Delta');
+  });
+
+  it('hides new rows and loose threads of a fully hidden owner even across ties, finished rows, and Personal, unless filed by the person', async () => {
+    // Finding 1b: two rows in hidden Old shop and two in hidden New shop (no strict majority) still hide new Contoso work.
+    const names = ['carts', 'orders', 'catalog', 'search'] as const;
+    const split = facts({
+      machines: [machine('Studio', [
+        ...names.map((name) => project(name, name, `contoso/${name}`)), project('f', 'app', 'fl-care/app'),
+      ], [
+        ...names.map((name) => thread(name, name, { made: 20 })),
+        thread('f', 'Lamps', { made: 20, pinned: true }),
+      ])],
+    });
+    const { result: splitRes } = await askPlan(split, (ids) => but(ids, [
+      ...['Carts', 'Orders'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })),
+      ...['Catalog', 'Search'].map((name) => ({ name, group: 'N2', has: [ids.row(name)] })),
+    ], [{ id: 'N1', name: 'Old shop' }, { id: 'N2', name: 'New shop' }]));
+    const [splitMac] = split.machines;
+    const splitGrown = {
+      ...split,
+      machines: [{ ...splitMac, projects: [...splitMac.projects, project('ret', 'returns', 'contoso/returns')], threads: [...splitMac.threads, thread('ret', 'Returns', { made: 2 })] }],
+    };
+    const bothHidden = new Set(splitRes.last!.groups.filter(({ name }) => name === 'Old shop' || name === 'New shop').map(({ key }) => key));
+    const afterTie = await askPlan(splitGrown, () => null, { last: splitRes.last, hidden: bothHidden, ask: silent });
+    expect(afterTie.list.Contoso).toBeUndefined();
+    expect([...(afterTie.list['Old shop'] ?? []), ...(afterTie.list['New shop'] ?? [])].sort()).toEqual(['Carts', 'Catalog', 'Orders', 'Returns', 'Search']);
+    expect(afterTie.question).toBe('');
+    // With nothing hidden, a 2-to-2 tie keeps Returns in Contoso.
+    const tieVisible = await askPlan(splitGrown, () => null, { last: splitRes.last, ask: silent });
+    expect(tieVisible.list.Contoso).toEqual(['Returns']);
+
+    // Finding 2: hidden plan group "Clinics" shrinks to 1 open row (so rules drop new repo and loose thread into Personal).
+    const base = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'wiki', 'fl-care/wiki'), project('c', 'billing', 'fl-care/billing'), project('e', 'fl-care', 'fl-care/fl-care'),
+        project('s1', 'shop', 'contoso/shop'), project('s2', 'site', 'contoso/site'),
+      ], [
+        thread('a', 'Booking', { made: 20 }), thread('b', 'Wiki', { made: 20 }), thread('c', 'Billing', { made: 20 }),
+        thread('e', 'Why is it so slow?', { id: 'fl-loose', made: 1 }),
+        thread('s1', 'Contoso: Shop', { made: 20 }), thread('s2', 'Contoso: Site', { made: 20 }),
+      ])],
+    });
+    const { result: clinicRes } = await askPlan(base, (ids) => but(ids, ['Booking', 'Wiki', 'Billing'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const clinicsKey = clinicRes.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const [baseMac] = base.machines;
+    const shrunk = {
+      ...base,
+      machines: [{
+        ...baseMac,
+        projects: [...baseMac.projects, project('d', 'alerts', 'fl-care/alerts')],
+        threads: [
+          thread('a', 'Booking', { made: 20, moved: 1, settled: true }),
+          thread('b', 'Wiki', { made: 20, moved: 1, settled: true }),
+          thread('c', 'Billing', { made: 20 }),
+          thread('d', 'Alerts', { made: 2 }),
+          thread('e', 'Why is it so slow?', { id: 'fl-loose', made: 1 }),
+          thread('s1', 'Contoso: Shop', { made: 20 }), thread('s2', 'Contoso: Site', { made: 20 }),
+        ],
+      }],
+    };
+    const afterShrunk = await askPlan(shrunk, () => null, { last: clinicRes.last, hidden: new Set([clinicsKey]), ask: silent });
+    expect(afterShrunk.rules.workstreams.find(({ name }) => name === 'Alerts')!.group).toBe('personal');
+    expect(afterShrunk.list).toEqual({ Clinics: ['Alerts', 'Billing'], Contoso: ['Shop', 'Site'] });
+    expect(afterShrunk.sorted.groups.find(({ key }) => key === clinicsKey)!.threads).toEqual(['Studio:fl-loose']);
+    expect(afterShrunk.sorted.groups.find(({ name }) => name === 'Personal')?.threads ?? []).toEqual([]);
+    expect(afterShrunk.sorted.homes.get('repository:github.com/fl-care/fl-care')).toBe(clinicsKey);
+    expect(afterShrunk.question).toBe('');
+    // With nothing hidden, Alerts stays in Personal (no visible row changes group).
+    const shrunkVisible = await askPlan(shrunk, () => null, { last: clinicRes.last, ask: silent });
+    expect(shrunkVisible.list.Personal).toEqual(['Alerts']);
+    // When all rows of hidden Clinics finish (0 active rows left), the loose thread still stays in hidden Clinics.
+    const allFinished = {
+      ...base,
+      machines: [{
+        ...baseMac,
+        threads: [
+          thread('a', 'Booking', { made: 20, moved: 1, settled: true }),
+          thread('b', 'Wiki', { made: 20, moved: 1, settled: true }),
+          thread('c', 'Billing', { made: 20, moved: 1, settled: true }),
+          thread('e', 'Why is it so slow?', { id: 'fl-loose', made: 1 }),
+          thread('s1', 'Contoso: Shop', { made: 20 }), thread('s2', 'Contoso: Site', { made: 20 }),
+        ],
+      }],
+    };
+    const afterDone = await askPlan(allFinished, () => null, { last: clinicRes.last, hidden: new Set([clinicsKey]), ask: silent });
+    expect(afterDone.sorted.groups.find(({ key }) => key === clinicsKey)!.threads).toEqual(['Studio:fl-loose']);
+    expect(afterDone.sorted.groups.find(({ name }) => name === 'Personal')?.threads ?? []).toEqual([]);
+    expect(afterDone.question).toBe('');
+    // Unless the person explicitly filed the new row into a visible group themselves.
+    const filedOut = {
+      ...shrunk,
+      machines: [{
+        ...shrunk.machines[0],
+        threads: shrunk.machines[0].threads.map((t) => (t.title === 'Alerts' ? { ...t, group: 'Hobby' } : t)),
+      }],
+    };
+    const afterFiled = await askPlan(filedOut, () => null, { last: clinicRes.last, hidden: new Set([clinicsKey]), ask: silent });
+    expect(afterFiled.list.Hobby).toEqual(['Alerts']);
+  });
+
+  it('never hides a row joined to a hidden client when another client is known in it too', async () => {
+    const base = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('s', 'shop', 'contoso/shop'),
+      ], [
+        thread('a', 'App', { made: 20, pulls: [['fl-care/app', 1, 'FL-1 one'], ['fl-care/app', 2, 'FL-2 two'], ['fl-care/app', 3, 'FL-3 three']] }),
+        thread('s', 'Lamps', { made: 20, pinned: true }),
+      ])],
+      board: [
+        row('linear:linearProjects', 'App', null, [['FL-1', 'One'], ['FL-2', 'Two'], ['FL-3', 'Three']]),
+        row('linear:linearProjects', 'Alpha', 'Migration', [['FL-4', 'Four']]),
+        row('linear:linearProjects', 'Beta', 'Migration', [['FL-5', 'Five']]),
+        row('linear:linearProjects', 'Gamma', 'Migration', [['FL-6', 'Six']]),
+      ],
+    });
+    const { result } = await askPlan(base, (ids) => but(ids, ['App', 'Alpha', 'Beta', 'Gamma'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const clinicsKey = result.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const [studioMac] = base.machines;
+    const mixed = {
+      ...base,
+      machines: [{
+        ...studioMac,
+        threads: [
+          ...studioMac.threads,
+          thread('s', 'Check handover', { made: 2, issues: ['HO-1'] }),
+          thread('a', 'Finish handover', { made: 2, issues: ['HO-2'] }),
+        ],
+      }],
+      board: [...base.board, row('linear:linearProjects', 'Handover', 'Migration', [['HO-1', 'Export'], ['HO-2', 'Import']])],
+    };
+    const afterHidden = await askPlan(mixed, () => null, { last: result.last, hidden: new Set([clinicsKey]), ask: silent });
+    expect(afterHidden.list.Migration).toEqual(['Handover']);
+    expect(afterHidden.list.Clinics).not.toContain('Handover');
+  });
+
+  it('falls back to all rows in a visible group when a client\'s own old rows are tied', async () => {
+    const base = facts({
+      machines: [machine('Studio', [
+        project('c1', 'carts', 'contoso/carts'), project('c2', 'catalog', 'contoso/catalog'), project('f', 'app', 'fl-care/app'), project('x', 'lamps', 'danareyes/lamps'),
+      ], [
+        thread('c1', 'Carts', { made: 20, group: 'Autumn' }),
+        thread('c2', 'Catalog', { made: 20, group: 'Autumn' }),
+        thread('x', 'Lamps', { made: 20, pinned: true }),
+        thread('f', 'App', { made: 20, pulls: [['fl-care/app', 1, 'DO-1 a'], ['fl-care/app', 2, 'DO-2 b'], ['fl-care/app', 3, 'DO-3 c']] }),
+      ])],
+      board: [
+        row('plane:planeProjects', 'Doors', null, [['DO-1', 'One'], ['DO-2', 'Two'], ['DO-3', 'Three']]),
+        row('linear:linearProjects', 'Guides', 'Autumn', [['AU-1', 'Write']]),
+        row('linear:linearProjects', 'Pricing', 'Autumn', [['AU-2', 'Set']]),
+        row('linear:linearProjects', 'Support', 'Autumn', [['AU-3', 'Reply']]),
+      ],
+    });
+    const { result } = await askPlan(base, (ids) => but(ids, [
+      ...['Carts', 'Guides', 'Pricing', 'Support'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })),
+      ...['Catalog', 'Lamps'].map((name) => ({ name, group: 'N2', has: [ids.row(name)] })),
+    ], [{ id: 'N1', name: 'Old shop' }, { id: 'N2', name: 'New shop' }]));
+    const [studioMac] = base.machines;
+    const grown = {
+      ...base,
+      machines: [{
+        ...studioMac,
+        projects: [...studioMac.projects, project('c3', 'returns', 'contoso/returns')],
+        threads: [...studioMac.threads, thread('c3', 'Returns', { made: 2, group: 'Autumn' })],
+      }],
+    };
+    const visible = await askPlan(grown, () => null, { last: result.last, ask: silent });
+    expect(visible.list['Old shop']).toEqual(['Carts', 'Guides', 'Pricing', 'Returns', 'Support']);
+    expect(visible.list.Autumn).toBeUndefined();
   });
 
   it('does not hide new work of a client that still has a visible group from the same rules group', async () => {

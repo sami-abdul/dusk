@@ -1186,12 +1186,20 @@ class Sorter {
     }
     // No open thread of the person's is lost. What nothing places stands under its group, also when the person made that in T3.
     const groupsAt = Map.groupBy(workstreams.flatMap(({ piece, group }) => piece.places.map(({ id }) => ({ id, key: group.key, piece }))), ({ id }) => id);
+    const inGroup = Map.groupBy(workstreams, ({ group }) => group.key);
     for (const { thread: { ref, place }, group, by } of this.unsure) {
       const known = this.groups.all.get(group ?? '');
       // Whose the place is, is a guess. When all work there is in one group, the thread is too.
       const isSaid = SAID.has(by) || (by === 'pattern' && !this.facts.ownWorkspaces) || this.isNamed(place);
       const [worked, another] = isSaid ? [] : new Set(groupsAt.get(place ?? '')?.map(({ key }) => key));
-      const isOther = () => !this.owners.accountOf(place ?? '') && (groupsAt.get(place ?? '') ?? []).some(({ piece }) => this.owners.areTwo({ threads: [ref], places: [] }, piece));
+      const isOther = () => {
+        const target = this.groups.all.get(worked!);
+        if (this.owners.accountOf(place ?? '') || target?.configured || target?.made) return false;
+        const its = { threads: [ref], places: [] };
+        const owner = this.owners.ownerOf(its);
+        if ((inGroup.get(worked!) ?? []).some(({ piece }) => (owner !== null && this.owners.ownerOf(piece) === owner) || this.owners.areOne(its, piece))) return false;
+        return (groupsAt.get(place ?? '') ?? []).some(({ piece }) => this.owners.areTwo(its, piece));
+      };
       // What stands with the rest, or in a shared folder or personal repository, says nothing against a thread's own client.
       const key = worked && !another ? (worked === rest || !this.owners.accountOf(place ?? '') ? homeOf(ref) : undefined) ?? (isOther() ? rest : worked)
         : known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : homeOf(ref) ?? rest);

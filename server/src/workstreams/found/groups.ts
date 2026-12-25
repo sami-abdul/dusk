@@ -4,7 +4,7 @@ import { listContexts } from '../../contexts/service.js';
 import type { WorkspaceDefinition } from '../../types.js';
 import { repoOwner } from '../github.js';
 import type { Place, WorkFacts } from './facts.js';
-import { isFolder, keyWords, nameKey, numberIn, partsOf, says, saysWhen, shown, tidy, withoutStart } from './names.js';
+import { isFolder, keyWords, nameKey, numberIn, partsOf, says, saysWhen, shown, slugWords, tidy, withoutStart } from './names.js';
 
 export interface SortedGroup {
   key: string;
@@ -46,8 +46,9 @@ export function likeness(a: readonly string[], b: readonly string[]): number {
   return starts || (text.length > 4 && long.length === 1 && long[0].startsWith(text)) ? 1 : 0;
 }
 
-/** Company words that are no workstream name on their own. */
+/** Company words that are no workstream name on their own. Without a mark, only "labs" (not "lab") is cut. */
 const ENTITY = new Set('lab hq inc co ltd llc gmbh ag company'.split(' '));
+const UNMARKED_ENTITY = new Set('labs hq inc co ltd llc gmbh ag company'.split(' '));
 /**
  * A name in a group without that of the group in front of it, whatever divides the two: "Acme website" and "Acme: Website"
  * are the website under "Acme". Before a mark a part of the group's name is enough, as in "Launch: Website" under
@@ -60,9 +61,11 @@ export function withoutGroup(name: string, group: string): string {
     words.length > its.length && says(words.slice(0, its.length), its) && words.slice(its.length).every((word) => allowed.has(word));
   const isPart = (words: readonly string[]) => [area, last].some((part) => part && nameKey(part) === words.join(' '))
     || (words.length > its.length ? hasSuffix(words, SUFFIX) : likeness(words, its) > 0 || says(its.slice(0, words.length), words));
+  const isUnmarkedEntity = (start: string, words: readonly string[]) =>
+    !/[:|/：｜／–—›»>·•]/u.test(start) && hasSuffix(words, ENTITY) && slugWords(start).slice(its.length - words.length).every((word) => UNMARKED_ENTITY.has(word));
   const cut = withoutStart(name, (start, isMarked) => {
     const words = keyWords(start);
-    return numberIn(start) === numberIn(group) && (words.join('') === its.join('') || (isMarked ? isPart(words) : !/[:|/：｜／–—›»>·•]/u.test(start) && hasSuffix(words, ENTITY)));
+    return numberIn(start) === numberIn(group) && (words.join('') === its.join('') || (isMarked ? isPart(words) : isUnmarkedEntity(start, words)));
   });
   const left = keyWords(cut);
   return left.length > 0 && left.every((word) => ENTITY.has(word)) ? name : cut;

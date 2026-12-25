@@ -109,6 +109,8 @@ describe('names of work', () => {
     ['Acme', 'Acme', 'Acme'],
     ['Acme: Launch', 'Acme: Launch', 'Acme: Launch'],
     ['Fabrikam labs website', 'Fabrikam', 'Website'],
+    ['Acme lab orders', 'Acme', 'Lab orders'],
+    ['Acme labs orders', 'Acme', 'Orders'],
     ['Contoso team calendar', 'Contoso', 'Team calendar'],
     ['Contoso app portal', 'Contoso', 'App portal'],
     ['Contoso app redesign', 'Contoso', 'App redesign'],

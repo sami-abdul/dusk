@@ -847,6 +847,36 @@ describe('groups', () => {
     expect(list(noGroup)).toEqual({ Contoso: ['Menu', 'Shop'], Personal: ['Booking'] });
     expect(sortedNoGroup.groups.find(({ name }) => name === 'Personal')!.threads).toEqual(['Studio:fab-loose']);
     expect(sortedNoGroup.groups.find(({ name }) => name === 'Contoso')!.threads).toEqual(['Studio:plain-loose']);
+
+    // Keep worked when that group is from the settings file, made by the person, or already holds a row of the thread's owner.
+    const sharedSettings = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('clients', 'Clients', { githubOrgs: ['contoso', 'fabrikam-labs'], threadTitlePatterns: ['^menu'] }),
+        workspace('home', 'Personal', { fallback: true }),
+      ],
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Booking', { made: 20 }),
+        thread('c', 'Shop', { made: 20 }),
+        thread('misc', 'Menu', { made: 20, pulls: [['contoso/shop', 1, 'Menu layout']] }),
+        thread('misc', 'Why is this slow?', { id: 'fab-loose', made: 1, pulls: [['fabrikam-labs/app', 1, 'Speed up']] }),
+      ])],
+    });
+    expect(sortByRules(sharedSettings).groups.find(({ name }) => name === 'Clients')!.threads).toEqual(['Studio:fab-loose']);
+
+    const personMade = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Booking', { made: 20 }),
+        thread('c', 'Shop', { made: 20, group: 'Agency' }),
+        thread('misc', 'Menu', { made: 20, group: 'Agency', pulls: [['contoso/shop', 1, 'Menu layout']] }),
+        thread('misc', 'Why is this slow?', { id: 'fab-loose', made: 1, pulls: [['fabrikam-labs/app', 1, 'Speed up']] }),
+      ])],
+    });
+    expect(sortByRules(personMade).groups.find(({ name }) => name === 'Agency')!.threads).toEqual(['Studio:fab-loose']);
   });
 
   it('never duplicate Website 2 or produce Website 2 2 when a numbered row ranks first', () => {
@@ -953,12 +983,12 @@ describe('groups', () => {
     expect(groupsOf({ app: 'fabrikam/app' }, titled('app', 'Fabrikam: Booking', 'Fabrikam: Wiki', 'Fabrikam mobile: Login', 'Fabrikam mobile: Sounds', 'Fabrikam labs website'), ['fabrikam/fabrikam-labs-portal']))
       .toEqual({ Fabrikam: ['Booking', 'Login', 'Portal', 'Sounds', 'Website', 'Wiki'], Personal: ['Lamps'] });
 
-    // Without a mark, only entity words (such as "labs") are stripped — "team" and "app" stay part of the workstream name.
+    // Without a mark, only entity words (including "labs", not singular "lab") are stripped — "team", "app", and "lab" stay part of the workstream name.
     expect(groupsOf(
       { app: 'contoso/app' },
-      titled('app', 'Contoso team calendar', 'Contoso calendar', 'Contoso app redesign'),
+      titled('app', 'Contoso team calendar', 'Contoso calendar', 'Contoso app redesign', 'Contoso lab orders', 'Contoso orders'),
       ['contoso/contoso-app-portal', 'contoso/contoso-portal'],
-    )).toEqual({ Contoso: ['App portal', 'App redesign', 'Calendar', 'Lamps', 'Portal', 'Team calendar'] });
+    )).toEqual({ Contoso: ['App portal', 'App redesign', 'Calendar', 'Lab orders', 'Lamps', 'Orders', 'Portal', 'Team calendar'] });
 
     // A small group falling into the catch-all group keeps its prefix so its rows stay identifiable.
     expect(list(facts({ board: [
