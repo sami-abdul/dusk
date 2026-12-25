@@ -85,7 +85,7 @@ describe('a workstream with finished work', () => {
     expect(row('Shop')).toMatchObject({ status: WHAT, waitsOn: [], finished: [{ threadId: '@Studio/shop', machine: 'Studio', at: minute(10), by: 'rule' }] });
     // What it asks comes first, and what is finished stands behind it.
     expect(row('Billing')).toMatchObject({ status: 'One question waits for you.', finished: [{ at: minute(20) }] });
-    expect(row('Patient app')).toMatchObject({ standing: 'moving', finished: [] });
+    expect(row('Patient app')).toMatchObject({ standing: 'quiet', finished: [] });
   });
 
   it('is Done beside a question for a later day, and counts as that', async () => {

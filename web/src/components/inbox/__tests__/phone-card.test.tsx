@@ -85,12 +85,12 @@ describe('a card on a phone', () => {
     expect(page).not.toMatch(/data-decision-rows[^>]*overflow-y-auto/);
   });
 
-  it('has one row of head: back, the whole title, Done in words, and More', () => {
+  it('has one row of head: back, the whole title, Close in words, and More', () => {
     screen(true);
     const page = html(card());
     const head = page.slice(page.indexOf('<header'), page.indexOf('</header>'));
     expect(head).toContain('aria-label="Back to Needs you"');
-    expect(head).toMatch(/data-action="done"[^>]*>.*Done/s);
+    expect(head).toMatch(/data-action="done"[^>]*>.*Close/s);
     expect(head).toContain('aria-label="More"');
     expect(head).toMatch(/line-clamp-2[^>]*>Move the checkout to the new payment provider</);
     expect(head).not.toContain('data-action="snooze"');
@@ -98,7 +98,7 @@ describe('a card on a phone', () => {
     expect(head).not.toContain('flex-wrap');
   });
 
-  it('leaves Done out once the card is closed', () => {
+  it('leaves Close out once the card is closed', () => {
     screen(true);
     const page = html(card({ status: 'done' }));
     expect(page).not.toContain('data-action="done"');

@@ -187,7 +187,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const OTHER = 'More about updates';
   /** The README's commands name `~/dusk`. Whoever has it elsewhere puts that folder there. */
   const there = (command, place) => command.replace('~/dusk/', `${place.replace(home, '~')}/`);
-  const update = () => more.commandIn(OTHER, /`(sh \S+\/update\.sh ~[^`]+)`/);
+  const update = () => more.commandIn(OTHER, /`(sh \S+\/update\.sh (?:"\$\([^`]+|~[^`]+))`/);
   const back = (place) => there(text.commandsOf('Update')[1][0], place);
   /** The README's block, with the line for those who got a file in place of the one that downloads. */
   const installing = () => {

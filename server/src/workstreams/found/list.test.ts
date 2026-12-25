@@ -88,7 +88,7 @@ describe('the list', () => {
       places: [{ kind: 'repository', name: 'northwind/platform', part: null, shared: true }, { kind: 'linear', name: 'Platform', part: { by: 'start', text: 'Billing' }, shared: true }],
     });
     // Whatever needs the person stands first, and the rest goes by the day when it moved. The review in another one has no day.
-    expect(found.answer().workstreams.map(({ name }) => name).slice(0, 2)).toEqual(['Billing', 'Birthday party']);
+    expect(found.answer().workstreams.map(({ name }) => name).slice(0, 2)).toEqual(['Billing', 'Exports']);
     expect(called(found, 'Website relaunch')).toMatchObject({ standing: 'moving', nextNeeded: { what: 'Review “Correct the footer”', day: null, now: false } });
     expect(found.answer().workstreams.at(-1)).toMatchObject({ name: 'Data cleanup', standing: 'quiet' });
     const { tasks, pullRequests } = found.detail(billing.id);
@@ -109,9 +109,9 @@ describe('the list', () => {
     await look(found);
     const order = () => found.answer().workstreams.map(({ name }) => name).slice(0, 5);
     // An agent that stands still now goes before a day that is not over.
-    expect(order()).toEqual(['Patient app', 'Staff portal', 'Shop', 'Billing', 'Birthday party']);
+    expect(order()).toEqual(['Patient app', 'Staff portal', 'Shop', 'Billing', 'Exports']);
     found.change(ids(found).get('Billing')!, { pinned: true });
-    expect(order()).toEqual(['Billing', 'Patient app', 'Staff portal', 'Shop', 'Birthday party']);
+    expect(order()).toEqual(['Billing', 'Patient app', 'Staff portal', 'Shop', 'Exports']);
   });
 
   it('says of a group when it needs the person for what is in none of its workstreams', async () => {
@@ -293,7 +293,7 @@ describe('the list', () => {
     expect(called(found, 'Lisbon trip')).toMatchObject({ next: { text: 'Answer: Which hotel?' }, askCards: ['card-2'] });
     asks.length = 0;
     expect(called(found, 'Shop')).toMatchObject({ status: 'Three tasks are open.', askCards: [] });
-    expect(called(found, 'Lisbon trip')).toMatchObject({ standing: 'moving', status: null, next: null, asks: 0, askCards: [], counts: { threads: 1 }, places: [{ name: 'Personal' }] });
+    expect(called(found, 'Lisbon trip')).toMatchObject({ standing: 'quiet', status: null, next: null, asks: 0, askCards: [], counts: { threads: 1 }, places: [{ name: 'Personal' }] });
   });
 
   it('loses nothing of a machine that sends its list while the others are sorted', async () => {

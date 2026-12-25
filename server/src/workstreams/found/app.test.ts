@@ -59,8 +59,8 @@ it('says when the person is needed next, also after they put the question off, a
   const until = new Date(Date.now() + 3 * 86_400_000).toISOString();
   const sets = (to: object) => inbox.call('POST', `/cards/${encodeURIComponent(card)}/status`, to);
   expect((await sets({ status: 'snoozed', snoozedUntil: until })).status).toBe(200);
-  // It stands as it does without that question: something happened there a moment ago.
-  expect(await next()).toEqual(['moving', 0, { ...need, now: false, day: personDay(until), at: until, is: 'from' }]);
+  // It stands as it does without that question: nothing is open or running there.
+  expect(await next()).toEqual(['quiet', 0, { ...need, now: false, day: personDay(until), at: until, is: 'from' }]);
   expect((await sets({ status: 'open' })).status).toBe(200);
   expect(await next()).toEqual(['needs_you', 1, { ...need, now: true, day: null, at: null, is: 'by' }]);
 }, 20_000);
