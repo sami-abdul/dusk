@@ -79,7 +79,7 @@ export async function scanTailnet(
  */
 export function buildSetupMap(input: {
   /** This device, for as long as it is not paired. */
-  here: { environmentId: string; label: string; connection: MachineConnection };
+  here: { environmentId: string; label: string; connection: MachineConnection; disconnected?: boolean; opening?: boolean };
   machines: readonly EnvironmentView[];
   /** Every machine this device's T3 links to, in its order, and those of them that are not paired. */
   linkOrder: readonly string[];
@@ -92,6 +92,7 @@ export function buildSetupMap(input: {
   scannedAt: string | null;
   looking: boolean;
   tailscale: boolean;
+  t3: SetupMap['t3'];
 }): SetupMap {
   const out = new Map<string, SetupMapMachine>();
   const add = (machine: SetupMapMachine) => { if (!out.has(machine.environmentId)) out.set(machine.environmentId, machine); };
@@ -100,6 +101,8 @@ export function buildSetupMap(input: {
     environmentId: local?.id ?? input.here.environmentId, label: local?.name ?? input.here.label,
     source: 'this_device', paired: Boolean(local), connection: local?.connection ?? input.here.connection,
     routes: [{ kind: 'local', origin: null }],
+    ...(!local && input.here.disconnected ? { disconnected: true } : {}),
+    ...(!local && input.here.opening ? { opening: true } : {}),
   });
   const paired = new Map(input.machines.filter((m) => !m.thisDevice).map((m) => [m.id, m]));
   const addPaired = (m: EnvironmentView) => add({
@@ -123,6 +126,6 @@ export function buildSetupMap(input: {
   for (const { environmentId, label, kind, origin } of input.found) {
     add({ environmentId, label, source: 'tailnet', paired: false, connection: input.elsewhere, routes: [{ kind, origin }] });
   }
-  const { scannedAt, looking, tailscale } = input;
-  return { machines: [...out.values()], scannedAt, looking, tailscale };
+  const { scannedAt, looking, tailscale, t3 } = input;
+  return { machines: [...out.values()], scannedAt, looking, tailscale, t3 };
 }

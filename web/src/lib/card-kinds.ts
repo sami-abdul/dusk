@@ -55,7 +55,7 @@ export function cardFace(
 /** The line a card is known by: the ask's summary (preferring remaining open items after partial answers), or the title for system cards. */
 export function cardHeadline(
   card: Pick<InboxCard, 'kind' | 'source' | 'title' | 'summary' | 'metadata'> &
-    Partial<Pick<InboxCard, 'askMessageId' | 'items'>>
+    Partial<Pick<InboxCard, 'askMessageId' | 'items' | 'askReading'>>
 ): string {
   if (isHostAlert(card) || card.kind === 'tracker_triage' || card.kind === 'linked_item') return card.title;
   const total = card.items?.length ?? 0;
@@ -69,6 +69,7 @@ export function cardHeadline(
       return remaining[0].ask;
     }
   }
+  if (card.askReading) return card.askReading.title;
   return card.summary;
 }
 

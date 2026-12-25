@@ -104,20 +104,27 @@ export function useStaysFor(cardId: string, busy: boolean, detail: RefObject<HTM
 
 const closedBy = ({ status, metadata }: InboxCard) => (status === 'done' ? (metadata.closedByWords as ClosedByWords | undefined) : undefined);
 
+/** Whether a card is done because a plan read what was written, and nobody pressed anything on it. */
+const closedByRead = (card: InboxCard) => closedBy(card) !== undefined || (card.status === 'done' && card.metadata.closedByReading !== undefined);
+
 /** The state as this window shows it. A card that words closed is still open there while somebody is at it. */
 export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSnapshot, atIt = isAtIt): DashboardSnapshot {
   const stays = (card: InboxCard) =>
-    closedBy(card) !== undefined && atIt(card.id) && before?.cards.some(({ id, status }) => id === card.id && status === 'open');
+    closedByRead(card) && atIt(card.id) && before?.cards.some(({ id, status }) => id === card.id && status === 'open');
   if (!now.cards.some(stays)) return now;
   return { ...now, cards: now.cards.map((card) => (stays(card) ? { ...card, status: 'open', resolvedAt: null, resolutionNote: null } : card)) };
 }
 
-/** The cards that words closed since the state before. `held` are those that were already closed then and only stayed for somebody. */
+/**
+ * The cards that words closed since the state before, and the questions that stood in the card of their agent. `held` are
+ * those that were already closed then and only stayed for somebody.
+ */
 export function answeredSince(before: DashboardSnapshot, now: DashboardSnapshot, held: ReadonlySet<string>): Answered[] {
   return now.cards.flatMap((one) => {
     const closed = closedBy(one);
-    const card = closed && before.cards.find(({ id, status }) => id === one.id && status === 'open');
-    return card && (held.has(one.id) || Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS) ? [{ card, now: one, words: closed.words }] : [];
+    const seen = closed && before.cards.find(({ id, status, request }) => status === 'open' && (id === one.id || request?.ask?.id === one.id));
+    if (!seen || !(held.has(one.id) || Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS)) return [];
+    return [seen.id === one.id ? { card: seen, now: one, words: closed.words } : { card: seen.request!.ask!, now: one, words: closed.words, inside: seen }];
   });
 }
 
@@ -142,7 +149,7 @@ export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot
     if (isOver()) lookAgain();
     if (!was || !shown) return;
     const closed = answeredSince(was, shown, stayed);
-    if (closed.length > 0) sayAnswered(closed, show, closed.some(({ card }) => hasDraft(card)));
+    if (closed.length > 0) sayAnswered(closed, show, closed.some(({ card, inside }) => hasDraft(inside ?? card)));
   }, [snapshot, shown, show]);
   return shown;
 }

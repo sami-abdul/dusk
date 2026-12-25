@@ -87,7 +87,7 @@ export function TidyingStep({
   const scan = settled.current;
   const offer = tidyingOffer(scan);
   const answer = tidyingAnswer({ ...flow, scan });
-  const missing = offer.kind === 'none' || offer.kind === 'unread' ? offer : null;
+  const missing = offer.kind === 'reading' || offer.kind === 'plans' ? null : offer;
   const checks = useChecks(reading, scan.result?.scannedAt ?? null);
   const busy = reading || checks.checking;
   const checkAgain = () => {

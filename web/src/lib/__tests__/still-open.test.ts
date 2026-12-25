@@ -11,6 +11,8 @@ const AT = '2026-12-24T10:00:05.000Z';
 const open = { id: 'card-1', status: 'open', resolvedAt: null, resolutionNote: null, metadata: {} } as unknown as InboxCard;
 const closed = { ...open, status: 'done', resolvedAt: AT, resolutionNote: 'accept on all', metadata: { closedByWords: { at: AT, words: 'accept on all' } } } as InboxCard;
 const pressed = { ...closed, resolutionNote: 'answered_in_dusk', metadata: {} } as InboxCard;
+/** A plan read that nothing on it waits any more. */
+const settled = { ...closed, resolutionNote: 'agent_wrote: The branch is merged.', metadata: { closedByReading: { at: AT } } } as InboxCard;
 const state = (card: InboxCard, syncedAt = AT) => ({ syncedAt, cards: [card, { ...open, id: 'card-2' }] }) as unknown as DashboardSnapshot;
 
 describe('a card that the words of the person closed', () => {
@@ -49,6 +51,16 @@ describe('a card that the words of the person closed', () => {
   });
 });
 
+describe('a card that closed because nothing on it waits any more', () => {
+  it('stays open for who is at it, and leaves without a notice', () => {
+    const stop = watchCard('card-1', () => true);
+    expect(withOpenOnes(state(open), state(settled)).cards[0].status).toBe('open');
+    stop();
+    expect(withOpenOnes(state(open), state(settled)).cards[0].status).toBe('done');
+    expect(answeredSince(state(open), state(settled), new Set(['card-1']))).toEqual([]);
+  });
+});
+
 describe('the news of it', () => {
   const none = new Set<string>();
 
@@ -56,6 +68,14 @@ describe('the news of it', () => {
     expect(answeredSince(state(open), state(closed), none)).toEqual([{ card: open, now: closed, words: 'accept on all' }]);
     expect(answeredSince(state(closed), state(closed), none)).toEqual([]);
     expect(answeredSince(state(open), state(pressed), none)).toEqual([]);
+  });
+
+  it('is told of a question too that stood in the card of its agent, with that card', () => {
+    const question = { ...open, id: 'ask-1' };
+    const card = { ...open, request: { state: 'asks', ask: question } } as unknown as InboxCard;
+    const now = { syncedAt: AT, cards: [{ ...open, request: { state: 'working' } }, { ...closed, id: 'ask-1' }] } as unknown as DashboardSnapshot;
+    expect(answeredSince(state(card), now, none)).toEqual([{ card: question, now: { ...closed, id: 'ask-1' }, words: 'accept on all', inside: card }]);
+    expect(answeredSince(now, now, none)).toEqual([]);
   });
 
   it('is not told by a window that slept, but always of a card that stayed for somebody', () => {

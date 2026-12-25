@@ -10,6 +10,7 @@ import type { DecisionDraftState } from '@/components/decision/useDecisionDraft'
 import { api, type DecisionSelection } from '@/lib/api';
 import { asksNothing } from '@/lib/card-request';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { useWordsToCome } from '@/lib/dictation';
 import {
   fileKey,
   getStagedCardAttachments,
@@ -20,11 +21,12 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { isFinishedCard } from '@/lib/finished-card';
 import { omit } from '@/lib/omit';
 import { askOf } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
-import type { AskChange } from './AskChangedLine';
+import { whatChanged, type AskChange } from './AskChangedLine';
 import type { Composed } from './useOutbox';
 
 /** What the uploads endpoint takes, in the form the composer's file picker and drop zone read. */
@@ -81,6 +83,8 @@ export function clearAllSentHistory(): void {
 
 interface UseCardReplyArgs {
   card: InboxCard;
+  /** The card as its questions show it. They hold what a plan read back while somebody is at them. */
+  shown?: InboxCard;
   decision: DecisionDraftState;
   /** Takes over what the person sends, so the box is free for the next message. */
   send: (message: Composed) => void;
@@ -102,6 +106,7 @@ interface UseCardReplyArgs {
  */
 export function useCardReply({
   card,
+  shown = card,
   decision,
   send,
   includeAskContext = false,
@@ -268,17 +273,20 @@ export function useCardReply({
 
   const note = decision.draft.note;
   const hasNote = note.trim().length > 0;
+  /** What the person dictates here comes into the box in a moment, and belongs to what they send. */
+  const speaks = useWordsToCome(card.id);
   const open = card.status === 'open';
   /** The longest message that can go out. A note beside answers has less room. */
   const maxCharsWith = (answers: number) => (answers === 0 ? REPLY_MAX_CHARS : MAX_REPLY_CHARS);
   const maxChars = maxCharsWith(decision.selections.length);
 
-  // The agent can ask something else on this card in the moment before a press. That press was for what stood here before.
-  const words = (card.metadata?.environment as Partial<Source> | undefined)?.textHash ?? card.body;
+  // The agent can ask something else on this card in the moment before a press. That press was for what stood here before, so
+  // the time runs from when the new questions came into view.
+  const words = (shown.metadata?.environment as Partial<Source> | undefined)?.textHash ?? shown.body;
   // The day of an item is no question. The person's own words can move it, and Undo moves it back.
   const asks = useMemo(
-    () => JSON.stringify([askId, words, card.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
-    [askId, words, card.items]
+    () => JSON.stringify([shown.askMessageId ?? null, words, shown.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
+    [shown.askMessageId, words, shown.items]
   );
   // A closed card has its text cut short, so only an open one is compared.
   const onScreen = useRef({ cardId: open ? card.id : null, asks, since: -Infinity });
@@ -323,7 +331,8 @@ export function useCardReply({
   const submit = (only?: DecisionSelection[]): boolean => {
     if (!open) return false;
     if (performance.now() - onScreen.current.since < LOOK_MS) {
-      const [title, look] = asksNothing(card) ? ['The card changed', 'what it shows now'] : ['The ask changed', 'what it asks now'];
+      const finished = isFinishedCard(card.id);
+      const [title, look] = asksNothing(card) ? ['The card changed', 'what it shows now'] : [whatChanged(finished), finished ? 'that first' : 'what it asks now'];
       cardToast.warning(title, { ...toastLink, description: `Nothing was sent. Look at ${look}.` });
       return false;
     }
@@ -359,6 +368,13 @@ export function useCardReply({
     }
     if (!only && decision.problems.length > 0) {
       cardToast.warning(decision.problems[0].message, toastLink);
+      return false;
+    }
+    if (speaks) {
+      cardToast.warning('Your recording is not text yet', {
+        ...toastLink,
+        description: 'Nothing was sent. Wait for its words or discard it, then send again.',
+      });
       return false;
     }
     if (missing.length > 0) {
@@ -399,7 +415,7 @@ export function useCardReply({
     });
     rememberSentForScope(historyScopeKey, text);
     setHistory(getScopedSentHistory(historyScopeKey));
-    decision.clear();
+    decision.clear(selections);
     setStagedCardAttachments(card.id, null);
     return true;
   };
@@ -412,8 +428,9 @@ export function useCardReply({
     note,
     setNote: decision.setNote,
     hasNote,
+    speaks,
     /** Something is in the box besides answers. */
-    dirty: hasNote || files.length > 0 || missing.length > 0 || lane !== null,
+    dirty: hasNote || speaks || files.length > 0 || missing.length > 0 || lane !== null,
     maxChars,
     files,
     setFiles,

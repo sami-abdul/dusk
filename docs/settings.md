@@ -57,6 +57,8 @@ Connect Linear and Plane in **Settings** under **Connectors**, and their issues 
 
 A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the workstream their repository belongs to. When several workstreams use that repository, they stand in one line at the end of the group. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
 
+While you have Dusk open, it also asks GitHub about the pull requests on your threads: whether their tests pass, who was asked to review them and who did. A pull request that landed is asked about once. When you disconnect the account, what it said goes.
+
 | Setting | Goes in | Holds |
 |---|---|---|
 | `LINEAR_API_KEY` | `linear.env` | A Linear API key |

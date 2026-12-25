@@ -6,13 +6,15 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. Open cards stand under headings by day on your own clock: **Overdue**, **Today**, **Tomorrow**, each later day that has something, then each month from the third week on, and **No date** last for offers and for reviews that no agent waits for. Today also holds what waits right now without a date. The number at **Needs you** counts Overdue and Today only, and when nothing is left for today a calm line at the top says when the next one comes. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
 
-Open a card and you see the whole question with the conversation it comes from. **Approve default** sends what the agent proposes, at one press when that can be undone. Else you see the words before they go out, as with an answer of your own or **Not now**. When a card asks several things, you answer each on its own, and your answers go back to the agent as one message.
+Open a card and you see the conversation it comes from, and each thing the agent asks in a box of its own: what it is about, until when, and its answers as buttons. On a card with one question a press sends your answer. What reaches other people or cannot be taken back shows you the words once more before it goes out. When a card asks several things, a press only chooses, and your answers go back to the agent as one message. A line in the reply box that begins with the number of a question answers that one.
+
+**Approve default** takes what the agent proposes. **Done** tells it that you did your part. **Not now** asks until when: tomorrow, Monday or a day you pick. The question stays open and waits under that day, and the agent hears when you come back to it.
 
 You can also answer in your own words, such as "yes to the first, take Friday for the second". They go to the agent at once. With a plan for tidying, that plan reads which points they settle. A few seconds later those fold, with your words under them, and the others stay open. The card leaves once nothing is left, and **Undo** brings it back. "Move the third to Tuesday" leaves that one open under its new day, with **Undo** beside it.
 
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
-An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens, the code for that page, and what T3 wants to have typed. You type it in T3. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither.
+An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens and says `http://` where that page is not encrypted, the code for that page, and a field for each thing T3 wants to have typed. Type it there and press **Save securely**, or press **Decline**. Dusk hands it to the T3 that asked and keeps nothing of it. The card says whether the agent can read it afterwards. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither. When Dusk is not connected to that T3, or may only read there, the card says so and opens the thread in T3.
 
 Every other card of an agent has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
@@ -44,7 +46,7 @@ In a WhatsApp group, a message that mentions somebody else is not your turn. A q
 
 Your own messages stand on the right. Dusk knows them by the name and the address of the accounts you connect. Where it takes you for somebody else, press the name on a message and choose **This is me**. That counts in every conversation.
 
-Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
+Nothing goes to a person by itself. What you write yourself goes out with Enter or the button, and for five seconds **Undo** takes it back. That works also when you close the page. What an agent wrote leaves only after you slide to confirm. In WhatsApp you press Send yourself, and a reply to Outlook is only saved there as a draft.
 
 The number at **Comms** counts the people who wait for an answer from you. Automatic mail, a closing thank you, calls and conversations that are answered or archived do not count. The tab **Waiting on you** lists exactly the people it counts.
 
@@ -52,9 +54,13 @@ Slack can miss a mention in a reply when the first message of that thread is not
 
 ## Workstreams
 
-What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, who it waits on and when it last moved. In each group the work that needs you stands first, and what has been quiet for a while is folded into one line.
+What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, when you are needed for it, who it waits on and when it last moved. In each group the work that needs you first stands first, and what has been quiet for a while is folded into one line.
+
+When you are needed next stands at the same place of every line, such as **Needs you today, 14:00** or **Nothing for you**. Only what is overdue is red, and a later day stands there quietly. Press it for the question, the review or the task that it means. A question that you put off counts from the time you gave it. One line at the top says it for all your work: how much is overdue, and when you are needed next from now on, where and for what. Press either of them to get there. The tab **Needs you** has your work under the same days as the screen of that name, and its number counts what is overdue or for today.
 
 Press a line, and the panel at the side shows what needs you there. You answer its questions right in the panel. Each is the same card as in **Needs you**, and after an answer the next one opens. Below the list of questions stand the reviews that wait on you and the tasks that are late or due. Press the name of a group for the questions of all its work.
+
+When an agent has finished something for you to look at or try, the line says **Done** in bright green, what is finished and how to look at it. A green dot at **Workstreams** in the sidebar tells you from any screen, without an alert. The panel has the link and what the agent wrote, and two ways on. **Looks good** takes it off the list and sends nothing to anybody. What you write under **Say what to change** goes to the agent. It also leaves the list when you write in that thread, when the agent asks you something, and after 14 days.
 
 The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
 
@@ -75,6 +81,8 @@ Whether your computers, your tools and your plans work, and how much is left of 
 ## Alerts
 
 You get an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. You also get one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
+
+What you are needed for on a later day says nothing until then. It alerts on that day at 09:00, or at the time from which you are needed. What you have to do before 10:00 alerts at 18:00 on the evening before. Several of one morning are one alert that names them.
 
 They are off in a browser until you choose **Notifications** or **Notifications with sound** there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
 
@@ -100,6 +108,6 @@ Browsers let a page record only on the computer Dusk runs on, or where the addre
 
 ## Groups
 
-A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Choose a group on the left, and every screen keeps to it.
+A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Due tasks have one card for each tracker in each group, so what you do with the card of one client leaves the tasks of the others as they are. Choose a group on the left, and every screen keeps to it.
 
 You choose in Settings which groups you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#groups) says how to make your own.

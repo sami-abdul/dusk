@@ -424,7 +424,7 @@ export class WorkstreamsHand implements Hand {
     };
   }
 
-  private groupDetail(state: State, g: WorkGroup, visibleWorkstreams: readonly FoundWorkstream[], mark: Mark) {
+  private groupDetail(state: State, g: Pick<WorkGroup, 'id' | 'name' | 'context'>, visibleWorkstreams: readonly FoundWorkstream[], mark: Mark) {
     const looseThreads = [...state.heads]
       .filter(([ref, groupId]) => groupId === g.id && !isThreadHidden(state, ref))
       .flatMap(([ref]) => {

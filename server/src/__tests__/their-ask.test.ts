@@ -1,3 +1,5 @@
+import type { AskItem } from '@dusk/shared';
+import { askedWords } from '@dusk/shared/decisions';
 import { formatReplyContextSummary } from '@dusk/shared/reply-context';
 import { describe, expect, it } from 'vitest';
 import type { OpenAsk } from '../answers/reader.js';
@@ -12,7 +14,7 @@ const asked = (id: string, at: number, ...items: string[]): AskedAt => ({
   } as OpenAsk,
 });
 /** What a message counts for in each ask: `it`, another one by its name, or `none`. `kept`: what it moves may be of that one. */
-const meant = (text: string, asks: AskedAt[], sentFor?: string) => Object.fromEntries(asks.map((own) => {
+const meant = (text: string, asks: AskedAt[], sentFor?: string | null) => Object.fromEntries(asks.map((own) => {
   const words = theirAsk({ messageId: 'words', text, at: hour(12) }, own, asks.filter((one) => one !== own), sentFor);
   const count = words.isForIt ? 'it' : (words.after ?? words.to)?.askMessageId ?? (words.isElsewhere ? 'none' : 'any');
   return [own.ask.askMessageId, count + (words.isMaybe ? ', kept' : '')];
@@ -24,76 +26,97 @@ const OLDER = asked('older', 10, BANK, LEASE, BAND);
 const newer = (...items: string[]) => asked('newer', 11, ...items);
 /** Pressed, typed with a number, typed without one, and moved to another day. */
 const WORDS = ['1. Done.', '2. Done.\n3. Done.', 'Yes, both are done.', '2. Move to Tuesday next week.'];
+const kept = (words: string) => (words.includes('Move') ? 'none, kept' : 'none');
 
-describe('The line above an answer from another computer', () => {
-  it.each(WORDS)('names the only ask that has it, whatever the words under it say: %j', (words) => {
-    for (const line of [BANK, LEASE, BAND]) {
-      expect(meant(quoting(line, words), [OLDER, newer(COLOUR, HALL)])).toEqual({ older: 'it', newer: 'older' });
+describe('An answer that says from which card it came', () => {
+  it.each(WORDS)('is for the ask of that card alone, whatever the line above it says and whatever others ask: %j', (words) => {
+    for (const line of [BANK, LEASE, COLOUR, 'Reply requested']) {
+      for (const items of [[BANK, COLOUR], [COLOUR, LEASE], [BANK, LEASE], [LEASE, BANK, BAND], [BANK, LEASE, BAND, HALL]]) {
+        expect(meant(quoting(line, words), [OLDER, newer(...items)], 'older')).toEqual({ older: 'it', newer: 'older' });
+        expect(meant(quoting(line, words), [OLDER, newer(...items)], 'newer')).toEqual({ older: 'newer', newer: 'it' });
+      }
     }
-    // The other way round, and an ask of which only another item is the same.
-    expect(meant(quoting(COLOUR, words), [OLDER, newer(LEASE, COLOUR)])).toEqual({ older: 'newer', newer: 'it' });
-    expect(meant(quoting(BANK, words), [OLDER, newer(LEASE, COLOUR)])).toEqual({ older: 'it', newer: 'older' });
+    // Without a line it is the same, also for one that the agent has asked something after.
+    expect(meant(words, [OLDER, newer(COLOUR)], 'older')).toEqual({ older: 'it', newer: 'older' });
   });
 
-  it.each(WORDS)('names none of two asks that both have it and differ, and what may move stays in both: %j', (words) => {
-    const none = words.includes('Move') ? 'none, kept' : 'none';
-    for (const [line, items] of [
-      [BANK, [BANK, COLOUR]], [BANK, [COLOUR, BANK]], [BANK, [BANK, LEASE]], [LEASE, [LEASE, COLOUR]], [LEASE, [COLOUR, LEASE]], [BAND, [LEASE, BAND]],
-    ] as const) {
-      expect(meant(quoting(line, words), [OLDER, newer(...items)])).toEqual({ older: none, newer: none });
-      expect(meant(quoting(line, words), [OLDER, newer(...items), asked('other', 11, HALL)])).toEqual({ older: none, newer: none, other: 'none' });
-    }
-  });
-
-  it('means the latest when the agent asked the same once more', () => {
+  it('is for the same ask once more too, as long as that has the same under each number', () => {
     for (const words of WORDS) {
-      expect(meant(quoting(BANK, words), [OLDER, newer(BANK, LEASE, BAND), asked('other', 11, HALL)])).toEqual({ older: 'it', newer: 'it', other: 'newer' });
+      expect(meant(quoting(BANK, words), [OLDER, newer(BANK, LEASE, BAND)], 'older')).toEqual({ older: 'it', newer: 'it' });
+      const renumbered = newer(BANK, LEASE, BAND);
+      renumbered.ask.items = renumbered.ask.items.map((item, i) => ({ ...item, itemNumber: i + 2 }));
+      expect(meant(quoting(BANK, words), [OLDER, renumbered], 'older')).toEqual({ older: 'it', newer: 'older' });
     }
   });
 
-  it('is an item word for word, and not one that only begins like it', () => {
-    const [short, long] = ['Approve the grant', 'Approve the grant for production'];
-    const asks = [asked('older', 10, short, BAND), newer(long, COLOUR)];
+  it('is for none when its ask is not known here, and what may move stays', () => {
     for (const words of WORDS) {
-      expect(meant(quoting(short, words), asks)).toEqual({ older: 'it', newer: 'older' });
-      expect(meant(quoting(long, words), asks)).toEqual({ older: 'newer', newer: 'it' });
-      // The older one is not known here. What the words move may be of the other one all the same.
-      expect(meant(quoting(short, words), asks.slice(1))).toEqual({ newer: words.includes('Move') ? 'none, kept' : 'none' });
+      const asks = [OLDER, newer(COLOUR, HALL)];
+      expect(meant(quoting(BANK, words), asks, null)).toEqual({ older: kept(words), newer: 'none' });
+      expect(meant(quoting('Water the plants', words), asks, null)).toEqual({ older: 'none', newer: 'none' });
+      // Without a line above it nobody can tell what it moves.
+      expect(meant(words, asks, null)).toEqual({ older: kept(words), newer: kept(words) });
+      // It went out from a card here, so it is known to be for none of these.
+      expect(meant(quoting(BANK, words), asks, 'gone')).toEqual({ older: 'none', newer: 'none' });
     }
+  });
+});
+
+describe('A line above an answer that does not say from which card it came', () => {
+  it.each(WORDS)('names no ask, also not the only one here that has it, and what may move stays: %j', (words) => {
+    const asks = [OLDER, newer(COLOUR, LEASE)];
+    expect(meant(quoting(BANK, words), asks)).toEqual({ older: kept(words), newer: 'none' });
+    expect(meant(quoting(LEASE, words), asks)).toEqual({ older: kept(words), newer: kept(words) });
+    expect(meant(quoting(COLOUR, words), asks)).toEqual({ older: 'none', newer: kept(words) });
+    // The one that it is for can be missing here.
+    expect(meant(quoting(LEASE, words), asks.slice(1))).toEqual({ newer: kept(words) });
+    expect(meant(quoting('Water the plants', words), asks)).toEqual({ older: 'none', newer: 'none' });
   });
 
   it.each([
-    ['whose middle it leaves out', (what: string) => `Look through the ${what} list of the guests, with their seats and their meals and all that they wrote to us since the summer, and say who sits at the ${what} table`],
-    ['whose end it leaves out', (what: string) => `Compare the ${what} key: ${what.repeat(30)}`],
-    ['with a link that it tells from another one', (what: string) => `Read the [report](https://files.example.com/${what}/summer/report.pdf)`],
-  ])('is an item too %s', (_which, asks) => {
-    const [first, second] = [asks('first'), asks('second')];
-    const both = [asked('older', 10, BANK, first), newer(COLOUR, second)];
-    for (const [item, older, newest] of [[first, 'it', 'older'], [second, 'newer', 'it']] as const) {
-      const quote = formatReplyContextSummary(item, [first, second]);
-      expect(quote).not.toBe(item);
-      expect(meant(quoting(quote, '2. Done.'), both)).toEqual({ older, newer: newest });
-    }
-    expect(meant(quoting(formatReplyContextSummary(first, [first, second]), '2. Done.'), both.slice(1))).toEqual({ newer: 'none' });
+    ['only begins like it', (what: string) => `Approve the ${what}`, (what: string) => `Approve the ${what} for production`],
+    ['has more in the middle', (what: string) => `Look through the ${what} list of the guests, with their seats and their meals and all that they wrote to us since the summer, and say who sits at the ${what} table`, null],
+    ['goes on after it', (what: string) => `Compare the ${what} key: ${what.repeat(30)}`, null],
+    ['names a link by its last part', (what: string) => `Read the [report](https://files.example.com/${what}/summer/report.pdf)`, null],
+  ])('may mean an item that %s', (_which, quoted, whole) => {
+    const [first, second] = [quoted('first'), quoted('second')];
+    const quote = whole ? first : formatReplyContextSummary(first, [first, second]);
+    expect(quote === first).toBe(whole !== null);
+    const asks = [asked('older', 10, BANK, whole?.('first') ?? first), newer(COLOUR, second)];
+    expect(meant(quoting(quote, '2. Move to Tuesday next week.'), asks)).toEqual({ older: 'none, kept', newer: 'none' });
+    expect(meant(quoting(quote, '2. Done.'), asks)).toEqual({ older: 'none', newer: 'none' });
   });
 
-  it('counts for no ask that is known when none has it', () => {
-    for (const words of WORDS) expect(meant(quoting('Water the plants', words), [OLDER, newer(COLOUR, BANK)])).toEqual({ older: 'none', newer: 'none' });
+  it('may mean an item that a plan read, in the words of the agent and not in the sentence of the plan', () => {
+    const quote = 'Tell me "browser" or "email" for the reviews, and whether customers may see the new page before the release goes out.';
+    const { at, ask } = newer('Where should the reviews go?', COLOUR);
+    const read: AskedAt = { at, ask: { ...ask, items: ask.items.map((item, index) => (index ? item : { ...item, reading: { quote } as AskItem })) } };
+    const line = formatReplyContextSummary(askedWords(read.ask.items[0]));
+    expect(line).toMatch(/^Tell me 'browser' or 'email' for the reviews, .*\.\.\.$/);
+    for (const words of WORDS) expect(meant(quoting(line, words), [OLDER, read])).toEqual({ older: 'none', newer: kept(words) });
+  });
+});
+
+describe('An ask that the agent wrote to its end after the words', () => {
+  const said = (text: string) => ({ messageId: 'words', text, at: hour(12) });
+  const early = (text: string, sentFor?: string | null, later = asked('later', 13, BANK, COLOUR)) => theirAsk(said(text), later, [OLDER, newer(LEASE, COLOUR)], sentFor);
+
+  it('gets the one that they were for, and nothing else', () => {
+    expect(early('1. Done.').to?.askMessageId).toBe('newer');
+    expect(early('1. Done.', 'older').to).toBe(OLDER.ask);
+    expect(early(quoting(LEASE, '2. Done.'), 'older').to).toBe(OLDER.ask);
+    expect(early(quoting(BANK, '1. Done.'))).toEqual(said(quoting(BANK, '1. Done.')));
   });
 
-  it('gives a later ask the only one that has it, and no other', () => {
-    const early = (words: string, ...others: AskedAt[]) => theirAsk({ messageId: 'words', text: words, at: hour(12) }, asked('later', 13, BANK, COLOUR), others);
-    expect(early('1. Done.', OLDER).to).toBe(OLDER.ask);
-    expect(early(quoting(LEASE, '2. Done.'), OLDER, newer(COLOUR, HALL)).to).toBe(OLDER.ask);
-    for (const line of ['Water the plants', LEASE]) {
-      expect(early(quoting(line, '1. Done.'), OLDER, newer(LEASE, COLOUR))).toEqual({ messageId: 'words', text: quoting(line, '1. Done.'), at: hour(12) });
-    }
+  it('is not answered by those from the card of another one, also when nobody knows that one here', () => {
+    expect(early('Yes', 'older')).toEqual({ ...said('Yes'), to: OLDER.ask, isForAnother: true });
+    for (const sentFor of [null, 'gone']) expect(early('Yes', sentFor)).toEqual({ ...said('Yes'), isForAnother: true });
+    expect(early('Yes').isForAnother).toBeUndefined();
+    // What is the same once more is no other one.
+    expect(early('Yes', 'older', asked('later', 13, BANK, LEASE, BAND)).isForAnother).toBeUndefined();
   });
+});
 
-  it('says nothing of an answer that went out from a card here', () => {
-    const asks = [OLDER, newer(BANK, COLOUR)];
-    expect(meant(quoting(BANK, '1. Done.'), asks, 'older')).toEqual({ older: 'it', newer: 'older' });
-    expect(meant(quoting(BANK, '1. Done.'), asks, 'newer')).toEqual({ older: 'newer', newer: 'it' });
-    expect(meant(quoting(BANK, '1. Done.'), asks, 'gone')).toEqual({ older: 'none', newer: 'none' });
-  });
+it('takes what is typed in T3 itself for an answer to what the agent asked last', () => {
+  expect(meant('1. Done.', [OLDER, newer(BANK, COLOUR)])).toEqual({ older: 'newer', newer: 'any' });
 });

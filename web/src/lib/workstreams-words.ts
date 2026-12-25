@@ -1,16 +1,18 @@
 import { BRAND } from '@dusk/shared/brand';
+import { plainWords } from '@dusk/shared/markdown';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
+import { quoted } from './finished-card';
 import type {
   DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
   WorkstreamWait,
 } from './types';
-import { isLate, pillsInOrder, reviewersOf } from './workstreams-list';
+import { doneIn, isLate, pillsInOrder, reviewersOf } from './workstreams-list';
 
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
 export const STANDING_WORDS: Record<WorkstreamStanding, string> = {
-  needs_you: 'Needs you', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
+  needs_you: 'Needs you', done: 'Done', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
 };
 export const TOOL_NAMES: Record<WorkstreamSource, string> = { github: 'GitHub', linear: 'Linear', plane: 'Plane' };
 export const PLACE_TOOLS: Record<WorkPlace['kind'], string> = { repository: 'GitHub', linear: 'Linear', plane: 'Plane', t3_project: 'T3' };
@@ -23,6 +25,9 @@ export const DISMISS_WORDS: Record<DismissedWorkstream['why'], { label: string; 
 };
 /** No question is lost with one that is dismissed. */
 export const GOES_ON = 'Its threads go on, and their questions still come to Needs you.';
+
+/** Where a workstream stands once its agent has the person's words, until the agent is at work. */
+export const AGENT_HAS_IT = 'The agent has it.';
 
 /** Why one is not in the list any more, for the line that brings it back. */
 export const dismissedWords = ({ why, of }: Pick<DismissedWorkstream, 'why' | 'of'>, nameOf: (id: string) => string | undefined) => {
@@ -42,8 +47,27 @@ export const namesInShort = (names: readonly string[]) =>
 
 export const todayKey = (nowMs: number) => localDayKey(new Date(nowMs).toISOString()) ?? '';
 
-/** Where it stands. The server's words, or else what is open in it. */
-export function statusLine({ status, counts, places, movedAt }: FoundWorkstream, nowMs: number): string {
+/** What became of the person's words about something finished, while T3 does not have them. */
+export const TOLD_WORDS: Record<'sending' | 'queued' | 'failed' | 'unconfirmed', string> = {
+  sending: 'Your words are on their way to the agent.',
+  queued: 'Your words to the agent wait. They go out by themselves.',
+  failed: 'Your words to the agent did not go out.',
+  unconfirmed: 'Your words may have reached the agent.',
+};
+
+/** What became of words about something finished that is off the list by now. */
+export function leftWords({ what, sent }: { what: string | null; sent: 'no' | 'refused' | 'maybe' }): string {
+  const about = what ? `about ${quoted(what)}` : 'about something finished';
+  if (sent === 'maybe') return `What you wrote ${about} may have reached the agent. Look in its thread before you use it again.`;
+  const wrote = sent === 'no' ? `You began to write ${about}.` : `What you wrote ${about} did not reach the agent.`;
+  return `${wrote} That is off the list by now, so it cannot go out from here.`;
+}
+
+/** Where it stands: what is finished, or the server's words, or else what is open in it. */
+export function statusLine(row: FoundWorkstream, nowMs: number): string {
+  const { status, counts, places, movedAt } = row;
+  const done = doneIn(row);
+  if (done) return done.what;
   if (status) return status;
   const open = [counts.tasks && spelled(counts.tasks, 'task'), counts.pullRequests && spelled(counts.pullRequests, 'pull request')].filter(Boolean);
   if (open.length > 0) return `${capital(open.join(' and '))} ${counts.tasks + counts.pullRequests === 1 ? 'is' : 'are'} open.`;
@@ -113,11 +137,13 @@ export function partWords({ part, shared, kind }: WorkPlace): string | null {
   return kind === 'repository' || kind === 't3_project' ? 'Other workstreams use it too' : 'Shared with other workstreams';
 }
 
+/** Who waits or what kind of wait it is, before the title of the task or pull request. */
+export const waitLead = ({ on, kind }: Pick<WorkstreamWait, 'on' | 'kind'>): string =>
+  on === 'you' ? (kind === 'review' ? 'Review: ' : '') : `${on}${kind === 'review' ? ' reviews' : ''}: `;
+
 /** One thing that waits, as the panel says it. */
 export function waitWords({ on, kind, text, ref, since }: WorkstreamWait, nowMs: number): { title: string; meta: string; late: boolean } {
-  const title = on === 'you'
-    ? (kind === 'review' ? `Review: ${text}` : text)
-    : `${on}${kind === 'review' ? ' reviews' : ''}: ${text}`;
+  const title = `${waitLead({ on, kind })}${plainWords(text)}`;
   const day = kind === 'late' ? 'was due ' : 'due ';
   const when = !since ? '' : kind === 'late' || kind === 'due' ? `${day}${whenWords(since, nowMs)}` : `last moved ${whenWords(since, nowMs)}`;
   return { title, meta: capital([ref, when].filter(Boolean).join(' · ')), late: kind === 'late' };
@@ -128,6 +154,13 @@ export function lookingWords({ state, plan }: Pick<WorkstreamsFinding, 'state' |
   if (state === 'reading') return { short: 'Looking again', long: 'Looking through your threads, repositories and projects.' };
   if (state === 'asking') return { short: 'Sorting', long: `${plan ?? 'Your plan'} is sorting your work. Go on, the list changes when it is done.` };
   return null;
+}
+
+/** The way to what is finished: "Open pull request #209", or "Open shop.example.com". */
+export function lookWords(url: string): string {
+  const { hostname, pathname } = new URL(url);
+  const pull = /\/(?:pull|merge_requests)\/(\d+)/.exec(pathname)?.[1];
+  return pull ? `Open pull request #${pull}` : `Open ${hostname.replace(/^www\./, '')}`;
 }
 
 /** "Last moved 12 minutes ago", under where a workstream stands. */

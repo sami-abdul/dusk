@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { askTextHash, offeredWords } from '@dusk/shared';
 import {
+  numbersOf,
   parseStoredDraft,
-  questionsOf,
   readAnswered,
   readRevisions,
   reconcileDecisionDraftAfterConflict,
@@ -16,6 +16,7 @@ import type { AgentStart, DecisionSelection, ExpectedReplyItem, ReplyAttachment 
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { isFinishedCard } from '@/lib/finished-card';
 import { askOf, filesOf, isHeld, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
 import { useCanReach } from '@/lib/reach';
 import type { InboxCard } from '@/lib/types';
@@ -102,7 +103,7 @@ export function withMessage(current: DecisionDraft, message: Outgoing, card: Inb
     // Choices stay only for the ask they were made for, in its own words.
     previousDraft: { ...parseStoredDraft(draft, expectedAskMessageId), askMessageId: sameAsk ? expectedAskMessageId : '' },
     submittedDecisions: decisions,
-    submittedItems: questionsOf(JSON.parse(draft)),
+    submittedNumbers: numbersOf(JSON.parse(draft)),
     refreshedCard: withReopened(card, changing),
   });
   const next = { ...fitting, reopened: changing.filter((index) => fitting.rows[index]) };
@@ -131,7 +132,7 @@ export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoi
     }
   }
   const askMessageId = card.askMessageId ?? null;
-  return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId, items, revisions: readRevisions(card) } } };
+  return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId, items, revisions: readRevisions(card), held: readRevisions(card, 'held') } } };
 }
 
 export function useAnswersOnTheirWay(card: InboxCard): InboxCard {
@@ -178,8 +179,9 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
       ask: askOf(card),
       text: outgoingText,
       draft: storedDraft(decision.draft, card.items),
-      request: decisions.length > 0
-        ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
+      request: isFinishedCard(card.id) && card.askMessageId
+        ? { to: 'finished', piece: card.askMessageId, message: text || FILES_ONLY_MESSAGE, options: about }
+        : decisions.length > 0 ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
         : {
             to: 'reply',
             message: text || FILES_ONLY_MESSAGE,

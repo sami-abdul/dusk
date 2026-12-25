@@ -4,7 +4,8 @@ import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { MenuContent } from '@/components/Menu';
 import { DropdownLabel, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
-import { placesOf, type ChannelFilter, type CommsChannelGroup, type PeopleSort, type PersonHit } from '@/lib/comms-people';
+import { placesOf, type ChannelFilter, type CommsChannelGroup, type CommsPerson, type PeopleSort, type PersonHit } from '@/lib/comms-people';
+import type { CommsItem } from '@/lib/types';
 import type { groupNamer } from '@/lib/groups';
 import type { IconComponent } from '@/lib/icon-context';
 import { cn } from '@/lib/utils';
@@ -41,7 +42,13 @@ export interface PeopleColumnProps {
   onGroup?: (group: string) => void;
   nameOf: ReturnType<typeof groupNamer>;
   inNeedsYou: ReadonlySet<string>;
+  items?: ReadonlyMap<string, CommsItem>;
   onOpen: (hit: PersonHit) => void;
+  /** Clears waiting conversations of a person from "Waiting on you". */
+  onDismiss?: (person: CommsPerson) => void;
+  /** Whether this person has a waiting conversation under the active filters. */
+  canDismiss?: (person: CommsPerson) => boolean;
+  isDismissing?: (personId: string) => boolean;
   /** Enter in the search: opens the first hit for the words as they stand, also before the rows show it. */
   onOpenFirst: () => void;
   /** Shown in place of the rows. */
@@ -55,7 +62,7 @@ export interface PeopleColumnProps {
 /** The left column: find a person, narrow the list down, open them. */
 export function PeopleColumn({
   hits, openPersonId, nowMs, query, onQuery, sort, onSort, channel, channels, onChannel,
-  group, groups, onGroup, nameOf, inNeedsYou, onOpen, onOpenFirst, empty, panelId, tabId, listRef,
+  group, groups, onGroup, nameOf, inNeedsYou, items, onOpen, onDismiss, canDismiss, isDismissing, onOpenFirst, empty, panelId, tabId, listRef,
 }: PeopleColumnProps) {
   const fingers = useFingers();
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -216,8 +223,13 @@ export function PeopleColumn({
                 sort={sort}
                 inNeedsYou={inNeedsYou}
                 groupLabel={group === 'all' && sharedNames.has(hit.person.name) ? nameOf(...placesOf(hit.person)) : null}
+                group={group}
+                channel={channel}
+                items={items}
                 registerItem={hover.registerItem}
                 onOpen={onOpen}
+                onDismiss={!fingers && onDismiss && (!canDismiss || canDismiss(hit.person)) ? onDismiss : undefined}
+                dismissing={isDismissing?.(hit.person.id) ?? false}
               />
             ))}
           </div>

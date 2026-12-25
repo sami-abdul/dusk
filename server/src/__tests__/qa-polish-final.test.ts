@@ -22,6 +22,8 @@ import type { PushService } from '../services/push.js';
 import type { VoiceService } from '../services/voice.js';
 import { SyncEngine } from '../sync.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
+import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
+import { sideBySide } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: vi.fn(async () => ({
@@ -282,7 +284,9 @@ describe('Final QA polish: 3-ask scoping, single-ask follow-ups, and workstream 
     vi.restoreAllMocks();
   });
 
-  it('handles all 33 three-ask scope scenarios with cold/warm sync parity and preserves Copper vs Copper East', async () => {
+  // Warm, the three questions wait side by side, because the person opened the first two again. Cold, only the newest one
+  // waits, and it takes for its answer all words that do not say it still waits.
+  it.each(['cold', 'warm'] as const)('handles all 33 three-ask scope scenarios on a %s sync', async (mode) => {
     const regular = ['Copper', 'Paper', 'Pearl'];
     type ScopeCase = [
       id: string,
@@ -329,97 +333,99 @@ describe('Final QA polish: 3-ask scoping, single-ask follow-ups, and workstream 
       ['all-no-roles', 'd', 'Use Blue for all three labels.', '000'],
     ];
 
-    for (const mode of ['cold', 'warm'] as const) {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
+    const newestStays = ['leave-one', 'unrelated-both', 'approval-question-two', 'not-yet', 'only-one', 'quote', 'hold-sentence', 'multiple-verb',
+      'one-ask-agent-confirm', 'matching-topic-past', 'followup-expired', 'status-asked'];
+    const expectedOf = (id: string, sideBySide: string) => (mode === 'warm' ? sideBySide : newestStays.includes(id) ? '001' : '000');
 
-      for (const [id, type, , , labels = regular] of cases) {
-        h.seedThread(id, 85);
-        for (const [i, title] of labels.entries()) {
-          const q =
-            type === 'a'
-              ? `Sign in to the ${title} connector to resume.`
-              : `Please choose Red or Blue for the ${title} label.`;
-          h.seedNote(
-            `${id}_${i}`,
-            id,
-            `This task is for ${title}.\nNEEDS YOU\nNeeds operator: ${q}\nDefault: none.`,
-            'assistant',
-            790 - 150 * i
-          );
-        }
-      }
+    const h = createHarness();
+    cleanups.push(h.cleanup);
 
-      const bitmask = (snap: ReturnType<SyncEngine['buildSnapshot']>, id: string, labels: string[]) => {
-        const open = snap.cards.filter((c) => c.status === 'open' && c.threadId === id);
-        return labels.map((_, i) => (open.some((c) => c.askMessageId === `${id}_${i}`) ? '1' : '0')).join('');
-      };
-
-      const seedFirstTurn = () => {
-        for (const [id, , reply, , , update] of cases) {
-          if (reply) h.seedNote(`${id}-answer`, id, reply, 'user', 150);
-          if (update) h.seedNote(`${id}-result`, id, update, 'assistant', 128);
-        }
-      };
-      const seedSecondTurn = () => {
-        for (const [id, , , , , , second] of cases) {
-          if (second) h.seedNote(`${id}-second`, id, second, 'user', 66);
-        }
-      };
-
-      if (mode === 'warm') {
-        const unanswered = await h.syncEngine.syncNow(false);
-        for (const [id, , , , labels = regular] of cases) {
-          expect(bitmask(unanswered, id, labels), `${mode} unanswered ${id}`).toBe('111');
-        }
-        seedFirstTurn();
-        await h.syncEngine.syncNow(false);
-        seedSecondTurn();
-      } else {
-        seedFirstTurn();
-        seedSecondTurn();
-      }
-
-      const after = await h.syncEngine.syncNow(false);
-      for (const [id, , , expected, labels = regular] of cases) {
-        expect(bitmask(after, id, labels), `${mode} after ${id}`).toBe(expected);
-      }
-      // Second sync must stay idempotent
-      const secondPass = await h.syncEngine.syncNow(false);
-      for (const [id, , , expected, labels = regular] of cases) {
-        expect(bitmask(secondPass, id, labels), `${mode} secondPass ${id}`).toBe(expected);
+    for (const [id, type, , , labels = regular] of cases) {
+      h.seedThread(id, 85);
+      for (const [i, title] of labels.entries()) {
+        const q =
+          type === 'a'
+            ? `Sign in to the ${title} connector to resume.`
+            : `Please choose Red or Blue for the ${title} label.`;
+        h.seedNote(
+          `${id}_${i}`,
+          id,
+          `This task is for ${title}.\nNEEDS YOU\nNeeds operator: ${q}\nDefault: none.`,
+          'assistant',
+          790 - 150 * i
+        );
       }
     }
 
-    // Verify "both" with unrelated noun also stays open on 2-ask threads, and Copper vs Copper Studio stays distinct
-    const twoAskDashboards = evaluateT3ThreadAsks({
-      threadId: 'th-two-dash',
-      messages: [
-        {
-          message_id: 'a0',
-          role: 'assistant',
-          created_by: 'agent',
-          created_at: minsAgo(300),
-          text: 'NEEDS YOU\nNeeds operator: Sign in to the Copper connector.\nDefault: none.',
-        },
-        {
-          message_id: 'a1',
-          role: 'assistant',
-          created_by: 'agent',
-          created_at: minsAgo(250),
-          text: 'NEEDS YOU\nNeeds operator: Sign in to the Paper connector.\nDefault: none.',
-        },
-        {
-          message_id: 'u1',
-          role: 'user',
-          created_by: 'user',
-          created_at: minsAgo(100),
-          text: 'I signed in to both test dashboards.',
-        },
-      ] satisfies ThreadEvalMessage[],
-      dispatches: new Map(),
-    });
-    expect(twoAskDashboards.unresolvedAsks.map((a) => a.messageId)).toEqual(['a0', 'a1']);
+    const bitmask = (snap: ReturnType<SyncEngine['buildSnapshot']>, id: string, labels: string[]) => {
+      const open = snap.cards.filter((c) => c.status === 'open' && c.threadId === id);
+      return labels.map((_, i) => (open.some((c) => c.askMessageId === `${id}_${i}`) ? '1' : '0')).join('');
+    };
+
+    const seedFirstTurn = () => {
+      for (const [id, , reply, , , update] of cases) {
+        if (reply) h.seedNote(`${id}-answer`, id, reply, 'user', 150);
+        if (update) h.seedNote(`${id}-result`, id, update, 'assistant', 128);
+      }
+    };
+    const seedSecondTurn = () => {
+      for (const [id, , , , , , second] of cases) {
+        if (second) h.seedNote(`${id}-second`, id, second, 'user', 66);
+      }
+    };
+
+    if (mode === 'warm') {
+      await sideBySide(h, minsAgo(200));
+      const unanswered = h.syncEngine.buildSnapshot();
+      for (const [id, , , , labels = regular] of cases) {
+        expect(bitmask(unanswered, id, labels), `unanswered ${id}`).toBe('111');
+      }
+      seedFirstTurn();
+      await h.syncEngine.syncNow(false);
+      seedSecondTurn();
+    } else {
+      seedFirstTurn();
+      seedSecondTurn();
+    }
+
+    const after = await h.syncEngine.syncNow(false);
+    for (const [id, , , expected, labels = regular] of cases) {
+      expect(bitmask(after, id, labels), `after ${id}`).toBe(expectedOf(id, expected));
+    }
+    // Second sync must stay idempotent
+    const secondPass = await h.syncEngine.syncNow(false);
+    for (const [id, , , expected, labels = regular] of cases) {
+      expect(bitmask(secondPass, id, labels), `second pass ${id}`).toBe(expectedOf(id, expected));
+    }
+  }, 20_000);
+
+  it('keeps two sign-ins open after "both" about something else, and tells Copper from Copper East', () => {
+    const messages: ThreadEvalMessage[] = [
+      {
+        message_id: 'a0',
+        role: 'assistant',
+        created_by: 'agent',
+        created_at: minsAgo(300),
+        text: 'NEEDS YOU\nNeeds operator: Sign in to the Copper connector.\nDefault: none.',
+      },
+      {
+        message_id: 'a1',
+        role: 'assistant',
+        created_by: 'agent',
+        created_at: minsAgo(250),
+        text: 'NEEDS YOU\nNeeds operator: Sign in to the Paper connector.\nDefault: none.',
+      },
+      {
+        message_id: 'u1',
+        role: 'user',
+        created_by: 'user',
+        created_at: minsAgo(100),
+        text: 'I signed in to both test dashboards.',
+      },
+    ];
+    const cardMarks = olderOpenedAgain('th-two-dash', messages);
+    const twoAskDashboards = evaluateT3ThreadAsks({ threadId: 'th-two-dash', messages, dispatches: new Map(), cardMarks });
+    expect(twoAskDashboards.unresolvedAsks.map((a) => a.messageId).sort()).toEqual(['a0', 'a1']);
 
     const copper = makeCandidateCard({
       fingerprint: 'fp-copper',
@@ -440,7 +446,7 @@ describe('Final QA polish: 3-ask scoping, single-ask follow-ups, and workstream 
       askCreatedAt: '2026-12-20T01:10:00.000Z',
     });
     expect(cardResolutions([copper, copperEast, copperStudio]).size).toBe(0);
-  }, 20_000);
+  });
 
   it('keeps single-ask decision questions and deferrals open across direct T3 (cold/warm) and Inbox /reply while closing real answers', async () => {
     const ask = (t: string) => ['NEEDS YOU', `Needs operator: ${t}`, 'Default: Wait for your answer.'].join('\n');

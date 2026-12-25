@@ -1,4 +1,5 @@
 import { BRAND, isSlackChannel, type CommsAbout, type CommsFact, type CommsPerson } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { localClock, localDayKey } from '@/components/chat/grouping';
 import { hasClosedDraft, isComment, timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
 import { NoAnswerError } from './reach';
@@ -112,7 +113,7 @@ export function plainLine(text: string): string {
 
 /** The first words of a text, for a sentence that has to say which one it means. */
 export function excerptOf(text: string, max = 90): string {
-  const line = text.trim().replace(/\s+/g, ' ');
+  const line = plainWords(text);
   const chars = Array.from(line);
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
 }
@@ -193,12 +194,29 @@ export interface Standing {
   detail: string;
 }
 
+/** The operator's newest standing reaction on somebody else's message in this conversation. */
+function lastOwnReaction(item: CommsItem | null) {
+  const messages = item?.messages ?? [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].isOperator) continue;
+    const reaction = messages[i].reactions?.findLast((r) => r.by === 'you');
+    if (reaction) return reaction;
+  }
+  return null;
+}
+
 /** Why nobody has the next move, for a conversation that rests. */
 function restingLine(item: CommsItem | null, name: string, nowMs: number): string {
   const when = whenWords(item?.lastActivityAt ?? item?.updatedAt, nowMs);
   if (!item) return '';
   if (item.direction === 'outbound_draft') return `You sent the last message ${whenWords(item.updatedAt, nowMs)}.`;
   switch (item.waitReason) {
+    case 'operator_reacted': {
+      const reaction = lastOwnReaction(item);
+      if (!reaction) return 'You reacted to the last message.';
+      const reactedWhen = reaction.at ? whenWords(reaction.at, nowMs) : '';
+      return reactedWhen ? `You reacted with ${reaction.emoji} ${reactedWhen}.` : `You reacted with ${reaction.emoji}.`;
+    }
     case 'automated': return `An automated message came ${when}. It needs no answer.`;
     case 'acknowledged': return `${name} closed it with thanks ${when}.`;
     case 'call': return `A call took place ${when}.`;
@@ -208,6 +226,7 @@ function restingLine(item: CommsItem | null, name: string, nowMs: number): strin
     case 'handled_by_team': return `A teammate answered. The last message came ${when}.`;
     case 'for_someone_else': return `The last message came ${when}. It was for somebody else.`;
     case 'resolved_by_reconciler': return `It was answered already. The last message came ${when}.`;
+    case 'dismissed': return `You dismissed it. The last message came ${when}.`;
     default: return `The last message came ${when}.`;
   }
 }

@@ -5,7 +5,8 @@ import { BRAND } from '@dusk/shared/brand';
 import { defaultOnboardingPreferences, type AlertSettings } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import webpush from 'web-push';
-import { inferCardKindAndPriority } from '../collectors/t3.js';
+import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
+import { inferCardKindAndPriority, parseClosingBlock } from '../collectors/t3.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { alertSettingsInForce, OnboardingAwarePushService } from '../onboarding/apply.js';
@@ -28,7 +29,7 @@ const APPLE_SAYS_NO = Object.assign(new Error('Received unexpected response code
 const card = (over: Partial<InboxCard> = {}): InboxCard => ({
   id: 'card-1', fingerprint: 'card-1', kind: 'decision', status: 'open', priority: 'normal', title: 'Pick a date',
   summary: 'Pick a date', threadId: 'thread-1', askMessageId: 'ask-1', askCreatedAt: '2026-01-15T12:00:00.000Z',
-  metadata: {}, ...over,
+  items: [], metadata: {}, ...over,
 }) as InboxCard;
 
 /** A card of an agent on a linked computer, by the ID of that computer. Every one of them is called Studio. */
@@ -189,6 +190,29 @@ describe('which cards alert', () => {
     expect(alerted()).toEqual(['card-1', '@studio/ask-2']);
   });
 
+  it('an agent that goes on alerts for a sign-in or a grant alone, whatever a rule says, and one that is done never', async () => {
+    const { push, alerted } = copy();
+    for (const closingState of ['RUNNING', 'DONE', 'NEEDS YOU']) for (const kind of ['decision', 'outbound_draft', 'pr_review', 'auth_grant'] as const) {
+      const id = `${closingState} ${kind}`;
+      await push.notifyForCard(card({ id, kind, fingerprint: id, askMessageId: id, priority: 'urgent', askCreatedAt: new Date().toISOString(), metadata: { closingState } }));
+    }
+    expect(new Set(alerted())).toEqual(new Set(['RUNNING auth_grant', 'NEEDS YOU decision', 'NEEDS YOU outbound_draft', 'NEEDS YOU pr_review', 'NEEDS YOU auth_grant']));
+  });
+
+  it.each([
+    ['RUNNING', 'Sign in to the Copper account'],
+    ['NEEDS YOU', 'Pick the launch day'],
+  ])('an agent that writes %s and asks for a day and a sign-in alerts with what it waits for first', async (word, first) => {
+    const { push } = copy();
+    const body = `Ten pages are in.\n\n${word}\nNeeds operator: Pick the launch day\nDefault: Monday\nNeeds operator: Sign in to the Copper account\nDefault: none`;
+    const said = readClosingAsk('thread-1', body, parseClosingBlock(body)!);
+    const asked = closingCard(said, { threadId: 'thread-1', threadTitle: 'New site', threadLink: null, workspace: 'other', text: body, messageId: 'ask-1',
+      createdAt: new Date().toISOString(), buriedTurns: 0 });
+    expect(await push.notifyForCard(card({ ...asked, metadata: { closingState: said.state } }))).toBe(true);
+    const [[, sent]] = vi.mocked(webpush.sendNotification).mock.calls;
+    expect(JSON.parse(String(sent))).toMatchObject({ title: `[Urgent] New site: ${first}`, body: first });
+  });
+
   it('a question of any length does, and no browser gets more than its service delivers', async () => {
     const { push, sizes } = copy();
     const long = '\u{1F4C5} \u0002 "ни дня" '.repeat(10_000);
@@ -235,7 +259,7 @@ describe('which cards alert', () => {
     const cards = [urgent, from('studio', 'ask-2'), from('studio-2', 'ask-3'), from('studio-2', 'ask-4')];
     const alone = from('studio', 'ask-5');
     push.bringTogether(cards);
-    expect(push.sortOut([...cards, alone])).toEqual({ alone: [alone], together: [cards.slice(0, 2), cards.slice(2)] });
+    expect(push.sortOut([...cards, alone])).toEqual({ alone: [alone], together: [cards.slice(0, 2), cards.slice(2)], ofTheDay: [] });
     await push.notifyTogether(cards.slice(0, 2));
     expect(browsers()).toEqual([LAPTOP, tablet]);
     // What was there before it signed up is no news to it.
@@ -261,7 +285,7 @@ describe('which cards alert', () => {
     const { alone, together } = push.sortOut(cards);
     expect([ids(alone), together.map(ids)]).toEqual([['ask-4'], [['ask-1', 'ask-2', 'ask-3', 'ask-5']]]);
     // One that is left alerts with its own words.
-    expect(push.sortOut(cards.slice(0, 1))).toEqual({ alone: cards.slice(0, 1), together: [] });
+    expect(push.sortOut(cards.slice(0, 1))).toEqual({ alone: cards.slice(0, 1), together: [], ofTheDay: [] });
     await push.notifyTogether(cards.slice(0, 2));
     expect(ids(push.untold('studio'))).toEqual(['ask-3', 'ask-5']);
   });
@@ -276,6 +300,33 @@ describe('which cards alert', () => {
     await push.notifyForCard({ ...waiting, askCreatedAt: new Date().toISOString() });
     // One new ask, in both browsers.
     expect(alerted()).toEqual(['card-1', 'card-1']);
+  });
+
+  it('what only the new version finds in older closing lines stays quiet, and a card that was still to alert does not', async () => {
+    const store = new Store(':memory:');
+    signUpIn(store, LAPTOP, '2026-01-01T12:00:00Z');
+    const [NIGHT, LAST_LOOK, WHILE_IT_UPDATED] = ['2026-01-15T04:00:00.000Z', '2026-01-15T11:50:00.000Z', '2026-01-15T11:55:00.000Z'];
+    store.setMeta('last_synced_at', LAST_LOOK);
+    const ask = (id: string, askCreatedAt = NIGHT, over: Partial<InboxCard> = {}) =>
+      card({ id, fingerprint: id, askMessageId: id, askCreatedAt, metadata: { closingState: 'NEEDS YOU' }, ...over });
+    file(store, ask('waited for the end of the night'));
+    const { push, alerted } = copy(store);
+    // The machine of these was away until the update.
+    const linked = (id: string, closingState: string, over: Partial<InboxCard> = {}) => ask(id, NIGHT, {
+      metadata: { closingState, environment: { environmentId: 'studio', environmentName: 'Studio', threadId: id, askId: id } }, ...over,
+    });
+    const asked = [ask('waited for the end of the night'), ask('found now'), ask('came during the update', WHILE_IT_UPDATED), ask('T3 waits for an approval', NIGHT, { askMessageId: null }),
+      ask('a sign-in of an agent that goes on', NIGHT, { kind: 'auth_grant', metadata: { closingState: 'RUNNING' } }),
+      linked('asked while its machine was away', 'NEEDS YOU', { body: 'NEEDS YOU\nNeeds operator: Approve the new price?\nDefault: none' }),
+      linked('a sign-in of an agent there that goes on', 'RUNNING', { kind: 'auth_grant' }),
+      linked('a list there below an empty line', 'NEEDS YOU', { body: 'NEEDS YOU\n**Needs operator:**\n1. Approve the new price?\nDefault: none' })];
+    const rings = [asked[0], asked[2], asked[3], asked[5]].map(({ id }) => id);
+    expect(asked.filter((one) => push.wouldNotify(one)).map(({ id }) => id)).toEqual(rings);
+    // After a restart it is still so, also for a card that is there by then.
+    file(store, ask('found now'));
+    const again = new PushService(store, { quietHours: NEVER_QUIET, t3EnvironmentId: 'here' } as RuntimeConfig, null, ANYBODY);
+    for (const one of asked) await again.notifyForCard(one);
+    expect(alerted()).toEqual(rings);
   });
 
   it('an iPhone that never got one hears only of what comes after the update', async () => {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
+import { withoutT3 } from '../adapters/t3-install.js';
 import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
 import { classifyStoredCommsItem, countsAsUserAnswer, isTeammate } from '../collectors/comms.js';
 import type { Store } from '../db.js';
@@ -187,6 +188,8 @@ const WAITS: Record<Exclude<TidyingHold, 'parts'>, string> = {
   pick: 'Pick a plan to get summaries.',
   room: 'None of your plans can write summaries right now.',
 };
+/** The same where there is no T3 on this computer, whatever else is set. */
+const WAITS_FOR_T3 = 'This starts once T3 runs on this computer and you pick one of its plans.';
 /** What earlier versions stored as the result of a run that had only waited. */
 const ONLY_WAITED: readonly unknown[] = [WAITS.pick, 'Tidying is off, so no summary was written.'];
 
@@ -422,7 +425,7 @@ export class AutomationService {
     const refused = t3ProfileProblem(this.config);
     if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
     for (const task of settings.tasks) {
-      const waits = waitsFor(task.id, settings);
+      const waits = waitsFor(task.id, settings, this.config);
       if (waits) task.waitsFor = waits;
     }
     return settings;
@@ -476,7 +479,7 @@ export class AutomationService {
   }
 
   /** Which rows a plan may read now, see `TaskContext`. */
-  private mayRead(): (row: Row) => boolean {
+  mayRead(): (row: Row) => boolean {
     const hidden = this.comms?.hiddenGroups() ?? new Set<string>();
     return (row) => this.config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, hidden);
   }
@@ -779,7 +782,7 @@ export class AutomationService {
         basis = pick && { ...pick, profile: profileOnDisk(this.config) };
         plan = chosen ?? pick ?? NO_PLAN;
       }
-      const waits = waitsFor(task.id, { ...this.settings, ...plan });
+      const waits = waitsFor(task.id, { ...this.settings, ...plan }, this.config);
       // One that can do nothing is not run, so nothing says that it did. A press on it alone is told why.
       if (!waits) runs.push(await this.runOne(task, trigger, outcome, plan, basis));
       else if (taskId) runs.push(notRun(task, trigger, waits));
@@ -788,7 +791,8 @@ export class AutomationService {
     this.store.reconcileWorkstreamsFromOpenCards();
     return {
       ...outcome,
-      hold: this.state.tasks.some((task) => task.enabled) ? holdOf({ ...this.settings, ...plan }) : 'parts' as const,
+      // Without a T3 there is no plan to pick, and nothing keeps tidying from what it can do.
+      hold: !this.state.tasks.some((task) => task.enabled) ? 'parts' as const : withoutT3(this.config) ? null : holdOf({ ...this.settings, ...plan }),
       // One that runs already is none that failed.
       ok: runs.every((run) => run.status !== 'error'),
       // Why one failed goes along. Without its plan each fails for the same reason, which is said once.
@@ -880,9 +884,9 @@ function holdOf({ enabled, provider, model, providerNote }: AutomationSettingsSt
 }
 
 /** What has to happen before this part can do anything, or null when it can run now. */
-function waitsFor(taskId: string, settings: AutomationSettingsState): string | null {
+function waitsFor(taskId: string, settings: AutomationSettingsState, config: RuntimeConfig): string | null {
   const hold = taskId === 'summarize_comms' ? holdOf(settings) : null;
-  return hold && WAITS[hold];
+  return hold && (withoutT3(config) ? WAITS_FOR_T3 : WAITS[hold]);
 }
 
 /** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */

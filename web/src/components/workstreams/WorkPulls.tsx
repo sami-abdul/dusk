@@ -1,5 +1,7 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { ArrowUpRight } from 'lucide-react';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { safeHttpUrl } from '@/lib/api';
 import { whenCut } from '@/lib/cut-text';
 import type { FoundWorkstreamDetail } from '@/lib/types';
@@ -51,12 +53,13 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
           const turn = pullTurn(pull);
           const people = reviewersOf(pull, detail.waits);
           const task = taskOf(pull.url);
+          const title = plainWords(pull.title);
           return (
             <li key={pull.url} className="work-pull" data-work-pull={pull.number} data-turn={turn}>
               <span className="work-line-mark"><PullMark turn={turn} name={people[0]} beside={beside} /></span>
               <div>
                 <div className="work-pull-top">
-                  {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(pull.title)}>{pull.title}</a> : <span className="work-line-name" {...whenCut(pull.title)}>{pull.title}</span>}
+                  {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(title)}><InlineMarkdown plainLinks text={pull.title} /></a> : <span className="work-line-name" {...whenCut(title)}><InlineMarkdown plainLinks text={pull.title} /></span>}
                   <span className="work-line-out">
                     {repositories.length > 1 && <span className="work-pull-of">{called(pull.repository)}</span>}
                     #{pull.number}

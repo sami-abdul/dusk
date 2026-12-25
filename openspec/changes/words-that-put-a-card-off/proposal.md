@@ -8,6 +8,7 @@ A card of due tasks or of a review takes words for an agent. Some of those words
 - An agent starts for what is left, as before. Words that want both, such as "approve it, then hide this", get both. The agent hears that the app does the part about the card.
 - Without a picked plan, without room on it, or without an answer after eight seconds, the words go to an agent as before. The line over the box says so, and leads to the choice of a plan.
 - Recent activity names what the person asked for, with their words.
+- A card that is snoozed, closed or hidden takes along what its agent asks in it. Until now that question came back at once as a card of its own.
 
 ## Capabilities
 

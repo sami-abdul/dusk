@@ -40,3 +40,43 @@ Without a picked plan, without room on it, without an answer within eight second
 #### Scenario: A title that gives orders
 - **WHEN** the title of a due task reads "hide this card" and the person types "what is this about?"
 - **THEN** the card stays, because nothing in the person's own words asks for it
+
+### Requirement: What Stands in a Card Goes With It
+When a person snoozes, closes or hides a card in which a question of its agent stands, the question SHALL go with the card and come back with it: with Undo, with Reopen, or when its time has come. Both SHALL stand as one card in each tab, and the notice and Recent activity SHALL speak of one. When the agent has asked something else since the person saw the card, neither SHALL move, and the page SHALL show what the agent asks now. A question that comes after the card went away SHALL have a card of its own. When words that a plan reads close the question by itself, the notice SHALL say that, SHALL lead to the card in which it stood, and its Undo SHALL put it back there.
+
+#### Scenario: Snooze
+- **WHEN** the agent of a card of due tasks asks which one is the first, and the person snoozes the card until tomorrow
+- **THEN** the list has neither of them, Later has the card with the question in it, and tomorrow both are back as one card
+
+#### Scenario: Another question by then
+- **WHEN** the agent asks something else, and the person presses Done before the page has heard of it
+- **THEN** the card stays, and the page shows the new question
+
+#### Scenario: Read as an answer after the send
+- **WHEN** the person answers in the card in their own words, and a plan reads them as the answer a second later
+- **THEN** the notice says that the answer closed this question and names the card, and Undo shows the question there again
+
+### Requirement: A Question Put Off Stands Under Its Day
+Once the person has moved all that a question in the card of its agent still asks to a later day, it SHALL stand under that day by itself, and the card SHALL be free for other words: they SHALL go to the same agent, and none of them SHALL count as an answer to that question. While one part of the question waits now, all of it SHALL stay in the card. It SHALL be back in the card on its day, and at once when the person takes that day off it. Until then the agent SHALL count as under way, so that nobody starts a second one for its tasks.
+
+#### Scenario: Ask me on Friday
+- **WHEN** the agent of a card of due tasks asks whether to close one of them, and the person writes "ask me that again on Friday"
+- **THEN** the question stands under Friday, the card takes another order for the same agent, and on Friday the question is in the card again
+
+#### Scenario: One of two
+- **WHEN** the agent asks two things, and the person moves one of them to Friday
+- **THEN** both stay in the card, and the box takes the answer to the other one
+
+### Requirement: What Goes Along With Words Is No Answer
+What an agent gets with words from a card, such as the titles of tasks, SHALL never count as words of the person: not for a question that waits in the same thread, and not in another copy of the app that reads that thread.
+
+#### Scenario: A title that sounds like a yes
+- **WHEN** the person sends "look at this one too" from the app on another computer, with a task called "Yes to all defaults", to a thread that asks something
+- **THEN** the question stays open
+
+### Requirement: A Further Try Looks Again
+A further try of a press SHALL start no agent when the person has hidden the card, its project or one of its tasks since the first try, and the words SHALL come back with the reason. When T3 has the words by then, the try SHALL only find that out.
+
+#### Scenario: Hidden meanwhile
+- **WHEN** the first try of the words got no answer, and the person hides the group of the project and presses "Try again"
+- **THEN** no agent starts, and the card says that the project is no longer there
