@@ -12,7 +12,7 @@ import type {
 import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import {
-  SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
+  MESSAGES_PART, SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
   type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
@@ -165,6 +165,8 @@ interface TaskContext {
   permit: SendCheck;
   /** A person pressed for this run. */
   byHand: boolean;
+  /** The plan of this run is the one that the person picked, and not one that takes its place this time. */
+  isPicked: boolean;
   comms?: AboutDeps;
   /**
    * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
@@ -181,17 +183,30 @@ type TaskResult = { summary: string; did?: string; stopped?: string; error?: str
 const ended = (did: string, nothing: string, stopped = ''): TaskResult =>
   ({ summary: joined(did || (stopped ? '' : nothing), stopped), did, stopped });
 
-/** What the summaries wait for. The other three have fixed rules, which need no plan. */
-const WAITS: Record<Exclude<TidyingHold, 'parts'>, string> = {
-  pause: 'Tidying is paused, so no summaries are written.',
-  off: 'Turn tidying on to get summaries.',
-  pick: 'Pick a plan to get summaries.',
-  room: 'None of your plans can write summaries right now.',
+type Hold = Exclude<TidyingHold, 'parts'>;
+/** What the parts wait for that do nothing without a plan. The others have fixed rules, which need none. */
+const WAITS: Record<string, Record<Hold, string>> = {
+  summarize_comms: {
+    pause: 'Tidying is paused, so no summaries are written.',
+    off: 'Turn tidying on to get summaries.',
+    pick: 'Pick a plan to get summaries.',
+    room: 'None of your plans can write summaries right now.',
+  },
+  [MESSAGES_PART]: {
+    pause: 'Tidying is paused, so no messages are read.',
+    off: 'Turn tidying on to find what was said.',
+    pick: 'Pick a plan to find what was said.',
+    room: 'None of your plans can read messages right now.',
+  },
 };
 /** The same where there is no T3 on this computer, whatever else is set. */
 const WAITS_FOR_T3 = 'This starts once T3 runs on this computer and you pick one of its plans.';
+/** Messages are read only while their switch is on, also when a person asks for that part alone. */
+const WAITS_FOR_SWITCH = 'Turn this on first.';
+/** Messages go to the plan that the person picked, and never to one that takes its place for a while. */
+const WAITS_FOR_PICKED = 'This waits until the plan you picked can run again.';
 /** What earlier versions stored as the result of a run that had only waited. */
-const ONLY_WAITED: readonly unknown[] = [WAITS.pick, 'Tidying is off, so no summary was written.'];
+const ONLY_WAITED: readonly unknown[] = [WAITS.summarize_comms.pick, 'Tidying is off, so no summary was written.'];
 
 const tasks = [
   { id: 'reconcile_cards', label: 'Clear old asks',
@@ -203,6 +218,9 @@ const tasks = [
   { id: 'summarize_comms', label: 'Summarize who waits',
     description: 'Writes two sentences and the open points about each person who waits for your answer. The plan reads what you wrote each other, with names, channels, mail subjects and days.',
     run: summarizeComms },
+  { id: MESSAGES_PART, label: 'Find what was said about your work',
+    description: 'Shows in each workstream what was said about it. The plan you picked reads your messages of the last 30 days for that, with names, channels, mail subjects and days, the titles of your work and whom each task waits for.',
+    run: readMessages },
 ];
 
 export function isAutomationTask(id: string): boolean {
@@ -255,19 +273,21 @@ function storedSorting(store: Store): Map<string, string> {
   }
 }
 
-function initialSettings(store: Store): { state: AutomationSettingsState; picks: Picks } {
+function initialSettings(store: Store): { state: AutomationSettingsState; picks: Picks; undecided: Set<string> } {
   let saved: Partial<AutomationSettingsState> = {};
   try {
     saved = JSON.parse(store.getMeta(SETTINGS_KEY) ?? '{}') ?? {};
   } catch {
     // An unreadable preferences row cannot authorize a provider call.
   }
+  const undecided = new Set<string>();
   const defaults = tasks.map(({ id, label, description }): AutomationTaskConfig => {
     const stored = Array.isArray(saved.tasks) ? saved.tasks.find((entry) => entry?.id === id) : undefined;
+    if (id === MESSAGES_PART && typeof stored?.enabled !== 'boolean') undecided.add(id);
     const previous = ONLY_WAITED.includes(stored?.lastSummary) ? undefined : stored;
     const interrupted = previous?.lastStatus === 'running';
     return {
-      id, label, description, enabled: stored?.enabled ?? true,
+      id, label, description, enabled: stored?.enabled ?? !undecided.has(id),
       lastRunAt: previous?.lastRunAt ?? null, lastStatus: interrupted ? 'error' : previous?.lastStatus ?? 'idle',
       lastSummary: storedWords(previous?.lastSummary, Boolean(previous?.lastError)),
       lastError: interrupted ? STOPPED_SHORT : storedWords(previous?.lastError),
@@ -322,7 +342,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     // Both are filled in each time the settings are read.
     profile: '', sorting: false,
   };
-  return { state, picks };
+  return { state, picks, undecided };
 }
 
 function suggestedFrom(value: unknown): AutomationSuggestedPlan | null {
@@ -350,6 +370,11 @@ export class AutomationService {
   /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
   private readonly state: AutomationSettingsState;
   private readonly picks: Picks;
+  /**
+   * The parts that send more than the pick of a plan agrees to, while the person neither turned them on nor off. They
+   * are off. An agreement in setup that names what they send turns them on, and leaves alone whatever the person decided.
+   */
+  private readonly undecided: Set<string>;
   /** Goes up with each change of the settings, so whoever keeps what it made of them knows when to look again. */
   changes = 0;
 
@@ -363,7 +388,7 @@ export class AutomationService {
     /** The people in Comms and their summaries. Without it, none are written. */
     private readonly comms?: AboutDeps
   ) {
-    ({ state: this.state, picks: this.picks } = initialSettings(store));
+    ({ state: this.state, picks: this.picks, undecided: this.undecided } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
     for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, (text) => inTodaysWords(text));
     // The time of the last change moves only when this start changed something, such as a run that the last stop cut off.
@@ -383,7 +408,9 @@ export class AutomationService {
   private stored(): string {
     // Read anew each time the settings are read, so neither is stored here.
     const { profile: _profile, sorting: _sorting, ...stored } = this.state;
-    return JSON.stringify(stored);
+    // A switch that nobody touched is left out, so a later start knows that too.
+    const parts = stored.tasks.map((task) => (this.undecided.has(task.id) ? { ...task, enabled: undefined } : task));
+    return JSON.stringify({ ...stored, tasks: parts });
   }
 
   private save() {
@@ -425,7 +452,7 @@ export class AutomationService {
     const refused = t3ProfileProblem(this.config);
     if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
     for (const task of settings.tasks) {
-      const waits = waitsFor(task.id, settings, this.config);
+      const waits = waitsFor(task, settings, this.config);
       if (waits) task.waitsFor = waits;
     }
     return settings;
@@ -495,9 +522,10 @@ export class AutomationService {
    * `opts.profile`, the T3 profile the plan was listed under, and is applied only while that is the
    * profile on disk. Nothing falls back to the disk, so a plan listed under one profile is never saved
    * under another, and a refused change leaves the saved pick as it was. The picks of other profiles
-   * are never touched. `opts.sorting` says that the page also named what sorting the work sends.
+   * are never touched. `opts.sorting` says that the page also named what sorting the work sends, and
+   * `opts.messages` that setup named what finding the messages about it sends.
    */
-  update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string; sorting?: boolean } = {}) {
+  update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string; sorting?: boolean; messages?: boolean } = {}) {
     const { tasks: enabled, provider, model, effort, ...options } = patch;
     let plan: Plan | null = null;
     let changedProvider = false;
@@ -539,6 +567,9 @@ export class AutomationService {
     }
     for (const task of this.state.tasks) {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
+      else if (opts.messages && plan?.provider && this.undecided.has(task.id)) task.enabled = true;
+      else continue;
+      this.undecided.delete(task.id);
     }
     this.changes += 1;
     if (plan) this.savePicks();
@@ -695,7 +726,7 @@ export class AutomationService {
   /** Tidying runs on the saved plan again, so the card and a note about another plan are out of date. */
   private back<T>(saved: T): T {
     this.closeCard(PLAN_CARD_ID);
-    if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
+    if (standsIn(this.state.providerNote) || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
     return saved;
   }
 
@@ -782,7 +813,7 @@ export class AutomationService {
         basis = pick && { ...pick, profile: profileOnDisk(this.config) };
         plan = chosen ?? pick ?? NO_PLAN;
       }
-      const waits = waitsFor(task.id, { ...this.settings, ...plan }, this.config);
+      const waits = waitsFor(task, { ...this.settings, ...plan }, this.config);
       // One that can do nothing is not run, so nothing says that it did. A press on it alone is told why.
       if (!waits) runs.push(await this.runOne(task, trigger, outcome, plan, basis));
       else if (taskId) runs.push(notRun(task, trigger, waits));
@@ -833,6 +864,7 @@ export class AutomationService {
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
           permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
+          isPicked: basis?.provider === settings.provider && basis.model === settings.model,
           mayRead: () => this.mayRead(),
         });
         record.status = result.error ? 'error' : 'ok';
@@ -876,7 +908,7 @@ function notRun(task: AutomationTaskConfig, trigger: AutomationRunRecord['trigge
 }
 
 /** Why no plan takes part in tidying now, or null when one does. */
-function holdOf({ enabled, provider, model, providerNote }: AutomationSettingsState): keyof typeof WAITS | null {
+function holdOf({ enabled, provider, model, providerNote }: AutomationSettingsState): Hold | null {
   if (providerNote?.startsWith(PAUSED)) return 'pause';
   if (!enabled) return 'off';
   if (providerNote?.startsWith(NONE_CAN)) return 'room';
@@ -884,10 +916,16 @@ function holdOf({ enabled, provider, model, providerNote }: AutomationSettingsSt
 }
 
 /** What has to happen before this part can do anything, or null when it can run now. */
-function waitsFor(taskId: string, settings: AutomationSettingsState, config: RuntimeConfig): string | null {
-  const hold = taskId === 'summarize_comms' ? holdOf(settings) : null;
-  return hold && (withoutT3(config) ? WAITS_FOR_T3 : WAITS[hold]);
+function waitsFor({ id, enabled }: AutomationTaskConfig, settings: AutomationSettingsState, config: RuntimeConfig): string | null {
+  const hold = WAITS[id] ? holdOf(settings) : null;
+  if (hold) return withoutT3(config) ? WAITS_FOR_T3 : WAITS[id][hold];
+  if (id !== MESSAGES_PART) return null;
+  if (!enabled) return WAITS_FOR_SWITCH;
+  return standsIn(settings.providerNote) ? WAITS_FOR_PICKED : null;
 }
+
+/** Whether a note says that another plan took the place of the picked one. */
+const standsIn = (note: string | null) => note?.includes(' this time.') ?? false;
 
 /** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */
 export function planProblem(c: MaintenanceModelCandidate, saved: string): string {
@@ -1197,6 +1235,12 @@ async function summarizeComms({ config, settings, planName, signal, permit, byHa
     name: planName, id: `${settings.provider} ${settings.model}`, permit, byHand, mayRead: (person) => mayRead()(person), signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });
+}
+
+/** Reads nothing without a plan, and nothing with one that only takes the picked one's place. */
+async function readMessages({ isPicked }: TaskContext): Promise<TaskResult> {
+  if (!isPicked) return ended('', '', WAITS_FOR_PICKED);
+  return { summary: '' };
 }
 
 /**

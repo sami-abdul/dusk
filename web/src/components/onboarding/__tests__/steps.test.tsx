@@ -1,4 +1,4 @@
-import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
+import { BRAND, MESSAGES_DISCLOSURE, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
@@ -141,7 +141,7 @@ describe('the plan for tidying', () => {
     expect(foot(screen)).toBe('agree');
     const html = screen.markup();
     expect(html).toContain('Tidy with Claude');
-    const said = html.split(TIDYING_DISCLOSURE.replace(/'/g, '&#x27;'));
+    const said = html.split(`${TIDYING_DISCLOSURE} ${MESSAGES_DISCLOSURE}`.replace(/'/g, '&#x27;'));
     expect(said).toHaveLength(2);
     expect(said[0]).toMatch(/class="onb-float-foot"[^>]* data-stacked/);
     expect(said[1]).toContain('data-onb-continue');

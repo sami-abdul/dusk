@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
-import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
+import { BRAND, MESSAGES_DISCLOSURE, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { CheckLine, useChecks } from '../tidying/CheckLine';
 import { LeftOutPlans } from '../tidying/LeftOutPlans';
 import { NoPlans } from '../tidying/NoPlans';
@@ -46,10 +46,13 @@ function elsewhereText(elsewhere: FlowState['elsewhere'], offer: TidyingOffer, a
   return offer.kind === 'reading' ? picked : `${picked} Press Check again to see it here.`;
 }
 
+/** All that tidying sends, as `tidyingAnswer` agrees to it. */
+const SENDS = `${TIDYING_DISCLOSURE} ${MESSAGES_DISCLOSURE}`;
+
 /** What the foot says by the button: what tidying sends, or what happens without a pick here. */
 function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
   if (answer?.kind === 'keep') return 'The plan you picked before stays.';
-  if (answer?.kind !== 'later') return TIDYING_DISCLOSURE;
+  if (answer?.kind !== 'later') return SENDS;
   // No read has come through yet, so whether tidying runs on a plan already is not known here.
   if (!scan.result) return `You can go on. If tidying has no plan yet, ${BRAND.name} asks you in Needs You.`;
   const { inUse, leftOut } = scan.result.maintenance;
@@ -156,7 +159,7 @@ export function TidyingStep({
           )}
         </div>
 
-        <div ref={foot} className="onb-float-foot" data-has-plan data-stacked={said === TIDYING_DISCLOSURE || undefined}>
+        <div ref={foot} className="onb-float-foot" data-has-plan data-stacked={said === SENDS || undefined}>
           {/* What tidying sends sits by the button that agrees to it, so both are on screen when it is pressed. */}
           <p className="onb-note onb-foot-plan" data-onb-tidy-foot={answer?.kind ?? 'off'}>
             {said}

@@ -1,6 +1,6 @@
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TIDYING_ASK, TIDYING_DISCLOSURE, type AutomationSettingsState, type TidyingPlans } from '@dusk/shared';
+import { MESSAGES_DISCLOSURE, MESSAGES_PART, TIDYING_ASK, TIDYING_DISCLOSURE, type AutomationSettingsState, type TidyingPlans } from '@dusk/shared';
 import { candidates, planWith } from '../../onboarding/__tests__/fixtures';
 import { byAttr, byType, click, hasAttr, mount, reply, settle, stubWindow, unmountAll, type Mounted } from '../../onboarding/__tests__/harness';
 import { NoPlans } from '../../tidying/NoPlans';
@@ -73,6 +73,17 @@ describe('the tidying plan in Settings', () => {
     expect(html).not.toContain('aria-checked="true"');
     expect(byAttr(screen.view(), 'data-save-plan')).toMatchObject({ disabled: true, children: 'Pick a plan first' });
     expect(http.mock.calls).toEqual([['/api/automation/plans']]);
+  });
+
+  it('says that the plan gets the messages too while the person lets it read them', async () => {
+    const part = (enabled: boolean) => ({
+      id: MESSAGES_PART, label: 'Find what was said about your work', description: '', enabled,
+      lastRunAt: null, lastStatus: 'idle' as const, lastSummary: null, lastError: null, lastDurationMs: null,
+    });
+    const { screen, set } = await open(listOf(), { ...onCodex, tasks: [part(false)] });
+    expect(screen.markup()).not.toContain(MESSAGES_DISCLOSURE);
+    await set({ tasks: [part(true)] });
+    expect(screen.markup()).toContain(`any context you add. ${MESSAGES_DISCLOSURE}</p>`);
   });
 
   it('shows the plan in use as picked, with nothing to save', async () => {

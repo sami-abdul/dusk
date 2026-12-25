@@ -283,6 +283,49 @@ describe('the plan that may sort the work', () => {
   });
 });
 
+describe('the messages about the work', () => {
+  const named = (plan: MaintenanceModelConfig) => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A', sorting: true, messages: true } });
+  /** Read by a service made anew, as above. */
+  const areRead = () => new AutomationService(store, config, () => ({}) as never).settings.tasks.find(({ id }) => id === 'read_messages')!.enabled;
+
+  it('are read once a setup that named them is over', async () => {
+    const state = await setup(named(studio));
+    expect(state.preferences.maintenanceConsent).toEqual({ plan: studio, profile: 'A', sorting: true, messages: true });
+    expect(areRead()).toBe(false);
+    await finish();
+    expect(areRead()).toBe(true);
+  });
+
+  it('are not read on an agreement that did not name them, nor on a pick in Settings, until their switch is turned on', async () => {
+    await setup(agreed(studio));
+    await finish();
+    expect(areRead()).toBe(false);
+    await pickInSettings(dana, { sorting: true });
+    expect(areRead()).toBe(false);
+    await settings({ tasks: { read_messages: true } });
+    expect(areRead()).toBe(true);
+    // The switch speaks of the picked plan, whichever that is.
+    await pickInSettings(studio, { sorting: true });
+    expect(areRead()).toBe(true);
+  });
+
+  it('stay unread for whoever turned them off, also after another setup', async () => {
+    await setup(named(studio));
+    await finish();
+    await settings({ tasks: { read_messages: false } });
+    await setup(named(dana));
+    await finish();
+    expect(mayPlanSort()).toEqual({ plan: dana, profile: 'A' });
+    expect(areRead()).toBe(false);
+  });
+
+  it('are not read without a plan, whatever setup had named before', async () => {
+    await setup(named(studio));
+    await finish({ skipped: true });
+    expect(areRead()).toBe(false);
+  });
+});
+
 describe('the list of workstreams', () => {
   /** Which plan might sort each time that the list heard of a change. */
   let heard: (string | null)[];

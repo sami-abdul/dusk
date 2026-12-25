@@ -156,7 +156,11 @@ export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>)
   const agreed = leftOutRow(offer, before?.providerInstanceId) ? null : before;
   if (offer.kind === 'plans') {
     const on = planOnScreen(offer.plans, state.pick);
-    if (on) return { kind: 'agree', key: JSON.stringify(on.consent), ...on };
+    if (on) {
+      // The step also says what finding the messages about the work sends. Settings has a switch for that.
+      const consent: MaintenanceConsent = { ...on.consent, messages: true };
+      return { kind: 'agree', key: JSON.stringify(consent), plan: on.plan, consent };
+    }
     // A list with a note did not come from T3 just now, so it may lack the plan agreed to before.
     const lacksAgreed = agreed !== null && offer.plans.notes.length > 0 && !planOnScreen(offer.plans, agreed);
     return lacksAgreed && (!state.pick || samePlan(state.pick, agreed)) ? { kind: 'keep', key: 'keep' } : null;
@@ -176,7 +180,7 @@ export function canOpen(state: FlowState, step: number): boolean {
   if (state.elsewhere !== null || !samePlan(agreedPlan(state.prefs), state.pick)) return false;
   if (answer?.kind === 'agree') {
     const agreed = state.prefs.maintenanceConsent;
-    return answer.consent.profile === agreed?.profile && answer.consent.sorting === agreed.sorting;
+    return answer.consent.profile === agreed?.profile && answer.consent.sorting === agreed.sorting && answer.consent.messages === agreed.messages;
   }
   return answer?.kind === 'keep' || tidyingOffer(state.scan).kind === 'reading';
 }

@@ -114,6 +114,8 @@ export interface MaintenanceConsent {
    * asked for, so nothing goes out for sorting on that one.
    */
   sorting?: true;
+  /** The same for finding what was said about the work, see `MESSAGES_DISCLOSURE`. Only setup asks for it. Settings has a switch. */
+  messages?: true;
 }
 
 export interface OnboardingPreferences {
@@ -355,13 +357,20 @@ export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that n
 
 /**
  * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
- * anything else needs new words here first, and a mark in the agreement, as `sorting` is one. What the
- * person answers has no mark: whoever agreed before these words named it is not asked again.
+ * anything else needs new words here first, and a mark in the agreement, as `sorting` is one, or a switch
+ * of its own, as the part that reads messages has. What the person answers has no mark: whoever agreed
+ * before these words named it is not asked again.
  */
 export const TIDYING_DISCLOSURE =
   'The plan you pick gets what your agents ask and what you answer them, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
   "When it can't run, another of your plans gets them. " +
   'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add.';
+
+/** The part of tidying that finds what was said about the work. It is off until the person turns it on, or agrees to it in setup. */
+export const MESSAGES_PART = 'read_messages';
+
+/** What that part sends besides. It stands after the words above in setup, and in Settings while the part is on. */
+export const MESSAGES_DISCLOSURE = 'To find what was said about that work, it gets your messages of the last 30 days too, and whom each task waits for.';
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {

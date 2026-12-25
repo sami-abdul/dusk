@@ -13,7 +13,7 @@
 
 People seldom write a key, a link or a title to each other, so part 1 finds little by itself. It stays as the first look, and as all there is without a plan.
 
-- [ ] 3.1 The agreement: words in Settings for what goes out, and a mark that the person agreed to it. Nothing goes out before that
+- [x] 3.1 The agreement: words in Settings for what goes out, and a mark that the person agreed to it. Nothing goes out before that
 - [ ] 3.2 One question for one group: its workstreams with their open tasks and what waits on whom, titles only, and the new messages with their senders
 - [ ] 3.3 The answer for each message: the workstream, the task if the words say which, and a few words of the message as proof. Code checks all three
 - [ ] 3.4 A message with a workstream and no task stands under the workstream

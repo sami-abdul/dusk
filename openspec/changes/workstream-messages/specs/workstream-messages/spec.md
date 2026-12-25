@@ -81,8 +81,23 @@ For somebody that a task or a build waits on, Dusk SHALL write the draft of a re
 - **WHEN** the review of pull request 214 waits on Theo, the person last wrote to him on Slack, and they press "Write a reminder"
 - **THEN** a draft to Theo for Slack stands in Comms, and nothing was sent
 
+### Requirement: Only With The Person's Word
+A plan SHALL read messages for the log only while the switch "Find what was said about your work" is on, which stands in Settings among what tidying does. The switch SHALL be off until the person turns it on, or agrees to a plan in a setup whose step says beside the button that the messages of the last 30 days go to it. Whoever turned it off SHALL find it off after another setup too. The words beside the switch and the words in setup SHALL name all that goes out. It SHALL go to the plan that the person picked and to no other: while that one cannot run, the part waits and says so. A press on this part alone SHALL read nothing while its switch is off. In every other case the log holds what is certain by itself, and nothing on the page says that more could be found.
+
+#### Scenario: Somebody who had Dusk before
+- **WHEN** a person who picked a plan long ago gets the version with this part
+- **THEN** no message goes to the plan for it until they turn the switch on
+
+#### Scenario: A new install
+- **WHEN** a person presses "Tidy with Codex" in setup, below the sentence that names the messages of the last 30 days, and finishes setup
+- **THEN** the switch is on
+
+#### Scenario: The plan is out of room
+- **WHEN** the picked plan has no room left and tidying goes on with another one
+- **THEN** no message goes to that other one for the log, and the part says that it waits for the picked plan
+
 ### Requirement: Messages Stay Private
-No message of the log SHALL stand in an alert or in a request to a plan.
+No message of the log SHALL stand in an alert. None SHALL stand in a request to a plan, except in the question what the messages of a conversation are about.
 
 #### Scenario: A plan sorts the work
 - **WHEN** a plan is asked to sort the workstreams

@@ -155,7 +155,7 @@ describe('flow state', () => {
 
 /** Choices that agree to a plan, as pressing the tidying step's button records them. */
 const agreeing = (plan: MaintenanceModelConfig, profile = 'env-A'): OnboardingPreferences =>
-  ({ ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true } });
+  ({ ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true, messages: true } });
 const ready = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch) });
 const noPlans = (notes: string[] = []) => ready({ maintenance: { candidates: [], inUse: null, profile: 'env-A', notes } });
 const failed: ScanState = { status: 'error', result: null, stale: true };
@@ -201,8 +201,8 @@ describe('the tidying step', () => {
     expect(tidyingAnswer({ scan: ready(), pick: { ...codexPick, model: 'retired-model' }, prefs })).toBeNull();
     expect(tidyingAnswer({ scan: idleScan, pick: codexPick, prefs })).toBeNull();
     expect(tidyingAnswer({ scan: ready(), pick: codexPick, prefs })).toEqual({
-      kind: 'agree', key: JSON.stringify({ plan: codexPick, profile: 'env-A', sorting: true }), plan: candidates[0],
-      consent: { plan: codexPick, profile: 'env-A', sorting: true },
+      kind: 'agree', key: JSON.stringify({ plan: codexPick, profile: 'env-A', sorting: true, messages: true }), plan: candidates[0],
+      consent: { plan: codexPick, profile: 'env-A', sorting: true, messages: true },
     });
   });
 
@@ -257,9 +257,11 @@ describe('the tidying step', () => {
     // Another card picked since, or the plan listed under another T3 profile now.
     expect(canOpen(at({ ...agreed, pick: claudePick }), TOOLS_STEP)).toBe(false);
     expect(canOpen(at({ ...agreed, prefs: agreeing(codexPick, 'env-B') }), TOOLS_STEP)).toBe(false);
-    // Agreed to in an earlier build, whose sentence did not say what sorting the work sends.
-    const before = { ...agreeing(codexPick), maintenanceConsent: { plan: codexPick, profile: 'env-A' } };
-    expect(canOpen(at({ ...agreed, prefs: before }), TOOLS_STEP)).toBe(false);
+    // Agreed to in an earlier build, whose sentence did not say what sorting the work sends, or that messages go too.
+    for (const said of [{}, { sorting: true as const }]) {
+      const before = { ...agreeing(codexPick), maintenanceConsent: { plan: codexPick, profile: 'env-A', ...said } };
+      expect(canOpen(at({ ...agreed, prefs: before }), TOOLS_STEP)).toBe(false);
+    }
     // Another window's plan stands until this window's button is pressed.
     expect(canOpen(at({ ...agreed, elsewhere: { plan: 'codex-main' } }), TOOLS_STEP)).toBe(false);
     // From before the step too, while the list is read again.

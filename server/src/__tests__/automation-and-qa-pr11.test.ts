@@ -122,8 +122,8 @@ describe('Automation API and schedule', () => {
     server = await start(true, file('data.db'));
     expect(await settings()).toMatchObject({ enabled: true, provider: '', model: '', effort: null,
       intervalMinutes: 15, updatedAt: null, recentRuns: [],
-      tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health', 'summarize_comms'].map((id) => ({
-        id, enabled: true, lastRunAt: null, lastStatus: 'idle', lastDurationMs: null,
+      tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health', 'summarize_comms', 'read_messages'].map((id) => ({
+        id, enabled: id !== 'read_messages', lastRunAt: null, lastStatus: 'idle', lastDurationMs: null,
       })) });
     const result = await patch({ intervalMinutes: 0, tasks: { reconcile_comms: false }, effort: '' });
     expect(result.json()).toMatchObject({ ok: true, settings: { intervalMinutes: 0, effort: null } });
@@ -145,9 +145,11 @@ describe('Automation API and schedule', () => {
     await server.app.close();
     server = await start(true, file('data.db'));
     // The T3 profile is read from the folder, which names none here, not from the stored row. Whether a plan
-    // may sort is kept beside it, for each profile. What a task waits for is made of all that.
+    // may sort is kept beside it, for each profile. What a task waits for is made of all that. A switch that nobody touched
+    // is not in the row.
+    const waitsFor = 'This starts once T3 runs on this computer and you pick one of its plans.';
     const tasks = saved.tasks.map((task: { id: string }) =>
-      (task.id === 'summarize_comms' ? { ...task, waitsFor: 'This starts once T3 runs on this computer and you pick one of its plans.' } : task));
+      (task.id === 'summarize_comms' ? { ...task, waitsFor } : task.id === 'read_messages' ? { ...task, enabled: false, waitsFor } : task));
     expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
   });
 

@@ -2635,7 +2635,8 @@ export async function createApp(opts?: {
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         // Recorded under the profile just checked, not one read from disk a moment later.
-        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
+        const { profile, sorting, messages } = consent!;
+        automation.update(automationSettingsPatch.parse(maintenance), { profile, sorting, messages });
         configureAutomationTimer();
       } else {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can

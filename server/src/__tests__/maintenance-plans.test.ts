@@ -264,7 +264,7 @@ describe('tidying plan at run time', () => {
       // As an older window asks, whose row still has the button.
       expect(await automation.run('summarize_comms')).toMatchObject({ ok: true, summary: waitsFor, run: { status: 'skipped', summary: waitsFor } });
       expect(ids(automation.settings.recentRuns)).not.toContain('summarize_comms');
-      for (const { waitsFor: none, id } of automation.settings.tasks) if (id !== 'summarize_comms') expect(none).toBeUndefined();
+      for (const { waitsFor: none, id } of automation.settings.tasks) if (others.includes(id)) expect(none).toBeUndefined();
     };
     // No T3 has written anything into this folder yet.
     await doesNothing('This starts once T3 runs on this computer and you pick one of its plans.');
@@ -291,6 +291,32 @@ describe('tidying plan at run time', () => {
     expect(automation.settings.recentRuns[0].taskId).toBe('summarize_comms');
   });
 
+  it('gives the messages to the picked plan alone, and only while their switch is on', async () => {
+    let state = [limits('claude-main', 40), limits('codex-main', 40)];
+    const { automation } = setup(() => state);
+    fs.writeFileSync(file('environment-id'), 'fixture');
+    const messages = () => automation.settings.tasks.find(({ id }) => id === 'read_messages')!;
+    const waits = async (waitsFor: string) => {
+      expect(messages().waitsFor).toBe(waitsFor);
+      expect((await automation.run()).runs.map(({ taskId }) => taskId)).not.toContain('read_messages');
+      expect(await automation.run('read_messages')).toMatchObject({ ok: true, summary: waitsFor, run: { status: 'skipped' } });
+    };
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    await waits('Turn this on first.');
+    automation.update({ tasks: { read_messages: true } });
+    expect(messages().waitsFor).toBeUndefined();
+
+    // Out of room: the rest of tidying goes on with the other plan this time.
+    state = [limits('claude-main', 100), limits('codex-main', 40)];
+    expect((await automation.run()).runs.at(-1)).toMatchObject({ taskId: 'summarize_comms', provider: 'codex-main' });
+    await waits('This waits until the plan you picked can run again.');
+
+    state = [limits('claude-main', 40), limits('codex-main', 40)];
+    expect((await automation.run()).runs.at(-1)).toMatchObject({ taskId: 'read_messages', provider: 'claude-main', status: 'ok' });
+    automation.update({ enabled: false });
+    await waits('Turn tidying on to find what was said.');
+  });
+
   it('forgets what an earlier version kept of summaries that had only waited', () => {
     const { store } = setup(() => null);
     const saved = JSON.parse(store.getMeta('automation_settings')!);
@@ -302,7 +328,7 @@ describe('tidying plan at run time', () => {
         recentRuns: [{ id: 'waited', taskId: 'summarize_comms', summary: waited }, { id: 'ran', taskId: 'reconcile_cards', summary: 'No old asks to clear.' }],
       }));
       const { tasks, recentRuns } = setup(() => null, store).automation.settings;
-      expect(tasks.at(-1)).toMatchObject({ id: 'summarize_comms', enabled: false, lastStatus: 'idle', lastRunAt: null, lastSummary: null, lastDurationMs: null });
+      expect(tasks[3]).toMatchObject({ id: 'summarize_comms', enabled: false, lastStatus: 'idle', lastRunAt: null, lastSummary: null, lastDurationMs: null });
       expect(tasks[0]).toMatchObject({ ...ran, lastSummary: 'No old asks to clear.' });
       expect(recentRuns.map(({ id }) => id)).toEqual(['ran']);
     }
