@@ -72,6 +72,16 @@ describe('what a message on its way says', () => {
     expect(say({ since: now - 12_000, machine: null }).label).toBe('Sending, still waiting for T3');
   });
 
+  it('while the tidying plan reads card-box words first (up to 15 seconds)', () => {
+    const readSay = (more: Partial<Outgoing> = {}) => deliveryOf(message(more), undefined, now, true, true);
+    expect(readSay()).toEqual({ state: 'sending', label: 'Reading', busy: true });
+    expect(readSay({ since: now - 11_999 }).label).toBe('Reading');
+    expect(readSay({ since: now - 12_000 }).label).toBe('Still reading');
+    expect(readSay({ since: now - 15_999, machine: null }).label).toBe('Still reading');
+    expect(readSay({ since: now - 16_000 }).label).toBe('Sending, still waiting for Studio');
+    expect(readSay({ since: now - 16_000, machine: null }).label).toBe('Sending, still waiting for T3');
+  });
+
   it('while it waits, and it can be changed between two tries alone', () => {
     const reason = 'Studio cannot be reached right now.';
     expect(say({ tries: 1, reason })).toEqual({ state: 'queued', label: 'Waiting', why: `${reason} It goes out by itself.`, busy: false });

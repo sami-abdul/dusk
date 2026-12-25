@@ -5,11 +5,11 @@ import { Marks } from '../maintenance/marks.js';
 import { meantBy, type Reading } from '../maintenance/question.js';
 import { setPersonTimeZone } from '../person-time.js';
 import type { CardMoved, InboxCard, TrackerItem } from '../types.js';
-import { CardOrders, ORDER_CHARS, type ReadCardOrder } from './orders.js';
+import { CardOrders, ORDER_CHARS, READ_MS, type ReadCardOrder } from './orders.js';
 
 /*
  * Words typed in a card's own box go through the single maintenance reader (`maintenancePrompt` + `meantBy` + `CardsHand`),
- * strictly scoped to that one open card, with 8s fallback and `card_orders` idempotency.
+ * strictly scoped to that one open card, with 15s fallback and `card_orders` idempotency.
  */
 
 const NOW = Date.parse('2026-12-25T10:00:00.000Z'); // 11:00 in Europe/Berlin
@@ -241,6 +241,28 @@ describe('CardOrders with the single maintenance reader', () => {
     expect(await orders.read('p-null', 'hide this', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toEqual({ status: 'unavailable' });
     read.mockRejectedValueOnce(new Error('plan offline'));
     expect(await orders.read('p-err', 'hide this', { card: c, tasks: [], groupId: null, writtenAt: NOW })).toEqual({ status: 'unavailable' });
+  });
+
+  it('waits up to 15 seconds by default before timing out a busy plan', async () => {
+    expect(READ_MS).toBe(15_000);
+    vi.useFakeTimers();
+    const c = card();
+    let aborted = false;
+    const orders = new CardOrders({
+      store,
+      cards: makeHand(c),
+      read: (_prompt, _about, signal) => new Promise<Reading | null>(() => {
+        signal.addEventListener('abort', () => { aborted = true; }, { once: true });
+      }),
+      move: () => ({ back: null, priority: null }),
+    });
+
+    const pending = orders.read('p-15s', 'defer until Monday', { card: c, tasks: [], groupId: null, writtenAt: NOW });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({ status: 'unavailable' });
+    expect(aborted).toBe(true);
   });
 
   it('keeps each press once per card, isolates cards, and never overwrites moved rows (Finding 4)', async () => {
