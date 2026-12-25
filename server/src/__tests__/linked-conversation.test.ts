@@ -1,6 +1,7 @@
 import { askTextHash } from '@dusk/shared/decisions';
 import { asWholeText } from '@dusk/shared/long-text';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as history from '../adapters/t3-history.js';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
 import type { InboxCard, ThreadMessageItem, TimelineUpdatedEvent } from '../types.js';
@@ -713,6 +714,85 @@ describe('The conversation of a thread on this computer', () => {
     const page = await read(d, 'queue', undefined, 10);
     expect(page.activeRun?.runId).toBe('run:0');
     expect(page.messages.map((m) => m.id)).toEqual(Array.from({ length: 10 }, (_, k) => `q${411 + k}`));
+  });
+
+  it('walks back across 180 waited messages begun inside one window with nothing dropped or repeated', async () => {
+    const messages: Said[] = [{ ...said('u0', 'user', 'Start.', 0), runId: 'run:0' }];
+    const runs: Run[] = [{ id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(45), userMessageId: 'u0' }];
+    for (let k = 1; k <= 40; k++) messages.push({ ...said(part(0, k), 'assistant', `Step ${k}.`, k), runId: 'run:0' });
+    for (let i = 1; i <= 180; i++) {
+      const id = `w${String(i).padStart(3, '0')}`;
+      const runId = `run:w${i}`;
+      messages.push({ ...said(id, 'user', `Waited ${i}.`, 0.01 + i / 1000), runId });
+      runs.push({ id: runId, status: 'completed', startedAt: at(20 + i / 1000), completedAt: at(20.5 + i / 1000), userMessageId: id });
+    }
+    const own = ownHistory();
+    own.hold(listed('burst', 'Many waited wishes'), messages, runs);
+    const d = await dusk(null, database(), own.config);
+    const { messages: shown } = await readBack(d, 'burst');
+    expect(shown).toHaveLength(messages.length);
+    expect(new Set(shown.map((m) => m.id)).size).toBe(messages.length);
+    const expectedOrder = [
+      'u0',
+      ...Array.from({ length: 20 }, (_, k) => part(0, k + 1)),
+      ...Array.from({ length: 180 }, (_, k) => `w${String(k + 1).padStart(3, '0')}`),
+      ...Array.from({ length: 20 }, (_, k) => part(0, k + 21)),
+    ];
+    expect(shown.map((m) => m.id)).toEqual(expectedOrder);
+  });
+
+  it('loads threads with malformed run JSON as partial across pages, and keeps earlier pages consistent after runs-timeout fallback', async () => {
+    const messages: Said[] = [
+      { ...said('u0', 'user', 'Start.', 0), runId: 'run:0' },
+      { ...said('u-wait', 'user', 'Waited note.', 0.5), runId: 'run:wait' },
+      { ...said('a-1', 'assistant', 'Part 1.', 1), runId: 'run:0' },
+      { ...said('a-2', 'assistant', 'Part 2.', 2), runId: 'run:0' },
+      { ...said('a-3', 'assistant', 'Part 3.', 3), runId: 'run:0' },
+      { ...said('a-4', 'assistant', 'Part 4.', 4), runId: 'run:0' },
+      { ...said('a-5', 'assistant', 'Part 5.', 5), runId: 'run:0' },
+    ];
+    const runs: Run[] = [
+      { id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(3.5), userMessageId: 'u0' },
+      { id: 'run:wait', status: 'completed', startedAt: at(4.5), completedAt: at(4.8), userMessageId: 'u-wait' },
+    ];
+    const own = ownHistory();
+    own.hold(listed('corrupt', 'Malformed runs'), messages, runs);
+    own.change("UPDATE orchestration_v2_projection_runs SET payload_json = '{not-json' WHERE run_id = 'run:wait';");
+    const d = await dusk(null, database(), own.config);
+    const first = await read(d, 'corrupt', undefined, 4);
+    expect(first.status).toBe(200);
+    expect(first.messages.map((m) => m.id)).toEqual(['a-2', 'a-3', 'a-4', 'a-5']);
+    const second = await read(d, 'corrupt', first.messages[0], 4);
+    expect(second.status).toBe(200);
+    expect(second.messages.map((m) => m.id)).toEqual(['u0', 'u-wait', 'a-1']);
+
+    // Runs timeout twice on page 1 -> falls back to written order -> runs recover before page 2 -> page 2 keeps written order so u-wait never vanishes.
+    const own2 = ownHistory();
+    own2.hold(listed('timeout-fallback', 'Slow runs'), messages, runs);
+    const d2 = await dusk(null, database(), own2.config);
+    const realRunReader = history.runReader;
+    const spy = vi.spyOn(history, 'runReader').mockImplementation((cfg, args, ms) => {
+      const sql = args.at(-1) ?? '';
+      if (sql.includes(' AS queue_held')) return Promise.resolve({ code: null, stdout: '', stderr: '', failure: 'timeout' as const });
+      return realRunReader(cfg, args, ms);
+    });
+    try {
+      let p1 = await read(d2, 'timeout-fallback', undefined, 4);
+      for (let i = 0; i < 3 && p1.status !== 200; i++) p1 = await read(d2, 'timeout-fallback', undefined, 4);
+      expect(p1.status).toBe(200);
+      expect(p1.messages.map((m) => m.id)).toEqual(['a-2', 'a-3', 'a-4', 'a-5']);
+      // Runs recover before page 2 is asked: u-wait (written at 0.5, begun at 4.5) must still appear on page 2 instead of vanishing.
+      spy.mockRestore();
+      const p2 = await read(d2, 'timeout-fallback', p1.messages[0], 4);
+      expect(p2.status).toBe(200);
+      expect(p2.messages.map((m) => m.id)).toEqual(['u0', 'u-wait', 'a-1']);
+      // A fresh page 1 now succeeds with runs and places u-wait at its begun time (4.5, between a-4 and a-5).
+      const fresh = await read(d2, 'timeout-fallback', undefined, 4);
+      expect(fresh.status).toBe(200);
+      expect(fresh.messages.map((m) => m.id)).toEqual(['a-3', 'a-4', 'u-wait', 'a-5']);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('is on a card that is up to date while its history reader works, whether the link is there or not', async () => {
