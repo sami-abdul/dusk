@@ -223,6 +223,11 @@ describe('what was written for a card', () => {
     // From before the box kept a title.
     await on(() => window.localStorage.setItem(draftStorageKey('older'), JSON.stringify({ askMessageId: 'ask', note: 'Hello', rows: {} })));
     expect(notSent.find(({ id }) => id === 'older')).toMatchObject({ title: 'A card that is no longer here', text: 'Hello' });
+    // Workstreams' finished-work cards have their own panel and never appear under Inbox "Not sent" or get wiped here.
+    await on(() => window.localStorage.setItem(draftStorageKey('finished:thread-1'), JSON.stringify({ askMessageId: 'done-1', note: 'Follow up', rows: {} })));
+    await show(first);
+    expect(notSent.find(({ id }) => id === 'finished:thread-1')).toBeUndefined();
+    expect(readCardDraft(draftStorageKey('finished:thread-1'))).not.toBeNull();
   });
 
   it('counts only when something was typed or attached', async () => {

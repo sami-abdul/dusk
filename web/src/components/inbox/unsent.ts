@@ -19,6 +19,7 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import { asOne, share } from '@/lib/every-window';
+import { isFinishedCard } from '@/lib/finished-card';
 import { change, filesOf, isHeld, outgoing, putBack, subscribeOutgoing, take, underWay, type Outgoing } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { nextAskOf } from './card-actions';
@@ -36,8 +37,8 @@ export interface Unsent {
 }
 
 const draftOf = (cardId: string) => readCardDraft(draftStorageKey(cardId));
-/** The cards, open or not, that somebody wrote or attached something for. */
-const holding = () => new Set([...cardsWithInput(), ...outgoing().map(({ cardId }) => cardId)]);
+/** The Inbox cards, open or not, that somebody wrote or attached something for. Finished workstream pieces manage their own. */
+const holding = () => new Set([...cardsWithInput(), ...outgoing().map(({ cardId }) => cardId)].filter((id) => !isFinishedCard(id)));
 
 /** The messages of a card that wait for the person. All others go out by themselves. */
 function waitingOn(cardId: string): Outgoing[] {
@@ -222,7 +223,7 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now()): 
     if (cards.length === 0) return;
     // Choice-only drafts whose cards have already left the snapshot can never be undone and would otherwise stay forever.
     for (const id of cardsWithInput()) {
-      if (known.has(id) || awaitsWords(id)) continue;
+      if (isFinishedCard(id) || known.has(id) || awaitsWords(id)) continue;
       const draft = draftOf(id);
       if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(id), null);
     }

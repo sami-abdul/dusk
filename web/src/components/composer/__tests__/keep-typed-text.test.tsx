@@ -3,7 +3,7 @@ import { card, installSessionStorage, loadPage, t3Id } from './card-harness';
 
 const askA = t3Id('ask-a');
 const askB = t3Id('ask-b');
-const items = [{ ask: 'Red or blue for the banner?', defaultAction: 'Blue', reversible: true, deadlinePkt: null }];
+const items = [{ ask: 'Red or blue for the banner?', defaultAction: 'Blue', hasDefault: true, reversible: true, deadlinePkt: null }];
 const cardA = () => card('card-1', askA, items);
 const cardB = () => card('card-1', askB, items);
 const other = () => card('card-2', t3Id('ask-other'));
@@ -23,7 +23,7 @@ describe('typed text survives a newer ask', () => {
     installSessionStorage();
     const page = await loadPage({ lanes: true });
     await page.show(cardA());
-    await act(page, () => page.seen.decision!.setChoice(0, 'approve'));
+    await act(page, () => page.seen.decision!.setChoice(0, 'default'));
     await act(page, () => page.seen.reply!.setLane('max'));
     await write(page, 'Blue, and make it bold.');
     expect(page.seen.reply!.askChangedLine).toBeNull();
@@ -119,9 +119,9 @@ describe('the text of a box', () => {
     const { first, second, both, inBoth, close } = await twoWindows();
     await inBoth(() => first.seen.reply!.setNote('Blue, and make it'));
     await inBoth(() => second.seen.reply!.setNote(`${second.seen.reply!.note} bold.`));
-    await inBoth(() => second.seen.decision!.setChoice(0, 'approve'));
+    await inBoth(() => second.seen.decision!.setChoice(0, 'default'));
     expect(both()).toEqual(['Blue, and make it bold.', 'Blue, and make it bold.']);
-    expect(first.seen.decision!.draft.rows[0].choice).toBe('approve');
+    expect(first.seen.decision!.draft.rows[0].choice).toBe('default');
     await inBoth(() => first.seen.reply!.submit());
     expect(both()).toEqual(['', '']);
     expect([first, second].map((page) => page.outgoing().length)).toEqual([1, 1]);
@@ -133,7 +133,7 @@ describe('the text of a box', () => {
   it('is not written over by a window that still knows an earlier ask', async () => {
     const { shared, first, second, both, inBoth, close } = await twoWindows();
     await act(first, () => first.show(cardB()));
-    await inBoth(() => first.seen.decision!.setChoice(0, 'approve'));
+    await inBoth(() => first.seen.decision!.setChoice(0, 'default'));
     await inBoth(() => first.seen.reply!.setNote('Blue, and make it bold.'));
     const written = shared.get('ci.draft.card-1');
     expect(both()).toEqual(['Blue, and make it bold.', 'Blue, and make it bold.']);
@@ -141,7 +141,7 @@ describe('the text of a box', () => {
     await second.show({ ...cardA(), title: 'Alpha: pick a colour' });
     expect(shared.get('ci.draft.card-1')).toBe(written);
     await second.show(cardB());
-    expect([second.seen.reply!.askChangedLine, second.seen.decision!.draft.rows[0].choice]).toEqual([null, 'approve']);
+    expect([second.seen.reply!.askChangedLine, second.seen.decision!.draft.rows[0].choice]).toEqual([null, 'default']);
     await close();
   });
 
@@ -283,12 +283,12 @@ describe('dictated words that come after the person left the card or the agent a
       await page.show(cardB());
       if (typed) {
         await act(page, () => page.seen.reply!.setNote(typed));
-        await act(page, () => page.seen.decision!.setChoice(0, 'approve'));
+        await act(page, () => page.seen.decision!.setChoice(0, 'default'));
       }
       await arrive(page, askA, 'Blue, and make it bold.');
       expect(page.seen.reply!.note).toBe(both);
       expect(page.seen.reply!.askChangedLine).toBe('text');
-      expect(page.seen.decision!.draft.rows['0']?.choice).toBe(typed ? 'approve' : undefined);
+      expect(page.seen.decision!.draft.rows['0']?.choice).toBe(typed ? 'default' : undefined);
       await page.close();
     });
 
