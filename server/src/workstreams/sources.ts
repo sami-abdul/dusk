@@ -1,5 +1,5 @@
 import { issueGroups, unsortable, type SignedInTracker } from '../collectors/signed-in-trackers.js';
-import { isEntity, isText, markUnsaid, UNNAMED_MEMBER } from '../collectors/tracker-answers.js';
+import { isEntity, isText, LINEAR_FINISHED, markUnsaid, PLANE_REQUEST_MS, UNNAMED_MEMBER } from '../collectors/tracker-answers.js';
 import { TrackerAccessChangedError } from '../collectors/tracker-credentials.js';
 import {
   claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
@@ -42,9 +42,10 @@ type Named = TrackerEntity;
 
 /**
  * What one read of a tracker brought. `unreadable` counts the open issues that came without something a
- * row needs. `partial` says that a part of the lists did not come, and `fault` why.
+ * row needs. `partial` says that a part of the lists did not come, and `fault` why. The server's own rounds
+ * leave the tracker alone for `restMs` from the start of the read, so that they stay within its limit.
  */
-export interface TrackerRead { rows: SourceWorkstream[]; unreadable: number; partial: boolean; fault?: unknown }
+export interface TrackerRead { rows: SourceWorkstream[]; unreadable: number; partial: boolean; fault?: unknown; restMs?: number }
 /** The IDs of all open issues of the account, when the whole list of them came. */
 export interface LinearRead extends TrackerRead { open?: ReadonlySet<string> }
 
@@ -207,6 +208,11 @@ const endsLinearRead = (err: unknown) => err instanceof TrackerAccessChangedErro
 /** Where an issue without a link of its own leads. */
 const LINEAR_HOME = 'https://linear.app/';
 
+/** So many issues, the newest change first, are read whatever their state. Of a longer list only the open ones are, too. */
+export const LINEAR_RECENT_PAGES = 20;
+/** Linear counts what a request costs, and a page of issues costs about a 1,800th of what a person may use in an hour. This is a third of it. */
+const LINEAR_REQUEST_MS = 6_000;
+
 /** What a row shows of an issue, but for where it belongs. */
 export const LINEAR_FIELDS = `id identifier title priority priorityLabel url createdAt startedAt completedAt updatedAt dueDate
         state { name type color }
@@ -215,8 +221,8 @@ export const LINEAR_FIELDS = `id identifier title priority priorityLabel url cre
         projectMilestone { id name }`;
 
 const linearQuery = `
-  query TrackerIssues($after: String) {
-    issues(first: 50, after: $after, orderBy: updatedAt) {
+  query TrackerIssues($after: String, $filter: IssueFilter) {
+    issues(first: 50, after: $after, orderBy: updatedAt, filter: $filter) {
       nodes {
         ${LINEAR_FIELDS}
         team { id key name }
@@ -272,7 +278,11 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
   const teamsDecide = selectorsUse(config.workspaces, 'linear', 'linearTeams');
   let unreadable = 0;
   const leaveOut = (issue: unknown) => { if (isOpen(rec(rec(issue).state).type)) unreadable++; };
-  const query = linearAsk(key, request);
+  let sent = 0;
+  const query = linearAsk(key, (...asked) => {
+    sent++;
+    return request(...asked);
+  });
 
   /**
    * The labels of an issue or the initiatives of a project, and whether those are all. What Linear cannot
@@ -309,24 +319,30 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
     }
   }
 
-  const seen = new Set<string>();
-  const repeated = samePageGuard();
   const issues = new Map<string, LinearIssue>();
-  let fault: unknown;
-  let after: string | null = null;
-  let pages = 0;
-  try {
-    do {
-      if (++pages > PAGE_LIMIT) throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
-      const data: { issues?: Connection<LinearIssue> } = await query(linearQuery, { after });
+  /** Takes in a list of issues, page by page, and says whether that was all of it. */
+  async function take(mostPages: number, filter?: object): Promise<boolean> {
+    const seen = new Set<string>();
+    const repeated = samePageGuard();
+    let after: string | null = null;
+    for (let pages = 0; pages < mostPages; pages++) {
+      const data: { issues?: Connection<LinearIssue> } = await query(linearQuery, { after, filter });
       const page = linearPage(data.issues);
       repeated(idsOf(page.nodes));
       for (const issue of page.nodes) {
         if (!isText(issue?.id)) leaveOut(issue);
         else if (!issues.has(issue.id)) issues.set(issue.id, issue);
       }
-      after = page.more ? advance(page.next, seen) : null;
-    } while (after);
+      if (!page.more) return true;
+      after = advance(page.next, seen);
+    }
+    return false;
+  }
+  let fault: unknown;
+  try {
+    if (!await take(LINEAR_RECENT_PAGES) && !await take(PAGE_LIMIT, { state: { type: { nin: LINEAR_FINISHED } } })) {
+      throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
+    }
   } catch (err) {
     // The pages before one that does not come still count.
     if (!issues.size || endsLinearRead(err)) throw err;
@@ -365,7 +381,7 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
     groups.add(linearRow(issue, labels.named.map(l => l.name)), scopes, project ? 'linearProjects' : 'linearTeams');
   }
   const open = cameAll ? new Set([...issues.values()].filter(({ state }) => isOpen(rec(state).type)).map(({ id }) => id)) : undefined;
-  return { rows: groups.list(), unreadable, partial: fault !== undefined, fault, open };
+  return { rows: groups.list(), unreadable, partial: fault !== undefined, fault, restMs: sent * LINEAR_REQUEST_MS, open };
 }
 
 /** The row of an issue that was read with a browser sign-in. */
@@ -546,6 +562,7 @@ export async function readPlane(
 
   // Requests leave one at a time with a gap, and a rate limit is waited out as Plane asks, within the
   // read's budget for such waits.
+  let sent = 0;
   let waited = 0;
   let unanswered = 0;
   /** Set when the account changed under the read, or Plane stopped answering: every request still to come stops at once. */
@@ -556,6 +573,7 @@ export async function readPlane(
       for (let attempt = 0; ; attempt++) {
         if (halted) throw halted;
         if ((before || attempt) && paceMs > 0) await sleep(paceMs);
+        sent++;
         stopped();
         const timeout = AbortSignal.timeout(15_000);
         let res: Response;
@@ -886,5 +904,5 @@ export async function readPlane(
   if (!hasRead && (fault ?? refused)) throw fault ?? refused;
   // A server can refuse a key that no longer works in the same way. Then it does not give the list again either.
   if (refused) await list('projects', { short: () => lose(refused) });
-  return { rows: groups.list(), unreadable, partial: fault !== undefined, fault, projects: wholeProjects };
+  return { rows: groups.list(), unreadable, partial: fault !== undefined, fault, restMs: sent * PLANE_REQUEST_MS, projects: wholeProjects };
 }

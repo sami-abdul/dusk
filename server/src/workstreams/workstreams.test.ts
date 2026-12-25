@@ -7,9 +7,9 @@ import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { attachReviews, describePr, MERGE_STATE_MS, readGitHub, type GitHubPr, type OpenPulls } from './github.js';
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
-import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
+import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS, MOMENT_MS } from './service.js';
 import {
-  PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS,
+  LINEAR_RECENT_PAGES, PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS,
   readLinear as readLinearSource, readPlane as readPlaneSource,
   retryAfterMs, streamFor,
   type PlaneReadOptions, type TrackerConfig, type TrackerRead,
@@ -587,6 +587,35 @@ describe('a connected GitHub account', () => {
     expect(onPulls.mock.calls.at(-1)).toEqual([[]]);
   });
 
+  it('hands on a slow GitHub account once it answers, and tells on Disconnect while another tool stays', async () => {
+    vi.useFakeTimers({ now: Date.parse(timestamp) });
+    try {
+      const gate = Promise.withResolvers<Awaited<ReturnType<typeof answers>>>();
+      const onPulls = vi.fn<(open: OpenPulls[]) => void>();
+      const linearFetch: typeof fetch = async () => Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } });
+      const { get, reload, asked, access } = connected(() => gate.promise as never, {
+        ...besideTrackers, readKey: () => null, request: linearFetch, onPulls, runGh: async () => githubPages(),
+      });
+      access.linear = { authorization: 'made-up', generation: 1 } as never;
+      const first = get();
+      await vi.advanceTimersByTimeAsync(MOMENT_MS);
+      await first;
+      // Only the CLI answered before the wait ended; it must not mask the unread linked GitHub account in asked().
+      expect(onPulls.mock.calls.map(([batch]) => batch.map(({ by }) => by))).toEqual([['cli']]);
+      expect(asked().has('github')).toBe(false);
+      gate.resolve(await answers([found(1)])() as never);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onPulls.mock.calls.map(([batch]) => batch.map(({ by }) => by))).toEqual([['cli'], ['account']]);
+      expect(asked().get('github')).toEqual({ account: 'linked:1', hasAnswered: true });
+      // Disconnecting GitHub while Linear stays fresh still tells whoever tracks open pull requests.
+      access.github = null;
+      await reload();
+      expect(onPulls.mock.calls.at(-1)).toEqual([[]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives GitHub time to work out what can be merged, and keeps what it said last', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -904,7 +933,7 @@ describe('Linear reads that used to stop short', () => {
       return Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'c' + calls } } } });
     };
     await expect(readLinear(config, readKey(), endless)).rejects.toThrow('Linear pagination exceeded the page limit');
-    expect(calls).toBe(PAGE_LIMIT);
+    expect(calls).toBe(LINEAR_RECENT_PAGES + PAGE_LIMIT);
   });
 });
 
@@ -1391,7 +1420,7 @@ describe('Workstreams after a failed read', () => {
     expect(service.asked().get('linear')).toEqual({ account: 'linked:3', hasAnswered: true });
     generation = 4;
     expect(service.held()).toMatchObject({ configured: ['linear'], workstreams: [], syncedAt: null });
-    expect(service.asked().size).toBe(0);
+    expect([...service.asked().keys()]).toEqual(['github']);
     // A read that gives up because the account keeps changing took that list away too.
     request.mockImplementation(async (url, init) => {
       generation++;
@@ -1432,7 +1461,7 @@ describe('Workstreams after a failed read', () => {
       : new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
     // Plane asks for a minute every time, so the read spends its whole wait budget and gives up.
     const { get } = createTrackerWorkstreamsService({
-      config, readKey, request, runGh: async () => noPrs(), plane: { ...quick, sleep: async () => undefined },
+      config, readKey, request, runGh: async () => noPrs(), plane: { ...quick, sleep: async () => undefined }, now: () => Date.parse(timestamp),
       warn: () => undefined, retrySoon,
     });
     const snapshot = await get();
