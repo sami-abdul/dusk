@@ -2256,7 +2256,7 @@ async function main() {
       const wants = (name, words, reason) => {
         const [threadId, requestId, itemId] = [`thread-e2e-${name}`, `request-${name}`, `item-${name}`];
         asked.set(threadId, {
-          requestId, mark, kind: 'command', title: null, words, reason, app: null, hooks: null, despite: null, folder: '/work/shop',
+          requestId, mark, kind: 'command', title: null, called: null, tool: null, words, fields: [], change: null, reason, app: null, hooks: null, despite: null, folder: '/work/shop',
           choices: ['accept', 'acceptForSession', 'decline'].map((decision) => ({ decision, label: null, warning: null })), takesReason: true,
         });
         return synthetic.store.upsertCard({

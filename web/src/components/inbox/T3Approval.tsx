@@ -58,7 +58,7 @@ interface Saying {
 
 /** All that the agent and its T3 say of an approval, one after the other, each under the name of what it is. */
 function sayingsOf(approval: Approval, machine: string | undefined): Saying[] {
-  const { app, title, called, tool, kind, words, fields, change, hooks, folder, reason, choices } = approval;
+  const { app, title, called = null, tool = null, kind, words, fields = [], change = null, hooks, folder, reason, choices } = approval;
   const actionLabel = tool ? 'Input' : kind === 'file-change' && words.includes('\n') ? 'Files' : WORDS[kind];
   const fileOmittedNote = change?.omitted
     ? `T3 does not say what changes in ${words.includes('\n') ? 'these files' : 'this file'}.`
