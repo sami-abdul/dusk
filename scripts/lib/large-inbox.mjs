@@ -260,18 +260,20 @@ const HISTORY_SCHEMA = `
   CREATE INDEX idx_orch_events_stream_sequence ON orchestration_events(aggregate_kind, stream_id, sequence);
   CREATE INDEX idx_orchestration_events_agent_stream_sequence ON orchestration_events(stream_id, sequence)
     WHERE application_event_version = 2 AND aggregate_kind = 'thread';
+  CREATE TABLE orchestration_v2_projection_metadata (projection_name TEXT PRIMARY KEY, schema_version INTEGER NOT NULL,
+    last_sequence INTEGER NOT NULL, updated_at TEXT NOT NULL);
   CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY NOT NULL, created_at TEXT NOT NULL DEFAULT current_timestamp, name TEXT NOT NULL);
   INSERT INTO effect_sql_migrations (migration_id, name) VALUES (179, 'ContextHandoffWindowIndex');
   CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, scripts_json TEXT NOT NULL,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, default_model_selection_json TEXT, archived_at TEXT);
 `;
 
-/** Notes a change of a thread in T3's log of events, as T3 does for everything it writes. */
+/** Notes a change of a thread in T3's log of events, as T3 does for everything it writes: with the row as it is now. */
 function eventLog(db) {
   const note = db.prepare(`INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
     actor_kind, payload_json, metadata_json, application_event_version) VALUES (?, 'thread', ?, 1 + COALESCE((SELECT MAX(stream_version)
-    FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ?), 0), ?, ?, 'provider', '{}', '{}', 2)`);
-  return (threadId, type, at) => note.run(randomUUID(), threadId, threadId, type, at);
+    FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ?), 0), ?, ?, 'provider', ?, '{}', 2)`);
+  return (threadId, type, at, row = {}) => note.run(randomUUID(), threadId, threadId, type, at, JSON.stringify(row));
 }
 
 /**
@@ -329,7 +331,7 @@ export function writeHistoryDatabase(file, inbox, now, size = LARGE, template = 
       item.run(idOf('item', m.id), t.id, m.runId, ordinal + (i % 2 === 0 ? 1 : 2 + steps), m.role === 'user' ? 'user_message' : 'assistant_message',
         streaming ? 'running' : 'completed', m.updatedAt,
         JSON.stringify({ messageId: m.id, runId: m.runId, text: m.text, inputIntent: 'turn_start', startedAt: m.createdAt, completedAt: m.updatedAt }));
-      event(t.id, 'message.updated', m.updatedAt);
+      event(t.id, 'message.updated', m.updatedAt, { id: m.id });
       if (i % 2 === 1) ordinal += steps + 3;
     });
   }
@@ -346,7 +348,7 @@ export function historyWriter(file, inbox) {
   const running = inbox.threads.filter((t) => t.state === 'running');
   const touch = db.prepare('UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?');
   const item = db.prepare(`INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status,
-    updated_at, payload_json) VALUES (?, ?, ?, ?, 'command_execution', 'completed', ?, ?)`);
+    updated_at, payload_json) VALUES (?, ?, ?, ?, ?, 'completed', ?, ?)`);
   const last = db.prepare(`SELECT rowid AS row, * FROM orchestration_v2_projection_messages WHERE thread_id = ? AND role = 'assistant'
     ORDER BY created_at DESC LIMIT 1`);
   const text = db.prepare('UPDATE orchestration_v2_projection_messages SET payload_json = ?, updated_at = ? WHERE rowid = ?');
@@ -355,6 +357,11 @@ export function historyWriter(file, inbox) {
   const event = eventLog(db);
   let ordinal = 1_000_000;
   let said = 0;
+  const addStep = (threadId, runId, at, step) => {
+    const row = { id: idOf('item', `${step.type}/${ordinal}/${at}`), ...step };
+    item.run(row.id, threadId, runId, ordinal++, row.type, at, JSON.stringify(row));
+    event(threadId, 'turn-item.updated', at, row);
+  };
   return {
     /** One step of each running thread: a tool call and a few more words. Nothing an ask depends on. */
     step() {
@@ -365,10 +372,9 @@ export function historyWriter(file, inbox) {
         const payload = JSON.parse(row.payload_json);
         payload.text = (payload.text + ' More words arrive.').slice(-6000);
         text.run(JSON.stringify(payload), at, row.row);
-        item.run(randomUUID(), t.id, row.run_id, ordinal++, at, JSON.stringify({ command: 'pnpm test', output: 'ok' }));
         touch.run(at, t.id);
-        event(t.id, 'message.updated', at);
-        event(t.id, 'turn-item.updated', at);
+        event(t.id, 'message.updated', at, { ...payload, id: row.message_id });
+        addStep(t.id, row.run_id, at, { type: 'command_execution', command: 'pnpm test', output: 'ok' });
       }
       db.exec('COMMIT');
     },
@@ -376,10 +382,11 @@ export function historyWriter(file, inbox) {
     finish(kind = 'done', t = inbox.threads[LARGE.running + LARGE.asks + (said % 40)]) {
       const at = iso(Date.now());
       said++;
-      say.run(idOf('message', `finish/${said}/${at}`), t.id, null, at, at,
-        JSON.stringify({ text: prose(random(said), 400) + closing(random(said), kind), createdBy: 'agent', streaming: false }));
+      const message = { id: idOf('message', `finish/${said}/${at}`), text: prose(random(said), 400) + closing(random(said), kind), createdBy: 'agent', streaming: false };
+      say.run(message.id, t.id, null, at, at, JSON.stringify(message));
       touch.run(at, t.id);
-      event(t.id, 'message.updated', at);
+      event(t.id, 'message.updated', at, message);
+      addStep(t.id, null, at, { type: 'assistant_message', messageId: message.id, startedAt: at, completedAt: at });
       return t;
     },
     close: () => db.close(),

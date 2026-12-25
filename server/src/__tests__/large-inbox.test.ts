@@ -222,19 +222,22 @@ describe('the work a large inbox takes', () => {
     });
   });
 
-  it('reads the messages of the one thread that changed, and of no other', async () => {
-    const reads = vi.mocked(history.runReader).mock.calls;
-    const from = reads.length;
-    const changed = inbox.threads.find(({ state }: { state: string }) => state === 'waiting');
+  it('stays small for a pass that finds agents at work and one of them done, and reads no thread again', async () => {
+    const { calls } = vi.mocked(history.runReader).mock;
+    const from = calls.length;
+    const done = inbox.threads.find(({ state }: { state: string }) => state === 'waiting');
+    const waits = () => server.store.listCards('open').some(({ threadId }) => threadId === done.id);
+    expect(waits()).toBe(true);
     const writer = historyWriter(path.join(dir, 'statev2.sqlite'), inbox);
-    writer.finish('done', changed);
+    writer.step();
+    writer.finish('done', done);
     writer.close();
-    const { historyReads } = await quietPass();
-    const messages = reads.slice(from).map(([, args]) => args.at(-1)!).filter((query) => query.includes('WITH ranked AS'));
-    expect(messages).toHaveLength(1);
-    expect(inbox.threads.filter(({ id }: { id: string }) => messages[0].includes(id)).map(({ id }: { id: string }) => id)).toEqual([changed.id]);
-    // Whether T3 changed, the list with all that goes with it, the messages, and their steps and runs.
-    expect(historyReads).toBeLessThanOrEqual(4);
+    // Whether T3 changed, and the list of threads with all that goes with it.
+    expectWithin('A pass while agents work', await quietPass(), {
+      historyReads: 2, statements: 700, rowsRead: 5300, rowsWritten: 100, lettersParsed: 900_000, filesRead: 45, statesBuilt: 0,
+    });
+    expect(calls.slice(from).filter(([, args]) => args.at(-1)!.includes('WITH ranked AS'))).toEqual([]);
+    expect(waits()).toBe(false);
   });
 });
 

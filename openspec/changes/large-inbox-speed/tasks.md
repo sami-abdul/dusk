@@ -13,6 +13,7 @@
 - [x] 2.6 T3 itself says when to read an open conversation again
 - [x] 2.7 T3 itself says when to look for asks
 - [x] 2.8 A start of the history reader that ran out of time is followed by two smaller ones, not by one for each question
+- [x] 2.9 Of a thread T3 wrote to, only what T3 wrote is read, not the whole thread
 - [x] 2.10 What was known a moment ago is not asked again
 
 ## 3. Small updates
