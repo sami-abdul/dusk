@@ -348,6 +348,7 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
       const area = nameKey(partsOf(title).area ?? '');
       return Boolean(area && !ownerNames.some((name) => isOneOwner(name, area.split(' '))) && matchesGroup(area));
     })) return true;
+    if (facts.ownWorkspaces && open.some(({ title }) => allGroups.byPattern(title) === group)) return true;
     if (rests.includes(group)) return false;
     const target = groupByKey.get(group);
     return Boolean(facts.ownWorkspaces && target?.configured);

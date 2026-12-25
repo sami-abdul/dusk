@@ -170,11 +170,18 @@ export class Owners {
     const own = [...threads].flatMap((ref) => this.work.threads.get(ref) ?? []).filter((thread) => thread.own && !thread.settled);
     const owner = only([...[...places].flatMap(({ id }) => surely(id)), ...own.flatMap((thread) => {
       const at = this.placesOf(thread).flat().flatMap(surely);
-      // A word before one title alone is nobody else where the thread works for somebody.
-      const labels = labelsOf(thread).flatMap((text) => this.labels.get(nameKey(text)) ?? []).filter(({ accounts, isOnce }) => accounts.length || !isOnce || !at.length);
-      return labels.length ? labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')])) : at;
+      // A word before one title alone is nobody else where the thread works for somebody, and a kind of work or unrelated T3 group is no owner.
+      const labels = labelsOf(thread).flatMap((text) => this.labels.get(nameKey(text)) ?? [])
+        .filter((label) => this.labelOwners(label).length && (label.accounts.length || !label.isOnce || !at.length));
+      return labels.length ? labels.flatMap((label) => this.labelOwners(label)) : at;
     })]);
     return owner === NOBODY ? null : owner ?? null;
+  }
+
+  /** The owners that a label establishes. A kind of work or T3-group-only label counts only for accounts whose name it matches. */
+  private labelOwners({ means, words, accounts }: Label): readonly string[] {
+    if (means !== null) return accounts.length ? accounts : [words.join(' ')];
+    return accounts.filter((one) => isOneOwner(words, keyWords(one)));
   }
 
   /** The external account of a repository ID, even if that repository is no longer in `work.places`. */
@@ -216,15 +223,16 @@ export class Owners {
       if (solo && inherited) return [solo, inherited];
       if (inherited) return [inherited];
       const over = [...place.over, partsOf(place.name).area ?? ''].map(keyWords).filter(({ length }) => length);
-      const labels = [...this.labels.values()].filter(({ isOnce, accounts, words }) => (!isOnce || accounts.length > 0) && over.some((name) => isOneOwner(words, name)));
-      return labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')]));
+      const labels = [...this.labels.values()].filter((label) => (!label.isOnce || label.accounts.length > 0) && over.some((name) => isOneOwner(label.words, name)));
+      return labels.flatMap((label) => this.labelOwners(label));
     };
     const all: string[] = [];
     for (const { id } of list) all.push(...positiveAt(id));
     for (const thread of own) {
       const at = this.placesOf(thread).flat().flatMap(positiveAt);
-      const labels = labelsOf(thread).flatMap((text) => this.labels.get(nameKey(text)) ?? []).filter(({ accounts, isOnce }) => accounts.length || !isOnce || !at.length);
-      all.push(...at, ...labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')])));
+      const labels = labelsOf(thread).flatMap((text) => this.labels.get(nameKey(text)) ?? [])
+        .filter((label) => this.labelOwners(label).length && (label.accounts.length || !label.isOnce || !at.length));
+      all.push(...at, ...labels.flatMap((label) => this.labelOwners(label)));
     }
     return only(all) ?? null;
   }

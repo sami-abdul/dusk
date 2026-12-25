@@ -647,6 +647,79 @@ describe('a second look', () => {
     const afterIsoLeave = await askPlan(withVault, () => null, { last: isoLeaveRes.last, hidden: new Set(['secret', isoClinics]), ask: silent });
     expect(afterIsoLeave.list.Secret).toEqual(['Vault']);
     expect(afterIsoLeave.list.Clinics).toEqual(['Booking', 'Wiki']);
+
+    // 6. A kind-of-work prefix ("Launch:") never pulls a private thread into a hidden client group.
+    const launchBase = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('w', 'wiki', 'fl-care/wiki'), project('x', 'lamps', 'danareyes/lamps'),
+      ], [
+        thread('a', 'Launch: Booking', { made: 20 }), thread('b', 'Launch: Billing', { made: 20 }), thread('w', 'Wiki', { made: 20 }), thread('x', 'Lamps', { made: 20, pinned: true }),
+      ])],
+    });
+    const { result: launchRes } = await askPlan(launchBase, (ids) => but(ids, ['Billing', 'Booking', 'Wiki'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const launchClinics = launchRes.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const [launchMac] = launchBase.machines;
+    const withGardenLaunch = {
+      ...launchBase,
+      machines: [{ ...launchMac, projects: [...launchMac.projects, project('misc', 'projects')], threads: [...launchMac.threads, thread('misc', 'Launch: Garden site', { made: 2 })] }],
+    };
+    const afterGardenLaunch = await askPlan(withGardenLaunch, () => null, { last: launchRes.last, hidden: new Set([launchClinics]) });
+    expect(afterGardenLaunch.list.Clinics).toEqual(['Billing', 'Booking', 'Wiki']);
+    expect(afterGardenLaunch.list.Personal).toEqual(['Garden site', 'Lamps']);
+
+    // 7. An unowned loose thread filed in visible T3 group "Rollout" stays visible when the group's only row moves into hidden "Retail".
+    const rolloutBase = facts({
+      machines: [machine('Studio', [
+        project('b', 'core', 'boiler-shop/core'), project('x', 'lamps', 'danareyes/lamps'), project('misc', 'projects'),
+      ], [
+        thread('b', 'Core', { made: 20, pulls: [['boiler-shop/core', 1, 'BS-1 one'], ['boiler-shop/core', 2, 'BS-2 two'], ['boiler-shop/core', 3, 'BS-3 three']] }),
+        thread('x', 'Lamps', { made: 20, pinned: true }),
+      ])],
+      board: [
+        row('linear:linearProjects', 'Core', null, [['BS-1', 'One'], ['BS-2', 'Two'], ['BS-3', 'Three']]),
+        row('linear:linearProjects', 'Gamma', 'Migration', [['BS-4', 'Four']]),
+      ],
+    });
+    const { result: rolloutRes } = await askPlan(rolloutBase, (ids) => but(ids, ['Core', 'Gamma'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Retail' }]));
+    const retailRollout = rolloutRes.last!.groups.find(({ name }) => name === 'Retail')!.key;
+    const [rolloutMac] = rolloutBase.machines;
+    const withRollout = {
+      ...rolloutBase,
+      machines: [{ ...rolloutMac, threads: [...rolloutMac.threads, thread('misc', 'Why is this slow?', { id: 'rollout-loose', made: 1, group: 'Rollout' })] }],
+      board: [...rolloutBase.board, row('linear:linearProjects', 'Delta', 'Rollout', [['BS-5', 'Five']])],
+    };
+    const afterRollout = await askPlan(withRollout, () => null, { last: rolloutRes.last, hidden: new Set([retailRollout]) });
+    expect(afterRollout.list.Retail).toEqual(['Core', 'Delta', 'Gamma']);
+    expect(afterRollout.sorted.groups.find(({ key }) => key === retailRollout)!.threads).toEqual([]);
+    expect(afterRollout.sorted.groups.find(({ name }) => name === 'Rollout')!.threads).toEqual(['Studio:rollout-loose']);
+
+    // 8. A settings-file threadTitlePatterns match for Personal ("family") counts as filing and stays in Personal, while an unmatching thread goes to hidden Clinics.
+    const patBase = facts({
+      ownWorkspaces: true,
+      workspaces: [workspace('home', 'Personal', { threadTitlePatterns: ['family'], fallback: true })],
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'wiki', 'fl-care/wiki'), project('e', 'fl-care', 'fl-care/fl-care'),
+      ], [
+        thread('a', 'Booking', { made: 20 }), thread('b', 'Wiki', { made: 20 }),
+      ])],
+    });
+    const { result: patRes } = await askPlan(patBase, (ids) => but(ids, ['Booking', 'Wiki'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const patClinics = patRes.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const [patMac] = patBase.machines;
+    const withFamily = {
+      ...patBase,
+      machines: [{
+        ...patMac,
+        threads: [
+          ...patMac.threads,
+          thread('a', 'Why is the family tax so late?', { id: 'family-loose', made: 1 }),
+          thread('e', 'Why is it so slow?', { id: 'work-loose', made: 1 }),
+        ],
+      }],
+    };
+    const afterFamily = await askPlan(withFamily, () => null, { last: patRes.last, hidden: new Set([patClinics]) });
+    expect(afterFamily.sorted.groups.find(({ key }) => key === 'home')!.threads).toEqual(['Studio:family-loose']);
+    expect(afterFamily.sorted.groups.find(({ key }) => key === patClinics)!.threads).toEqual(['Studio:work-loose']);
   });
 
   it('never hides a row joined to a hidden client when another client is known in it too', async () => {

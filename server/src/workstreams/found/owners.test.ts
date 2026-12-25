@@ -158,7 +158,8 @@ describe('the one owner of a row', () => {
     expect(owners.ownerOf(at('fabrikam-labs/api', 'boiler-shop/api'))).toBeNull();
     // Linear holds the work for several, and nobody says whose the "Rocket" is.
     expect(owners.ownerOf(at('boiler-shop/api', 'Rocket'))).toBeNull();
-    expect(owners.ownerOf(by('Launch: Security'))).toBe('launch');
+    // "Launch" is a kind of work, not an owner.
+    expect(owners.ownerOf(by('Launch: Security'))).toBeNull();
     expect(owners.namesOf('fabrikam-labs')).toEqual(['Fabrikam', 'fabrikam-labs']);
   });
 
@@ -283,5 +284,29 @@ describe('two owners', () => {
     ]));
     expect(ownProject.owners.positiveOwnerOf(ownProject.at('Garden'))).toBeNull();
     expect(ownProject.owners.positiveOwnerOf(ownProject.at('App'))).toBe('northwind');
+    // A kind-of-work prefix ("Launch:") or T3 group ("Rollout") does not prove a client, even when most threads using it are that client's.
+    const kind = know(facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('w', 'wiki', 'fl-care/wiki'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Launch: Booking', { made: 20 }),
+        thread('b', 'Launch: Billing', { made: 20 }),
+        thread('w', 'Wiki', { made: 20 }),
+        thread('misc', 'Launch: Garden site', { made: 2 }),
+        thread('a', 'Deploy app', { made: 20, group: 'Rollout' }),
+        thread('b', 'Deploy billing', { made: 20, group: 'Rollout' }),
+        thread('misc', 'Garden rollout', { made: 2, group: 'Rollout' }),
+        thread('misc', 'Fl care notes', { made: 2, group: 'Fl care' }),
+      ])],
+    }));
+    expect(kind.owners.ownerOf(kind.by('Launch: Garden site'))).toBeNull();
+    expect(kind.owners.positiveOwnerOf(kind.by('Launch: Garden site'))).toBeNull();
+    expect(kind.owners.ownerOf(kind.by('Launch: Booking'))).toBe('fl-care');
+    expect(kind.owners.positiveOwnerOf(kind.by('Launch: Booking'))).toBe('fl-care');
+    expect(kind.owners.ownerOf(kind.by('Garden rollout'))).toBeNull();
+    expect(kind.owners.positiveOwnerOf(kind.by('Garden rollout'))).toBeNull();
+    // A T3 group called after the account itself still counts for that account.
+    expect(kind.owners.ownerOf(kind.by('Fl care notes'))).toBe('fl-care');
+    expect(kind.owners.positiveOwnerOf(kind.by('Fl care notes'))).toBe('fl-care');
   });
 });

@@ -1192,16 +1192,25 @@ class Sorter {
       // Whose the place is, is a guess. When all work there is in one group, the thread is too.
       const isSaid = SAID.has(by) || (by === 'pattern' && !this.facts.ownWorkspaces) || this.isNamed(place);
       const [worked, another] = isSaid ? [] : new Set(groupsAt.get(place ?? '')?.map(({ key }) => key));
-      const keepWorked = () => {
-        if (worked === rest) return false;
+      const resolveWorked = () => {
+        if (worked === rest) return homeOf(ref) ?? rest;
         const target = this.groups.all.get(worked!);
-        if (this.owners.accountOf(place ?? '') || target?.configured || target?.made) return true;
-        const owner = this.owners.positiveOwnerOf({ threads: [ref], places: [] });
-        return owner !== null && (inGroup.get(worked!) ?? []).some(({ piece }) => this.owners.positiveOwnerOf(piece) === owner);
+        if (this.owners.accountOf(place ?? '')) return worked!;
+        const its = { threads: [ref], places: [] };
+        const owner = this.owners.positiveOwnerOf(its);
+        const inWorked = inGroup.get(worked!) ?? [];
+        if (owner !== null && inWorked.some(({ piece }) => this.owners.positiveOwnerOf(piece) === owner)) return worked!;
+        const isOthersOnly = inWorked.length > 0 && inWorked.every(({ piece }) => this.owners.areTwo(its, piece));
+        const isNamedForOther = isOthersOnly && (Boolean(target?.configured) || inWorked.some(({ piece }) => {
+          const other = this.owners.positiveOwnerOf(piece);
+          return other !== null && this.owners.namesOf(other).some((name) => isOneOwner(keyWords(name), target!.words));
+        }));
+        if (target?.configured || target?.made) return isNamedForOther ? homeOf(ref) ?? worked! : worked!;
+        const isOther = (groupsAt.get(place ?? '') ?? []).some(({ piece }) => this.owners.areTwo(its, piece));
+        return homeOf(ref) ?? (isOther ? rest : worked!);
       };
-      const isOther = () => (groupsAt.get(place ?? '') ?? []).some(({ piece }) => this.owners.areTwo({ threads: [ref], places: [] }, piece));
       // What stands with the rest, or in an unowned folder's group of another client, says nothing against a thread's own client.
-      const key = worked && !another ? (keepWorked() ? worked : homeOf(ref) ?? (isOther() ? rest : worked))
+      const key = worked && !another ? resolveWorked()
         : known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : homeOf(ref) ?? rest);
       if (!placed.has(ref) && !this.heads.get(key)?.includes(ref)) this.heads.set(key, [...(this.heads.get(key) ?? []), ref]);
     }

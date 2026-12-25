@@ -805,11 +805,12 @@ export class Answering {
     const workstreams = [...all].sort((a, b) => a.at - b.at).map(({ stream }) => stream);
     const { groups, homes } = this.sorted;
 
-    // Where all of a group went to one other, what lies loose in it goes along, but not from one client to another.
+    // Where all of a group went to one other, what lies loose in it goes along, but not from one client to another or into a hidden group from a visible one.
     const holds = new Set(workstreams.map(({ group }) => group));
     const goesTo = new Map(groups.filter(({ key }) => !holds.has(key) && !this.fixed.has(key)).flatMap(({ key }) => {
       const to = new Set(all.filter(({ rows }) => rows.some(({ group }) => group === key)).map(({ stream }) => stream.group));
-      return to.size === 1 && !(this.clients.has(key) && this.clients.has([...to][0])) ? [[key, [...to][0]]] : [];
+      const [onlyTo] = to;
+      return to.size === 1 && !(this.clients.has(key) && this.clients.has(onlyTo)) && !(!this.hidden.has(key) && this.hidden.has(onlyTo)) ? [[key, onlyTo]] : [];
     }));
     const at = new Map<string, string[]>();
     for (const { places, group } of workstreams) for (const { id } of places) at.set(id, [...(at.get(id) ?? []), group]);

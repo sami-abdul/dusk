@@ -896,6 +896,42 @@ describe('groups', () => {
     expect(outMade.groups.some(({ name }) => name === 'Fabrikam')).toBe(true);
     expect(outMade.groups.find(({ name }) => name === 'Agency')!.threads).toEqual(['Studio:fab-loose']);
     expect(outMade.groups.find(({ name }) => name === 'Fabrikam')!.threads).toEqual([]);
+
+    // When the folder holds only Contoso's row in settings group "Contoso" and Fabrikam has its own group, Fabrikam's loose thread goes to Fabrikam.
+    const otherClientSettings = facts({
+      ownWorkspaces: true,
+      workspaces: [
+        workspace('contoso', 'Contoso', { githubOrgs: ['contoso'], threadTitlePatterns: ['^menu'] }),
+        workspace('fabrikam', 'Fabrikam', { githubOrgs: ['fabrikam-labs'] }),
+        workspace('home', 'Personal', { fallback: true }),
+      ],
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Booking', { made: 20 }),
+        thread('c', 'Shop', { made: 20 }),
+        thread('misc', 'Menu', { made: 20, pulls: [['contoso/shop', 1, 'Menu layout']] }),
+        thread('misc', 'Why is this slow?', { id: 'fab-loose', made: 1, pulls: [['fabrikam-labs/app', 1, 'Speed up']] }),
+      ])],
+    });
+    const outOther = sortByRules(otherClientSettings);
+    expect(outOther.groups.find(({ name }) => name === 'Fabrikam')!.threads).toEqual(['Studio:fab-loose']);
+    expect(outOther.groups.find(({ name }) => name === 'Contoso')!.threads).toEqual([]);
+  });
+
+  it('keeps a private kind-of-work thread in Personal even when most threads with that prefix belong to a client', () => {
+    const given = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'billing', 'fl-care/billing'), project('w', 'wiki', 'fl-care/wiki'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Launch: Booking', { made: 20 }),
+        thread('b', 'Launch: Billing', { made: 20 }),
+        thread('w', 'Wiki', { made: 20 }),
+        thread('misc', 'Launch: Garden site', { made: 2 }),
+      ])],
+    });
+    expect(list(given)).toEqual({ 'Fl care': ['Billing', 'Booking', 'Wiki'], Personal: ['Garden site'] });
+    expect(list({ ...given, hidden: new Set(['found:fl-care']) })).toEqual({ 'Fl care': ['Billing', 'Booking', 'Wiki'], Personal: ['Garden site'] });
   });
 
   it('never duplicate Website 2 or produce Website 2 2 when a numbered row ranks first', () => {
