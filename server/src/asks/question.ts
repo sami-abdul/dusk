@@ -15,7 +15,7 @@ export const QUESTION_VERSION = 5;
 export interface ThreadMessage { id: string; by: 'agent' | 'person' | 'other'; text: string; at: string | null }
 
 /** How much of a thread goes to the plan. The newest messages come first, and the longest are cut in the middle. */
-const MOST = { messages: 12, characters: 16_000, asked: 9_000, agent: 6_000, other: 1_500, least: 200, guess: 200, guesses: 60 };
+export const MOST = { messages: 12, characters: 16_000, asked: 9_000, agent: 6_000, other: 1_500, least: 200, guess: 200, guesses: 60 };
 
 const URGENCIES = ['now', 'today', 'normal', 'low'] as const;
 const WHAT = Object.keys(BROUGHT_NAMES) as [BroughtKind, ...BroughtKind[]];

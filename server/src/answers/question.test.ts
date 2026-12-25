@@ -74,9 +74,9 @@ describe('The question', () => {
     expect(question.asked).toMatch(/^….*the end$/s);
   });
 
-  it('counts by itself where two items have one number', () => {
-    const items = itemsOf({ items: [item('A', '', { itemNumber: 1 }), item('B', '', { itemNumber: 1 })], summary: '', recommendedDefault: null });
-    expect(items.map(({ number }) => number)).toEqual([1, 2]);
+  it('counts on by itself where two items have one number', () => {
+    const numbers = (...given: number[]) => itemsOf({ items: given.map((itemNumber) => item(`Number ${itemNumber}`, '', { itemNumber })), summary: '', recommendedDefault: null }).map(({ number }) => number);
+    expect([numbers(1, 1), numbers(2, 2, 3), numbers(4, 7)]).toEqual([[2, 3], [4, 5, 3], [4, 7]]);
   });
 
   it('is one item for an ask without a list', () => {

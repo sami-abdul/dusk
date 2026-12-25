@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { NeedsOperatorItem, PageAlert } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
+import { AskReader } from '../asks/reader.js';
+import { parseClosingBlock } from '../collectors/t3.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { THIS_COMPUTER } from '../own-devices.js';
@@ -11,6 +13,7 @@ import { setPersonTimeZone } from '../person-time.js';
 import { hashDecisionItem } from '../services/decisions.js';
 import { pushKey, PushService } from '../services/push.js';
 import type { InboxCard, QuietHoursConfig, RuntimeConfig } from '../types.js';
+import { askPlan, conversation, item } from './fixtures/asks.js';
 
 const LAPTOP = 'https://fcm.googleapis.com/fcm/send/laptop';
 const NEVER: QuietHoursConfig = { enabled: false, start: '22:00', end: '08:00', timezone: 'UTC' };
@@ -285,6 +288,60 @@ describe('an ask for a later day', () => {
     const needed = { 0: { ...on(TUESDAY), itemHash: hashDecisionItem(itemOf(null)), deadlinePkt: null, deadlineAt: null } };
     store.updateCardMetadata('a', { ...metadata, askRead: { askMessageId, at: FRIDAY, by: 'Plan', needsYou: true, needed } });
     expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['Ask a: Needed today. Pick a date']]);
+  });
+
+  it('alerts on the day on which an agent that goes on acts by itself, though the plan missed that line', async () => {
+    const body = 'RUNNING\nNeeds operator: May I pay back the 240 EUR?\nDefault: I pay it back on Monday.';
+    const { items } = parseClosingBlock(body, FRIDAY)!;
+    const filed = { threadId: 'shop', threadTitle: 'The shop', sourceRef: 't3:shop', askMessageId: 'message-0', body, items, summary: items[0].ask, metadata: { closingState: 'RUNNING' }, dueAt: items[0].deadlineAt, defaultDeadlinePkt: items[0].deadlinePkt };
+    const { card } = ask('a', [], filed);
+    const plan = askPlan();
+    const reader = new AskReader({
+      store, canRead: () => true, mayRead: () => () => true, read: plan.readAsk, conversation: async () => ({ messages: conversation(body), isRunning: false, at: FRIDAY }), activity: () => new Map([['shop', { isRunning: false, at: FRIDAY }]]),
+      isBusy: () => false, isForOther: () => false, answers: { hasRead: () => false, isPutOff: () => false, keptBy: () => undefined, readFor: () => [], tookBack: () => false }, changed: () => {}, lookMs: 0,
+    });
+    reader.noticed();
+    await vi.waitFor(() => expect(plan.asked).toHaveLength(1));
+    plan.says((at) => [item(at('May I pay'), { guesses: [1], ask: 'Pay the 240 EUR back?' })]);
+    await vi.waitFor(() => expect(store.getCardById(card.id)!.metadata.askReading).toBeDefined());
+    reader.close();
+    expect(store.getCardById(card.id)).toMatchObject({ dueAt: '2026-12-28T18:00:00.000Z', defaultDeadlinePkt: 'Monday' });
+    expect([await look(), await look('2026-12-28T09:00:00Z')]).toEqual([[], ['The shop: May I pay back the 240 EUR?: Needed today. May I pay back the 240 EUR?']]);
+  });
+
+  describe('that a plan took apart', () => {
+    /** The item of the rules stands for its first part, and only the plan has the second one. */
+    const takeApart = (first: Needed | null, second: Needed | null, more: Record<string, unknown> = {}) => {
+      ask('a', [null]);
+      const { askMessageId, metadata } = store.getCardById('a')!;
+      const read = { askMessageId, at: FRIDAY, by: 'Plan' };
+      const grant = { ...itemOf(null, { ask: 'File the grant' }), mark: 'grant', after: 0, reading: { quote: 'File the grant' } };
+      const needed = Object.fromEntries([first, second].flatMap((day, index) =>
+        (day ? [[index, { ...day, itemHash: index ? grant.mark : hashDecisionItem(itemOf(null)), deadlinePkt: null, deadlineAt: null }]] : [])));
+      store.updateCardMetadata('a', { ...metadata, ...more, askRead: { ...read, needsYou: true, needed }, askReading: { ...read, id: 'one', title: '', items: {}, more: [{ item: grant, words: {} }] } });
+    };
+
+    it('alerts on the day of the part that comes first, and on that of the other one once only that is left', async () => {
+      takeApart(on('2026-12-31'), on(TUESDAY));
+      expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['Ask a: Needed today. Pick a date']]);
+      const { askMessageId, metadata } = store.getCardById('a')!;
+      const answered = { choice: 'override', text: 'Filed', answeredAt: `${TUESDAY}T10:00:00.000Z`, itemHash: 'grant' };
+      store.updateCardMetadata('a', { ...metadata, answeredDecisions: { askMessageId, items: { 1: answered } } });
+      expect([await look('2026-12-30T09:00:00Z'), await look('2026-12-31T09:00:00Z')]).toEqual([[], ['Pick a date: Needed today. Pick a date']]);
+    });
+
+    it('alerts as it comes while one part waits now', async () => {
+      takeApart(on(TUESDAY), null);
+      expect(await look()).toEqual(['Ask a: Pick a date']);
+    });
+
+    it('alerts on the day to which the person moved what is left of it', async () => {
+      const at = new Date(FRIDAY).toISOString();
+      const answered = { choice: 'override', text: 'Friday', answeredAt: at, itemHash: hashDecisionItem(itemOf(null)) };
+      const moved = { ...on(TUESDAY, null, 'from'), saidBy: 'person', movedAt: at, itemHash: 'grant' };
+      takeApart(null, null, { answeredDecisions: { askMessageId: 'message-a', items: { 0: answered }, moved: { 1: moved } } });
+      expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['File the grant: Needed today. File the grant']]);
+    });
   });
 
   it('is one alert with the others of its morning, which names them, and the one for a time of its own comes then', async () => {

@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hasQuestionMark } from '@dusk/shared/comms-people';
 import { getActionableHealthSummary } from '@dusk/shared/sorting';
-import { FULL_DISK_ACCESS_SETTINGS_URL, type FullDiskAccessHelp, whatsappMacConversationKey } from '@dusk/shared/whatsapp';
+import { FULL_DISK_ACCESS_SETTINGS_URL, type FullDiskAccessHelp, WHATSAPP_MAC_KEY_PREFIX, whatsappMacConversationKey } from '@dusk/shared/whatsapp';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
 import {
   MAX_REACTIONS_PER_MESSAGE,
@@ -693,5 +693,38 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     fs.utimesSync(paths.dbPath, later, later);
     for (const item of (await mac.collect(NOW)).items) store.upsertCommsItem(item);
     expect(store.getCommsById(older.id)).toMatchObject({ state: 'waiting', waitReason: 'operator_reacted' });
+  });
+
+  it('orders waiting chats ahead of older reacted chats in listWhatsAppReactionWatch', () => {
+    const before = '2026-12-20T00:00:00.000Z';
+    const reactedAt = '2026-12-19T12:00:00.000Z';
+    const waitingAt = '2026-12-10T12:00:00.000Z';
+    // 35 newer already-reacted chats would crowd out an older waiting chat if ordered by updated_at alone.
+    for (let i = 0; i < 35; i += 1) {
+      const chatId = `1555002${1000 + i}@s.whatsapp.net`;
+      store.upsertCommsItem({
+        id: `reacted-${i}`, workspace: 'studio', channel: 'WhatsApp', direction: 'inbound',
+        state: 'waiting', waitReason: 'operator_reacted', contact: `Reacted ${i}`, subject: `Reacted ${i}`,
+        preview: 'Done', fullText: 'Done', conversationKey: whatsappMacConversationKey(chatId),
+        messages: [{ id: `r-${i}`, sender: `Reacted ${i}`, isOperator: false, sentAt: reactedAt, text: 'Done',
+          reactions: [{ emoji: '👍', by: 'you', at: reactedAt }] }],
+        sourceFile: null, threadId: null, threadLink: null,
+        lastInboundAt: reactedAt, lastActivityAt: reactedAt, createdAt: reactedAt, updatedAt: reactedAt,
+      });
+    }
+    const waitingChatId = '15550029999@s.whatsapp.net';
+    store.upsertCommsItem({
+      id: 'older-waiting', workspace: 'studio', channel: 'WhatsApp', direction: 'inbound',
+      state: 'needs_reply', waitReason: null, contact: 'Still Waiting', subject: 'Still Waiting',
+      preview: 'Can you confirm?', fullText: 'Can you confirm?', conversationKey: whatsappMacConversationKey(waitingChatId),
+      messages: [{ id: 'w-1', sender: 'Still Waiting', isOperator: false, sentAt: waitingAt, text: 'Can you confirm?' }],
+      sourceFile: null, threadId: null, threadLink: null,
+      lastInboundAt: waitingAt, lastActivityAt: waitingAt, createdAt: waitingAt, updatedAt: waitingAt,
+    });
+
+    const watch = store.listWhatsAppReactionWatch(WHATSAPP_MAC_KEY_PREFIX, before, 30);
+    expect(watch).toHaveLength(30);
+    expect(watch[0]).toEqual({ chatId: waitingChatId, hasOwnReaction: false, needsReply: true });
+    expect(watch.slice(1).every((entry) => !entry.needsReply && entry.hasOwnReaction)).toBe(true);
   });
 });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { withReading } from '../../asks/on-card.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, ORIGINAL_WORKSPACES, STARTING_WORKSPACES } from '../../config.js';
 import type { ContextService } from '../../contexts/service.js';
 import type { Store } from '../../db.js';
@@ -78,6 +79,8 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
   const zone = () => personTimeZone() ?? undefined;
   const from = ({ environmentId, threadId, card }: ThreadAsk): ThreadNeed =>
     ({ ref: `${environmentId}:${threadId}`, groupId: card.groupId ?? null, need: needOfCard(card, Date.now(), zone()) });
+  /** As the Inbox shows it, in the words of a plan that read it and with all that this one found. */
+  const shown = (one: ThreadAsk): ThreadAsk => ({ ...one, card: withReading(one.card) });
   /** The machines that went away after they sent their threads. */
   const lost = () => new Set(machines.threadLists().filter(({ state, arrived }) => arrived && (state === 'offline' || state === 'signed_out')).map(({ environmentId }) => environmentId));
   return {
@@ -120,8 +123,8 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && tools.held().configured.every((tool) => asked.has(tool));
     },
     isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
-    asks: () => machines.openAsks().map((one) => ({ card: one.card.id, ...from(one), more: moreOfCard(one.card, Date.now(), zone()) })),
-    asksPutOff: () => machines.putOffAsks().flatMap((one) => {
+    asks: () => machines.openAsks().map(shown).map((one) => ({ card: one.card.id, ...from(one), more: moreOfCard(one.card, Date.now(), zone()) })),
+    asksPutOff: () => machines.putOffAsks().map(shown).flatMap((one) => {
       const until = Date.parse(one.card.snoozedUntil ?? '');
       const { need, ...ask } = from(one);
       return until ? [{ ...ask, need: notBefore(need, until, zone()) }] : [];

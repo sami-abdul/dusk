@@ -264,11 +264,11 @@ export function simpleTextHash(input: string): string {
 
 // ---- Decisions ----
 
-/** Version of a decision as the operator saw it: its question, context and default. */
+/** Version of a decision as the operator saw it: its question, context and default. One that a plan worded has it from what it was read from. */
 export function hashDecisionItem(
-  item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'> & { context?: string | null }
+  item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction' | 'mark'> & { context?: string | null }
 ): string {
-  return sha1Hex(
+  return item.mark ?? sha1Hex(
     `${item.ask.trim()}|${(item.context ?? '').trim()}|${(item.defaultAction ?? '').trim()}`
   ).slice(0, 16);
 }
@@ -308,9 +308,12 @@ export function putOffWords(until?: string | null): string {
 /** So much of an agent's own words is enough for it to know them again. */
 const KNOWN_BY = 80;
 
-/** The start of some words, on one line and without a quotation mark, so nothing in them can end a quotation of them. */
+/** A link in Markdown, also one whose address the history reader hides in part. */
+const LINKED = /\[((?:[^\][]|\[[^\][]*\])+)\]\((?:https?:\/\/|mailto:)(?:\[masked:[a-z-]+\]|\([^\s()]*\)|[^\s()[\]])*(?: "[^"]*")?\)/gi;
+
+/** The start of some words, on one line, of a link only its words, and without a quotation mark, so nothing in them can end a quotation of them. */
 function startOf(text: string): string {
-  const words = text.replace(/["\u201c-\u201f\u00ab\u00bb]/g, "'").replace(/\s+/g, ' ').trim();
+  const words = text.replace(LINKED, '$1').replace(/["\u201c-\u201f\u00ab\u00bb]/g, "'").replace(/\s+/g, ' ').trim();
   return words.length <= KNOWN_BY ? words : `${words.slice(0, KNOWN_BY).replace(/\s+\S*$/, '')}...`;
 }
 
@@ -332,13 +335,13 @@ export const shownNumber = ({ itemNumber, reading }: Pick<NeedsOperatorItem, 'it
  * or shares it. '' for the only one.
  */
 export function itemPrefix(
-  item: Pick<NeedsOperatorItem, 'itemNumber' | 'reading'>, index: number, several: boolean
+  item: Pick<NeedsOperatorItem, 'ask' | 'itemNumber' | 'sharesNumber' | 'reading'>, index: number, several: boolean
 ): string {
   const { reading } = item;
   if (!several && !reading?.oneOfSeveral) return '';
   const number = shownNumber(item, index);
-  if (number !== null && !reading?.sharesNumber) return `${number}. `;
-  return `${number === null ? 'On' : `${number},`} “${startOf(reading!.quote)}”${reading!.nth ? ` (${reading!.nth})` : ''}: `;
+  if (number !== null && !(reading ?? item).sharesNumber) return `${number}. `;
+  return `${number === null ? 'On' : `${number},`} “${startOf(reading?.quote ?? item.ask)}”${reading?.nth ? ` (${reading.nth})` : ''}: `;
 }
 
 /** An answer that names its item by the agent's own words, as `itemPrefix` writes it: `On “…”: ` or `2, “…” (1): `. */

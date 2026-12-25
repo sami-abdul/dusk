@@ -71,6 +71,10 @@ export interface RowModel {
   number: number;
   /** False when the agent gave it none. Then the card shows none either, because the agent would not know it. */
   numbered: boolean;
+  /** Another question has the same number, so its answer goes out with the words of this one. */
+  sharesNumber?: true;
+  /** Only the plan found it, behind the question with this index, or before all with -1. */
+  after?: number;
   ask: string;
   context: string | null;
   /** What the agent wrote near it that belongs to no ask. */
@@ -362,7 +366,8 @@ function describeItem(
   const hasDefault = Boolean(defaultAction);
   const reversible = hasDefault && item.reversible;
   const own = reading ? null : ownDefault(item);
-  const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
+  // A card is an access when a sign-in is named anywhere in it, which says nothing of a question that a plan has read.
+  const humanAction = card.kind === 'outbound_draft' || (card.kind === 'auth_grant' && !reading);
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const pointsBack = isImplicitReferenceApproval(item.ask);
   const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
@@ -374,6 +379,8 @@ function describeItem(
     index,
     number: shownNumber(item, index) ?? index + 1,
     numbered: shownNumber(item, index) !== null,
+    ...(item.sharesNumber && { sharesNumber: item.sharesNumber }),
+    ...(item.after !== undefined && { after: item.after }),
     ask: item.ask,
     context: item.context?.trim() ? item.context.trim() : null,
     ...(item.beside?.trim() && { beside: item.beside.trim() }),
@@ -423,6 +430,10 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
     return !ans && revision && held[index] === revision ? { ...row, heldAt: revision } : row;
   });
 }
+
+/** The rows as their questions stand in the message. By their index, those that only the plan found are behind all others. */
+export const inOrder = <Row extends Pick<RowModel, 'index' | 'after'>>(rows: readonly Row[]): Row[] =>
+  [...rows].sort((a, b) => (a.after ?? a.index) - (b.after ?? b.index) || Number(a.after !== undefined) - Number(b.after !== undefined) || a.index - b.index);
 
 /** The choices a row offers, in display order. Only what the server will accept. */
 export const choicesFor = ({ presses, reading }: Pick<RowModel, 'presses' | 'reading'>): DecisionChoice[] =>
@@ -1296,7 +1307,7 @@ export function previewReply(
     .sort((a, b) => a.index - b.index)
     .map((selection) => {
       const row = byIndex.get(selection.index);
-      return row ? choiceWords(row, selection, itemPrefix({ itemNumber: row.number, reading: row.reading }, row.index, rows.length > 1)) : '';
+      return row ? choiceWords(row, selection, itemPrefix({ ...row, itemNumber: row.number }, row.index, rows.length > 1)) : '';
     })
     .filter(Boolean);
 

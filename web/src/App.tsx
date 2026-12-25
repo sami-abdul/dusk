@@ -907,6 +907,25 @@ export function App() {
     if (commsPlace.current.itemId !== commsId) handleJumpToComms(commsId, 'waiting_on_you');
   }), [handleJumpToComms]);
 
+  const handleUndoComms = useCallback(
+    async (commsId: string) => {
+      const item = snapshot?.comms.find((c) => c.id === commsId);
+      if (!item) return;
+      try {
+        const res = await api.confirmComms(item.id, 'undismiss', undefined, {
+          expectedEventId: item.sourceMessageId ?? null,
+          expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
+        });
+        setSnapshot(res.snapshot);
+      } catch (err) {
+        toast.error('Could not undo', {
+          description: err instanceof Error ? err.message : 'Please try again.',
+        });
+      }
+    },
+    [snapshot]
+  );
+
   const handleJumpToWork = useCallback((id: string) => {
     setWorkJump({ id });
     setView('workstreams');
@@ -1490,6 +1509,7 @@ export function App() {
                     // Most entries are of a conversation that was archived just then. With its list named, it opens to be read.
                     onSelectComms={(commsId) => handleJumpToComms(commsId, 'all')}
                     onUndo={(closed) => void openAgain(closed, snapshot.cards, setSnapshot)}
+                    onUndoComms={handleUndoComms}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

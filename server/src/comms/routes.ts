@@ -37,11 +37,12 @@ const myNameRequest = z.object({
 });
 
 /** "This is me" and "This is not me" on a name in Comms, and with `mine: null` the way back. It counts in every conversation. */
-export function registerMyNamesRoute(app: FastifyInstance, me: WhoIsMe, sync: SyncEngine): void {
+export function registerMyNamesRoute(app: FastifyInstance, me: WhoIsMe, sync: SyncEngine, onChanged?: () => void): void {
   app.put('/api/comms/my-names', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { name, mine } = myNameRequest.parse(req.body);
     const before = me.say(name, mine);
+    onChanged?.();
     return { before, snapshot: sync.emitSnapshot() } satisfies MyNameResponse;
   });
 }
