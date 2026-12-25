@@ -846,6 +846,7 @@ async function runCli() {
                   if (soloReading) {
                     readings.set(id, soloReading);
                     batchTiming.set(id, { seconds: seconds + soloSec, promptChars: soloBatch.prompt.length });
+                    if (given.answers && soloRes.data.chats[0]) rawAnswers.set(id, soloRes.data.chats[0]);
                     continue;
                   }
                 }
@@ -854,9 +855,13 @@ async function runCli() {
             readings.set(id, reading);
           }
           if (given.answers) {
-            for (const entry of res.data.chats) {
-              const target = batch.byPromptId.get(entry.id);
-              if (target) rawAnswers.set(target.id, entry);
+            if (batch.chats.length === 1 && res.data.chats.length === 1) {
+              if (!rawAnswers.has(batch.chats[0].id)) rawAnswers.set(batch.chats[0].id, res.data.chats[0]);
+            } else {
+              for (const entry of res.data.chats) {
+                const target = batch.byPromptId.get(entry.id);
+                if (target && !rawAnswers.has(target.id)) rawAnswers.set(target.id, entry);
+              }
             }
           }
         }

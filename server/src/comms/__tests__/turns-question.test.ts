@@ -7,7 +7,7 @@ import { classifyCommsAttention, extractLastMessages, firstLookOfStoredItem } fr
 import type { CommsItem } from '../../types.js';
 import { dealtWithUpTo, hasUnreadVoiceNote, isVoiceNoteText, lastOwnReactionIndex, type FirstLookMessage } from '../first-look.js';
 import {
-  chatTurnState, MAX_CHATS_PER_QUESTION, MAX_MESSAGE_CHARS, MAX_MESSAGES_PER_CHAT, MAX_QUESTION_CHARS,
+  chatTurnState, MAX_CHATS_PER_QUESTION, MAX_MESSAGE_CHARS, MAX_MESSAGES_PER_CHAT, MAX_OPEN_MESSAGES_PER_CHAT, MAX_QUESTION_CHARS,
   normalizeMediaLabels, packTurnQuestions, redactBodyIdentifiers, selectTurnMessages, turnAnswerValidator,
   type TurnAnswer, type TurnChatInput,
 } from '../turn-question.js';
@@ -176,16 +176,32 @@ describe('turn question packing and code checks', () => {
     ...patch,
   });
 
-  it('caps messages to 24 within 30 days, strips links/keys, uses opaque IDs and random boundaries', () => {
+  it('caps normal chats to 24 within 30 days, expands up to 40 for open tails, strips links/keys, uses opaque IDs and === DATA === boundaries', () => {
     const oldMsg = msg('old', 'Dana Reyes', 'Old message', { sentAt: '2026-10-01T10:00:00Z' });
-    const recent = Array.from({ length: 30 }, (_, i) =>
-      msg(`m${i}`, 'Dana Reyes', `Message ${i} https://secret.example/token?k=123456789012345678901234567890123456`, {
+    // 30 recent messages where the operator replied at #26 -> only 3 open messages, so hold the 24-message cap.
+    const recentWithReply = Array.from({ length: 30 }, (_, i) =>
+      msg(`m${i}`, i === 26 ? 'Alex Morgan' : 'Dana Reyes', `Message ${i} https://secret.example/token?k=123456789012345678901234567890123456`, {
         sentAt: new Date(NOW - (30 - i) * 60_000).toISOString(),
       })
     );
-    const selected = selectTurnMessages([oldMsg, ...recent], NOW);
+    const selected = selectTurnMessages([oldMsg, ...recentWithReply], NOW);
     expect(selected).toHaveLength(MAX_MESSAGES_PER_CHAT);
     expect(selected[0].id).toBe('m6');
+
+    // Group with 29 open messages since the operator's last reply -> send all 30 (up to 40) so it can be cleared.
+    const opReply = msg('op0', 'Alex Morgan', 'Sounds good.', { sentAt: new Date(NOW - 35 * 60_000).toISOString() });
+    const open29 = Array.from({ length: 29 }, (_, i) =>
+      msg(`g${i + 1}`, i % 2 === 0 ? 'Lee Park' : 'Dana Reyes', `Group update ${i + 1}.`, {
+        sentAt: new Date(NOW - (30 - i) * 60_000).toISOString(),
+      })
+    );
+    const group29 = makeChat('group-29-open', [opReply, ...open29], { isGroup: true, firstLookWaits: true });
+    const [b29] = packTurnQuestions([group29], { now: NOW, deterministic: true });
+    expect(b29.chats[0].messages).toHaveLength(30);
+    expect(b29.chats[0].openEvidenceCut).toBe(false);
+    expect(checkTurnAnswer(b29, {
+      chats: [{ id: b29.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Group chat settled among teammates.', youAuthors: [] }],
+    }).get('group-29-open')).toMatchObject({ waits: false, override: null });
 
     const chat = makeChat('whatsapp-mac:491701234567@s.whatsapp.net', [
       msg('1', 'Dana Reyes', `${'a'.repeat(MAX_MESSAGE_CHARS + 500)}`),
@@ -198,8 +214,42 @@ describe('turn question packing and code checks', () => {
     expect(batch.prompt).not.toContain('private.example');
     expect(batch.prompt).toContain('[photo]');
     expect(batch.prompt).toContain('[link]');
-    expect(batch.prompt).toContain('=== CHAT ');
+    expect(batch.prompt).toContain('=== DATA ');
+    expect(batch.prompt).not.toContain('=== CHAT ');
+    expect(batch.prompt).toContain('exact "id" field inside its JSON');
     expect(normalizeMediaLabels('[Voice note]')).toBe('[voice note]');
+  });
+
+  it('accepts a single-chat answer regardless of echoed id (e.g. frame marker/token), while multi-chat batches still require exact unique ids', () => {
+    const soloChat = makeChat('solo-frame-id', [
+      msg('s1', 'Lee Park', 'The build is green and deployed.'),
+    ]);
+    const [soloBatch] = packTurnQuestions([soloChat], { now: NOW, deterministic: true });
+    const frameToken = /=== DATA ([^\s]+) ===/.exec(soloBatch.prompt)![1];
+    // Model echoes the frame header or token instead of inner JSON id -> still accepted for a 1-chat batch.
+    for (const echoedId of [soloBatch.boundary, frameToken, 'wrong_id']) {
+      const checked = checkTurnAnswer(soloBatch, {
+        chats: [{ id: echoedId, waits: 'no', since: 0, wants: '', why: 'Status update only.', youAuthors: [] }],
+      }).get('solo-frame-id');
+      expect(checked, echoedId).toMatchObject({ waits: false, override: null, why: 'Status update only.' });
+    }
+    // Single-chat batch with 2 returned entries does NOT blindly take entry 0 when ids don't match.
+    const twoBad = checkTurnAnswer(soloBatch, {
+      chats: [
+        { id: frameToken, waits: 'no', since: 0, wants: '', why: 'One.', youAuthors: [] },
+        { id: 'other', waits: 'yes', since: 1, wants: 'Two.', why: '', youAuthors: [] },
+      ],
+    });
+    expect(twoBad.size).toBe(0);
+
+    // Multi-chat batch still ignores entries whose id is the frame token.
+    const secondChat = makeChat('second-chat', [msg('s2', 'Dana Reyes', 'All good on my side.')]);
+    const [multiBatch] = packTurnQuestions([soloChat, secondChat], { now: NOW, deterministic: true });
+    const multiToken = /=== DATA ([^\s]+) ===/.exec(multiBatch.prompt)![1];
+    const multiChecked = checkTurnAnswer(multiBatch, {
+      chats: [{ id: multiToken, waits: 'no', since: 0, wants: '', why: 'Status only.', youAuthors: [] }],
+    });
+    expect(multiChecked.size).toBe(0);
   });
 
   it('packs at most 12 chats and 60,000 characters per batch, newest first', () => {
@@ -416,22 +466,32 @@ describe('turn question packing and code checks', () => {
     expect(dRes.youAuthors).toEqual([]);
   });
 
-  it('refuses clears when open evidence was omitted by the 24-message cap or clipped past 2,000 chars (#2)', () => {
-    const voiceFirst = msg('m0', 'Dana Reyes', '[Voice note]', { sentAt: new Date(NOW - 30 * 60_000).toISOString() });
-    const statusUpdates = Array.from({ length: 24 }, (_, i) =>
+  it('refuses clears when open evidence was omitted past the 40-message open cap or clipped past 2,000 chars (#2)', () => {
+    const voiceFirst = msg('m0', 'Dana Reyes', '[Voice note]', { sentAt: new Date(NOW - 50 * 60_000).toISOString() });
+    const statusUpdates40 = Array.from({ length: 40 }, (_, i) =>
       msg(`u${i + 1}`, 'Dana Reyes', `Status update ${i + 1}: all green.`, {
-        sentAt: new Date(NOW - (25 - i) * 60_000).toISOString(),
+        sentAt: new Date(NOW - (45 - i) * 60_000).toISOString(),
       })
     );
-    const chat25 = makeChat('voice-plus-24', [voiceFirst, ...statusUpdates], { firstLookWaits: true });
-    const [b25] = packTurnQuestions([chat25], { now: NOW, deterministic: true });
-    expect(b25.chats[0].messages).toHaveLength(MAX_MESSAGES_PER_CHAT);
-    expect(b25.chats[0].hasUnreadVoiceOrMedia).toBe(true);
-    expect(b25.chats[0].openEvidenceCut).toBe(true);
-    const res25 = checkTurnAnswer(b25, {
-      chats: [{ id: b25.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only status updates.', youAuthors: [] }],
-    }).get('voice-plus-24')!;
-    expect(res25).toMatchObject({ waits: true, sinceId: 'm0', override: 'voice_note', wants: 'Dana Reyes sent a voice note.' });
+    const chat41 = makeChat('voice-plus-40', [voiceFirst, ...statusUpdates40], { firstLookWaits: true });
+    const [b41] = packTurnQuestions([chat41], { now: NOW, deterministic: true });
+    expect(b41.chats[0].messages).toHaveLength(MAX_OPEN_MESSAGES_PER_CHAT);
+    expect(b41.chats[0].hasUnreadVoiceOrMedia).toBe(true);
+    expect(b41.chats[0].openEvidenceCut).toBe(true);
+    const res41 = checkTurnAnswer(b41, {
+      chats: [{ id: b41.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only status updates.', youAuthors: [] }],
+    }).get('voice-plus-40')!;
+    expect(res41).toMatchObject({ waits: true, sinceId: 'm0', override: 'voice_note', wants: 'Dana Reyes sent a voice note.' });
+
+    // A non-media open ask pushed past the 40-message cap is also protected by incomplete_evidence.
+    const askFirst = msg('a0', 'Dana Reyes', 'Can you approve the Q1 contract?', { sentAt: new Date(NOW - 50 * 60_000).toISOString() });
+    const chatAsk41 = makeChat('ask-plus-40', [askFirst, ...statusUpdates40], { isGroup: true, firstLookWaits: true });
+    const [bAsk41] = packTurnQuestions([chatAsk41], { now: NOW, deterministic: true });
+    expect(bAsk41.chats[0].messages).toHaveLength(MAX_OPEN_MESSAGES_PER_CHAT);
+    expect(bAsk41.chats[0].openEvidenceCut).toBe(true);
+    expect(checkTurnAnswer(bAsk41, {
+      chats: [{ id: bAsk41.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only updates.', youAuthors: [] }],
+    }).get('ask-plus-40')).toMatchObject({ waits: true, sinceId: 'a0', override: 'incomplete_evidence' });
 
     // A long message whose real request sits past character 2,000 cannot be cleared.
     const longBody = `${'Status report paragraph. '.repeat(90)}Can you please approve the Q1 contract today?`;

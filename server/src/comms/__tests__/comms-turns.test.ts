@@ -586,4 +586,61 @@ describe('CommsTurns clear-only live turn reader, persistence, Undo, panel wordi
       store.close();
     }
   });
+
+  it('clears a single-chat ask and a solo recheck even when the stand-in plan echoes the frame marker token as id', async () => {
+    const store = new Store(':memory:');
+    try {
+      const soloChat = chatRow('solo-echo', 'Dana Reyes', [
+        msg('se1', 'Dana Reyes', 'The invoice went through, all done on my side.', '2026-12-25T09:00:00Z'),
+      ]);
+      store.upsertCommsItem(soloChat);
+
+      // Stand-in plan that answers with the `=== DATA <token> ===` frame number instead of the inner JSON id.
+      const frameEchoPlan: AskAtOnce = async <T,>(req: AtOnceAsk<T>) => {
+        const frame = /=== DATA ([0-9a-f]+) ===/.exec(req.prompt)![1];
+        const ids = promptIdsFrom(req.prompt);
+        if (ids.length === 1) {
+          return {
+            data: req.validator.parse({
+              chats: [{ id: frame, waits: 'no' as const, since: 0, wants: '', why: 'Status update only.', youAuthors: [] }],
+            }),
+            by: 'stand-in-frame-echo',
+          };
+        }
+        return {
+          data: req.validator.parse({
+            chats: ids.map(({ promptId }) => ({
+              id: promptId, waits: 'no' as const, since: 0, wants: '', why: 'Settled.', youAuthors: [],
+            })),
+          }),
+          by: 'stand-in-frame-echo',
+        };
+      };
+
+      const turns = new CommsTurns({
+        store, config, askAtOnce: frameEchoPlan,
+        mayRead: () => true, isEnabled: () => true,
+        onChanged: () => {}, now: () => NOW, cooldownMs: 0,
+      });
+      expect(await turns.runNow()).toEqual({ cleared: 1, read: 1 });
+      expect(store.getCommsById('solo-echo')).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+
+      // Also test multi-chat batch -> solo recheck where the solo recheck echoes the frame token.
+      const groupAsk = chatRow('group-recheck', 'Launch Group', [
+        msg('gr1', 'Dana Reyes', 'Can someone share the build link?', '2026-12-25T09:10:00Z'),
+        msg('gr2', 'Sam Patel', 'Here it is, just sent it over.', '2026-12-25T09:11:00Z'),
+      ], { conversationKey: 'whatsapp-mac:120363000999@g.us' });
+      const otherNote = chatRow('other-note', 'Lee Park', [
+        msg('on1', 'Lee Park', 'Deploy finished cleanly.', '2026-12-25T09:12:00Z'),
+      ]);
+      store.upsertCommsItem(groupAsk);
+      store.upsertCommsItem(otherNote);
+
+      expect(await turns.runNow()).toEqual({ cleared: 2, read: 2 });
+      expect(store.getCommsById('group-recheck')).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+      expect(store.getCommsById('other-note')).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+    } finally {
+      store.close();
+    }
+  });
 });

@@ -393,15 +393,21 @@ export function checkOneChatReading(
 
 /**
  * Checks a full batch answer against its `TurnQuestionBatch`.
- * Unknown IDs are ignored; duplicate IDs count as not read; missing chats count as not read.
+ * For a single-chat batch with a single returned entry, that entry applies to the sole chat even if
+ * the model copied the frame token instead of the inner JSON `id`. In multi-chat batches, unknown
+ * IDs are ignored, duplicate IDs count as not read, and missing chats count as not read.
  */
 export function checkTurnAnswer(batch: TurnQuestionBatch, answer: TurnAnswer): Map<string, CheckedTurnReading> {
+  const batchSize = batch.chats.length;
+  if (batchSize === 1 && answer.chats.length === 1) {
+    const chat = batch.chats[0];
+    return new Map([[chat.id, checkOneChatReading(chat, answer.chats[0], { batchSize })]]);
+  }
   const counts = new Map<string, number>();
   for (const entry of answer.chats) {
     counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
   }
   const results = new Map<string, CheckedTurnReading>();
-  const batchSize = batch.chats.length;
   for (const entry of answer.chats) {
     if (counts.get(entry.id) !== 1) continue;
     const chat = batch.byPromptId.get(entry.id);

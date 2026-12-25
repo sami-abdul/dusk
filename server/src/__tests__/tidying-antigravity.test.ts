@@ -75,7 +75,7 @@ if (args[0] === '--version') {
     let structured_output = says.answer ?? Object.fromEntries(Object.keys(schema.properties ?? {}).map((name) => [name, []]));
     if (says.clearMatch) {
       const content = JSON.parse(input).message.content;
-      const blocks = content.split(/=== CHAT [^\\n]+ ===\\n/g).slice(1);
+      const blocks = content.split(/=== DATA [^\\n]+ ===\\n/g).slice(1);
       const chats = [];
       for (const body of blocks) {
         const m = /"id":"(k_[0-9a-f]+)"/.exec(body);
