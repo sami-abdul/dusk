@@ -163,6 +163,13 @@ function phoneNumberIn(name: string): string | null {
 }
 
 /** `Dana Reyes <dana@northwind.example>` without the address, and without the labels Dusk adds. */
+/** A call title can carry Markdown marks, email quotes or a long participant list, and keeps the safeguards of `commsDisplayName`. */
+function callDisplayName(from: string): string {
+  const cleaned = plainText(from.replace(/<[^<>]*>/g, ' ').replace(/\s+\((?:Missive|group)\)$/i, ''));
+  const name = flat(cleaned.replace(/"/g, ''));
+  return name ? clipLine(name, NAME_CHARS) : commsDisplayName(from);
+}
+
 export function commsDisplayName(from: string): string {
   const contact = from.length > NAME_CHARS ? clipLine(from, NAME_CHARS) : from;
   const name = flat(contact.replace(/<[^<>]*>/g, ' ').replace(/\s+\((?:Missive|group)\)$/i, '').replace(/["*`]/g, ''));
@@ -425,8 +432,8 @@ export function readCommsRow(
   const waits = next === 'you' ? waitingSince ?? item.lastInboundAt ?? at : null;
   const account = item.linkedReply?.from ?? /^email:([^:]+@[^:]+)/.exec(item.conversationKey ?? '')?.[1] ?? null;
   const plainSubject = plainText(item.subject);
-  const name = group?.startsWith('Slack:') ? plainSubject || commsDisplayName(item.contact)
-    : channelGroup === 'Calls' ? plainText(item.contact.replace(/<[^<>]*>/g, ' ').replace(/\s+\((?:Missive|group)\)$/i, '')) || commsDisplayName(item.contact)
+  const name = group?.startsWith('Slack:') ? clipLine(plainSubject, NAME_CHARS) || commsDisplayName(item.contact)
+    : channelGroup === 'Calls' ? callDisplayName(item.contact)
     : commsDisplayName(item.contact);
   const directChat = !group && !isDraft && channelGroup === 'Slack' && item.conversationKey ? item.conversationKey : null;
   const subject = plainSubject.replace(/ · \d{4}-\d{2}-\d{2}$/, '').replace(/ \(group\)$/, '');

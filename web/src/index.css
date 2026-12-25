@@ -1228,7 +1228,7 @@ html[data-focus-from='pointer'] [role='tablist'] > [class*='--focus-ring'] {
     color: var(--ink-secondary);
     border-left-color: var(--hairline-strong);
   }
-  .ci-prose ol {
+  :where(.ci-prose ol:not(.contains-task-list)):not(:where(.ci-prose .not-typeset, .ci-prose .not-typeset *)) {
     list-style-type: decimal;
   }
   .ci-prose li::marker {

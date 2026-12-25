@@ -24,6 +24,7 @@ import { GroupPanel } from '@/components/workstreams/GroupPanel';
 import { WorkItems } from '@/components/workstreams/WorkItems';
 import { WorkList } from '@/components/workstreams/WorkList';
 import { WorkPanel } from '@/components/workstreams/WorkPanel';
+import { WorkPulls } from '@/components/workstreams/WorkPulls';
 import { WorkRow } from '@/components/workstreams/WorkRow';
 import { aboutFromPage } from '@/lib/comms-about';
 import { buildThreads, searchPeople } from '@/lib/comms-people';
@@ -267,6 +268,16 @@ describe('no mark shows', () => {
     expect(html).toContain(diff);
     expect(html).not.toContain('<h1');
     expect(html).not.toContain('<ul');
+  });
+
+  it('keeps code-span underscores intact in pull request titles', () => {
+    const detail = {
+      tasks: [], waits: [],
+      pullRequests: [{ repository: 'northwind/shop', number: 12, title: 'Rename `_draft_` to `final`', url: 'https://github.com/northwind/shop/pull/12', reviewers: [], pills: [], movedAt: NOW }],
+    } as unknown as FoundWorkstreamDetail;
+    const html = draw(<WorkPulls detail={detail} count={1} failed={false} onRetry={none} nowMs={Date.parse(NOW)} />);
+    expect(html).toContain('>_draft_</code>');
+    expect(html).not.toContain('<em>draft</em>');
   });
 
   it('and the test finds every kind of them', () => {

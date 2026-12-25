@@ -210,9 +210,9 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
     prompt: prompt(INSTRUCTION, { group: isGroup, conversations, found }),
     schema: objectSchema({ summary: stringSchema, waitingOnYou: jsonPoints, waitingOnThem: jsonPoints, needNothing: arrayOf(stringSchema) }),
     validator: z.object({ summary: z.string().trim().min(1), waitingOnYou: pointsSchema, waitingOnThem: pointsSchema, needNothing: z.array(z.string()) }).strict()
-      // As they are shown, so a very long answer costs no time.
-      .refine(({ summary }) => !isMadeUp(oneLine(summary, TEXT_CHARS)))
-      .refine(({ waitingOnYou, waitingOnThem }) => ![...waitingOnYou, ...waitingOnThem].some(({ text }) => isMadeUp(oneLine(text, POINT_CHARS)))),
+      // Checked both raw (before links drop) and as shown (after marks come out), capped at 2,000 chars.
+      .refine(({ summary }) => !isMadeUp(cutText(summary, 2_000)) && !isMadeUp(oneLine(summary, TEXT_CHARS)))
+      .refine(({ waitingOnYou, waitingOnThem }) => ![...waitingOnYou, ...waitingOnThem].some(({ text }) => isMadeUp(cutText(text, 2_000)) || isMadeUp(oneLine(text, POINT_CHARS)))),
     toSummary(answer: Answer, madeBy: string, now: number): KeptSummary {
       const [onYou, onThem] = [toPoints('waitingOnYou', answer), toPoints('waitingOnThem', answer)];
       return {
