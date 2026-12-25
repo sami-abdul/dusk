@@ -100,11 +100,11 @@ export function closingRow(line: string): ClosingRow {
 }
 
 /** The questions a line holds after "1.", "2." and so on, and the words before the first when they say more than "two things". */
-export function inlineNumbered(text: string): { lead: string | null; parts: string[] } | null {
+export function inlineNumbered(text: string, source: 'closing' | 'plain' = 'closing'): { lead: string | null; parts: string[] } | null {
   const trimmed = text.trim();
   // Never split a single-choice question like "Pick (1) rollback or (2) forward fix"
   if (
-    /\b(?:pick|choose|select|prefer|either|between|decide\s+between)\b[^.\n]{0,40}(?:\(1\)|1[.)])/i.test(
+    /\b(?:pick|choose|select|prefer|either|between|decide\s+between)\b[^.\n]{0,40}(?:\(1\)|1\))/i.test(
       trimmed
     ) &&
     /\bor\b/i.test(trimmed)
@@ -131,7 +131,7 @@ export function inlineNumbered(text: string): { lead: string | null; parts: stri
   }
   const rawLead = trimmed.slice(0, matches[0].index).trim();
   if (
-    rawLead &&
+    source === 'plain' && rawLead &&
     (OFFERS_CHOICE.test(rawLead) || /\bprefer\b/i.test(rawLead)) &&
     !parts.every((part) => /[?？؟]["'”’»)\]*_~`]*$/.test(part))
   ) {

@@ -430,6 +430,9 @@ function plain(raw: string): string {
   return text.length <= LONGEST_TITLE ? text : text.slice(0, LONGEST_TITLE).replace(/\s+\S*$/, '') + ' …';
 }
 
+export const objectionTitle = (raw: string) =>
+  raw.length <= LONGEST_TITLE ? raw : raw.slice(0, LONGEST_TITLE - 2).trimEnd() + ' …';
+
 function actOf({ words, question }: Sentence, next: string, heading: boolean, before: Act | null): Act | null {
   const asked = words.replace(NOT_NEEDED, '');
   if (NEEDS.test(asked)) {
@@ -451,7 +454,8 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
     // A choice such as "Should I keep it, or start anew?" is no plain yes.
     if (LEAVE.test(words) && !ASKS_WHAT.test(words) && !/\bor\b/.test(words)) return EXTRA.test(words) ? 'offers' : 'leave';
     // A question that ends the message is for its reader. Any other may be one that the report answers itself.
-    return !next || isForPerson || isUnknown || !ASKS_WHAT.test(words) ? 'asks' : null;
+    return !next || isForPerson || isUnknown || !ASKS_WHAT.test(words)
+      || (/^which\b/.test(words) && QUESTION.test(next)) ? 'asks' : null;
   }
   if (GO.test(words)) return 'leave';
   if (WHICH.test(words)) return 'asks';
@@ -467,7 +471,15 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
 /** `isDone`: the agent says that its work is done. A look at that is what it is there for, so the wish for one asks for nothing. */
 export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | null {
   const parts = partsOf(text);
-  const sentences = parts.flatMap((part, at) => sentencesOf(part, at));
+  const sentences = parts.flatMap((part, at) => {
+    const lines = sentencesOf(part, at);
+    // Separate numbered points before classifying them so a later question cannot own an objection.
+    if (!lines.some(({ words }) => OBJECTION_WINDOW.test(words))) return lines;
+    const numbered = inlineNumbered(part.kind === 'item' ? '1. ' + part.raw : part.raw);
+    if (!numbered) return lines;
+    const points = numbered.lead ? [numbered.lead, ...numbered.parts] : numbered.parts;
+    return points.flatMap((raw) => sentencesOf({ ...part, raw, seen: own(raw) }, at));
+  });
   if (!sentences.length) return null;
   /** Where the block of each part begins: a list belongs to what stands right above it. */
   const blocks: number[] = [];
@@ -480,6 +492,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
   /** What follows a question. "Yes: I merge it today. No: I close it." are its choices, and no answer. */
   const after = (at: number): string => {
     const below = sentences.slice(at + 1, at + 5);
+    if (sentences[at].question && below[0] && OBJECTION_WINDOW.test(below[0].words)) return '';
     const asked = below.findIndex(({ question }) => question);
     const said = new Set(below.slice(0, asked < 0 ? undefined : asked)
       .flatMap(({ words }) => (YES_OR_NO.test(words) ? YES.test(words) : [])));
@@ -527,11 +540,6 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     .map((words, i, all) => (i === all.length - 1 || /[.,;:!?…。！？]$/.test(words) ? words : `${words},`)).join(' '));
 
   const pointsOf = (sentence: Sentence): { ask: string; items?: PlainAskItem[] } => {
-    if (sentence.objectionOnly) {
-      // Keep the full sentence for the clock. Only the title needs to fit on the card.
-      const title = sentence.raw.length <= LONGEST_TITLE ? sentence.raw : sentence.raw.slice(0, LONGEST_TITLE - 2).trimEnd() + ' …';
-      return { ask: title, items: [{ itemNumber: 1, ask: sentence.raw, objectionOnly: true }] };
-    }
     // Questions that stand together, or in one list, are asked together.
     const isQuestion = (other: Sentence | undefined) => Boolean(
       other?.question && (other.act === 'asks' || other.act === 'leave' || other.act === 'needs')
@@ -572,7 +580,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
           said.push(sentences[++to]); expandedNumbered = true;
         }
       }
-      const inline = !leadsList(sentence) ? inlineNumbered(said.map(({ raw }) => unmark(raw)).join(' ')) : null;
+      const inline = !leadsList(sentence) ? inlineNumbered(said.map(({ raw }) => unmark(raw)).join(' '), 'plain') : null;
       if (inline) {
         return {
           ask: inOneLine(inline.parts),
@@ -606,6 +614,16 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     }
     return { ask: headline };
   };
+
+  // An objection has its own clock and never competes with another question for the card.
+  if (sentences.some((sentence) => sentence.objectionOnly)) {
+    const points = sentences.filter((s) => s.objectionOnly || rank(s) > 0 || (s.question && s.act !== null));
+    const items = points.map(({ raw, objectionOnly }, i): PlainAskItem => objectionOnly
+      ? { itemNumber: i + 1, ask: raw, objectionOnly: true }
+      : { itemNumber: i + 1, ask: plain(raw) });
+    const ask = items.length === 1 ? objectionTitle(items[0].ask) : inOneLine(items.map((item) => item.ask));
+    return { ask, items, offer: false, sure: true };
+  }
 
   let best: Sentence | null = null;
   for (const sentence of sentences) {

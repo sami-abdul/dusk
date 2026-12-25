@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closingCard, readClosingAsk, readPlainQuestion } from '../collectors/closing-card.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
-import { parseClosingBlock } from '../collectors/t3.js';
+import { isOver, parseClosingBlock } from '../collectors/t3.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { askDay } from '../services/alert-days.js';
 import { isDecisionItemSensitive, remainingDecisionSummary } from '../services/decisions.js';
@@ -173,6 +173,42 @@ describe('The card of an agent\'s closing lines', () => {
     expect(made.items[0].context).toBeUndefined();
   });
 
+  it.each([
+    ['Two updates: 1. Release plan: I will publish the patch in 30 minutes unless you object. 2. Which region should host the backup?',
+      'Release plan: I will publish the patch in 30 minutes unless you object.', 'Which region should host the backup?', 0, 30],
+    ['Should I publish the report? Unless you object within 2 hours, I will archive the logs.',
+      'Unless you object within 2 hours, I will archive the logs.', 'Should I publish the report?', 1, 120],
+    ['1. I will publish in 30 minutes unless you object; 2. Which region?',
+      'I will publish in 30 minutes unless you object', 'Which region?', 0, 30],
+  ] as const)('keeps the objection and the independent question in %s', (text, objection, question, index, minutes) => {
+    const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
+    expect(items).toHaveLength(2);
+    expect(items[index]).toMatchObject({
+      ask: objection, objectionOnly: true, hasDefault: false, defaultAction: '',
+      deadlineAt: new Date(Date.parse(AT) + minutes * 60_000).toISOString(),
+    });
+    expect(items[index].context).toBeUndefined();
+    expect(items[1 - index]).toMatchObject({ ask: question, deadlineAt: null });
+    expect(items[1 - index].objectionOnly).toBeUndefined();
+    expect(isOver({ items }, Date.parse(AT) + 86_400_000)).toBe(false);
+  });
+
+  it('keeps an objection before a numbered list and every question around it', () => {
+    const text = 'What city? I will publish in 30 minutes unless you object. 1. Which region? 2. Which currency?';
+    const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
+    expect(items.map((item) => item.ask)).toEqual([
+      'What city?', 'I will publish in 30 minutes unless you object.', 'Which region?', 'Which currency?',
+    ]);
+    expect(items.map((item) => !!item.objectionOnly)).toEqual([false, true, false, false]);
+  });
+
+  it('keeps two closing-line instructions and their own defaults under an options heading', () => {
+    const made = card('NEEDS YOU\nNeeds operator: For the export options: 1. Confirm the format; 2. Choose the retention period\nDefault: 1. Use CSV; 2. Keep 7 days');
+    expect(made.items.map(({ ask, defaultAction }) => [ask, defaultAction])).toEqual([
+      ['Confirm the format', 'Use CSV'], ['Choose the retention period', 'Keep 7 days'],
+    ]);
+  });
+
   it('alerts for an objection today and waits for a later day', () => {
     setPersonTimeZone('Asia/Karachi');
     const noQuiet = { enabled: false, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' };
@@ -191,6 +227,7 @@ describe('The card of an agent\'s closing lines', () => {
 
   it('builds one item per question when a plain paragraph asks several questions', () => {
     for (const [text, expectedAsks] of [
+      ['Which region? Which currency?', ['Which region?', 'Which currency?']],
       [
         'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?',
         ['Should backups run at 02:00 or 04:00?', 'How many daily copies should I keep, 7 or 14?'],

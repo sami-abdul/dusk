@@ -442,6 +442,11 @@ describe('a time without a zone is the person\'s own', () => {
     made.mockRestore();
   });
 
+  it('counts a future run from the end of the message, even across midnight', () => {
+    expect(objectionDeadline('I will run the cleanup in 30 minutes unless you object.', '2026-12-23T18:45:00Z'))
+      .toEqual({ deadlinePkt: '2026-12-24 00:15', deadlineAt: '2026-12-23T19:15:00.000Z' });
+  });
+
   it.each([
     ['Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.', '2026-12-23 22:30', '2026-12-23T17:30:00.000Z'],
     ['I will rotate the staging API keys in 30 minutes unless you object first.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
