@@ -1,7 +1,9 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { useState, type ReactNode } from 'react';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
@@ -34,18 +36,19 @@ export function FirstFew<T>({ of, few = FIRST_FEW, children, className }: {
 /** The whole line leads to the task. What else stands in it lies above that. */
 function ItemLink({ url, title, struck = false }: { url: string; title: string; struck?: boolean }) {
   const href = safeHttpUrl(url);
+  const label = plainWords(title);
   const look = cn('work-item-title', struck && 'text-[var(--ink-tertiary)]');
   return href ? (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      {...whenCut(title)}
+      {...whenCut(label)}
       className={cn(look, "outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-[var(--brand)]")}
     >
-      {title}
+      <InlineMarkdown plainLinks text={title} />
     </a>
-  ) : <span {...whenCut(title)} className={look}>{title}</span>;
+  ) : <span {...whenCut(label)} className={look}><InlineMarkdown plainLinks text={title} /></span>;
 }
 
 export function TaskItem({ task, nowMs }: { task: FoundTask; nowMs: number }) {

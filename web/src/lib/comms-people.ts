@@ -20,6 +20,7 @@ import {
   type Grouped,
 } from '@dusk/shared';
 import { draftIdsOf } from '@dusk/shared/drafts';
+import { plainWords } from '@dusk/shared/markdown';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { typedSlotOf } from './draft-store';
@@ -217,7 +218,8 @@ const foldedMessages = new WeakMap<CommsItem, string>();
 function foldedMessagesOf(item: CommsItem): string {
   let folded = foldedMessages.get(item);
   if (folded === undefined) {
-    folded = foldText([item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText].join('\n'));
+    const raw = [item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText];
+    folded = foldText([...raw, ...raw.map((text) => plainWords(text))].join('\n'));
     foldedMessages.set(item, folded);
   }
   return folded;
@@ -231,7 +233,7 @@ export interface PersonHit {
 
 /** The part of a long message around the first match, so the reader sees why it matched. */
 function around(text: string, words: readonly string[]): string {
-  const line = flat(text);
+  const line = plainWords(text);
   const at = Math.min(...words.map((word) => foldText(line).indexOf(word)).filter((index) => index >= 0));
   return Number.isFinite(at) && at > 24 ? `…${line.slice(at - 16)}` : line;
 }
@@ -256,7 +258,10 @@ export function searchPeople(
     for (const conversation of person.conversations) {
       const item = items.get(conversation.itemId);
       if (!item || !missing.every((word) => foldedMessagesOf(item).includes(word))) continue;
-      const message = [...(item.messages ?? [])].reverse().find((m) => missing.some((word) => foldText(m.text).includes(word)));
+      const message = [...(item.messages ?? [])].reverse().find((m) => {
+        const words = foldText(`${m.text}\n${plainWords(m.text)}`);
+        return missing.some((word) => words.includes(word));
+      });
       hits.push({
         person,
         found: {
@@ -366,7 +371,7 @@ const subjectKey = (subject: string) => foldText(flat(subject)).replace(/^(?:(?:
 /** The subject a mail draft names in its first line, when it has one. */
 function draftSubject(item: CommsItem | null): string | null {
   const line = /^\s*(?:subject|betreff)\s*:\s*(.+)$/im.exec(item?.fullText.split('\n').slice(0, 3).join('\n') ?? '');
-  return line ? subjectKey(line[1]) : null;
+  return line ? subjectKey(plainWords(line[1])) : null;
 }
 
 /** Every message of a day's calls or Slack mentions belongs in one flow. Other channels keep theirs apart. */

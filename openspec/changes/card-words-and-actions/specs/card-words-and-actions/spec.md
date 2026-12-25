@@ -4,11 +4,11 @@
 The web app SHALL take the name of a card's kind, who asks, the name of its link and the actions it offers from one table by kind of card. A card SHALL offer an action only when that action does what it says for that card. A card no agent can read an answer for SHALL have no answer rows, and a reply box only when what is typed there starts an agent.
 
 #### Scenario: Open question
-- **WHEN** an agent asks a question without a default
+- **WHEN** an agent asks a question without a default, or with a bare "Default: none" or "Default: nothing"
 - **THEN** the card offers "Answer" and "Not now", and no button to approve, take or override a default
 
 #### Scenario: The agent waits
-- **WHEN** an agent asks "Merge pull request 214?" with "Default: wait" or "Default: none"
+- **WHEN** an agent asks "Merge pull request 214?" with "Default: wait" or "Default: none, because main is red"
 - **THEN** the card shows that default and offers "Approve default" first, then "Approve", "Answer" and "Not now"
 - **AND** "Approve default" tells the agent that its default is fine, in the agent's own words, and to ask again only when something changes, and the question counts as answered
 

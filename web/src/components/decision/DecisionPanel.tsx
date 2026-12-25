@@ -81,8 +81,8 @@ export interface DecisionPanelProps {
   onOpenComms?: (id: string) => void;
   /** The person's words that keep the card open because they move something, when nobody could read what. */
   kept?: InboxCard['keptBy'];
-  /** Gives an item its old day back, which the person had moved to another one. Null says that the words of `kept` move nothing. */
-  onUndoMove?: (index: number | null, move: NonNullable<RowModel['moved'] | InboxCard['keptBy']>) => void;
+  /** Gives an item its old day back, which the person had moved to another one. Null says that the words of `kept` move nothing. Calls `onRefused` if the server refuses it. */
+  onUndoMove?: (index: number | null, move: NonNullable<RowModel['moved'] | InboxCard['keptBy']>, onRefused?: () => void) => void;
   /** Whether that is on its way. */
   movingBack?: (index: number | null) => boolean;
   /** False while another surface owns the keyboard (batch select, the palette). */
@@ -461,10 +461,10 @@ export function DecisionPanel({
         onKeepAnswer={() => closeReopened(row.index)}
         onReviewLatest={() => reviewLatest(row.index)}
         onUndoMove={onUndoMove && shown.moved && (() => {
-          waiting.movesNow(row.index);
+          const stop = waiting.movesNow(row.index);
           // Its button goes away with the day, and the keyboard would start again at the top of the page
           rowRefs.current.get(row.index)?.focus({ preventScroll: true });
-          onUndoMove(row.index, shown.moved!);
+          onUndoMove(row.index, shown.moved!, stop);
         })}
         movingBack={movingBack?.(row.index)}
         onActivate={() => setActiveIndex(row.index)}
@@ -557,9 +557,9 @@ export function DecisionPanel({
             roomy={phone}
             disabled={disabled || busy || movingBack?.(null) === true}
             onUndo={() => {
-              waiting.movesNow(null);
+              const stop = waiting.movesNow(null);
               rowRefs.current.get(pending[0]?.index ?? -1)?.focus({ preventScroll: true });
-              onUndoMove(null, waiting.kept!);
+              onUndoMove(null, waiting.kept!, stop);
             }}
           />
         </div>

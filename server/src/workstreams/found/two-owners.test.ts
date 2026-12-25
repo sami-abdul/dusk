@@ -150,6 +150,211 @@ describe('the question about two clients who call their things alike', () => {
     const [desk, shop] = ['Price list', 'Newsletter'].map((name) => list.find((one) => one.name === name)!);
     expect([desk.tied, shop.tied]).toEqual([[shop.id], [desk.id]]);
   });
+
+  it('does not add up weak ties across several places of another entry', async () => {
+    const given = facts({
+      machines: [machine('Studio', [
+        ...['c1', 'c2', 'c3'].map((id) => project(id, id, `contoso/${id}`)),
+        ...['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map((id) => project(id, id, `boiler-shop/${id}`)),
+      ], [
+        thread('c1', 'Contoso: Portal', { id: 'c-main', made: 20, issues: ['CT-1', 'CT-2', 'CT-3'] }),
+        ...['c1', 'c2', 'c3'].map((id, i) => thread(id, `Build ${id}`, { by: 'agent', moved: 1, pulls: [[`contoso/${id}`, i + 1, `CT-${i + 1} Work`]] })),
+        thread('c1', 'Link c1 to b1', { by: 'agent', moved: 1, pulls: [['boiler-shop/b1', 11, 'Ask b1']] }),
+        thread('c2', 'Link c2 to b2', { by: 'agent', moved: 1, pulls: [['boiler-shop/b2', 12, 'Ask b2']] }),
+        thread('b1', 'Boiler Shop HQ', { id: 'b-main', made: 20, issues: ['DR-1', 'DR-2', 'DR-3', 'DR-4', 'DR-5', 'DR-6'] }),
+        ...['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map((id, i) => thread(id, `Ship ${id}`, { by: 'agent', moved: 1, pulls: [[`boiler-shop/${id}`, i + 20, `DR-${i + 1} Ship`]] })),
+      ])],
+      board: [
+        row('plane:planeProjects', 'Portal', null, many(4, (letter, i) => [`CT-${i + 1}`, `Portal ${letter}`])),
+        row('linear:linearProjects', 'Boiler Shop', null, many(6, (letter, i) => [`DR-${i + 1}`, `Boiler ${letter}`])),
+      ],
+    });
+    const work = gather(given);
+    const sorted = sortByRules(given, work);
+    const contoso = sorted.workstreams.find((row) => row.places.some(({ id }) => work.places.get(id)?.name === 'contoso/c1'))!;
+    const boiler = sorted.workstreams.find((row) => row.places.some(({ id }) => work.places.get(id)?.name === 'boiler-shop/b1'))!;
+    expect(contoso.places.filter(({ id }) => work.places.get(id)?.kind === 'repository')).toHaveLength(3);
+    expect(boiler.places.filter(({ id }) => work.places.get(id)?.kind === 'repository')).toHaveLength(6);
+    const { sent } = ask(given);
+    const sentContoso = sent.list.find(({ repositories = {} }) => Object.values(repositories).includes('contoso/c1'))!;
+    const sentBoiler = sent.list.find(({ repositories = {} }) => Object.values(repositories).includes('boiler-shop/b1'))!;
+    expect([sentContoso.tied, sentBoiler.tied]).toEqual([undefined, undefined]);
+    // Answer agrees: neither b1 nor b2 joins Contoso.
+    const got = await askPlan(given, (ids) => but(ids, [{ name: 'Portal', group: sentContoso.group, has: [sentContoso.id, ids.place('boiler-shop/b1'), ids.place('boiler-shop/b2')] }]));
+    expect(withThis(got, 'contoso/c1')[0]).not.toContain('boiler-shop/b1');
+    expect(withThis(got, 'contoso/c1')[0]).not.toContain('boiler-shop/b2');
+  });
+
+  it('does not offer a third client to a two-owner entry, while still tying its own linked place', () => {
+    const given = facts({
+      machines: [machine('Studio', [
+        project('api', 'api', 'fabrikam-labs/api'),
+        project('agents', 'agents', 'boiler-shop/agents'),
+        project('shop', 'shop', 'contoso/shop'),
+      ], [
+        thread('api', 'Fabrikam: Limits', { made: 20 }),
+        thread('agents', 'Fix the queue', { by: 'agent', moved: 1, pulls: [['boiler-shop/agents', 3, 'Fix the queue']] }),
+        thread('agents', 'Ask the API for the keys', { by: 'agent', moved: 1, pulls: [['fabrikam-labs/api', 9, 'Ask for the keys']] }),
+        thread('agents', 'Sync the shop', { by: 'agent', moved: 1, pulls: [['contoso/shop', 10, 'Sync the shop']] }),
+        thread('shop', 'Contoso: Shop', { made: 20 }),
+      ])],
+    });
+    const work = gather(given);
+    const rules = sortByRules(given, work);
+    const fabrikam = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'fabrikam-labs/api'))!;
+    const boiler = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'boiler-shop/agents'))!;
+    const contoso = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'contoso/shop'))!;
+    const both = { ...fabrikam, name: 'Door locks', threads: [...fabrikam.threads, ...boiler.threads], places: [...fabrikam.places, ...boiler.places] };
+    const sorted = { ...rules, workstreams: [both, contoso] };
+    const { text } = atOnce(asking(given, work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const ids = new Ids(dataOf(text));
+    const [sentBoth, sentContoso] = ids.rows('Door locks', contoso.name).map((id) => ids.sent.list.find((one) => one.id === id)!);
+    expect(sentBoth.both).toBe(true);
+    expect(sentBoth.tied).toBeUndefined();
+    expect(sentContoso.tied).toEqual([ids.place('boiler-shop/agents')]);
+  });
+
+  it('reads a row that the person put together through was when finding ties', () => {
+    // 1) Person merged a second owner's repo into an own-account row: `was` has no Boiler Shop side, so Contoso is not offered.
+    const added = facts({
+      machines: [machine('Studio', [
+        project('home', 'home', 'danareyes/home'),
+        project('agents', 'agents', 'boiler-shop/agents'),
+        project('shop', 'shop', 'contoso/shop'),
+      ], [
+        thread('home', 'Notes', { made: 20 }),
+        thread('agents', 'Fix the queue', { by: 'agent', moved: 1, pulls: [['boiler-shop/agents', 3, 'Fix the queue']] }),
+        thread('agents', 'Sync the shop', { by: 'agent', moved: 1, pulls: [['contoso/shop', 10, 'Sync the shop']] }),
+        thread('shop', 'Contoso: Shop', { made: 20 }),
+      ])],
+    });
+    const work1 = gather(added);
+    const rules1 = sortByRules(added, work1);
+    const home = rules1.workstreams.find((one) => one.places.some(({ id }) => work1.places.get(id)?.name === 'danareyes/home'))!;
+    const boiler = rules1.workstreams.find((one) => one.places.some(({ id }) => work1.places.get(id)?.name === 'boiler-shop/agents'))!;
+    const contoso1 = rules1.workstreams.find((one) => one.places.some(({ id }) => work1.places.get(id)?.name === 'contoso/shop'))!;
+    const merged1 = { ...home, name: 'Notes', threads: [...home.threads, ...boiler.threads], places: [...home.places, ...boiler.places] };
+    const { text: text1 } = atOnce(asking(added, work1, {
+      sorted: { ...rules1, workstreams: [merged1, contoso1] },
+      settled: (one) => (one === merged1 ? { parts: true } : undefined),
+      was: (one) => (one === merged1 ? home : one), hidden: new Set(),
+    }));
+    const sent1 = dataOf(text1);
+    const [sentMerged1, sentContoso1] = ['Notes', contoso1.name].map((name) => sent1.list.find((one) => one.name === name)!);
+    expect([sentMerged1.tied, sentContoso1.tied]).toEqual([undefined, undefined]);
+
+    // 2) Person merged a quiet second owner's repo into a tied row: `was` keeps the original tie with Contoso.
+    const kept = facts({
+      machines: [machine('Studio', [
+        project('api', 'api', 'fabrikam-labs/api'),
+        project('agents', 'agents', 'boiler-shop/agents'),
+        project('shop', 'shop', 'contoso/shop'),
+      ], [
+        thread('api', 'Fabrikam: Limits', { made: 20 }),
+        thread('api', 'Bridge shop', { by: 'agent', moved: 1, pulls: [['contoso/shop', 11, 'Bridge shop']] }),
+        thread('agents', 'Fix the queue', { by: 'agent', moved: 1, pulls: [['boiler-shop/agents', 3, 'Fix the queue']] }),
+        thread('shop', 'Contoso: Shop', { made: 20 }),
+      ])],
+    });
+    const work2 = gather(kept);
+    const rules2 = sortByRules(kept, work2);
+    const fabrikam = rules2.workstreams.find((one) => one.places.some(({ id }) => work2.places.get(id)?.name === 'fabrikam-labs/api'))!;
+    const boiler2 = rules2.workstreams.find((one) => one.places.some(({ id }) => work2.places.get(id)?.name === 'boiler-shop/agents'))!;
+    const contoso2 = rules2.workstreams.find((one) => one.places.some(({ id }) => work2.places.get(id)?.name === 'contoso/shop'))!;
+    const merged2 = { ...fabrikam, name: 'Limits', threads: [...fabrikam.threads, ...boiler2.threads], places: [...fabrikam.places, ...boiler2.places] };
+    const { text: text2 } = atOnce(asking(kept, work2, {
+      sorted: { ...rules2, workstreams: [merged2, contoso2] },
+      settled: (one) => (one === merged2 ? { parts: true } : undefined),
+      was: (one) => (one === merged2 ? fabrikam : one), hidden: new Set(),
+    }));
+    const sent2 = dataOf(text2);
+    const [sentMerged2, sentContoso2] = ['Limits', contoso2.name].map((name) => sent2.list.find((one) => one.name === name)!);
+    expect([sentMerged2.tied, sentContoso2.tied]).toEqual([[sentContoso2.id], [sentMerged2.id]]);
+  });
+
+  it('keeps sent ties when earlier tied places belong to an entry dropped for space', () => {
+    const given = facts({
+      machines: [machine('Studio', [
+        ...['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map((id) => project(id, id, `boiler-shop/${id}`)),
+        project('shop', 'shop', 'contoso/shop'),
+        project('desk', 'desk', 'northwind/desk'),
+      ], [
+        // Boiler Shop has 10 repos with agent threads only (low worth), 5 of them with PRs in contoso/shop.
+        ...['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map((id, i) => thread(id, `Ship ${id}`, {
+          by: 'agent', moved: 1, pulls: [[`boiler-shop/${id}`, i + 1, `DR-${i + 1} Ship`], ...(i < 5 ? [['contoso/shop', i + 50, `Sync ${id}`] as [string, number, string]] : [])],
+        })),
+        // Contoso and Northwind each have open threads of the person's (high worth) and a PR tying them.
+        thread('shop', 'Contoso: Shop', { id: 'c-shop', made: 20 }),
+        thread('shop', 'Contoso: Checkout', { id: 'c-pay', made: 19 }),
+        thread('desk', 'Northwind: Desk', { id: 'n-desk', made: 20 }),
+        thread('desk', 'Northwind: Prices', { id: 'n-prices', made: 19 }),
+        thread('desk', 'Bridge shop and desk', { by: 'agent', moved: 1, pulls: [['contoso/shop', 99, 'Bridge']] }),
+      ])],
+      board: [row('linear:linearProjects', 'Boiler Shop', null, many(10, (letter, i) => [`DR-${i + 1}`, `Boiler ${letter}`]))],
+    });
+    const work = gather(given);
+    const rules = sortByRules(given, work);
+    const boiler = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'boiler-shop/b1'))!;
+    const contoso = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'contoso/shop'))!;
+    const northwind = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'northwind/desk'))!;
+    // Put Boiler Shop first so its 5 tied places come before Northwind in `tied.get(contoso)`.
+    const sorted = { ...rules, workstreams: [boiler, contoso, northwind] };
+    const full = atOnce(asking(given, work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const twoOnly = atOnce(asking(given, work, { sorted: { ...rules, workstreams: [contoso, northwind] }, settled: () => undefined, hidden: new Set() }));
+    // Pick a limit that fits Contoso and Northwind (plus reserved tied room), but not Boiler Shop.
+    const limit = twoOnly.text.length + 120;
+    expect(limit).toBeLessThan(full.text.length);
+    const tight = atOnce(asking(given, work, { sorted, settled: () => undefined, hidden: new Set() }, limit));
+    expect(tight.text.length).toBeLessThanOrEqual(limit);
+    const sent = dataOf(tight.text);
+    expect(sent.list.map(({ name }) => name)).toEqual([contoso.name, northwind.name]);
+    const [sentContoso, sentNorthwind] = sent.list;
+    expect(sentContoso.tied).toEqual([sentNorthwind.id]);
+    expect(sentNorthwind.tied).toEqual([sentContoso.id]);
+  });
+
+  it('omits a found group name made from an account on another host whose login is unknown and keeps its real name when the plan names it', async () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository}` } });
+    const given = facts({
+      machines: [machine('Studio', [
+        project('shop', 'shop', 'contoso/shop'),
+        elsewhere('rota', 'dana-r/rota'),
+        elsewhere('notes', 'dana-r/notes'),
+        elsewhere('tools', 'dana-r/tools'),
+      ], [
+        thread('shop', 'Newsletter', { made: 20 }),
+        thread('rota', 'Shift rota', { made: 20 }),
+        thread('notes', 'Field notes', { made: 20 }),
+        thread('tools', 'Bench tools', { made: 20 }),
+      ])],
+    });
+    const asked = ask(given);
+    expect(named(asked, 'repositories')).toEqual(['account 1/notes', 'account 1/rota', 'account 1/tools', 'contoso/shop']);
+    const unnamed = asked.sent.groups.find((group) => group.name === undefined)!;
+    expect(unnamed).toBeDefined();
+    expect(asked.data).not.toMatch(/dana[- ]?r/i);
+    for (const proposed of ['Account 1', 'External']) {
+      const got = await askPlan(given, (ids) => ({
+        groups: [{ id: unnamed.id, name: proposed }],
+        workstreams: ids.same().workstreams,
+      }));
+      expect(got.sorted.groups.map(({ name }) => name)).toContain('Dana r');
+      expect(got.sorted.groups.map(({ name }) => name)).not.toContain(proposed);
+    }
+  });
+
+  it('yields between thing-level tie checks when rows share links without tying whole rows', () => {
+    const given = tying(clients());
+    const work = gather(given);
+    const sorted = sortByRules(given, work);
+    const steps = asking(given, work, { sorted, settled: () => undefined, hidden: new Set() });
+    let yields = 0;
+    while (!steps.next().done) yields++;
+    const without = asking(clients(), gather(clients()), { sorted: sortByRules(clients(), gather(clients())), settled: () => undefined, hidden: new Set() });
+    let baseYields = 0;
+    while (!without.next().done) baseYields++;
+    expect(yields).toBeGreaterThan(baseYields);
+  });
 });
 
 describe('what works for two owners at once', () => {
