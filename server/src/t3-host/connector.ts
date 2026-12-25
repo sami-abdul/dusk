@@ -306,17 +306,16 @@ export class Connector {
       automatic, cut: new AbortController(), traded: false, done: Promise.resolve(),
     };
     this.attempts.set(key, attempt);
-    let superseded = false;
     attempt.done = this.press(id, key === '', attempt).then(() => {
       if (this.attempts.get(key) === attempt) this.attempts.delete(key);
     }, (error: unknown) => {
-      if (this.attempts.get(key) !== attempt) { superseded = true; return; }
+      if (this.attempts.get(key) !== attempt) return;
       attempt.failure = this.explain(id, key === '', error);
       attempt.endedAt = Date.now();
       attempt.unanswered = unanswered(error);
       attempt.hereRun = this.hereRun();
       attempt.news = this.holdsWith(id, attempt.failure, error);
-    }).finally(() => { if (!superseded) this.deps.changed(id, true); });
+    }).finally(() => this.deps.changed(id, true));
     this.deps.changed(id, false);
     return attempt.done;
   }

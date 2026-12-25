@@ -413,4 +413,32 @@ describe('A T3 that comes after this app', () => {
     expect(signals[0]?.aborted).toBe(true);
     expect(signals[1]).toBeUndefined();
   });
+
+  it('still notifies changed(id, true) when forget() cuts off a running press', async () => {
+    const events: Array<[string, boolean]> = [];
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    const connector = new Connector({
+      config: { t3EnvironmentId: 'local' } as never,
+      closing: new AbortController().signal,
+      machine: () => undefined,
+      link: () => undefined,
+      connectHere: async (signal) => {
+        started();
+        await new Promise<void>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      },
+      store: () => { throw new Error('unused'); },
+      changed: (id, linksToo) => { events.push([id, linksToo]); },
+      settling: () => false,
+    });
+
+    const press = connector.connect('local', 'Laptop', true);
+    await ready;
+    connector.forget('local');
+    await press;
+
+    expect(events).toEqual([['local', false], ['local', true]]);
+  });
 });
