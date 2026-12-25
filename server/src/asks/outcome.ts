@@ -37,6 +37,8 @@ export interface Around {
   counts?: (words: SettlingWords) => boolean;
   /** Whether the person has put the item with this mark off to another day, also when nobody could read to which. Then only the reader of their answers settles it. */
   isPutOff?: (mark: string) => boolean;
+  /** Whether words of the person keep the card open that may move an item which has an answer. Then nothing else closes it. */
+  isKept?: boolean;
   /** Whether a day that this message of the person names holds for the item with this mark. */
   givesDay?: (mark: string, messageId: string) => boolean;
   /** The card of another message of its thread, where that has one. */
@@ -56,7 +58,7 @@ function shows(card: OtherCard | null, quote: string): card is OtherCard {
 }
 
 /** `reading` was made with `asksOf` the same card. */
-export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => true, isPutOff = () => false, givesDay = () => true, cardOf = () => null }: Around = {}): CardOutcome {
+export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => true, isPutOff = () => false, isKept = false, givesDay = () => true, cardOf = () => null }: Around = {}): CardOutcome {
   const progress = extractDecisionProgress(card);
   const asks = itemsOf(card);
   const isOpen = (index: number) => !progress.items[index];
@@ -81,7 +83,7 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
   const isOffer = ({ reading: item }: NeedsOperatorItem) => item!.kind === 'offer';
   const words = over.flatMap(({ settledBy }) => settledBy ?? []).sort((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? ''));
   // A run that failed is news also when it asks for nothing.
-  const mayClose = card.kind !== 'failed_run' || words.length === over.length;
+  const mayClose = !isKept && (card.kind !== 'failed_run' || words.length === over.length);
   const closes = mayClose && over.length + again.length > 0 && !waits.length && !others.length ? { by: words.at(-1) ?? null, isAskedAgain: again.length > 0 } : null;
   const needed: CardOutcome['needed'] = {};
   for (const { index, mark } of card.items.length ? asks : []) {
@@ -95,7 +97,7 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
   return {
     closes, needed,
     needsYou: card.kind === 'failed_run' || !others.every(isOffer) || waits.some(({ index }) => !partsOf(index).length || !partsOf(index).every(isOffer)),
-    folds: closes || !waits.length || !card.items.length ? [] : over.flatMap(({ rule, settledBy }) => (settledBy ? [{ index: rule, by: settledBy }] : [])),
+    folds: closes || !(waits.length || isKept) || !card.items.length ? [] : over.flatMap(({ rule, settledBy }) => (settledBy ? [{ index: rule, by: settledBy }] : [])),
   };
 }
 

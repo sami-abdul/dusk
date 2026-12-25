@@ -5224,7 +5224,7 @@ export function theirAsk(words: PersonsWords, asked: AskedAt, others: readonly A
 
 /**
  * Words that name no ask, with the one that the agent asked last by then: `to` from before the one at hand, `after` from after it.
- * What it asked in passing is that only for lines with its numbers, and `beside` tells it what else waited.
+ * What it asked in passing is that only for lines with its numbers, and `stoppedFor` tells it what else waited.
  */
 function withLastAsked(words: PersonsWords, asked: AskedAt, known: readonly AskedAt[]): PersonsWords {
   const { at, isInPassing } = asked;
@@ -5242,7 +5242,7 @@ function withLastAsked(words: PersonsWords, asked: AskedAt, known: readonly Aske
   // What the agent stopped for and what it asked in passing wait side by side, and lines with numbers answer one of them.
   const other = isInPassing ? (beside && !hasNumbers(asked) && hasNumbers(beside) ? beside : undefined) : last?.isInPassing ? last : undefined;
   if (other) return { ...words, to: other.ask, isElsewhere: true };
-  return { ...words, ...(last ? { after: last.ask } : {}), ...(beside ? { beside: beside.ask } : {}) };
+  return { ...words, ...(last ? { after: last.ask } : {}), ...(beside ? { stoppedFor: beside.ask } : {}) };
 }
 
 /** What an ask has under which number. */

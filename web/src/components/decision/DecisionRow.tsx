@@ -14,6 +14,7 @@ import {
   answerWords,
   choiceLabel,
   choicesFor,
+  dayWords,
   proposalLine,
   rowDue,
   type RowDraft,
@@ -291,7 +292,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             </p>
           ))}
           {row.moved && onUndoMove && (
-            <MovedLine moved={row.moved} item={multi ? `question ${row.number}` : 'this question'} roomy={roomy} disabled={disabled || movingBack || taking} onUndo={onUndoMove} />
+            <div data-decision-moved className="mt-1">
+              <MovedLine says={`Moved to ${dayWords(row.moved)}`} quote={row.moved.quote} undo={`Undo the move of ${multi ? `question ${row.number}` : 'this question'}`}
+                roomy={roomy} disabled={disabled || movingBack || taking} onUndo={onUndoMove} />
+            </div>
           )}
 
           </div>

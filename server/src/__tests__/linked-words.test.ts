@@ -682,6 +682,8 @@ describe('An ask that the person moves to another day', () => {
   const POINTS = ['Answer the offer of the printer', 'Sign the lease', 'Book the stand at the fair'];
   /** The day so many days after the thread began, as T3 and a card write it, and as a person does. */
   const day = (ahead: number) => new Date(Date.parse(at(0)) + ahead * 86_400_000).toISOString().slice(0, 10);
+  /** The next Tuesday that is not tomorrow. */
+  const TUESDAY = [2, 3, 4, 5, 6, 7, 8].map(day).find((date) => new Date(date).getUTCDay() === 2)!;
   const inWords = (date: string) => `${Number(date.slice(8))} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[Number(date.slice(5, 7)) - 1]}`;
   /** As a card sends it: Defer on the first point, and the lines that the person typed. */
   const MOVES = `[Re: ${POINTS[0]}]\n\n1. Defer for now. Do not act on this yet.\n\n1. Move to Tuesday next week.\n2. Move to Tuesday next week.\n3. Move to ${inWords(day(9))}.`;
@@ -703,14 +705,14 @@ describe('An ask that the person moves to another day', () => {
   const reads = async (d: ReturnType<typeof dusk>) => {
     await soon(() => expect(d.asked).toHaveLength(1));
     const until = (number: number, words: string, date: string) => ({ number, settled: 'moved' as const, words, day: date, time: '' });
-    d.asked[0].answer({ asksBack: false, items: [until(1, 'Move to Tuesday next week', day(5)), until(2, 'Move to Tuesday next week', day(5)),
+    d.asked[0].answer({ asksBack: false, items: [until(1, 'Move to Tuesday next week', TUESDAY), until(2, 'Move to Tuesday next week', TUESDAY),
       until(3, `Move to ${inWords(day(9))}`, day(9))] });
   };
   const days = (d: ReturnType<typeof dusk>) => {
     const { moved } = (d.card('ask-1')?.metadata.answeredDecisions ?? {}) as { moved?: Record<string, { day: string }> };
     return Object.entries(moved ?? {}).map(([index, by]) => [Number(index) + 1, by.day]);
   };
-  const MOVED = [[1, day(5)], [2, day(5)], [3, day(9)]];
+  const MOVED = [[1, TUESDAY], [2, TUESDAY], [3, day(9)]];
   /** The card is on the list with all its points, and nothing has closed it. */
   const stays = (d: ReturnType<typeof dusk>) => {
     expect([d.list(), d.ask('ask-1')]).toEqual([[['ask-1', [1, 2, 3]]], 'open']);
@@ -753,8 +755,8 @@ describe('An ask that the person moves to another day', () => {
     t3.lists();
     await soon(() => expect([d.list(), d.ask('ask-1')]).toEqual([[], 'answered_in_t3']));
     t3.ends('done', DONE, 22, 'run-2');
-    d.asked[0].answer({ asksBack: false, items: [1, 2, 3].map((number) => ({ number, settled: 'moved' as const, words: 'on Tuesday next week', day: day(5), time: '' })) });
-    await soon(() => expect(days(d)).toEqual([1, 2, 3].map((number) => [number, day(5)])));
+    d.asked[0].answer({ asksBack: false, items: [1, 2, 3].map((number) => ({ number, settled: 'moved' as const, words: 'on Tuesday next week', day: TUESDAY, time: '' })) });
+    await soon(() => expect(days(d)).toEqual([1, 2, 3].map((number) => [number, TUESDAY])));
     stays(d);
     expect(d.alerts).toEqual(['ask-1']);
   });

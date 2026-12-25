@@ -573,7 +573,9 @@ describe('a card that the words of the person closed', () => {
   it('is told with those words also when the card keeps something else, as one about a sign-in does, and with the first of many', () => {
     sayAnswered([closed('a', 'I am **signed in**', 'operator_confirmed')], show);
     sayAnswered([closed('b', 'ja '.repeat(80))], show);
+    sayAnswered([closed('c', 'Move the standup to Tuesday too.')], show);
     expect(notices()).toEqual([
+      'Your answer closed this card | Pick a colour for c | You wrote “Move the standup to Tuesday too.” | Undo',
       `Your answer closed this card | Pick a colour for b | You wrote “${'ja '.repeat(46)}j…”. | Undo`,
       'Your answer closed this card | Pick a colour for a | You wrote “I am signed in”. | Undo',
     ]);
@@ -731,6 +733,18 @@ describe('the notices', () => {
     dusk.change('a', { priority: 'urgent' });
     await prioritizeCard(stale, 'urgent', show);
     expect(notices()[0]).toBe('Priority is now urgent | Pick a colour for a');
+  });
+
+  it('name the tracker and the group when a choice holds for later cards of due tasks', async () => {
+    const due = card('d', { kind: 'tracker_triage', title: '25 tracker items due (19 overdue)', summary: 'OPS-1: Renew the certificate', threadId: null, sender: 'Plane', workspace: 'work', groupId: 'northwind' });
+    const dusk = serve(due);
+    await prioritizeCard(due, 'low', show);
+    expect(notices()[0]).toBe('Priority is now low | OPS-1: Renew the certificate | Remembered for cards from Plane in Northwind.');
+    await moveCards([dusk.card('d')], 'hidden', { show });
+    expect(notices()[0]).toBe('Hidden | OPS-1: Renew the certificate | Always hide cards from Plane in Northwind | Undo');
+    await accept();
+    expect(dusk.asked.at(-1)).toMatchObject({ path: '/api/rules', ruleType: 'suppress', matchField: 'due_tasks', matchValue: 'Plane', workspace: null, groupId: 'northwind' });
+    expect(notices()[0]).toBe('Hidden from now on | OPS-1: Renew the certificate | Later cards from Plane in Northwind go to Closed. The rule is in Settings. | Undo');
   });
 });
 

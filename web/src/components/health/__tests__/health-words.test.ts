@@ -439,6 +439,10 @@ describe('machines, tools and plans', () => {
       .toBe(`${BRAND.name} runs on Studio. 44 of 123 GB of memory in use. Memory is short. Close programs you do not need.`);
     expect(computerRows([], t3([studio()])).line).toBeNull();
     expect(computerRows(health, t3([studio()])).more.map((row) => row.id)).toEqual(['updater:vault']);
+    // What this version of WhatsApp cannot do is a note there, and nothing to look at.
+    const emoji = check({ id: 'connector:whatsapp:reactions', category: 'host', name: 'Emoji reactions in WhatsApp', state: 'degraded' });
+    expect(entriesOf({ health: [emoji] })).toEqual([]);
+    expect(computerRows([emoji], t3([studio()])).more).toEqual([emoji]);
   });
 });
 

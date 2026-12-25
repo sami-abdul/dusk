@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerQuestion, AnswerReading } from '../answers/question.js';
 import { hashReplyText } from '../collectors/t3.js';
 import { createApp } from '../index.js';
-import { personToday } from '../person-time.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
+import { dayIn, LAST, TUESDAY } from './fixtures/answers.js';
 import { createHarness } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', () => ({
@@ -694,8 +694,6 @@ describe('what the agent asks in passing, while it goes on or once it is done', 
 
 describe('an item that the person moves to another day', { timeout: 60_000 }, () => {
   const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
-  const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
-  const [TUESDAY, LAST] = [dayIn(5), dayIn(7)];
   const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', `3. Move to ${LAST}.`];
   /** The day of each item on the only card, as its row says it. */
   const days = () => open().map((card) => Object.fromEntries(card.items.map((item) => [item.ask, item.needed?.saidBy === 'person' ? item.needed.day : null])));
@@ -1312,10 +1310,9 @@ describe('an ask that was one question before an update and is a list since', { 
     expect(all()[0].metadata.changedItemIndices).toBeUndefined();
   });
 
-  const TUESDAY = personToday(new Date(Date.now() + 5 * 86_400_000));
   it.each<[string, () => Promise<Sent>]>([['on its card', () => answers('1. Move to Tuesday next week.')], ['in T3', () => sends('Move it to Tuesday, please.')]])(
     'keeps the day that the person gave the one question %s, for all that it asks', async (_where, write) => {
-      moves = { [ONE]: { words: 'Move', day: TUESDAY } };
+      moves = { [ONE]: { words: 'Tuesday', day: TUESDAY } };
       const { left } = await updated(write, { reads: true });
       expect(left).toEqual([{ open: [ONE], settled: {} }]);
       const days = () => open().map((card) => card.items.map((item) => [item.ask, item.needed?.day]));
@@ -1421,10 +1418,9 @@ describe('an ask of which the version before an update left a question out', { t
     expect([shown(), all().map((card) => card.status)]).toEqual([[], ['hidden']]);
   });
 
-  const TUESDAY = personToday(new Date(Date.now() + 5 * 86_400_000));
   it.each<[string, () => Promise<Sent>]>([['on its card', () => answers('1. Move to Tuesday next week.')], ['in T3', () => sends('Move it to Tuesday, please.')]])(
     'leaves the day that the person gave the first one %s with that one', async (_where, write) => {
-      moves = { [PRICE]: { words: 'Move', day: TUESDAY } };
+      moves = { [PRICE]: { words: 'Tuesday', day: TUESDAY } };
       expect(await updated(write, { reads: true })).toEqual([{ open: [PRICE], settled: {} }]);
       expect(open().map((card) => card.items.map((item) => [item.ask, item.needed?.day]))).toEqual([[[PRICE, TUESDAY], [HEADLINE, undefined]]]);
     });

@@ -13,7 +13,8 @@ export const pressed = (status: CardStatus, what: string) => `${PRESSED[status]}
 
 /** What it says of a rule that hides cards, by the thread, the sender or the words that it goes by. */
 export const alwaysHides = ({ matchField, matchValue, matchName }: PreferenceRule) =>
-  `Always hide: ${matchField === 'keyword' ? `“${matchValue}”` : matchField === 'thread_id' ? matchName ?? 'a thread' : matchValue}`;
+  `Always hide: ${matchField === 'keyword' ? `“${matchValue}”` : matchField === 'thread_id' ? matchName ?? 'a thread'
+    : matchField === 'due_tasks' ? `due tasks from ${matchValue}` : matchValue}`;
 
 /** What it says of words sent to a thread from a card, by the way they were sent. A card can be gone by then. */
 export const sentFrom = {

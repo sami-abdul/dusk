@@ -1011,6 +1011,12 @@ export class EnvironmentAggregator {
     return [...this.hosts.values()].some(({ back }) => back?.cards.has(card.id));
   }
 
+  /** Whether the machine of this card has yet to say how the card stands, since this start or since it is back. */
+  awaits(card: InboxCard): boolean {
+    const host = this.hosts.get(linkedSource(card)?.environmentId ?? '');
+    return Boolean(host && (host.heardAt === -Infinity || host.back));
+  }
+
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
   private file(): boolean {
     this.drafts.nameThreads();
