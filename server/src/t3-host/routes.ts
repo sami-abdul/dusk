@@ -22,7 +22,7 @@ import { answerQuestion } from './answer-question.js';
 import { answerSignIn } from './answer-sign-in.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
-import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
+import { EnvironmentAskStore, markOf, oldAsksUntil, type MessageMark } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
 import { Connector, hasTailscale, onTailscale } from './connector.js';
 import type { Conversation } from './conversation.js';
@@ -42,8 +42,8 @@ import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode, TAILSCALE_OFF } from './address.js';
 import { CODE_REFUSED, describe, directTarget, exchange, verifySession, type Target } from './transport.js';
 import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, NoLongerAsked, UnknownOutcome, environment, environmentId,
-  pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
-  type StreamEvent } from './types.js';
+  pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Ending, type Environment, type PairRequest,
+  type Projection, type Route, type StreamEvent } from './types.js';
 
 type Dependencies = {
   config: RuntimeConfig;
@@ -62,6 +62,8 @@ type Dependencies = {
   /** Whether the first setup is over, finished or not. Until then it shows itself which machines are not connected. */
   setupOver?: () => boolean;
   pulls?: EnvironmentAggregator['pulls'];
+  /** The person disconnected a machine. */
+  disconnected?: (environmentId: string) => void;
 };
 
 /** Waits between automatic attempts to add this device while T3 is not ready. */
@@ -1193,6 +1195,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       adapter.stop();
       hosts.delete(id);
       aggregate.remove(id);
+      deps.disconnected?.(id);
       offerMachines();
       publish(id);
       if (!here) {
@@ -1239,6 +1242,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     workThread: (environmentId: string, thread: string) => aggregate.workThread(environmentId, thread),
     followsPull: (environmentId: string, id: string) => aggregate.followsPull(environmentId, id),
     openAsks: () => aggregate.openAsks(),
+    /** How far each of the person's own threads is, and what T3 says just now of how one came to its newest message. */
+    lastWords: () => aggregate.lastWords(),
+    async ending(environmentId: string, thread: string): Promise<Ending> {
+      const adapter = hosts.get(environmentId);
+      if (!adapter) throw new HostError('This machine is not connected.', 404);
+      return adapter.ending(thread);
+    },
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
     liveThreads: (passes: (thread: { key: string; title: string }) => boolean) => aggregate.liveThreads(passes),
     /** When something happened last in threads and whether their agents work now, by the name that a card has for each. */
@@ -1331,6 +1341,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const closed = !more && hosts.has(source.environmentId) ? aggregate.closedAsk(source) : null;
       return closed ? new NoLongerAsked(whyClosed(closed, name), 409) : noWay(source.environmentId, name);
     },
+    /** Why nothing goes out to a machine, as far as this inbox knows, or null. It passes by itself only with a 503, such as while it sleeps. */
+    machineKeepsBack: noWay,
     /**
      * Sends an answer over the link to the machine of a linked card, under IDs of ours. It goes out only while
      * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
@@ -1360,6 +1372,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         return new HostError(why, 409);
       }));
       return sent.messageId;
+    },
+    /**
+     * Writes to a thread of a machine over the link, under IDs of ours, without an ask that it answers. It also goes into a
+     * settled thread, which T3 then opens again. `look` says what keeps it back once T3 says that it does not have it, by
+     * the messages that T3 has. It fails as an answer to a card does.
+     */
+    async write({ environmentId, threadId, machine }: { environmentId: string; threadId: string; machine: string }, text: string,
+      { commandId, messageId }: ReplyIds, look: (marks: readonly MessageMark[]) => HostError | null): Promise<string> {
+      const adapter = hosts.get(environmentId);
+      if (!adapter) throw unreachable(machine);
+      const lookAt = ({ messages }: Projection) => look(messages.map((message) => markOf(message, threadId)));
+      return (await sending(adapter, () => adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, lookAt, true))).messageId;
     },
     /** Every plan of a machine as its T3 last named them, and whether it is there to say so now. Null for a machine that is not in Connections. */
     machinePlans(environmentId: string): { plans: readonly T3ProviderLimits[]; now: boolean } | null {

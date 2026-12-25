@@ -2,7 +2,7 @@ import { sha1Hex, type ClosedByWords, type MovedDecision, type StoredAnsweredDec
 import { lineThatMovesIt, movesAway, movingWords, namesDay } from '@dusk/shared/moves';
 import type { Store } from '../db.js';
 import { keeping } from '../long-texts.js';
-import { extractDecisionProgress } from '../services/decisions.js';
+import { extractDecisionProgress, placesBefore } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
 import { numberedAnswers } from './numbered.js';
@@ -289,6 +289,7 @@ export class AnswerReader {
     const since = deps.store.getMeta(SINCE_KEY) ?? new Date().toISOString();
     deps.store.setMeta(SINCE_KEY, since);
     this.from = Date.parse(since);
+    deps.store.whenReadAnew = (before, now) => this.carryOver(before, now);
   }
 
   close() {
@@ -519,7 +520,7 @@ export class AnswerReader {
       if (reading) {
         read.push(reading);
         // With one item the word rules had their say already, and an unsure plan does not take it back.
-        const isUnsure = !others.length && reading.state === 'read' && reading.items[only.mark]?.settled === 'unsure';
+        const isUnsure = reading.state === 'read' && [only, ...others].every(({ mark }) => reading.items[mark]?.settled === 'unsure' && (!others.length || reading.items[mark].ofOne));
         how.set(messageId, isUnsure ? byRules : 'read');
         continue;
       }
@@ -730,10 +731,10 @@ export class AnswerReader {
    */
   private known(ask: OpenAsk, words: PersonsWords, read: readonly Reading[], isFromBefore: boolean): Reading | null {
     const [threadId, askMessageId, { messageId }] = [ask.threadId!, ask.askMessageId!, words];
-    const same = read.find((reading) => reading.askMessageId === askMessageId);
+    const marks = marksOf(ask);
+    const same = this.ofToday(ask, read.find((reading) => reading.askMessageId === askMessageId));
     if (same) return same.state === 'going' ? null : same;
     const said = this.saidOf(threadId, messageId, read);
-    const marks = marksOf(ask);
     if (isFromBefore ? !Object.keys(said).length || this.goingOf(threadId, words).length : !marks.every((mark) => said[mark])) return null;
     const card = this.cardOf(ask);
     const reading = without({
@@ -742,6 +743,38 @@ export class AnswerReader {
     }, card && this.overruled(card, words.at, messageId));
     this.readings.put(reading);
     return reading;
+  }
+
+  /**
+   * What was read for this ask, while it says something of the items that it has now. A reading of others is none: the agent may have
+   * changed its message since. When the person took the words back, that still counts.
+   */
+  private ofToday(ask: OpenAsk, reading: Reading | undefined): Reading | null {
+    if (!reading || marksOf(ask).every((mark) => reading.items[mark])) return reading ?? null;
+    const { threadId, messageId, askMessageId } = reading;
+    const card = this.cardOf(ask);
+    if (card?.body === ask.body) this.carryOver(card, ask);
+    const now = this.readings.get(threadId, messageId, askMessageId)!;
+    if (now.state !== 'read' || marksOf(ask).some((mark) => now.items[mark])) return now;
+    this.readings.forget(threadId, messageId, askMessageId);
+    return null;
+  }
+
+  /**
+   * An older version may have read other questions in the same text of the agent. What the person said of the only one it had holds for
+   * all that stand there now, and else for the one with the same words.
+   */
+  private carryOver(before: InboxCard, now: Pick<OpenAsk, 'askMessageId' | 'items' | 'summary' | 'recommendedDefault'>) {
+    if (!before.threadId || !before.askMessageId || before.askMessageId !== now.askMessageId || !this.readings.hasAny(before.threadId)) return;
+    const [was, is] = [itemsOf(before), itemsOf(now)];
+    const places = placesBefore(was, is);
+    const ofOne = was.length === 1 && is.length > 1 ? { ofOne: true as const } : {};
+    for (const reading of this.readings.ofAsk(before.threadId, before.askMessageId)) {
+      const { items } = reading;
+      if (is.every(({ mark }) => items[mark])) continue;
+      const said = is.map(({ mark }, i) => items[mark] ?? (places[i] >= 0 && items[was[places[i]].mark] ? { ...items[was[places[i]].mark], ...ofOne } : null));
+      if (said.some(Boolean)) this.readings.put({ ...reading, items: Object.fromEntries(is.map(({ mark }, i) => [mark, said[i] ?? NOTHING])) });
+    }
   }
 
   /** What lines with the numbers of an earlier ask say of this one, where it repeats the items of that. */
@@ -1234,7 +1267,8 @@ export class AnswerReader {
         this.deps.store.replyByMessage(threadId, messageId)?.askMessageId];
     for (const askMessageId of new Set(asks)) {
       const card = askMessageId ? this.cardOf({ threadId, askMessageId }) : null;
-      if (!card || !this.isClosedBy(messageId, card) || !marksOf(ask).every((mark) => marksOf(card).includes(mark))) continue;
+      const isSame = card?.askMessageId === ask.askMessageId && card?.body === ask.body;
+      if (!card || !this.isClosedBy(messageId, card) || !(isSame || marksOf(ask).every((mark) => marksOf(card).includes(mark)))) continue;
       return closedByWords(card) ?? { at: card.resolvedAt!, writtenAt: at, words: keptWords(text), said: messageId };
     }
     return null;

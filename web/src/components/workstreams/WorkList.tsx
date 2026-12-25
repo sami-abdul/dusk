@@ -1,15 +1,18 @@
 import { WORK_NAME_MAX } from '@dusk/shared';
 import { Fragment, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
+import { useOutboxBadges } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
 import { whenCut } from '@/lib/cut-text';
 import { isNewGroup } from '@/lib/workstreams-changes';
 import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
+import { finishedCardId } from '@/lib/finished-card';
 import { looseLine } from '@/lib/workstreams-words';
 import { NameField } from './NameField';
 import { DotsButton, WorkRow, type LineActs } from './WorkRow';
+import type { LeftWords } from './useWordsBack';
 import type { Chosen } from './useWorkDetails';
 
 type Register = (index: number, el: HTMLElement | null) => void;
@@ -76,6 +79,8 @@ export interface WorkListProps extends LineActs {
   phone: boolean;
   /** The groups whose quiet ones show. */
   unfolded: ReadonlySet<string>;
+  /** Words about something finished whose box is gone. Their row says so, and its panel holds them. */
+  unsent?: readonly Pick<LeftWords, 'of' | 'sent'>[];
   /** While a row folds or unfolds, the highlight under the mouse has no steady place. */
   moving: boolean;
   nowMs: number;
@@ -91,9 +96,11 @@ export interface WorkListProps extends LineActs {
   children: ReactNode;
 }
 
+const NONE_LEFT: readonly Pick<LeftWords, 'of' | 'sent'>[] = [];
+
 /** The groups with their workstreams. The quiet ones of a group stand behind one line. */
 export function WorkList({
-  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
+  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, unsent = NONE_LEFT, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
 }: WorkListProps) {
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
@@ -103,6 +110,12 @@ export function WorkList({
     onOpenGroup(id, about);
   };
   const is = (one: Chosen | null, kind: Chosen['kind'], id: string) => one?.kind === kind && one.id === id;
+  const badges = useOutboxBadges();
+  const toldOf = ({ row: { id, finished } }: WorkHit) => {
+    const told = finished.map((piece) => badges.get(finishedCardId(piece))).find(Boolean)?.status;
+    const left = told ? [] : unsent.filter(({ of }) => of === id);
+    return told ?? (left.length === 0 ? null : left.some(({ sent }) => sent === 'maybe') ? 'unconfirmed' : 'failed');
+  };
   let index = 0;
   const row = (hit: WorkHit, pinned = false) => (
     <WorkRow
@@ -116,6 +129,7 @@ export function WorkList({
       held={is(held, 'work', hit.row.id)}
       naming={is(naming, 'work', hit.row.id)}
       drags={drags}
+      told={toldOf(hit)}
       nowMs={nowMs}
       registerItem={hover.registerItem}
       onOpen={onOpen}

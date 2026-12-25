@@ -57,6 +57,24 @@
 .work-word { display: block; overflow: hidden; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 [data-standing="needs_you"] > .work-row .work-standing { color: var(--brand-ink); font-variation-settings: "wght" 570; }
 
+/* Green says only "Done" on this page. Its row is seen among forty others: a filled sign, a filled word and a pale ground */
+[data-standing="done"] > .work-row { --ink-tertiary: var(--ink-secondary); background: var(--done-soft); }
+[data-standing="done"]:is([data-work-chosen], [data-work-held]) > .work-row { --twice: linear-gradient(var(--done-soft), var(--done-soft)); background: var(--twice), var(--twice), var(--surface); }
+[data-standing="done"][data-work-chosen] > .work-row { box-shadow: inset 0 0 0 1px var(--done-edge); }
+[data-standing="done"] > .work-row .work-name { font-variation-settings: "wght" 620; }
+[data-standing="done"] > .work-row .work-standing { display: inline-block; padding: 0 7px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 16px; font-variation-settings: "wght" 640; }
+/* The number of what is done, in its tab */
+[role="tab"][data-done]::before { content: attr(data-done); order: 1; min-width: 17px; margin-left: 2px; padding: 0 5px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 17px; font-variation-settings: "wght" 640; text-align: center; }
+.work-good { --foreground: var(--done); --background: var(--on-done); color: var(--on-done); font-variation-settings: "wght" 600; }
+/* The conversation, which opens in T3 */
+.work-thread { position: relative; border-radius: 4px; color: var(--ink); text-decoration: underline; text-decoration-color: var(--done-edge); text-underline-offset: 2px; outline: none; }
+.work-thread::after { content: ""; position: absolute; inset: -6px -4px; }
+.work-thread:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+/* One more finished piece of the same workstream */
+.work-also { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; min-height: 0; padding: 0 8px 0 5px; border-radius: 8px; color: var(--ink-secondary); font-size: 13px; line-height: 19px; text-align: left; cursor: pointer; outline: none; }
+.work-also:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+@media (hover: hover) { .work-also:hover { background: var(--hover); color: var(--ink); } }
+
 .work-say { grid-area: say; display: flex; gap: 12px; min-width: 0; }
 .work-lines { min-width: 0; flex: 1; }
 .work-status, .work-next { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -246,9 +264,9 @@
   .work-say { display: contents; }
   .work-lines { grid-area: lines; }
   .work-on { grid-area: on; }
-  .work-next:not([data-work-found]) { display: none; }
+  .work-next:not([data-work-found], [data-work-told]) { display: none; }
   .work-status { color: var(--ink-secondary); }
-  [data-standing="needs_you"] > .work-row .work-status { color: var(--ink); }
+  [data-standing="needs_you"] > .work-row .work-status, [data-standing="done"] > .work-row .work-status { color: var(--ink); }
 }
 
 /* A narrow list: the words of a row stand under its name */
@@ -263,12 +281,21 @@
   .work-name { font-size: 14.5px; line-height: 25px; }
   .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .work-status { display: -webkit-box; color: var(--ink-secondary); font-size: 13.5px; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-  [data-standing="needs_you"] > .work-row .work-status { color: var(--ink); }
+  [data-standing="needs_you"] > .work-row .work-status, [data-standing="done"] > .work-row .work-status { color: var(--ink); }
+  [data-standing="done"] > .work-row .work-who { display: flex; align-items: center; gap: 8px; }
   .work-next { font-size: 13px; line-height: 19px; }
+  /* How to look at what is done is the thing to do, so it is not cut after a few words */
+  [data-standing="done"] > .work-row .work-next { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .work-on-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .work-more > div > div { padding-left: 58px; }
   .work-fold { gap: 10px; padding: 0 10px; }
   .work-group { padding-left: 10px; }
+}
+
+/* What is done keeps its word beside the name, where the others leave theirs to the sign */
+@container work-list (max-width: 879.9px) {
+  [data-standing="done"] > .work-row .work-word { flex: none; }
+  [data-standing="done"] > .work-row .work-standing-line { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 }
 
 /* Task lines where there is little room: the state stands under the title */
@@ -283,6 +310,7 @@
 /* Where a finger works it, each line is at least 44px high */
 @media (max-width: 767px), (pointer: coarse) {
   .work-line, .work-pull { min-height: 44px; }
+  .work-also { height: 44px; }
   .work-pulls > button::after { inset: -9px -8px; }
   .work-fold { height: 44px; font-size: 13px; }
   .work-item { min-height: 44px; }
