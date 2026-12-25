@@ -689,3 +689,14 @@ it('groups 5,000 conversations quickly', () => {
   expect(groupCommsRows(rows).people).toHaveLength(1500);
   expect(performance.now() - started).toBeLessThan(1000);
 });
+
+it('keeps call display name safeguards while clearing Markdown marks', () => {
+  const quoted = readCommsRow(item({ contact: '"Dana Reyes" <dana@northwind.example>', channel: 'Calls' }));
+  expect([quoted.name, quoted.fullName]).toEqual(['Dana Reyes', 'dana reyes']);
+  const emailOnly = readCommsRow(item({ contact: '<dana@northwind.example>', channel: 'Calls' }));
+  expect(emailOnly.name).toBe('dana@northwind.example');
+  const marked = readCommsRow(item({ contact: 'Sync with **Dana** and [Omar](https://meet.example)', channel: 'Calls' }));
+  expect(marked.name).toBe('Sync with Dana and Omar');
+  const long = readCommsRow(item({ contact: Array.from({ length: 40 }, (_, i) => `Person ${i + 1}`).join(', '), channel: 'Calls' }));
+  expect(long.name.length).toBeLessThanOrEqual(300);
+});

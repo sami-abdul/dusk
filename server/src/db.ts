@@ -1198,6 +1198,24 @@ export class Store {
     ];
   }
 
+  /** The newest asks of these threads that a plan closed (by words or reading), also outside the 60-card cap or hidden groups. */
+  listPlanClosedAsks(threadIds: readonly string[], limit = 10): InboxCard[] {
+    if (!threadIds.length) return [];
+    const placeholders = threadIds.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM cards
+         WHERE status = 'done'
+           AND thread_id IN (${placeholders})
+           AND (json_extract(metadata_json, '$.closedByWords') IS NOT NULL
+             OR json_extract(metadata_json, '$.closedByReading') IS NOT NULL)
+         ORDER BY ${CLOSED_AT} DESC, ask_created_at DESC, id DESC
+         LIMIT ?`
+      )
+      .all(...threadIds, limit) as { id: string }[];
+    return this.keptCards.list(idsOf(rows));
+  }
+
   /**
    * Deletes the cards that were closed long ago. The card of a connected account's item stays until the
    * item has been missing for as long, as the next read that lists it would file it anew. A list that
@@ -1258,6 +1276,13 @@ export class Store {
           }
           const req = requestIdentityOf({ metadata });
           const body = String(r.body ?? '');
+          const envAskAt = req.isRequest ? linkedSource({ metadata })?.askAt : undefined;
+          const storedAskAt = String(r.ask_created_at);
+          const askCreatedAt =
+            envAskAt && Number.isFinite(Date.parse(envAskAt)) &&
+            (!Number.isFinite(Date.parse(storedAskAt)) || Date.parse(envAskAt) > Date.parse(storedAskAt))
+              ? envAskAt
+              : storedAskAt;
           const resolvedAt = r.resolved_at ? String(r.resolved_at) : String(r.updated_at);
           remember.run(
             String(r.fingerprint),
@@ -1266,7 +1291,7 @@ export class Store {
             String(r.status),
             r.thread_id ? String(r.thread_id) : null,
             r.ask_message_id ? String(r.ask_message_id) : null,
-            String(r.ask_created_at),
+            askCreatedAt,
             resolvedAt,
             String(r.updated_at),
             keepPrunedNote(r.resolution_note),
@@ -2053,6 +2078,18 @@ export class Store {
     const sameBody = pruned.bodyHash === textHash || pruned.bodyHash === hashCardBody(input.body);
     if (req.isRequest) {
       const isLinkedPlaceholder = Boolean(linkedSource(input)?.request && !req.type);
+      const isSignInRequest =
+        req.type === 'secret_request' || pruned.requestType === 'secret_request' || Boolean(input.metadata.t3SignIn);
+      const inputReqAt = linkedSource(input)?.askAt ?? input.askCreatedAt;
+      const inputReqMs = Date.parse(inputReqAt);
+      const prunedReqMs = Date.parse(pruned.askCreatedAt);
+      const isNewerDoneRequest =
+        !isSignInRequest &&
+        input.status === 'open' &&
+        pruned.status === 'done' &&
+        Number.isFinite(inputReqMs) &&
+        Number.isFinite(prunedReqMs) &&
+        inputReqMs > prunedReqMs;
       const sameType = !req.type || !pruned.requestType || req.type === pruned.requestType;
       const sameContent =
         req.type === 'user_input_request'
@@ -2063,6 +2100,7 @@ export class Store {
               ? Boolean(req.questionsHash && pruned.questionsHash && req.questionsHash === pruned.questionsHash)
               : sameBody;
       const stayClosed = Boolean(
+        !isNewerDoneRequest &&
         sameType &&
         sameContent &&
         !/^t3_request_(removed|archived)$/.test(pruned.resolutionNote ?? '')

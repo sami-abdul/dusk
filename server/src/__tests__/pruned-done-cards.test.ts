@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findDeletedThreadIds, T3KeptReads, withT3KeptReads } from '../collectors/t3.js';
+import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import type { InboxCard } from '../types.js';
 import {
@@ -857,5 +859,185 @@ describe('Pruned Done and Hidden cards stay closed after 30 days', () => {
     expect(upserted.isNew).toBe(false);
     expect(upserted.card.status).toBe('done');
     expect(store.listCards('open')).toEqual([]);
+  });
+
+  it('opens a newer approval request under a reused request ID after pruning while keeping the older occurrence and sign-ins closed', async () => {
+    // 1. Store-level check: pruning keeps max(ask_created_at, metadata.environment.askAt) so a newer
+    // non-sign-in approval opens, an older/equal one stays closed, and a sign-in stays closed.
+    const store = new Store(database());
+    const t1 = daysAgo(40);
+    const t2 = daysAgo(35);
+    const t3 = daysAgo(1);
+    const oldResolvedAt = daysAgo(31);
+    const approvalBase = {
+      fingerprint: '@studio/th-appr/approval',
+      kind: 'decision' as const,
+      threadId: '@studio/th-appr',
+      askMessageId: null,
+      askCreatedAt: t1,
+      summary: 'Review approval in T3',
+      body: 'Review approval in T3',
+      items: [],
+      metadata: {
+        closingState: 'NEEDS YOU',
+        environment: {
+          environmentId: 'studio',
+          environmentName: 'Studio',
+          environmentKind: 'desktop',
+          threadId: 'th-appr',
+          askId: 'approval',
+          request: true,
+          askAt: t2,
+        },
+      },
+    };
+    const first = store.upsertCard(makeThreadCard(approvalBase)).card;
+    store.updateCardStatus(first.id, 'done', { resolutionNote: 'manual_done', resolvedAt: oldResolvedAt });
+    store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, first.id);
+    expect(store.pruneOldResolvedCards(30)).toBe(1);
+
+    // Same t2 occurrence stays closed (not reopened by t1 < t2 because max(t1, t2) = t2 was stored).
+    const sameAgain = store.upsertCard(makeThreadCard({
+      ...approvalBase,
+      askCreatedAt: t2,
+      metadata: { ...approvalBase.metadata, environment: { ...approvalBase.metadata.environment, askAt: t2 } },
+    }));
+    expect(sameAgain.isNew).toBe(false);
+    expect(sameAgain.pruned).toBe(true);
+    expect(store.isPrunedAskPutAway(makeThreadCard({
+      ...approvalBase,
+      askCreatedAt: t2,
+      metadata: { ...approvalBase.metadata, environment: { ...approvalBase.metadata.environment, askAt: t2 } },
+    }))).toBe(true);
+
+    // Newer t3 occurrence under the same reused request ID opens and is no longer put away.
+    const newerInput = makeThreadCard({
+      ...approvalBase,
+      askCreatedAt: t3,
+      metadata: { ...approvalBase.metadata, environment: { ...approvalBase.metadata.environment, askAt: t3 } },
+    });
+    expect(store.isPrunedAskPutAway(newerInput)).toBe(false);
+    const reopened = store.upsertCard(newerInput);
+    expect(reopened.isNew).toBe(true);
+    expect(reopened.card.status).toBe('open');
+
+    // Sign-in request stays closed under its ID even if a newer timestamp arrives.
+    const signInBase = {
+      fingerprint: '@studio/th-appr/signin-1',
+      kind: 'auth_grant' as const,
+      threadId: '@studio/th-appr',
+      askMessageId: null,
+      askCreatedAt: t1,
+      summary: 'Sign in to Shop in T3',
+      body: 'Sign in to Shop in T3',
+      items: [],
+      metadata: {
+        closingState: 'NEEDS YOU',
+        t3SignIn: { id: 'signin-1', kind: 'secret', label: 'Shop' },
+        environment: {
+          environmentId: 'studio',
+          environmentName: 'Studio',
+          environmentKind: 'desktop',
+          threadId: 'th-appr',
+          askId: 'signin-1',
+          request: true,
+          askAt: t1,
+        },
+      },
+    };
+    const signInCard = store.upsertCard(makeThreadCard(signInBase)).card;
+    store.updateCardStatus(signInCard.id, 'done', { resolutionNote: 'manual_done', resolvedAt: oldResolvedAt });
+    store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, signInCard.id);
+    expect(store.pruneOldResolvedCards(30)).toBe(1);
+    const signInAgain = store.upsertCard(makeThreadCard({
+      ...signInBase,
+      askCreatedAt: t3,
+      metadata: { ...signInBase.metadata, environment: { ...signInBase.metadata.environment, askAt: t3 } },
+    }));
+    expect(signInAgain.isNew).toBe(false);
+    expect(signInAgain.pruned).toBe(true);
+
+    // 2. End-to-end paired machine: pruned Done approval under reused request ID opens when asked anew
+    // at a newer time, and stands in front of closing lines behind it.
+    const remote = await anotherMachine('studio-reused', 'Studio');
+    const firstReq = { id: 'approval', kind: 'command_execution', status: 'pending', createdAt: t2 };
+    const closingMsg: Said = { ...said('behind-msg-1', 'assistant', NEEDS('Confirm release note'), 1), createdAt: t2, updatedAt: t2 };
+    const baseRow = listed('th-reused', 'Build deploy', {
+      status: 'waiting',
+      createdAt: t2,
+      latestRunStartedAt: t2,
+      latestRunCompletedAt: null,
+      latestUserMessageAt: null,
+      latestUserAuthoredMessageAt: null,
+      updatedAt: t2,
+      pendingRuntimeRequest: firstReq,
+    });
+    remote.hold(baseRow, [closingMsg], [firstReq]);
+    const d = await dusk(remote);
+    await vi.waitFor(() => expect(d.store.listCards('open').filter((c) => c.threadTitle === 'Build deploy')).toHaveLength(1), { timeout: 5000 });
+    const firstCard = d.store.listCards('open').find((c) => c.threadTitle === 'Build deploy')!;
+    d.store.updateCardStatus(firstCard.id, 'done', { resolutionNote: 'manual_done', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, firstCard.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+    await d.close();
+
+    // Newer approval arrives with the same request ID 'approval' and a newer createdAt.
+    const nextReq = { id: 'approval', kind: 'command_execution', status: 'pending', createdAt: t3 };
+    remote.hold({ ...baseRow, updatedAt: t3, pendingRuntimeRequest: nextReq }, [closingMsg], [nextReq]);
+    const next = await dusk(remote, d.dbPath);
+    await vi.waitFor(() => {
+      const open = next.store.listCards('open').filter((c) => c.threadTitle === 'Build deploy');
+      expect(open.some((c) => c.body.includes('Review command execution in T3'))).toBe(true);
+    }, { timeout: 5000 });
+    const openCards = next.store.listCards('open').filter((c) => c.threadTitle === 'Build deploy');
+    expect(openCards).toHaveLength(1);
+    expect(openCards[0]!.body).toContain('Review command execution in T3');
+    await next.close();
+  });
+
+  it('does not confirm deletion of a transiently absent thread from cached T3 reads on the next cached pass', async () => {
+    const history = ownHistory();
+    const oldAskTime = daysAgo(40);
+    const oldResolvedAt = daysAgo(31);
+    const recentTime = daysAgo(2);
+
+    history.hold(listed('th-stay', 'Active stay', { status: 'completed', updatedAt: recentTime }), []);
+    history.hold(listed('th-rebuild', 'Rebuilding thread', { status: 'completed', updatedAt: oldAskTime, settledAt: oldResolvedAt }), []);
+
+    const d = await dusk(null, database(), history.config);
+    const card = d.store.upsertCard(makeThreadCard({
+      fingerprint: 't3:th-rebuild:reb-1',
+      threadId: 'th-rebuild',
+      askMessageId: 'reb-1',
+      askCreatedAt: oldAskTime,
+      summary: 'Old rebuild check',
+      body: NEEDS('Old rebuild check'),
+    })).card;
+    d.store.updateCardStatus(card.id, 'done', { resolutionNote: 'manual_done', resolvedAt: oldResolvedAt });
+    d.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(oldResolvedAt, card.id);
+    expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+
+    // Direct T3KeptReads check: a cached empty read in kept reads must never be reused by findDeletedThreadIds.
+    const cfg = loadConfig(undefined, undefined, undefined, history.config);
+    const kept = new T3KeptReads();
+    kept.start('mark-same', null);
+    history.change("DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'th-rebuild'");
+    const pass1 = await withT3KeptReads(kept, () => findDeletedThreadIds(cfg, ['th-rebuild']));
+    expect([...pass1.missing]).toEqual(['th-rebuild']);
+    history.hold(listed('th-rebuild', 'Rebuilding thread', { status: 'completed', updatedAt: oldAskTime, settledAt: oldResolvedAt }), []);
+    const pass2 = await withT3KeptReads(kept, () => findDeletedThreadIds(cfg, ['th-rebuild']));
+    expect([...pass2.missing]).toEqual([]);
+
+    // Pass 1 (uncached): th-rebuild is transiently missing from projection_threads.
+    history.change("DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'th-rebuild'");
+    await d.sync.syncNow(false, { cached: false });
+    expect(d.store.db.prepare('SELECT thread_id FROM pruned_cards').all()).toEqual([{ thread_id: 'th-rebuild' }]);
+
+    // Thread is restored before pass 2, which runs as a cached pass (same kept reads).
+    // findDeletedThreadIds must read fresh rather than reusing pass 1's cached empty result.
+    history.hold(listed('th-rebuild', 'Rebuilding thread', { status: 'completed', updatedAt: oldAskTime, settledAt: oldResolvedAt }), []);
+    await d.sync.syncNow(false, { cached: true });
+    expect(d.store.db.prepare('SELECT thread_id FROM pruned_cards').all()).toEqual([{ thread_id: 'th-rebuild' }]);
+    await d.close();
   });
 });

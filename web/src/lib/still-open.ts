@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useLayoutEffect, useMemo, useReducer, useRef
 import type { ClosedByWords } from '@dusk/shared';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { sayAnswered, type Answered } from './card-moves';
+import { askedOn, waitsAs } from './card-request';
 import type { DashboardSnapshot, InboxCard } from './types';
 
 /**
@@ -51,8 +52,10 @@ export function watchCard(cardId: string, atIt: AtIt): () => void {
   };
 }
 
-/** The cards that words closed and this window still shows open. */
+/** The cards that this window shows as they were before words closed them, or closed what they show of their agent. */
 let kept: ReadonlySet<string> = new Set();
+/** Those of them that are closed. */
+let closedOnes: ReadonlySet<string> = new Set();
 export const isKept = (cardId: string): boolean => kept.has(cardId);
 /** Whether one of them has nobody at it any more. */
 const isOver = () => ![...kept].every(isAtIt);
@@ -64,7 +67,7 @@ export function letGo(cardId: string): void {
 }
 
 /** Does this with a card. One that words closed already, and that only stayed for what the person has in it, goes instead. */
-export const unlessKept = <T>(cardId: string, act: () => T): T | void => (isKept(cardId) ? letGo(cardId) : act());
+export const unlessKept = <T>(cardId: string, act: () => T): T | void => (closedOnes.has(cardId) ? letGo(cardId) : act());
 
 /** Keeps a card here while the person speaks to it, until what they said had the time to reach its field. */
 export function useStaysWhile(cardId: string, speaking: boolean): void {
@@ -102,29 +105,111 @@ export function useStaysFor(cardId: string, busy: boolean, detail: RefObject<HTM
   }, [cardId, detail]);
 }
 
-const closedBy = ({ status, metadata }: InboxCard) => (status === 'done' ? (metadata.closedByWords as ClosedByWords | undefined) : undefined);
+/** Why a card closed without a press: the person's own words, or a reading that nothing on it waits. */
+const closedInfo = ({ status, metadata }: InboxCard): { at: string; words: string | null } | undefined => {
+  if (status !== 'done') return undefined;
+  const byWords = metadata.closedByWords as ClosedByWords | undefined;
+  if (byWords) return { at: byWords.at, words: byWords.words };
+  const byRead = metadata.closedByReading as { at: string } | undefined;
+  return byRead ? { at: byRead.at, words: null } : undefined;
+};
 
 /** Whether a card is done because a plan read what was written, and nobody pressed anything on it. */
-const closedByRead = (card: InboxCard) => closedBy(card) !== undefined || (card.status === 'done' && card.metadata.closedByReading !== undefined);
+const closedByRead = (card: InboxCard) => closedInfo(card) !== undefined;
 
-/** The state as this window shows it. A card that words closed is still open there while somebody is at it. */
+/** The confirmed closed card behind one that this window still shows open, in case it falls out of the 60 closed cards. */
+const confirmed = new WeakMap<InboxCard, InboxCard>();
+
+const asOpen = (card: InboxCard): InboxCard => {
+  const shown: InboxCard = { ...card, status: 'open', resolvedAt: null, resolutionNote: null };
+  confirmed.set(shown, card);
+  return shown;
+};
+
+/** Finds a closed card in `now`, including a closed ask kept on a card's request outside the 60-card cap or a hidden group. */
+const closedIn = (now: DashboardSnapshot, id: string, host?: InboxCard): InboxCard | undefined =>
+  now.cards.find((one) => one.id === id)
+  ?? (host?.request?.closedAsk?.id === id ? host.request.closedAsk : undefined)
+  ?? now.cards.find(({ request }) => request?.closedAsk?.id === id)?.request?.closedAsk;
+
+const showing = ({ cards }: DashboardSnapshot, id: string) =>
+  cards.find((card) => card.status === 'open' && waitsAs(card).includes(id));
+
+/**
+ * The state as this window shows it. A card that a plan closed is still open there while somebody is at it. So is what the agent
+ * of a card asked in it, unless that agent asks something newer. An older open question that the server folded into that card
+ * stays visible in Open under its own ID while the held one stays.
+ */
 export function withOpenOnes(before: DashboardSnapshot | null, now: DashboardSnapshot, atIt = isAtIt): DashboardSnapshot {
-  const stays = (card: InboxCard) =>
-    closedByRead(card) && atIt(card.id) && before?.cards.some(({ id, status }) => id === card.id && status === 'open');
-  if (!now.cards.some(stays)) return now;
-  return { ...now, cards: now.cards.map((card) => (stays(card) ? { ...card, status: 'open', resolvedAt: null, resolutionNote: null } : card)) };
+  const displaced: InboxCard[] = [];
+  const topIds = new Set(now.cards.map(({ id }) => id));
+  const beforeTopIds = new Set(before?.cards.filter(({ status }) => status === 'open').map(({ id }) => id) ?? []);
+  const keep = (card: InboxCard): InboxCard => {
+    const { request } = card;
+    const was = atIt(card.id) && before?.cards.find(({ id, status }) => id === card.id && status === 'open');
+    if (!was) return card;
+    if (closedByRead(card)) return asOpen(card);
+    const wasAsk = was.request?.ask;
+    if (!wasAsk || card.status !== 'open' || !request || request.ask?.id === wasAsk.id) return card;
+    const found = closedIn(now, wasAsk.id, card);
+    const ask = found ?? (!showing(now, wasAsk.id) ? confirmed.get(wasAsk) : undefined);
+    if (!ask || !closedByRead(ask) || (request.ask && request.ask.askCreatedAt > ask.askCreatedAt)) return card;
+    // Keep a displaced older question as a row of its own only if the state before already showed it as one (never surface hidden-group asks).
+    if (request.ask && request.ask.status === 'open' && !topIds.has(request.ask.id) && beforeTopIds.has(request.ask.id)) {
+      displaced.push(request.ask);
+      topIds.add(request.ask.id);
+    }
+    return { ...card, request: { ...request, state: 'asks', ask: asOpen(ask) } };
+  };
+  const cards = now.cards.map(keep);
+  if (before) {
+    for (const was of before.cards) {
+      if (was.status !== 'open' || !atIt(was.id) || topIds.has(was.id)) continue;
+      const closed = confirmed.get(was);
+      if (closed && closedByRead(closed) && !showing(now, was.id)) {
+        displaced.push(asOpen(closed));
+        topIds.add(was.id);
+      }
+    }
+  }
+  const changed = displaced.length > 0 || cards.some((card, at) => card !== now.cards[at]);
+  return changed ? { ...now, cards: displaced.length > 0 ? [...cards, ...displaced] : cards } : now;
 }
 
-/** The cards that words closed since the state before. `held` are those that were already closed then and only stayed for somebody. */
+/**
+ * The cards that a plan closed since the state before, as the page showed them. `held` are those that were already closed then
+ * and only stayed for somebody.
+ */
 export function answeredSince(before: DashboardSnapshot, now: DashboardSnapshot, held: ReadonlySet<string>): Answered[] {
-  return now.cards.flatMap((one) => {
-    const closed = closedBy(one);
-    const card = closed && before.cards.find(({ id, status }) => id === one.id && status === 'open');
-    return card && (held.has(one.id) || Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS) ? [{ card, now: one, words: closed.words }] : [];
+  const seen = new Set<string>();
+  const candidates: InboxCard[] = [];
+  const add = (card: InboxCard | undefined) => {
+    if (!card || seen.has(card.id)) return;
+    seen.add(card.id);
+    candidates.push(card);
+  };
+  for (const card of now.cards) {
+    add(card);
+    add(card.request?.closedAsk);
+  }
+  for (const was of before.cards) {
+    if (was.status !== 'open') continue;
+    add(confirmed.get(was));
+    if (was.request?.ask) add(confirmed.get(was.request.ask));
+  }
+  return candidates.flatMap((one) => {
+    const closed = closedInfo(one);
+    // Closures without the person's own words only notify (and add a Z Undo step) when the card was actually held.
+    const isNews = closed !== undefined && closed.words !== null && Date.parse(now.syncedAt) - Date.parse(closed.at) < NEWS_MS;
+    // Most cards that a plan closed did so long ago, and nobody looks for those.
+    if (!closed || !(isNews || held.size) || showing(now, one.id)) return [];
+    const card = showing(before, one.id);
+    if (!card || !(isNews || held.has(card.id))) return [];
+    return [{ card: card.id === one.id ? card : askedOn(card), now: one, words: closed.words }];
   });
 }
 
-/** What the page shows of the server's state, and a notice with Undo for each card that the person's words closed. */
+/** What the page shows of the server's state, and a notice with Undo for each card that a plan closed. */
 export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot: DashboardSnapshot) => void): DashboardSnapshot | null {
   const before = useRef<DashboardSnapshot | null>(null);
   const [looks, lookAgain] = useReducer((count: number) => count + 1, 0);
@@ -140,7 +225,10 @@ export function useStillOpen(snapshot: DashboardSnapshot | null, show: (snapshot
     const was = before.current;
     const stayed = kept;
     before.current = shown;
-    kept = new Set(shown === snapshot ? [] : shown?.cards.filter((card, index) => card !== snapshot?.cards[index]).map(({ id }) => id));
+    const keptStandalone = shown?.cards.filter((card) => confirmed.has(card)) ?? [];
+    const keptEmbedded = shown?.cards.filter((card) => Boolean(card.request?.ask && confirmed.has(card.request.ask))) ?? [];
+    kept = new Set([...keptStandalone, ...keptEmbedded].map(({ id }) => id));
+    closedOnes = new Set(keptStandalone.map(({ id }) => id));
     // The open card was drawn with this state first, and what it stayed for may have ended with it.
     if (isOver()) lookAgain();
     if (!was || !shown) return;

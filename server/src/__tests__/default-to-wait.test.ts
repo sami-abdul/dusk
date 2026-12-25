@@ -15,7 +15,7 @@ const agree = (index: number, words: string): DecisionSelectionInput => ({ index
 const SHOP = cardOf([
   'Needs operator: Which banner goes up?', 'Default: the winter one',
   'Needs operator: Which three texts go live? Reply "accept A, B and C", or "no" to any one.', 'Default: wait, because a text on the page is seen at once.',
-  'Needs operator: Change the price rule? Reply "change it" or "no change".', 'Default: none',
+  'Needs operator: Change the price rule? Reply "change it" or "no change".', 'Default: no change',
   'Needs operator: Which day for the photos?', 'Default: Monday',
   'Needs operator: Who writes the newsletter?', 'Default: wait until Friday, then I ask Dana',
 ].join('\n'));
@@ -23,14 +23,14 @@ const SHOP = cardOf([
 describe('the default of a question, also when it is to wait', () => {
   it('is taken for each of several questions, and answers it', () => {
     const answer = send(SHOP, [
-      agree(0, 'the winter one'), agree(1, 'wait, because a text on the page is seen at once.'), agree(2, 'none'), agree(3, 'Monday'),
+      agree(0, 'the winter one'), agree(1, 'wait, because a text on the page is seen at once.'), agree(2, 'no change'), agree(3, 'Monday'),
       agree(4, 'wait until Friday, then I ask Dana'),
     ]);
     expect(answer).toMatchObject({ ok: true, allResolved: true });
     expect(answer.ok && answer.message.split('\n')).toEqual([
       '1. Default: the winter one',
       'Item 2: your default is fine: wait, because a text on the page is seen at once. Leave it so and ask again only when something changes.',
-      'Item 3: your default is fine: none. Leave it so and ask again only when something changes.',
+      'Item 3: your default is fine: no change. Leave it so and ask again only when something changes.',
       '4. Default: Monday',
       '5. Default: wait until Friday, then I ask Dana',
     ]);
@@ -43,6 +43,14 @@ describe('the default of a question, also when it is to wait', () => {
       expect(send(SHOP, [{ index: 1, choice: 'default', expectedDefaultAction: words }])).toMatchObject({ ok: false, status: 409 });
     }
     expect(send(cardOf('Needs operator: Which banner goes up?'), [agree(0, '')])).toMatchObject({ ok: false, status: 400 });
+    for (const bare of ['none', 'None.', 'nothing']) {
+      const noDefault = cardOf(`Needs operator: What should the newsletter announce?\nDefault: ${bare}`);
+      expect(noDefault.items[0].defaultNote).toBeUndefined();
+      expect(send(noDefault, [agree(0, bare)])).toMatchObject({ ok: false, status: 400 });
+      // Cached items written before this change carried defaultNote: "none"; the server still refuses approving them.
+      const cached = { ...noDefault, items: [{ ...noDefault.items[0], defaultNote: bare }] };
+      expect(send(cached, [agree(0, bare)])).toMatchObject({ ok: false, status: 400 });
+    }
   });
 
   it('answers a sign-in without saying that it was done, and what happens later by itself keeps its extra step', () => {

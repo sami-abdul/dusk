@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
@@ -580,9 +581,9 @@ export function InboxView({
     // The card of a machine that is connected again is not kept.
     const connectedAgain = !now && (before.metadata.environment as Source | undefined)?.signIn;
     if (now?.resolutionNote === 'machine_connected') {
-      toast.success(`${before.sender} is connected`, { description: 'Its threads come into this inbox now.' });
+      toast.success(`${plainWords(before.sender ?? '')} is connected`, { description: 'Its threads come into this inbox now.' });
     } else if (connectedAgain || (now && isOver(now))) {
-      toast.success('Card closed, its cause is gone', { description: `“${before.title}”` });
+      toast.success('Card closed, its cause is gone', { description: `“${plainWords(before.title)}”` });
     }
   }, [snapshot.cards, activeCard, cardShown]);
 

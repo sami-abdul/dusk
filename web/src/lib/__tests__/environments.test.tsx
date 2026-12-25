@@ -8,10 +8,11 @@ import { EnvironmentsMapView, placeCards } from '@/components/environments/Envir
 import { NoT3Here } from '@/components/environments/NoT3Here';
 import { linkedMachine, machine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
-  byAttr, byType, call, click, findAll, json, mount, reply, settle, stubWindow, unmountAll, type Mounted,
+  byAttr, byType, call, click, findAll, hasAttr, json, mount, reply, settle, stubWindow, unmountAll, type Mounted,
 } from '@/components/onboarding/__tests__/harness';
 import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
+import { ApiError } from '@/lib/api';
 import type { MachineList, Machine } from '@/lib/environments-api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { T3State } from '@/lib/open-in-t3';
@@ -247,6 +248,15 @@ describe('Connections', () => {
     expect(elsewhere).not.toContain('Keep showing its threads');
   });
 
+  it('says beside an address that it is not encrypted', () => {
+    const view: Machine = { ...studio,
+      routes: [{ ...route, kind: 'lan', origin: 'http://192.168.1.20:3773', unencrypted: true }, studio.routes[0]] };
+    const machine = { ...paired, connection: { ...connected, route: 'lan' } } as const;
+    const html = render(<EnvironmentsListView rows={[{ machine, view }]} controls={controls()} />);
+    expect(html).toContain('LAN · in use · not encrypted · 12 ms');
+    expect(html).toContain('Tailscale · 12 ms');
+  });
+
   it('names the route in reserve, in the line of the machine and beside its address', () => {
     const connection = { ...connected, reserve: ['t3_connect' as const] };
     const view: Machine = { ...studio, connection, preferredRoute: null,
@@ -362,6 +372,48 @@ describe('Connections', () => {
       const again = await mount(() => AddEnvironmentModal({ machine: ended, pair, onClose }));
       expect(again.markup()).toContain('Pair Studio');
       expect(again.markup()).not.toContain('only when it is missing');
+    });
+
+    it('asks before a link goes over a network that is not encrypted, and closes only after the yes went through', async () => {
+      const refusal = Object.assign(new ApiError('Use an https address.', 400), { unencrypted: true });
+      const pair = vi.fn<(request: PairRequest) => Promise<string>>().mockRejectedValue(refusal);
+      const onClose = vi.fn();
+      const dialog = await mount(() => AddEnvironmentModal({ pair, onClose }));
+      const link = { value: 'http://192.168.1.20:3773/pair#token=abc' };
+      const request = { mode: 'direct', environmentId: undefined, link: link.value };
+      const asks = () => dialog.markup().includes('This network is not encrypted. Others on it could read along or use this connection. Connect anyway?');
+      await submit(dialog, { link });
+      expect(asks()).toBe(true);
+      expect(dialog.markup()).not.toContain('Use an https address.');
+      expect([byAttr(dialog.view(), 'data-env-pair-no').autoFocus, byAttr(dialog.view(), 'data-env-pair-yes').autoFocus]).toEqual([true, undefined]);
+      await submit(dialog, { link });
+      await click(byAttr(dialog.view(), 'data-env-pair-no'));
+      expect(asks()).toBe(false);
+      await submit(dialog, { link });
+      // Another link, which nobody was asked about.
+      await call(findAll(dialog.view(), (el) => el.type === 'form')[0].props.onInput);
+      expect(asks()).toBe(false);
+      expect(pair.mock.calls).toEqual([[request], [request], [request]]);
+      expect(onClose).not.toHaveBeenCalled();
+
+      await submit(dialog, { link });
+      expect(asks()).toBe(true);
+      await click(byAttr(dialog.view(), 'data-env-pair-form'));
+      expect(asks()).toBe(false);
+      await click(byAttr(dialog.view(), 'data-env-pair-form'));
+
+      await submit(dialog, { link });
+      pair.mockResolvedValueOnce('Connected Studio.');
+      await click(byAttr(dialog.view(), 'data-env-pair-yes'));
+      expect(pair).toHaveBeenLastCalledWith({ ...request, unencrypted: true });
+      expect(onClose).toHaveBeenCalledWith(true);
+
+      // One question cannot stand for several addresses. Such a link stays in the field, and nothing goes on with it.
+      const many = await mount(() => AddEnvironmentModal({ several: true, pair, onClose }));
+      const links = { value: link.value };
+      await submit(many, { links });
+      expect([links.value, hasAttr(many.view(), 'data-env-pair-asks')]).toEqual([link.value, false]);
+      expect(many.markup()).toContain('Connected 0 of 1. Use an https address.');
     });
 
     it('keeps the links that failed, with the first reason', async () => {
