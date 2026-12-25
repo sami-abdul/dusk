@@ -58,8 +58,28 @@ export const isStepBefore = ({ status }: Pick<RuntimeRequest, 'status'>, raw: un
 
 /** Half of a mark names the words and the answers, and half when T3 asked, as an agent can ask for the same once more. */
 const HALF = 32;
+/** Names when T3 asked, as the second half of `approval.mark` does. */
+const askedAtMark = (createdAt: string): string => sha256Hex(createdAt).slice(0, HALF);
 /** Whether a page showed the same words and answers, of an asking that is over by now. */
 export const isAskedAgain = (mark: string, now: string): boolean => mark !== now && mark.slice(0, HALF) === now.slice(0, HALF);
+/** Names one asking of an approval in `t3_answers`: both its words (`version`) and its exact card mark (`folder` and `createdAt` included). */
+export const approvalTriedMark = (version: string, mark: string): string => `${version}:${mark}`;
+
+/** Whether a stored `t3_answers.mark` belongs to this exact asking of an approval. */
+export function isSameTriedApproval(
+  triedMark: string,
+  { version, mark, createdAt }: { version?: string | null; mark?: string | null; createdAt?: string | null },
+): boolean {
+  const sep = triedMark.indexOf(':');
+  if (sep <= 0) return mark == null && version != null && triedMark === version;
+  const savedVersion = triedMark.slice(0, sep);
+  const savedMark = triedMark.slice(sep + 1);
+  if (savedMark.length !== HALF * 2) return false;
+  if (mark != null) return savedMark === mark && (version == null || savedVersion === version);
+  if (version != null && savedVersion !== version) return false;
+  if (createdAt != null && savedMark.slice(HALF) !== askedAtMark(createdAt)) return false;
+  return true;
+}
 
 /**
  * An approval for its card, or null when T3 does not have all of it or a card cannot show all of it. A person who saw only
@@ -78,7 +98,7 @@ export function approvalNow(request: Pick<RuntimeRequest, 'id' | 'createdAt' | '
     app: said.appName?.trim() ? said.appName : null, hooks: said.pushHooks ?? null, despite: said.fullAccessOverride ?? null, folder, choices, takesReason,
   };
   const all = JSON.stringify(approval);
-  return all.length > MOST_LETTERS ? null : { ...approval, mark: sha256Hex(all).slice(0, HALF) + sha256Hex(request.createdAt).slice(0, HALF) };
+  return all.length > MOST_LETTERS ? null : { ...approval, mark: sha256Hex(all).slice(0, HALF) + askedAtMark(request.createdAt) };
 }
 
 /** Names an answer, so that it can be told from another one without being kept. */
@@ -91,13 +111,19 @@ const SAID: Record<string, string> = {
 };
 /**
  * How an approval ended, by the note that its card closes with. `tried`: the answer that set out from here. `version`: the
- * words that were asked last, as an earlier step of the same approval had others. Null where they are not known.
+ * words that were asked last, as an earlier step of the same approval had others. `mark`: the exact card mark when known.
  */
-export function howApprovalEnded({ status, decision, feedback }: Pick<RuntimeRequest, 'status' | 'decision' | 'feedback'>,
-  tried: Pick<TriedAnswer, 'mark' | 'answers'> | null, version: string | null): string {
+export function howApprovalEnded(
+  { status, decision, feedback, createdAt }: Pick<RuntimeRequest, 'status' | 'decision' | 'feedback'> & { createdAt?: string | null },
+  tried: Pick<TriedAnswer, 'mark' | 'answers'> | null,
+  version: string | null,
+  mark: string | null = null,
+): string {
   if (status === 'expired' || status === 'cancelled') return REQUEST_ENDS[status];
   if (!decision || !Object.hasOwn(SAID, decision)) return NOT_PENDING;
-  const isOurs = tried?.answers === approvalAnswerMark({ decision, feedback }) && (version === null || tried.mark === version);
+  const isOurs = Boolean(tried)
+    && tried!.answers === approvalAnswerMark({ decision, feedback })
+    && isSameTriedApproval(tried!.mark, { version, mark, createdAt });
   return `${SAID[decision]}_in_${isOurs ? 'dusk' : 't3'}`;
 }
 

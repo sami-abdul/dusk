@@ -76,7 +76,7 @@ import { doneAsksOnceMore, isDecisionItemSensitive, withSecondPresses, wordsAskO
 import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
-import { approvalOf } from './t3-host/approvals.js';
+import { approvalOf, isSameTriedApproval } from './t3-host/approvals.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
 import type { CardRequests } from './requests/service.js';
@@ -2450,7 +2450,11 @@ export class SyncEngine {
     const asked = question ?? approval;
     const tried = asked && this.store.answers.get(card.threadId, asked.requestId);
     if (!tried?.drafts) return card;
-    if (approval) return { ...card, metadata: { ...card.metadata, t3Approval: { ...approval, isUnsure: true } } };
+    if (approval) {
+      const linked = linkedSource(card);
+      return isSameTriedApproval(tried.mark, { version: approval.version, createdAt: linked ? (linked.askAt ?? card.askCreatedAt) : null })
+        ? { ...card, metadata: { ...card.metadata, t3Approval: { ...approval, isUnsure: true } } } : card;
+    }
     return tried.mark === question?.mark
       ? { ...card, metadata: { ...card.metadata, t3Question: { ...question, tried: tried.drafts, ...(tried.taken && { taken: true }) } } } : card;
   }

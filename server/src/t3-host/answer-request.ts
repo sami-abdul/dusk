@@ -1,7 +1,7 @@
 import type { ApprovalAnswer } from '@dusk/shared/t3-approvals';
 import { answersFor, answersMark, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import type { RequestNow, T3HostAdapter } from './adapter.js';
-import { approvalAnswerMark, howApprovalEnded, isAskedAgain, type KeptApproval } from './approvals.js';
+import { approvalAnswerMark, approvalTriedMark, howApprovalEnded, isAskedAgain, type KeptApproval } from './approvals.js';
 import { NOT_PENDING, REWORDED } from './asks.js';
 import { whyClosed } from './linked-cards.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, told, type KeptQuestion } from './questions.js';
@@ -46,6 +46,8 @@ interface Kind<Got> {
    * same now. Else `note` says how it ended.
    */
   over(now: RequestNow, earlier: TriedAnswer | null): { got: Got } | { note: string };
+  /** Whether a pending request is still the very asking being answered, and not a newer one under the same ID. */
+  waitsOnSame(now: RequestNow): boolean;
 }
 
 /**
@@ -93,9 +95,10 @@ async function answerRequest<Got>(way: AnswerWay, kind: Kind<Got>): Promise<Got>
       const now = await adapter.request(threadId, requestId, itemId).catch(() => { throw new UnknownOutcome(NO_WORD, 503); });
       if (now?.status === 'pending') {
         tried.settle(cardThreadId, requestId);
-        throw new HostError(ASKED_AGAIN, 409);
+        if (kind.waitsOnSame(now)) throw new HostError(ASKED_AGAIN, 409);
+      } else {
+        sent = over(now);
       }
-      sent = over(now);
     }
   } catch (error) {
     if (error instanceof UnknownOutcome) throw error;
@@ -104,9 +107,10 @@ async function answerRequest<Got>(way: AnswerWay, kind: Kind<Got>): Promise<Got>
       throw error;
     }
     const now = await adapter.request(threadId, requestId, itemId).catch(() => undefined);
+    const stillWaiting = now?.status === 'pending' && kind.waitsOnSame(now);
     // A T3 that stops breaks off what it was doing without a reason, and may have taken the answer before that.
-    const isBrokenOff = error.said === undefined && now?.status !== 'pending';
-    if (isBrokenOff && now === undefined) throw new UnknownOutcome(NO_WORD, 503);
+    const isBrokenOff = error.said === undefined && !stillWaiting;
+    if (isBrokenOff && (now === undefined || now?.status === 'pending')) throw new UnknownOutcome(NO_WORD, 503);
     const ours = isBrokenOff ? tried.get(cardThreadId, requestId) : earlier;
     if (isBrokenOff) tried.settle(cardThreadId, requestId);
     // T3 takes an ID once, so when it refuses this one, no earlier try with it arrived either.
@@ -143,6 +147,7 @@ export function answerQuestion(way: AnswerWay, question: KeptQuestion, byReader:
       }
       return { note: howItEnded(now, earlier) };
     },
+    waitsOnSame: (now) => wordsOf(now) !== null,
   });
 }
 
@@ -163,13 +168,15 @@ export function answerApproval(way: AnswerWay, { requestId, itemId }: Pick<KeptA
       if (!approval.choices.some(({ decision }) => decision === answer.decision) || (answer.feedback && !approval.takesReason)) {
         throw new HostError('T3 does not offer this answer.', 400);
       }
-      const got = howApprovalEnded({ status: 'resolved', ...answer }, { mark: version, answers: name }, version);
-      return { answer, mark: version, chosen: answer, name, got };
+      const triedMark = approvalTriedMark(version, approval.mark);
+      const got = howApprovalEnded({ status: 'resolved', createdAt: now.createdAt, ...answer }, { mark: triedMark, answers: name }, version, approval.mark);
+      return { answer, mark: triedMark, chosen: answer, name, got };
     },
     over(now, earlier) {
-      const note = howApprovalEnded(now, earlier, versionOf(now));
+      const note = howApprovalEnded(now, earlier, versionOf(now), now.approval?.mark ?? null);
       // Another page may have sent what T3 has, and the person chose something else here.
       return note.endsWith('_in_dusk') && earlier?.answers === name ? { got: note } : { note };
     },
+    waitsOnSame: (now) => now.approval?.mark === mark,
   });
 }

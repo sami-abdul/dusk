@@ -526,6 +526,61 @@ describe('What was said to an approval while nobody knows whether it arrived', (
     expect(await closed(d)).toBe('declined_in_dusk');
   }, 20_000);
 
+  it('leaves the card free for a later asking in the same words or another folder, and uses a new ID', async () => {
+    const t3 = await anotherMachine();
+    const { d, found, mark } = await lost(t3, false);
+    const [{ id: firstId }] = noted(d);
+    // While the machine is away, the first asking ends in T3 and the agent asks again in the same words and another folder.
+    t3.state.away = true;
+    t3.drop();
+    await later();
+    t3.closes('header', 'request-header', { status: 'resolved', decision: 'decline' });
+    const nextAt = new Date(Date.now() + 1000).toISOString();
+    t3.state.sessions = [{ id: 'session-1', driver: 'claude', status: 'running', cwd: '/work/shop' }];
+    t3.asksLeaveNext('header', {}, nextAt);
+    t3.state.away = false;
+    await d.environments.checkLocal();
+    await online(d);
+    await vi.waitFor(async () => expect(linkedSource(await card(d))?.askAt).toBe(nextAt), { timeout: 8000 });
+    const now = await read(d, found);
+    expect(now).toMatchObject({ approval: { words: COMMAND, folder: '/work/shop' }, kept: null, tried: null });
+    expect(now.approval!.mark).not.toBe(mark);
+    expect(approvalOf(await card(d))!.isUnsure).toBeUndefined();
+    expect(await press(d, found, { decision: 'decline' }, now.approval!.mark)).toMatchObject({ status: 200 });
+    expect(t3.state.responds).toHaveLength(1);
+    expect(t3.state.responds[0].commandId).not.toBe(firstId);
+    expect(await closed(d)).toBe('declined_in_dusk');
+  }, 20_000);
+
+  it('leaves the card free when the agent moves to another folder at the same moment, and uses a new ID', async () => {
+    const t3 = await anotherMachine();
+    const { d, found, mark } = await lost(t3, false);
+    const [{ id: firstId }] = noted(d);
+    await online(d);
+    t3.state.sessions = [{ id: 'session-1', driver: 'claude', status: 'running', cwd: '/work/shop' }];
+    const now = await read(d, found);
+    expect(now).toMatchObject({ approval: { words: COMMAND, folder: '/work/shop' }, kept: null, tried: null });
+    expect(now.approval!.mark).not.toBe(mark);
+    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toMatchObject({ status: 200 });
+    expect(t3.state.responds).toHaveLength(1);
+    expect(t3.state.responds[0].commandId).not.toBe(firstId);
+    expect(await closed(d)).toBe('allowed_in_dusk');
+  }, 20_000);
+
+  it('tells a later asking in the same words allowed in T3 from one allowed in Dusk', async () => {
+    const t3 = await anotherMachine();
+    wants(t3);
+    const d = await dusk(t3);
+    const found = await shown(d);
+    expect(await press(d, found, { decision: 'accept' })).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('allowed_in_dusk');
+    await later();
+    t3.asksLeaveNext('header', {});
+    await is(d, 'open');
+    t3.closes('header', 'request-header', { status: 'resolved', decision: 'accept' });
+    expect(await closed(d)).toBe('allowed_in_t3');
+  }, 20_000);
+
   it('is over when T3 refuses it, so another answer can go out', async () => {
     const t3 = await anotherMachine();
     const { d, found, mark } = await lost(t3, false);
@@ -578,6 +633,23 @@ describe('What was said to an approval when T3 breaks off without a reason', () 
     const [first, again] = t3.state.responds;
     expect([t3.state.responds.length, again.commandId, again.decision]).toEqual([2, first.commandId, 'accept']);
   });
+
+  it('is in doubt instead of saying not taken when the agent already moved to a newer asking', async () => {
+    const { t3, d, found, mark } = await broken('after');
+    t3.state.refuses = () => {
+      queueMicrotask(() => t3.asksLeaveNext('header', {}));
+      return null;
+    };
+    expect(await press(d, found, { decision: 'accept' }, mark)).toMatchObject({ status: 503, mayHaveArrived: true });
+    Object.assign(t3.state, { breaksOff: null, refuses: null });
+    // The try for the asking before was not forgotten, yet the newer asking is free to answer.
+    expect(d.store.answers.get(found.threadId!, 'request-header')).not.toBeNull();
+    const now = await read(d, found);
+    expect(now).toMatchObject({ approval: { words: COMMAND }, kept: null, tried: null });
+    expect(now.approval!.mark).not.toBe(mark);
+    expect(await press(d, found, { decision: 'decline' }, now.approval!.mark)).toMatchObject({ status: 200 });
+    expect(await closed(d)).toBe('declined_in_dusk');
+  }, 20_000);
 });
 
 // One of the agents asks for leave step by step, and T3 keeps all steps under one ID.

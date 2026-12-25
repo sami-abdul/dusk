@@ -444,8 +444,8 @@ function requestIdOf(card: InboxCard): string | undefined {
 /** How approvals ended, by their entries. T3 keeps what a person said to them in a table next to the entries. */
 async function decisionsOn(config: RuntimeConfig, itemIds: readonly string[]) {
   const { rows } = itemIds.length ? await withT3KeptReads(null, () => runT3Sql<{
-    turn_item_id: string; status: string; resolved_at: string | null; decision: string | null; feedback: string | null;
-  }>(config, `SELECT i.turn_item_id, r.status, r.resolved_at, json_extract(r.payload_json, '$.decision') AS decision,
+    turn_item_id: string; status: string; created_at: string | null; resolved_at: string | null; decision: string | null; feedback: string | null;
+  }>(config, `SELECT i.turn_item_id, r.status, r.created_at, r.resolved_at, json_extract(r.payload_json, '$.decision') AS decision,
       json_extract(r.payload_json, '$.feedback') AS feedback
     FROM orchestration_v2_projection_turn_items i
     JOIN orchestration_v2_projection_runtime_requests r ON r.runtime_request_id = json_extract(i.payload_json, '$.requestId')
@@ -538,7 +538,7 @@ export async function resolveFinishedRuntimeRequests(
       const decided = decisions.get(id);
       // T3 writes "cancelled" on the entry of an approval that a person declined too, so that alone says no more than that it is over.
       const note = question && answers ? howItEnded({ status: 'resolved', answers }, tried, question.questions)
-        : decided ? howApprovalEnded(decided, tried, null)
+        : decided ? howApprovalEnded({ ...decided, createdAt: decided.created_at }, tried, null)
           : row?.secret_status && status === row.status ? signInEnd(row.secret_status)
             : !question && /^cancell?ed$/.test(status) ? NOT_PENDING : `t3_request_${status}`;
       store.updateCardMetadata(card.id, {

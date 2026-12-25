@@ -23,7 +23,7 @@ import { clientName, computerName } from '../this-computer.js';
 import type { InboxCard, RuntimeConfig, T3Project } from '../types.js';
 import { answerApproval, answerQuestion, versionOf, type AnswerWay } from './answer-request.js';
 import { answerSignIn } from './answer-sign-in.js';
-import type { KeptApproval } from './approvals.js';
+import { isSameTriedApproval, type KeptApproval } from './approvals.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
 import { EnvironmentAskStore, markOf, oldAsksUntil, type MessageMark } from './asks.js';
@@ -1587,7 +1587,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         return {
           approval: now?.approval ?? null,
           kept: isOver ? 'over' : !machine.canReply ? 'read_only' : now.responseCapability?.type === 'not_resumable' ? 'gone' : null,
-          tried: tried && tried.mark === versionOf(now) ? tried.drafts : null,
+          tried: !isOver && tried && now?.approval && isSameTriedApproval(tried.mark, { version: versionOf(now), mark: now.approval.mark })
+            ? tried.drafts : null,
         };
       }, 'read from');
     },
