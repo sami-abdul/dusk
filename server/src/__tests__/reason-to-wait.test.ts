@@ -19,7 +19,7 @@ describe('the reason an agent gives for having no default', () => {
 
   it('is kept without a reason too, and absent without a default or with one to take', () => {
     expect(notes('NEEDS YOU\nNeeds operator: Publish the page today?\nDefault: wait')).toEqual(['wait']);
-    for (const line of ['', '\nDefault: n/a', '\nDefault: no default', '\nDefault: publish it at 22:05 PKT']) {
+    for (const line of ['', '\nDefault: none', '\nDefault: None.', '\nDefault: nothing', '\nDefault: n/a', '\nDefault: no default', '\nDefault: publish it at 22:05 PKT']) {
       expect(notes(`NEEDS YOU\nNeeds operator: Publish the page today?${line}`)).toEqual([undefined]);
     }
   });
