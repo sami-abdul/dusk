@@ -39,4 +39,4 @@
 
 - [x] 5.1 Tests for each rule that fail without it, with a made-up plan and a clock that a test moves
 - [x] 5.2 A script with made-up answers and the right reading beside each, for a real plan
-- [ ] 5.3 Two real T3 servers and an agent that repeats its closing lines while the answer waits in the queue
+- [x] 5.3 Two real T3 servers and an agent that repeats its closing lines while the answer waits in the queue. One gap is known: an item that the agent asks again alone, while the answer is on its way, stands on two cards

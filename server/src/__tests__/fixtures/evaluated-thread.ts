@@ -29,7 +29,7 @@ export function thread({ named = true, ruleFrom = 0 } = {}) {
   };
   const mark = (ask: string, open: boolean) => {
     const { message_id: askMessageId, text, created_at } = messages.find((m) => m.message_id === asked.get(ask))!;
-    const { fingerprint } = readClosingAsk('th', 'th', text!, parseClosingBlock(text!, created_at)!);
+    const { fingerprint } = readClosingAsk('th', text!, parseClosingBlock(text!, created_at)!);
     cardMarks.push({ fingerprint, askMessageId, at: now(), open });
   };
   const t = {
@@ -89,7 +89,7 @@ export function olderOpenedAgain(threadId: string, messages: readonly ThreadEval
   const closings = messages.map(({ role, text, created_at }) => (role === 'assistant' ? parseClosingBlock(text!, created_at) : null));
   const upTo = count ?? closings.findIndex((closing) => !closing?.items.length);
   const asked = messages.slice(0, upTo < 0 ? undefined : upTo).flatMap(({ message_id, text, created_at }, i) =>
-    (closings[i]?.items.length ? [{ askMessageId: message_id, created_at, fingerprint: readClosingAsk(threadId, threadId, text!, closings[i]).fingerprint }] : []));
+    (closings[i]?.items.length ? [{ askMessageId: message_id, created_at, fingerprint: readClosingAsk(threadId, text!, closings[i]).fingerprint }] : []));
   const at = new Date(Date.parse(asked.at(-1)!.created_at) + 1).toISOString();
   return asked.slice(0, -1).map(({ askMessageId, fingerprint }) => ({ fingerprint, askMessageId, at, open: true }));
 }

@@ -25,7 +25,7 @@ type ClosingMark = MessageMark & { closing: ParsedClosingBlock };
 /** The questions of each message as a card shows them. A thread is read often, and its messages mostly stay as they are. */
 const onCards = new WeakMap<ParsedClosingBlock, ClosingAsk>();
 function askOf({ closing, text, drafts }: ClosingMark): ClosingAsk {
-  const ask = onCards.get(closing) ?? readClosingAsk('', '', readableText(text ?? ''), closing, drafts);
+  const ask = onCards.get(closing) ?? readClosingAsk('', readableText(text ?? ''), closing, drafts);
   onCards.set(closing, ask);
   return ask;
 }

@@ -478,6 +478,9 @@ describe('live workspace and queue rendering', () => {
     expect(list({ silent: true })).toContain(' 2 questions Studio is out of reach ');
     expect(list({ silent: false })).toContain(' 2 questions ');
     expect(list({ silent: false })).not.toContain('out of reach');
+    // Its T3 answers, and takes no connection before the person connects it again.
+    expect(list({ silent: true, state: 'refused' })).toContain(' 2 questions Connect Studio again ');
+    expect(list({ silent: true, state: 'refused' }, { metadata: { environment: { thisDevice: false } } })).toContain(' 2 questions Connect again ');
     // Nobody waits for an answer to a closed card.
     expect(list({ silent: true }, { status: 'done' })).not.toContain('out of reach');
     // The card that asks to connect the machine again says so itself.

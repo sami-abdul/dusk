@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { putOffWords } from '@dusk/shared/decisions';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
-import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
+import { personToday } from '../person-time.js';
+import { heldUntil, validateAndComposeDecisions, wordsAskOnceMore, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
 
 // A Dusk on another computer reads the same thread and has no record of what this one sent. There the words alone
 // say whether a question is answered, so whoever changes them here has to know that they are still understood.
 
+/** The date where the person is, so many days from now. */
+const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
 const item = (ask: string): NeedsOperatorItem => ({ ask, defaultAction: 'Use two retries', hasDefault: true, reversible: true, deadlinePkt: null });
 const sent = (kind: InboxCard['kind'], asks: string[], decisions: DecisionSelectionInput[]): string => {
   const card = { id: 'card', kind, askMessageId: 'ask', items: asks.map(item), metadata: {} } as unknown as InboxCard;
@@ -28,6 +32,38 @@ it('takes the default of a question that the agent changed only with all that th
   }
 });
 
+it.each([
+  ['Deploy it to production?', '', true],
+  ['Shall I merge it to production?', '', true],
+  ['Production goes live with this. Shall I merge it?', 'Merge it', true],
+  ['Delete the old backups?', '', true],
+  ['Send Nora the invoice?', '', true],
+  ['Which texts?', 'I publish the first one', true],
+  // The verb stands behind the words that ask for leave, or at the start of the question.
+  ['Shall I publish the page?', 'Go ahead', true],
+  ['The page is ready. Tell me if I may delete the old one.', 'Go ahead', true],
+  ['All is ready. Send it?', 'Go ahead', true],
+  ['Shall I go on? The page is published then.', 'Go on', true],
+  ['Shall I go on? The page goes live then.', 'Go on', true],
+  ['Merge PR 41 into main? The site deploys from there by itself.', 'Merge it', true],
+  ['Shall I merge it? The customers get it a minute later.', 'Merge it', true],
+  ['Shall I take option A or option B? Option A: rename it. Option B: delete all.', 'Option B', true],
+  // A default can leave things as they are, or name the harmless one of two.
+  ['Shall I publish the page?', 'Keep it as a draft', false],
+  ['Shall I take option A or option B? Option A: rename it. Option B: delete all.', 'Option A', false],
+  ['It is deployed to staging. Shall I run the tests?', 'Run them', false],
+  // Another merge takes it back.
+  ['Shall I merge it?', '', false],
+  ['Shall I merge the pull request?', 'I merge it', false],
+  ['Shall I merge both?', 'Merge both', false],
+  ['Rename the folder?', '', false],
+  ['Which plan?', 'I wait for you', false],
+])('knows by its words what no plan has read and cannot be taken back: %s %s', (ask, defaultAction, once) => {
+  expect(wordsAskOnceMore({ ask, context: null, defaultAction, hasDefault: defaultAction !== '' })).toBe(once);
+  // What stands beside the question can say where a merge goes too.
+  if (/merge/i.test(ask)) expect(wordsAskOnceMore({ ask, context: 'Customers have it live a minute later.', defaultAction, hasDefault: defaultAction !== '' })).toBe(true);
+});
+
 describe('the words of an answer, read in the thread by another Dusk', () => {
   it('"Not now" leaves the question open', () => {
     const one = sent('decision', ['How many retries?'], [{ index: 0, choice: 'hold' }]);
@@ -39,6 +75,41 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
       expect(isAuthFollowUp(words)).toBe(true);
       expect(isExplicitAuthCompletion(words)).toBe(false);
     }
+  });
+
+  it('"Not now" with a day says which, and leaves the question open too, whatever stands beside it', () => {
+    const until = dayIn(5);
+    const words = putOffWords(until);
+    expect(words).toMatch(/^Not now, I come back to this on [A-Z][a-z]+day \d{1,2} [A-Z][a-z]+\. Do not act on this yet\.$/);
+    expect(sent('decision', ['How many retries?'], [{ index: 0, choice: 'hold', until }])).toBe(words);
+    const beside: DecisionSelectionInput[] = [{ index: 0, choice: 'done' }, { index: 0, choice: 'default', expectedDefaultAction: 'Use two retries' }];
+    for (const kind of ['decision', 'auth_grant'] as const) {
+      for (const other of kind === 'auth_grant' ? beside.slice(0, 1) : beside) {
+        const both = sent(kind, ['How many retries?', 'Which region?'], [other, { index: 1, choice: 'hold', until }]);
+        expect(both).toMatch(new RegExp(`\\n2\\. ${words}$`));
+        for (const text of [words, both]) {
+          expect([text, isGeneralFollowUp(text), isAuthFollowUp(text), isExplicitAuthCompletion(text)]).toEqual([text, true, true, false]);
+        }
+      }
+    }
+    // Whoever reads it later knows the day again, also in the next year.
+    expect(heldUntil(words, new Date().toISOString())).toBe(until);
+    expect(heldUntil('Not now, I come back to this on Monday 4 January. Do not act on this yet.', '2026-12-25T09:00:00.000Z')).toBe('2027-01-04');
+    for (const other of ['Not now. Do not act on this yet.', 'Not now, I come back to this on Monday 32 January. Do not act on this yet.', 'Tuesday']) {
+      expect(heldUntil(other, new Date().toISOString())).toBeNull();
+    }
+  });
+
+  it('"Not now" takes no day that is over, that no calendar has, or that is more than a year away', () => {
+    const card = { id: 'card', kind: 'decision', askMessageId: 'ask', items: [item('How many retries?')], metadata: {} } as unknown as InboxCard;
+    const holds = (until: string, pressedAt: number | null = null) =>
+      validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [{ index: 0, choice: 'hold', until }] }, '', pressedAt);
+    const refused = { ok: false, status: 400, error: 'Pick another day for question 1. That one is over, or more than a year away.' };
+    for (const day of [dayIn(-1), dayIn(400), '2027-02-30', 'Tuesday']) expect(holds(day)).toEqual(refused);
+    // It was pressed days ago and waited for a computer. By now the day has come, or is over.
+    const daysAgo = Date.now() - 3 * 86_400_000;
+    expect(holds(dayIn(0), daysAgo)).toMatchObject({ ok: true, message: putOffWords(dayIn(0)) });
+    expect(holds(dayIn(-1), daysAgo)).toEqual(refused);
   });
 
   it('"Done" closes a single step, and one step of several leaves the others open', () => {

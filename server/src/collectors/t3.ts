@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { askedWords } from '@dusk/shared/decisions';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { movesAway } from '@dusk/shared/moves';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
@@ -735,8 +736,8 @@ export function isGeneralFollowUp(message: string): boolean {
     return true;
   }
   const unquoted = stripReportedSpeech(text);
-  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card.
-  if (/\bnot\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
+  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card, also with the day in it.
+  if (/\bnot\s+now(?:,\s+i\s+come\s+back\s+to\s+this\s+on\s+[\w ]{5,40})?\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
@@ -4495,7 +4496,7 @@ export interface ThreadAskEvalResult {
 export interface T3CollectionResult {
   coverage: T3Coverage;
   pullRequestsByThread: Map<string, PullRequestState[]>;
-  cards: Omit<InboxCard, 'id' | 'updatedAt'>[];
+  cards: (Omit<InboxCard, 'id' | 'updatedAt'> & { runMessages?: { same: readonly string[]; truncated: boolean; window: readonly string[] } })[];
   workstreams: Workstream[];
   projects: T3Project[];
   projectsOk: boolean;
@@ -5208,7 +5209,8 @@ const LINE_ABOVE_RE = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?
  * asks of the thread that are known. An answer from a card is for its ask, `sentFor`, and for the same one asked once more. That is null
  * for an ask that is not known here. Nor is it known for a message that only has the line of a card above it, since several asks can have
  * the same one. Such words are for none here, and what they move stays in each ask that may be meant. All others are for what the agent
- * asked last by then.
+ * asked last by then. An answer from the card of another one can also be from before the agent had written the one at hand to its end.
+ * That is what `isForAnother` says.
  */
 export function theirAsk(words: PersonsWords, asked: AskedAt, others: readonly AskedAt[], sentFor?: string | null): PersonsWords {
   const { at, ask } = asked;
@@ -5218,9 +5220,10 @@ export function theirAsk(words: PersonsWords, asked: AskedAt, others: readonly A
   const line = sentFor ? undefined : LINE_ABOVE_RE.exec(words.text)?.[1];
   if (sentFor === undefined && line === undefined) return withLastAsked(words, asked, known);
   const to = sentFor ? known.find((one) => one.ask.askMessageId === sentFor)?.ask : undefined;
-  if (isEarlier) return to ? { ...words, to } : words;
   // An agent can ask the same once more before the inbox that sent the answer has heard of it.
-  if (sentFor && (ask.askMessageId === sentFor || (to && rowsOf(to) === rowsOf(ask)))) return { ...words, isForIt: true };
+  const isForIt = Boolean(sentFor) && (ask.askMessageId === sentFor || (to !== undefined && rowsOf(to) === rowsOf(ask)));
+  if (isEarlier) return { ...words, ...(to ? { to } : {}), ...(sentFor === undefined || isForIt ? {} : { isForAnother: true }) };
+  if (isForIt) return { ...words, isForIt };
   const isMaybe = !sentFor && movesAway(ownWords(words.text)) && (line === undefined || mayMean(line, ask));
   return { ...words, to, isElsewhere: true, ...(isMaybe ? { isMaybe } : {}) };
 }
@@ -5253,7 +5256,8 @@ const rowsOf = (ask: OpenAsk): string => itemsOf(ask).map(({ number, mark }) => 
 
 /** Whether the line above an answer can be about this ask: what it is called, or one of its items, or how one of them begins. */
 function mayMean(line: string, { summary, items }: OpenAsk): boolean {
-  const asked = [summary, ...items.map((item) => item.ask)];
+  // One that a plan read is quoted in the agent's own words
+  const asked = [summary, ...items.flatMap((item) => (item.reading ? [item.ask, askedWords(item)] : item.ask))];
   return asked.some((one) => isQuoteOf(line, one)) || doesHeaderName(line, asked);
 }
 
@@ -5593,7 +5597,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const waits = parsed.state === 'FAILED' || (parsed.state === 'NEEDS YOU' && !parsed.hadExplicitAskLine);
     if (parsed.hadExplicitAskLine && !named && !parsed.leavesOpen) talk[i].asks = [];
     if (named || waits) {
-      const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed, msg.drafts);
+      const classified = readClosingAsk(threadId, msg.text, parsed, msg.drafts);
       saidByIdx.set(i, classified);
       if (named && !parsed.leavesOpen) talk[i].asks = classified.items;
       // What stood under a DONE from before the rule for it made no card then.
@@ -5940,7 +5944,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const { role, text, drafts } = messages[i];
     const plain = role === 'assistant' && text && !parsedByIdx.has(i) ? readPlainAsk(text) : null;
     const isLast = messages.slice(i + 1).find((one) => one.role === 'user' || one.role === 'assistant')?.role !== 'assistant';
-    return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, threadTitle, text!, plain, drafts) : null;
+    return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, text!, plain, drafts) : null;
   };
   /** Whether the agent had stopped for an ask that still waited for its answer at a time. */
   const waitedAt = (ask: EvaluatedThreadAsk | undefined, ms: number): boolean => ask !== undefined && !isInPassing(ask) && !isFailureOnly(ask) &&
@@ -8752,7 +8756,7 @@ async function readT3History(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const ask = { ...readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block, askMsg.drafts), fingerprint: entry.fingerprint };
+      const ask = { ...readClosingAsk(th.thread_id, askMsg.text ?? '', entry.block, askMsg.drafts), fingerprint: entry.fingerprint };
       if (seenFingerprints.has(ask.fingerprint)) continue;
       seenFingerprints.add(ask.fingerprint);
 
@@ -8767,11 +8771,20 @@ async function readT3History(
           createdAt: askMsg.created_at,
           buriedTurns,
         }),
+        ...(entry.block.state === 'FAILED' && askMsg.run_id && {
+          runMessages: {
+            same: threadMsgs.filter((m) => m.run_id === askMsg.run_id).map((m) => m.message_id),
+            truncated: hasOlderUnscanned,
+            window: hasOlderUnscanned ? threadMsgs.map((m) => m.message_id) : [],
+          },
+        }),
         metadata: {
           activeProvider,
           activeModel,
           lane,
           closingState: entry.block.state,
+          // Tells a report that a run repeats from the same words of a later run.
+          ...(entry.block.state === 'FAILED' && askMsg.run_id && { runId: askMsg.run_id }),
           openPrCount: openPrs.length,
           pullRequests: tracked,
           ...draftFacts(askMsg.message_id, ask.drafts, nameDrafts),

@@ -249,6 +249,7 @@ export class LinkedCards {
     // The person had answered all of it before the agent asked, so nobody hears of it.
     const settled = doneByWords(words);
     if (settled) this.asks.answer(ask.id, { answered: true, by: read!.closed!.said });
+    const weigh = () => evaluateCardWithRules(words, this.store.listRules());
     // T3 waits once more on a question that was answered.
     let askedAgain = ask.kind === 'request' && card?.status === 'done' && wasAnswered(card);
     // The history reader read the thread since, and left this out because the person had dealt with it.
@@ -287,7 +288,7 @@ export class LinkedCards {
       askedAgain = taken.some(({ id }) => id === card!.id) ||
         (ask.kind === 'plain' && (card?.status === 'open' || card?.status === 'snoozed') && asksInPassing(card)) ||
         (card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt))));
-      const anew = card?.status === 'open' && this.failedAnew(ask, card);
+      const anew = card?.status === 'open' && weigh().status === 'open' && this.failedAnew(ask, card);
       // Another run's failure is not tied to the reader's card: it is news once the link takes that card over.
       if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, anew ? null : card.id);
       askedAgain ||= anew;
@@ -302,7 +303,7 @@ export class LinkedCards {
       // An older version may have stopped before a question, which nobody has seen then.
       (card.status === 'hidden' || card.metadata.reportedAt !== undefined || showedAll(card.items, words.items))) return this.done(ask, card.id);
 
-    const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
+    const { priority, score, status, appliedRuleIds } = weigh();
     // An earlier version named the card by its ask.
     const byAsk = ask.id + ':' + ask.askAt;
     const alertedAs = card && !askedAgain ? [byAsk, pushKey(card)] : [byAsk];
@@ -593,8 +594,8 @@ export class LinkedCards {
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId && ask.kind !== 'plain' ? parseClosingBlock(text, writtenAt) : null;
     const said = block && (block.state === 'NEEDS YOU' || block.state === 'FAILED' || isInPassing(ask))
-      ? readClosingAsk(threadId, content.threadTitle, text, block, drafts)
-      : ask.kind === 'plain' ? readPlainQuestion(threadId, content.threadTitle, text, { ask: summary, offer: Boolean(content.offer) }, drafts)
+      ? readClosingAsk(threadId, text, block, drafts)
+      : ask.kind === 'plain' ? readPlainQuestion(threadId, text, { ask: summary, offer: Boolean(content.offer) }, drafts)
         : unread(ask, summary);
     return {
       ...closingCard(said, {
@@ -636,7 +637,7 @@ function unread(ask: AskInput, summary: string): ClosingAsk {
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runFailed, failure, answeredDecisions,
+  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runId, runFailed, failure, answeredDecisions,
     changedItemIndices, remainingCount, closedByThread: before, closedByWords, reportedAt, answeredBefore, ...facts } = card.metadata;
   return facts;
 }

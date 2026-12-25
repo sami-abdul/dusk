@@ -13,7 +13,7 @@ type Found = Omit<InboxCard, 'id' | 'updatedAt'>;
 function found(id: string, state: string, ...pairs: Pair[]): Found {
   const lines = pairs.map((pair) => (typeof pair === 'string' ? [pair, 'none'] : pair)).flatMap(([ask, def]) => [`Needs operator: ${ask}`, `Default: ${def}`]);
   const text = [`The import goes on, ${id}.`, '', state, ...lines].join('\n');
-  const said = readClosingAsk('thread-1', 'Studio site', text, parseClosingBlock(text, AT)!);
+  const said = readClosingAsk('thread-1', text, parseClosingBlock(text, AT)!);
   const card = closingCard(said, {
     threadId: 'thread-1', threadTitle: 'Studio site', threadLink: null, workspace: 'general', text, messageId: id, createdAt: AT, buriedTurns: 0,
   });

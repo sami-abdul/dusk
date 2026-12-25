@@ -205,7 +205,7 @@ describe('which cards alert', () => {
   ])('an agent that writes %s and asks for a day and a sign-in alerts with what it waits for first', async (word, first) => {
     const { push } = copy();
     const body = `Ten pages are in.\n\n${word}\nNeeds operator: Pick the launch day\nDefault: Monday\nNeeds operator: Sign in to the Copper account\nDefault: none`;
-    const said = readClosingAsk('thread-1', 'New site', body, parseClosingBlock(body)!);
+    const said = readClosingAsk('thread-1', body, parseClosingBlock(body)!);
     const asked = closingCard(said, { threadId: 'thread-1', threadTitle: 'New site', threadLink: null, workspace: 'other', text: body, messageId: 'ask-1',
       createdAt: new Date().toISOString(), buriedTurns: 0 });
     expect(await push.notifyForCard(card({ ...asked, metadata: { closingState: said.state } }))).toBe(true);

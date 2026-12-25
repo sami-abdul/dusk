@@ -502,10 +502,9 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     /** The person opened the first question again after the second had taken its place. */
     const evalThread = (messages: ThreadEvalMessage[]) => {
       const first = messages[0];
-      const { fingerprint } = readClosingAsk('thread-eval', 'Alpha Eval', first.text!, parseClosingBlock(first.text!, first.created_at)!);
+      const { fingerprint } = readClosingAsk('thread-eval', first.text!, parseClosingBlock(first.text!, first.created_at)!);
       const res = evaluateT3ThreadAsks({
         threadId: 'thread-eval',
-        threadTitle: 'Alpha Eval',
         messages,
         dispatches: new Map(),
         cardMarks: [{ fingerprint, askMessageId: first.message_id, at: minsAgo(300), open: true }],
@@ -624,7 +623,6 @@ describe('Direct T3 multi-ask answer isolation (cold import vs warm sync parity)
     // Pre-window stored card, opened again, + in-window ask resolves ONLY the targeted pre-window card
     const preWindowEval = evaluateT3ThreadAsks({
       threadId: 'thread-pre',
-      threadTitle: 'Alpha Pre',
       cardMarks: [{ fingerprint: 'fp-copper-pre', askMessageId: 'm_Copper', at: minsAgo(200), open: true }],
       messages: [
         {

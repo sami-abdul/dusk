@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { isMessageCard, takesRequest } from '@dusk/shared/card-requests';
-import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
+import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash, shownNumber } from '@dusk/shared/decisions';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { isCut } from '@dusk/shared/long-text';
@@ -1061,14 +1061,26 @@ export async function createApp(opts?: {
     timedOut || (repeat && !preDelivery) ? 504 : 502;
 
   /**
+   * The ask that a note about a draft answers. That it went out answers the one with that draft when nothing else there waits,
+   * and a wish for a change only one that asks for nothing else.
+   */
+  const askOfDraft = ({ id, threadId, sourceMessageId }: ThreadDraft, isChange: boolean): string | null => {
+    const card = sourceMessageId ? store.getCardByAsk(threadId, sourceMessageId) : null;
+    return card?.kind === 'outbound_draft' && card.askMessageId === sourceMessageId && store.isLastOfCard(card, id, isChange) ? sourceMessageId : null;
+  };
+
+  /**
    * Posts a note about a draft. Its record names the message, so each try over the connection is the same
    * one to T3, which takes it once. The `t3` command takes over when there is no connection, or when that
    * sent nothing, such as for a thread it cannot read in time. A try of `open`, an earlier one without an
    * answer, goes another way than that one only after T3 answered and still did not have it: a T3 that
-   * hangs finishes later what it was sent. Only the connection reaches another machine.
+   * hangs finishes later what it was sent. Only the connection reaches another machine. `askId` is the ask that the
+   * note answers, which its ID says to other computers. Null when it answers none, and then the ID names none that there is.
    */
-  async function postNote(threadId: string, words: string, record: string, open: NoteTry | null) {
-    const ids = replyIds('note', record);
+  async function postNote(threadId: string, words: string, record: string, open: NoteTry | null, askId: string | null) {
+    const plain = replyIds('note', record);
+    const first = open?.replyId;
+    const ids = first && isSameReply(first, plain.messageId) ? { ...plain, messageId: first } : forAsk(plain, askId ?? record);
     const elsewhere = threadId.startsWith('@');
     // The record keeps the ID only while no try without it may still arrive.
     const named = open && !elsewhere && !underOurId(open) ? null : ids.messageId;
@@ -1120,8 +1132,9 @@ export async function createApp(opts?: {
    * in T3 whatever happens in between. When the record cannot be made, nothing is posted.
    */
   async function postDraftNote(
-    threadId: string, words: string, note: DraftNote, open: NoteTry | null, clientRequestId?: string
+    draft: ThreadDraft, words: string, note: DraftNote, open: NoteTry | null, clientRequestId?: string
   ) {
+    const { threadId } = draft;
     let record: string;
     try {
       record = open?.id ?? store.recordDispatchedReply(
@@ -1133,7 +1146,7 @@ export async function createApp(opts?: {
         ok: false, stdout: '', stderr: 'Local storage is unavailable or read-only. Nothing was sent to T3.', failedBeforeDelivery: true,
       });
     }
-    const res = await postNote(threadId, words, record, open);
+    const res = await postNote(threadId, words, record, open, askOfDraft(draft, note.change !== null));
     if (res.ok) keepNote({ id: record, messageId: res.messageId });
     else if (res.preDelivery) {
       try {
@@ -1304,7 +1317,7 @@ export async function createApp(opts?: {
         const current = liveItems[idx];
         if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected) ||
             (opts.defaultsTaken?.includes(idx) && !sameOwnDefaults(liveItems, card.items, [idx]))) {
-          const itemNum = expected?.itemNumber ?? idx + 1;
+          const itemNum = (expected && shownNumber(expected, idx)) ?? idx + 1;
           reply.code(409).send({
             error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             dispatchFailedBeforeDelivery: true,
@@ -3248,7 +3261,7 @@ export async function createApp(opts?: {
         }
         if (isNativeRuntimeReq) noteAnswered(card.threadId, sentAt);
         const res = aboutSent
-          ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior))
+          ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior), draft && askOfDraft(draft, false))
           : outcomeOf(await environments.localReply(card.threadId, finalMessage, named ? { ids } : {}));
         messageId = res.messageId;
         finalMessage = res.words ?? finalMessage;
@@ -3524,7 +3537,7 @@ export async function createApp(opts?: {
         const current = extractDecisionProgress(latest);
         for (const { index } of body.decisions) {
           if (current.revisions[index] !== validated.revisions[index] && !isPressedAfter(current.items[index], known)) {
-            return staleDecisionError(latest.items[index].itemNumber ?? index + 1, current.items[index]);
+            return staleDecisionError(shownNumber(latest.items[index], index) ?? index + 1, current.items[index]);
           }
         }
         return {
@@ -3698,7 +3711,8 @@ export async function createApp(opts?: {
       } else if (composed.allResolved) {
         draftAnswered(card, sentAt);
       }
-      answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index));
+      answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index),
+        new Map(body.decisions.flatMap(({ index, choice, until }) => (choice === 'hold' && until ? [[index, until] as const] : []))));
       if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
       if (source && composed.allResolved) environments.answered(source);
 
@@ -3819,7 +3833,7 @@ export async function createApp(opts?: {
           : [];
         for (const idx of pendingIndices) {
           const item = card.items[idx];
-          const itemNum = item.itemNumber ?? idx + 1;
+          const itemNum = shownNumber(item, idx) ?? idx + 1;
           // This route takes every default at once and need not say which words the person saw. The card does.
           if (ownDefault(item) || isImplicitReferenceApproval(item.ask)) {
             return reply.code(400).send({ error: `Item ${itemNum} needs a press of its own. Open the card to answer it.` });
@@ -4072,8 +4086,8 @@ export async function createApp(opts?: {
   });
 
   /**
-   * The person takes back the day that their own words gave an item, or says that words which keep the card open move nothing. The
-   * words are with the agent already.
+   * The person takes back the day that they gave an item, or says that words which keep the card open move nothing. The agent has
+   * heard of it already.
    */
   app.post('/api/cards/:id/undo-move', async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -5646,7 +5660,7 @@ export async function createApp(opts?: {
           words = landed.words;
         } else {
           if (!reserved) return reply.code(409).send(alreadyDispatched);
-          const res = await postDraftNote(draft.threadId, words, aboutChange, openTry(asked), body.clientRequestId);
+          const res = await postDraftNote(draft, words, aboutChange, openTry(asked), body.clientRequestId);
           if (!res.ok) {
             recordFailedAttempt(commsRequestKey, res.preDelivery);
             store.holdDraft(item.id);
@@ -5726,7 +5740,7 @@ export async function createApp(opts?: {
           });
         }
         sentAt ??= new Date().toISOString();
-        const res = await postDraftNote(draft.threadId, words, aboutSent, openTry(prior), body.clientRequestId);
+        const res = await postDraftNote(draft, words, aboutSent, openTry(prior), body.clientRequestId);
         if (!res.ok) {
           const { preDelivery } = res;
           recordFailedAttempt(commsRequestKey, preDelivery);

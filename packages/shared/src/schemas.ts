@@ -83,10 +83,12 @@ export const needsOperatorItemSchema = z.object({
   defaultNote: nullableText.optional(),
   reversible: z.boolean(),
   sensitive: z.boolean().optional(),
+  onceMore: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
+  askedBefore: z.object({ messageId: z.string(), at: nullableText }).optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
 const planChoiceSchema = z.object({
@@ -688,6 +690,7 @@ export const cardDecideRequestSchema = z.object({
         choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done', 'offered'])
           .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
         awaitOperator: z.boolean().optional(),
+        until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
         overrideText: z.string().max(LONGEST_BROUGHT + 2_000).optional(),
         offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
         reading: z.string().max(64).optional(),

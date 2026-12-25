@@ -54,7 +54,7 @@ describe('docs/agents.md', () => {
   it('is right that a `Needs operator:` line counts under every word, and which of these cards alert', () => {
     const alerts = (word: string, needs: string) => {
       const body = `It is built.\n\n${word}\nNeeds operator: ${needs}\nDefault: none`;
-      const said = readClosingAsk('thread', 'Leaflet', body, parseClosingBlock(body)!);
+      const said = readClosingAsk('thread', body, parseClosingBlock(body)!);
       const card = closingCard(said, { threadId: 'thread', threadTitle: 'Leaflet', threadLink: null, workspace: 'other', text: body, messageId: 'ask',
         createdAt: '2026-12-24T09:00:00.000Z', buriedTurns: 0 });
       const { shouldSend } = isTier1PushWorthy({ ...card, id: 'card', updatedAt: card.askCreatedAt, metadata: { closingState: said.state } }, new Date(),
