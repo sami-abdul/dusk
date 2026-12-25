@@ -2239,7 +2239,6 @@ async function main() {
       browser.consoleErrors.splice(errors);
     });
 
-<<<<<<< HEAD
     // ── 20. What an agent asks leave for stands whole in the card, and no press counts before a person can have read it ──
     await section('an approval that T3 waits on: whole in the card, and answered there, by mouse and on a phone', async () => {
       const { HostError } = await import('../server/dist/t3-host/types.js');
