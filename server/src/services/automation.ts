@@ -3,10 +3,10 @@ import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { withoutT3 } from '../adapters/t3-install.js';
 import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
-import { classifyStoredCommsItem, countsAsUserAnswer, isTeammate } from '../collectors/comms.js';
+import { classifyStoredCommsItem } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
-  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CardStateSnapshot, CommsItem, CommsMessage,
+  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CardStateSnapshot,
   HealthCheck, InboxCard, RuntimeConfig, TidyingHold, TidyingOutcome,
 } from '../types.js';
 import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
@@ -15,15 +15,15 @@ import {
   SETTINGS_AUTOMATION_TAB, TIDYING_DISCLOSURE,
   type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
-import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { AboutDeps } from '../comms/about.js';
 import { namesOf } from '../comms/own-messages.js';
 import { summarizeWhoWaits } from '../comms/summaries.js';
+import { CommsTurns } from '../comms/turns.js';
 import { isHidden } from '../contexts/service.js';
 import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
-import type { NotAsked } from './ask-at-once.js';
+import { PlanAtOnce, type NotAsked } from './ask-at-once.js';
 import {
-  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, questionSize, runStructuredLlm, stringSchema,
+  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema,
   UNREADABLE, withoutLinksAndKeys, type LlmResult, type SendCheck,
 } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, putAway, reconcileCards } from './card-dedup.js';
@@ -166,6 +166,7 @@ interface TaskContext {
   /** A person pressed for this run. */
   byHand: boolean;
   comms?: AboutDeps;
+  commsTurns?: CommsTurns;
   /**
    * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
    * The fixed rules read all. Ask before a row is read, because that brings its group up to date.
@@ -246,9 +247,9 @@ function storedPicks(store: Store): Map<string, Plan> {
   return picks;
 }
 
-function storedSorting(store: Store): Map<string, string> {
+function storedConsentMap(store: Store, key: string): Map<string, string> {
   try {
-    const raw = JSON.parse(store.getMeta(SORTING_KEY) ?? '{}') as unknown;
+    const raw = JSON.parse(store.getMeta(key) ?? '{}') as unknown;
     return new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([, plan]) => typeof plan === 'string'));
   } catch {
     return new Map();
@@ -292,7 +293,11 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     (chosen.provider !== options.provider || chosen.model !== options.model);
   if (autoPicked) Object.assign(options, NO_PLAN);
   const plan: Plan = { provider: options.provider ?? '', model: options.model ?? '', effort: options.effort || null };
-  const picks: Picks = { byProfile: storedPicks(store), sorting: storedSorting(store), newest: null };
+  const picks: Picks = {
+    byProfile: storedPicks(store),
+    sorting: storedConsentMap(store, SORTING_KEY),
+    newest: null,
+  };
   if (typeof chosen.profile === 'string') {
     // An earlier build knows the newest pick only, and may have changed or cleared it since. It also
     // moves a pick made before T3 named its profile, so the copy here must not come back over that one.
@@ -304,9 +309,9 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
       picks.byProfile.delete(chosen.profile);
     }
   }
-  // An earlier build changes a pick and knows nothing of its mark, which ends with the pick all the same.
-  for (const [profile, plan] of picks.sorting) {
-    if (picks.byProfile.get(profile)?.provider !== plan) picks.sorting.delete(profile);
+  // An earlier build changes a pick and knows nothing of its marks, which end with the pick all the same.
+  for (const [profile, p] of picks.sorting) {
+    if (picks.byProfile.get(profile)?.provider !== p) picks.sorting.delete(profile);
   }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
@@ -319,7 +324,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     updatedAt: saved.updatedAt ?? null,
     providerNote: autoPicked ? WAITING_NOTE : storedWords(saved.providerNote)?.slice(0, 400) ?? null,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
-    // Both are filled in each time the settings are read.
+    // Filled in each time the settings are read.
     profile: '', sorting: false,
   };
   return { state, picks };
@@ -352,6 +357,26 @@ export class AutomationService {
   private readonly picks: Picks;
   /** Goes up with each change of the settings, so whoever keeps what it made of them knows when to look again. */
   changes = 0;
+  private commsTurns?: CommsTurns;
+
+  setCommsTurns(turns: CommsTurns) {
+    this.commsTurns = turns;
+  }
+
+  private getOrCreateCommsTurns(): CommsTurns {
+    if (!this.commsTurns) {
+      const planAtOnce = new PlanAtOnce({ config: this.config, store: this.store, automation: this });
+      this.commsTurns = new CommsTurns({
+        store: this.store,
+        config: this.config,
+        askAtOnce: planAtOnce.ask,
+        mayRead: (row) => this.mayRead()(row),
+        isEnabled: () => this.state.enabled && this.state.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
+        onChanged: () => this.announce(),
+      });
+    }
+    return this.commsTurns;
+  }
 
   constructor(
     private readonly store: Store,
@@ -381,7 +406,7 @@ export class AutomationService {
   }
 
   private stored(): string {
-    // Read anew each time the settings are read, so neither is stored here.
+    // Read anew each time the settings are read, so none of these is stored here.
     const { profile: _profile, sorting: _sorting, ...stored } = this.state;
     return JSON.stringify(stored);
   }
@@ -469,7 +494,7 @@ export class AutomationService {
     const taken = chosen ?? pick;
     if (!taken.provider || !taken.model) return { none: 'no-room', why: `${NONE_CAN}.` };
     const model = this.planModels.get(taken.provider)?.find(({ id }) => id === taken.model);
-    const plan = quick && model?.efforts.some(({ value }) => value === 'low') ? { ...taken, effort: 'low' } : taken;
+    const plan = quick && model?.efforts?.some(({ value }) => value === 'low') ? { ...taken, effort: 'low' } : taken;
     const basis = { ...pick, profile: profileOnDisk(this.config) };
     const stop = signal ? AbortSignal.any([signal, changed]) : changed;
     return {
@@ -497,7 +522,10 @@ export class AutomationService {
    * under another, and a refused change leaves the saved pick as it was. The picks of other profiles
    * are never touched. `opts.sorting` says that the page also named what sorting the work sends.
    */
-  update(patch: z.infer<typeof automationSettingsPatch>, opts: { profile?: string; sorting?: boolean } = {}) {
+  update(
+    patch: z.infer<typeof automationSettingsPatch>,
+    opts: { profile?: string; sorting?: boolean } = {}
+  ) {
     const { tasks: enabled, provider, model, effort, ...options } = patch;
     let plan: Plan | null = null;
     let changedProvider = false;
@@ -522,7 +550,7 @@ export class AutomationService {
     if (plan?.provider && plan.model) {
       this.picks.byProfile.set(opts.profile!, plan);
       this.picks.newest = opts.profile!;
-      // A plan that takes another one's place on a page without those words may not sort.
+      // A plan that takes another one's place on a page without those words may not sort the work.
       if (opts.sorting) this.picks.sorting.set(opts.profile!, plan.provider);
       else if (this.picks.sorting.get(opts.profile!) !== plan.provider) this.picks.sorting.delete(opts.profile!);
       if (provider !== undefined || model !== undefined) {
@@ -561,10 +589,10 @@ export class AutomationService {
     if (unnamed && disk !== 'local' && (!bound || bound === disk)) {
       byProfile.delete('local');
       byProfile.set(disk, unnamed);
-      // The mark moves along, and so does its absence: the pick that was here before is gone.
-      const sorter = sorting.get('local');
+      // The sorting mark moves along, and so does its absence: the pick that was here before is gone.
+      const mark = sorting.get('local');
       sorting.delete('local');
-      if (sorter) sorting.set(disk, sorter);
+      if (mark) sorting.set(disk, mark);
       else sorting.delete(disk);
       if (newest === 'local') this.picks.newest = disk;
       this.savePicks();
@@ -833,6 +861,7 @@ export class AutomationService {
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
           permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
+          commsTurns: task.id === 'reconcile_comms' ? this.getOrCreateCommsTurns() : this.commsTurns,
           mayRead: () => this.mayRead(),
         });
         record.status = result.error ? 'error' : 'ok';
@@ -967,227 +996,25 @@ async function reconcileOpenCards({ store, config, settings, signal, permit, may
   return end(ended(soFar(), asksCleared(0)));
 }
 
-const DIRECT_UNANSWERED_ASK_RE =
-  /[?？]|\b(?:please|confirm|can you|could you|would you|need|send|share|let me know|approve|review|waiting on)\b/i;
-
-/**
- * Only permit LLM-based comms closure when there is genuine multi-speaker / subsequent-reply
- * context or non-interrogative phrasing; never allow a bad model judgment to dismiss a solitary
- * unanswered direct question from a single sender.
- */
-export function canLlmResolveComms(item: CommsItem): boolean {
-  const msgs = item.messages ?? [];
-  if (msgs.length <= 1) {
-    const text = (msgs[0]?.text ?? item.fullText ?? item.preview ?? '').trim();
-    return !DIRECT_UNANSWERED_ASK_RE.test(text);
-  }
-  const hasExternalMessages = msgs.some((m) => m.external === true);
-  // 1. On conversations with external contact messages (e.g. Missive), private internal comments
-  // (`external === false`) are never visible to the contact and cannot answer an external ask.
-  const isEffectiveExternalOperatorReply = (m: CommsMessage) =>
-    m.isOperator && (!hasExternalMessages || m.external !== false);
-  let extRunStart = msgs.length;
-  while (extRunStart > 0 && !isEffectiveExternalOperatorReply(msgs[extRunStart - 1])) extRunStart--;
-  const extInboundRun = msgs.slice(extRunStart);
-  const visibleRun = hasExternalMessages
-    ? extInboundRun.filter((m) => m.external !== false)
-    : extInboundRun;
-  if (visibleRun.length > 0) {
-    const distinctVisibleSenders = new Set(
-      visibleRun.map((m) => m.sender.trim().toLowerCase()).filter(Boolean)
-    );
-    if (
-      distinctVisibleSenders.size <= 1 &&
-      visibleRun.some((m) => DIRECT_UNANSWERED_ASK_RE.test((m.text ?? '').trim()))
-    ) {
-      return false;
-    }
-  }
-  // 2. Also protect solitary unanswered direct asks (including an internal teammate asking the
-  // operator a fresh question after an earlier external reply) after the last operator turn.
-  let anyOpRunStart = msgs.length;
-  while (anyOpRunStart > 0 && !msgs[anyOpRunStart - 1].isOperator) anyOpRunStart--;
-  const tailRun = msgs.slice(anyOpRunStart);
-  if (tailRun.length > 0) {
-    const distinctTailSenders = new Set(
-      tailRun.map((m) => m.sender.trim().toLowerCase()).filter(Boolean)
-    );
-    if (
-      distinctTailSenders.size <= 1 &&
-      tailRun.some((m) => DIRECT_UNANSWERED_ASK_RE.test((m.text ?? '').trim()))
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-const RECONCILE_COMMS_MAX_MESSAGES = 24;
-const RECONCILE_COMMS_MAX_MESSAGE_CHARS = 4000;
-
-interface ReconcileCommsEvidence {
-  complete: boolean;
-  messages:
-    | Array<{
-        sender: string;
-        operator: boolean;
-        visibility?: 'external' | 'internal_comment';
-        external?: boolean;
-        text: string;
-      }>
-    | string;
-}
-
-interface Pending {
-  item: CommsItem;
-  evidence: ReconcileCommsEvidence;
-}
-
-/**
- * The conversations of one workspace in as many questions as they need: 12 in one, or fewer when they are long, since
- * a plan may cut a long question. One that is too long by itself goes alone, so it holds up no other.
- */
-export function inQuestions(entries: readonly Pending[]): Pending[][] {
-  const questions: Pending[][] = [];
-  let room = 0;
-  for (const entry of entries) {
-    const size = questionSize(JSON.stringify(entry.evidence.messages));
-    if (size > room || questions.at(-1)?.length === 12) {
-      questions.push([]);
-      room = 150_000;
-    }
-    questions.at(-1)!.push(entry);
-    room -= size;
-  }
-  return questions;
-}
-
-export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvidence {
-  const msgs = item.messages ?? [];
-  if (msgs.length === 0) {
-    const sanitized = withoutLinksAndKeys(item.fullText ?? '');
-    return {
-      complete: sanitized.length <= RECONCILE_COMMS_MAX_MESSAGE_CHARS,
-      messages: sanitized.slice(0, RECONCILE_COMMS_MAX_MESSAGE_CHARS),
-    };
-  }
-  let selected: CommsMessage[];
-  let omittedInbound = false;
-  if (msgs.length <= RECONCILE_COMMS_MAX_MESSAGES) {
-    selected = msgs;
-  } else {
-    const tailStart = msgs.length - 12;
-    const earlierInbound: CommsMessage[] = [];
-    for (let idx = 0; idx < tailStart; idx++) {
-      const m = msgs[idx];
-      if (!m.isOperator) {
-        if (earlierInbound.length < 12) {
-          earlierInbound.push(m);
-        } else {
-          omittedInbound = true;
-        }
-      }
-    }
-    selected = [...earlierInbound, ...msgs.slice(tailStart)];
-  }
-  let truncatedText = false;
-  const formatted = selected.map((m) => {
-    const sanitized = withoutLinksAndKeys(m.text ?? '');
-    if (m.truncated || sanitized.length > RECONCILE_COMMS_MAX_MESSAGE_CHARS) {
-      if (!m.isOperator || DIRECT_UNANSWERED_ASK_RE.test(sanitized)) {
-        truncatedText = true;
-      }
-    }
-    return {
-      sender: m.sender,
-      operator: m.isOperator,
-      ...(m.external !== undefined
-        ? { visibility: m.external ? ('external' as const) : ('internal_comment' as const), external: m.external }
-        : {}),
-      text: sanitized.slice(0, RECONCILE_COMMS_MAX_MESSAGE_CHARS),
-    };
-  });
-  // The model cannot hear a voice note or see a photo, so a WhatsApp chat waiting on one is never its call.
-  const unansweredFrom = msgs.findLastIndex(countsAsUserAnswer) + 1;
-  const unreadMedia =
-    isWhatsAppMacConversation(item.conversationKey) &&
-    // A sticker from the user after the last real answer is not one either, so the model never reads it as one.
-    msgs.slice(unansweredFrom).some((m) => m.isOperator || hasWhatsAppMedia(m.text ?? ''));
-  return {
-    complete: !omittedInbound && !truncatedText && !unreadMedia,
-    messages: formatted,
-  };
-}
-
-/** Whether each conversation is still stored, inbound, waiting for a reply, as it was read, and one a plan may read. */
-function stillWaiting(store: Store, batch: readonly CommsItem[], may: (item: CommsItem) => boolean): boolean {
-  const stored = new Map(store.listComms().map((item) => [item.id, item]));
-  return batch.every((sent) => {
-    const now = stored.get(sent.id);
-    return now?.state === 'needs_reply' && now.direction === 'inbound' && may(now) && now.fullText === sent.fullText &&
-      JSON.stringify(now.messages ?? []) === JSON.stringify(sent.messages ?? []);
-  });
-}
-
-async function reconcileComms({ store, config, settings, signal, permit, mayRead }: TaskContext): Promise<TaskResult> {
+async function reconcileComms({ store, config, settings, signal, permit, byHand, commsTurns }: TaskContext): Promise<TaskResult> {
   let count = 0;
-  const soFar = () => (count ? conversationsCleared(count) : '');
-  const pending = new Map<string, Pending[]>();
   for (const item of store.listComms()) {
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
     const team = config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames;
     const attention = classifyStoredCommsItem(item, namesOf(config), team);
-    if (attention.state === 'waiting' && attention.waitReason) {
-      if (store.resolveCommsEvent(item, attention.waitReason)) count++;
-      continue;
-    }
-    if (!canLlmResolveComms(item)) continue;
-    const evidence = buildReconcileCommsEvidence(item);
-    // Never dismiss a conversation when earlier inbound messages or long ask text had to be omitted/clipped.
-    if (!evidence.complete) continue;
-    const batch = pending.get(item.workspace) ?? [];
-    batch.push({ item, evidence });
-    pending.set(item.workspace, batch);
-  }
-  if (!configured(settings)) return ended(soFar(), conversationsCleared(0));
-  for (const [workspace, all] of pending) {
-    const may = mayRead();
-    const entries = all.filter(({ item }) => may(item));
-    const team = config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
-    for (const batch of inQuestions(entries)) {
-      const byId = new Map(batch.map((entry) => [entry.item.id, entry]));
-      // Checked before each batch and again right before it starts: a chat removed, answered or
-      // disconnected since the run began is never sent.
-      const allow = () => {
-        const mayNow = mayRead();
-        return permit() ?? (stillWaiting(store, batch.map((entry) => entry.item), mayNow) ? null : STOPPED_GONE);
-      };
-      const before = allow();
-      if (before) return ended(soFar(), '', before);
-      // Of the colleagues in the settings, only those who are part of these conversations go along.
-      const isPart = (member: string) => batch.some(({ item }) =>
-        item.messages?.some(({ sender }) => isTeammate(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
-      const result = await runStructuredLlm(config, settings,
-        prompt('Return resolvedIds only when the operator or a teammate already answered every pending request publicly to the requester. Internal comments (visibility: "internal_comment") are private team notes NOT sent to the external contact and NEVER answer an external contact question. A question followed by thanks alone remains open.', {
-          team: team.filter(isPart), conversations: batch.map(({ item, evidence }) => ({
-            id: item.id,
-            channel: item.channel,
-            messages: evidence.messages,
-          })),
-        }),
-        objectSchema({ resolvedIds: arrayOf(stringSchema) }),
-        z.object({ resolvedIds: z.array(z.string().refine((id) => byId.has(id))).max(batch.length) }).strict(), signal, allow);
-      if (!result.ok && result.tooLong) continue;
-      const stop = afterCall(result, signal, soFar());
-      if (stop || !result.ok) return stop!;
-      for (const id of result.data.resolvedIds) {
-        const entry = byId.get(id)!;
-        if (!entry.evidence.complete || !canLlmResolveComms(entry.item)) continue;
-        if (store.resolveCommsEvent(entry.item, 'resolved_by_reconciler')) count++;
-      }
+    const effective = store.applyStoredTurn({ ...item, state: attention.state, waitReason: attention.waitReason }, item);
+    if (effective.state === 'waiting' && effective.waitReason) {
+      if (store.resolveCommsEvent(item, effective.waitReason)) count++;
     }
   }
-  return ended(soFar(), conversationsCleared(0));
+  const soFar = () => (count ? conversationsCleared(count) : '');
+  if (!configured(settings) || !commsTurns) return ended(soFar(), conversationsCleared(0));
+  const before = permit();
+  if (before) return ended(soFar(), '', before);
+  const res = await commsTurns.runNow({ signal, force: byHand, permit });
+  count += res.cleared;
+  if (signal.aborted) return { summary: soFar(), did: soFar(), error: INTERRUPTED };
+  return ended(soFar(), conversationsCleared(0), res.stopped ?? '');
 }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */

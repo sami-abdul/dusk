@@ -203,12 +203,14 @@ import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { WhoIsMe } from './comms/me.js';
+import { namesOf } from './comms/own-messages.js';
 import { registerCommsPeopleRoutes, registerMyNamesRoute } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
+import { CommsTurns } from './comms/turns.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
-import { cardsForView, ContextService } from './contexts/service.js';
+import { cardsForView, ContextService, isHidden } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -2668,6 +2670,16 @@ export async function createApp(opts?: {
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   planAtOnce = new PlanAtOnce({ config, store, automation });
+  const commsTurns = new CommsTurns({
+    store,
+    config,
+    askAtOnce: planAtOnce.ask,
+    mayRead: (row) => config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, contexts.hiddenGroups()),
+    isEnabled: () => automation.settings.enabled && automation.settings.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
+    onChanged: () => sync.announce(),
+  });
+  automation.setCommsTurns(commsTurns);
+  sync.setCommsTurns(commsTurns);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   sync.tidyingUpdatedAt = () => automation.updatedAt;
   sync.tidies = () => automation.busy;
@@ -2729,7 +2741,10 @@ export async function createApp(opts?: {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
     // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
     const { profile, sorting, ...patch } = automationSettingsPatch
-      .extend({ profile: z.string().min(1).max(200).optional(), sorting: z.literal(true).optional() }).parse(req.body);
+      .extend({
+        profile: z.string().min(1).max(200).optional(),
+        sorting: z.literal(true).optional(),
+      }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
@@ -2739,6 +2754,7 @@ export async function createApp(opts?: {
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
         onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
+        if (plan) commsTurns.look();
       }
       configureAutomationTimer();
       planSaved();
@@ -2799,6 +2815,7 @@ export async function createApp(opts?: {
         // Recorded under the profile just checked, not one read from disk a moment later.
         automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
+        commsTurns.look();
       } else {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
@@ -5620,7 +5637,7 @@ export async function createApp(opts?: {
         if (body.action === 'dismiss' && item.state !== 'needs_reply') {
           return reply.code(409).send({ error: 'This conversation is no longer waiting on you.' });
         }
-        if (body.action === 'undismiss' && (item.state !== 'waiting' || item.waitReason !== 'dismissed')) {
+        if (body.action === 'undismiss' && (item.state !== 'waiting' || (item.waitReason !== 'dismissed' && item.waitReason !== 'resolved_by_reconciler'))) {
           return reply.code(409).send({ error: 'This conversation changed and could not be put back.' });
         }
         let changed = false;
@@ -6333,7 +6350,7 @@ export async function createApp(opts?: {
     routeOf: (id) => connectorRuntime.connectorStore.getWorkspaceRoute(id),
   };
   sync.whoIsMe = new WhoIsMe(store, config, () => connectorRuntime.connectorStore.listConnectors());
-  registerMyNamesRoute(app, sync.whoIsMe, sync);
+  registerMyNamesRoute(app, sync.whoIsMe, sync, () => commsTurns.look());
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
   // An account that waits for a new sign-in keeps its items, as after any other failed read.
@@ -6384,7 +6401,16 @@ export async function createApp(opts?: {
   };
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
-    ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
+    ...opts?.linkedAccounts,
+    openMessages: () => store.listComms(),
+    now: opts?.connectors?.now,
+    ownIdentity: () => ({
+      addresses: [
+        ...(config.operatorEmail ? [config.operatorEmail] : []),
+        ...(config.me?.addresses ?? []),
+      ],
+      names: namesOf(config),
+    }),
   });
 
   // Serve built frontend when web/dist exists
@@ -6467,6 +6493,7 @@ export async function createApp(opts?: {
   });
 
   app.addHook('onClose', async () => {
+    commsTurns.stop();
     automation.close();
     await scheduledRun;
     await Promise.all([outgoing.settled(), push.settled?.()]);

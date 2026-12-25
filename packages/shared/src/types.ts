@@ -307,6 +307,8 @@ export interface CommsMessage {
   speaksTo?: 'you' | 'others';
   /** Standing emoji reactions on this message, oldest first. Taken-back reactions are omitted. */
   reactions?: CommsReaction[];
+  /** For email messages: whether the person is a direct recipient (`to`) or only in copy (`cc`), computed locally without storing addresses. */
+  recipientRole?: 'to' | 'cc';
 }
 
 /**

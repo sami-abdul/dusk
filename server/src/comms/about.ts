@@ -4,7 +4,7 @@ import { plainWords } from '@dusk/shared/markdown';
 import {
   askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutLinkMarks, withoutSmallTalk,
 } from '../collectors/comms.js';
-import type { Store } from '../db.js';
+import type { Store, StoredTurnReading } from '../db.js';
 import { cutText } from '../long-texts.js';
 import type {
   CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, CommsSummary, RuntimeConfig,
@@ -126,18 +126,24 @@ const quoted = (text: string) => `“${clipAsk(text, QUOTE_CHARS)}”`;
 
 /** `listed` is how much waits for the operator, and `only` their own words when it is one thing. */
 function statusOf(
-  person: CommsPerson, listed: number, only: FoundPoint | undefined, onThem: FoundPoint[], draft: CommsAbout['draft'], newest: CommsItem | undefined, wroteSince: boolean
+  person: CommsPerson, listed: number, only: FoundPoint | undefined, onThem: FoundPoint[], draft: CommsAbout['draft'],
+  newest: CommsItem | undefined, wroteSince: boolean,
+  waitingTurn?: { wants: string; sinceAt: string | null } | null,
+  newestTurn?: StoredTurnReading | null
 ): CommsAbout['status'] {
   const isGroup = person.kind === 'group';
   if (person.next === 'you') {
     const drafted = draft ? ' A draft is ready.' : '';
+    if (waitingTurn?.wants && listed <= 1) {
+      return { line: waitingTurn.wants + drafted, since: waitingTurn.sinceAt ?? person.waitingSince, tone: 'attention' };
+    }
     const answered = wroteSince ? 'You wrote since, but this is still open.' : 'You have not answered.';
     const where = isGroup ? ' in this chat' : '';
     const line = listed === 0 ? `They wrote. ${answered}`
       : only ? `${only.sender ?? 'They'} ${/[?？؟]/.test(withoutLinkMarks(only.text)) ? 'asked' : 'wrote'}: ${quoted(only.text)} ${answered}`
       : listed === 1 ? `One thing${where} waits for you.`
       : `${listed > 9 ? 'Many' : listed} things${where} wait for you.`;
-    return { line: line + drafted, since: person.waitingSince, tone: 'attention' };
+    return { line: line + drafted, since: waitingTurn?.sinceAt ?? person.waitingSince, tone: 'attention' };
   }
   if (person.next === 'draft') {
     const what = draft?.state === DRAFT_SENT_BACK ? 'You asked for changes to the draft.' : `A draft for ${isGroup ? 'this chat' : 'them'} is ready to check.`;
@@ -149,7 +155,7 @@ function statusOf(
     const nobody = isGroup ? 'Nobody has answered.' : 'They have not answered.';
     return { line: `${asked ? `You asked: ${quoted(asked.text)}` : 'You wrote last.'} ${nobody}`, since: person.waitingSince, tone: 'calm' };
   }
-  return { line: restingLine(newest), since: null, tone: 'calm' };
+  return { line: restingLine(newest, newestTurn), since: null, tone: 'calm' };
 }
 
 /** The operator's newest standing reaction on somebody else's message in this conversation. */
@@ -164,7 +170,7 @@ function lastOwnReaction(item: CommsItem | undefined) {
 }
 
 /** Why nobody has the next move. */
-function restingLine(item: CommsItem | undefined): string {
+function restingLine(item: CommsItem | undefined, turn?: StoredTurnReading | null): string {
   if (!item) return 'Nobody waits for an answer.';
   if (item.linkedReply?.answer) return `You answered. ${BRAND.name} sees only messages here that mention you.`;
   if (item.state === 'archived') return 'This is closed. Nobody waits for an answer.';
@@ -181,7 +187,7 @@ function restingLine(item: CommsItem | undefined): string {
     case 'archive_backfill': return 'These are old messages. Nobody waits for an answer.';
     case 'bridge_stub': return `${BRAND.name} cannot show the last message, such as a photo or a voice note. Open the app to see it.`;
     case 'unparsed': return `${BRAND.name} cannot tell who wrote last.`;
-    case 'resolved_by_reconciler': return 'This was answered already. Nobody waits for you.';
+    case 'resolved_by_reconciler': return turn && !turn.waits && turn.why ? turn.why : 'This was answered already. Nobody waits for you.';
     case 'dismissed': return 'You dismissed this. Nobody waits for you.';
     default: return 'Nobody waits for an answer.';
   }
@@ -222,7 +228,28 @@ export function openWith({ person, own }: PersonDetails, { store, people, config
   // In a group, and for a teammate's question, a point says who wrote it.
   const senderOf = (message: CommsMessage) => (isGroup || !isTheirs(message) ? commsDisplayName(message.sender) || null : null);
   const openIn = new Map(own.map(({ row, open }) => [row.itemId, open]));
-  const waitingOnYou = waiting.flatMap(({ itemId }) => toPoints(itemId, openIn.get(itemId) ?? [], senderOf)).sort(oldestFirst);
+  const turnIn = new Map(own.map(({ row, turnReading }) => [row.itemId, turnReading]));
+  const waitingOnYou = waiting.flatMap(({ itemId }) => {
+    const turn = turnIn.get(itemId);
+    const item = items.get(itemId);
+    const sinceMsg = turn?.waits && turn.sinceId ? item?.messages?.find((m) => m.id === turn.sinceId) : undefined;
+    if (turn?.waits && turn.wants) {
+      const target = sinceMsg ?? openIn.get(itemId)?.[0]?.message;
+      const point: FoundPoint = {
+        id: `${itemId}/${target?.id ?? 'turn'}/0`,
+        text: turn.wants,
+        at: target?.sentAt ?? null,
+        itemId,
+        messageId: target?.id || null,
+        sender: null,
+        whole: turn.wants,
+        asks: true,
+        sources: target?.id ? [messageKey(itemId, target.id)] : [],
+      };
+      return [point];
+    }
+    return toPoints(itemId, openIn.get(itemId) ?? [], senderOf);
+  }).sort(oldestFirst);
   const waitingOnThem = askedOfThem(person, own, items, isTheirs, [person.name, ...namesOf(config)], team);
   return { items, isTheirs, waitingOnYou, waitingOnThem };
 }
@@ -263,9 +290,23 @@ export function aboutPerson(id: string, { store, people, summaries, linkedWork, 
   const askedAt = ms(only?.at);
   const wroteSince = askedAt > 0 && own.some(({ yoursAt }) => ms(yoursAt) > askedAt);
 
+  const talked = talkWith(person);
+  const newestRow = own.find(({ row }) => row.itemId === talked.itemId);
+  const waitingTurns = person.conversations
+    .filter(({ kind, next }) => kind === 'chat' && next === 'you')
+    .map(({ itemId }) => {
+      const entry = own.find(({ row }) => row.itemId === itemId);
+      const turn = entry?.turnReading;
+      if (!turn?.waits) return null;
+      const sinceMsg = turn.sinceId ? items.get(itemId)?.messages?.find((m) => m.id === turn.sinceId) : undefined;
+      return { wants: turn.wants, sinceAt: sinceMsg?.sentAt ?? null };
+    })
+    .filter((entry): entry is { wants: string; sinceAt: string | null } => entry !== null);
+  const waitingTurn = waitingTurns.length === 1 ? waitingTurns[0] : null;
+
   return {
     personId: person.id,
-    status: statusOf(person, listed.length, only, onThem, draft, items.get(talkWith(person).itemId), wroteSince),
+    status: statusOf(person, listed.length, only, onThem, draft, items.get(talked.itemId), wroteSince, waitingTurn, newestRow?.turnReading),
     facts: factsOf(person, own, isGroup ? [...items.values()] : [], isTheirs),
     waitingOnYou: onYou.map(shown),
     waitingOnThem: onThem.map(shown),

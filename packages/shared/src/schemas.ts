@@ -276,6 +276,7 @@ export const commsMessageSchema = z.object({
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
   reactions: z.array(commsReactionSchema).optional(),
+  recipientRole: z.enum(['to', 'cc']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
