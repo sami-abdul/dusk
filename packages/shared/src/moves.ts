@@ -30,6 +30,9 @@ export const lineThatMovesIt = (text: string): string | null => linesOf(text).fi
 export const movesItem = (text: string): boolean =>
   moves(linesOf(text.trim())[0]) || lineThatMovesIt(text) !== null || (moves(text.trim()) && !linesOf(text).some(moves));
 
+/** Whether words speak of a move, with a day or without. "Not now" only puts something off. */
+export const speaksOfMove = (text: string): boolean => linesOf(text).some((line) => MOVES.test(line));
+
 /** The words that move something, for whoever wonders later why it did not go: the first such line, or all from where the move begins. */
 export const movingWords = (text: string): string => {
   const lines = linesOf(text);
