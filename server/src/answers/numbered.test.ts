@@ -83,6 +83,10 @@ describe('Lines with the numbers of the items', () => {
     // The only thing there is has no number.
     expect(numberedAnswers(card([item('Sign the lease')]), until, at)).toEqual({ settled: new Map(), moved: new Map([[0, moved]]), leftOpen: [0], held: [0], isWhole: true });
     expect(numberedAnswers(FIVE, until, at)).toBeNull();
+    const withThanks = `${until}\r\n\r\nThank you!`;
+    expect(numberedAnswers(card([item('Which colour?')]), withThanks, at)?.moved.get(0)).toEqual(moved);
+    expect(numberedAnswers(FIVE, withThanks, at)).toBeNull();
+    expect(numberedAnswers(card([item('Which colour?')]), `${withThanks}\nDo it now.`, at)).toBeNull();
     // What they typed for the same number counts more.
     expect(numberedAnswers(FIVE, `3. ${until}\n\n3. Thursday`, at)).toMatchObject({ settled: new Map([[2, 'Thursday']]), moved: new Map() });
   });

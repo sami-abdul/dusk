@@ -56,3 +56,13 @@
 - [x] 8.7 A running recording counts as something in the reply box
 - [x] 8.8 "Use option B", "No, delete them" and "Done" before the agent publishes something ask once more by the rules too
 - [x] 8.9 "Merge both" goes at one press, like "Merge it"
+
+## 9. A second look at one press
+
+- [x] 9.1 Keep a dated "Not now" beside a numbered or quoted note on the only question. Use the same rule on the page and the server.
+- [x] 9.2 Ask again when "Done" lets the agent act after a sign-in, even without a plan.
+- [x] 9.3 Ask again for a renewal, extension or upgrade that can cost money, even without the word "paid". Leave token and certificate renewals alone.
+- [x] 9.4 Keep a typed answer in a message that did not go out when another button is pressed.
+- [x] 9.5 Read the day of "Not now" on another computer when the person added thanks.
+- [x] 9.6 Give no exact count of open questions while numbered lines still need reading.
+- [x] 9.7 Ask again when "No" to deferring a live action lets it go ahead.

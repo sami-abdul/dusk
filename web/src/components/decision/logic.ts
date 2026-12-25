@@ -12,7 +12,7 @@ import {
   lineThatMovesIt,
   movesAway,
   movesItem,
-  NUMBERED_LINE,
+  numberedAnswer,
   offeredPress,
   offeredWords,
   ownDefault,
@@ -401,7 +401,7 @@ function describeItem(
   else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
   // Whatever names something to do has "Done". Where a yes would fit too, nobody knows whose step it is, and the agent may
   // take it for that yes, so there it is chosen first as well.
-  if (canDo) press('done', false, yesNo);
+  if (canDo) press('done', Boolean(item.confirmDone), yesNo);
   if (yesNo && !hasDefault) press('approve', unsure, true);
   return row;
 }
@@ -707,11 +707,10 @@ export function askedNow<Row extends Pick<RowModel, 'askedBefore'>>(pending: Row
  */
 export function linesFor(rows: RowModel[], draft: DecisionDraft): ReadonlyMap<number, string> {
   const lines = new Map<number, string>();
-  if (rows.length < 2) return lines;
+  const shown = rows.map((row) => row.numbered ? row.number : null);
   for (const line of draft.note.split('\n')) {
-    const [, number, words] = NUMBERED_LINE.exec(line.trim()) ?? [];
-    const [row, another] = number ? rows.filter((one) => one.numbered && one.number === Number(number)) : [];
-    if (row && !another && isPending(row, draft)) lines.set(row.index, words);
+    const answer = numberedAnswer(line, shown, 'note');
+    if (answer && isPending(rows[answer.index], draft)) lines.set(rows[answer.index].index, answer.words);
   }
   return lines;
 }
@@ -863,7 +862,7 @@ export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft
     const changed = sent && entry?.changed?.trim();
     return { index, choice, offered, reading: row.readingId, ...(once && { confirmed: true }), ...(changed && { overrideText: changed }), ...seen };
   }
-  if (choice === 'done') return { index, choice, ...seen };
+  if (choice === 'done') return { index, choice, ...(once && { confirmed: true }), ...seen };
   const proposal = (entry?.choice === choice ? entry.baseDefaultAction : undefined) ?? rowDefaultAction(row, choice);
   return { index, choice, ...(choice === 'approve' && row.sensitive && { awaitOperator: true }), expectedDefaultAction: proposal, ...seen };
 }
@@ -1203,16 +1202,14 @@ export function outcomeWords(
     return `${multi ? name : 'This question'} changed meanwhile. Review it first.`;
   }
   if (problems.length > 0) return problems[0].message;
-  const lines = linesFor(rows, draft);
-  const others = rows.filter(({ index }) => !lines.has(index));
-  if (willResolve(others, selections, multi ? '' : draft.note)) {
-    if (lines.size > 0) return '';
+  if (linesFor(rows, draft).size > 0) return '';
+  if (willResolve(rows, selections, multi ? '' : draft.note)) {
     // Only a reader can tell what "Move the standup too" is about, and an item that it moves is open again.
     const mayMove = [draft.note, ...selections.map(typedOn)].some(movesAway);
     return mayMove ? 'Closes the card, unless your words move something' : 'Closes the card';
   }
   if (!multi) return 'The card stays open';
-  const left = remainingAfter(others, selections);
+  const left = remainingAfter(rows, selections);
   return left === 1 ? '1 question stays open' : `${left} questions stay open`;
 }
 

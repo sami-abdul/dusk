@@ -9,6 +9,19 @@ export const namesDay = (text: string): boolean => NAMES_DAY.test(text);
 /** The number of an item, and what the person says of it: "2. no", "2) no", "2: no" or "2 - no". */
 export const NUMBERED_LINE = /^(\d{1,3})(?:[.):]| [-\u2013\u2014](?= ))(?:\s+|(?=[a-z]))(\S.*)$/i;
 
+/**
+ * A note replaces a button only on a card with several questions and a unique number. When reading the thread, a
+ * numbered line can also name the only question left on this computer.
+ */
+export function numberedAnswer(line: string, shown: readonly (number | null)[], source: 'note' | 'thread'): { index: number; words: string } | null {
+  if (source === 'note' && shown.length < 2) return null;
+  const match = NUMBERED_LINE.exec(line.trim());
+  if (!match) return null;
+  const number = Number(match[1]);
+  const index = shown.indexOf(number);
+  return index < 0 || shown.lastIndexOf(number) !== index ? null : { index, words: match[2] };
+}
+
 const MOVES = /^(?:please )?(?:move|shift|push|reschedule)\b/i;
 const linesOf = (text: string) => text.split(/\r?\n/).map((line) => line.trim().replace(NUMBERED_LINE, '$2'));
 const moves = (words: string) => MOVES.test(words) && namesDay(words);
