@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { WorkstreamNeed } from '@/lib/types';
-import { needsInOrder, nextLineOf, needWords, noNeedYet, onTheirClock, rowNeed } from '@/lib/workstreams-need';
+import type { WorkstreamNeed, WorkstreamWait } from '@/lib/types';
+import { inTheirOrder, needsInOrder, nextLineOf, needWords, noNeedYet, onTheirClock, rowNeed } from '@/lib/workstreams-need';
 import { group, need, NOW, piece, row } from './work-builders';
 
 const DAY = 86_400_000;
@@ -72,6 +72,14 @@ describe('what a row says of it', () => {
     const { nextNeeded: _next, thenNeeded: _then, ...before } = quiet;
     expect(rowNeed(before as typeof quiet, NOW)).toEqual({ tone: 'none', when: '', what: null });
   });
+});
+
+it('puts everything that needs them in one workstream in the order of the rows', () => {
+  const wait = (kind: WorkstreamWait['kind'], text: string, since: string): WorkstreamWait => ({ on: 'you', kind, text, ref: null, since, url: null, about: text });
+  const needs = [on(29), need('Pick a colour', { now: true }), on(24, { what: 'Pick a day', at: at(24, 20) })];
+  const waits = [wait('review', 'Look at the new menu', '2026-12-20T09:00:00.000Z'), wait('due', 'Call the bank', '2026-12-24'), wait('late', 'Pay the printer', '2026-12-21'), wait('late', 'Order the signs', '2026-12-01')];
+  expect(inTheirOrder(needs, waits, NOW).map(({ need: its, wait: one }) => its?.what ?? one!.text))
+    .toEqual(['Order the signs', 'Pay the printer', 'Pick a colour', 'Pick a day', 'Call the bank', 'File the grant', 'Look at the new menu']);
 });
 
 describe('the line over the list', () => {

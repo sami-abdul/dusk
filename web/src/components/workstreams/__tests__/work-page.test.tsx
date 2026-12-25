@@ -276,7 +276,7 @@ describe('the panel', () => {
     expect([tabsIn(html), shownIn(html)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
     expect(text(html)).toContain('|Needs you 4|');
     expect(text(html)).toContain('|Pull requests 6|');
-    expect(text(html)).toContain('|Which day should it go live?|since 11:00|Delete the old photos?|since 11:00|Checkout in one step|#214|Your review, moved 2 hours ago|Return policy page|NW-131|Was due on Tuesday|');
+    expect(text(html)).toContain('|Which day should it go live?|since 11:00|Delete the old photos?|since 11:00|Return policy page|NW-131|Was due on Tuesday|Checkout in one step|#214|Your review, moved 2 hours ago|');
     expect(text(html)).not.toContain('Theo');
     const about = text(panelOf({ row: busy, detail, part: 'about' }));
     expect(about).toContain("|You wait for|2|Te|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|To|Pictures|NW-133|Waiting on Thomas, last moved 2 hours ago|");
@@ -304,6 +304,19 @@ describe('the panel', () => {
     expect(text(ahead)).toContain('|Needs you 3|');
     expect(ahead).toMatch(/data-work-asked=""[^>]*>(?:(?!data-work-wait).)*File the grant/);
     expect(ahead.match(/data-work-asked/g)).toHaveLength(1);
+  });
+
+  it('lists what needs them in the order of the rows, and keeps what they came for in sight', () => {
+    const grant = need('File the grant', { day: '2026-12-29', about: 'agent:grant' });
+    const late = Array.from({ length: 8 }, (_, at) => ({ on: 'you', kind: 'late', text: `Task ${at + 1}`, ref: `NW-${at + 1}`, since: `2026-12-0${at + 1}`, url: null, about: `task:nw-${at + 1}` }) as const);
+    const busier = { ...stands(busy, 'needs_you'), asks: 0, nextNeeded: need('Task 1', { day: '2026-12-01', about: 'task:nw-1' }), thenNeeded: [grant] };
+    // The server sends them in another order, and a review has no day
+    const detail = detailOf(busier, { waits: [waits[0], { ...waits[2], kind: 'due', since: '2026-12-24' }, ...late] });
+    const lines = (html: string) => [...html.matchAll(/data-work-wait="you"((?:(?!data-work-wait=).)*)/gs)].map(([, line]) => ['Task', 'Return policy page', 'File the grant', 'Checkout'].find((words) => line.includes(words)));
+    const page = (more: Partial<Parameters<typeof panelOf>[0]>) => panelOf({ row: busier, detail, ...more });
+    expect(lines(page({}))).toEqual(Array(5).fill('Task'));
+    // What they came for is the last of these, so all before it stand there too
+    expect(lines(page({ needed: 'agent:grant' }))).toEqual([...Array(8).fill('Task'), 'Return policy page', 'File the grant', 'Checkout']);
   });
 
   it('names a question that the person put off with its day, and shows its card among the others once it was asked for', () => {

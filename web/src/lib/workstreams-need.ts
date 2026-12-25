@@ -3,7 +3,7 @@ import {
   calendarDayOf, compareNextWhen, formatClock, formatWeekdayDay, resolveWhenPoint, whenWordsInSentence, type CardWhen,
 } from '@dusk/shared/when-needed';
 import { BRAND } from '@dusk/shared';
-import type { FoundWorkstream, WorkGroup, WorkstreamNeed, WorkstreamsFinding } from './types';
+import type { FoundWorkstream, WorkGroup, WorkstreamNeed, WorkstreamsFinding, WorkstreamWait } from './types';
 
 /**
  * When the person is needed next in their work, and for what. The server names the day, and only the page knows the clock
@@ -76,6 +76,18 @@ const UNTOLD: NeedWords = { ...NO_NEED, when: '' };
 type Looked = Pick<WorkstreamsFinding, 'unread' | 'state'>;
 /** What stands there instead until the first look since the start is through. Before that nobody has seen the tasks and the reviews. */
 export const noNeedYet = ({ unread, state }: Looked): NeedWords => (!unread ? NO_NEED : { ...NO_NEED, when: state === 'failed' ? 'Not known yet' : 'Still looking' });
+
+/** One thing that needs the person in a workstream or a group and is no question: a review, a late or due task, or what else they are needed for there. */
+export type NeededThere = { need: WorkstreamNeed; wait: null } | { need: null; wait: WorkstreamWait };
+
+/** All of those in the order of the rows: what is overdue, then what waits now, then by its time. A review has no day. */
+export function inTheirOrder(needs: readonly WorkstreamNeed[], waits: readonly WorkstreamWait[], nowMs: number): NeededThere[] {
+  const dayOf = ({ kind, since }: WorkstreamWait) => (kind === 'late' || kind === 'due' ? since?.slice(0, 10) ?? null : null);
+  return [
+    ...needs.map((need) => ({ of: { need, wait: null } as NeededThere, when: whenOf(need, nowMs) })),
+    ...waits.map((wait) => ({ of: { need: null, wait } as NeededThere, when: resolveWhenPoint({ now: false, day: dayOf(wait), at: null, is: 'by' }, nowMs) })),
+  ].sort((a, b) => compareNextWhen(a.when, b.when)).map(({ of }) => of);
+}
 
 /** What every row says of it, always at the same place. */
 export const rowNeed = ({ nextNeeded, apart, finished: [piece] }: Pick<FoundWorkstream, 'nextNeeded' | 'apart' | 'finished'>, nowMs: number, none = NO_NEED): NeedWords =>

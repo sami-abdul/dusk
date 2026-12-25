@@ -14,7 +14,7 @@ import type { FinishedWork, FoundWorkstream, FoundWorkstreamDetail, InboxCard, W
 import { cn } from '@/lib/utils';
 import { placeName } from '@/lib/workstreams-changes';
 import { needsAlone, needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
-import { needWords, whatOf } from '@/lib/workstreams-need';
+import { inTheirOrder, needWords, whatOf } from '@/lib/workstreams-need';
 import { PLACE_TOOLS, briefWaitWords, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
 import { needsBeside } from './asks';
 import { NameField, type NameFieldProps } from './NameField';
@@ -151,9 +151,9 @@ export interface NeedsPartProps extends Pick<WorkAsksProps, 'of' | 'cards' | 'na
   asks: AsksFromApp | null;
   /** Undefined until it is read. */
   detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined;
-  /** What the person is needed for next and no question says. The review or the task that the first one means stands first. */
+  /** What the person is needed for next and no question says. */
   beside: readonly WorkstreamNeed[];
-  /** The review or the task that the person asked for, marked among the others and before them. */
+  /** The review or the task that the person asked for, marked among the others. */
   needed?: string | null;
   /** Shows a question that the person put off. */
   onPutOff?: (need: WorkstreamNeed) => void;
@@ -167,19 +167,19 @@ export function NeedsPart({ asks, detail, beside, needed = null, onPutOff, faile
   const ref = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(ref, { axis: 'y' });
   const isAsked = ({ about }: Pick<WorkstreamWait, 'about'>) => needed !== null && about === needed;
+  // Of two for the same day the one that they came for goes first, and then the one that the row names
   const place = (wait: WorkstreamWait) => (isAsked(wait) ? 0 : wait.about !== null && wait.about === beside[0]?.about ? 1 : 2);
   const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you').sort((a, b) => place(a) - place(b));
-  const alone = needsAlone(beside, detail);
-  const rest = (alone.length > 0 || mine.length > 0 || failed) && (
+  const all = inTheirOrder(needsAlone(beside, detail), mine, nowMs);
+  const asked = all.findIndex(({ need, wait }) => isAsked(need ?? wait));
+  const rest = (all.length > 0 || failed) && (
     <>
       <div ref={ref} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        {alone.map((need, at) => (
-          <NeedLine key={at} need={need} asked={isAsked(need)} onOpen={asks && need.card && onPutOff ? () => onPutOff(need) : undefined} index={at} register={hover.registerItem} nowMs={nowMs} />
-        ))}
-        <FirstFew of={mine} few={FEW_WAITS} className={MORE_IN_PANEL}>
-          {(shown) => shown.map((wait, at) => (
-            <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} asked={isAsked(wait)} index={alone.length + at} register={hover.registerItem} nowMs={nowMs} />
+        <FirstFew of={all} few={Math.max(FEW_WAITS, asked + 1)} className={MORE_IN_PANEL}>
+          {(shown) => shown.map(({ need, wait }, at) => (need
+            ? <NeedLine key={`need:${need.about ?? need.card}:${at}`} need={need} asked={at === asked} onOpen={asks && need.card && onPutOff ? () => onPutOff(need) : undefined} index={at} register={hover.registerItem} nowMs={nowMs} />
+            : <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} asked={at === asked} index={at} register={hover.registerItem} nowMs={nowMs} />
           ))}
         </FirstFew>
       </div>

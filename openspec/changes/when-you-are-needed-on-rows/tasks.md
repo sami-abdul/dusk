@@ -22,6 +22,7 @@
 - [x] 3.3 One line on top: how much is overdue, and when the person is needed next from now on, where and for what. Each opens on its own
 - [x] 3.4 What the page says until the first look is through, and beside a server that does not say when the person is needed
 - [x] 3.5 A row that needs the person sooner goes under that day at once, also while the list keeps its places. A heading counts only what still belongs under it
+- [x] 3.6 The panel lists what needs the person in the order of the rows, with the one that they came for marked where it stands and always in sight.
 
 ## 4. Before it is done
 

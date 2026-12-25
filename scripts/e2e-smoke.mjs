@@ -1010,13 +1010,13 @@ async function main() {
       check(await js(ONE_LINE_WORK_NAMES), 'each name sits on one line');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-work-title] [data-tab]')).map((tab) => tab.dataset.tab + ' ' + tab.dataset.count)`),
-        ['all 2', 'needs_you 0', 'done 0', 'moving 2', 'waiting 0'],
-        'the tabs count them by how they stand, and a review without a day is nothing for today'
+        ['all 2', 'needs_you 2', 'done 0', 'moving 2', 'waiting 0'],
+        'the tabs count them by how they stand, and a review without a day is nothing for today. The two questions that are in none of them are'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
       for (const words of ['Needs you, no date', 'Review “PAY-42 Show invoice total”']) check(row.includes(words), `a row says "${words}"`);
       check((await text('[data-work-row][aria-label="Accessibility"]')).includes('Nothing for you'), 'and one that needs nothing says so at the same place');
-      equal(await text('[data-work-nextup]'), 'Nothing needs you today.', 'the line over the list says it for all of them');
+      equal((await text('[data-work-nextup]')).trim(), 'Next: now, Alpha: Save the weekly report to the shared folder?', 'the line over the list says it for all of them, and names the question that waits now');
       check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
       equal([await navBadge('workstreams'), await count('[data-nav-dot]')], [0, 0], 'no count on Workstreams, and no dot while nothing is done');
@@ -1060,7 +1060,7 @@ async function main() {
       const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);
       await showWork('needs_you');
       await untilWork('Payments', 'only what needs the person, on whatever day');
-      equal(await js(`[...document.querySelectorAll('[data-work-day]')].map((day) => day.dataset.workDay)`), ['no_date'], 'each day has its heading, and the last one is for what has none');
+      equal(await js(`[...document.querySelectorAll('[data-work-day]')].map((day) => day.dataset.workDay)`), ['today', 'no_date'], 'each day has its heading, and the last one is for what has none');
       await showWork('waiting');
       await untilWork('', 'nothing waits for others');
       await showWork('all');
@@ -1162,8 +1162,10 @@ async function main() {
         const isIt = ({ name }) => name === 'Accessibility' && !over;
         const tomorrow = new Date(Date.now() + 86400000);
         const grant = { what: 'File the grant', now: false, day: tomorrow.toLocaleDateString('sv'), at: tomorrow.toISOString(), is: 'by', card: null, about: null, url: null };
-        const row = (one) => (isIt(one) ? { ...one, standing: 'done', apart: 'done', finished: [piece] } : one.name === 'Payments' ? { ...one, nextNeeded: grant } : one);
-        const all = (list, more) => ({ ...list, workstreams: list.workstreams.map(row), ...more });
+        const row = (one) => (isIt(one) ? { ...one, standing: 'done', apart: 'done', finished: [piece] } : one.name === 'Payments' ? { ...one, nextNeeded: grant, thenNeeded: [] } : one);
+        // Nothing else needs the person, so the line over the list has a later day to name
+        const calm = (group) => ({ ...group, askCards: [], nextNeeded: null, thenNeeded: [] });
+        const all = (list, more) => ({ ...list, groups: list.groups.map(calm), workstreams: list.workstreams.map(row), ...more });
         const inside = (one) => (isIt(one) ? { ...row(one), finished: [{ ...piece, report: 'All 24 buttons are dark on light now.' }] } : one);
         const read = (path) => real(path).then((answer) => answer.json());
         const json = (body) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
@@ -1491,7 +1493,8 @@ async function main() {
       await goTo('workstreams');
       await until(`document.querySelector('[data-work-away="hidden"]')?.dataset.count === '1'`, 'the foot of Workstreams has the way back to the hidden group');
       await untilWork('', 'its own workstream leaves with it, and so does the one that was moved there');
-      check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
+      if (alpha > 0) check((await text('[data-work-group="ws-alpha"]')).includes('Not in a workstream'), 'and only what waits in Alpha itself is listed');
+      else check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
 
       // What a collector stores when the hidden group gets a new ask
       synthetic.store.upsertCard({
