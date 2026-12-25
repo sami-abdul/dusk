@@ -96,6 +96,7 @@ import {
   type BadgeTone,
   computeRailBadges,
   isSnapshotStale,
+  needsYouBadgeTip,
 } from '@/lib/badges';
 import { HealthStrip } from '@/components/health/HealthStrip';
 import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
@@ -187,6 +188,7 @@ function NavItem({
   label,
   shortLabel,
   badge,
+  badgeTip,
   tone,
   dot,
   stale,
@@ -201,6 +203,7 @@ function NavItem({
   label: string;
   shortLabel: string;
   badge: number;
+  badgeTip?: string;
   tone: BadgeTone;
   /** What a green dot stands for there. Left out while there is none. */
   dot?: string;
@@ -223,12 +226,22 @@ function NavItem({
           transition={spring.fast}
           data-badge-tone={tone}
           data-badge-count={badge}
-          aria-label={`${badge} waiting`}
-          className={`z-10 inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[10.5px] leading-none tabular-nums ${
+          aria-label={badgeTip ?? `${badge} waiting`}
+          className={`z-10 inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full font-mono text-[10.5px] leading-none tabular-nums ${
             row ? 'relative' : 'absolute top-1 left-1/2 ml-2.5'
           } ${BADGE_TONE_CLASS[tone]}`}
         >
-          <GlassCounter value={badge} follow />
+          {badgeTip ? (
+            <Tooltip content={badgeTip} side={row ? 'right' : 'top'}>
+              <span className="inline-flex h-full w-full items-center justify-center px-1.5">
+                <GlassCounter value={badge} follow />
+              </span>
+            </Tooltip>
+          ) : (
+            <span className="inline-flex h-full w-full items-center justify-center px-1.5">
+              <GlassCounter value={badge} follow />
+            </span>
+          )}
         </motion.span>
       )}
       {dot && (
@@ -1027,24 +1040,29 @@ export function App() {
     { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
   ];
   const navItems = (layout: 'row' | 'tab') =>
-    NAV_ITEMS.map((item, index) => (
-      <NavItem
-        key={item.id}
-        id={item.id}
-        index={index}
-        layout={layout}
-        active={view === item.id}
-        label={item.label}
-        shortLabel={item.shortLabel}
-        badge={item.badge ? railBadges[item.badge].count : 0}
-        tone={item.badge ? railBadges[item.badge].tone : 'cobalt'}
-        dot={item.id === 'workstreams' && snapshot?.workDone ? 'Something is done' : undefined}
-        stale={badgesStale}
-        icon={item.icon}
-        registerItem={navHover.registerItem}
-        onClick={() => setView(item.id)}
-      />
-    ));
+    NAV_ITEMS.map((item, index) => {
+      const count = item.badge ? railBadges[item.badge].count : 0;
+      const badgeTip = item.id === 'inbox' ? needsYouBadgeTip(count) : undefined;
+      return (
+        <NavItem
+          key={item.id}
+          id={item.id}
+          index={index}
+          layout={layout}
+          active={view === item.id}
+          label={item.label}
+          shortLabel={item.shortLabel}
+          badge={count}
+          badgeTip={badgeTip}
+          tone={item.badge ? railBadges[item.badge].tone : 'cobalt'}
+          dot={item.id === 'workstreams' && snapshot?.workDone ? 'Something is done' : undefined}
+          stale={badgesStale}
+          icon={item.icon}
+          registerItem={navHover.registerItem}
+          onClick={() => setView(item.id)}
+        />
+      );
+    });
   const reconnecting = sseDisconnected && !away && !authRequired;
   const cardInView = view === 'inbox' && cardShown && !(chatOpen && phone) ? selectedCardId : null;
   const brand = (

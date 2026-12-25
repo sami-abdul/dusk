@@ -802,4 +802,22 @@ describe('a card that closes with something written for it', () => {
     ]);
     expect(openCard()).toBe('b');
   });
+
+  it('keeps the first card open while the list fills up until the person picks one', async () => {
+    const [first, second, urgent] = cards(
+      ['first', { askCreatedAt: '2026-01-01T01:00:00Z' }],
+      ['second', { askCreatedAt: '2026-01-01T02:00:00Z' }],
+      ['urgent', { priority: 'urgent', askCreatedAt: '2026-01-01T03:00:00Z' }]
+    );
+    await mount([second]);
+    expect(openCard()).toBe('second');
+    // Before the person has picked any card, a higher-ranked card arriving moves to the top and opens.
+    await receive([first, second]);
+    expect(openCard()).toBe('first');
+    // Once the person chooses a card, a newer urgent card arriving at the top leaves their choice open.
+    await press('second');
+    expect(openCard()).toBe('second');
+    await receive([urgent, first, second]);
+    expect(openCard()).toBe('second');
+  });
 });

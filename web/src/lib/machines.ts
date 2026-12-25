@@ -34,7 +34,7 @@ export function wayText({ state, route, reserve = [], better }: SetupMapMachine[
 function connectsOver(routes: SetupMapMachine['routes']): string | null {
   const kinds = ROUTE_KINDS.filter((kind) => routes.some((route) => route.kind === kind));
   if (!kinds.length) return null;
-  return `Connects over ${routeNames(kinds)}.${kinds.includes('t3_connect') ? '' : ' After that, T3 Connect works too, if it is on there.'}`;
+  return `Connects over ${routeNames(kinds)}.${kinds.includes('t3_connect') ? '' : ' After that, T3 Connect works too, if it is turned on there.'}`;
 }
 
 /** The line under a machine's name: what keeps it from being connected, how it is reached, or who knows it. */

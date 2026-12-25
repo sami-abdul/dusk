@@ -155,6 +155,8 @@ describe('the command palette', () => {
     ['priority & noise rules', 'settings:rules'],
     ['dictation', 'settings:voice'],
     ['machines', 'settings:connections'],
+    ['connections', 'settings:connections'],
+    ['tools', 'settings:connectors'],
     ['connectors', 'settings:connectors'],
     ['setup', 'settings:setup'],
     ['dark mode', 'act_theme'],
@@ -309,7 +311,7 @@ describe('the command palette', () => {
     await open([], [], { t3, cards });
     await typeWords('studio');
     expect(Object.values(shown()).map(({ label, group, sublabel }) => [label, group, sublabel]).slice(1))
-      .toEqual([['Studio', 'Machine', 'Connected · Settings, Connections']]);
+      .toEqual([['Studio', 'Machine', 'Connected · Settings, Machines']]);
     await typeWords('github');
     expect(Object.keys(shown())).toEqual(['Restart the build', 'settings:tool:github']);
     shown()['settings:tool:github'].onSelect();
@@ -334,7 +336,7 @@ describe('the command palette', () => {
     const saying = (words: string[]) => open([site], [], { cards: words.map((word) => card(`We ${word} it`, 'open')) });
     const everyday = [
       'update', 'version', 'push', 'pair', 'status', 'checks', 'usage', 'plan', 'schedule', 'accounts', 'show', 'hide', 'people', 'mail', 'issues',
-      'machines', 'hours', 'keys', 'mode', 'create', 'in', 'pr',
+      'computers', 'hours', 'keys', 'mode', 'create', 'in', 'pr',
     ];
     await saying(everyday);
     for (const word of everyday) expect([word, (await first(word)).group]).toEqual([word, 'Needs you']);
@@ -345,6 +347,7 @@ describe('the command palette', () => {
     const named = {
       inbox: 'screen:inbox', messages: 'screen:comms', health: 'screen:health', alerts: 'settings:alerts', notifications: 'settings:alerts',
       'quiet hours': 'settings:alerts', devices: 'settings:signed-in', automation: 'settings:tidying', dictation: 'settings:voice', tour: 'settings:setup',
+      machines: 'settings:connections', tools: 'settings:connectors',
       'dark mode': 'act_theme', shortcuts: 'act_shortcuts', sync: 'act_sync', history: 'act_history', new: 'act_new_workstream',
       'priority & noise rules': 'settings:rules',
     };

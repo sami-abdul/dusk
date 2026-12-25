@@ -94,7 +94,7 @@ describe('Connections', () => {
   it('maps every machine with how it stands, and only the routes some machine has', async () => {
     const html = (await open()).markup();
     for (const text of ['Your T3 machines', '2 of 4 connected', 'Laptop', 'This device', 'Studio', 'Connected over Tailscale',
-      'Attic', 'Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Barn',
+      'Attic', 'Connects over Tailscale. After that, T3 Connect works too, if it is turned on there.', 'Barn',
       'Asleep, offline, or T3 is closed there. Check it, then try again.', 'A green line is the route in use.']) {
       expect(html).toContain(text);
     }
@@ -156,9 +156,11 @@ describe('Connections', () => {
     });
   });
 
-  it('offers a look through Tailscale only where Tailscale is on', async () => {
+  it('offers a look through Tailscale only where Tailscale is on, and labels the multi-link action clearly', async () => {
     const button = 'Look for more through Tailscale';
-    expect((await open()).markup()).toContain(button);
+    const html = (await open()).markup();
+    expect(html).toContain(button);
+    expect(html).toContain('Add several pairing links…');
     state.tailscale = false;
     expect((await open()).markup()).not.toContain(button);
   });

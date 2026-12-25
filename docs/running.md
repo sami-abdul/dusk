@@ -61,7 +61,7 @@ Dusk's messages also say `install` and `uninstall`. They do the same as `start` 
 
 **Pages that are open.** For the few seconds without an answer a page says that Dusk is being updated. Then it reloads by itself, once nothing is typed or open. Until then it has a button for that.
 
-**A version you have as a file.** Name it: `sh ~/dusk/scripts/update.sh ~/Downloads/dusk.tar.gz`. Safari saves it as `dusk.tar`, and that name works too. While an older one is still in Downloads, the browser gives the new one another name, such as `dusk-2.tar`. Name that one then.
+**A version you have as a file.** Run `sh ~/dusk/scripts/update.sh "$(ls -t ~/Downloads/dusk*.tar* | head -n 1)"`. That picks the newest archive in Downloads, whether it is `dusk.tar.gz`, Safari's `dusk.tar`, or a second download such as `dusk-1.tar`. You can also name one file directly.
 
 **Files of Dusk that you changed.** The command names them and stops. With `--set-aside` it copies them to `backups` and goes on.
 

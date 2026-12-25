@@ -19,7 +19,7 @@ const anyOf = new Intl.ListFormat('en-GB', { type: 'disjunction' });
 export const LOOK_AGAIN_MS = 10_000;
 
 /** The tools that bring messages, by name. */
-interface Accounts {
+export interface Accounts {
   works: string[];
   /** Connected, and closed to this app right now. */
   stuck: string[];
@@ -42,7 +42,7 @@ function standing(setup: ConnectorSetupResponse | null, whatsapp: WhatsAppStatus
   return accounts;
 }
 
-function useAccounts(ask: boolean): Accounts {
+export function useAccounts(ask: boolean): Accounts {
   const [accounts, setAccounts] = useState<Accounts>({ works: [], stuck: [], offered: [], known: null });
   const [round, setRound] = useState(0);
   const again = () => setRound((n) => n + 1);
@@ -76,6 +76,8 @@ export interface NobodyProps {
   groupLabel: string | null;
   /** Drafts that wait as a card in Needs you. */
   inNeedsYou: number;
+  /** Accounts already checked by the parent view. */
+  accounts?: Accounts;
   syncing: boolean;
   onSync?: () => void;
   onTab: (tab: PeopleTab) => void;
@@ -86,9 +88,10 @@ export interface NobodyProps {
 
 /** Fills the screen when a tab has nobody in it and nothing narrows it down. */
 export function Nobody({
-  tab, counts, anyone, groupLabel, inNeedsYou, syncing, onSync, onTab, onEveryGroup, onOpenConnectors, onOpenNeedsYou,
+  tab, counts, anyone, groupLabel, inNeedsYou, accounts: knownAccounts, syncing, onSync, onTab, onEveryGroup, onOpenConnectors, onOpenNeedsYou,
 }: NobodyProps) {
-  const { works, stuck, offered, known } = useAccounts(!anyone);
+  const fetchedAccounts = useAccounts(!anyone && !knownAccounts);
+  const { works, stuck, offered, known } = knownAccounts ?? fetchedAccounts;
   const their = (names: string[]) => (names.length > 1 ? 'their' : 'its');
   const connect = onOpenConnectors && (
     <Button type="button" size="default" variant="primary" leadingIcon={Plug} data-connect-account onClick={onOpenConnectors}>

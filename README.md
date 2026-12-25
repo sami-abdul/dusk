@@ -9,13 +9,13 @@ Dusk runs on your own computer, without an account. The people and projects in t
 ## What you need
 
 - A Mac, or a computer with Linux. On Windows it may run inside [WSL](https://learn.microsoft.com/windows/wsl/install), which nobody has tried yet.
-- [Node.js](https://nodejs.org/en/download) 24 or newer.
+- [Node.js](https://nodejs.org/en/download) 24 or newer. On a Mac take the installer from that page, the file that ends in .pkg. It asks for your password once.
 - [T3 Code](https://t3.codes/download), the free app that runs your coding agents. Setup helps you get it. Without it Dusk shows what waits for you in the tools you connect.
-- 700 MB of free space, and internet access while Dusk installs.
+- 700 MB of free space, and internet access while Dusk installs: it fetches the packages it is built from.
 
-You need no git, no compiler and no administrator rights.
+Dusk itself needs no git, no compiler and no administrator rights.
 
-One Dusk is enough for several computers. It shows the threads of every computer that [your T3 Code is linked to](docs/t3.md), so install it on the one that is always on. With Dusk on two, an answer closes a card on both, but **Done** only where you press it.
+One Dusk is enough for several computers. It shows the threads of every computer that [your T3 Code is linked to](docs/t3.md), so install it on the one that is always on. With Dusk on two, an answer closes the card on both. A card that you close without an answer closes only there.
 
 ## Install
 
@@ -30,7 +30,7 @@ sh ~/dusk/scripts/install.sh
 
 The first one must print `v24` or a higher number. The last one says what it will do and asks before it changes anything.
 
-If somebody gave you Dusk as a file, use `tar -xf ~/Downloads/dusk*.tar* -C ~/dusk` in place of the third command. Delete an older one from Downloads first.
+If somebody gave you Dusk as a file, use `tar -xf ~/Downloads/dusk*.tar* -C ~/dusk` in place of the third command. That command is right even if you already opened the file with a double click: it puts Dusk into the folder where it stays. Delete an older one from Downloads first.
 
 ## What happens next
 
@@ -88,7 +88,7 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 | T3 Code links other computers | Their threads come to Dusk and your replies go to them, directly or through T3 Connect. |
 | You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool once or twice a minute what waits on you, and marks nothing as read. While you have Dusk open, it also asks GitHub how the pull requests on your threads stand. A message to a person leaves only after you confirm it. |
 | You open a thread on `app.t3.codes`, T3's page on the web | Its address holds the IDs of the computer and the thread, nothing from inside it. Dusk uses that page on a phone, where T3's app takes the thread from it, on a computer that does not reach your T3, or when you choose it. |
-| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add. What you write to the maintenance agent goes there too, with the recent turns of that chat, the sentences you asked it to remember, and the titles and state of your cards (plus the text of the open one or one it looks into, without links or keys). |
+| You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, with sender, channel, subject and day. When it cannot run, they go to another of your plans. To sort your work, the plan you picked also gets the titles of threads, tasks and pull requests, the names of groups (each a client or a venture), workstreams (each one piece of work with its threads, tasks and pull requests), projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add. What you write to the maintenance agent (the chat beside Tidy now) goes there too, with the recent turns of that chat, the sentences you asked it to remember, and the titles and state of your cards (plus the text of the open one or one it looks into, without links or keys). |
 | You turn on alerts | The title and the first words go to your phone or browser, encrypted, through the service its maker runs for alerts. |
 | You set dictation up | It fetches packages from PyPI and a speech model from Hugging Face. What you say stays here. |
 
@@ -100,7 +100,7 @@ sh ~/dusk/scripts/update.sh
 
 It says what is new and asks before it goes on. It tries the new version on a copy of your inbox, and then changes over in a few seconds. An open page follows by itself. When the new version does not start, the old one comes back by itself.
 
-If you got the new version as a file, name it: `sh ~/dusk/scripts/update.sh ~/Downloads/dusk.tar.gz`. **Settings** says under **About** which version you have.
+If you got the new version as a file, run `sh ~/dusk/scripts/update.sh "$(ls -t ~/Downloads/dusk*.tar* | head -n 1)"`. It picks the newest archive in Downloads, whether it ends in `.tar.gz`, `.tar` or has a number such as `dusk-1.tar`. **Settings** says under **About** which version you have.
 
 This takes you back to the version before the last update, with your inbox as it was then:
 

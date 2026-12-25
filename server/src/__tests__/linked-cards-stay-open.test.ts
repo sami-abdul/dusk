@@ -392,7 +392,7 @@ describe('a card of a linked machine that is opened again by hand', { timeout: 6
     await inbox.environments.checkLocal();
     expect(cardOf(inbox, t3.askId).status).toBe('open');
     expect(await post(inbox, cardOf(inbox, t3.askId), 'reply', { message: 'Blue', clientRequestId: randomUUID() }))
-      .toMatchObject({ status: 409, error: 'Studio is no longer in Connections.' });
+      .toMatchObject({ status: 409, error: 'Studio is no longer in Machines.' });
   });
 });
 

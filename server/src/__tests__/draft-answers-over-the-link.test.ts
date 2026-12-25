@@ -508,7 +508,7 @@ describe('A draft whose machine may only be read', () => {
   it('is looked at, and takes no note over the link', async () => {
     const { t3, commands, look, confirm, change, confirmCard, state } = await written({ scopes: ['orchestration:read'] });
     expect(await look()).toEqual(['clear']);
-    const refused = { status: 403, error: 'Studio can be read, but not answered. Open Settings, Connections to allow replies.' };
+    const refused = { status: 403, error: 'Studio can be read, but not answered. Open Settings, Machines to allow replies.' };
     expect(await confirm()).toMatchObject(refused);
     expect(await change()).toMatchObject(refused);
     expect(await confirmCard()).toMatchObject({ status: 403 });

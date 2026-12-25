@@ -11,6 +11,7 @@ import {
   getActionableHealthSummary,
   isActionableHealthCheck,
   isSnapshotStale,
+  needsYouBadgeTip,
 } from '../badges';
 import { groupCommsPeople, isPendingDraft, isWaitingOnOperator, normalizeChannelGroup } from '../comms';
 import { countTabs, listPeople, readDirectory } from '../comms-people';
@@ -969,5 +970,11 @@ describe('Comms badge counts only people waiting on a reply', () => {
     expect(normalizeChannelGroup('Calls')).toBe('Calls');
     expect(normalizeChannelGroup('Fathom')).toBe('Calls');
     expect(normalizeChannelGroup('Signal')).toBe('Other');
+  });
+
+  it('explains the Needs you badge count on hover', () => {
+    expect(needsYouBadgeTip(0)).toBeUndefined();
+    expect(needsYouBadgeTip(1)).toBe('1 needs you by today');
+    expect(needsYouBadgeTip(5)).toBe('5 need you by today');
   });
 });

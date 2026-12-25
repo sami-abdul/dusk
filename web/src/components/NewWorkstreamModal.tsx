@@ -228,7 +228,7 @@ export function NewWorkstreamModal({
   const gone = Boolean(target.projectId) && !project;
   const canReach = useCanReach();
   const problem = !canReach ? `${unreachable()} Your text stays here until ${BRAND.name} answers again.`
-    : !place ? 'No machine is connected. Connect one in Settings, Connections.'
+    : !place ? 'No machine is connected. Connect one in Settings, Machines.'
     : place.closed ? place.closed.line
     : gone ? 'That project is not in the list any more. Pick another one.'
     : !project && hasText(form) ? 'Pick a project.'

@@ -107,11 +107,12 @@ describe('how a workstream stands', () => {
     expect(stand([omars('Icons', { state: 'unstarted' })])).toMatchObject({ standing: 'moving', waitsOn: [], status: 'One task is open.' });
   });
 
-  it('moves while an agent works or something changed this week, and is quiet otherwise', () => {
-    expect(stand([], { line: { moved: 3 } })).toMatchObject({ standing: 'moving', status: null, next: null, counts: { threads: 1, tasks: 0, pullRequests: 0 } });
+  it('moves while an agent works or something open changed this week, and is quiet otherwise', () => {
+    expect(stand([], { line: { moved: 3 } })).toMatchObject({ standing: 'quiet', status: null, next: null, counts: { threads: 1, tasks: 0, pullRequests: 0 } });
     expect(stand([])).toMatchObject({ standing: 'quiet', status: null });
     expect(stand([], { line: { settled: true } })).toMatchObject({ standing: 'quiet', status: 'Nothing is open.', counts: { threads: 0 } });
     expect(stand([['NW-1', 'Icons', { moved: 1 }]])).toMatchObject({ standing: 'moving', status: 'One task is open.', movedAt: new Date(NOW - 86_400_000).toISOString() });
+    expect(stand([], { line: { running: true } })).toMatchObject({ standing: 'moving', status: 'An agent is at work.' });
   });
 
   const tuesday = ask('card-2', 'Studio:app', 'File the grant', { day: '2026-12-29', at: '2026-12-29T05:00:00.000Z' });
@@ -120,7 +121,9 @@ describe('how a workstream stands', () => {
     expect(stand([], { asks: [tuesday], line: { running: true } })).toMatchObject({ ...later, standing: 'moving', apart: 'moving', status: 'An agent is at work.', next: null });
     // Theo holds up all but that question, so it is not everything.
     expect(stand([], { asks: [tuesday], pulls: [startPage] })).toMatchObject({ ...later, standing: 'waiting', apart: 'waiting', status: 'It waits for Theo\'s review of “New start page”.', waitsOn: ['Theo'] });
-    expect(stand([], { asks: [tuesday], line: { settled: true } })).toMatchObject({ ...later, standing: 'quiet', status: null });
+    expect(stand([], { asks: [tuesday], line: { settled: true } })).toMatchObject({ ...later, standing: 'quiet', status: 'Nothing is open for today.' });
+    // Moved recently with nothing open today stays quiet and says nothing is open for today.
+    expect(stand([], { asks: [tuesday], line: { moved: 1 } })).toMatchObject({ ...later, standing: 'quiet', apart: 'quiet', status: 'Nothing is open for today.' });
     // One for today beside it is all that counts.
     expect(stand([], { asks: [colour, tuesday], pulls: [startPage] })).toMatchObject({
       standing: 'needs_you', apart: 'waiting', status: 'One question waits for you.', next: { text: 'Answer: Which of the two colours do you want?' }, waitsOn: [], asks: 2, askCards: ['card-1', 'card-2'],

@@ -284,7 +284,7 @@ describe('What takes no answer to a sign-in from here', () => {
     const { t3, d } = await waiting(SIGN_IN, ({ session }) => { session.scopes = ['orchestration:read']; });
     const signIn = signInOf(await card(d));
     expect([signIn?.kept, signIn?.form, signIn?.words?.isWhole]).toEqual(['read_only', undefined, true]);
-    expect(await give(d, SAVE)).toMatchObject({ status: 403, error: 'Studio can be read, but not answered. Open Settings, Connections to allow replies.' });
+    expect(await give(d, SAVE)).toMatchObject({ status: 403, error: 'Studio can be read, but not answered. Open Settings, Machines to allow replies.' });
     expect(t3.state.given).toEqual([]);
   });
 
@@ -319,10 +319,10 @@ describe('What takes no answer to a sign-in from here', () => {
     const alone = await here();
     expect(signInOf(await card(alone.d))).toMatchObject({ kept: 'not_connected', words: { isWhole: true } });
     expect(signInOf(await card(alone.d))?.form).toBeUndefined();
-    expect(await give(alone.d, SAVE)).toMatchObject({ status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Connections.' });
+    expect(await give(alone.d, SAVE)).toMatchObject({ status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Machines.' });
     const reads = await here(SIGN_IN, true, ['orchestration:read']);
     await vi.waitFor(async () => expect(signInOf(await card(reads.d))).toMatchObject({ kept: 'read_only' }), { timeout: 5000 });
-    expect(await give(reads.d, SAVE)).toMatchObject({ status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or allow answers in Connections.' });
+    expect(await give(reads.d, SAVE)).toMatchObject({ status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or allow answers in Machines.' });
     expect([alone.t3.state.given, reads.t3.state.given]).toEqual([[], []]);
   });
 });

@@ -402,11 +402,11 @@ describe('machines, tools and plans', () => {
     const resetsAt = new Date(2026, 11, 23, 18, 40).toISOString();
     const plans = [
       plan('claude', { headroomPct: 62 }), plan('codex', { headroomPct: 9 }), plan('grok', { headroomPct: 0, exhausted: true, healthy: false, resetsAt }),
-      plan('cursor', { note: 'T3 has no usage for it' }), plan('opencode', { healthy: false, note: 'Signed out in T3' }),
+      plan('cursor', { note: 'T3 does not say how much is left.' }), plan('opencode', { healthy: false, note: 'Signed out in T3' }),
     ];
     const rows = planRows({ plans, live: true }, NOW);
     expect(rows.map((row) => [row.state, row.tone])).toEqual([
-      ['62% left', 'ok'], ['9% left', 'high'], ['Out of room', 'high'], ['T3 has no usage for it', 'neutral'], ['Signed out in T3', 'neutral'],
+      ['62% left', 'ok'], ['9% left', 'high'], ['Out of room', 'high'], ['T3 does not say how much is left.', 'neutral'], ['Signed out in T3', 'neutral'],
     ]);
     expect(rows[2].line).toMatch(/18:40/);
     expect(planRows({ plans, live: false }, NOW).filter((row) => row.tone === 'ok')).toEqual([]);

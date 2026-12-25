@@ -661,7 +661,7 @@ export function InboxQueue({
                       disabled={noneSelected}
                       onClick={() => onBatch('done')}
                     >
-                      Mark done
+                      Close
                     </Button>
                     <Button
                       type="button"
@@ -716,7 +716,7 @@ export function InboxQueue({
                         disabled={noneSelected}
                         onClick={() => onBatch('done')}
                       >
-                        Mark done
+                        Close
                       </Button>
                     )}
                   </>

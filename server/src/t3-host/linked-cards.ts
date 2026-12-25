@@ -70,7 +70,7 @@ export function whyClosed(note: string | null, machine: string): string {
     case MAYBE_ASKED_SINCE:
       return 'So much happened in this thread since that the agent may wait for something else by now. Look in T3, or answer in your own words.';
     case REWORDED: return 'The agent changed what it asks. Read it again, then answer.';
-    case MACHINE_REMOVED: return `${machine} was taken out of Connections.`;
+    case MACHINE_REMOVED: return `${machine} was taken out of Machines.`;
     default: return 'The agent has moved on from this question.';
   }
 }

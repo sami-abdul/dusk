@@ -2225,6 +2225,8 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
       'Can I deploy, and to which region?',
       'May I know the launch date?',
       'Approve one of the three mockups.',
+      "Please send this message to Sam Patel: 'Your invoice is ready.'",
+      'Can you review the release notes?',
     ];
 
     const mustAllowApprove = [

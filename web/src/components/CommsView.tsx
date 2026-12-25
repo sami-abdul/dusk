@@ -7,7 +7,7 @@ import { CommsTitleBar, TAB_PREFIX } from '@/components/comms/CommsTitleBar';
 import { ConversationColumn } from '@/components/comms/ConversationColumn';
 import { PeopleColumn } from '@/components/comms/PeopleColumn';
 import { useSayWhose } from '@/components/comms/SenderName';
-import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
+import { LostConversationPane, Nobody, NoRows, useAccounts } from '@/components/comms/states';
 import { useArchive, useDismiss } from '@/components/comms/useArchive';
 import { useAskedConversation, type Asked, type CommsJump } from '@/components/comms/useAskedConversation';
 import { hasTwoColumns, useCommsLayout } from '@/components/comms/useCommsLayout';
@@ -439,6 +439,8 @@ export function CommsView({
 
   const narrowed = query.trim() !== '' || channel !== 'all';
   const nobody = hits.length === 0 && !narrowed && !lost && (twoColumns ? view === null : !detailShown);
+  const accounts = useAccounts(directory.everyone.length === 0);
+  const hasCommsAccount = directory.everyone.length > 0 || accounts.works.length > 0 || accounts.stuck.length > 0;
   const tabIndex = PEOPLE_TABS.indexOf(tab);
   const panelId = `${TAB_PREFIX}-panel-${tabIndex}`;
   const tabId = `${TAB_PREFIX}-tab-${tabIndex}`;
@@ -454,6 +456,7 @@ export function CommsView({
           nowMs={nowMs}
           syncing={syncing}
           onSync={onSync}
+          showFreshness={hasCommsAccount}
           stacked={!twoColumns}
         />
       )}
@@ -465,6 +468,7 @@ export function CommsView({
             anyone={directory.everyone.length > 0}
             groupLabel={groups.find(({ contextId }) => contextId === workspaceFilter)?.label ?? null}
             inNeedsYou={directory.inNeedsYou.size}
+            accounts={accounts}
             syncing={syncing}
             onSync={onSync}
             onTab={(key) => showList({ tab: key })}

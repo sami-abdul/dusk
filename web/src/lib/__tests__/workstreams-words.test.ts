@@ -15,6 +15,7 @@ describe('the words of a workstream', () => {
     expect(statusLine(row('shop', 'north', { status: null, counts: { threads: 1, tasks: 0, pullRequests: 1 } }), NOW)).toBe('One pull request is open.');
     expect(statusLine(row('shop', 'north', { status: null, counts: { threads: 1, tasks: 14, pullRequests: 2 } }), NOW)).toBe('14 tasks and two pull requests are open.');
     expect(statusLine(row('shop', 'north', { status: null }), NOW)).toBe('Nothing is open.');
+    expect(statusLine(row('docs', 'north', { status: null, nextNeeded: { what: 'Free space', now: false, day: '2026-12-25', at: '2026-12-25T09:00:00.000Z', is: 'by', card: 'c1', about: null, url: null } }), NOW)).toBe('Nothing is open for today.');
   });
 
   it('says what is finished in place of the status, unless a question comes first', () => {

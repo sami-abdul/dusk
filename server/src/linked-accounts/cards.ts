@@ -129,7 +129,7 @@ export function linkedHealthCheck(
   state: HealthCheck['state'],
   summary: string,
   nowIso: string,
-  repair = 'Open Settings, Connectors and connect it again.'
+  repair = 'Open Settings, Tools and connect it again.'
 ): HealthCheck {
   return {
     id: linkedCheckId(connectorId),

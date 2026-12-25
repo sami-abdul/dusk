@@ -35,7 +35,7 @@ export function AgentStartLine({ at, files, onPickPlan }: { at: AgentStartChoice
       <p data-agent-start="none" className={LINE}>
         {places.length === 1 ? places[0].closed!.line : 'No connected computer can start an agent now.'}{' '}
         {isRead && 'You can still write when to show this again, or to close or hide it. '}
-        <a className="text-brand-ink" href="?view=settings&tab=connections">Open Connections</a>
+        <a className="text-brand-ink" href="?view=settings&tab=connections">Open Machines</a>
       </p>
     );
   }

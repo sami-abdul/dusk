@@ -44,7 +44,7 @@ export function SideCardHead({
       </div>
       {open && onDone && (
         <Button type="button" variant="secondary" leadingIcon={Check} title={doneTip} data-action="done" loading={finishing} disabled={busy} className="shrink-0" onClick={onDone}>
-          Done
+          Close
         </Button>
       )}
       {(open || links.length > 0) && (

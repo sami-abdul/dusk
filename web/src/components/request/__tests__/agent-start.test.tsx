@@ -181,13 +181,13 @@ describe('The box of a card without a thread', () => {
     const card = dueCard({ start: null });
     await open(card, snapshotOf([card], { t3: { ...t3State(), machines: off } }));
     expect(now).toMatchObject({ start: null, problem: { title: 'No computer can start an agent now' } });
-    expect(line().text).toBe('No connected computer can start an agent now. Open Connections');
+    expect(line().text).toBe('No connected computer can start an agent now. Open Machines');
     expect(line().html).toContain('href="?view=settings&amp;tab=connections"');
     await draw({ snapshot: snapshotOf([card], { t3: { ...t3State(), machines: off.slice(0, 1) } }) });
-    expect(line().text).toBe('Laptop is turned off. Turn it on in Settings, Connections. Open Connections');
+    expect(line().text).toBe('Laptop is turned off. Turn it on in Settings, Machines. Open Machines');
     // Without any machine it says the same.
     await draw({ snapshot: snapshotOf([card], { t3: { ...t3State(), machines: [] }, projects: [] }) });
-    expect(now!.problem).toMatchObject({ description: 'Connect one in Settings, Connections. What you typed is kept.' });
+    expect(now!.problem).toMatchObject({ description: 'Connect one in Settings, Machines. What you typed is kept.' });
   });
 
   it('says so when the machine it was on cannot start one any more', async () => {
@@ -195,8 +195,8 @@ describe('The box of a card without a thread', () => {
     await draw({ typed: true });
     const [laptop, studio] = t3State().machines;
     await draw({ snapshot: snapshotOf([dueCard()], { t3: { ...t3State(), machines: [{ ...laptop, state: 'read_only' }, studio] } }) });
-    expect(now!.problem).toEqual({ title: 'No agent can start there now', description: 'Dusk can read Laptop, but not start threads there. Allow replies for it in Settings, Connections.' });
-    expect(line().text).toBe('Starts an agent on Laptop Dusk can read Laptop, but not start threads there. Allow replies for it in Settings, Connections.');
+    expect(now!.problem).toEqual({ title: 'No agent can start there now', description: 'Dusk can read Laptop, but not start threads there. Allow replies for it in Settings, Machines.' });
+    expect(line().text).toBe('Starts an agent on Laptop Dusk can read Laptop, but not start threads there. Allow replies for it in Settings, Machines.');
     expect(options(line().html)).toEqual(['(Laptop · Read only)', 'Studio']);
   });
 
@@ -231,7 +231,7 @@ describe('The box of a card without a thread', () => {
     const off = t3State().machines.map((one) => ({ ...one, state: 'off' as const }));
     await draw({ card: dueCard({ start: null }), snapshot: snapshotOf([dueCard({ start: null })], { t3: { ...t3State(), machines: off }, readsCardWords: true }), files: false });
     expect(now!.problem).toBeNull();
-    expect(line().text).toBe('No connected computer can start an agent now. You can still write when to show this again, or to close or hide it. Open Connections');
+    expect(line().text).toBe('No connected computer can start an agent now. You can still write when to show this again, or to close or hide it. Open Machines');
     await draw({ files: true });
     expect(now!.problem).toMatchObject({ title: 'No computer can start an agent now' });
   });

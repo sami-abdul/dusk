@@ -929,7 +929,7 @@ export function CardDetail({
   /** A reply gives a run that stopped a new start. While the limit that stopped it holds, that one would stop too. */
   const startsAgain = asked.kind === 'failed_run' && face.agent && !(Date.parse(failure?.limitEndsAt ?? '') > nowMs);
   const headerDoneBusy = actions.isBusy('header:done');
-  const doneTip = face.agent ? 'Closes the card here. Tells the agent nothing.' : 'Closes the card here.';
+  const doneTip = face.agent ? 'Close this card. The agent is not told.' : 'Close this card.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
   const headerHideBusy = actions.isBusy('header:hide');
@@ -1151,14 +1151,14 @@ export function CardDetail({
                 {open && (
                   <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
                     <GlassButtonGroupItem
-                      aria-label="Mark done"
+                      aria-label="Close card"
                       title={doneTip}
                       data-action="done"
                       disabled={anyHeaderBusy}
                       onClick={() => void markDone()}
                     >
                       {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
-                      <span className="ml-1.5 hidden text-[12.5px] xl:inline">Done</span>
+                      <span className="ml-1.5 hidden text-[12.5px] xl:inline">Close</span>
                     </GlassButtonGroupItem>
                     <Menu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
                       <DropdownTrigger
@@ -1219,7 +1219,9 @@ export function CardDetail({
 
       {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
       {away && (timeline.error || open) ? (
-        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />
+        (away.missed || away.refused || away.machine?.state === 'off') && (
+          <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />
+        )
       ) : timeline.error && (
         <div
           role="alert"

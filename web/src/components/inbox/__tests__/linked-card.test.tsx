@@ -566,12 +566,12 @@ describe('the card of a paired machine', () => {
 
   it('says where replies are allowed when its machine can only be read', () => {
     const html = markup(linkedCard({}, { readOnly: true }));
-    expect(html).toMatch(/data-read-only="true"[^>]*>Studio can be read, but not answered from here\. <a[^>]*href="\?view=settings&amp;tab=connections">Allow replies in Connections<\/a>/);
+    expect(html).toMatch(/data-read-only="true"[^>]*>Studio can be read, but not answered from here\. <a[^>]*href="\?view=settings&amp;tab=connections">Allow replies in Machines<\/a>/);
     expect(html).not.toContain('<textarea');
     expect(askOf(html)[0]).toContain('The shop has two shades of blue.');
   });
 
-  it('says at once since when its machine is out of reach and what becomes of an answer', () => {
+  it('says since when its machine is out of reach only once it has been away for a full minute', () => {
     const wide = window.matchMedia;
     const t3 = t3State();
     const notice = (change: Partial<MachineHealth>, source: Partial<Source> = {}, card: Partial<InboxCard> = {}) => {
@@ -582,26 +582,34 @@ describe('the card of a paired machine', () => {
     };
     for (const phone of [false, true]) {
       window.matchMedia = ((query: string) => ({ ...wide(query), matches: phone && query === PHONE_QUERY })) as typeof window.matchMedia;
-      for (const silent of [false, true]) expect(notice({ silent, lastSuccessAt: at(12) })).toMatch(/^Studio has been out of reach since \d\d:12\. An answer waits here and goes out by itself once it is back\.$/);
+      // Under a full minute (silent: false), no out-of-reach line appears on the card.
+      expect(notice({ silent: false, lastSuccessAt: at(12) })).toBeNull();
+      expect(notice({ silent: true, lastSuccessAt: at(12) })).toMatch(/^Studio has been out of reach since \d\d:12\. An answer waits here and goes out by itself once it is back\.$/);
       expect(notice({ silent: true })).toBe('Studio cannot be reached right now. An answer waits here and goes out by itself once it is back.');
+      // Turned off in Machines still shows at once.
+      expect(notice({ state: 'off', silent: false })).toBe('Studio is turned off in Machines.');
       // That a draft was sent is said to its T3 at once, or not at all.
       expect(notice({ silent: true }, {}, { kind: 'outbound_draft' })).toBe('Studio cannot be reached right now. Confirm a sent draft once it is back. What you write to the agent waits here and goes out by itself then.');
       // No answer is taken here for a machine that may only be read, and none can go out before the person signs in again.
       expect(notice({ silent: true }, { readOnly: true })).toBe('Studio cannot be reached right now.');
       const again = 'Studio has to be connected again before it takes an answer. Connect it again';
       expect(notice({ state: 'refused', silent: true })).toBe(again);
+      expect(notice({ state: 'refused', silent: false, thisDevice: false })).toBe(again);
       // T3 on this computer, whose threads show all the same, lets the app in again by itself for a while.
       const history = { state: 'history', refused: true, thisDevice: true } as const;
-      expect([notice({ ...history, silent: true }), notice({ ...history, silent: false })]).toEqual([again, expect.stringContaining('goes out by itself')]);
+      expect([notice({ ...history, silent: true }), notice({ ...history, silent: false })]).toEqual([again, null]);
       // Nothing is asked on a closed card, so nobody has to know.
       expect(markup(linkedCard({ status: 'done' }, { stale: true }), { onBack() {} })).not.toContain('data-machine-away');
     }
   });
 
-  it('names the machine on a phone too', () => {
+  it('names the machine on a phone too, and labels the top Close button with whether an agent is told', () => {
     const wide = window.matchMedia;
     window.matchMedia = ((query: string) => ({ ...wide(query), matches: query === PHONE_QUERY })) as typeof window.matchMedia;
-    expect(words(markup(linkedCard(), { onBack() {} }).split('</header>')[0])).toContain('Question · Work · Studio Done');
+    expect(words(markup(linkedCard(), { onBack() {} }).split('</header>')[0])).toContain('Question · Work · Studio Close');
+    window.matchMedia = wide;
+    expect(markup(linkedCard())).toContain('title="Close this card. The agent is not told."');
+    expect(markup(linkedCard({ kind: 'linked_item', threadId: null, metadata: {} }))).toContain('title="Close this card."');
   });
 
   it('is Reopen alone, with how it was dealt with, once a person took it off the list', () => {
@@ -621,7 +629,7 @@ describe('the card of a paired machine', () => {
   it('has no Reopen once the agent no longer waits, and says why', () => {
     for (const [note, says] of Object.entries({ answered_in_t3: 'Done · answered in T3', answered_in_dusk: 'Done · answered here',
       superseded_in_t3: 'Closed · the agent went on', behind_another_ask: 'Closed · the thread waits for something else first',
-      machine_removed: 'Closed · its machine was taken out of Connections' })) {
+      machine_removed: 'Closed · its machine was taken out of Machines' })) {
       const closed = markup(linkedCard({ status: 'done', resolutionNote: note }, {}, { closedByThread: { note } }));
       expect(closed).toContain('Status: ' + says);
       expect(closed).not.toContain('Reopen');

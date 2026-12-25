@@ -282,7 +282,7 @@ export class WhatsAppIntake {
       return [{
         id: 'connector:whatsapp', category: 'connector', name: 'WhatsApp', state: waits ? 'broken' : 'degraded',
         summary: 'The chosen WhatsApp chats cannot be read',
-        detail: failure.reason, repairHint: waits ? 'Open Settings, Connectors and open WhatsApp.' : null,
+        detail: failure.reason, repairHint: waits ? 'Open Settings, Tools and open WhatsApp.' : null,
         lastCheckedAt: this.lastFailureAt!, lastSuccessAt: this.lastReadAt,
       }];
     }

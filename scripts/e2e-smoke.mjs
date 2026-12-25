@@ -551,7 +551,7 @@ async function main() {
       await cdp.waitFor(`Boolean(document.querySelector('[data-batch-bar]'))`, 'batch bar');
       await cdp.clickText(`Select all (${FIXTURE.openCardCount})`, '[data-batch-bar]');
       await cdp.waitFor(`document.querySelector('[data-selected-count]').innerText.includes('${FIXTURE.openCardCount} selected')`, 'all selected');
-      await cdp.clickText('Mark done', '[data-batch-bar]');
+      await cdp.clickText('Close', '[data-batch-bar]');
       await waitBadge('inbox', 0);
       check(requestsTo('/api/cards/batch-status').length === 1, 'one batch request marks them done');
       await waitText('Undo', 'undo offer');
@@ -1602,7 +1602,7 @@ async function main() {
       await comes(`${withMac} && Boolean(document.querySelector('[data-comms-tab="all"]'))`, 'the new page comes by itself, with the same list and the same conversation');
 
       await goTo('settings');
-      await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors');
+      await cdp.pointerClick('[data-settings-tab="connectors"]', 'Tools');
       await update();
       await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'and with the same section of Settings');
 
@@ -2126,7 +2126,7 @@ async function main() {
       })`), [true, true, true], 'each link stands before its address, also between words that are read from right to left');
       const elsewhere = '[data-prompt-composer], [data-decision-panel], [data-detail-dock] textarea';
       equal(await count(`${elsewhere}, ${ASK} input`), 0, 'nothing here takes an answer before this computer is connected to its T3');
-      check((await text('[data-answer-in-t3]')).includes('Connect this computer in Connections to answer it here, or answer it in'), 'and the card says what to do');
+      check((await text('[data-answer-in-t3]')).includes('Connect this computer in Machines to answer it here, or answer it in'), 'and the card says what to do');
       equal(await js(`document.querySelector(${q(`${ASK} [data-sign-in-link]`)}).href`), page, 'the button opens the page of the sign-in');
       await noOverflow('a sign-in on a wide window');
 

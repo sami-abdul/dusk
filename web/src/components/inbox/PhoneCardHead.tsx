@@ -124,7 +124,7 @@ export function PhoneCardHead({
           disabled={busy}
           onClick={onDone}
         >
-          Done
+          Close
         </Button>
       )}
       <Button

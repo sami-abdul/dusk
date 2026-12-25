@@ -16,13 +16,15 @@ export interface CommsTitleBarProps {
   nowMs: number;
   syncing: boolean;
   onSync?: () => void;
+  /** False while no messaging account is connected, so "Last checked" and "Check now" stay out of sight. */
+  showFreshness?: boolean;
   /** Title and tabs in two rows, where one column shows at a time. */
   stacked: boolean;
 }
 
 /** What this screen is, who is on it, and how fresh it is. */
-export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, syncing, onSync, stacked }: CommsTitleBarProps) {
-  const freshness = (
+export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, syncing, onSync, showFreshness = true, stacked }: CommsTitleBarProps) {
+  const freshness = showFreshness ? (
     <div data-comms-read className="-mr-2 flex min-w-0 items-center gap-0.5">
       <span title={fullMoment(readAt)} className="min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
         {syncing ? 'Checking for messages' : readWords(readAt, nowMs)}
@@ -33,7 +35,7 @@ export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, syncing, onSy
         </Button>
       )}
     </div>
-  );
+  ) : null;
   const tabSize = useTabSize();
   const tabs = (
     <Tabs

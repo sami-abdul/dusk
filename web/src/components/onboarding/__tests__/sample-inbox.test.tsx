@@ -1,12 +1,14 @@
 import { act, type CSSProperties } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DuskDemoCard, SampleProgress } from '../DuskDemoCard';
+import { SampleInboxStep } from '../SampleInboxStep';
 import {
   completedCount,
   demoKeyActions,
   initialSampleInbox,
   nextTask,
   SAMPLE_ASKS,
+  SAMPLE_COPY,
   SAMPLE_TRANSCRIPT,
   sampleInboxReducer,
   type SampleInboxState,
@@ -235,5 +237,42 @@ describe('the sample inbox card', () => {
     expect(html).toContain('data-demo-progress="3"');
     expect(html).toContain('3/3');
     expect(renderToStaticMarkup(<SampleProgress state={initialSampleInbox} />)).toContain('0/3');
+  });
+
+  it('notes free-text answers on card 1 and shows Return only on the button Return presses', async () => {
+    expect(SAMPLE_COPY.approve.copy).toBe(
+      'Approve every safe default at one press. On your own cards you can also answer in your own words.'
+    );
+    const step = await mount(() => {
+      demo = useSampleInbox({ listenOnWindow: false });
+      return SampleInboxStep({ demo, touch: false, onContinue: vi.fn() });
+    });
+    // Reach 3/3 on the teach card before pressing "Always hide this thread".
+    await act(async () => {
+      for (const action of [
+        { type: 'approve' },
+        { type: 'voice-start', source: 'tap' },
+        { type: 'voice-stop' },
+        { type: 'voice-transcribed' },
+        { type: 'open', view: 'teach' },
+        { type: 'hide' },
+      ] as const) {
+        demo.dispatch(action);
+      }
+    });
+    // Return presses "Always hide this thread", so only that button shows the Return cap.
+    const beforeAlways = step.markup();
+    expect(beforeAlways.match(/<kbd class="onb-cap"[^>]*>↵<\/kbd>/g)).toHaveLength(1);
+    expect(byAttr(step.view(), 'data-onb-continue', true)['aria-keyshortcuts']).toBeUndefined();
+    await act(async () => demo.dispatch({ type: 'always' }));
+    // Once hidden from now on, Return moves on to "Set up mine" and only that button shows the cap.
+    const afterAlways = step.markup();
+    expect(afterAlways.match(/<kbd class="onb-cap"[^>]*>↵<\/kbd>/g)).toHaveLength(1);
+    expect(byAttr(step.view(), 'data-onb-continue', true)['aria-keyshortcuts']).toBe('Enter');
+    await act(async () => demo.dispatch({ type: 'back' }));
+    // Back on the list at 3/3, Return moves on to "Set up mine" and "Start over" has no cap.
+    const backOnList = step.markup();
+    expect(backOnList.match(/<kbd class="onb-cap"[^>]*>↵<\/kbd>/g)).toHaveLength(1);
+    expect(byAttr(step.view(), 'data-onb-continue', true)['aria-keyshortcuts']).toBe('Enter');
   });
 });

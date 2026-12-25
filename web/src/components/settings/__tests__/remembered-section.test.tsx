@@ -55,6 +55,7 @@ const submit = (view: ReactNode) => call(byType(view, 'form').onSubmit, { preven
 
 it('shows word for word what was said, and again whenever that changed anywhere', async () => {
   const page = await show();
+  expect(page.markup()).toContain('What you tell the maintenance agent, in the chat beside Tidy now, stands here word for word. Your plan reads it each time it tidies or sorts.');
   expect(texts(page.view())).toEqual([plane.text, blog.text]);
   kept = [];
   await call(notifyMaintenance);
