@@ -49,12 +49,16 @@ function Head({ plan, fresh, touch, onOpenPlan, onGone }: { plan: MaintenancePla
           <button
             type="button"
             data-maintenance-plan={plan.state}
-            aria-label={`${plan.name}${plan.model ? `, ${plan.model}` : ''} answers. Pick another plan`}
+            title={plan.line ?? undefined}
+            aria-label={plan.state === 'ready'
+              ? `${plan.name}${plan.model ? `, ${plan.model}` : ''} answers. Pick another plan`
+              : `${plan.name}${plan.model ? `, ${plan.model}` : ''} ${plan.state === 'room' ? 'has no room now' : 'cannot answer now'}. ${plan.line ?? 'Pick another plan'}`}
             className="relative -ml-1 flex max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] px-1 text-[12px] leading-[18px] text-[var(--ink-tertiary)] outline-none after:absolute after:-inset-x-1 after:-inset-y-1 hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-coarse:after:-inset-y-3"
             onClick={onOpenPlan}
           >
             {logo && <Logo id={logo} size={13} />}
             <span className="truncate">{[plan.name, plan.model].filter(Boolean).join(' · ')}</span>
+            {plan.state !== 'ready' && <span className="shrink-0 text-[var(--u-high-ink)]">{plan.state === 'room' ? '· No room' : '· Cannot answer'}</span>}
             <ChevronRight className="-ml-0.5 size-3 shrink-0" strokeWidth={2} aria-hidden />
           </button>
         )}
@@ -212,7 +216,7 @@ export function MaintenanceChat({ phone, covered, onOpen, onOpenPlan }: Maintena
           ) : (
             <>
               <Suspense fallback={<Reads />}>
-                {chat ? <Conversation messages={messages} unsent={unsent} examples={chat.examples} onOpen={onOpen} onWrite={() => box?.focus()} onGone={takeFocus} /> : <Reads />}
+                {chat ? <Conversation messages={messages} unsent={unsent} examples={chat.examples} planReady={chat.plan.state === 'ready'} onOpen={onOpen} onWrite={() => box?.focus()} onGone={takeFocus} /> : <Reads />}
               </Suspense>
               <div data-maintenance-foot className="shrink-0 px-2.5 pt-1 pb-[max(10px,env(safe-area-inset-bottom))]">
                 {trouble && (

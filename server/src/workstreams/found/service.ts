@@ -16,6 +16,7 @@ import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
 import { claimsHiddenWork } from './hidden.js';
 import { joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
+import { endsOf } from './lay.js';
 import { plainKey } from './names.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
@@ -81,6 +82,8 @@ export interface ItemSlice {
   ownPlaces?: PlaceShare[];
   broughtThreads?: { ref: string; from?: string[] }[];
   ownThread?: true;
+  /** Captured from a workstream merged as a duplicate, whose active merge target still holds the item. */
+  merged?: true;
 }
 
 /** One moved place, task or thread, to put back without touching anything else. */
@@ -159,6 +162,10 @@ function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] 
       keys.add(`ws:${id}:context`);
       keys.add(`ws:${id}:pinned`);
       keys.add(`ws:${id}:group`);
+      const bGroup = bg?.group ?? b?.shown?.groupId ?? b?.group;
+      const aGroup = ag?.group ?? a?.shown?.groupId ?? a?.group;
+      if (bGroup) keys.add(`group:${bGroup}:struct`);
+      if (aGroup) keys.add(`group:${aGroup}:struct`);
       for (const k of [...bItems.keys(), ...aItems.keys()]) keys.add(k);
       if (bg?.dismissed?.of) keys.add(`ws:${bg.dismissed.of}:struct`);
       if (ag?.dismissed?.of) keys.add(`ws:${ag.dismissed.of}:struct`);
@@ -167,7 +174,13 @@ function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] 
     if ((bg?.name ?? null) !== (ag?.name ?? null)) keys.add(`ws:${id}:name`);
     if ((bg?.context ?? null) !== (ag?.context ?? null)) keys.add(`ws:${id}:context`);
     if (Boolean(bg?.pinned) !== Boolean(ag?.pinned)) keys.add(`ws:${id}:pinned`);
-    if ((bg?.group ?? null) !== (ag?.group ?? null)) keys.add(`ws:${id}:group`);
+    if ((bg?.group ?? null) !== (ag?.group ?? null)) {
+      keys.add(`ws:${id}:group`);
+      const bGroup = bg?.group ?? b.shown?.groupId ?? b.group;
+      const aGroup = ag?.group ?? a.shown?.groupId ?? a.group;
+      if (bGroup) keys.add(`group:${bGroup}:struct`);
+      if (aGroup) keys.add(`group:${aGroup}:struct`);
+    }
     if (!isDeepStrictEqual(bg?.dismissed ?? null, ag?.dismissed ?? null)) {
       keys.add(`ws:${id}:struct`);
       if (bg?.dismissed?.of) keys.add(`ws:${bg.dismissed.of}:struct`);
@@ -175,7 +188,10 @@ function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] 
       for (const k of [...bItems.keys(), ...aItems.keys()]) keys.add(k);
     }
     for (const k of new Set([...bItems.keys(), ...aItems.keys()])) {
-      if (bItems.get(k) !== aItems.get(k)) keys.add(k);
+      if (bItems.get(k) !== aItems.get(k)) {
+        keys.add(k);
+        keys.add(`ws:${id}:struct`);
+      }
     }
   }
   const beforeGroups = new Map(before.groups.map((one) => [one.id, one]));
@@ -237,8 +253,9 @@ export function snapshotPlace(kept: readonly KeptWorkstream[], key: string, task
   return kept.flatMap((one): ItemSlice[] => {
     const broughtPlaces = pick(one.given?.brought);
     const ownPlaces = pick(one.given?.own?.places);
+    const merged = one.given?.dismissed?.why === 'duplicate' ? true as const : undefined;
     return broughtPlaces.length || ownPlaces.length
-      ? [{ workstreamId: one.id, ...(broughtPlaces.length && { brought: broughtPlaces }), ...(ownPlaces.length && { ownPlaces }) }]
+      ? [{ workstreamId: one.id, ...(broughtPlaces.length && { brought: broughtPlaces }), ...(ownPlaces.length && { ownPlaces }), ...(merged && { merged }) }]
       : [];
   });
 }
@@ -248,8 +265,9 @@ export function snapshotThread(kept: readonly KeptWorkstream[], ref: string): It
   return kept.flatMap((one): ItemSlice[] => {
     const broughtThreads = (one.given?.broughtThreads ?? []).filter((item) => item.ref === ref);
     const ownThread = one.given?.own?.threads.includes(ref) || false;
+    const merged = one.given?.dismissed?.why === 'duplicate' ? true as const : undefined;
     return broughtThreads.length || ownThread
-      ? [{ workstreamId: one.id, ...(broughtThreads.length && { broughtThreads }), ...(ownThread && { ownThread: true as const }) }]
+      ? [{ workstreamId: one.id, ...(broughtThreads.length && { broughtThreads }), ...(ownThread && { ownThread: true as const }), ...(merged && { merged }) }]
       : [];
   });
 }
@@ -276,9 +294,14 @@ function revertOneMove(kept: readonly KeptWorkstream[], move: MovedItemRevert): 
   } else if (!(target.given?.broughtThreads ?? []).some((item) => item.ref === move.ref)) {
     return 'It was moved elsewhere since.';
   }
+  const endOf = endsOf(kept);
   for (const slice of move.slices) {
     const source = kept.find(({ id }) => id === slice.workstreamId);
-    if (!source || source.given?.dismissed) return 'The workstream it came from is no longer in the list.';
+    if (!source) return 'The workstream it came from is no longer in the list.';
+    if (source.given?.dismissed) {
+      const stillMerged = slice.merged && source.given.dismissed.why === 'duplicate' && !endOf(source).given?.dismissed;
+      if (!stillMerged) return 'The workstream it came from is no longer in the list.';
+    }
   }
   const byWorkstream = new Map(move.slices.map((slice) => [slice.workstreamId, slice]));
   return kept.map((one) => {
@@ -982,6 +1005,7 @@ export class FoundWorkstreams {
       if (nextSaid !== was) {
         const after = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
         const touched = touchedKeys({ kept: before.stand.kept, groups: before.groups, hidden: before.hidden }, after);
+        if (more.madeGroup) touched.push(`group:${more.madeGroup}:struct`);
         if (touched.length) {
           const stamped = this.saved.bumpKeys(touched);
           if (this.tracking) {

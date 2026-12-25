@@ -1566,4 +1566,120 @@ describe('WorkstreamsHand', () => {
     expect(summaries.join('\n')).not.toContain('NW-31');
     expect(summaries.join('\n')).not.toContain(nw31.issue.title);
   });
+
+  it('C2-1: undoes moving a repository or thread from a merged workstream, and Undo all unwinds merge + move cleanly', async () => {
+    // Patient app owns unique repo northwind/patient-app and Billing owns unique thread Studio:billing.
+    // Merge Patient app into Billing, then move northwind/patient-app from Billing to Shop, and Undo immediately.
+    const patient = rowCalled('Patient app')!;
+    const billing = rowCalled('Billing')!;
+    const shop = rowCalled('Shop')!;
+    found.merge(patient.id, billing.id);
+    expect(rowCalled('Patient app')).toBeUndefined();
+    const mergedRepo = rowCalled('Billing')!.places.find((p) => p.name === 'northwind/patient-app')!;
+    expect(mergedRepo).toBeDefined();
+
+    plan = ({ workstreams }) => {
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!;
+      const pRepo = wBilling.places!.find((p) => p.name === 'northwind/patient-app')!.id;
+      const wShop = workstreams.find((w) => w.name === 'Shop')!.id;
+      return { changes: [change('move_into_workstream', [pRepo], 'move patient-app to Shop', { to: wShop })] };
+    };
+    const movedRepo = await tell('Move patient-app to Shop');
+    expect(movedRepo.done[0]).toMatchObject({ state: 'done', text: 'Moved to Shop' });
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+    expect(rowCalled('Billing')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(false);
+
+    await agent.undo({ answer: movedRepo.id, changes: [movedRepo.done[0].id] });
+    const afterRepoUndo = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === movedRepo.id)!;
+    expect(afterRepoUndo.done[0]).toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Billing')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
+    expect(rowCalled('Shop')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(false);
+
+    // Dismissing the active merge target (Billing) after moving the repo still refuses Undo of the move.
+    const movedAgain = await tell('Move patient-app to Shop');
+    found.dismiss(billing.id, { why: 'out_of_date' });
+    await agent.undo({ answer: movedAgain.id, changes: [movedAgain.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === movedAgain.id)!.done[0])
+      .toMatchObject({ state: 'done', why: 'The workstream it came from is no longer in the list.' });
+
+    // Restore Billing and undo the second move, then test merge + thread move in one turn with Undo all.
+    found.restore(billing.id);
+    found.restore(patient.id);
+    await bootWith(source(busy()));
+    const billingThreadRef = found.threadsOf(rowCalled('Billing')!.id).find((ref) => ref === 'Studio:billing')!;
+    expect(billingThreadRef).toBeDefined();
+
+    let round = 0;
+    plan = ({ workstreams, more }) => {
+      round++;
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!;
+      const wExports = workstreams.find((w) => w.name === 'Exports')!;
+      const wShop = workstreams.find((w) => w.name === 'Shop')!;
+      if (round === 1) return { look: [wBilling.id] };
+      const threadId = more[wBilling.id].threads!.find((t) => t.title.includes('Billing'))!.id;
+      return {
+        changes: [
+          change('merge_workstreams', [wBilling.id], 'merge Billing into Exports', { to: wExports.id }),
+          change('move_into_workstream', [threadId], 'move the billing thread to Shop', { to: wShop.id }),
+        ],
+      };
+    };
+    const both = await tell('Merge Billing into Exports and move the billing thread to Shop');
+    expect(both.done.map(({ state }) => state)).toEqual(['done', 'done']);
+    expect(rowCalled('Billing')).toBeUndefined();
+    expect(found.threadsOf(rowCalled('Shop')!.id)).toContain('Studio:billing');
+
+    await agent.undo({ answer: both.id, changes: both.done.map(({ id }) => id) });
+    const afterBoth = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === both.id)!;
+    expect(afterBoth.done.map(({ state, why }) => [state, why])).toEqual([['undone', null], ['undone', null]]);
+    expect(rowCalled('Billing')).toBeDefined();
+    expect(found.threadsOf(rowCalled('Billing')!.id)).toContain('Studio:billing');
+    expect(found.threadsOf(rowCalled('Shop')!.id)).not.toContain('Studio:billing');
+  });
+
+  it('C2-2: refuses out-of-order Undo of created workstream or group after forward-move in and back out, while allowing Undo after undoing the move', async () => {
+    const shop = rowCalled('Shop')!;
+    const contoso = groupCalled('Contoso')!;
+    const printerRef = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!.ref;
+
+    // (a) Create empty workstream Oak -> move thread into Oak -> forward-move thread out to Shop -> Undo create Oak refused!
+    const createdWs = hand.carryOut({
+      do: 'new_workstream', things: [], to: { kind: 'group', id: contoso.id, name: contoso.name }, text: 'Oak', at: null, words: 'create Oak in Contoso',
+    });
+    const oak = rowCalled('Oak')!;
+    const moveIntoOak = hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'workstream', id: oak.id, name: oak.name }, text: '', at: null, words: 'move Printer to Oak',
+    });
+    const moveOutOfOak = hand.carryOut({
+      do: 'move_into_workstream', things: [{ kind: 'thread', id: printerRef, name: 'Printer' }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name }, text: '', at: null, words: 'move Printer to Shop',
+    });
+    expect(hand.takeBack(createdWs[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(rowCalled('Oak')).toBeDefined();
+    // Undoing in reverse order (move out -> move in -> create) succeeds cleanly without any dangling workstream ID.
+    expect(hand.takeBack(moveOutOfOak[0].undo)).toBeNull();
+    expect(hand.takeBack(moveIntoOak[0].undo)).toBeNull();
+    expect(hand.takeBack(createdWs[0].undo)).toBeNull();
+    expect(rowCalled('Oak')).toBeUndefined();
+
+    // (b) Create empty group Cedar -> move Shop into Cedar -> forward-move Shop back to Contoso -> Undo create Cedar refused!
+    const createdGroup = hand.carryOut({ do: 'new_group', things: [], to: null, text: 'Cedar', at: null, words: 'create group Cedar' });
+    const cedar = groupCalled('Cedar')!;
+    const moveIntoCedar = hand.carryOut({
+      do: 'move_workstream', things: [{ kind: 'workstream', id: shop.id, name: shop.name }],
+      to: { kind: 'group', id: cedar.id, name: cedar.name }, text: '', at: null, words: 'move Shop to Cedar',
+    });
+    const moveOutOfCedar = hand.carryOut({
+      do: 'move_workstream', things: [{ kind: 'workstream', id: shop.id, name: shop.name }],
+      to: { kind: 'group', id: contoso.id, name: contoso.name }, text: '', at: null, words: 'move Shop to Contoso',
+    });
+    expect(hand.takeBack(createdGroup[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(groupCalled('Cedar')).toBeDefined();
+    // Undoing in reverse order (move back -> move in -> create group) succeeds cleanly.
+    expect(hand.takeBack(moveOutOfCedar[0].undo)).toBeNull();
+    expect(hand.takeBack(moveIntoCedar[0].undo)).toBeNull();
+    expect(hand.takeBack(createdGroup[0].undo)).toBeNull();
+    expect(groupCalled('Cedar')).toBeUndefined();
+  });
 });

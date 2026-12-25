@@ -323,6 +323,45 @@ describe('the chat with the maintenance agent', () => {
     expect(byType(visible.view(), ChatBox).history).toEqual(['Pin Billing']);
     expect(visible.markup()).toContain('data-maintenance-again');
   });
+
+  it('shows why the plan cannot start in header and banner, and hides Ask again and Send again when retrying cannot help', async () => {
+    const why = 'Its folder has to be inside your home folder. Pick another plan.';
+    // Non-retryable failure even while plan is ready hides Ask again.
+    gives(chat([
+      mine('w1', 'Pin Billing'),
+      answer('w1', { state: 'failed', text: why, canRetry: false }),
+    ]));
+    openChat();
+    const nonRetryable = await show();
+    expect(words(nonRetryable.markup())).toContain(why);
+    expect(nonRetryable.markup()).not.toContain('data-maintenance-again');
+    expect(words(nonRetryable.markup())).not.toContain('Ask again');
+
+    // Away plan marks the header as Cannot answer (not ready), shows the reason in the banner, and hides Ask again and Send again.
+    gives(chat(
+      [mine('w1', 'Pin Billing'), answer('w1', { state: 'failed', text: 'Your plan gave no answer. Send it again.' })],
+      { revision: 2, plan: { ...ready, state: 'away', line: why } },
+    ));
+    await call(readChat);
+    const away = await show();
+    const head = await partOf(away.view(), 'Head');
+    expect(words(head.markup())).toContain('Cannot answer');
+    expect(byAttr(head.view(), 'data-maintenance-plan', 'away')['aria-label']).toContain(why);
+    expect(words(away.markup())).toMatch(/Studio Max cannot answer now\nIts folder has to be inside your home folder\. Pick another plan\./);
+    expect(away.markup()).not.toContain('data-maintenance-again');
+
+    // A refused unsent message while the plan is away keeps Edit and Remove without Send again.
+    answers = [
+      () => Response.json({ error: why }, { status: 409 }),
+      () => Response.json(chat([], { revision: 3, plan: { ...ready, state: 'away', line: why } })),
+    ];
+    await call(() => say('Pin Shop'));
+    await settle();
+    const afterRefused = await show();
+    expect(words(afterRefused.markup())).toContain(why);
+    expect(words(afterRefused.markup())).not.toContain('Send again');
+    expect(words(afterRefused.markup())).toContain('Edit');
+  });
 });
 
 describe('the box of the chat', () => {

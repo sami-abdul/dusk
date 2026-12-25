@@ -6319,10 +6319,16 @@ export async function createApp(opts?: {
     ask: ({ key, prompt, signal, isRight }) => (opts?.readMaintenance ? opts.readMaintenance(prompt, signal) : planAtOnce!.ask({
       key, workspace: null, prompt, schema: readingSchema, validator: readingValidator, first: true, signal, stillWanted: isRight,
     })),
-    plan: () => maintenancePlan({
-      settings: automation.settings, mayAsk: Boolean(opts?.readMaintenance) || automation.mayAskAtOnce, refused: t3ProfileProblem(config),
-      fault: maintenancePlanner.fault(automation, store.listSubscriptions()), plans: catalogService.getCachedCatalog(store),
-    }),
+    plan: () => {
+      const subs = store.listSubscriptions();
+      const { provider } = automation.settings;
+      const problem = opts?.readMaintenance || !provider ? null : maintenancePlanner.problem(provider);
+      return maintenancePlan({
+        settings: automation.settings, mayAsk: Boolean(opts?.readMaintenance) || automation.mayAskAtOnce, refused: t3ProfileProblem(config),
+        problem, covered: problem ? maintenancePlanner.hasFallback(provider, subs) : false,
+        fault: maintenancePlanner.fault(automation, subs), plans: catalogService.getCachedCatalog(store),
+      });
+    },
     hidden: () => [...contexts.hiddenGroups()].sort(),
     examples: () => {
       const { groups, workstreams } = foundWorkstreams.answer();

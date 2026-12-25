@@ -68,6 +68,7 @@ export const maintenanceAnswerSchema = z.object({
   question: maintenanceQuestionSchema.nullable(),
   agents: z.array(maintenanceAgentSchema),
   opens: z.array(z.object({ label: z.string().min(1), to: maintenanceDoorSchema })),
+  canRetry: z.boolean().optional(),
 }) satisfies z.ZodType<MaintenanceAnswer>;
 
 export const maintenanceMessageSchema = z.discriminatedUnion('from', [
