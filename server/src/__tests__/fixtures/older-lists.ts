@@ -17,3 +17,10 @@ export const asBefore = ({ readClosingPairs, inlineNumbered }: Lines): Lines['re
     return { ...pair, points: [{ ...first, ask: [lead, ...pair.points.map(({ ask }) => `- ${ask}`)].join(' ').trim() }] };
   });
 };
+
+/** The same for closing lines that go on after a blank line below their first default. The rest was not read then. */
+export const untilTheGap = ({ readClosingPairs }: Pick<Lines, 'readClosingPairs'>): Lines['readClosingPairs'] => (rows, inPassing) => {
+  const first = rows.findIndex(({ text }) => /^Default:/i.test(text));
+  const gap = rows.findIndex(({ text }, i) => i > first && first >= 0 && !text.trim());
+  return readClosingPairs(gap < 0 ? rows : rows.slice(0, gap), inPassing);
+};

@@ -109,7 +109,7 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
 ### Requirement: Words for One of Several Asks
-An answer from a card SHALL count for the ask of that card alone, and for the same ask once more. The ID of its message in T3 SHALL name that ask, so that Dusk on every other computer knows it too, whatever the words say and whatever stands above them. What the person types in T3 itself SHALL count for what the agent had asked last by then, in closing lines or in plain words. Numbers in the words SHALL be the numbers of that ask.
+An answer from a card SHALL count for the ask of that card alone, and for the same ask once more. The ID of its message in T3 SHALL name that ask, so that Dusk on every other computer knows it too, whatever the words say and whatever stands above them. What the person types in T3 itself SHALL count for what the agent had asked last by then, in closing lines or in plain words. What the agent asked without stopping for it SHALL be that only for lines with its numbers, as long as a question that it stopped for waits. Numbers in the words SHALL be the numbers of that ask.
 
 A message that has the line of a card above it and names no ask in its ID, as an older Dusk and the `t3` command send it, SHALL settle nothing. Neither SHALL an answer to an ask that is not known here. When such words move something, each ask that may be meant SHALL stay.
 

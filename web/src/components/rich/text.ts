@@ -1,54 +1,80 @@
+import { pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '@dusk/shared';
 import { DRAFT_BLOCK } from '@dusk/shared/drafts';
+import { linesOf } from '@dusk/shared/markdown';
+import type { NeedsOperatorItem } from '@/lib/types';
 
-const STATE_LINES = new Set(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED']);
+const CLOSING_WORD = /^(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1$/;
+/** A default below its own question can carry a bullet or a second word. */
+const CLOSING_LABEL = /^[^\p{L}\p{N}]*(?:Proposed\s+)?(Needs operator|Default)(?:\s+action|\s+(?:for\s+)?#?\d{1,2})?[*_\s]*:/iu;
+/** The server reads no further up for the closing word either. */
+const MAX_CLOSING_CHARS = 12_000;
+/** The number or bullet of a list, at the start of a line and inside one: "1. ", "(2) ", "**3.** ". */
+const LIST_MARK = /^[^\p{L}\p{N}]*(?:\d{1,2}[.):]+(?=[\s*_]|$))?/u;
+const INNER_MARK = /[;\s]\(?\d{1,2}[.)]\s/;
+/** Words that only count the questions or point to them, as in "Two things are yours:" and "Decide 1 to 3 above." */
+const LEADS_THERE = new Set(
+  ('a an the this that these those them both all each and or to of for on in is are i you your yours my please only just still here there see ' +
+    'above below following numbered open left last more short quick need needs wait waits waiting one two three four five six seven eight nine ' +
+    'ten few some several thing things decision decisions question questions point points item items answer answers step steps ask asks approval ' +
+    'approvals choice choices default defaults decide pick choose confirm approve reply').split(' ')
+);
+
+const wordsIn = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const leadsThere = (word: string) => LEADS_THERE.has(word) || /^\d{1,2}$/.test(word);
+/** Whether the words stand in a text in this order. Others may stand between them, since the server spells out "the grant above". */
+function standIn(words: readonly string[], text: readonly string[]): boolean {
+  let at = 0;
+  for (const word of text) if (word === words[at]) at++;
+  return at === words.length;
+}
 
 /**
- * Remove the closing status block (`NEEDS YOU`, then `Needs operator:` and `Default:` lines)
- * from the end of an agent message. The decision panel shows those items one by one, so the
- * bubble does not repeat them. A state word inside a fenced code block is an example, not the
- * closing block, and stays. The rule mirrors the server's closing-block parser: the last state
- * line outside a fence, within the tail of the message, and everything after it.
+ * The words of an ask for its bubble. The closing lines (`NEEDS YOU`, then `Needs operator:` and `Default:`) are left
+ * out when the decisions listed below say everything that they say. When one line is missing there, all of them stay, so
+ * nothing that an agent asks is out of sight. What the agent wrote below them stays in any case.
+ *
+ * The closing word is the last one outside a code block, as for the server. With words of another kind below it, it is
+ * no closing word.
  */
-export function stripClosingBlock(body: string): string {
-  if (!body) return body;
-  const lines = body.replace(/\r\n/g, '\n').split('\n');
-  let fence: { char: string; len: number } | null = null;
-  let stateIdx = -1;
+export function askWords(body: string, decisions: readonly Pick<NeedsOperatorItem, 'ask' | 'context' | 'beside' | 'defaultAction' | 'defaultNote'>[]): string {
+  if (!decisions.length) return body;
+  const lines = linesOf(body.replace(/\r\n/g, '\n'));
+  const at = lines.findLastIndex(({ line, fenced }) => !fenced && CLOSING_WORD.test(line.trim()));
+  if (at < 0) return body;
+  const closing = lines.slice(at + 1).map(({ line }) => line);
+  if (closing.join('\n').length > MAX_CLOSING_CHARS) return body;
+  if (!closing.some((line) => CLOSING_LABEL.test(line)) && closing.some((line) => line.trim())) return body;
 
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
-    if (fenceMatch) {
-      const char = fenceMatch[1][0];
-      const len = fenceMatch[1].length;
-      if (!fence) {
-        // A one-line fence (```code```) opens and closes on the same line.
-        const rest = trimmed.slice(len);
-        if (!(rest.includes(char.repeat(len)) && char === '`')) fence = { char, len };
-      } else if (char === fence.char && len >= fence.len && trimmed.slice(len).trim() === '') {
-        fence = null;
-      }
-      continue;
-    }
-    if (!fence && STATE_LINES.has(trimmed)) stateIdx = i;
+  const listed = decisions.map((item) => wordsIn([item.ask, item.context, item.defaultAction, item.defaultNote, item.beside].join(' ')));
+  let inDefault = false;
+  /** The first line below all that the list says. */
+  let end = 0;
+  for (const [i, line] of closing.entries()) {
+    const label = line.match(CLOSING_LABEL);
+    if (label || !line.trim()) inDefault = label?.[1].toLowerCase() === 'default';
+    const said = line.slice(label?.[0].length ?? 0).replace(LIST_MARK, '');
+    // "None" and "wait" are what the list shows without a default, and "the defaults above" are those of its rows.
+    const isNothing = inDefault && !proposedDefaultAction(said) && (!readDefaultNote(said) || pointsToOtherDefaults(said));
+    const isListed = isNothing || said.split(INNER_MARK).map(wordsIn).every((words) =>
+      words.every(leadsThere) || listed.some((item) => standIn(words.filter((word) => word !== 'above' && word !== 'below'), item)));
+    if (!isListed || !line.trim()) continue;
+    if (closing.slice(end, i).some((skipped) => skipped.trim())) return body;
+    end = i + 1;
   }
-  if (stateIdx === -1) return body;
-
-  const tail = lines.slice(stateIdx + 1);
-  const tailChars = tail.join('\n').length;
-  // Only a block at the end of the message is the closing block.
-  if (tailChars > 3500) return body;
-  const hasKeywordLine = tail.some((l) => /^\s*(Needs operator|Default):/i.test(l));
-  const tailIsBlank = tail.every((l) => !l.trim());
-  if (!hasKeywordLine && !tailIsBlank) return body;
-
-  return lines.slice(0, stateIdx).join('\n').trimEnd();
+  if (closing[end]?.trim()) return body;
+  const above = lines.slice(0, at).map(({ line }) => line).join('\n').trimEnd();
+  const below = closing.slice(end).join('\n').trim();
+  return above && below ? `${above}\n\n${below}` : above || below;
 }
+
+/** What stands right below a draft without being a part of it. */
+const CLOSES_DRAFT = /^(?:\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED|Needs operator)\b/;
 
 /**
  * Remove from an agent message the `**Draft for <contact>, <channel>**` blocks whose text is one of
  * `drafts`. A draft card shows each of those by itself, where it can be edited, so the ask does not
- * repeat them. Any other draft block stays, and so does a block whose text differs.
+ * repeat them. Any other draft block stays, and so does a block whose text differs. Closing lines right
+ * below a draft are no part of it, so they stay too.
  */
 export function stripDraftBlocks(body: string, drafts: readonly string[]): string {
   const wanted = drafts.map((draft) => draft.trim()).filter(Boolean);
@@ -56,16 +82,29 @@ export function stripDraftBlocks(body: string, drafts: readonly string[]): strin
   const kept: string[] = [];
   let from = 0;
   for (const m of body.matchAll(DRAFT_BLOCK)) {
-    const at = wanted.indexOf(m[3].trim());
+    const block = m[3].trim();
+    const at = wanted.findIndex((draft) => block === draft || (block.startsWith(draft) && CLOSES_DRAFT.test(block.slice(draft.length).trim())));
     if (at < 0) continue;
-    wanted.splice(at, 1);
+    const [draft] = wanted.splice(at, 1);
     // The number of one in a list goes with it.
-    kept.push(body.slice(from, m.index).replace(/(^|\n)[ \t]*(?:\d{1,9}[.)]|[-+*])[ \t]*$/, '$1'));
+    kept.push(body.slice(from, m.index).replace(/(^|\n)[ \t]*(?:\d{1,9}[.)]|[-+*])[ \t]*$/, '$1'), block.slice(draft.length));
     from = m.index + m[0].length;
   }
   if (from === 0) return body;
   // An ask that was nothing but its drafts keeps its text: a bubble is never left empty.
   return [...kept, body.slice(from)].map((part) => part.trim()).filter(Boolean).join('\n\n') || body;
+}
+
+/** A `Default:` with its own list below it. */
+const DEFAULT_LIST = /^(?:\*\*)?Default(?:\*\*:|:\*\*|:)[ \t]*$/i;
+
+/**
+ * In Markdown a line right below a list belongs to the last point of it, and the next list goes on with its numbers.
+ * The defaults of an agent's questions are a list of their own, so they start one.
+ */
+export function separateDefaults(body: string): string {
+  if (!/\nDefault|\n\*\*Default/i.test(body)) return body;
+  return linesOf(body).map(({ line, fenced }) => (!fenced && DEFAULT_LIST.test(line) ? `\n${line}` : line)).join('\n');
 }
 
 export type LocalMediaKind = 'image' | 'table' | 'html';

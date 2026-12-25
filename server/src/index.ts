@@ -101,6 +101,7 @@ import {
   runT3Sql,
   tellUnread,
 } from './collectors/t3.js';
+import { asksInPassing } from './collectors/reports.js';
 import {
   computeQuestionsHash,
   isValidRuntimeRequestId,
@@ -122,6 +123,7 @@ import { workSource } from './workstreams/found/source.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
+import { showNewestPutAway } from './services/asked-again.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
 import { askVersions, tidyingProblem } from './services/automation-llm.js';
 import { isImplicitReferenceApproval, ownDefault } from './services/decision-policy.js';
@@ -750,6 +752,8 @@ export async function createApp(opts?: {
     if (withToken) return kind === withToken.kind && value === withToken.value;
     return kind === 'computer' || (kind === 'tailscale' && !signIns.keepsOut(value) && ownDevices.still(value));
   };
+  // Before the alerts look at what is open.
+  showNewestPutAway(store);
   const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, {
     still: stillLetIn,
     recheck: async () => {
@@ -1217,8 +1221,10 @@ export async function createApp(opts?: {
     const rules = {
       doneRuleFrom: store.doneRuleFrom(),
       cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+      laterCards: store.laterCards(card.threadId).get(card.threadId),
       answers,
       nameDrafts: draftNames(card.threadId, (threadId) => store.threadDrafts(threadId)),
+      rules: store.listRules(),
     };
     let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
     try {
@@ -1291,6 +1297,17 @@ export async function createApp(opts?: {
       }
     }
     const liveItems = live.ask.block?.items ?? [];
+    if (asksInPassing(card)) {
+      // It shows what is left of a message that can ask more, and what is new gets a card with the next reading.
+      const asked = new Set(liveItems.map((item) => hashDecisionItem(item)));
+      const answered = opts.selectedIndices?.length ? opts.selectedIndices.map((idx) => card.items[idx]) : card.items;
+      if (answered.every((item) => item && asked.has(hashDecisionItem(item)))) return false;
+      reply.code(409).send({
+        error: 'The agent worded this question anew. Refresh and read it again before sending.',
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
     if (opts.rejectAppendedItems && card.items.length > 0 && liveItems.length !== card.items.length) {
       reply.code(409).send({
         error: 'The agent changed its questions meanwhile. Look at them again before you send.',

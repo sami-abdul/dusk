@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readClosingAsk } from '../collectors/closing-card.js';
-import { evaluateT3ThreadAsks, parseClosingBlock, type CardMark, type DispatchedReplyRecord, type ThreadEvalMessage } from '../collectors/t3.js';
+import { evaluateT3ThreadAsks } from '../collectors/t3.js';
+import { RUNS, thread } from './fixtures/evaluated-thread.js';
 
 const VENUE = 'Which venue for Friday, the mill or the barn?';
 const MENU = 'Which menu for the dinner, fish or pasta?';
@@ -9,129 +9,107 @@ const BAND = 'Which band, jazz or swing?';
 const SIGN_IN = 'Sign in to the Copper account';
 const RELEASE = 'Reply "go" or "ship it" to release the new version.';
 const THREE = [VENUE, MENU, LABEL];
+const [DANA, MIA] = ['Dana Reyes', 'Mia Chen'].map((name) => `Send the email to ${name}.`);
 
-const block = (state: string, ask = 'none', byDefault = 'none') => `${state}\nNeeds operator: ${ask}\nDefault: ${byDefault}`;
-
-/**
- * A thread as its reading sees it, one message a minute. `run` is what T3 names on a message: with `named`
- * every message carries one, a message of the agent that of the message it answers, and else none does.
- */
-function thread({ named = true, ruleFrom = 0 } = {}) {
-  const messages: ThreadEvalMessage[] = [];
-  const dispatches = new Map<number, DispatchedReplyRecord>();
-  const cardMarks: CardMark[] = [];
-  const asked = new Map<string, string>();
-  let minutes = 0;
-  let run = 'run-0';
-  const now = () => new Date(Date.UTC(2026, 11, 24, 6) + (minutes += 1) * 60_000).toISOString();
-  const say = (role: 'user' | 'assistant', createdBy: string, text: string, runId: string, id = `m-${messages.length}`) => {
-    messages.push({ message_id: id, role, created_by: createdBy, created_at: now(), text, run_id: named ? runId : null });
-    return id;
-  };
-  const turn = (createdBy: string, text: string, id?: string) => {
-    run = `run-${messages.length}`;
-    say('user', createdBy, text, run, id);
-    return run;
-  };
-  const mark = (ask: string, open: boolean) => {
-    const { message_id: askMessageId, text, created_at } = messages.find((m) => m.message_id === asked.get(ask))!;
-    const { fingerprint } = readClosingAsk('th', text!, parseClosingBlock(text!, created_at)!);
-    cardMarks.push({ fingerprint, askMessageId, at: now(), open });
-  };
-  const t = {
-    /** The agent asks this, in a turn of its own unless `in` names one. */
-    asks(ask: string, { byDefault = 'none', state = 'NEEDS YOU', in: runId = '' } = {}) {
-      if (!runId) turn('agent', 'Go on.');
-      asked.set(ask, say('assistant', 'agent', `Here is where it stands.\n\n${block(state, ask, byDefault)}`, runId || run));
-      return runId || run;
-    },
-    fails(ask = 'none') {
-      turn('agent', 'Go on.');
-      asked.set('failure', say('assistant', 'agent', `The import stopped.\n\n${block('FAILED', ask)}`, run));
-    },
-    /** The person answers on the card, which closes, or asks something back there, and it stays open. */
-    card(ask: string, words: string, { closes = true } = {}) {
-      if (closes) mark(ask, false);
-      dispatches.set(messages.length, { cardId: ask, askMessageId: asked.get(ask), messageHash: '', messageId: `m-${messages.length}`, createdAtMs: 0 });
-      return turn('user', `[Re: ${ask}]\n\n${words}`);
-    },
-    types: (words: string, id?: string) => turn('user', words, id),
-    otherAgent: (words = 'The export is ready.') => turn('agent', words),
-    done: (runId = run, words = 'All set.') => { say('assistant', 'agent', `${words}\n\n${block('DONE')}`, runId); },
-    says: (words: string, state = 'RUNNING') => { say('assistant', 'agent', `${words}\n\n${block(state)}`, run); },
-    progress: (words: string) => { say('assistant', 'agent', words, run); },
-    closesCard: (ask: string) => mark(ask, false),
-    opensCard: (ask: string) => mark(ask, true),
-    read: (from = ruleFrom) => evaluateT3ThreadAsks({ threadId: 'th', messages, dispatches, doneRuleFrom: from, cardMarks }),
-    open: (from = ruleFrom) => {
-      const names = new Map([...asked].map(([ask, id]) => [id, ask]));
-      return t.read(from).unresolvedAsks.map((ask) => names.get(ask.messageId!));
-    },
-    messages, dispatches, cardMarks,
-  };
-  return t;
-}
-
-/** Whether T3 names the run of each message, as every T3 of today does, or none, as an older one. */
-const RUNS = [['with runs named', { named: true }], ['with no run named', { named: false }]] as const;
-
+/** One card that asks three things. */
 const three = (given = {}) => {
   const t = thread(given);
-  for (const ask of THREE) t.asks(ask);
+  t.asks(THREE);
   return t;
 };
+/** The agent hands over a text to send. It waits for an answer of its own, whatever the agent asks after it. */
+const drafts = (t: ReturnType<typeof thread>, ask: string) => {
+  const name = ask.slice('Send the email to '.length, -1);
+  t.asks(ask, { words: `**Draft for ${name}, email**\nHi ${name.split(' ')[0]}, the venue is booked for Friday.` });
+};
+/** Three cards: two texts to send, and the question after them. */
+const beside = (given = {}) => {
+  const t = thread(given);
+  for (const ask of [DANA, MIA]) drafts(t, ask);
+  t.asks(LABEL);
+  return t;
+};
+/** Asks this, and the person closes its card and opens it again, so it stays beside what comes after it. */
+const opensAgain = (t: ReturnType<typeof thread>, ask: string) => { t.asks(ask); t.closesCard(ask); t.opensCard(ask); };
 
 describe.each(RUNS)('a DONE closes only what it answers, %s', (_name, given) => {
+  const answer = (t: ReturnType<typeof thread>, ask: string, words: string) => t.card(ask, words, { on: THREE });
 
   it.each<[string, (t: ReturnType<typeof thread>) => void]>([
-    ['each DONE follows its answer', (t) => { t.card(VENUE, 'The mill.'); t.done(); t.card(MENU, 'Fish.'); t.done(); }],
+    ['each DONE follows its answer', (t) => { answer(t, VENUE, 'The mill.'); t.done(); answer(t, MENU, 'Fish.'); t.done(); }],
     ['the DONEs name what they answer', (t) => {
-      t.card(VENUE, 'The mill.'); t.done(undefined, 'The mill is booked for Friday.'); t.card(MENU, 'Fish.'); t.done(undefined, 'Fish it is.');
+      answer(t, VENUE, 'The mill.'); t.done(undefined, 'The mill is booked for Friday.'); answer(t, MENU, 'Fish.'); t.done(undefined, 'Fish it is.');
     }],
     ['both answers come before the first DONE', (t) => {
-      const [first, second] = [t.card(VENUE, 'The mill.'), t.card(MENU, 'Fish.')];
+      const [first, second] = [answer(t, VENUE, 'The mill.'), answer(t, MENU, 'Fish.')];
       t.done(first); t.done(second);
     }],
     ['one DONE answers both, and a later one something else', (t) => {
-      t.card(VENUE, 'The mill.'); t.card(MENU, 'Fish.'); t.done(); t.otherAgent(); t.done();
+      answer(t, VENUE, 'The mill.'); answer(t, MENU, 'Fish.'); t.done(); t.otherAgent(); t.done();
     }],
-    ['the first answer is typed in T3 and names its question', (t) => { t.types('Take the mill as the venue.'); t.done(); t.card(MENU, 'Fish.'); t.done(); }],
-    ['the second answer is typed in T3 and names its question', (t) => { t.card(VENUE, 'The mill.'); t.done(); t.types('Fish for the dinner menu.'); t.done(); }],
-    ['the person closes one card without an answer', (t) => { t.card(VENUE, 'The mill.'); t.closesCard(MENU); t.done(); t.otherAgent(); t.done(); }],
-    ['a question back on a card comes in between', (t) => {
-      t.card(VENUE, 'The mill.'); t.done(); t.card(LABEL, 'Which red do you mean?', { closes: false }); t.done(); t.card(MENU, 'Fish.'); t.done();
+    ['a question back on the card comes in between', (t) => {
+      answer(t, VENUE, 'The mill.'); t.done(); answer(t, LABEL, 'Which red do you mean?'); t.done(); answer(t, MENU, 'Fish.'); t.done();
     }],
     ['a question back typed in T3 comes in between', (t) => {
-      t.card(VENUE, 'The mill.'); t.done(); t.types('How much is the barn?'); t.done(); t.card(MENU, 'Fish.'); t.done();
+      answer(t, VENUE, 'The mill.'); t.done(); t.types('How much is the barn?'); t.done(); answer(t, MENU, 'Fish.'); t.done();
     }],
-    ['another agent writes in between', (t) => { t.card(VENUE, 'The mill.'); t.done(); t.otherAgent(); t.done(); t.card(MENU, 'Fish.'); t.done(); }],
-    ['the agent says it goes on in between', (t) => { t.card(VENUE, 'The mill.'); t.says('Booking it.'); t.card(MENU, 'Fish.'); t.done(); t.otherAgent(); t.done(); }],
-  ])('leaves the third question when %s', (_what, happens) => {
+    ['another agent writes in between', (t) => { answer(t, VENUE, 'The mill.'); t.done(); t.otherAgent(); t.done(); answer(t, MENU, 'Fish.'); t.done(); }],
+    ['the agent says it goes on in between', (t) => { answer(t, VENUE, 'The mill.'); t.says('Booking it.'); answer(t, MENU, 'Fish.'); t.done(); t.otherAgent(); t.done(); }],
+  ])('leaves the card for its third question when %s', (_what, happens) => {
     const t = three(given);
     happens(t);
-    expect(t.open()).toEqual([LABEL]);
+    expect(t.open()).toEqual([THREE.join()]);
   });
 
-  it('leaves all three after a question back, on a card or in T3', () => {
+  it.each<[string, (t: ReturnType<typeof thread>) => void]>([
+    ['each DONE follows its answer', (t) => { t.card(DANA, 'It is sent.'); t.done(); t.card(LABEL, 'Red.'); t.done(); }],
+    ['both answers come before the first DONE', (t) => {
+      const [first, second] = [t.card(DANA, 'It is sent.'), t.card(LABEL, 'Red.')];
+      t.done(first); t.done(second);
+    }],
+    ['one DONE answers both, and a later one something else', (t) => {
+      t.card(DANA, 'It is sent.'); t.card(LABEL, 'Red.'); t.done(); t.otherAgent(); t.done();
+    }],
+    ['the first answer is typed in T3 and names its card', (t) => { t.types('I sent it to Dana Reyes.'); t.done(); t.card(LABEL, 'Red.'); t.done(); }],
+    ['the second answer is typed in T3 and names its card', (t) => { t.card(DANA, 'It is sent.'); t.done(); t.types('Red for the label.'); t.done(); }],
+    ['the person closes one card without an answer', (t) => { t.card(DANA, 'It is sent.'); t.closesCard(LABEL); t.done(); t.otherAgent(); t.done(); }],
+  ])('leaves the text that nobody dealt with when %s', (_what, happens) => {
+    const t = beside(given);
+    happens(t);
+    expect(t.open()).toEqual([MIA]);
+  });
+
+  it('leaves everything after a question back, on a card or in T3', () => {
     for (const ask of ['on the card', 'in T3']) {
-      const t = three(given);
-      if (ask === 'in T3') t.types('How much is the barn?');
-      else t.card(VENUE, 'How much is the barn?', { closes: false });
-      t.done();
-      expect(t.open(), ask).toEqual(THREE);
+      for (const [t, on] of [[three(given), THREE], [beside(given), [LABEL]]] as const) {
+        const before = t.open();
+        if (ask === 'in T3') t.types('Which red do you mean?');
+        else t.card(LABEL, 'Which red do you mean?', { on: [...on], closes: false });
+        t.done();
+        expect(t.open(), ask).toEqual(before);
+      }
     }
   });
 
   it.each([["What's left?"], ['any updates?'], ['All done?']])('closes them all when it answers %s', (words) => {
-    const t = three(given);
-    t.types(words); t.done();
-    expect(t.open()).toEqual([]);
+    for (const t of [three(given), beside(given)]) {
+      t.types(words); t.done();
+      expect(t.open()).toEqual([]);
+    }
   });
 
-  it.each([['ping'], ['are you there?'], ['Thanks!']])('closes none when it answers %s', (words) => {
-    const t = three(given);
-    t.types(words); t.done();
-    expect(t.open()).toEqual(THREE);
+  it.each([
+    ['ping', [three, beside]],
+    ['are you there?', [three, beside]],
+    // Said to the only question that waits, this counts as an answer to it.
+    ['Thanks!', [beside]],
+  ])('closes none when it answers %s', (words, cards) => {
+    for (const make of cards) {
+      const t = make(given);
+      const before = t.open();
+      t.types(words); t.done();
+      expect(t.open()).toEqual(before);
+    }
   });
 
   it.each([
@@ -147,8 +125,8 @@ describe.each(RUNS)('a DONE closes only what it answers, %s', (_name, given) => 
 
   it('keeps a question whose default was due when the DONE answers the person', () => {
     const t = thread(given);
-    t.asks(VENUE, { byDefault: 'take the mill at 11:03 PKT' }); t.asks(MENU); t.card(MENU, 'Fish.'); t.done();
-    expect(t.open()).toEqual([VENUE]);
+    t.asks([VENUE, MENU], { byDefault: 'take the first at 11:03 PKT' }); t.card(MENU, 'Fish.', { on: [VENUE, MENU] }); t.done();
+    expect(t.open()).toEqual([[VENUE, MENU].join()]);
   });
 
   it('closes a failure that asked for nothing once the agent went on by itself, and keeps one that asks', () => {
@@ -159,36 +137,36 @@ describe.each(RUNS)('a DONE closes only what it answers, %s', (_name, given) => 
     }
   });
 
-  it('closes a question after which the agent went on in the same turn, and no older one', () => {
+  it('closes a question after which the agent went on in the same turn, and nothing older', () => {
     const t = thread(given);
-    t.asks(VENUE); t.asks(MENU); t.done();
-    expect(t.open()).toEqual([VENUE]);
+    drafts(t, DANA); t.asks(MENU); t.done();
+    expect(t.open()).toEqual([DANA]);
   });
 });
 
 describe('words typed in T3', () => {
   it('count for the newest question when they name none, once the agent is done with them', () => {
-    const t = three();
+    const t = beside();
     t.types('Go with the second one.');
-    expect(t.open()).toEqual(THREE);
+    expect(t.open()).toEqual([DANA, MIA, LABEL]);
     t.done();
-    expect(t.open()).toEqual([VENUE, MENU]);
+    expect(t.open()).toEqual([DANA, MIA]);
   });
 
   it('wait for the DONE to them, and not for one to an answer on a card', () => {
-    const t = three();
-    const answered = t.card(VENUE, 'The mill.');
+    const t = beside();
+    const answered = t.card(DANA, 'It is sent.');
     const typed = t.types('Make it short, please.');
     t.done(answered);
-    expect(t.open()).toEqual([MENU, LABEL]);
+    expect(t.open()).toEqual([MIA, LABEL]);
     t.done(typed);
-    expect(t.open()).toEqual([MENU]);
+    expect(t.open()).toEqual([MIA]);
   });
 
   it('are dealt with too when the agent says DONE only in a later turn', () => {
-    const t = three();
+    const t = beside();
     t.types('Go with the second one.'); t.says('Ordering it.'); t.otherAgent(); t.done();
-    expect(t.open()).toEqual([VENUE, MENU]);
+    expect(t.open()).toEqual([DANA, MIA]);
   });
 
   it('count for the newest question also when the messages of all of them are read no more', () => {
@@ -207,10 +185,10 @@ describe('words typed in T3', () => {
     expect([...resolvedCardIds.keys()]).toEqual([MENU]);
   });
 
-  it('count for none when they speak of an older question without answering it', () => {
-    const t = three();
-    t.types('Not the barn.'); t.done();
-    expect(t.open()).toEqual(THREE);
+  it('count for none when they speak of an older one without answering it', () => {
+    const t = beside();
+    t.types('Not Dana Reyes.'); t.done();
+    expect(t.open()).toEqual([DANA, MIA, LABEL]);
   });
 
   it('answer the question of the talk, also after a question back', () => {
@@ -241,22 +219,22 @@ describe('words typed in T3', () => {
 
   it('answer a new question, whatever a DONE left open before', () => {
     const t = thread();
-    t.asks(VENUE); t.otherAgent(); t.done(); t.asks(MENU); t.types('The cheaper one.');
-    expect(t.open()).toEqual([VENUE]);
+    drafts(t, DANA); t.otherAgent(); t.done(); t.asks(MENU); t.types('The cheaper one.');
+    expect(t.open()).toEqual([DANA]);
   });
 
   it.each([
     ['one question', [LABEL], 'Red for the label, and look at the logs.'],
     ['two questions', [VENUE, LABEL], 'Red for the label, and the mill as the venue.'],
-  ])('close no newer question when they are for %s that a DONE left open', (_what, older, words) => {
+  ])('close no newer question when they are for %s that the person opened again', (_what, older, words) => {
     for (const newer of [[MENU], [MENU, BAND]]) {
       const t = thread();
-      for (const ask of older) t.asks(ask);
+      for (const ask of older) opensAgain(t, ask);
       t.otherAgent(); t.done();
-      for (const ask of newer) t.asks(ask);
+      t.asks(newer);
       t.types(words);
       t.done();
-      expect(t.open()).toEqual([...older, ...newer]);
+      expect(t.open()).toEqual([...older, newer.join()]);
     }
   });
 
@@ -273,17 +251,17 @@ describe('words typed in T3', () => {
       (t: ReturnType<typeof thread>) => t.done(undefined, 'Copper login complete. I verified the connection.'),
     ]) {
       const t = thread();
-      t.asks(SIGN_IN); t.asks(VENUE); t.otherAgent(); t.done();
-      expect(t.open()).toEqual([SIGN_IN, VENUE]);
+      drafts(t, DANA); t.asks(SIGN_IN); t.otherAgent(); t.done();
+      expect(t.open()).toEqual([DANA, SIGN_IN]);
       t.otherAgent(); confirm(t);
-      expect(t.open()).toEqual([VENUE]);
+      expect(t.open()).toEqual([DANA]);
     }
   });
 
-  it('confirm the one sign-in of the talk, whatever other questions a DONE left open', () => {
+  it('confirm the one sign-in of the talk, whatever else waits beside it', () => {
     for (const older of [[VENUE], [VENUE, MENU]]) {
       const t = thread();
-      for (const ask of older) t.asks(ask);
+      for (const ask of older) opensAgain(t, ask);
       t.otherAgent(); t.done();
       t.asks(SIGN_IN); t.otherAgent(); t.says('Login complete. I verified the connection.');
       expect(t.open()).toEqual(older);
@@ -292,7 +270,7 @@ describe('words typed in T3', () => {
 
   it('confirm neither of two sign-ins when they do not say which', () => {
     const t = thread();
-    t.asks(SIGN_IN); t.otherAgent(); t.done();
+    opensAgain(t, SIGN_IN); t.otherAgent(); t.done();
     t.asks('Sign in to the Silver account'); t.otherAgent(); t.says('Login complete. I verified the connection.');
     expect(t.open()).toEqual([SIGN_IN, 'Sign in to the Silver account']);
   });
@@ -306,8 +284,8 @@ describe('words typed in T3', () => {
 
 describe('the cards of a thread', () => {
   it('leave a yes typed in T3 for the one question that is still open', () => {
-    const t = three();
-    t.card(VENUE, 'The mill.'); t.closesCard(MENU); t.types('Yes, go ahead.');
+    const t = beside();
+    t.card(DANA, 'It is sent.'); t.closesCard(MIA); t.types('Yes, go ahead.');
     expect(t.open()).toEqual([]);
   });
 
@@ -366,12 +344,12 @@ describe('a reading that begins in the middle of a thread', () => {
 
 describe('what was written before the first start with this rule', () => {
   it('is read by the old one, so no old question comes back', () => {
-    const t = three();
-    t.card(VENUE, 'The mill.'); t.done(); t.otherAgent(); t.done();
+    const t = beside();
+    t.card(DANA, 'It is sent.'); t.done(); t.otherAgent(); t.done();
     const start = Date.parse(t.messages.at(-1)!.created_at) + 1;
-    expect(t.open()).toEqual([MENU, LABEL]);
+    expect(t.open()).toEqual([MIA, LABEL]);
     expect(t.open(start)).toEqual([]);
-    t.asks(VENUE); t.asks(MENU); t.card(MENU, 'Fish.'); t.done(); t.otherAgent(); t.done();
-    expect(t.open(start)).toEqual([VENUE]);
+    drafts(t, DANA); t.asks(MENU); t.card(MENU, 'Fish.'); t.done(); t.otherAgent(); t.done();
+    expect(t.open(start)).toEqual([DANA]);
   });
 });

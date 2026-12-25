@@ -1020,7 +1020,9 @@ describe('follow-up chat replies', () => {
       await sync.syncNow(false);
       expect(store.getCardById(card.id)?.status).toBe('done');
       expect(store.getCardById(sibling.id)?.status).toBe('open');
+      // The person opens it again, beside the newer one.
       store.updateCardStatus(card.id, 'open');
+      store.movedByHand([card.id]);
       await sync.syncNow(false);
       expect(store.getCardById(card.id)?.status).toBe('open');
     } finally {

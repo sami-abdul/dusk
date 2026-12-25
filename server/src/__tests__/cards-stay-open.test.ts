@@ -32,8 +32,11 @@ const VENUE = 'Which venue for Friday, the mill or the barn?';
 const MENU = 'Which menu for the dinner, fish or pasta?';
 const LABEL = 'Which label colour, red or blue?';
 const THREE = [VENUE, MENU, LABEL];
+/** One card that asks all three. */
+const ALL = THREE.join('\n');
 
-const block = (state: string, ask = 'none', byDefault = 'none') => `${state}\nNeeds operator: ${ask}\nDefault: ${byDefault}`;
+const block = (state: string, ask = 'none', byDefault = 'none') =>
+  [state, ...ask.split('\n').flatMap((one) => [`Needs operator: ${one}`, `Default: ${byDefault}`])].join('\n');
 const draft = (contact: string, body: string, ask = `Send the WhatsApp draft to ${contact}`) =>
   `**Draft for ${contact}, WhatsApp**\n\n${body}\n\n${block('NEEDS YOU', ask, 'Hold it')}`;
 
@@ -52,10 +55,10 @@ async function now(): Promise<string> {
 }
 
 /** Says something in T3. A message to the agent starts a run, and what the agent says belongs to one, as T3 names it. */
-async function say(role: 'user' | 'assistant', text: string, { by = role === 'user' ? 'user' : 'agent', at = '', runId = '' } = {}) {
+async function say(role: 'user' | 'assistant', text: string, { by = role === 'user' ? 'user' : 'agent', at = '', runId = '', thread = 'th-1' } = {}) {
   const id = `m-${t3.projection.prepare('SELECT count(*) AS n FROM orchestration_v2_projection_messages').get()!.n}`;
   if (role === 'user') run = `run-${id}`;
-  t3.seedMessage(id, 'th-1', role, text, at || await now(), { createdBy: by, runId: runId || run });
+  t3.seedMessage(id, thread, role, text, at || await now(), { createdBy: by, runId: runId || run });
   changed();
   return id;
 }
@@ -68,9 +71,15 @@ function changed() {
 
 const agent = {
   /** Asks this in a turn of its own. */
-  async asks(ask: string, { byDefault = 'none', text = `Here is where it stands.\n\n${block('NEEDS YOU', ask, byDefault)}`, at = '' } = {}) {
-    await say('user', 'Go on.', { by: 'agent', at });
-    asked.set(ask, await say('assistant', text, { at }));
+  async asks(ask: string, { byDefault = 'none', text = `Here is where it stands.\n\n${block('NEEDS YOU', ask, byDefault)}`, at = '', thread = 'th-1' } = {}) {
+    await say('user', 'Go on.', { by: 'agent', at, thread });
+    asked.set(ask, await say('assistant', text, { at, thread }));
+  },
+  /** Asks this in a conversation of its own. */
+  async asksElsewhere(ask: string) {
+    const thread = `th-of-its-own-${asked.size}`;
+    t3.seedThread(thread);
+    await agent.asks(ask, { thread });
   },
   done: (words = 'All set.', opts = {}) => say('assistant', `${words}\n\n${block('DONE')}`, opts),
 };
@@ -86,6 +95,11 @@ const answer = async (ask: string, message: string, extra = {}) => {
   const res = await post(url(ask, 'reply'), { message, ...extra });
   expect(res.statusCode, res.body).toBe(200);
   return res.json();
+};
+/** The person answers one question of the card that asks all three. */
+const answerOne = async (question: string, overrideText: string) => {
+  const res = await post(url(ALL, 'decide'), { decisions: [{ index: THREE.indexOf(question), choice: 'override', overrideText }] });
+  expect(res.statusCode, res.body).toBe(200);
 };
 
 /**
@@ -127,22 +141,22 @@ afterEach(async () => {
 
 describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
   it.each([['', async () => {}], [', also when the server starts again in between', () => restart()]])(
-    'keeps the third card when two were answered in a row%s', async (_when, between) => {
-      for (const ask of THREE) await agent.asks(ask);
+    'keeps the card for its third question when two were answered in a row%s', async (_when, between) => {
+      await agent.asks(ALL);
       await start();
-      expect(open()).toEqual(THREE);
-      await answer(VENUE, 'The mill.');
+      expect(open()).toEqual([ALL]);
+      await answerOne(VENUE, 'The mill.');
       const first = run;
-      await answer(MENU, 'Fish.');
+      await answerOne(MENU, 'Fish.');
       const second = run;
       await agent.done('The mill is booked.', { runId: first });
       await sync();
-      expect(open()).toEqual([LABEL]);
+      expect(open()).toEqual([ALL]);
       await between();
       await agent.done('Fish it is.', { runId: second });
       await sync();
-      expect(open()).toEqual([LABEL]);
-      await answer(LABEL, 'Red.');
+      expect(open()).toEqual([ALL]);
+      await answerOne(LABEL, 'Red.');
       expect(open()).toEqual([]);
     });
 
@@ -173,9 +187,9 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
   });
 
   it('keeps it when more came than a sync reads at once while the server was off', async () => {
-    for (const ask of THREE) await agent.asks(ask);
+    await agent.asks(ALL);
     await start();
-    await answer(VENUE, 'The mill.');
+    await answerOne(VENUE, 'The mill.');
     await restart(async () => {
       await agent.done('The mill is booked.');
       for (let i = 0; i < 40; i += 1) {
@@ -183,7 +197,10 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
         await agent.done();
       }
     });
-    expect(open()).toEqual([MENU, LABEL]);
+    expect(open()).toEqual([ALL]);
+    await answerOne(MENU, 'Fish.');
+    await answerOne(LABEL, 'Red.');
+    expect(open()).toEqual([]);
   });
 
   /** Lets the next reads of messages older than a sync reads at first fail, or none. Returns the threads that such reads were for. */
@@ -211,11 +228,13 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
         }
         if (fails) olderReads(1);
       });
-      expect(open()).toEqual([VENUE, MENU]);
+      expect(open()).toEqual([MENU]);
+      expect(cardOf(VENUE)).toMatchObject({ status: 'done', resolutionNote: 'asked_again_later' });
     });
 
   it('keeps every card and every agent at work whatever start of the reader runs out of time, and goes on once there is time', async () => {
-    for (const ask of THREE) await agent.asks(ask);
+    for (const ask of [VENUE, MENU]) await agent.asksElsewhere(ask);
+    await agent.asks(LABEL);
     t3.seedThread('th-2');
     t3.seedRun('run-2', 'th-2', 'running', new Date(last).toISOString(), null);
     t3.projection.prepare("INSERT INTO orchestration_v2_projection_subagents VALUES ('th-2', 'helper', '{}', 'running', ?)").run(new Date(last).toISOString());
@@ -248,11 +267,11 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
     vi.mocked(history.runReader).mockImplementation(read);
     await agent.asks('Which hall?');
     await sync();
-    expect(open()).toEqual([...THREE, 'Which hall?']);
+    expect(open()).toEqual([VENUE, MENU, 'Which hall?']);
   });
 
   it('goes on without a question that never ends after five reads, and says so when nothing can be read without it', async () => {
-    for (const ask of THREE) await agent.asks(ask);
+    for (const ask of THREE) await agent.asksElsewhere(ask);
     await start();
     const read = vi.mocked(history.runReader).getMockImplementation()!;
     /** From now on the reader runs out of time with whatever holds `part`. */
@@ -260,7 +279,7 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
       (asked[1].at(-1)!.includes(part) ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked)));
     const alarm = () => server.store.getCardById('auto-health:t3:history-reader')?.status;
     neverEnds('projection_subagents');
-    await agent.asks('Which hall?');
+    await agent.asksElsewhere('Which hall?');
     for (let n = 0; n < 5; n += 1) {
       await sync();
       expect(open()).toEqual(THREE);
@@ -269,7 +288,7 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
     expect([open(), alarm()]).toEqual([[...THREE, 'Which hall?'], undefined]);
     // The list of threads.
     neverEnds('AS total_threads');
-    await agent.asks('Which band?');
+    await agent.asksElsewhere('Which band?');
     await sync();
     expect([open(), alarm()]).toEqual([[...THREE, 'Which hall?'], 'open']);
     vi.mocked(history.runReader).mockImplementation(read);
@@ -344,7 +363,7 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
     expect(open()).toEqual([]);
   });
 
-  it('reads the older messages of a long thread once, however many questions wait in another', async () => {
+  it('reads the older messages of a long thread once, however many questions another one asks', async () => {
     for (let i = 0; i < 12; i += 1) await agent.asks(`Which colour for sign ${i + 1}, red or blue?`);
     t3.seedThread('th-2');
     const long = async (words: string, count = 1) => {
@@ -367,47 +386,30 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
     expect(threads).not.toContain('th-2');
   });
 
-  it('shows a question that is asked again after its answer in T3, also when the limit had put its card aside', async () => {
-    const many = Array.from({ length: 9 }, (_, i) => `Which colour for sign ${i + 1}, red or blue?`);
-    for (const ask of [...many, VENUE]) await agent.asks(ask);
+  it('shows a question that is asked again after its answer in T3, also when another one had taken its place', async () => {
+    await agent.asks(VENUE);
     await start();
-    await agent.asks(MENU, { byDefault: 'take the fish at 18:00 PKT' });
+    await agent.asks(MENU);
     await sync();
-    expect(cardOf(VENUE)).toMatchObject({ status: 'done', resolutionNote: 'capped_by_per_thread_limit' });
+    expect(cardOf(VENUE)).toMatchObject({ status: 'done', resolutionNote: 'asked_again_later' });
     await say('user', 'Take the mill as the venue.');
     await agent.asks(VENUE);
     await sync();
-    await answer(MENU, 'Fish.');
-    await sync();
-    expect(open()).toEqual([...many, VENUE]);
-  });
-
-  it('shows the questions beyond ten once there is room, and none is lost', async () => {
-    const many = Array.from({ length: 12 }, (_, i) => `Which colour for sign ${i + 1}, red or blue?`);
-    for (const ask of many) await agent.asks(ask);
-    await start();
-    const shown = open();
-    expect(shown).toHaveLength(10);
-    for (const ask of shown.slice(0, 2)) await answer(ask, 'Red.');
-    await agent.done();
-    await sync();
-    expect(open()).toEqual(many.filter((ask) => !shown.slice(0, 2).includes(ask)));
+    expect(open()).toEqual([VENUE]);
   });
 
   it('brings nothing back with the update, and follows the new rule from then on', async () => {
-    for (const ask of [VENUE, MENU]) await agent.asks(ask);
-    await say('user', 'Take the mill.');
+    await agent.asks(VENUE);
     await agent.done();
     await agent.asks(LABEL);
     await start({ rule: '' });
     expect(open()).toEqual([LABEL]);
-    await agent.asks(VENUE);
     await agent.asks(MENU);
     await sync();
-    await answer(MENU, 'Fish.');
+    await say('user', 'The export is ready.', { by: 'agent' });
     await agent.done();
     await restart();
-    expect(open()).toEqual([VENUE, LABEL]);
+    expect(open()).toEqual([MENU]);
   });
 });
 
@@ -555,15 +557,17 @@ describe('a card opened again by hand', { timeout: 60_000 }, () => {
     expect(open()).toEqual([VENUE]);
   });
 
-  it('is not left out when its thread has more than ten open questions', async () => {
+  it('stays beside every question that comes after it, and the others take each other\'s place', async () => {
     const many = Array.from({ length: 12 }, (_, i) => `Which colour for sign ${i + 1}, red or blue?`);
     await reopened(VENUE, async () => {
       await say('user', 'Take the mill.');
       await agent.done();
       for (const ask of many) await agent.asks(ask);
     });
-    // The limit holds for the others.
-    expect(open()).toHaveLength(10);
+    expect(open()).toEqual([VENUE, many.at(-1)]);
+    await agent.asks(MENU);
+    await sync();
+    expect(open()).toEqual([VENUE, MENU]);
   });
 
   it.each<[string, () => Promise<unknown>]>([
