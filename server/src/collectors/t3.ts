@@ -3771,10 +3771,18 @@ interface RawRunMetaRow {
   queue_position: number | string | null;
   queue_held: number | boolean | null;
 }
+interface RawHeldRunRefRow {
+  run_id: string;
+  user_message_id: string | null;
+  run_begun: string | null;
+}
 const RUN_COLUMNS = [
   'run_id', 'thread_id', 'status', 'requested_at', 'completed_at', 'provider', 'user_message_id', 'started_at', 'work_started_at',
   'payload_completed_at', 'queue_position', 'queue_held',
 ] as const satisfies readonly (keyof RawRunMetaRow)[];
+const HELD_RUN_REF_COLUMNS = [
+  'run_id', 'user_message_id', 'run_begun',
+] as const satisfies readonly (keyof RawHeldRunRefRow)[];
 
 interface RawTurnItemMetaRow {
   turn_item_id: string;
@@ -3960,6 +3968,8 @@ export async function getThreadTimelineMessagesWithMeta(
 /** The threads whose runs the reader had no time for when they were read last. */
 const withoutRuns = new Set<string>();
 const HELD_BATCH_LIMIT = 250;
+const HELD_MAX_PAGES = 20;
+const HELD_MSG_CHUNK = 100;
 
 async function readTimelineBatch(
   config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false
@@ -4010,17 +4020,7 @@ async function readTimelineBatch(
   const runBeforeClause = !time ? '' : escapedBeforeId
     ? `AND (${runBegunSql} < '${time}' OR (${runBegunSql} = '${time}' AND json_extract(payload_json, '$.userMessageId') < '${escapedBeforeId}'))`
     : `AND ${runBegunSql} < '${time}'`;
-  // The runs and steps are looked up by the same rows, so all of it goes to the reader in one start.
-  const [res, runsRes, turnItemsRes, presenceRes, heldRes] = await Promise.all([
-    runT3Sql<RawTimelineMsgRow>(
-      config,
-      `${selectMsgColumns}
-      ${rows}`,
-      fetchLimit, TIMELINE_COLUMNS
-    ),
-    runT3Sql<RawRunMetaRow>(
-      config,
-      `SELECT
+  const runSelectColumns = `
         run_id,
         thread_id,
         status,
@@ -4032,15 +4032,38 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.workStartedAt') AS work_started_at,
         json_extract(payload_json, '$.completedAt') AS payload_completed_at,
         json_extract(payload_json, '$.queuePosition') AS queue_position,
-        json_extract(payload_json, '$.queueHeld') AS queue_held
-      FROM orchestration_v2_projection_runs
-      WHERE thread_id = '${escaped}'
-        AND (completed_at IS NULL
-          OR run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
-          OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
-      ORDER BY CASE WHEN completed_at IS NULL AND status IN ('running', 'starting') THEN 0 ELSE 1 END, requested_at DESC
-      LIMIT 120`,
-      120, RUN_COLUMNS
+        json_extract(payload_json, '$.queueHeld') AS queue_held`;
+  // Active runs and row runs are separated inside one UNION ALL query so a deep queue of unstarted runs
+  // never crowds out a row's cancellation, without adding another joined-read slot.
+  const [res, runsRes, turnItemsRes, presenceRes, heldRunsFirstRes] = await Promise.all([
+    runT3Sql<RawTimelineMsgRow>(
+      config,
+      `${selectMsgColumns}
+      ${rows}`,
+      fetchLimit, TIMELINE_COLUMNS
+    ),
+    runT3Sql<RawRunMetaRow>(
+      config,
+      `SELECT * FROM (
+        SELECT ${runSelectColumns}
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = '${escaped}'
+          AND completed_at IS NULL
+          AND status IN ('running', 'starting')
+        ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, requested_at DESC
+        LIMIT 10
+      )
+      UNION ALL
+      SELECT * FROM (
+        SELECT ${runSelectColumns}
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = '${escaped}'
+          AND (run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
+            OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
+        ORDER BY requested_at DESC
+        LIMIT 120
+      )`,
+      130, RUN_COLUMNS
     ),
     runT3Sql<RawTurnItemMetaRow>(
       config,
@@ -4077,35 +4100,30 @@ async function readTimelineBatch(
       1, ['present']
     ),
     includeHeld
-      ? runT3Sql<RawTimelineMsgRow>(
+      ? runT3Sql<RawHeldRunRefRow>(
           config,
-          `${selectMsgColumns}
-          FROM orchestration_v2_projection_messages
+          `SELECT
+            run_id,
+            json_extract(payload_json, '$.userMessageId') AS user_message_id,
+            ${runBegunSql} AS run_begun
+          FROM orchestration_v2_projection_runs
           WHERE thread_id = '${escaped}'
-            AND role = 'user'
-            AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
-            ${beforeClause}
-            AND message_id NOT IN (SELECT message_id FROM (SELECT message_id ${rows}))
-            AND message_id IN (
-              SELECT json_extract(payload_json, '$.userMessageId')
-              FROM orchestration_v2_projection_runs
-              WHERE thread_id = '${escaped}'
-                AND json_extract(payload_json, '$.userMessageId') IS NOT NULL
-                AND ${runBegunSql} >= (SELECT MIN(created_at) FROM (SELECT created_at ${rows}))
-                ${runBeforeClause}
-              ORDER BY ${runBegunSql} DESC, json_extract(payload_json, '$.userMessageId') DESC
-              LIMIT ${HELD_BATCH_LIMIT}
-            )
-          ORDER BY created_at DESC, message_id DESC
+            AND json_extract(payload_json, '$.userMessageId') IS NOT NULL
+            AND ${runBegunSql} >= (SELECT MIN(created_at) FROM (SELECT created_at ${rows}))
+            ${runBeforeClause}
+            AND json_extract(payload_json, '$.userMessageId') NOT IN (SELECT message_id FROM (SELECT message_id ${rows}))
+          ORDER BY ${runBegunSql} DESC, run_id DESC
           LIMIT ${HELD_BATCH_LIMIT}`,
-          HELD_BATCH_LIMIT, TIMELINE_COLUMNS
+          HELD_BATCH_LIMIT, HELD_RUN_REF_COLUMNS
         )
       : Promise.resolve(null),
   ]);
   // Without its steps a message that was taken back would show again.
   if (res.error || turnItemsRes.late || presenceRes.late) return null;
+  const runsLate = Boolean(runsRes.late);
+  const runsError = Boolean(runsRes.error);
   // Without its runs an agent at work would show at rest, so the thread is read again first.
-  if (!runsRes.late) withoutRuns.delete(threadId);
+  if (!runsLate) withoutRuns.delete(threadId);
   else if (!withoutRuns.has(threadId)) {
     withoutRuns.add(threadId);
     return null;
@@ -4126,12 +4144,13 @@ async function readTimelineBatch(
     }
   };
   let activeRun: ActiveRunInfo | null = null;
-  if (!runsRes.error) {
+  if (!runsError) {
     const activeCandidates: RawRunMetaRow[] = [];
     for (const r of runsRes.rows) {
       if (!r || typeof r.run_id !== 'string' || typeof r.status !== 'string') continue;
       addRun(r);
-      if (r.completed_at == null && (r.status === 'running' || r.status === 'starting')) {
+      if (r.completed_at == null && (r.status === 'running' || r.status === 'starting') &&
+          !activeCandidates.some((c) => c.run_id === r.run_id)) {
         activeCandidates.push(r);
       }
     }
@@ -4281,7 +4300,7 @@ async function readTimelineBatch(
     }
 
     let begunAt: string | undefined;
-    if (withBegun && !runsRes.error && role === 'user' && deliveryState !== 'queued') {
+    if (withBegun && !runsError && role === 'user' && deliveryState !== 'queued') {
       const ownBegun = (runsByUserMsgId.get(m.message_id) ?? [])
         .flatMap((r) => runBegunOf(r) ?? [])
         .sort()[0] ?? null;
@@ -4314,72 +4333,140 @@ async function readTimelineBatch(
   }
 
   let held: ThreadMessageItem[] | undefined;
-  let heldPartial = Boolean(heldRes?.error);
-  if (includeHeld && !runsRes.error && heldRes && !heldRes.error && heldRes.rows.length > 0) {
-    const heldIdsSql = heldRes.rows.map((r) => `'${r.message_id.replaceAll("'", "''")}'`).join(', ');
-    const heldRunIds = [...new Set(heldRes.rows.map((r) => nonEmptyString(r.run_id)).filter((id): id is string => Boolean(id)))];
-    const heldRunIdsSql = heldRunIds.map((id) => `'${id.replaceAll("'", "''")}'`).join(', ');
-    const heldMetaCap = Math.min(450, Math.max(60, heldRes.rows.length * 3));
-    const [heldRunsRes, heldTurnItemsRes] = await Promise.all([
-      runT3Sql<RawRunMetaRow>(
+  let heldPartial = Boolean(heldRunsFirstRes?.error);
+  if (includeHeld && !runsError && heldRunsFirstRes && !heldRunsFirstRes.error && heldRunsFirstRes.rows.length > 0 && res.rows.length > 0) {
+    const inRowsIds = new Set(res.rows.map((r) => r.message_id));
+    const allHeldRuns: RawHeldRunRefRow[] = [...heldRunsFirstRes.rows];
+    let pageRows = heldRunsFirstRes.rows;
+    const minWrittenAt = res.rows.at(-1)?.created_at;
+    let pages = 1;
+    // Page through every matching run by (run_begun, run_id) so a large burst of waited notes is never silently clipped.
+    while (pageRows.length === HELD_BATCH_LIMIT && pages < HELD_MAX_PAGES) {
+      const last = pageRows.at(-1);
+      const lastBegun = nonEmptyString(last?.run_begun);
+      const lastRunId = nonEmptyString(last?.run_id);
+      if (!minWrittenAt || !lastBegun || !lastRunId) {
+        heldPartial = true;
+        break;
+      }
+      const nextRes = await runT3Sql<RawHeldRunRefRow>(
         config,
         `SELECT
           run_id,
-          thread_id,
-          status,
-          requested_at,
-          completed_at,
-          provider,
           json_extract(payload_json, '$.userMessageId') AS user_message_id,
-          json_extract(payload_json, '$.startedAt') AS started_at,
-          json_extract(payload_json, '$.workStartedAt') AS work_started_at,
-          json_extract(payload_json, '$.completedAt') AS payload_completed_at,
-          json_extract(payload_json, '$.queuePosition') AS queue_position,
-          json_extract(payload_json, '$.queueHeld') AS queue_held
+          ${runBegunSql} AS run_begun
         FROM orchestration_v2_projection_runs
         WHERE thread_id = '${escaped}'
-          AND (json_extract(payload_json, '$.userMessageId') IN (${heldIdsSql})${heldRunIdsSql ? ` OR run_id IN (${heldRunIdsSql})` : ''})
-        ORDER BY requested_at DESC
-        LIMIT ${heldMetaCap}`,
-        heldMetaCap, RUN_COLUMNS
-      ),
-      threadUsesTurnItems
-        ? runT3Sql<RawTurnItemMetaRow>(
-            config,
-            `SELECT
-              turn_item_id,
-              thread_id,
-              type,
-              status,
-              updated_at,
-              json_extract(payload_json, '$.runId') AS run_id,
-              json_extract(payload_json, '$.turnId') AS turn_id,
-              json_extract(payload_json, '$.messageId') AS message_id,
-              json_extract(payload_json, '$.inputIntent') AS input_intent,
-              json_extract(payload_json, '$.startedAt') AS started_at,
-              json_extract(payload_json, '$.completedAt') AS completed_at,
-              json_extract(payload_json, '$.queuePosition') AS queue_position,
-              json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
-              json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
-            FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = '${escaped}'
-              AND type = 'user_message'
-              AND (json_extract(payload_json, '$.messageId') IN (${heldIdsSql})
-                OR turn_item_id IN (${heldIdsSql}))
-            LIMIT ${heldMetaCap}`,
-            heldMetaCap, STEP_COLUMNS
-          )
-        : Promise.resolve(null),
-    ]);
-    if (heldRunsRes.error || (threadUsesTurnItems && heldTurnItemsRes?.error)) {
-      heldPartial = true;
-    } else {
-      for (const r of heldRunsRes.rows) addRun(r);
-      if (heldTurnItemsRes) {
-        for (const ti of heldTurnItemsRes.rows) addTurnItem(ti);
+          AND json_extract(payload_json, '$.userMessageId') IS NOT NULL
+          AND ${runBegunSql} >= '${minWrittenAt.replaceAll("'", "''")}'
+          ${runBeforeClause}
+          AND (${runBegunSql} < '${lastBegun.replaceAll("'", "''")}'
+            OR (${runBegunSql} = '${lastBegun.replaceAll("'", "''")}' AND run_id < '${lastRunId.replaceAll("'", "''")}'))
+        ORDER BY ${runBegunSql} DESC, run_id DESC
+        LIMIT ${HELD_BATCH_LIMIT}`,
+        HELD_BATCH_LIMIT, HELD_RUN_REF_COLUMNS
+      );
+      if (nextRes.error) {
+        heldPartial = true;
+        break;
       }
-      held = [];
-      for (const m of heldRes.rows) {
+      allHeldRuns.push(...nextRes.rows);
+      pageRows = nextRes.rows;
+      pages++;
+    }
+    if (pageRows.length === HELD_BATCH_LIMIT) heldPartial = true;
+
+    const heldMsgIds = [...new Set(
+      allHeldRuns.map((r) => nonEmptyString(r.user_message_id)).filter((id): id is string => typeof id === 'string' && !inRowsIds.has(id))
+    )];
+    held = [];
+    for (let offset = 0; offset < heldMsgIds.length; offset += HELD_MSG_CHUNK) {
+      const chunk = heldMsgIds.slice(offset, offset + HELD_MSG_CHUNK);
+      const chunkIdsSql = chunk.map((id) => `'${id.replaceAll("'", "''")}'`).join(', ');
+      const chunkMetaCap = chunk.length * 4;
+      const [chunkMsgsRes, chunkRunsRes, chunkTurnItemsRes] = await Promise.all([
+        runT3Sql<RawTimelineMsgRow>(
+          config,
+          `${selectMsgColumns}
+          FROM orchestration_v2_projection_messages
+          WHERE thread_id = '${escaped}'
+            AND role = 'user'
+            AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
+            ${beforeClause}
+            AND message_id IN (${chunkIdsSql})
+          ORDER BY created_at DESC, message_id DESC
+          LIMIT ${chunk.length}`,
+          chunk.length, TIMELINE_COLUMNS
+        ),
+        runT3Sql<RawRunMetaRow>(
+          config,
+          `SELECT ${runSelectColumns}
+          FROM orchestration_v2_projection_runs
+          WHERE thread_id = '${escaped}'
+            AND json_extract(payload_json, '$.userMessageId') IN (${chunkIdsSql})
+          ORDER BY requested_at DESC
+          LIMIT ${chunkMetaCap}`,
+          chunkMetaCap, RUN_COLUMNS
+        ),
+        threadUsesTurnItems
+          ? runT3Sql<RawTurnItemMetaRow>(
+              config,
+              `SELECT
+                turn_item_id,
+                thread_id,
+                type,
+                status,
+                updated_at,
+                json_extract(payload_json, '$.runId') AS run_id,
+                json_extract(payload_json, '$.turnId') AS turn_id,
+                json_extract(payload_json, '$.messageId') AS message_id,
+                json_extract(payload_json, '$.inputIntent') AS input_intent,
+                json_extract(payload_json, '$.startedAt') AS started_at,
+                json_extract(payload_json, '$.completedAt') AS completed_at,
+                json_extract(payload_json, '$.queuePosition') AS queue_position,
+                json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+                json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+              FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = '${escaped}'
+                AND type = 'user_message'
+                AND (json_extract(payload_json, '$.messageId') IN (${chunkIdsSql})
+                  OR turn_item_id IN (${chunkIdsSql}))
+              LIMIT ${chunkMetaCap}`,
+              chunkMetaCap, STEP_COLUMNS
+            )
+          : Promise.resolve(null),
+      ]);
+      if (chunkMsgsRes.error || chunkRunsRes.error || (threadUsesTurnItems && chunkTurnItemsRes?.error)) {
+        heldPartial = true;
+        continue;
+      }
+      for (const r of chunkRunsRes.rows) addRun(r);
+      if (chunkTurnItemsRes) {
+        for (const ti of chunkTurnItemsRes.rows) addTurnItem(ti);
+      }
+      const missingRunIds = [...new Set(
+        chunkMsgsRes.rows
+          .map((m) => nonEmptyString(m.run_id))
+          .filter((id): id is string => typeof id === 'string' && !runsByRunId.has(id))
+      )];
+      if (missingRunIds.length) {
+        const missingSql = missingRunIds.map((id) => `'${id.replaceAll("'", "''")}'`).join(', ');
+        const extraRunsRes = await runT3Sql<RawRunMetaRow>(
+          config,
+          `SELECT ${runSelectColumns}
+          FROM orchestration_v2_projection_runs
+          WHERE thread_id = '${escaped}'
+            AND run_id IN (${missingSql})
+          LIMIT ${missingRunIds.length}`,
+          missingRunIds.length, RUN_COLUMNS
+        );
+        if (extraRunsRes.error) {
+          heldPartial = true;
+          continue;
+        }
+        for (const r of extraRunsRes.rows) addRun(r);
+      }
+      for (const m of chunkMsgsRes.rows) {
         const item = buildItem(m, true);
         if (item?.begunAt) held.push(item);
       }
@@ -4390,7 +4477,7 @@ async function readTimelineBatch(
     messages: kept,
     ...(held?.length ? { held } : {}),
     activeRun,
-    partial: Boolean(runsRes.error || turnItemsRes.error || presenceRes.error || heldPartial),
+    partial: Boolean(runsError || turnItemsRes.error || presenceRes.error || heldPartial),
     next: res.rows.length === fetchLimit ? res.rows.at(-1) : undefined,
   };
 }

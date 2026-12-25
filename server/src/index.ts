@@ -109,6 +109,7 @@ import {
   matchesPendingQuestion,
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
+import { inOrder } from './t3-host/conversation.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
@@ -534,7 +535,7 @@ async function attributeTimelinePage(
   return markOperatorMessages(history, receipts).slice(-page.length);
 }
 
-/** Labels held messages that waited before this page by their written time, using main's exact window walk. */
+/** Labels held messages that waited before this page by their written time, merging overlapping receipt windows so each is walked once. */
 async function attributeHeldMessages(
   config: RuntimeConfig, threadId: string, held: ThreadMessageItem[], receipts: DispatchedReplyRecord[],
   missing: () => void
@@ -543,26 +544,75 @@ async function attributeHeldMessages(
   const exactReceipts = receipts.filter((r) => r.messageId);
   const exactIds = new Set(exactReceipts.map((r) => r.messageId!));
   const legacyReceipts = receipts.filter((r) => !r.messageId);
-  const out: ThreadMessageItem[] = [];
+  const resolved = new Map<string, ThreadMessageItem>();
+  const pending: { item: ThreadMessageItem; ms: number; floor: number }[] = [];
+
   for (const item of held) {
     if (item.role !== 'user' || item.createdBy !== 'agent' || exactIds.has(item.id) || !legacyReceipts.length) {
-      out.push(markOperatorMessages([item], exactReceipts)[0]);
+      resolved.set(item.id, markOperatorMessages([item], exactReceipts)[0]);
       continue;
     }
-    const itemMs = Date.parse(item.createdAt);
+    const ms = Date.parse(item.createdAt);
     const hash = hashReplyText(item.text);
-    const overlaps = Number.isFinite(itemMs) && legacyReceipts.some((r) => {
-      if (r.messageHash !== hash) return false;
-      const to = r.draftId ? Infinity : r.createdAtMs + DISPATCH_MATCH_MS;
-      return r.createdAtMs <= itemMs && itemMs <= to;
-    });
-    if (!overlaps) {
-      out.push(item);
+    if (!Number.isFinite(ms)) {
+      resolved.set(item.id, item);
       continue;
     }
-    out.push((await attributeTimelinePage(config, threadId, [item], 1, receipts, missing))[0]);
+    let floor = Infinity;
+    for (let i = legacyReceipts.length - 1; i >= 0; i--) {
+      const r = legacyReceipts[i];
+      if (r.messageHash !== hash) continue;
+      const from = r.createdAtMs;
+      const to = r.draftId ? Infinity : r.createdAtMs + DISPATCH_MATCH_MS;
+      if (from <= ms && to >= Math.min(ms, floor)) floor = Math.min(floor, from);
+    }
+    if (!Number.isFinite(floor)) {
+      resolved.set(item.id, item);
+      continue;
+    }
+    pending.push({ item, ms, floor });
   }
-  return out;
+
+  if (pending.length) {
+    pending.sort((a, b) => a.floor - b.floor || inOrder(a.item, b.item));
+    const groups: { floor: number; maxMs: number; newest: ThreadMessageItem; items: ThreadMessageItem[] }[] = [];
+    for (const entry of pending) {
+      const last = groups.at(-1);
+      if (last && entry.floor <= last.maxMs) {
+        if (entry.ms > last.maxMs) last.maxMs = entry.ms;
+        if (inOrder(entry.item, last.newest) > 0) last.newest = entry.item;
+        last.items.push(entry.item);
+      } else {
+        groups.push({ floor: entry.floor, maxMs: entry.ms, newest: entry.item, items: [entry.item] });
+      }
+    }
+    for (const group of groups) {
+      const history: ThreadMessageItem[] = [group.newest];
+      let failed = false;
+      while (Date.parse(history[0].createdAt) >= group.floor) {
+        const { createdAt, id } = history[0];
+        const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
+        if (!batch || batch.partial) missing();
+        if (!batch || batch.messages.some((m) => m.id === id)) {
+          failed = true;
+          break;
+        }
+        history.unshift(...batch.messages);
+        if (batch.messages.length < 40) break;
+      }
+      if (failed) {
+        for (const item of group.items) resolved.set(item.id, markOperatorMessages([item], exactReceipts)[0]);
+        continue;
+      }
+      const byId = new Map(markOperatorMessages(history, receipts).map((m) => [m.id, m]));
+      for (const item of group.items) {
+        const matched = byId.get(item.id);
+        resolved.set(item.id, matched ? { ...item, ...(matched.sentByOperator ? { sentByOperator: true } : {}) } : markOperatorMessages([item], exactReceipts)[0]);
+      }
+    }
+  }
+
+  return held.map((item) => resolved.get(item.id) ?? item);
 }
 
 class ClientRequestStorageError extends Error {}
@@ -4689,15 +4739,18 @@ export async function createApp(opts?: {
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? await linked.message(askMessageId) : await getThreadSingleMessage(config, threadId, askMessageId);
-    const messages = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const raw = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const messages = [...raw].sort((a, b) =>
+      inOrder({ createdAt: a.writtenAt ?? a.createdAt, id: a.id }, { createdAt: b.writtenAt ?? b.createdAt, id: b.id })
+    );
     const newest = messages.at(-1);
-    const isRunning = Boolean(page.activeRun) && Date.now() - Date.parse(newest?.createdAt ?? '') < STANDS_STILL_MS;
+    const isRunning = Boolean(page.activeRun) && Date.now() - Date.parse(newest ? (newest.writtenAt ?? newest.createdAt) : '') < STANDS_STILL_MS;
     // The agent may still be writing its newest one, and a message that was read is not read again.
     const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
     if (isCut) messages.pop();
     return {
-      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
-        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: createdAt,
+      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
+        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: writtenAt ?? createdAt,
       })),
       isRunning, isCut,
     };

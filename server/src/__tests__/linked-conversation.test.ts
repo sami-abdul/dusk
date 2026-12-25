@@ -5,7 +5,7 @@ import * as history from '../adapters/t3-history.js';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { CONVERSATION_BOUNDS } from '../t3-host/conversation.js';
 import type { InboxCard, ThreadMessageItem, TimelineUpdatedEvent } from '../types.js';
-import { askPlan } from './fixtures/asks.js';
+import { askPlan, item } from './fixtures/asks.js';
 import {
   anotherMachine, at, cleanup, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
@@ -907,6 +907,179 @@ describe('The conversation of a thread on this computer', () => {
     // Meanwhile the page endpoint still places the steered note at its steer time.
     const steerPage = await read(d, 'steer-cut');
     expect(steerPage.messages.find((m) => m.id === 'su-note')?.begunAt).toBe(nowMin(-0.1));
+  });
+
+  it('keeps linked-thread judging in written order and times when a queued note is steered', async () => {
+    const plan = askPlan();
+    const t3 = await anotherMachine();
+    const dbPath = database();
+    const base = Date.now();
+    const nowMin = (deltaMin: number) => new Date(base + deltaMin * 60_000).toISOString();
+
+    const askTwo: Said = {
+      ...said('la0', 'assistant', 'NEEDS YOU\nNeeds operator:\n1. Pick a colour\n2. Pick a size\nDefault: none', 0),
+      createdAt: nowMin(-4), updatedAt: nowMin(-4), runId: 'run:l0',
+    };
+    const reopenAsk: Said = { ...said('ra0', 'assistant', NEEDS('Pick a font'), 0), runId: 'run:r0' };
+    t3.state.runs.set('linked-steer', [
+      { id: 'run:l0', status: 'completed', startedAt: nowMin(-4), completedAt: nowMin(-3.5), userMessageId: 'lu0' },
+    ]);
+    t3.state.runs.set('linked-reopen', [
+      { id: 'run:r0', status: 'completed', startedAt: at(0), completedAt: at(0.5), userMessageId: 'ru0' },
+    ]);
+    t3.hold(listed('linked-steer', 'Linked steer', { updatedAt: nowMin(-4) }), [askTwo]);
+    t3.hold(listed('linked-reopen', 'Linked reopen', { updatedAt: at(0.5) }), [reopenAsk]);
+
+    // First start without a plan so both linked cards are stored unread, then reopen the second card at minute 2.
+    const d0 = await dusk(t3, dbPath);
+    await vi.waitFor(async () => {
+      const b = await d0.board();
+      expect(b['Linked steer']).toBeTruthy();
+      expect(b['Linked reopen']).toBeTruthy();
+    }, { timeout: 5000 });
+    const reopenCard = (await d0.board())['Linked reopen']!;
+    d0.store.db.prepare('UPDATE cards SET status = ?, reopened_at = ? WHERE id = ?').run('open', at(2), reopenCard.id);
+    d0.store.db.prepare('UPDATE environment_asks SET reopened_at = ? WHERE native_thread_id = ?').run(at(2), 'linked-reopen');
+    await d0.close();
+
+    // Finding 1: on the first read of the two-question linked card while a run works, a steered note sorts after the
+    // unfinished assistant line in begun order; written order must still identify and withhold the unfinished line.
+    const steered: Said[] = [
+      askTwo,
+      { ...said('lu-note', 'user', '1. Blue.', 1), createdAt: nowMin(-2), updatedAt: nowMin(-2), runId: 'run:l1' },
+      { ...said('la1', 'assistant', 'Both are done.', 2), createdAt: nowMin(-1), updatedAt: nowMin(-1), runId: 'run:l1' },
+    ];
+    t3.state.runs.set('linked-steer', [
+      { id: 'run:l0', status: 'completed', startedAt: nowMin(-4), completedAt: nowMin(-3.5), userMessageId: 'lu0' },
+      { id: 'run:l1', status: 'running', startedAt: nowMin(-3), completedAt: null, userMessageId: 'lu1' },
+      { id: 'run:l-queued', status: 'cancelled', startedAt: null, completedAt: nowMin(-0.1), userMessageId: 'lu-note' },
+    ]);
+    t3.hold(listed('linked-steer', 'Linked steer', {
+      status: 'running', activeRunId: 'run:l1', latestRunCompletedAt: null,
+      latestUserMessageAt: nowMin(-2), latestUserAuthoredMessageAt: nowMin(-2), updatedAt: nowMin(-0.1),
+    }), steered);
+
+    // Finding 2: on the reopened linked card, a message written at minute 1 and steered at minute 3 must pass
+    // its written time (minute 1) to the reopen check so the card reopened at minute 2 stays open.
+    const reopenAfter: Said[] = [
+      reopenAsk,
+      { ...said('ru-ans', 'user', 'Both are done', 1), runId: 'run:r1' },
+      { ...said('ra1', 'assistant', 'Noted.', 4), runId: 'run:r1' },
+    ];
+    t3.state.runs.set('linked-reopen', [
+      { id: 'run:r0', status: 'completed', startedAt: at(0), completedAt: at(0.5), userMessageId: 'ru0' },
+      { id: 'run:r1', status: 'completed', startedAt: at(0.8), completedAt: at(4.5), userMessageId: 'ru1' },
+      { id: 'run:r-queued', status: 'cancelled', startedAt: null, completedAt: at(3), userMessageId: 'ru-ans' },
+    ]);
+    t3.hold(listed('linked-reopen', 'Linked reopen', {
+      latestUserMessageAt: at(1), latestUserAuthoredMessageAt: at(1), updatedAt: at(4.5),
+    }), reopenAfter);
+
+    const d = await dusk(t3, dbPath, undefined, undefined, { readAsk: plan.readAsk });
+    await d.shows('Linked steer');
+    await d.shows('Linked reopen');
+    await d.sync.syncNow(true);
+    await vi.waitFor(() => {
+      const seen = plan.asked.map((a) => a.question.sentences.map((s) => s.message.id));
+      expect(seen, JSON.stringify({ asks: d.asks(), seen })).toEqual(expect.arrayContaining([
+        expect.arrayContaining(['lu-note']),
+        expect.arrayContaining(['ru-ans']),
+      ]));
+    }, { timeout: 2500 });
+    const steerIdx = plan.asked.findLastIndex((a) => a.question.sentences.some((s) => s.message.id === 'lu-note'));
+    const steerAsked = plan.asked[steerIdx].question;
+    expect(steerAsked.sentences.some((s) => s.message.id === 'la1')).toBe(false);
+    expect(steerAsked.sentences.find((s) => s.message.id === 'lu-note')?.message.at).toBe(nowMin(-2));
+
+    const reopenIdx = plan.asked.findLastIndex((a) => a.question.sentences.some((s) => s.message.id === 'ru-ans'));
+    const reopenAsked = plan.asked[reopenIdx].question;
+    expect(reopenAsked.sentences.find((s) => s.message.id === 'ru-ans')?.message.at).toBe(at(1));
+    plan.says((line) => ({ guesses: [{ guess: 1, is: 'settled', line: line('Both are done')[0] }] }), reopenIdx);
+    await later();
+    expect((await d.board())['Linked reopen']?.status).toBe('open');
+  });
+
+  it('keeps an earlier cancelled queued message hidden even with 1 working run and 119 queued runs ahead of it', async () => {
+    const messages: Said[] = [
+      { ...said('u-active', 'user', 'Long job.', 0), runId: 'run:active' },
+      { ...said('u-cancel', 'user', 'Taken back.', 1), runId: 'run:cancel' },
+    ];
+    const runs: Run[] = [
+      { id: 'run:active', status: 'running', startedAt: at(0), completedAt: null, userMessageId: 'u-active' },
+      { id: 'run:cancel', status: 'cancelled', startedAt: null, completedAt: at(1.5), userMessageId: 'u-cancel' },
+    ];
+    for (let i = 1; i <= 119; i++) {
+      const id = `q${String(i).padStart(3, '0')}`;
+      messages.push({ ...said(id, 'user', `Queued ${i}.`, 2 + i / 100), runId: `run:q${i}` });
+      runs.push({ id: `run:q${i}`, status: 'queued', startedAt: null, completedAt: null, userMessageId: id });
+    }
+    const own = ownHistory();
+    own.hold(listed('deep-queue-cancel', 'Deep queue'), messages, runs);
+    own.change("DELETE FROM orchestration_v2_projection_turn_items WHERE thread_id = 'deep-queue-cancel';");
+    const d = await dusk(null, database(), own.config);
+    const first = await read(d, 'deep-queue-cancel', undefined, 20);
+    expect(first.activeRun?.runId).toBe('run:active');
+    const back = await read(d, 'deep-queue-cancel', { ...first.messages[0], createdAt: at(2), id: 'q001' }, 20);
+    expect(back.messages.map((m) => m.id)).toEqual(['u-active']);
+  });
+
+  it('pages through more than 250 waited notes started in one window and returns a complete read', async () => {
+    const messages: Said[] = [{ ...said('u0', 'user', 'Start.', 0), runId: 'run:0' }];
+    const runs: Run[] = [{ id: 'run:0', status: 'completed', startedAt: at(0), completedAt: at(45), userMessageId: 'u0' }];
+    for (let k = 1; k <= 40; k++) messages.push({ ...said(part(0, k), 'assistant', `Step ${k}.`, k), runId: 'run:0' });
+    for (let i = 1; i <= 251; i++) {
+      const id = `w${String(i).padStart(3, '0')}`;
+      const runId = `run:w${i}`;
+      messages.push({ ...said(id, 'user', `Waited ${i}.`, 0.01 + i / 1000), runId });
+      runs.push({ id: runId, status: 'completed', startedAt: at(39 + i / 1000), completedAt: at(39.5 + i / 1000), userMessageId: id });
+    }
+    const own = ownHistory();
+    own.hold(listed('burst-251', 'Very many waited wishes'), messages, runs);
+    const d = await dusk(null, database(), own.config);
+    const { getThreadTimelineMessagesWithMeta } = await import('../collectors/t3.js');
+    const { loadConfig } = await import('../config.js');
+    const meta = await getThreadTimelineMessagesWithMeta({ ...loadConfig(), ...own.config }, 'burst-251', 16, undefined, undefined, { includeHeld: true });
+    expect(meta?.partial).toBe(false);
+    expect(meta?.held).toHaveLength(251);
+    const page = await read(d, 'burst-251', undefined, 16);
+    expect(page.held).toHaveLength(251);
+    const shown = asShown(page.messages, page.held).map((m) => m.id);
+    const idx39 = shown.indexOf(part(0, 39));
+    const idx40 = shown.indexOf(part(0, 40));
+    expect(shown.slice(idx39 + 1, idx40)).toEqual(Array.from({ length: 251 }, (_, k) => `w${String(k + 1).padStart(3, '0')}`));
+  });
+
+  it('merges overlapping legacy receipt windows across many held agent-authored echoes instead of reading per echo', async () => {
+    const messages: Said[] = [];
+    const runs: Run[] = [
+      { id: 'run:main', status: 'completed', startedAt: at(0), completedAt: at(55), userMessageId: 'a0' },
+    ];
+    for (let i = 1; i <= 80; i++) {
+      const id = `echo-${String(i).padStart(3, '0')}`;
+      messages.push({ ...said(id, 'user', `Reply ${i}`, 1 + i * 0.05), createdBy: 'agent', runId: `run:echo-${i}` });
+      runs.push({ id: `run:echo-${i}`, status: 'completed', startedAt: at(60 + i * 0.05), completedAt: at(60.02 + i * 0.05), userMessageId: id });
+    }
+    for (let k = 1; k <= 40; k++) {
+      messages.push({ ...said(`upd-${String(k).padStart(2, '0')}`, 'assistant', `Update ${k}.`, 15 + k), runId: 'run:main' });
+    }
+    messages.push({ ...said('final-a', 'assistant', 'All done.', 70), runId: 'run:echo-80' });
+    const own = ownHistory();
+    own.hold(listed('merged-held-receipts', 'Many legacy echoes'), messages, runs);
+    const d = await dusk(null, database(), own.config);
+    const { hashReplyText } = await import('../collectors/t3.js');
+    for (let i = 1; i <= 80; i++) {
+      d.store.recordDispatchedReply('merged-held-receipts', `card-${i}`, hashReplyText(`Reply ${i}`), at(0.9 + i * 0.05), null);
+    }
+    const spy = vi.spyOn(history, 'runReader');
+    try {
+      const page = await read(d, 'merged-held-receipts', undefined, 16);
+      expect(page.held).toHaveLength(80);
+      expect(page.held.every((m) => m.sentByOperator === true)).toBe(true);
+      // Merged window walk reads the 80 echoes in ~2-3 batches of 40, not 80 separate per-echo history walks.
+      expect(spy.mock.calls.length).toBeLessThan(35);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('advances past a raw batch containing deleted turns and a newline-only row to find an earlier echo', async () => {
