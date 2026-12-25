@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { insist } from './outside.mjs';
 
 const SOURCE = fileURLToPath(new URL('./screen.swift', import.meta.url));
 
@@ -17,13 +18,14 @@ function helper(temp) {
  * Takes a picture of the screen. A code to scan in it is covered. `secret` keeps no picture at all
  * when the words speak of a code and none was found to cover.
  */
-export function lookAtScreen(file, { temp, secret = false }) {
+export function lookAtScreen(file, { temp, secret = false, pauseMs = 2000 }) {
   // The job publishes its folder also when it is cut off, so a picture gets there only after it was looked at.
   const taken = path.join(temp, 'screen.jpg');
   const answer = path.join(temp, 'screen.json');
   try {
     for (const old of [taken, answer]) fs.rmSync(old, { force: true });
-    execFileSync('screencapture', ['-x', '-t', 'jpg', taken], { stdio: 'pipe', timeout: 30_000 });
+    // The virtual screen of GitHub's Macs gives no picture now and then, and a moment later it does.
+    insist(() => execFileSync('screencapture', ['-x', '-t', 'jpg', taken], { stdio: 'pipe', timeout: 30_000 }), { pauseMs });
     // It answers in a file, since macOS writes lines of its own to what a program prints.
     execFileSync(helper(temp), [taken, answer], { stdio: 'pipe', timeout: 120_000 });
     const { codes, words } = JSON.parse(fs.readFileSync(answer, 'utf8'));

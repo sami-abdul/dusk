@@ -16,6 +16,10 @@ Wherever the app shows words that an agent, a person or a tool wrote, it SHALL r
 - **WHEN** a question is followed by a list with the points "Blue" and "Green"
 - **THEN** a place that holds one line shows "Which colour? Blue, Green"
 
+#### Scenario: A numbered list keeps its numbers
+- **WHEN** a message lists `1. Defer for now.`, an empty line, and then `1. Move to Tuesday.`, `2. Move to Tuesday.`, `3. Move to 31 Dec.`, or skips numbers as `3.`, `4.`, `7.`
+- **THEN** every item shows its own number from the text, also in nested lists, while a list of more than one item where every line starts with `1.` is counted in order
+
 #### Scenario: No mark
 - **WHEN** a line says `src/**/*.ts`, `dist/*, build/*`, `src/__tests__/a.ts`, `snake_case_name`, `2*30 and 4*15`, `HEAD~3..HEAD~1`, `create_user(**data)`, `C:\Users\dana\.cache`, `app:***@db.example`, `> 1 week` or `- 10%`
 - **THEN** it shows as it was written

@@ -3,6 +3,7 @@ import {
   type AnswerEffect, type AskItem, type AskItemKind, type AskReading, type Brought, type Needed, type NeedsOperatorItem, type NextNeeded, type OfferedAnswer, type OfferedDefault,
   type Priority,
 } from '@dusk/shared/types';
+import { ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
 import { itemPrefix, sentWords } from '@dusk/shared/decisions';
 import { asksForPassword } from '../answers/question.js';
 import { extractDeadlineLabel } from '../collectors/deadlines.js';
@@ -207,7 +208,7 @@ class Reader {
     const needed = item.needed[0] && this.needed(item.needed[0], ({ by }, at) => (by === 'agent' ? at >= this.question.asked : at > this.question.asked));
     const reading: AskItem = {
       kind: item.kind, number: place.number, oneOfSeveral: several, about, quote: short(place.words, MOST.quote), open: item.words || !answers.length,
-      answers, default: does ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure'])) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
+      answers, default: does && !saysNoDefault(does) ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure'])) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
       ...(!sharesWord(ask, place.words) && { reworded: true }),
     };
     const whole = { ask, ...(about && { context: about }), ...withDefault(reading), deadlinePkt: null, deadlineAt: null, ...(needed && { ...deadlineOf(needed), needed }), reading };
@@ -382,8 +383,10 @@ class Reader {
       // What the agent does at a time is more than waiting, whatever the plan says.
       const isTimed = Boolean(reading.default?.waits) && acting.some(({ rule }) => extractDeadlineLabel(rule.defaultAction));
       if (isTimed || acting.some(({ index }) => !isKnown[index])) {
-        const each = acting.map(({ rule }) => defaultOfRule(rule)!);
-        Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect))) })));
+        const each = acting.map(({ rule }) => defaultOfRule(rule)).filter((one): one is OfferedDefault => one !== null);
+        if (each.length) {
+          Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect))) })));
+        }
       }
       const [first] = mine.filter(({ index }) => due[index].includes(one)).map(({ rule }) => rule).sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
       if (first) Object.assign(item, untilOfRule(first, item.needed ?? null));
@@ -511,8 +514,10 @@ function byItself(does: string, effect: AnswerEffect): OfferedDefault {
 
 /** What the rules read of it, as an item that was read has it. */
 function defaultOfRule(rule: NeedsOperatorItem): OfferedDefault | null {
-  const does = plainWords(rule.hasDefault ? rule.defaultAction : rule.defaultNote ?? '');
-  return does ? byItself(does, !rule.hasDefault ? 'none' : rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : null;
+  const step = rule.hasDefault ? proposedDefaultAction(rule.defaultAction) : '';
+  const own = step ? null : ownDefault(rule);
+  const does = plainWords(step || own?.text || '');
+  return does ? byItself(does, step ? (rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : own?.rests ? 'none' : 'unsure') : null;
 }
 
 /** Whether these texts, each of one or more pieces of a message, hold all of these words together. */

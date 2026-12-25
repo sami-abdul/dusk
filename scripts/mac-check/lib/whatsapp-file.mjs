@@ -32,14 +32,16 @@ function writeNames(home) {
 /**
  * Puts both chats into it. WhatsApp makes the file when somebody signs in, and nobody does here, so
  * this makes the tables with the columns that are read. Returns whether WhatsApp had made it.
+ * With `locked` nobody may read it from its first moment on, as on a Mac whose guards are all there.
  */
-export function writeChats(home) {
+export function writeChats(home, { locked = false } = {}) {
   const file = chatsFile(home);
   const itsOwn = fs.existsSync(file);
+  const at = itsOwn ? file : `${file}.new`;
   // Its dates count from 2001.
   const now = Math.floor(Date.now() / 1000) - 978_307_200;
   fs.mkdirSync(whatsappFolder(home), { recursive: true });
-  execFileSync('sqlite3', [file, `
+  execFileSync('sqlite3', [at, `
     CREATE TABLE IF NOT EXISTS ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID VARCHAR, ZPARTNERNAME VARCHAR, ZLASTMESSAGEDATE TIMESTAMP, ZSESSIONTYPE INTEGER);
     CREATE TABLE IF NOT EXISTS ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZISFROMME INTEGER, ZTEXT VARCHAR, ZMESSAGEDATE TIMESTAMP, ZMESSAGETYPE INTEGER, ZGROUPMEMBER INTEGER, ZSTANZAID VARCHAR);
     CREATE TABLE IF NOT EXISTS ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZMEMBERJID VARCHAR, ZCONTACTNAME VARCHAR, ZFIRSTNAME VARCHAR);
@@ -52,5 +54,7 @@ export function writeChats(home) {
       (9002, 9002, 0, '${ANSWERED.question}', ${now - 600}, 0, 9001, 'MADEUP2'),
       (9003, 9002, 0, '${ANSWERED.answer.replace('@You', `@${USER.linked}`)}', ${now - 60}, 0, 9002, 'MADEUP3');`]);
   writeNames(home);
+  if (locked) fs.chmodSync(at, 0);
+  if (!itsOwn) fs.renameSync(at, file);
   return itsOwn;
 }
