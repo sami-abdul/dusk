@@ -137,7 +137,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           deadlinePkt: null,
         },
       ]);
-      const none = /^(?:no default|tbd|to be decided)/i.test(rawDefault);
+      const none = /^(?:none|no default|tbd|to be decided)/i.test(rawDefault);
       for (const choice of ['default', 'approve'] as const) {
         const res = validateAndComposeDecisions(
           cachedCard,

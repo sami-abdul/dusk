@@ -21,7 +21,7 @@ import { useSendAtOnce } from '@/components/composer/useSendAtOnce';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { MachineAway, useMachineAway } from '@/components/environments/MachineAway';
-import { answeredElsewhere, hasBroughtMessage, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
+import { answeredElsewhere, hasReadOutbound, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
@@ -103,7 +103,7 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
     id: item.id,
     side: operator ? 'out' : 'in',
     sender: operator ? 'You' : item.role === 'assistant' ? 'Agent' : 'System',
-    sentAt: item.createdAt,
+    sentAt: item.begunAt ?? item.createdAt,
     text: item.text,
     truncated: item.truncated,
     delivery: operator ? (item.deliveryState === 'queued' ? 'queued' : 'read') : undefined,
@@ -453,7 +453,7 @@ export function CardDetail({
   };
   const elsewhere = answeredElsewhere(asked, decision.dirty);
   const showDecisions = !elsewhere && listsDecisions(asked);
-  const broughtOnCard = showDecisions && hasBroughtMessage(ask);
+  const broughtOnCard = showDecisions && hasReadOutbound(ask);
   const isDraftCard = card.kind === 'outbound_draft' && !broughtOnCard;
   /**
    * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
@@ -777,7 +777,14 @@ export function CardDetail({
         expectedDraftContact,
         expectedDraftChannel,
         expectedDraftBody,
-        expectedBodyHash: sha256Hex(expectedDraftBody),
+        expectedBodyHash:
+          typeof card.metadata.draftBody === 'string'
+            ? (typeof card.metadata.sourceDraftBodyHash === 'string'
+                ? card.metadata.sourceDraftBodyHash
+                : sha256Hex(expectedDraftBody))
+            : (typeof card.metadata.sourceTextHash === 'string'
+                ? card.metadata.sourceTextHash
+                : sha256Hex(expectedDraftBody)),
         markDone: true,
         confirmSent: true,
         confirmNotDelivered,
@@ -954,9 +961,13 @@ export function CardDetail({
    * Takes back what the person's own words moved: the day of one question, or with null all that keeps the card open for
    * them. What the agent of this card asks has a card of its own, and those words are on that one.
    */
-  const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }) => void actions.runAction(`move:${index}`, 'undo', async () => {
-    onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
-  }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) });
+  const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }, onRefused?: () => void) => {
+    void actions.runAction(`move:${index}`, 'undo', async () => {
+      onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
+      return true;
+    }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) })
+      .then((ok) => { if (ok !== true) onRefused?.(); });
+  };
   const movingBack = (index: number | null) => actions.isBusy(`move:${index}`);
   const decisionPanel = showDecisions && (
     <DecisionPanel

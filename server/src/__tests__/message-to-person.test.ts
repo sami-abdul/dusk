@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { sentWords } from '@dusk/shared/decisions';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { askTextHash, sentWords } from '@dusk/shared/decisions';
 import { READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
 import type {
   AskItem,
@@ -24,12 +26,14 @@ import {
   syncBroughtDrafts,
 } from '../comms/message-for-person.js';
 import { Store } from '../db.js';
+import { askPlan, item as planItem } from './fixtures/asks.js';
 import {
   anotherMachine,
   at,
   cleanUp,
   database,
   dusk,
+  later,
   listed,
   ownHistory,
   said,
@@ -374,28 +378,43 @@ describe('closing or reopening a non-draft card never moves unrelated metadata d
 
 describe('card and Comms two-way sync, edited sent text, and lazy draft loading', () => {
   const QUOTE_BODY = [
-    'I prepared the update for Nora:',
+    'I prepared the update for Nora on WhatsApp:',
     '',
     '> Hi Nora, here are the two test quotes for Friday.',
     '',
     'NEEDS YOU',
-    'Needs operator: Please send the two test quotes to Nora.',
+    'Needs operator: Please send the two test quotes to Nora on WhatsApp.',
+    'Default: wait',
+  ].join('\n');
+
+  const MULTI_QUOTE_BODY = [
+    'I prepared the update for Nora on WhatsApp:',
+    '',
+    '> Hi Nora, here are the two test quotes for Friday.',
+    '',
+    'NEEDS YOU',
+    'Needs operator:',
+    '1. Please send the two test quotes to Nora on WhatsApp.',
+    '2. Should we include shipping?',
     'Default: wait',
   ].join('\n');
 
   async function setupLinkedDusk(multiItem = false) {
     const studio = await anotherMachine();
-    const askMsgId = 'quotes-1';
-    studio.hold(...makeThread('quotes', 'Quotes for Nora', ['assistant', QUOTE_BODY]));
-    const d = await dusk(studio);
+    studio.hold(...makeThread('quotes', 'Quotes for Nora', ['assistant', multiItem ? MULTI_QUOTE_BODY : QUOTE_BODY]));
+    const plan = askPlan();
+    const d = await dusk(studio, database(), {}, undefined, { readAsk: plan.readAsk });
     await d.shows('Quotes for Nora');
+    await later();
+    await d.sync.syncNow(true);
     await vi.waitFor(() => expect(d.store.listCards('open').find((c) => c.threadId === '@studio/quotes')).toBeDefined(), {
       timeout: 5000,
     });
+    const rawCard = d.store.listCards('open').find((c) => c.threadId === '@studio/quotes')!;
 
     d.store.upsertCommsItem({
       id: 'chat-nora-wa',
-      workspace: 'work',
+      workspace: rawCard.workspace,
       groupId: null,
       channel: 'WhatsApp',
       direction: 'inbound',
@@ -413,28 +432,46 @@ describe('card and Comms two-way sync, edited sent text, and lazy draft loading'
       lastInboundAt: at(1),
     });
 
-    const card = d.store.listCards('open').find((c) => c.threadId === '@studio/quotes')!;
-    const msg = broughtMsg({ messageId: askMsgId });
-    const baseItem = card.items[0]!;
-    const items: NeedsOperatorItem[] = multiItem
-      ? [
-          { ...baseItem, itemNumber: 1, reading: readAskItem([msg], { number: 1, oneOfSeveral: true }) },
-          cardItem('Should we include shipping?', undefined, 2),
-        ]
-      : [{ ...baseItem, reading: readAskItem([msg]) }];
-    const updatedCard: InboxCard = { ...card, workspace: 'work', askReading: READING, items };
-    d.store.upsertCard(updatedCard);
-    const origGetCardById = d.store.getCardById.bind(d.store);
-    vi.spyOn(d.store, 'getCardById').mockImplementation((cardId: string) => {
-      const found = origGetCardById(cardId);
-      return found && cardId === updatedCard.id ? { ...found, askReading: READING } : found;
-    });
-    d.sync.reconcileBroughtDrafts();
+    await vi.waitFor(() => expect(plan.asked.length).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+    plan.says((say) => ({
+      title: 'Send test quotes to Nora',
+      items: multiItem
+        ? [
+            planItem(say('Please send the two test quotes'), {
+              guesses: [1],
+              kind: 'do',
+              ask: 'Send the two test quotes to Nora.',
+              brings: [{ what: 'message', lines: say('Hi Nora, here are the two test quotes'), link: 0, to: 'Nora', via: 'WhatsApp' }],
+            }),
+            planItem(say('Should we include shipping'), {
+              guesses: [2],
+              ask: 'Should we include shipping?',
+              answers: [{ says: 'Yes', effect: 'here' as const }],
+            }),
+          ]
+        : [
+            planItem(say('Please send the two test quotes'), {
+              guesses: [1],
+              kind: 'do',
+              ask: 'Send the two test quotes to Nora.',
+              brings: [{ what: 'message', lines: say('Hi Nora, here are the two test quotes'), link: 0, to: 'Nora', via: 'WhatsApp' }],
+            }),
+          ],
+    }));
 
-    const snap = (await d.call('GET', '/snapshot')).body;
-    const snapCard = (snap.cards as InboxCard[]).find((c) => c.id === updatedCard.id)!;
+    let snapCard!: InboxCard;
+    await vi.waitFor(
+      async () => {
+        const snap = (await d.call('GET', '/snapshot')).body;
+        const found = (snap.cards as InboxCard[]).find((c) => c.id === rawCard.id);
+        expect(found?.askReading).toBeDefined();
+        expect(found?.items[0]?.reading?.brings[0]?.draftId).toBeTruthy();
+        snapCard = found!;
+      },
+      { timeout: 5000 }
+    );
     const draftId = snapCard.items[0]!.reading!.brings[0]!.draftId!;
-    return { d, studio, card: snapCard, draftId, msg };
+    return { d, studio, card: snapCard, draftId };
   }
 
   it('stores edited overrideText in sentText while keeping original fullText and approves the shared Comms draft', async () => {
@@ -449,11 +486,13 @@ describe('card and Comms two-way sync, edited sent text, and lazy draft loading'
           index: 0,
           choice: 'offered',
           offered: 0,
-          reading: READING.id,
+          reading: card.askReading!.id,
+          confirmed: true,
           overrideText: editedText,
           expectedPriorAnsweredAt: null,
         },
       ],
+      expectedTextHash: askTextHash(card),
       clientRequestId: randomUUID(),
       expectedAskMessageId: card.askMessageId,
     });
@@ -501,20 +540,34 @@ describe('card and Comms two-way sync, edited sent text, and lazy draft loading'
       ...makeThread(
         'early',
         'Early quote',
-        ['assistant', `Drafted for Nora:\n\n> ${quoteText}`],
-        ['assistant', 'NEEDS YOU\nNeeds operator: Send Nora the two test quotes.\nDefault: wait']
+        ['assistant', `Drafted for Nora on WhatsApp:\n\n> ${quoteText}`],
+        ['assistant', 'NEEDS YOU\nNeeds operator: Send Nora the two test quotes on WhatsApp.\nDefault: wait']
       )
     );
-    const d = await dusk(studio);
+    const linkedPlan = askPlan();
+    const d = await dusk(studio, database(), {}, undefined, { readAsk: linkedPlan.readAsk });
     await d.shows('Early quote');
-    await vi.waitFor(() => expect(d.store.listCards('open').find((c) => c.threadId === '@studio/early')).toBeDefined(), {
-      timeout: 5000,
-    });
-    const card = d.store.listCards('open').find((c) => c.threadId === '@studio/early')!;
-    const msg = broughtMsg({ text: quoteText, messageId: 'early-1' });
-    d.store.upsertCard({ ...card, workspace: 'work', askReading: READING, items: [{ ...card.items[0]!, reading: readAskItem([msg]) }] });
-    d.sync.reconcileBroughtDrafts();
-    const draftId = readDraftId('@studio/early', card.askMessageId, msg);
+    await later();
+    await d.sync.syncNow(true);
+    await vi.waitFor(() => expect(linkedPlan.asked.length).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+    linkedPlan.says((say) => [
+      planItem(say('Send Nora the two test quotes'), {
+        guesses: [1],
+        kind: 'do',
+        ask: 'Send Nora the two test quotes.',
+        brings: [{ what: 'message', lines: say('Hi Nora, both test quotes'), link: 0, to: 'Nora', via: 'WhatsApp' }],
+      }),
+    ]);
+    let draftId = '';
+    await vi.waitFor(
+      async () => {
+        const snap = (await d.call('GET', '/snapshot')).body;
+        const found = (snap.cards as InboxCard[]).find((c) => c.threadId === '@studio/early');
+        expect(found?.items[0]?.reading?.brings[0]?.draftId).toBeTruthy();
+        draftId = found!.items[0]!.reading!.brings[0]!.draftId!;
+      },
+      { timeout: 5000 }
+    );
     const res = await d.call('POST', `/comms/${encodeURIComponent(draftId)}/action`, {
       action: 'approved_sent',
       clientRequestId: randomUUID(),
@@ -522,20 +575,214 @@ describe('card and Comms two-way sync, edited sent text, and lazy draft loading'
     expect(res.status).toBe(200);
     expect(d.store.getCommsById(draftId)?.state).toBe('approved');
 
-    // Local history reader path too.
+    // Local history reader path too, driven by real AskReader metadata.askReading.
     const history = ownHistory();
     history.hold(...makeThread('local-quotes', 'Local quotes', ['assistant', QUOTE_BODY]));
-    const dLocal = await dusk(null, database(), history.config);
+    const localPlan = askPlan();
+    const dLocal = await dusk(null, database(), history.config, undefined, { readAsk: localPlan.readAsk });
     await dLocal.sync.syncNow(true);
-    const localCard = dLocal.store.listCards('open').find((c) => c.threadId === 'local-quotes')!;
-    const localMsg = broughtMsg({ messageId: 'local-quotes-1' });
-    dLocal.store.upsertCard({ ...localCard, workspace: 'work', askReading: READING, items: [{ ...localCard.items[0]!, reading: readAskItem([localMsg]) }] });
-    dLocal.sync.reconcileBroughtDrafts();
-    const localDraftId = readDraftId('local-quotes', localCard.askMessageId, localMsg);
+    await vi.waitFor(() => expect(localPlan.asked.length).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+    localPlan.says((say) => [
+      planItem(say('Please send the two test quotes'), {
+        guesses: [1],
+        kind: 'do',
+        ask: 'Send the two test quotes to Nora.',
+        brings: [{ what: 'message', lines: say('Hi Nora, here are the two test quotes'), link: 0, to: 'Nora', via: 'WhatsApp' }],
+      }),
+    ]);
+    let localDraftId = '';
+    await vi.waitFor(
+      async () => {
+        const snap = (await dLocal.call('GET', '/snapshot')).body;
+        const found = (snap.cards as InboxCard[]).find((c) => c.threadId === 'local-quotes');
+        expect(found?.items[0]?.reading?.brings[0]?.draftId).toBeTruthy();
+        localDraftId = found!.items[0]!.reading!.brings[0]!.draftId!;
+      },
+      { timeout: 5000 }
+    );
     expect(dLocal.store.getCommsById(localDraftId)?.state).toBe('pending_review');
     const check = await dLocal.call('GET', `/comms/${encodeURIComponent(localDraftId)}/later-activity`);
     expect(check.status).toBe(200);
     expect(check.body).toEqual({ state: 'clear', laterActivity: null });
+  });
+
+  it('files one Comms draft and links Open the chat from stored AskReader readings (including plan-only items) on local and paired machines', async () => {
+    const LOCAL_CLI = `#!/usr/bin/env node
+const fs = require('node:fs');
+fs.appendFileSync(__dirname + '/sent', JSON.stringify(fs.readFileSync(0, 'utf8')) + '\\n');
+process.stdout.write(JSON.stringify({ messageId: 'sent-' + Date.now() }));
+`;
+    const earlierQuote = 'Hi Nora, both test quotes are ready for your sign-off before 18:30.';
+    const askWithPlanOnly = [
+      'Please send Nora the text above on WhatsApp before 18:30.',
+      '',
+      'NEEDS YOU',
+      'Needs operator: Confirm the delivery window for Friday.',
+      'Default: wait',
+    ].join('\n');
+
+    for (const mode of ['paired', 'local'] as const) {
+      const studio = mode === 'paired' ? await anotherMachine() : null;
+      const history = mode === 'local' ? ownHistory() : null;
+      const dbPath = database();
+      const cliBin = path.join(path.dirname(dbPath), 't3');
+      writeFileSync(cliBin, LOCAL_CLI, { mode: 0o755 });
+      const threadId = mode === 'paired' ? '@studio/nora-e2e' : 'nora-e2e';
+      const [row, msgs] = makeThread(
+        'nora-e2e',
+        'Quotes for Nora E2E',
+        ['assistant', `Draft prepared earlier:\n\n> ${earlierQuote}`],
+        ['assistant', askWithPlanOnly]
+      );
+      (studio ?? history)!.hold(row, msgs);
+
+      const plan = askPlan();
+      const d = await dusk(studio, dbPath, { ...history?.config, t3CliBin: cliBin }, undefined, { readAsk: plan.readAsk });
+      if (studio) await d.shows('Quotes for Nora E2E');
+      await later();
+      await d.sync.syncNow(true);
+
+      const storedBefore = d.store.listCards('open').find((c) => c.threadId === threadId)!;
+      expect(storedBefore).toBeDefined();
+      // Stored items hold only the rule item and have no reading before or after the plan answers.
+      expect(storedBefore.items).toHaveLength(1);
+      expect(storedBefore.items[0]!.reading).toBeUndefined();
+      // No brought draft exists before the plan reading arrives.
+      expect(d.store.threadDrafts(threadId)).toEqual([]);
+
+      // Seed Nora's live WhatsApp chat in Comms so "Open the chat" resolves unambiguously.
+      d.store.upsertCommsItem({
+        id: 'chat-nora-e2e',
+        workspace: storedBefore.workspace,
+        groupId: null,
+        channel: 'WhatsApp',
+        direction: 'inbound',
+        state: 'needs_reply',
+        contact: 'Nora Stein',
+        subject: '',
+        preview: 'Any news on the test quotes?',
+        fullText: 'Any news on the test quotes?',
+        sourceFile: null,
+        threadId: null,
+        threadLink: null,
+        createdAt: at(1),
+        updatedAt: at(1),
+        lastActivityAt: at(1),
+        lastInboundAt: at(1),
+      });
+
+      // Stand-in plan reads the real conversation and surfaces the message-to-person ask as a plan-only item (laid.more).
+      await vi.waitFor(() => expect(plan.asked.length).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+      plan.says((say) => ({
+        title: 'Quotes and delivery window',
+        items: [
+          planItem(say('Confirm the delivery window'), {
+            guesses: [1],
+            ask: 'Confirm the delivery window for Friday.',
+            answers: [{ says: 'Friday morning', effect: 'here' as const }],
+          }),
+          planItem(say('Please send Nora the text above'), {
+            kind: 'do',
+            ask: 'Send Nora the two test quotes.',
+            brings: [{ what: 'message', lines: say('Hi Nora, both test quotes'), link: 0, to: 'Nora', via: 'WhatsApp' }],
+          }),
+        ],
+      }));
+
+      // Reading arrives via AskReader -> updateCardMetadata -> sync.askRead -> reconcileBroughtDrafts().
+      let snapCard!: InboxCard;
+      await vi.waitFor(
+        async () => {
+          const snap = (await d.call('GET', '/snapshot')).body;
+          const found = (snap.cards as InboxCard[]).find((c) => c.id === storedBefore.id);
+          expect(found?.askReading).toBeDefined();
+          expect(found?.items).toHaveLength(2);
+          expect(found?.items[1]?.reading?.brings[0]?.draftId).toBeTruthy();
+          snapCard = found!;
+        },
+        { timeout: 5000 }
+      );
+
+      // Verify stored SQLite card keeps metadata.askReading clean (no draftId/commsId written into askReading, no reading on stored items).
+      const storedAfter = d.store.getCardById(storedBefore.id)!;
+      expect(storedAfter.items).toHaveLength(1);
+      expect(storedAfter.items[0]!.reading).toBeUndefined();
+      const laidJson = JSON.stringify(storedAfter.metadata.askReading);
+      expect(laidJson).not.toContain('draftId');
+      expect(laidJson).not.toContain('commsId');
+
+      // Snapshot enriches the plan-only item with exact extracted text, commsId, and the single shared Comms draft.
+      const brought = snapCard.items[1]!.reading!.brings[0]!;
+      expect(brought).toMatchObject({
+        what: 'message',
+        to: 'Nora',
+        via: 'WhatsApp',
+        text: earlierQuote,
+        commsId: 'chat-nora-e2e',
+      });
+      const draftId = brought.draftId!;
+      expect(draftId.startsWith(READ_DRAFT_PREFIX)).toBe(true);
+      const threadDrafts = d.store.threadDrafts(threadId);
+      expect(threadDrafts).toHaveLength(1);
+      expect(threadDrafts[0]).toMatchObject({
+        id: draftId,
+        state: 'pending_review',
+        contact: 'Nora Stein',
+        channel: 'WhatsApp',
+        fullText: earlierQuote,
+        sourceMessageId: 'nora-e2e-1',
+      });
+
+      // Closing the card by hand archives the brought draft via allItems(card); reopening restores it.
+      expect((await d.call('POST', `/cards/${encodeURIComponent(snapCard.id)}/status`, { status: 'done' })).status).toBe(200);
+      expect(d.store.getCommsById(draftId)?.state).toBe('archived');
+      expect((await d.call('POST', `/cards/${encodeURIComponent(snapCard.id)}/status`, { status: 'open' })).status).toBe(200);
+      expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
+
+      if (mode === 'paired') {
+        // Confirming from Comms settles the plan-only item via allItems(card) while leaving item 0 open.
+        const commsRes = await d.call('POST', `/comms/${encodeURIComponent(draftId)}/action`, {
+          action: 'approved_sent',
+          clientRequestId: randomUUID(),
+        });
+        expect(commsRes.status).toBe(200);
+        expect(d.store.getCommsById(draftId)?.state).toBe('approved');
+        const afterComms = d.store.getCardById(snapCard.id)!;
+        expect(afterComms.status).toBe('open');
+        expect((afterComms.metadata.answeredDecisions as { items: Record<number, unknown> }).items[1]).toBeTruthy();
+      } else {
+        // Clicking "I sent it" on the plan-only item via /decide sends edited text to T3 and approves the shared Comms draft.
+        const edited = 'Hi Nora, both test quotes are ready for Monday sign-off.';
+        const decideRes = await d.call('POST', `/cards/${encodeURIComponent(snapCard.id)}/decide`, {
+          decisions: [
+            {
+              index: 1,
+              choice: 'offered',
+              offered: 0,
+              reading: snapCard.askReading!.id,
+              confirmed: true,
+              overrideText: edited,
+              expectedAsk: snapCard.items[1]!.ask,
+              expectedPriorAnsweredAt: null,
+            },
+          ],
+          expectedTextHash: askTextHash(snapCard),
+          clientRequestId: randomUUID(),
+          expectedAskMessageId: snapCard.askMessageId,
+        });
+        expect(decideRes.status).toBe(200);
+        const sentFile = path.join(path.dirname(cliBin), 'sent');
+        expect(existsSync(sentFile)).toBe(true);
+        const sentText = readFileSync(sentFile, 'utf8');
+        expect(sentText).toContain(edited);
+        expect(d.store.getCommsById(draftId)).toMatchObject({
+          state: 'approved',
+          fullText: earlierQuote,
+          sentText: edited,
+        });
+      }
+      await d.close();
+    }
   });
 
   it('does not load thread draft history when answering a plain question or confirming a draft without a matching card', async () => {

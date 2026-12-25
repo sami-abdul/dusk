@@ -8,7 +8,10 @@ import { BRAND } from '@dusk/shared/brand';
 import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
-import { AutomationService, inQuestions } from '../services/automation.js';
+import { CommsTurns } from '../comms/turns.js';
+import { packTurnQuestions, MAX_QUESTION_CHARS } from '../comms/turn-question.js';
+import { AutomationService } from '../services/automation.js';
+import { PlanAtOnce } from '../services/ask-at-once.js';
 import {
   askVersions, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, STILL_UNREADABLE, tidyingProblem, UNREADABLE,
 } from '../services/automation-llm.js';
@@ -69,7 +72,19 @@ if (args[0] === '--version') {
       step(tries * 2, 'finish', tries === says.tries ? 'DONE' : 'ERROR');
     }
     if (says.goesOn) return wait();
-    const structured_output = says.answer ?? Object.fromEntries(Object.keys(schema.properties ?? {}).map((name) => [name, []]));
+    let structured_output = says.answer ?? Object.fromEntries(Object.keys(schema.properties ?? {}).map((name) => [name, []]));
+    if (says.clearMatch) {
+      const content = JSON.parse(input).message.content;
+      const blocks = content.split(/=== DATA [^\\n]+ ===\\n/g).slice(1);
+      const chats = [];
+      for (const body of blocks) {
+        const m = /"id":"(k_[0-9a-f]+)"/.exec(body);
+        if (!m) continue;
+        const clear = body.includes(says.clearMatch);
+        chats.push({ id: m[1], waits: clear ? 'no' : 'yes', since: clear ? 0 : 1, wants: clear ? '' : 'Dana wants an update.', why: clear ? 'Status update only.' : '', youAuthors: [] });
+      }
+      structured_output = { chats };
+    }
     say({ event: 'result', result: { status: says.status ?? 'SUCCESS', response: JSON.stringify(structured_output) + '\\n', num_turns: 1, structured_output } });
   });
 }
@@ -485,21 +500,30 @@ describe('An Antigravity plan', () => {
 describe('What is too long for one question', () => {
   /** Two others wrote in it, so a plan may say whether it is answered. */
   function waiting(store: Store, id: string, text = 'The draft is with the printer.') {
+    const now = new Date().toISOString();
     store.db.prepare(`insert into comms_items(id, workspace, channel, direction, state, contact, subject, preview, full_text,
-      created_at, updated_at, conversation_key, messages_json) values (?, 'tools', 'WhatsApp', 'inbound', 'needs_reply', 'Dana Reyes',
-      'Job', 'The draft', 'The draft', '2026-12-20', '2026-12-20', ?, ?)`)
-      .run(id, 'whatsapp-mac:' + id, JSON.stringify(Array.from({ length: 24 }, (_, i) => ({
-        sender: i % 2 ? 'Dana Reyes' : 'Ana Ruiz', isOperator: false, text }))));
+      created_at, updated_at, last_activity_at, conversation_key, messages_json) values (?, 'tools', 'WhatsApp', 'inbound', 'needs_reply', 'Dana Reyes',
+      'Job', 'The draft', 'The draft', ?, ?, ?, ?, ?)`)
+      .run(id, now, now, now, 'whatsapp-mac:' + id, JSON.stringify(Array.from({ length: 24 }, (_, i) => ({
+        id: `${id}-${i}`, sender: i % 2 ? 'Dana Reyes' : 'Ana Ruiz', isOperator: false, sentAt: now, text }))));
   }
 
   it('go out in several, twelve at most in one', () => {
-    const pending = (...sizes: number[]) => sizes.map((size, i) => ({ item: { id: String(i) }, evidence: { complete: true, messages: 'x'.repeat(size) } }));
-    const sizes = (...of: number[]) => inQuestions(pending(...of) as never).map((question) => question.map(({ item }) => item.id).join(' '));
-    expect(sizes()).toEqual([]);
-    expect(sizes(...Array.from({ length: 13 }, () => 10))).toEqual(['0 1 2 3 4 5 6 7 8 9 10 11', '12']);
-    expect(sizes(70_000, 70_000, 70_000, 10)).toEqual(['0 1', '2 3']);
-    // One that no question can hold keeps no other out of its own.
-    expect(sizes(10, 300_000, 10, 10)).toEqual(['0', '1', '2 3']);
+    const now = Date.parse('2026-12-24T22:00:00Z');
+    const makeChat = (id: string, msgCount: number, wordsPerMsg: number) => ({
+      id, channel: 'WhatsApp', isGroup: false, contact: 'Dana Reyes', subject: null,
+      team: [], operatorNames: ['Operator'], newestAtMs: now - Number(id) * 1000,
+      messages: Array.from({ length: msgCount }, (_, i) => ({
+        id: `${id}-${i}`, sender: 'Dana Reyes', isOperator: false,
+        sentAt: new Date(now - (msgCount - i) * 1000).toISOString(),
+        text: 'hello world '.repeat(wordsPerMsg).trim(),
+      })),
+    });
+    const thirteen = packTurnQuestions(Array.from({ length: 13 }, (_, i) => makeChat(String(i), 1, 2)), { now, deterministic: true });
+    expect(thirteen.map((b) => b.chats.map((c) => c.id).join(' '))).toEqual(['0 1 2 3 4 5 6 7 8 9 10 11', '12']);
+    const oversized = packTurnQuestions(Array.from({ length: 4 }, (_, i) => makeChat(String(i), 20, 140)), { now, deterministic: true });
+    expect(oversized.length).toBeGreaterThan(1);
+    for (const batch of oversized) expect(batch.prompt.length).toBeLessThanOrEqual(MAX_QUESTION_CHARS);
   });
 
   function tidying() {
@@ -508,17 +532,23 @@ describe('What is too long for one question', () => {
       workspaces: [{ id: 'tools', label: 'Tools', threadTitlePatterns: [], commsFilePatterns: [] } as never] };
     const automation = new AutomationService(store, settings, () => {});
     automation.update({ provider: 'google', model: 'gemini-4-neon' }, { profile: t3ProfileOnDisk(settings) });
+    const planAtOnce = new PlanAtOnce({ config: settings, store, automation });
+    const turns = new CommsTurns({
+      store, config: settings, askAtOnce: planAtOnce.ask,
+      mayRead: () => true, isEnabled: () => true, onChanged: () => {},
+    });
+    automation.setCommsTurns(turns);
     return { store, automation };
   }
 
-  it('stay on the list, and the others are looked at all the same', async () => {
+  it('caps long messages so every waiting chat fits in the question and resolves via the plan', async () => {
     const { store, automation } = tidying();
-    waiting(store, 'long', 'é'.repeat(4000));
-    waiting(store, 'short');
-    program('bin', { answer: { resolvedIds: ['short'] } });
+    waiting(store, 'long', 'hello world '.repeat(400));
+    waiting(store, 'short', 'The draft is with the printer.');
+    program('bin', { clearMatch: 'The draft is with the printer.' });
     expect((await automation.run('reconcile_comms')).run).toMatchObject({ status: 'ok', error: null });
-    expect(asked()).toEqual([expect.stringContaining('"id":"short"')]);
-    expect(asked()[0]).not.toContain('"id":"long"');
+    expect(asked().length).toBe(1);
+    expect(asked()[0].length).toBeLessThanOrEqual(MAX_QUESTION_CHARS);
     expect(store.listComms().filter((item) => item.state === 'needs_reply').map((item) => item.id)).toEqual(['long']);
   });
 

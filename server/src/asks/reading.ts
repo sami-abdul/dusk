@@ -3,16 +3,19 @@ import {
   type AnswerEffect, type AskItem, type AskItemKind, type AskReading, type Brought, type Needed, type NeedsOperatorItem, type NextNeeded, type OfferedAnswer, type OfferedDefault,
   type Priority,
 } from '@dusk/shared/types';
-import { itemPrefix, sentWords } from '@dusk/shared/decisions';
+import { ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
+import { hashDecisionItem, itemPrefix, sentWords } from '@dusk/shared/decisions';
+import { ASKS_LEAVE } from '../answers/numbered.js';
 import { asksForPassword } from '../answers/question.js';
 import { extractDeadlineLabel } from '../collectors/deadlines.js';
 import { personToday } from '../person-time.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import { asksOnceMore, isDecisionItemSensitive } from '../services/decisions.js';
+import { FIGURE, figureNames, sharesWord } from './agents-words.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { citedParts, hidesSomething, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -50,6 +53,8 @@ export interface ReadAsk extends Pick<AskReading, 'title' | 'needsYou'> {
   askedIn: string[];
   /** For each ask of the rules the places of its items in `items`: several for one that asks for two things, none for one that is gone. */
   ofRules: number[][];
+  /** The marks of these asks. A reading from before a card showed what was read has none, and was made with the items of the rules alone. */
+  marks?: string[];
   gone: GoneAsk[];
   finished: FinishedPiece | null;
   /** The next time that the agent needs the person for something that waits for nothing now. An item has its own `needed`. */
@@ -78,6 +83,20 @@ const PLAIN = new Map<string, { label: string; says: string; all?: true }>([
 export function readAnswer(answer: PlanAnswer, question: AskQuestion, rules: readonly NeedsOperatorItem[] = []): Reading {
   const items = answer.items.filter(({ kind }) => kind !== 'aside').length;
   return items > MOST.items ? { wrong: 'It found more than eight things to do.' } : new Reader(question, rules).read(answer);
+}
+
+/**
+ * The same for the `parts` that an earlier reading found in the only ask of a card, which is `own`. Where this reading takes all of them
+ * back, that ask is judged by itself: the agent can say there that it needs the person, and no plan takes that back.
+ */
+export function readParts(answer: PlanAnswer, question: AskQuestion, parts: readonly NeedsOperatorItem[], own: NeedsOperatorItem): Reading {
+  const reading = readAnswer(answer, question, parts);
+  if ('wrong' in reading || reading.gone.length < parts.length || reading.gone.some(({ settledBy }) => settledBy)) return reading;
+  const whole = readAnswer({ ...answer, guesses: [{ guess: 1, is: 'no ask', line: 0 }] }, question, [own]) as ReadAsk;
+  return {
+    ...whole, marks: [own, ...parts].map((one) => hashDecisionItem(one)), ofRules: [...whole.ofRules, ...reading.ofRules],
+    gone: [...whole.gone, ...reading.gone.map((one) => ({ ...one, rule: one.rule + 1 }))],
+  };
 }
 
 /** An item that belongs on a card. */
@@ -207,12 +226,11 @@ class Reader {
     const needed = item.needed[0] && this.needed(item.needed[0], ({ by }, at) => (by === 'agent' ? at >= this.question.asked : at > this.question.asked));
     const reading: AskItem = {
       kind: item.kind, number: place.number, oneOfSeveral: several, about, quote: short(place.words, MOST.quote), open: item.words || !answers.length,
-      answers, default: does ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure'])) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
-      ...(!sharesWord(ask, place.words) && { reworded: true }),
+      answers, default: does && !saysNoDefault(does) ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure'])) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
     };
     const whole = { ask, ...(about && { context: about }), ...withDefault(reading), deadlinePkt: null, deadlineAt: null, ...(needed && { ...deadlineOf(needed), needed }), reading };
     // The rules know words that go outside or cannot be taken back. Where they find one, a press asks once more whatever the plan says.
-    const isSensitive = this.question.isAccess || isDecisionItemSensitive(whole);
+    const isSensitive = isDecisionItemSensitive(whole);
     reading.answers = answers.map((one, index) => ({ ...one, confirm: asksOnceMore(whole, index, isSensitive) }));
     if (reading.default) {
       reading.default.confirm = asksOnceMore(whole, 'default', isSensitive);
@@ -356,13 +374,13 @@ class Reader {
   private gone(rule: number, { is, line }: PlanAnswer['guesses'][number]): GoneAsk[] {
     const { isAccess, isCalledFor } = this.question;
     const binds = isAccess || isBinding(this.rules[rule]);
-    // That the agent needs the person is its own word there, and no reading takes that back.
-    if (is === 'no ask') return binds || isCalledFor ? [] : [{ rule, settledBy: null }];
+    // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
+    if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
     const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds);
     return settledBy ? [{ rule, settledBy }] : [];
   }
 
-  /** What the rules know for sure of an ask is not lost with the reading: what the agent does by itself, and until when. */
+  /** What the rules know for sure of an ask is not lost with the reading: what the agent does by itself, and by when it acts. Any other day is the plan's. */
   private keepOfRules(read: { one: Read; item: NeedsOperatorItem }[], holders: readonly Read[][]) {
     const itemsOf = (index: number) => read.filter(({ one }) => holders[index].includes(one));
     const isKnown = this.rules.map((rule, index) => !rule.hasDefault || holdsAll(itemsOf(index).map(({ item }) => item.reading!.default?.does ?? ''), plainWords(rule.defaultAction)));
@@ -376,16 +394,27 @@ class Reader {
     for (const { one, item } of read) {
       const mine = this.rules.flatMap((rule, index) => (holders[index].includes(one) ? [{ rule, index }] : []));
       const reading = item.reading!;
-      // The agent acts by itself when nobody answers, or it has a time, so it is no offer that can wait.
-      if (reading.kind === 'offer' && mine.some(({ rule }) => rule.hasDefault || rule.deadlineAt)) Object.assign(reading, { kind: 'ask', priority: 'normal' });
+      const isMissed = reading.default === null;
+      const acts = !isMissed && !reading.default!.waits;
+      // The agent acts by itself when nobody answers, or wants it by a day that the rules see too, so it is no offer that can wait.
+      if (reading.kind === 'offer' && mine.some(({ rule }) => rule.hasDefault || (rule.deadlineAt && item.needed))) Object.assign(reading, { kind: 'ask', priority: 'normal' });
       const acting = mine.filter(({ rule }) => rule.hasDefault);
       // What the agent does at a time is more than waiting, whatever the plan says.
       const isTimed = Boolean(reading.default?.waits) && acting.some(({ rule }) => extractDeadlineLabel(rule.defaultAction));
-      if (isTimed || acting.some(({ index }) => !isKnown[index])) {
-        const each = acting.map(({ rule }) => defaultOfRule(rule)!);
-        Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect))) })));
+      const isBack = isTimed || acting.some(({ index }) => !isKnown[index]);
+      if (isBack) {
+        const each = acting.map(({ rule }) => defaultOfRule(rule)).filter((one): one is OfferedDefault => one !== null);
+        if (each.length) {
+          Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect))) })));
+        }
       }
-      const [first] = mine.filter(({ index }) => due[index].includes(one)).map(({ rule }) => rule).sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
+      // The rules find a time in any words, such as the hour of another step, or the day until which the agent does nothing. It counts
+      // where the plan says too that the agent acts by itself, or where the default names nothing but a time. Where the plan has no day, a
+      // default that it missed keeps its time, since nothing else would tell the person before the agent acts. One that it takes for
+      // waiting does so only when it names the hour.
+      const [first] = mine.filter(({ rule, index }) => (due[index].includes(one) && (acts || isOnlyTime(rule))) ||
+        (isBack && !item.needed && rule.deadlineAt && rule.hasDefault && (isMissed || HAS_CLOCK.test(rule.defaultAction)))).map(({ rule }) => rule)
+        .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
       if (first) Object.assign(item, untilOfRule(first, item.needed ?? null));
     }
   }
@@ -511,8 +540,10 @@ function byItself(does: string, effect: AnswerEffect): OfferedDefault {
 
 /** What the rules read of it, as an item that was read has it. */
 function defaultOfRule(rule: NeedsOperatorItem): OfferedDefault | null {
-  const does = plainWords(rule.hasDefault ? rule.defaultAction : rule.defaultNote ?? '');
-  return does ? byItself(does, !rule.hasDefault ? 'none' : rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : null;
+  const step = rule.hasDefault ? proposedDefaultAction(rule.defaultAction) : '';
+  const own = step ? null : ownDefault(rule);
+  const does = plainWords(step || own?.text || '');
+  return does ? byItself(does, step ? (rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : own?.rests ? 'none' : 'unsure') : null;
 }
 
 /** Whether these texts, each of one or more pieces of a message, hold all of these words together. */
@@ -522,6 +553,15 @@ function holdsAll(texts: readonly string[], words: string): boolean {
   const left = read.flatMap((text) => text.split(' ... ')).filter(Boolean).reduce((rest, piece) => rest.replace(piece, ' '), wanted);
   return read.some((text) => text.includes(wanted)) || !/[\p{L}\p{N}]/u.test(left);
 }
+
+/** Whether a default names nothing but a time: "Monday at 18:00". */
+function isOnlyTime({ hasDefault, defaultAction }: NeedsOperatorItem): boolean {
+  const time = extractDeadlineLabel(defaultAction);
+  const known = new Set(loose(time ?? '').text.split(' '));
+  return Boolean(hasDefault && time) && loose(defaultAction).text.split(/[\s,.]+/).every((word) => known.has(word) || !/\p{L}/u.test(word) || WORDS_OF_TIME.test(word));
+}
+/** Those that the name of a deadline leaves out. */
+const WORDS_OF_TIME = /^(?:at|by|on|until|till|before|from|around|about|the|this|next|morning|afternoon|evening|sharp|latest|o'clock|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|\d+(?:st|nd|rd|th))$/;
 
 /** A time of the clock in the words of a deadline. "Friday" has none, though the rules make six in the evening of it. */
 const HAS_CLOCK = /\d{1,2}[:.]\d{2}|\d\s*(?:[ap]\.?m\b|uhr\b)|\bnoon\b/i;
@@ -546,9 +586,6 @@ function withDefault({ default: agent }: AskItem): Pick<NeedsOperatorItem, 'defa
   return { defaultAction: acts ? agent!.does : '', hasDefault: acts, reversible: acts && !agent!.confirm };
 }
 
-const FIGURE = /\d+(?:[.,:/-]\d+)*/g;
-/** "1,250.00" can be written as "1,250", but "12,500" is another amount. */
-const figureNames = (figure: string): string[] => [...new Set([figure, figure.replace(/[.,]00$/, '')])];
 /** "drafts/newsletter.md", "~/plan", "prices.xlsx" */
 const NAMES_A_FILE = /(?:^|[\s"'(])(?:~?\/)?(?:[\w.-]+\/)*[\w-]+\.[a-z][a-z0-9]{1,4}(?=$|[\s"'),.:;?!])|(?:^|[\s"'(])~?\/[\w.-]+/;
 /** Something with an "@" or a dot inside, such as a mail address, a domain or the name of a file. */
@@ -565,35 +602,30 @@ const LEAD = /^(?:[\s>*_#-]+|\(?\d{1,2}[.):][*_]*\s+|(?:needs operator|needs you
 /** How a plan speaks of the two who write to each other. Neither is somebody else that a text could go to. */
 const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|operator|you|me|us|myself|yourself)$/i;
 
-/** A key, a token, a code or a sign-in, as far as an ask is about giving one. "The sign-in page" and "5,000 tokens" are none. */
-const ACCESS = new RegExp(`(?<!\\p{L})(?:${[
+/** A key, a token or a code, as far as an ask is about giving one. "5,000 tokens" and "design tokens" are none. */
+const SECRETS = [
   '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?',
   '(?<=(?:paste|send|give|enter|type|share)\\b[^.?!\\n]{0,40})keys?(?=\\s*(?:$|[^\\p{L}\\s]|(?:here|in|into|below|to|for|from|of|again|now|please|once)\\b))', 'secrets?', 'codes?(?=[^.?!\\n]{0,40}\\b(?:text message|sms|your phone|from (?:the|your) (?:\\p{L}+ )?app|sent to you)\\b)',
   '(?<=\\b(?:text message|sms|your phone)\\b[^.?!\\n]{0,40})codes?', 'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
-  '2fa|mfa|otp|pin', '(?:log|sign)[\\s-]?ins?(?!\\s+(?:page|screen|form|button|link|flow|view|text|copy|dialog|box|field|design)s?)', 'log(?:ged)? in|sign(?:ed)? in',
-  'zugangsdaten|anmeldedaten|zugang|schlüssel|anmeldung',
-].join('|')})(?!\\p{L})`, 'iu');
+  '2fa|mfa|otp|pin', 'zugangsdaten|anmeldedaten|schlüssel',
+];
+/** The same for a sign-in. "The sign-in page" is none. */
+const SIGN_INS = [
+  '(?:log|sign)[\\s-]?ins?(?!\\s+(?:page|screen|form|button|link|flow|view|text|copy|dialog|box|field|design)s?)', 'log(?:ged)? in|sign(?:ed)? in', 'zugang|anmeldung',
+];
+const oneOf = (words: readonly string[]) => new RegExp(`(?<!\\p{L})(?:${words.join('|')})(?!\\p{L})`, 'iu');
+const SECRET = oneOf(SECRETS);
+const ACCESS = oneOf([...SECRETS, ...SIGN_INS]);
+/** "Can I have the key?" asks for it, and "Shall I change the key?" does not. */
+const TO_GET_IT = /\b(?:i|we) (?:\w+ )?(?:have|get|see|know)\b/i;
+/** Whether an ask wants a password, a key or a code from the person. */
+export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]) || (SECRET.test(ask) && (!ASKS_LEAVE.test(ask) || TO_GET_IT.test(ask)));
 /**
  * What the agent does without an answer, what has a time, what goes outside, and what gives an access: a plan's word alone takes
  * none of it off a card.
  */
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
   asksForPassword([rule]) || ACCESS.test(rule.ask);
-/** Words that stand in any ask, whatever it is about. */
-const FILLER = new Set(('shall should would could will must might does have been this that these those with your yours from into when what which where while then than they '
-  + 'them their there here please want need only also just some more once still about after before like sure okay').split(' '));
-/** Whether two texts share a longer word or a figure, so that they can be about the same. */
-function sharesWord(one: string, other: string): boolean {
-  const [ones, others] = [one, other].map((text) => new Set(loose(text).text.match(/[\p{L}\p{N}]{4,}|\d+/gu)?.filter((word) => !FILLER.has(word))));
-  return [...ones].some((word) => others.has(word));
-}
-
-/** Whether nearly all words of the second text stand in the first one: "Send Nora the text" in "Send Nora the text above". */
-function holdsMost(text: string, words: string): boolean {
-  const [all, wanted] = [text, plainWords(words)].map((one): string[] => loose(one).text.match(/[\p{L}\p{N}]+/gu) ?? []);
-  return wanted.length > 2 && wanted.filter((word) => all.includes(word)).length >= wanted.length * 0.8;
-}
-
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';
   if (what === 'file') return 'Tell me where the file is, with its full path or a link.';

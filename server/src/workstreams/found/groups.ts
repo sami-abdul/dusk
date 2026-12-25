@@ -4,7 +4,7 @@ import { listContexts } from '../../contexts/service.js';
 import type { WorkspaceDefinition } from '../../types.js';
 import { repoOwner } from '../github.js';
 import type { Place, WorkFacts } from './facts.js';
-import { keyWords, nameKey, partsOf, says, shown, tidy } from './names.js';
+import { isFolder, keyWords, nameKey, numberIn, partsOf, says, saysWhen, shown, slugWords, tidy, withoutStart } from './names.js';
 
 export interface SortedGroup {
   key: string;
@@ -46,6 +46,31 @@ export function likeness(a: readonly string[], b: readonly string[]): number {
   return starts || (text.length > 4 && long.length === 1 && long[0].startsWith(text)) ? 1 : 0;
 }
 
+/** Company words that are no workstream name on their own. Without a mark, only "labs" (not "lab") is cut. */
+const ENTITY = new Set('lab hq inc co ltd llc gmbh ag company'.split(' '));
+const UNMARKED_ENTITY = new Set('labs hq inc co ltd llc gmbh ag company'.split(' '));
+/**
+ * A name in a group without that of the group in front of it, whatever divides the two: "Acme website" and "Acme: Website"
+ * are the website under "Acme". Before a mark a part of the group's name is enough, as in "Launch: Website" under
+ * "Acme: Launch" and "Northwind: Website" under "Northwind Labs". "Personal", "Work" and status groups are nobody's name.
+ */
+export function withoutGroup(name: string, group: string): string {
+  const [its, { area, name: last }] = [keyWords(group), partsOf(group)];
+  if (!its.length || isFolder(group) || saysWhen(group) || nameKey(name) === its.join(' ')) return name;
+  const hasSuffix = (words: readonly string[], allowed: ReadonlySet<string>) =>
+    words.length > its.length && says(words.slice(0, its.length), its) && words.slice(its.length).every((word) => allowed.has(word));
+  const isPart = (words: readonly string[]) => [area, last].some((part) => part && nameKey(part) === words.join(' '))
+    || (words.length > its.length ? hasSuffix(words, SUFFIX) : likeness(words, its) > 0 || says(its.slice(0, words.length), words));
+  const isUnmarkedEntity = (start: string, words: readonly string[]) =>
+    !/[:|/：｜／–—›»>·•]/u.test(start) && hasSuffix(words, ENTITY) && slugWords(start).slice(its.length - words.length).every((word) => UNMARKED_ENTITY.has(word));
+  const cut = withoutStart(name, (start, isMarked) => {
+    const words = keyWords(start);
+    return numberIn(start) === numberIn(group) && (words.join('') === its.join('') || (isMarked ? isPart(words) : isUnmarkedEntity(start, words)));
+  });
+  const left = keyWords(cut);
+  return left.length > 0 && left.every((word) => ENTITY.has(word)) ? name : cut;
+}
+
 /**
  * What speaks for a group, and how much. The same thing said twice counts once. A choice of the person's comes
  * first, then what they put before the name of a thread, then the settings file, and then what names only hint at.
@@ -74,6 +99,16 @@ export class Votes {
   /** The group with the best reasons. Of two with the same, the one that more threads and places speak for. */
   get best(): string | null {
     return this.top;
+  }
+
+  /** Whether somebody filed it there: the person, the settings file or whoever keeps the tracker. Else only names of places speak for it. */
+  get isFiled(): boolean {
+    return [...this.held.get(this.top ?? '')?.keys() ?? []].some((by) => by === 'over' || SPEAKS[by] >= SPEAKS.t3Group);
+  }
+
+  /** Files it with the other work of its owner. */
+  move(group: string) {
+    this.top = group;
   }
 }
 
@@ -115,7 +150,7 @@ export class Groups {
 
   private like(text: string) {
     const [words, key] = [keyWords(text), nameKey(text)];
-    return [...this.all.values()].map((group) => ({ group, sure: Math.max(likeness(group.words, words), group.last === key ? 2 : group.first === key ? 1 : 0) }))
+    return [...this.all.values()].map((group) => ({ group, sure: Math.max(likeness(group.words, words), nameKey(group.name) === key || group.last === key ? 2 : group.first === key ? 1 : 0) }))
       .filter(({ sure }) => sure).sort((a, b) => b.sure - a.sure);
   }
 
@@ -148,6 +183,8 @@ export class Groups {
     const key = known?.key ?? foundKey(text);
     if (!known) this.keep(key, shown(text), { configured: null, firm, made, said });
     const group = this.all.get(key)!;
+    // The person's word for a client is a better name than that of an account or a team. "Fabrikam mobile" says more than that.
+    if (said && !group.said && !group.made && keyWords(text).join('').length <= group.words.join('').length) Object.assign(group, { name: shown(text), short: shown(text) });
     group.firm ||= firm;
     group.made ||= made;
     group.said ||= said;

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { withReading } from '../../asks/on-card.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, ORIGINAL_WORKSPACES, STARTING_WORKSPACES } from '../../config.js';
 import type { ContextService } from '../../contexts/service.js';
 import type { Store } from '../../db.js';
@@ -6,6 +7,7 @@ import { personTimeZone } from '../../person-time.js';
 import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
+import type { SourceIssue } from '../sources.js';
 import { projectPlace, type WorkFacts } from './facts.js';
 import { moreOfCard, needOfCard, notBefore, type ThreadNeed } from './needs.js';
 import { unasked } from './seen.js';
@@ -46,7 +48,11 @@ interface Dependencies {
   config: RuntimeConfig;
   store: Pick<Store, 'listTrackerItems' | 'listDueCards'>;
   contexts: Pick<ContextService, 'placeWorkstreams'>;
-  tools: { held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[] };
+  tools: {
+    held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[];
+    /** Every task of each of these places that is known whole, however it ended. A list stays the same one until something in it changes. */
+    whole: (places: Iterable<string>) => ReadonlyMap<string, readonly SourceIssue[]>;
+  };
   machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'threadNow' | 'openAsks' | 'putOffAsks'>;
 }
 
@@ -73,6 +79,8 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
   const zone = () => personTimeZone() ?? undefined;
   const from = ({ environmentId, threadId, card }: ThreadAsk): ThreadNeed =>
     ({ ref: `${environmentId}:${threadId}`, groupId: card.groupId ?? null, need: needOfCard(card, Date.now(), zone()) });
+  /** As the Inbox shows it, in the words of a plan that read it and with all that this one found. */
+  const shown = (one: ThreadAsk): ThreadAsk => ({ ...one, card: withReading(one.card) });
   /** The machines that went away after they sent their threads. */
   const lost = () => new Set(machines.threadLists().filter(({ state, arrived }) => arrived && (state === 'offline' || state === 'signed_out')).map(({ environmentId }) => environmentId));
   return {
@@ -115,8 +123,8 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && tools.held().configured.every((tool) => asked.has(tool));
     },
     isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
-    asks: () => machines.openAsks().map((one) => ({ card: one.card.id, ...from(one), more: moreOfCard(one.card, Date.now(), zone()) })),
-    asksPutOff: () => machines.putOffAsks().flatMap((one) => {
+    asks: () => machines.openAsks().map(shown).map((one) => ({ card: one.card.id, ...from(one), more: moreOfCard(one.card, Date.now(), zone()) })),
+    asksPutOff: () => machines.putOffAsks().map(shown).flatMap((one) => {
       const until = Date.parse(one.card.snoozedUntil ?? '');
       const { need, ...ask } = from(one);
       return until ? [{ ...ask, need: notBefore(need, until, zone()) }] : [];

@@ -14,7 +14,7 @@ import {
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, onlyRests, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary, isQuoteOf } from '../services/reply-context.js';
 import { askOfReply } from '../t3-host/reply-ids.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
@@ -35,6 +35,7 @@ import {
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
+import { inOrder } from '../t3-host/conversation.js';
 import { asCut, beforeCut, CUT_MARK, isCut } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
@@ -194,7 +195,7 @@ const plainDefault = (rawDef: string) => rawDef.replace(/[*_`"\u201c\u201d]/g, '
 /** Whether the agent does something by this default. By "none", "-", "wait" and "none, because main is red" nothing happens. In doubt it does. */
 function namesStep(rawDef: string): boolean {
   const line = plainDefault(rawDef);
-  return /[\p{L}\p{N}]/u.test(line) && (Boolean(proposedDefaultAction(line)) || !ownDefault({ defaultAction: '', defaultNote: line })?.rests);
+  return /[\p{L}\p{N}]/u.test(line) && (Boolean(proposedDefaultAction(line)) || !onlyRests(line));
 }
 
 function extractBodyNumberedDecisions(
@@ -2401,7 +2402,7 @@ export function parseClosingBlock(
   const pairs = readClosingPairs(rows, inPassing);
   const numbers = pairs.flatMap((pair) => pair.points.map((point) => point.number));
   const hadExplicitAskLine = numbers.length > 0;
-  const keepsNumbers = pairs.filter((pair) => pair.points.length).length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
+  const keepsNumbers = pairs.filter((pair) => pair.points.length).length === 1 && !numbers.includes(null);
 
   const items: NeedsOperatorItem[] = [];
   /** Whether it asks for more than "nothing new". An agent that waits has that as its question too, since what it asked before may be closed by now. */
@@ -2453,6 +2454,8 @@ export function parseClosingBlock(
     if (at >= 0) readClosingPairs(['Needs operator:', ...pair.rest.slice(at)].map((line) => ({ depth: 0, text: line })), inPassing).forEach(addPair);
   };
   pairs.forEach(addPair);
+  // The agent knows no other number than its own, so two questions with the same one keep it, and an answer names them by their words.
+  for (const item of items) if (items.some((other) => other !== item && other.itemNumber === item.itemNumber)) item.sharesNumber = true;
   if (items.length && above.some(Boolean)) items[0].beside = [...above, items[0].beside].filter(Boolean).join('\n\n');
   // That far up the word can also be a heading, so it counts only with several questions below it.
   if (items.length < 2 && lines.slice(stateIdx).join('\n').length > CLOSING_CHARS) return null;
@@ -3770,10 +3773,18 @@ interface RawRunMetaRow {
   queue_position: number | string | null;
   queue_held: number | boolean | null;
 }
+interface RawHeldRunRefRow {
+  run_id: string;
+  user_message_id: string | null;
+  run_begun: string | null;
+}
 const RUN_COLUMNS = [
   'run_id', 'thread_id', 'status', 'requested_at', 'completed_at', 'provider', 'user_message_id', 'started_at', 'work_started_at',
   'payload_completed_at', 'queue_position', 'queue_held',
 ] as const satisfies readonly (keyof RawRunMetaRow)[];
+const HELD_RUN_REF_COLUMNS = [
+  'run_id', 'user_message_id', 'run_begun',
+] as const satisfies readonly (keyof RawHeldRunRefRow)[];
 
 interface RawTurnItemMetaRow {
   turn_item_id: string;
@@ -3808,6 +3819,8 @@ function neverBegan(run: { run_id: string; status: string; started_at: string | 
 
 export interface ThreadTimelineResult {
   messages: ThreadMessageItem[];
+  /** Waited user messages written before this page whose run began inside it, for display only. */
+  held?: ThreadMessageItem[];
   activeRun: ActiveRunInfo | null;
   /** T3's runs or steps could not be read, so it may not say that an agent works, or that a message was deleted. */
   partial?: boolean;
@@ -3884,26 +3897,49 @@ export async function collectActiveRunsByThread(config: RuntimeConfig): Promise<
   return { activeRunsByThread, queuedRunsByThread, runsMetadataError: null };
 }
 
+/** Run statuses whose completion time does not mean an agent started a queued message. */
+const UNSTARTED_END_STATUSES = new Set(['failed', 'interrupted', 'rolled_back', 'deleted']);
+const runBegunOf = (
+  r: Pick<RawRunMetaRow, 'status' | 'started_at' | 'work_started_at' | 'completed_at' | 'payload_completed_at'>
+): string | null =>
+  nonEmptyString(r.started_at) ??
+  nonEmptyString(r.work_started_at) ??
+  (UNSTARTED_END_STATUSES.has((r.status ?? '').trim().toLowerCase())
+    ? null
+    : nonEmptyString(r.completed_at ?? r.payload_completed_at));
+
 export async function getThreadTimelineMessagesWithMeta(
   config: RuntimeConfig,
   threadId: string,
   limit = 20,
   beforeIso?: string,
-  beforeId?: string
+  beforeId?: string,
+  opts?: { includeHeld?: boolean }
 ): Promise<ThreadTimelineResult | null> {
   if (!isValidThreadId(threadId) || (beforeId !== undefined && !isMessageId(beforeId))) return null;
   const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
+  const includeHeld = Boolean(opts?.includeHeld);
+  const originalBeforeIso = beforeIso && Number.isFinite(Date.parse(beforeIso)) ? beforeIso : undefined;
+  const originalBeforeId = originalBeforeIso ? beforeId : undefined;
   const messages: ThreadMessageItem[] = [];
+  const heldCandidates: ThreadMessageItem[] = [];
   let activeRun: ActiveRunInfo | null | undefined;
   let partial = false;
   // Filtered projection rows do not consume a place on the page. Advance by the
   // last raw row even when an entire batch consists of deleted turns.
   while (messages.length < safeLimit) {
-    const batch = await readTimelineBatch(config, threadId, safeLimit, beforeIso, beforeId);
+    const batch = await readTimelineBatch(config, threadId, safeLimit, beforeIso, beforeId, includeHeld);
     if (!batch) return null;
     if (activeRun === undefined) activeRun = batch.activeRun;
     partial ||= batch.partial;
-    messages.push(...batch.messages.slice(0, safeLimit - messages.length));
+    const take = safeLimit - messages.length;
+    messages.push(...batch.messages.slice(0, take));
+    if (includeHeld) {
+      for (const m of batch.messages.slice(take)) {
+        if (m.begunAt) heldCandidates.push(m);
+      }
+      if (batch.held?.length) heldCandidates.push(...batch.held);
+    }
     if (messages.length === safeLimit || !batch.next) break;
     const next = batch.next;
     if (!Number.isFinite(Date.parse(next.created_at)) || !next.message_id ||
@@ -3911,20 +3947,41 @@ export async function getThreadTimelineMessagesWithMeta(
     beforeIso = next.created_at;
     beforeId = next.message_id;
   }
-  return { messages: messages.reverse(), activeRun: activeRun ?? null, partial };
+  const ordered = messages.reverse();
+  if (!includeHeld || ordered.length === 0 || heldCandidates.length === 0) {
+    return { messages: ordered, activeRun: activeRun ?? null, partial };
+  }
+  const oldest = ordered[0];
+  const inPage = new Set(ordered.map((m) => m.id));
+  const upper = originalBeforeIso ? { createdAt: originalBeforeIso, id: originalBeforeId ?? '' } : null;
+  const heldById = new Map<string, ThreadMessageItem>();
+  for (const h of heldCandidates) {
+    if (inPage.has(h.id) || !h.begunAt) continue;
+    if (inOrder({ createdAt: h.createdAt, id: h.id }, oldest) >= 0) continue;
+    const begunPlace = { createdAt: h.begunAt, id: h.id };
+    if (inOrder(begunPlace, oldest) < 0) continue;
+    if (upper && (originalBeforeId ? inOrder(begunPlace, upper) >= 0 : h.begunAt >= originalBeforeIso!)) continue;
+    heldById.set(h.id, h);
+  }
+  const held = [...heldById.values()].sort(inOrder);
+  return { messages: ordered, ...(held.length ? { held } : {}), activeRun: activeRun ?? null, partial };
 }
 
 /** The threads whose runs the reader had no time for when they were read last. */
 const withoutRuns = new Set<string>();
+const HELD_BATCH_LIMIT = 250;
+const HELD_MAX_PAGES = 20;
+const HELD_MSG_CHUNK = 100;
 
 async function readTimelineBatch(
-  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string
+  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false
 ) {
   const fetchLimit = safeLimit + 16;
   const escaped = threadId.replace(/'/g, "''");
   const time = beforeIso && Number.isFinite(Date.parse(beforeIso)) ? beforeIso.replaceAll("'", "''") : null;
-  const beforeClause = !time ? '' : beforeId
-    ? `AND (created_at < '${time}' OR (created_at = '${time}' AND message_id < '${beforeId.replaceAll("'", "''")}'))`
+  const escapedBeforeId = beforeId ? beforeId.replaceAll("'", "''") : null;
+  const beforeClause = !time ? '' : escapedBeforeId
+    ? `AND (created_at < '${time}' OR (created_at = '${time}' AND message_id < '${escapedBeforeId}'))`
     : `AND created_at < '${time}'`;
   const rows = `FROM orchestration_v2_projection_messages
       WHERE thread_id = '${escaped}'
@@ -3932,11 +3989,7 @@ async function readTimelineBatch(
         ${beforeClause}
       ORDER BY created_at DESC, message_id DESC
       LIMIT ${fetchLimit}`;
-  // The runs and steps are looked up by the same rows, so all of it goes to the reader in one start.
-  const [res, runsRes, turnItemsRes, presenceRes] = await Promise.all([
-    runT3Sql<RawTimelineMsgRow>(
-      config,
-      `SELECT
+  const selectMsgColumns = `SELECT
         message_id,
         thread_id,
         json_extract(payload_json, '$.runId') AS run_id,
@@ -3958,13 +4011,31 @@ async function readTimelineBatch(
           WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
           THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
           ELSE COALESCE(json_extract(payload_json, '$.text'), '')
-        END AS text
-      ${rows}`,
-      fetchLimit, TIMELINE_COLUMNS
-    ),
-    runT3Sql<RawRunMetaRow>(
-      config,
-      `SELECT
+        END AS text`;
+  const runBegunExpr = (alias = '') => {
+    const p = alias ? `${alias}.` : '';
+    return `COALESCE(
+        NULLIF(TRIM(json_extract(${p}payload_json, '$.startedAt')), ''),
+        NULLIF(TRIM(json_extract(${p}payload_json, '$.workStartedAt')), ''),
+        CASE WHEN LOWER(COALESCE(${p}status, '')) NOT IN ('failed', 'interrupted', 'rolled_back', 'deleted')
+          THEN COALESCE(NULLIF(TRIM(${p}completed_at), ''), NULLIF(TRIM(json_extract(${p}payload_json, '$.completedAt')), ''))
+          ELSE NULL END
+      )`;
+  };
+  const runBegunSql = runBegunExpr();
+  const heldRunBegunSql = runBegunExpr('r');
+  const heldMsgIdSql = `COALESCE(NULLIF(TRIM(json_extract(r.payload_json, '$.userMessageId')), ''), hm.message_id)`;
+  const heldFromSql = `FROM orchestration_v2_projection_runs r
+          LEFT JOIN orchestration_v2_projection_messages hm
+            ON NULLIF(TRIM(json_extract(r.payload_json, '$.userMessageId')), '') IS NULL
+            AND hm.thread_id = r.thread_id
+            AND hm.role = 'user'
+            AND (hm.run_id = r.run_id OR json_extract(hm.payload_json, '$.runId') = r.run_id)`;
+  const heldRunBeforeClause = !time ? '' : escapedBeforeId
+    ? `AND (${heldRunBegunSql} < '${time}' OR (${heldRunBegunSql} = '${time}' AND ${heldMsgIdSql} < '${escapedBeforeId}'))`
+    : `AND ${heldRunBegunSql} < '${time}'`;
+  const runColNames = RUN_COLUMNS.join(', ');
+  const runSelectColumns = `
         run_id,
         thread_id,
         status,
@@ -3976,15 +4047,52 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.workStartedAt') AS work_started_at,
         json_extract(payload_json, '$.completedAt') AS payload_completed_at,
         json_extract(payload_json, '$.queuePosition') AS queue_position,
-        json_extract(payload_json, '$.queueHeld') AS queue_held
-      FROM orchestration_v2_projection_runs
-      WHERE thread_id = '${escaped}'
-        AND (completed_at IS NULL
-          OR run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
-          OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
-      ORDER BY requested_at DESC
-      LIMIT 120`,
-      120, RUN_COLUMNS
+        json_extract(payload_json, '$.queueHeld') AS queue_held`;
+  // Active runs, earliest eligible starts per row message, and newest row runs are separated inside one
+  // UNION ALL query so a deep queue or many retries never crowd out cancellations or earliest starts.
+  const [res, runsRes, turnItemsRes, presenceRes, heldRunsFirstRes] = await Promise.all([
+    runT3Sql<RawTimelineMsgRow>(
+      config,
+      `${selectMsgColumns}
+      ${rows}`,
+      fetchLimit, TIMELINE_COLUMNS
+    ),
+    runT3Sql<RawRunMetaRow>(
+      config,
+      `SELECT * FROM (
+        SELECT ${runSelectColumns}
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = '${escaped}'
+          AND completed_at IS NULL
+          AND status IN ('running', 'starting')
+        ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, requested_at DESC
+        LIMIT 10
+      )
+      UNION ALL
+      SELECT * FROM (
+        SELECT ${runColNames} FROM (
+          SELECT ${runSelectColumns},
+            ROW_NUMBER() OVER (
+              PARTITION BY json_extract(payload_json, '$.userMessageId')
+              ORDER BY ${runBegunSql} ASC, run_id ASC
+            ) AS _rn
+          FROM orchestration_v2_projection_runs
+          WHERE thread_id = '${escaped}'
+            AND json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows})
+            AND ${runBegunSql} IS NOT NULL
+        ) WHERE _rn = 1
+      )
+      UNION ALL
+      SELECT * FROM (
+        SELECT ${runSelectColumns}
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = '${escaped}'
+          AND (run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
+            OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
+        ORDER BY requested_at DESC
+        LIMIT 120
+      )`,
+      130 + fetchLimit, RUN_COLUMNS
     ),
     runT3Sql<RawTurnItemMetaRow>(
       config,
@@ -4020,11 +4128,31 @@ async function readTimelineBatch(
       LIMIT 1`,
       1, ['present']
     ),
+    includeHeld
+      ? runT3Sql<RawHeldRunRefRow>(
+          config,
+          `SELECT
+            r.run_id,
+            ${heldMsgIdSql} AS user_message_id,
+            ${heldRunBegunSql} AS run_begun
+          ${heldFromSql}
+          WHERE r.thread_id = '${escaped}'
+            AND ${heldMsgIdSql} IS NOT NULL
+            AND ${heldRunBegunSql} >= (SELECT MIN(created_at) FROM (SELECT created_at ${rows}))
+            ${heldRunBeforeClause}
+            AND ${heldMsgIdSql} NOT IN (SELECT message_id FROM (SELECT message_id ${rows}))
+          ORDER BY ${heldRunBegunSql} DESC, r.run_id DESC, ${heldMsgIdSql} DESC
+          LIMIT ${HELD_BATCH_LIMIT}`,
+          HELD_BATCH_LIMIT, HELD_RUN_REF_COLUMNS
+        )
+      : Promise.resolve(null),
   ]);
   // Without its steps a message that was taken back would show again.
   if (res.error || turnItemsRes.late || presenceRes.late) return null;
+  const runsLate = Boolean(runsRes.late);
+  const runsError = Boolean(runsRes.error);
   // Without its runs an agent at work would show at rest, so the thread is read again first.
-  if (!runsRes.late) withoutRuns.delete(threadId);
+  if (!runsLate) withoutRuns.delete(threadId);
   else if (!withoutRuns.has(threadId)) {
     withoutRuns.add(threadId);
     return null;
@@ -4032,19 +4160,26 @@ async function readTimelineBatch(
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
-  let activeRun: ActiveRunInfo | null = null;
-  if (!runsRes.error) {
-    const activeCandidates: RawRunMetaRow[] = [];
-    for (const r of runsRes.rows) {
-      if (!r || typeof r.run_id !== 'string' || typeof r.status !== 'string') continue;
-      runsByRunId.set(r.run_id, r);
-      const uMsgId = nonEmptyString(r.user_message_id);
-      if (uMsgId) {
-        const list = runsByUserMsgId.get(uMsgId) ?? [];
+  const addRun = (r: RawRunMetaRow) => {
+    if (!r || typeof r.run_id !== 'string' || typeof r.status !== 'string') return;
+    if (!runsByRunId.has(r.run_id)) runsByRunId.set(r.run_id, r);
+    const uMsgId = nonEmptyString(r.user_message_id);
+    if (uMsgId) {
+      const list = runsByUserMsgId.get(uMsgId) ?? [];
+      if (!list.some((existing) => existing.run_id === r.run_id)) {
         list.push(r);
         runsByUserMsgId.set(uMsgId, list);
       }
-      if (r.completed_at == null && (r.status === 'running' || r.status === 'starting')) {
+    }
+  };
+  let activeRun: ActiveRunInfo | null = null;
+  if (!runsError) {
+    const activeCandidates: RawRunMetaRow[] = [];
+    for (const r of runsRes.rows) {
+      if (!r || typeof r.run_id !== 'string' || typeof r.status !== 'string') continue;
+      addRun(r);
+      if (r.completed_at == null && (r.status === 'running' || r.status === 'starting') &&
+          !activeCandidates.some((c) => c.run_id === r.run_id)) {
         activeCandidates.push(r);
       }
     }
@@ -4070,23 +4205,24 @@ async function readTimelineBatch(
   }
 
   const turnItemByMsgId = new Map<string, RawTurnItemMetaRow>();
-  if (!turnItemsRes.error) {
-    for (const ti of turnItemsRes.rows) {
-      if (
-        !ti ||
-        typeof ti.turn_item_id !== 'string' ||
-        (ti.type !== 'user_message' && ti.type !== 'assistant_message')
-      ) {
-        continue;
-      }
-      const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
-      if (!turnItemByMsgId.has(msgKey)) {
-        turnItemByMsgId.set(msgKey, ti);
-      }
-      if (!turnItemByMsgId.has(ti.turn_item_id)) {
-        turnItemByMsgId.set(ti.turn_item_id, ti);
-      }
+  const addTurnItem = (ti: RawTurnItemMetaRow) => {
+    if (
+      !ti ||
+      typeof ti.turn_item_id !== 'string' ||
+      (ti.type !== 'user_message' && ti.type !== 'assistant_message')
+    ) {
+      return;
     }
+    const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
+    if (!turnItemByMsgId.has(msgKey)) {
+      turnItemByMsgId.set(msgKey, ti);
+    }
+    if (!turnItemByMsgId.has(ti.turn_item_id)) {
+      turnItemByMsgId.set(ti.turn_item_id, ti);
+    }
+  };
+  if (!turnItemsRes.error) {
+    for (const ti of turnItemsRes.rows) addTurnItem(ti);
   }
 
   const threadUsesTurnItems =
@@ -4114,8 +4250,9 @@ async function readTimelineBatch(
     return null;
   };
 
-  const kept: ThreadMessageItem[] = [];
-  for (const m of res.rows) {
+  const buildItem = (m: RawTimelineMsgRow, withBegun: boolean): ThreadMessageItem | null => {
+    const text = (m.text ?? '').trim();
+    if (!text) return null;
     const role: ThreadMessageItem['role'] =
       m.role === 'user' || m.role === 'assistant' ? m.role : 'system';
     const ti = turnItemByMsgId.get(m.message_id);
@@ -4126,8 +4263,8 @@ async function readTimelineBatch(
     const tiStartedAt = nonEmptyString(ti?.started_at) ?? nonEmptyString(ti?.completed_at);
 
     // Exclude rolled-back runs, deleted/cancelled retained turn items, and cancelled unstarted queued messages.
-    if (run && runStatus === 'rolled_back') continue;
-    if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
+    if (run && runStatus === 'rolled_back') return null;
+    if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) return null;
     if (
       role === 'user' &&
       run &&
@@ -4135,7 +4272,7 @@ async function readTimelineBatch(
       runStartedAt === null &&
       tiStartedAt === null
     ) {
-      continue;
+      return null;
     }
 
     const deliveryState: UserMessageDeliveryState | undefined =
@@ -4182,34 +4319,212 @@ async function readTimelineBatch(
           (runStatus === 'starting' || runStatus === 'preparing');
         const isInternalAgentMsg = m.created_by === 'agent';
         if (deliveryState !== 'queued' && !isStartingUnprojected && !isInternalAgentMsg) {
-          continue;
+          return null;
         }
       } else if (role === 'assistant') {
         if (!Boolean(m.is_streaming)) {
-          continue;
+          return null;
         }
       }
     }
 
-    kept.push({
+    let begunAt: string | undefined;
+    if (withBegun && !runsError && role === 'user' && deliveryState !== 'queued') {
+      const ownBegun = (runsByUserMsgId.get(m.message_id) ?? [])
+        .flatMap((r) => runBegunOf(r) ?? [])
+        .sort()[0] ?? null;
+      const fallbackBegun = run && runStatus !== 'queued' ? runBegunOf(run) : null;
+      const begun = ownBegun ?? fallbackBegun;
+      if (begun && begun > m.created_at) begunAt = begun;
+    }
+
+    return {
       id: m.message_id,
       runId: m.run_id,
       role,
       createdBy: m.created_by,
       ...(m.created_by === 'user' && (m.is_by_program || isScheduledPrompt(m.message_id)) ? { byProgram: true as const } : {}),
       createdAt: m.created_at,
+      ...(begunAt ? { begunAt } : {}),
       ...(role === 'assistant' && m.msg_updated_at ? { finishedAt: m.msg_updated_at } : {}),
-      text: (m.text ?? '').trim(),
+      text,
       truncated: Boolean(m.is_truncated),
       ...(deliveryState ? { deliveryState } : {}),
-    });
-    if (kept.length >= safeLimit) break;
+    };
+  };
+
+  const kept: ThreadMessageItem[] = [];
+  for (const m of res.rows) {
+    const item = buildItem(m, includeHeld);
+    if (!item) continue;
+    kept.push(item);
+    if (!includeHeld && kept.length >= safeLimit) break;
+  }
+
+  let held: ThreadMessageItem[] | undefined;
+  let heldPartial = Boolean(heldRunsFirstRes?.error);
+  if (includeHeld && !runsError && heldRunsFirstRes && !heldRunsFirstRes.error && heldRunsFirstRes.rows.length > 0 && res.rows.length > 0) {
+    const inRowsIds = new Set(res.rows.map((r) => r.message_id));
+    const allHeldRuns: RawHeldRunRefRow[] = [...heldRunsFirstRes.rows];
+    let pageRows = heldRunsFirstRes.rows;
+    const minWrittenAt = res.rows.at(-1)?.created_at;
+    let pages = 1;
+    // Page through every matching run by (run_begun, run_id) so a large burst of waited notes is never silently clipped.
+    while (pageRows.length === HELD_BATCH_LIMIT && pages < HELD_MAX_PAGES) {
+      const last = pageRows.at(-1);
+      const lastBegun = nonEmptyString(last?.run_begun);
+      const lastRunId = nonEmptyString(last?.run_id);
+      const lastMsgId = nonEmptyString(last?.user_message_id);
+      if (!minWrittenAt || !lastBegun || !lastRunId || !lastMsgId) {
+        heldPartial = true;
+        break;
+      }
+      const nextRes = await runT3Sql<RawHeldRunRefRow>(
+        config,
+        `SELECT
+          r.run_id,
+          ${heldMsgIdSql} AS user_message_id,
+          ${heldRunBegunSql} AS run_begun
+        ${heldFromSql}
+        WHERE r.thread_id = '${escaped}'
+          AND ${heldMsgIdSql} IS NOT NULL
+          AND ${heldRunBegunSql} >= '${minWrittenAt.replaceAll("'", "''")}'
+          ${heldRunBeforeClause}
+          AND (${heldRunBegunSql} < '${lastBegun.replaceAll("'", "''")}'
+            OR (${heldRunBegunSql} = '${lastBegun.replaceAll("'", "''")}' AND (r.run_id < '${lastRunId.replaceAll("'", "''")}'
+              OR (r.run_id = '${lastRunId.replaceAll("'", "''")}' AND ${heldMsgIdSql} < '${lastMsgId.replaceAll("'", "''")}'))))
+        ORDER BY ${heldRunBegunSql} DESC, r.run_id DESC, ${heldMsgIdSql} DESC
+        LIMIT ${HELD_BATCH_LIMIT}`,
+        HELD_BATCH_LIMIT, HELD_RUN_REF_COLUMNS
+      );
+      if (nextRes.error) {
+        heldPartial = true;
+        break;
+      }
+      allHeldRuns.push(...nextRes.rows);
+      pageRows = nextRes.rows;
+      pages++;
+    }
+    if (pageRows.length === HELD_BATCH_LIMIT) heldPartial = true;
+
+    const heldMsgIds = [...new Set(
+      allHeldRuns.map((r) => nonEmptyString(r.user_message_id)).filter((id): id is string => typeof id === 'string' && !inRowsIds.has(id))
+    )];
+    held = [];
+    for (let offset = 0; offset < heldMsgIds.length; offset += HELD_MSG_CHUNK) {
+      const chunk = heldMsgIds.slice(offset, offset + HELD_MSG_CHUNK);
+      const chunkIdsSql = chunk.map((id) => `'${id.replaceAll("'", "''")}'`).join(', ');
+      const chunkMetaCap = chunk.length * 4;
+      const [chunkMsgsRes, chunkRunsRes, chunkTurnItemsRes] = await Promise.all([
+        runT3Sql<RawTimelineMsgRow>(
+          config,
+          `${selectMsgColumns}
+          FROM orchestration_v2_projection_messages
+          WHERE thread_id = '${escaped}'
+            AND role = 'user'
+            AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
+            ${beforeClause}
+            AND message_id IN (${chunkIdsSql})
+          ORDER BY created_at DESC, message_id DESC
+          LIMIT ${chunk.length}`,
+          chunk.length, TIMELINE_COLUMNS
+        ),
+        runT3Sql<RawRunMetaRow>(
+          config,
+          `SELECT * FROM (
+            SELECT ${runColNames} FROM (
+              SELECT ${runSelectColumns},
+                ROW_NUMBER() OVER (
+                  PARTITION BY json_extract(payload_json, '$.userMessageId')
+                  ORDER BY ${runBegunSql} ASC, run_id ASC
+                ) AS _rn
+              FROM orchestration_v2_projection_runs
+              WHERE thread_id = '${escaped}'
+                AND json_extract(payload_json, '$.userMessageId') IN (${chunkIdsSql})
+                AND ${runBegunSql} IS NOT NULL
+            ) WHERE _rn = 1
+          )
+          UNION ALL
+          SELECT * FROM (
+            SELECT ${runSelectColumns}
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id = '${escaped}'
+              AND json_extract(payload_json, '$.userMessageId') IN (${chunkIdsSql})
+            ORDER BY requested_at DESC
+            LIMIT ${chunkMetaCap}
+          )`,
+          chunk.length + chunkMetaCap, RUN_COLUMNS
+        ),
+        threadUsesTurnItems
+          ? runT3Sql<RawTurnItemMetaRow>(
+              config,
+              `SELECT
+                turn_item_id,
+                thread_id,
+                type,
+                status,
+                updated_at,
+                json_extract(payload_json, '$.runId') AS run_id,
+                json_extract(payload_json, '$.turnId') AS turn_id,
+                json_extract(payload_json, '$.messageId') AS message_id,
+                json_extract(payload_json, '$.inputIntent') AS input_intent,
+                json_extract(payload_json, '$.startedAt') AS started_at,
+                json_extract(payload_json, '$.completedAt') AS completed_at,
+                json_extract(payload_json, '$.queuePosition') AS queue_position,
+                json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+                json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+              FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = '${escaped}'
+                AND type = 'user_message'
+                AND (json_extract(payload_json, '$.messageId') IN (${chunkIdsSql})
+                  OR turn_item_id IN (${chunkIdsSql}))
+              LIMIT ${chunkMetaCap}`,
+              chunkMetaCap, STEP_COLUMNS
+            )
+          : Promise.resolve(null),
+      ]);
+      if (chunkMsgsRes.error || chunkRunsRes.error || (threadUsesTurnItems && chunkTurnItemsRes?.error)) {
+        heldPartial = true;
+        continue;
+      }
+      for (const r of chunkRunsRes.rows) addRun(r);
+      if (chunkTurnItemsRes) {
+        for (const ti of chunkTurnItemsRes.rows) addTurnItem(ti);
+      }
+      const missingRunIds = [...new Set(
+        chunkMsgsRes.rows
+          .map((m) => nonEmptyString(m.run_id))
+          .filter((id): id is string => typeof id === 'string' && !runsByRunId.has(id))
+      )];
+      if (missingRunIds.length) {
+        const missingSql = missingRunIds.map((id) => `'${id.replaceAll("'", "''")}'`).join(', ');
+        const extraRunsRes = await runT3Sql<RawRunMetaRow>(
+          config,
+          `SELECT ${runSelectColumns}
+          FROM orchestration_v2_projection_runs
+          WHERE thread_id = '${escaped}'
+            AND run_id IN (${missingSql})
+          LIMIT ${missingRunIds.length}`,
+          missingRunIds.length, RUN_COLUMNS
+        );
+        if (extraRunsRes.error) {
+          heldPartial = true;
+          continue;
+        }
+        for (const r of extraRunsRes.rows) addRun(r);
+      }
+      for (const m of chunkMsgsRes.rows) {
+        const item = buildItem(m, true);
+        if (item?.begunAt) held.push(item);
+      }
+    }
   }
 
   return {
     messages: kept,
+    ...(held?.length ? { held } : {}),
     activeRun,
-    partial: Boolean(runsRes.error || turnItemsRes.error || presenceRes.error),
+    partial: Boolean(runsError || turnItemsRes.error || presenceRes.error || heldPartial),
     next: res.rows.length === fetchLimit ? res.rows.at(-1) : undefined,
   };
 }
@@ -4329,6 +4644,40 @@ export async function findInactiveThreadIds(
     }
   }
   return { nonUser, agents, settled, settledAt };
+}
+
+/**
+ * Checks which of `threadIds` have `deleted_at IS NOT NULL` (`deleted`) or are absent from
+ * `orchestration_v2_projection_threads` (`missing`). `complete` is false on read error or timeout.
+ */
+export async function findDeletedThreadIds(
+  config: RuntimeConfig,
+  threadIds: readonly string[]
+): Promise<{ deleted: Set<string>; missing: Set<string>; complete: boolean }> {
+  const deleted = new Set<string>();
+  const missing = new Set<string>();
+  let complete = true;
+  const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id)).sort();
+  for (let i = 0; i < validIds.length; i += 50) {
+    const chunk = validIds.slice(i, i + 50);
+    const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const res = await withT3KeptReads(null, () =>
+      runT3Sql<{ thread_id: string; deleted_at: string | null }>(
+        config,
+        `SELECT thread_id, deleted_at FROM orchestration_v2_projection_threads WHERE thread_id IN (${idList})`
+      )
+    );
+    if (res.late || res.error) {
+      complete = false;
+      break;
+    }
+    const present = new Map(res.rows.map((r) => [r.thread_id, r.deleted_at]));
+    for (const id of chunk) {
+      if (!present.has(id)) missing.add(id);
+      else if (present.get(id) != null) deleted.add(id);
+    }
+  }
+  return { deleted, missing, complete };
 }
 
 export interface LatestHumanMessageInfo {
@@ -4524,6 +4873,9 @@ export interface LocallyClosedCardMeta {
   askMessageId?: string | null;
   resolvedAt: string | null;
   resolutionNote: string | null;
+  isPruned?: boolean;
+  isReport?: boolean;
+  bodyHash?: string;
 }
 
 export interface CollectFromT3Options {
@@ -4532,6 +4884,12 @@ export interface CollectFromT3Options {
   locallyClosedAskKeys?: ReadonlySet<string>;
   /** Optional metadata for locally-closed cards so fresh re-asked episodes still reopen cleanly. */
   locallyClosedCardsByFingerprint?: ReadonlyMap<string, LocallyClosedCardMeta>;
+  /** Loads pruned closed-card marks and metadata strictly for the threads scanned on this pass. */
+  prunedClosedForThreads?: (threadIds: readonly string[]) => {
+    locallyClosedAskKeys: ReadonlySet<string>;
+    locallyClosedCardsByFingerprint: ReadonlyMap<string, LocallyClosedCardMeta>;
+    cardMarksByThread: ReadonlyMap<string, readonly CardMark[]>;
+  };
   /** Whether a draft is already dealt with in Comms, so that it opens no closed card again. */
   isDraftClosed?: (draftId: unknown) => boolean;
   /** The rules of the person that are active. A question that one hides does not count for the row of its thread. */
@@ -8620,6 +8978,7 @@ async function readT3History(
   }
   const draftsUnread = await readLongDrafts(config, [...msgsByThread.values()].flat());
   if (draftsUnread) coverage.draftsUnread = draftsUnread;
+  const prunedClosed = options?.prunedClosedForThreads?.(activeThreads.map((th) => th.thread_id));
 
   const readThread = async (th: RawThreadRow, threadMsgs: RawCollectedMsgRow[]): Promise<void> => {
     let payload: Record<string, unknown> = {};
@@ -8683,9 +9042,14 @@ async function readT3History(
     const openAgain = new Set(apart.flatMap(({ reach, message_id: id }) => (reach === 'never' ? options?.answers?.gone(th.thread_id, id) ?? [] : [])));
     options?.answers?.reached(th.thread_id, [...threadMsgs, ...apart].flatMap(({ role, reach, message_id: id }) => (role === 'user' && reach !== 'never' ? [id] : [])));
     const nameDrafts = draftNames(th.thread_id, options?.storedDrafts);
+    const liveMarks = options?.cardMarksByThread?.get(th.thread_id) ?? [];
+    const prunedMarks = prunedClosed?.cardMarksByThread.get(th.thread_id) ?? [];
+    const combinedMarks = prunedMarks.length ? [...liveMarks, ...prunedMarks] : liveMarks;
     const reading = {
       doneRuleFrom,
-      cardMarks: options?.cardMarksByThread?.get(th.thread_id)?.filter(({ open, askMessageId }) => open || !openAgain.has(askMessageId ?? '')),
+      cardMarks: combinedMarks.length
+        ? combinedMarks.filter(({ open, askMessageId }) => open || !openAgain.has(askMessageId ?? ''))
+        : undefined,
       laterCards: options?.laterCardsByThread?.get(th.thread_id),
       metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
       answers: options?.answers,
@@ -8785,7 +9149,7 @@ async function readT3History(
           openPrCount: openPrs.length,
           pullRequests: tracked,
           ...draftFacts(askMsg.message_id, ask.drafts, nameDrafts),
-          ...(entry.read?.answered && { answeredDecisions: entry.read.answered }),
+          ...(entry.read?.answered && { answeredDecisions: entry.read.answered, ...(entry.read.askReading && { askReading: entry.read.askReading }) }),
           ...(entry.read?.closed && { closedByWords: entry.read.closed }),
         },
       });
@@ -8815,12 +9179,25 @@ async function readT3History(
     // unless a fresher re-asked episode should reopen a done card).
     const filedAs = new Map(openCandidates.map((card) => [card, options?.filedAs?.(card) ?? card.fingerprint]));
     const isLocallyClosedCandidate = (card: (typeof openCandidates)[number]): boolean => {
-      const meta = options?.locallyClosedCardsByFingerprint?.get(filedAs.get(card)!);
+      const key = filedAs.get(card)!;
+      const meta = options?.locallyClosedCardsByFingerprint?.get(key) ?? prunedClosed?.locallyClosedCardsByFingerprint.get(key);
       if (meta) {
-        if (meta.status === 'hidden' || meta.status === 'snoozed') return true;
-        if (meta.resolutionNote === 'settled_in_t3') return false;
         const inputAskMs = Date.parse(card.askCreatedAt);
         const existingAskMs = Date.parse(meta.askCreatedAt);
+        const sameAskMessage = card.askMessageId === (meta.askMessageId ?? null);
+        const sameBody = !meta.bodyHash || crypto.createHash('sha256').update(card.body).digest('hex') === meta.bodyHash;
+        const hasNewPendingDraft =
+          Boolean(card.metadata.draftId) &&
+          draftIdsOf(card.metadata).some((id) => !options?.isDraftClosed?.(id)) &&
+          Boolean(card.askMessageId) &&
+          ((!sameAskMessage && Number.isFinite(inputAskMs) && Number.isFinite(existingAskMs) && inputAskMs > existingAskMs) ||
+            (sameAskMessage && !sameBody));
+        if (meta.isPruned) {
+          if (meta.isReport && (!sameAskMessage || !sameBody)) return false;
+          if (hasNewPendingDraft) return false;
+        }
+        if (meta.status === 'hidden' || meta.status === 'snoozed') return true;
+        if (meta.resolutionNote === 'settled_in_t3') return false;
         const resolvedMs = meta.resolvedAt ? Date.parse(meta.resolvedAt) : NaN;
         // The same rule as in `upsertCard`: a later draft that still waits is an ask of its own.
         const isFreshEpisode =
@@ -8835,7 +9212,7 @@ async function readT3History(
               (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
         return !isFreshEpisode;
       }
-      return Boolean(options?.locallyClosedAskKeys?.has(filedAs.get(card)!));
+      return Boolean(options?.locallyClosedAskKeys?.has(key) || prunedClosed?.locallyClosedAskKeys.has(key));
     };
 
     const activeOpenCandidates = openCandidates.filter((card) => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { plainWords } from '@dusk/shared/markdown';
 import { buildThreads, threadToOpen, type PeopleDirectory } from '@/lib/comms-people';
-import { aboutLine, factWords, fullMoment, momentWords, onChannel, plainLine, plannedWords, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
+import { aboutLine, excerptOf, factWords, fullMoment, momentWords, onChannel, plainLine, plannedWords, readWords, shortAge, shortName, sinceWords, standingOf, whenWords, type StandingContext } from '@/lib/comms-words';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, closedMeanwhile, DAY, directoryOf, draft, HOUR, NOW } from './comms-builders';
 
@@ -159,6 +160,8 @@ describe('a message in one line', () => {
       .toEqual(['Photo: The back door', 'Voice note', 'Lina Berg: Document: The plan', 'Lina Berg: Photo']);
     expect(['Two things: [first] this', 'See [Photo] below', 'Who has the keys?'].map(plainLine))
       .toEqual(['Two things: [first] this', 'See [Photo] below', 'Who has the keys?']);
+    expect(plainLine(plainWords('[Photo] **The back door** in `shop`'))).toBe('Photo: The back door in shop');
+    expect(excerptOf('Hi Dana, here is **the new price list** in `prices.csv`.')).toBe('Hi Dana, here is the new price list in prices.csv.');
   });
 });
 

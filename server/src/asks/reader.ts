@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { AskRead, InboxCard } from '@dusk/shared/types';
+import { ASK_READ_WAIT_MS, type AskRead, type InboxCard, type NeedsOperatorItem } from '@dusk/shared/types';
+import { hashDecisionItem } from '@dusk/shared/decisions';
+import { draftIdsOf } from '@dusk/shared/drafts';
 import { itemsOf } from '../answers/question.js';
 import type { AnswerReader } from '../answers/reader.js';
-import type { Store } from '../db.js';
+import { BACK_AT, type Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
-import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
-import { askQuestion, givesAccess, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
-import { readAnswer, type ReadAsk } from './reading.js';
+import { allItems, asksOf } from './laid.js';
+import { lay } from './on-card.js';
+import { outcomeOf, type CardOutcome } from './outcome.js';
+import { askQuestion, givesAccess, MOST, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
+import { readAnswer, readParts, type ReadAsk } from './reading.js';
 import type { AskReadings, ReadingNote } from './readings.js';
 import { short } from './words.js';
 
@@ -42,7 +46,7 @@ export interface AskReaderDeps {
   /** Whether this message of the person is the answer to another ask. It settles nothing of this card, and gives it no day. */
   isForOther: (card: InboxCard, messageId: string) => boolean;
   /** What the reader of the person's answers knows. A message that it has read for a card did all it does there. */
-  answers: Pick<AnswerReader, 'hasRead' | 'isPutOff' | 'keptBy' | 'tookBack'>;
+  answers: Pick<AnswerReader, 'hasRead' | 'isPutOff' | 'keptBy' | 'readFor' | 'tookBack'>;
   /** The first reading of a card is over, or the card has changed. `closed`: it is done. */
   changed: (card: InboxCard, closed: boolean) => void;
   /** Tests make these short. */
@@ -72,16 +76,21 @@ const nameOf = ({ threadId, askMessageId }: AskCard) => `${threadId}\n${askMessa
  * Whether the message behind a card can be read. A question of T3 itself has a form of its own, a draft of a message to somebody
  * has the button that says it went out, and a run that failed without a word to the person asks nothing.
  */
+const hasOwnDraft = (card: InboxCard): boolean =>
+  card.kind === 'outbound_draft' && (draftIdsOf(card.metadata).length > 0 || Boolean(card.metadata.draftBody));
+
 const isReadable = (card: InboxCard): card is AskCard => Boolean(card.threadId && card.askMessageId) && card.status === 'open' &&
-  card.kind !== 'outbound_draft' && !card.metadata.t3RuntimeRequest && (card.kind !== 'failed_run' || card.items.length > 0);
+  !hasOwnDraft(card) && !card.metadata.t3RuntimeRequest && (card.kind !== 'failed_run' || card.items.length > 0);
 
 const known = new WeakMap<InboxCard, string>();
-/** Names the asks of a card together with the words of the question. */
+/** Names the asks that the rules found on a card, together with the words of the question. */
 function asksIn(card: InboxCard): string {
-  const name = known.get(card) ?? createHash('sha1').update([QUESTION_VERSION, ...itemsOf(card).map(({ mark }) => mark)].join('\n')).digest('hex').slice(0, 16);
+  const name = known.get(card) ?? createHash('sha1').update([QUESTION_VERSION, ...marksOf(asksOf(card))].join('\n')).digest('hex').slice(0, 16);
   known.set(card, name);
   return name;
 }
+
+const marksOf = (asks: readonly NeedsOperatorItem[]) => asks.map((item) => hashDecisionItem(item));
 
 /** What `metadata.askRead` holds of the ask that a card shows. */
 const readOf = ({ metadata, askMessageId }: InboxCard): AskRead | undefined => {
@@ -102,6 +111,8 @@ export class AskReader {
   private readonly again = new Map<string, { at: number; times: number }>();
   /** Since when an alert waits for the reading of its card, and what lets it go when that takes too long. */
   private readonly awaited = new Map<string, { since: number; timer: NodeJS.Timeout }>();
+  /** Since when the buttons of a card wait for its first reading, or 0 for one whose buttons do not. */
+  private readonly since = new Map<string, number>();
   /** With which cards of its thread the reading of a card was looked at last. A newer one can hold what this one still waits for. */
   private readonly beside = new Map<string, string>();
   /** When a plan was asked about each thread in the last hour. */
@@ -113,6 +124,8 @@ export class AskReader {
 
   constructor(private readonly deps: AskReaderDeps) {
     this.readings = deps.store.asksRead;
+    // The person can have looked at these before.
+    for (const card of deps.store.listCards('open')) if (isReadable(card)) this.since.set(nameOf(card), 0);
   }
 
   close(): void {
@@ -139,8 +152,8 @@ export class AskReader {
     const { store } = this.deps;
     store.transaction(() => {
       this.readings.clear();
-      for (const { id, metadata: { askRead, ...metadata } } of [...store.listCards('open'), ...store.listCards('snoozed')]) {
-        if (askRead) store.updateCardMetadata(id, metadata);
+      for (const { id, metadata: { askRead, askReading, ...metadata } } of [...store.listCards('open'), ...store.listCards('snoozed')]) {
+        if (askRead || askReading) store.updateCardMetadata(id, metadata);
       }
     });
   }
@@ -176,19 +189,39 @@ export class AskReader {
     return wait > 0;
   }
 
-  /** Returns whether an alert waited. */
+  /**
+   * Since when the buttons of a card wait for its first reading, if they do. That is at most `ASK_READ_WAIT_MS` after the card
+   * came, and never for one that lay there when the server started, or that is back from later.
+   */
+  waitsSince(card: InboxCard): string | undefined {
+    if (!isReadable(card) || card.kind === 'auth_grant' || readOf(card) || card.metadata[BACK_AT]) return undefined;
+    const name = nameOf(card);
+    const since = this.since.get(name) ?? Date.now();
+    this.since.set(name, since);
+    const isOver = Date.now() - since >= ASK_READ_WAIT_MS || !this.canRead || this.again.has(name) ||
+      this.readings.get(card.threadId, card.askMessageId)?.asks === asksIn(card) || !this.deps.mayRead()(card);
+    return isOver ? undefined : new Date(since).toISOString();
+  }
+
+  /** Returns whether an alert waited, or a page. */
   private letGo(name: string): boolean {
     clearTimeout(this.awaited.get(name)?.timer);
-    return this.awaited.delete(name);
+    const isPageWaiting = Date.now() - (this.since.get(name) ?? 0) < ASK_READ_WAIT_MS;
+    this.since.set(name, 0);
+    return this.awaited.delete(name) || isPageWaiting;
   }
 
   private look(): void {
     if (this.stop.signal.aborted || !this.canRead) return;
-    const cards = this.deps.store.listCards('open').filter(isReadable).filter(this.deps.mayRead());
+    const open = this.deps.store.listCards('open').filter(isReadable);
+    const cards = open.filter(this.deps.mayRead());
     const activity = this.deps.activity(new Set(cards.map(({ threadId }) => threadId)));
     const names = new Set(cards.map(nameOf));
-    for (const map of [this.again, this.beside]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
     for (const name of this.awaited.keys()) if (!names.has(name)) this.letGo(name);
+    for (const map of [this.again, this.beside]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
+    // Those that no plan may read stay in it, since they lie there already when one may.
+    const shown = new Set(open.map(nameOf));
+    for (const name of this.since.keys()) if (!shown.has(name)) this.since.delete(name);
     const byThread = new Map<string, string>();
     for (const { id, threadId } of cards) byThread.set(threadId, `${byThread.get(threadId) ?? ''}${id}\n`);
     for (const [threadId, times] of this.askedAt) if (Date.now() - times.at(-1)! > 60 * MINUTE_MS) this.askedAt.delete(threadId);
@@ -236,7 +269,7 @@ export class AskReader {
     const times = this.again.get(name)?.times ?? 0;
     if (ended === 'done') this.again.delete(name);
     else this.again.set(name, { at: Date.now() + MINUTE_MS * (ended === 'soon' ? 1 : AGAIN_AFTER[Math.min(times, AGAIN_AFTER.length - 1)]), times: ended === 'soon' ? times : times + 1 });
-    // The alert that waited goes out now, whether anybody could read the card or not.
+    // The alert that waited goes out now, whether anybody could read the card or not, and the buttons show.
     if (this.letGo(name) && isFirst) this.deps.changed(card, false);
   }
 
@@ -274,8 +307,17 @@ export class AskReader {
         return 'done';
       }
     }
-    // The days that a plan read before are none that the rules know.
-    const found = asksOf({ ...card, items: this.deps.store.filedItems(id) });
+    // The days that a plan read before are none that the rules know. What only a plan found goes along by its words, since the next reading
+    // may say it is none. On a card without a list it is that card's own ask, or parts of it, and these keep what the rules know of that.
+    const filed = asksOf({ ...card, ...this.deps.store.asFiled(id) });
+    const [own] = card.items.length ? [] : filed;
+    const more = allItems(card).slice(card.items.length).map(({ ask, mark, defaultAction, hasDefault, reversible, deadlinePkt, deadlineAt }): NeedsOperatorItem => (
+      own && mark === hashDecisionItem(own) ? { ...own, deadlinePkt, deadlineAt }
+        : { ask, mark, deadlinePkt, deadlineAt, ...(own?.hasDefault && hasDefault ? { defaultAction, hasDefault, reversible } : { defaultAction: '', reversible: false }) }));
+    const all = own && more.length ? more : [...filed, ...more];
+    const found = all.length > MOST.guesses ? filed : all;
+    // While the person did nothing with any of them.
+    const isInParts = own && found === more && more.every(({ mark }) => mark) && !Object.keys(extractDecisionProgress(card).revisions).length;
     const isAccess = givesAccess(card);
     const question = askQuestion(thread.messages, askMessageId, found, { isAccess });
     if (!question) return 'later';
@@ -285,8 +327,8 @@ export class AskReader {
     if (this.stop.signal.aborted || ('none' in answer && answer.none === 'stopped')) return 'soon';
     if ('none' in answer && answer.none !== 'unusable') return 'later';
     if (!this.isWanted(card)) return 'soon';
-    const reading = 'data' in answer ? readAnswer(answer.data, question, found) : null;
-    const read = reading && 'items' in reading ? (isAccess ? withoutPersonsWords(reading, question) : reading) : null;
+    const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, found, own) : readAnswer(answer.data, question, found);
+    const read = reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
     const by = 'data' in answer ? answer.by : '';
     // What the agent writes now is read once it stops, also when T3 then names no later time.
     this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read);
@@ -298,11 +340,16 @@ export class AskReader {
   // ---- What it does to the card ----
 
   /** Returns whether it closed the card. `settles`: whether what is settled closes it or folds an item, and not only the days change. */
-  private write({ id }: AskCard, reading: ReadAsk, { by, readAt }: Pick<ReadingNote, 'by' | 'readAt'>, settles = true): boolean {
+  private write({ id }: AskCard, whole: ReadAsk, { by, readAt }: Pick<ReadingNote, 'by' | 'readAt'>, settles = true): boolean {
     const { store } = this.deps;
-    const card = store.getCardById(id);
-    if (!card || !isReadable(card)) return false;
+    const filed = store.getCardById(id);
+    if (!filed || !isReadable(filed)) return false;
     const { answers, isForOther } = this.deps;
+    // With the times that the rules found, and not the days that were read since.
+    const asFiled = { ...filed, ...store.asFiled(id) };
+    const { askReading, reading } = lay(asFiled, whole, { by, at: readAt, isTouched: answers.readFor(filed.threadId, filed.askMessageId).length > 0 });
+    const { askReading: had, ...facts } = filed.metadata;
+    const card = { ...asFiled, metadata: { ...facts, ...(askReading && { askReading }) } };
     const outcome = outcomeOf(card, reading, {
       counts: ({ messageId }) => !isForOther(card, messageId) && !answers.hasRead(card, messageId),
       isPutOff: (mark) => answers.isPutOff(card, mark),
@@ -318,9 +365,10 @@ export class AskReader {
       // An agent that says the day once more does not bring it back. The person does.
       if (day.takenBack && (!next || next.messageId === day.messageId || (next.saidBy === 'agent' && next.day === day.day))) needed[index] = day;
     }
-    const progress = extractDecisionProgress(card);
+    const all = itemsOf(card);
+    const progress = extractDecisionProgress(card, allItems(filed));
     for (const { index, by: words } of folds) {
-      const { number, mark } = itemsOf(card)[index];
+      const { number, mark } = all[index];
       const at = words.at ?? readAt;
       progress.items[index] = {
         choice: 'override', text: words.quote, answeredAt: at, itemHash: mark, itemNumber: number, by: 'words',
@@ -328,19 +376,23 @@ export class AskReader {
       };
       progress.revisions[index] = at;
     }
-    const isSame = !closes && !folds.length && isDeepStrictEqual([before?.needed ?? {}, before?.needsYou ?? true], [needed, needsYou]);
+    const { undated } = outcome;
+    const isSame = !closes && !folds.length && had === askReading &&
+      isDeepStrictEqual([before?.needed ?? {}, before?.undated ?? {}, before?.needsYou ?? true], [needed, undated, needsYou]);
     // Each change of a card makes an answer that is on its way look at it again.
     if (isSame) return false;
-    const askRead: AskRead = { askMessageId: card.askMessageId, at: readAt, by, needsYou, needed };
+    const askRead: AskRead = { askMessageId: card.askMessageId, at: readAt, by, needsYou, needed, ...(Object.keys(undated).length > 0 && { undated }) };
     store.transaction(() => {
       if (closes) store.updateCardStatus(id, 'done', { resolutionNote: noteOf(closes), resolvedAt: readAt });
-      store.updateCardMetadata(id, { ...card.metadata, askRead, ...(folds.length ? { answeredDecisions: progress } : {}), ...(closes ? { closedByReading: { at: new Date().toISOString() } } : {}) });
+      // One that closes stays as the person saw it last.
+      store.updateCardMetadata(id, closes ? { ...filed.metadata, askRead, closedByReading: { at: new Date().toISOString() } }
+        : { ...card.metadata, askRead, ...(filed.metadata.answeredDecisions || folds.length ? { answeredDecisions: progress } : {}) });
       if (!closes && !folds.length) return;
       store.reconcileWorkstreamsFromOpenCards();
       const words = closes ? closes.by : folds.at(-1)!.by;
       store.recordAudit({
         action: 'ask_read', targetType: 'card', targetId: id,
-        summary: closes ? `Closed, nothing on it waits for you any more: ${card.title}` : `Settled meanwhile, ${folds.length} of ${itemsOf(card).length}: ${card.title}`,
+        summary: closes ? `Closed, nothing on it waits for you any more: ${card.title}` : `Settled meanwhile, ${folds.length} of ${all.length}: ${card.title}`,
         detail: words?.quote || null,
       });
     });
@@ -358,18 +410,15 @@ function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadA
   return {
     ...reading, title: '', finished: null, next: null,
     gone: reading.gone.map((one) => (one.settledBy?.by === 'person' ? { ...one, settledBy: { ...one.settledBy, quote: '' } } : one)),
-    items: reading.items.map(({ context: _context, ...item }) => {
-      const { reworded: _reworded, ...read } = item.reading!;
-      return {
-        ...item, ask: read.quote, ...(item.needed?.saidBy === 'person' && { needed: { ...item.needed, quote: '' } }),
-        reading: { ...read, about: '', missing: null, brings: read.brings.filter(({ messageId }) => isAgents(messageId)) },
-      };
-    }),
+    items: reading.items.map(({ context: _context, reading: read, ...item }) => ({
+      ...item, ask: read!.quote, ...(item.needed?.saidBy === 'person' && { needed: { ...item.needed, quote: '' } }),
+      reading: { ...read!, about: '', missing: null, brings: read!.brings.filter(({ messageId }) => isAgents(messageId)) },
+    })),
   };
 }
 
 /** Why it closed, for the list of what is closed. */
-function noteOf({ by, isAskedAgain }: NonNullable<CardOutcome['closes']>): string {
-  if (!by) return isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
+function noteOf({ by, isAskedAgain, isAnswered }: NonNullable<CardOutcome['closes']>): string {
+  if (!by) return isAnswered ? 'all_decisions_answered' : isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
   return by.quote ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(by.quote, 140)}` : 'operator_confirmed';
 }

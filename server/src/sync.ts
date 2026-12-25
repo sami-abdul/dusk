@@ -4,6 +4,7 @@ import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
+import { withReading } from './asks/on-card.js';
 import type { AskReader } from './asks/reader.js';
 import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
@@ -21,6 +22,7 @@ import { asksInPassing, goesOnWith, planAsk, talkOf, REPLY_SHOWS_MS, type Plan }
 import {
   collectFromT3,
   evaluateT3ThreadAsksAsync,
+  findDeletedThreadIds,
   findDispatchedMessageIndices,
   findInactiveThreadIds,
   fingerprintAsk,
@@ -52,12 +54,14 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { cleanMaskedCard, cleanMaskedCommsItem, cleanMaskedText, hasMaskedLink, type LocalLinkSource } from './collectors/t3-sign-in-links.js';
 import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
 import { namesOf } from './comms/own-messages.js';
 import { attachMessageLinks, contactEmailOfItem, syncBroughtDrafts } from './comms/message-for-person.js';
 import { CommsPeople } from './comms/people.js';
+import type { CommsTurns } from './comms/turns.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
@@ -191,14 +195,20 @@ export class SyncEngine {
   }));
   /** How T3 and each machine in Connections stand now. */
   environmentHealth?: () => T3Health;
+  /** Whole text from this device's own T3 over its paired connection, when paired with itself. */
+  localLinks?: LocalLinkSource;
+  /** In-memory whole assistant texts seen over the paired link for open cards/drafts (never persisted). */
+  private readonly keptAskWholeTexts = new Map<string, string>();
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
   /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
-  asks?: Pick<AskReader, 'isAwaited'>;
+  asks?: Pick<AskReader, 'isAwaited' | 'waitsSince'>;
   /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
   unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
   whoIsMe?: WhoIsMe;
+  /** Reads Comms conversations through the tidying plan to say whose turn each one is. */
+  private commsTurns?: CommsTurns;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
   /** When tidying last ran or was changed. */
@@ -256,6 +266,8 @@ export class SyncEngine {
   /** The cards that closed in this pass because their agent asked something newer. */
   private readonly replaced: Replaced[] = [];
   private readonly localSettlements = new Map<string, number>();
+  /** Local pruned thread IDs absent from T3's projection on the last full read; dropped only if still absent on the next. */
+  private missingPrunedThreads = new Set<string>();
   private liveRequests = new Map<string, RuntimeCard>();
   private activeRunsByThread = new Map<string, ActiveRunInfo>();
   private lastT3DbSignature: string | null = null;
@@ -318,6 +330,11 @@ export class SyncEngine {
     return this.emitSnapshot();
   }
 
+  /** Wires the live Comms turn reader so newly stored messages trigger a debounced reading. */
+  setCommsTurns(turns: CommsTurns): void {
+    this.commsTurns = turns;
+  }
+
   /** An account's answer was stored. Open pages show it, and what it alerts goes out, without a pass. */
   private accountFiled(filed: FiledAccount): void {
     if (this.closing) return;
@@ -326,7 +343,10 @@ export class SyncEngine {
     // Only an account's sign-in and repair cards can alert. Its items never do.
     const alerts = [`auto-health:linked:${id}`, `auto-health:connector:${id}`].filter((alert) => this.store.getCardById(alert)?.status === 'open');
     if (notify && alerts.length > 0) this.pushOpenCards((card) => alerts.includes(card.id));
-    if (changed) this.announce();
+    if (changed) {
+      this.announce();
+      this.commsTurns?.look();
+    }
   }
 
   /** When T3 and the other sources were last read. */
@@ -560,21 +580,48 @@ export class SyncEngine {
   }
 
   /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */
+  private wholeMessageText(threadId: string, messageId: string | null | undefined, eligible: boolean): string | null {
+    if (!this.localLinks?.paired?.()) {
+      if (this.keptAskWholeTexts.size > 0) this.keptAskWholeTexts.clear();
+      return null;
+    }
+    if (!messageId || !eligible) return null;
+    const key = `${threadId}\0${messageId}`;
+    const live = this.localLinks.cachedMessageText?.(threadId, messageId) ?? null;
+    if (live !== null) {
+      if (this.keptAskWholeTexts.size >= 500 && !this.keptAskWholeTexts.has(key)) {
+        const oldest = this.keptAskWholeTexts.keys().next().value;
+        if (oldest !== undefined) this.keptAskWholeTexts.delete(oldest);
+      }
+      this.keptAskWholeTexts.set(key, live);
+      return live;
+    }
+    return this.keptAskWholeTexts.get(key) ?? null;
+  }
+
   asShown(card: InboxCard): InboxCard {
     const reading = this.answers?.readingOf(card);
     const keptBy = this.answers?.keptBy(card);
+    const askReadSince = this.asks?.waitsSince(card);
+    // The page gets what was read of it on its items.
+    const { askReading: _, ...metadata } = card.metadata;
     const shown = {
-      ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}),
+      ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest({ ...withReading(card), metadata }, this.liveRequests))),
+      ...(reading ? { reading } : {}), ...(keptBy ? { keptBy } : {}), ...(askReadSince ? { askReadSince } : {}),
     };
     // The page asks for a second press exactly where the server wants one.
-    return shown.items.length === 0 ? shown : {
+    const withPresses = shown.items.length === 0 ? shown : {
       ...shown,
-      items: shown.items.map((item) => ({
-        ...item,
-        sensitive: isDecisionItemSensitive(item),
-        ...(item.reading ? { reading: withSecondPresses(shown, { ...item, reading: item.reading }) } : { onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) }),
-      })),
+      items: shown.items.map((item) => {
+        if (!item.reading) return { ...item, sensitive: isDecisionItemSensitive(item), onceMore: wordsAskOnceMore(item), confirmDone: doneAsksOnceMore(item) };
+        const read = withSecondPresses(shown, { ...item, reading: item.reading });
+        return { ...item, sensitive: read.kind === 'do', reversible: Boolean(item.hasDefault) && !read.default?.confirm, reading: read };
+      }),
     };
+    if (!withPresses.threadId || withPresses.metadata?.environment) return withPresses;
+    const liveTitle = this.localLinks?.threadTitle(withPresses.threadId) ?? null;
+    const liveBody = this.wholeMessageText(withPresses.threadId, withPresses.askMessageId, liveTitle !== null);
+    return cleanMaskedCard(withPresses, liveTitle, liveBody);
   }
 
   /** Says that what the app shows may have changed. Nothing is built here: nobody may be looking. */
@@ -669,6 +716,49 @@ export class SyncEngine {
       locallyClosedCardsByFingerprint.set(fingerprint, ask);
     }
     return { locallyClosedAskKeys, locallyClosedCardsByFingerprint, cardMarksByThread: this.store.cardMarks(closed) };
+  }
+
+  private collectPrunedClosedT3Asks(threadIds: readonly string[]): {
+    locallyClosedAskKeys: Set<string>;
+    locallyClosedCardsByFingerprint: Map<
+      string,
+      {
+        status: 'done' | 'hidden' | 'snoozed';
+        askCreatedAt: string;
+        askMessageId: string | null;
+        resolvedAt: string | null;
+        resolutionNote: string | null;
+        isPruned: true;
+        isReport: boolean;
+        bodyHash: string;
+      }
+    >;
+    cardMarksByThread: Map<string, CardMark[]>;
+  } {
+    const locallyClosedAskKeys = new Set<string>();
+    const locallyClosedCardsByFingerprint = new Map<
+      string,
+      {
+        status: 'done' | 'hidden' | 'snoozed';
+        askCreatedAt: string;
+        askMessageId: string | null;
+        resolvedAt: string | null;
+        resolutionNote: string | null;
+        isPruned: true;
+        isReport: boolean;
+        bodyHash: string;
+      }
+    >();
+    const pruned = this.store.listPrunedClosedT3Asks(threadIds);
+    for (const { fingerprint, snoozedUntil: _, ...ask } of pruned) {
+      locallyClosedAskKeys.add(fingerprint);
+      locallyClosedCardsByFingerprint.set(fingerprint, { ...ask, isPruned: true });
+    }
+    return {
+      locallyClosedAskKeys,
+      locallyClosedCardsByFingerprint,
+      cardMarksByThread: this.store.cardMarks(pruned, { includeReopenedLive: false }),
+    };
   }
 
   /**
@@ -1387,6 +1477,7 @@ export class SyncEngine {
       {
         reconcileCards: autoReconcileEnabled,
         ...this.collectLocallyClosedT3Asks(),
+        prunedClosedForThreads: (threadIds) => this.collectPrunedClosedT3Asks(threadIds),
         isDraftClosed: (id) => this.store.isDraftClosed(id),
         rules: this.store.listRules(),
         laterCardsByThread: this.store.laterCards(),
@@ -2194,6 +2285,9 @@ export class SyncEngine {
           this.config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames)
       );
     }
+    if (vaultNow.length > 0 || allowedWhatsappComms.length > 0 || vaultCommsRes.scannedOk) {
+      this.commsTurns?.look();
+    }
     if (!t3Res.t3Error) {
       this.retireDrafts(t3Res, initialDispatchIds);
     }
@@ -2303,7 +2397,24 @@ export class SyncEngine {
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     this.reconcileBroughtDrafts();
-    this.store.pruneOldResolvedCards(30);
+    const prunedCount = this.store.pruneOldResolvedCards(30);
+    if (!t3Res.t3Error && !t3Res.late && t3HistoryAvailable(this.config) &&
+        (!reusedKeptReads || prunedCount > 0 || this.missingPrunedThreads.size > 0)) {
+      const prunedLocalThreads = this.store.listPrunedLocalThreadIds();
+      if (prunedLocalThreads.length > 0) {
+        const { deleted, missing, complete } = await findDeletedThreadIds(this.config, prunedLocalThreads);
+        const toForget = new Set(deleted);
+        if (complete) {
+          for (const id of missing) {
+            if (this.missingPrunedThreads.has(id)) toForget.add(id);
+          }
+          this.missingPrunedThreads = new Set([...missing].filter((id) => !toForget.has(id)));
+        }
+        if (toForget.size > 0) this.store.forgetPrunedThreadIds(toForget);
+      } else {
+        this.missingPrunedThreads.clear();
+      }
+    }
     this.store.pruneAwayDrafts(90);
     // The page says how old it is when T3 could not be read for some minutes.
     if (!t3Res.late) {
@@ -2371,13 +2482,42 @@ export class SyncEngine {
     const allRules = this.store.listRules();
     const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden);
     const cards = shownCards.map((card) => this.asShown(card));
-    const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
+    const workstreams = outsideHidden(this.store.listWorkstreams(), hidden).map((w) => {
+      if (w.threadId.startsWith('@') || !hasMaskedLink(w.title)) return w;
+      const title = cleanMaskedText(w.title, this.localLinks?.threadTitle(w.threadId) ?? null);
+      return title === w.title ? w : { ...w, title };
+    });
     // The page starts a new thread in one of these, and only T3's history reader can check a project for
     // that. So the ones kept from a time with the reader are not sent without it.
     const projects = t3HistoryAvailable(this.config)
       ? outsideHidden(this.store.listProjects(), hidden)
       : [];
-    const comms = this.store.listComms(hiddenIds);
+    const comms = this.store.listComms(hiddenIds).map((item) => {
+      if (item.direction !== 'outbound_draft' || !item.threadId || item.threadId.startsWith('@')) return item;
+      const eligible = this.localLinks?.threadTitle(item.threadId) !== null;
+      const liveBody = this.wholeMessageText(item.threadId, item.sourceMessageId, eligible);
+      return cleanMaskedCommsItem(item, liveBody);
+    });
+    if (this.keptAskWholeTexts.size > 0) {
+      if (!this.localLinks?.paired?.()) {
+        this.keptAskWholeTexts.clear();
+      } else {
+        const activeKeys = new Set<string>();
+        for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+          if (c.threadId && c.askMessageId && !c.metadata?.environment) {
+            activeKeys.add(`${c.threadId}\0${c.askMessageId}`);
+          }
+        }
+        for (const item of this.store.listComms([])) {
+          if (item.direction === 'outbound_draft' && item.threadId && !item.threadId.startsWith('@') && item.sourceMessageId) {
+            activeKeys.add(`${item.threadId}\0${item.sourceMessageId}`);
+          }
+        }
+        for (const key of this.keptAskWholeTexts.keys()) {
+          if (!activeKeys.has(key)) this.keptAskWholeTexts.delete(key);
+        }
+      }
+    }
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
     const unconnected = t3?.state === 'absent' ? this.unconnected?.() : null;
@@ -2457,14 +2597,14 @@ export class SyncEngine {
       ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
     const baseState = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
-    const commsById = new Map(baseState.comms.map((item) => [item.id, item]));
+    const shownState = this.requests?.show(baseState) ?? baseState;
+    const commsById = new Map(shownState.comms.map((item) => [item.id, item]));
     const linkedCards = attachMessageLinks(
-      baseState.cards,
+      shownState.cards,
       () => this.people.all(hidden),
       (threadId) => this.store.threadDrafts(threadId),
       (itemId) => contactEmailOfItem(commsById.get(itemId) ?? this.store.getCommsById(itemId) ?? undefined)
     );
-    const state = linkedCards === baseState.cards ? baseState : { ...baseState, cards: [...linkedCards] };
-    return this.requests?.show(state) ?? state;
+    return linkedCards === shownState.cards ? shownState : { ...shownState, cards: [...linkedCards] };
   }
 }

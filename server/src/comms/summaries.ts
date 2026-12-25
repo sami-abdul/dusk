@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { clipLine, commsDisplayName } from '@dusk/shared/comms-people';
+import { plainWords } from '@dusk/shared/markdown';
 import { ownWords, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
+import { cutText } from '../long-texts.js';
 import { EARLIER_QUIET_ZONE } from '../onboarding/quiet-hours.js';
 import { personOffsetMs, personTimeZone } from '../person-time.js';
 import {
@@ -105,7 +107,7 @@ Say only what the messages say. When a message names a day, such as "by Friday",
 
 const DAY_WORDS = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 /** The day the person's clock had then, such as "Friday 18 December 2026". */
-const dayWords = (at: number) => DAY_WORDS.format(at + personOffsetMs(at));
+export const dayWords = (at: number) => DAY_WORDS.format(at + personOffsetMs(at));
 
 /** A link that does not begin with "https://" can hold a key as well. */
 const BARE_LINKS = [
@@ -119,7 +121,7 @@ const BARE_LINKS = [
 /** A text as it may go out. Cut it after this: half a key does not look like one. */
 export const sendable = (text: string) => BARE_LINKS.reduce((left, link) => left.replace(link, '[link]'), withoutLinksAndKeys(text));
 /** A sender without a name goes by their number or address. That stays here. */
-const NO_NAME_RE = /\S@\S|(?:\d\D{0,2}){5}/;
+export const NO_NAME_RE = /\S@\S|(?:\d\D{0,2}){5}/;
 
 /** A site or an address. "Next.js" looks like one too. */
 const SITE_RE = /(?:[\p{L}\d._%+-]+@)?(?:[\p{L}\d-]+\.)+\p{L}{2,}/gu;
@@ -127,13 +129,13 @@ const SITE_RE = /(?:[\p{L}\d._%+-]+@)?(?:[\p{L}\d-]+\.)+\p{L}{2,}/gu;
 export const NUMBER_RE = /\d(?:[\s()./\u2010-\u2015-]{0,3}\d){8,}/g;
 /** With the time behind it, "18.12.2026 14:30" is as long as a number to call. */
 const DATE_RE = /(?<![\d./-])(?:\d{4}-\d\d-\d\d|(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|[12]\d|3[01])\1(?:20)?\d\d)(?![./-]?\d)/g;
-const longNumbersIn = (text: string): string[] => text.replace(DATE_RE, '|').match(NUMBER_RE) ?? [];
+export const longNumbersIn = (text: string): string[] => text.replace(DATE_RE, '|').match(NUMBER_RE) ?? [];
 const wordsOf = (text: string) => ` ${text.toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim()} `;
 /** "+49 (0)170 …" and "0170 …" are one number. */
 const digitsOf = (text: string) => text.replace(/\(0\)|\D/g, '').replace(/^0+/, '');
 
 /** Tells whether a text names a link, or a site, an address or a long number that `sent` does not have. */
-function madeUpBeside(sent: string): (text: string) => boolean {
+export function madeUpBeside(sent: string): (text: string) => boolean {
   const words = wordsOf(sent);
   const numbers = longNumbersIn(sent).map(digitsOf);
   // Digits of another script cannot be compared.
@@ -148,7 +150,7 @@ const pointsSchema = z.array(z.object({ text: z.string(), messages: z.array(z.nu
 const jsonPoints = arrayOf(objectSchema({ text: stringSchema, messages: arrayOf({ type: 'integer' }), covers: arrayOf(stringSchema) }));
 type Answer = { summary: string; needNothing: string[] } & Record<Side, z.infer<typeof pointsSchema>>;
 
-const oneLine = (text: string, max: number) => clipLine(clipLine(text, Infinity).replace(/ ?— ?/g, ', '), max);
+export const oneLine = (text: string, max: number) => clipLine(plainWords(cutText(text, 2_000)).replace(/ ?— ?/g, ', '), max);
 
 /** The question to a plan about one person's messages, and what its answer has to look like. `open` is what Dusk found itself. */
 function questionAbout({ chats, isGroup, state }: Covered, team: string[], open: Record<Side, readonly FoundPoint[]>) {
@@ -208,9 +210,9 @@ function questionAbout({ chats, isGroup, state }: Covered, team: string[], open:
     prompt: prompt(INSTRUCTION, { group: isGroup, conversations, found }),
     schema: objectSchema({ summary: stringSchema, waitingOnYou: jsonPoints, waitingOnThem: jsonPoints, needNothing: arrayOf(stringSchema) }),
     validator: z.object({ summary: z.string().trim().min(1), waitingOnYou: pointsSchema, waitingOnThem: pointsSchema, needNothing: z.array(z.string()) }).strict()
-      // As they are shown, so a very long answer costs no time.
-      .refine(({ summary }) => !isMadeUp(oneLine(summary, TEXT_CHARS)))
-      .refine(({ waitingOnYou, waitingOnThem }) => ![...waitingOnYou, ...waitingOnThem].some(({ text }) => isMadeUp(oneLine(text, POINT_CHARS)))),
+      // Checked both raw (before links drop) and as shown (after marks come out), capped at 2,000 chars.
+      .refine(({ summary }) => !isMadeUp(cutText(summary, 2_000)) && !isMadeUp(oneLine(summary, TEXT_CHARS)))
+      .refine(({ waitingOnYou, waitingOnThem }) => ![...waitingOnYou, ...waitingOnThem].some(({ text }) => isMadeUp(cutText(text, 2_000)) || isMadeUp(oneLine(text, POINT_CHARS)))),
     toSummary(answer: Answer, madeBy: string, now: number): KeptSummary {
       const [onYou, onThem] = [toPoints('waitingOnYou', answer), toPoints('waitingOnThem', answer)];
       return {

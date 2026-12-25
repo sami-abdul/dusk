@@ -7,12 +7,14 @@ import { aboutPerson, type AboutDeps } from '../comms/about.js';
 import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
 import { CommsSummaries } from '../comms/summaries.js';
+import { CommsTurns } from '../comms/turns.js';
 import { loadConfig, t3ProfileOnDisk } from '../config.js';
-import { ContextService } from '../contexts/service.js';
+import { ContextService, isHidden } from '../contexts/service.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
 import { setPersonTimeZone } from '../person-time.js';
+import { PlanAtOnce } from '../services/ask-at-once.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService } from '../services/automation.js';
 import type { CommsAbout, CommsItem, CommsMessage, RuntimeConfig, WorkspaceDefinition } from '../types.js';
@@ -74,6 +76,16 @@ beforeEach(() => {
     models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' },
   }));
   tidying = new AutomationService(store, config, () => {}, { candidates: async () => ({ candidates: plans, leftOut: [], notes: [] }) } as never, comms);
+  const planAtOnce = new PlanAtOnce({ config, store, automation: tidying });
+  tidying.setCommsTurns(new CommsTurns({
+    store,
+    config,
+    askAtOnce: planAtOnce.ask,
+    mayRead: (row) => config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, new Set(hidden)),
+    isEnabled: () => tidying.settings.enabled && tidying.settings.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
+    onChanged: () => {},
+    cooldownMs: 0,
+  }));
 });
 
 afterEach(() => {
@@ -262,11 +274,12 @@ describe('what goes to a plan', () => {
     agree();
     config.workspaces[0].teamMemberNames = ['Lee Park', 'Nora Quist'];
     chat('Max Vogel', ['Can you look?', '@Lee Park: I did.', 'And the other one?', '@Lee Park: That too.']);
-    const asked = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: true, data: { resolvedIds: [] } });
+    const asked = vi.spyOn(llm, 'runStructuredLlm').mockResolvedValue({ ok: true, data: { chats: [] } });
     await tidying.run('reconcile_comms');
     expect(asked).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(asked.mock.calls[0][2]).split('\n').at(-1)!).team).toEqual(['Lee Park']);
-    expect(String(asked.mock.calls[0][2])).not.toContain('Nora Quist');
+    const promptSent = String(asked.mock.calls[0][2]);
+    expect(promptSent).toContain('"by":"team","name":"Lee Park"');
+    expect(promptSent).not.toContain('Nora Quist');
   });
 
   it('holds nothing of a context that is not in the settings any more, also when it goes meanwhile', async () => {
@@ -611,7 +624,8 @@ describe('what comes back', () => {
   });
 
   it.each([
-    'Pay at https://pay.example now', 'Pay at pay.example/now', 'Pay on pay.example now', 'Pay at 192.0.2.7:8080/now', 'Write to billing@pay.example', 'Write to lee@northwind.example',
+    'Pay at https://pay.example now', 'Pay at [the invoice page](https://pay.example/now)', 'Pay on pay.**example** now',
+    'Pay at pay.example/now', 'Pay on pay.example now', 'Pay at 192.0.2.7:8080/now', 'Write to billing@pay.example', 'Write to lee@northwind.example',
     'Pay on northwind.co', 'Call 06.12.10.55.67', 'Call 0170 555 66 77 to pay', 'Call 0170/5556677', 'Call +1 (555) 123-4567', 'Call 0170 – 555 66 77', 'Call +49 30 555 66 78',
   ])('throws an answer away that says “%s”, which no message does', async (words) => {
     agree();

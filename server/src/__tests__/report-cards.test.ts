@@ -235,6 +235,24 @@ describe.each(SIDES)('the day on which a question is needed, once a plan has rea
     expect(only().metadata.askRead).toMatchObject({ askMessageId: only().askMessageId, needed: { 1: { day: THURSDAY, takenBack: true } } });
   });
 
+  it('is none where a plan read that, though the rules find one, until the agent asks in other words', async () => {
+    const PRINT = (ask: string): Point => [ask, 'I print it on Friday at 18:00.'];
+    const times = () => only().items.map(({ ask, deadlineAt }) => [ask, Boolean(deadlineAt)]);
+    await reports([DAY, PRINT(LIST)]);
+    expect(times()).toEqual([[DAY, false], [LIST, true]]);
+    const { id, askMessageId, items, metadata } = only();
+    const askRead: AskRead = { askMessageId: askMessageId!, at: new Date().toISOString(), by: 'Claude', needsYou: true, needed: {}, undated: { 1: hashDecisionItem(items[1]) } };
+    side.dusk.store.updateCardMetadata(id, { ...metadata, askRead });
+    expect(times()).toEqual([[DAY, false], [LIST, false]]);
+    await reports([PRINT(LIST), DAY]);
+    for (const again of [side.read, side.restart, side.read]) {
+      await again();
+      expect(times()).toEqual([[LIST, false], [DAY, false]]);
+    }
+    await reports([PRINT(LIST_AGAIN), DAY]);
+    expect(times()).toEqual([[LIST_AGAIN, true], [DAY, false]]);
+  });
+
   it('leaves a card quiet of which a plan read that nothing waits, unless a question is new', async () => {
     await reports([DAY, LIST]);
     reads({}, false);

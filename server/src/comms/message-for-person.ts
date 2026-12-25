@@ -12,6 +12,7 @@ import {
   type InboxCard,
 } from '@dusk/shared';
 import { READ_DRAFT_PREFIX } from '@dusk/shared/drafts';
+import { allItems } from '../asks/laid.js';
 import { sameStart, sameWords } from '../collectors/masked-words.js';
 import { normalizeCommsChannel, type Store } from '../db.js';
 import { extractDecisionProgress } from '../services/decisions.js';
@@ -302,11 +303,12 @@ export function syncBroughtDrafts(
 
   for (const card of cards) {
     if ((card.status !== 'open' && card.status !== 'snoozed') || !card.threadId) continue;
-    if (!card.items?.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) continue;
+    const items = allItems(card);
+    if (!items.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) continue;
     const progress = extractDecisionProgress(card);
-    for (let i = 0; i < card.items.length; i += 1) {
+    for (let i = 0; i < items.length; i += 1) {
       if (progress.items[i]) continue;
-      const brings = card.items[i]?.reading?.brings;
+      const brings = items[i]?.reading?.brings;
       if (!brings?.length) continue;
       for (const brought of brings) {
         if (brought.what !== 'message' || !brought.text.trim()) continue;
@@ -385,39 +387,58 @@ export function attachMessageLinks(
     return list;
   };
 
+  const enrichCard = (card: InboxCard): InboxCard => {
+    const sourceItems = allItems(card);
+    let nextCard = card;
+    if (sourceItems.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) {
+      const scope: CommsMatchScope = { workspace: card.workspace, groupId: card.groupId ?? null, contactEmailOf };
+      let cardChanged = false;
+      const items = sourceItems.map((item) => {
+        const reading = item.reading;
+        if (!reading?.brings.some((b) => b.what === 'message')) return item;
+        let itemChanged = false;
+        const brings = reading.brings.map((brought) => {
+          if (brought.what !== 'message') return brought;
+          const commsId = brought.commsId !== undefined
+            ? brought.commsId
+            : findCommsForMessage(brought.to, brought.via, getPeople(), scope)?.commsId ?? null;
+          const draftId = brought.draftId !== undefined
+            ? brought.draftId
+            : card.threadId
+              ? findDraftForMessage(card, brought, getDrafts(card.threadId))?.id ?? null
+              : null;
+          if (commsId === brought.commsId && draftId === brought.draftId) return brought;
+          itemChanged = true;
+          return { ...brought, commsId, draftId };
+        });
+        if (!itemChanged) return item;
+        cardChanged = true;
+        return { ...item, reading: { ...reading, brings } };
+      });
+      if (cardChanged) nextCard = { ...nextCard, items };
+    }
+    if (nextCard.request?.ask || nextCard.request?.closedAsk) {
+      const ask = nextCard.request.ask ? enrichCard(nextCard.request.ask) : undefined;
+      const closedAsk = nextCard.request.closedAsk ? enrichCard(nextCard.request.closedAsk) : undefined;
+      if (ask !== nextCard.request.ask || closedAsk !== nextCard.request.closedAsk) {
+        nextCard = {
+          ...nextCard,
+          request: {
+            ...nextCard.request,
+            ...(ask !== undefined ? { ask } : {}),
+            ...(closedAsk !== undefined ? { closedAsk } : {}),
+          },
+        };
+      }
+    }
+    return nextCard;
+  };
+
   let anyChanged = false;
   const next = cards.map((card) => {
-    const hasMessage = Boolean(card.items?.some((item) => item.reading?.brings.some((b) => b.what === 'message')));
-    if (!hasMessage) return card;
-    const scope: CommsMatchScope = { workspace: card.workspace, groupId: card.groupId ?? null, contactEmailOf };
-    let cardChanged = false;
-    const items = card.items.map((item) => {
-      const reading = item.reading;
-      if (!reading?.brings.some((b) => b.what === 'message')) return item;
-      let itemChanged = false;
-      const brings = reading.brings.map((brought) => {
-        if (brought.what !== 'message') return brought;
-        const commsId = brought.commsId !== undefined
-          ? brought.commsId
-          : findCommsForMessage(brought.to, brought.via, getPeople(), scope)?.commsId ?? null;
-        const draftId = brought.draftId !== undefined
-          ? brought.draftId
-          : card.threadId
-            ? findDraftForMessage(card, brought, getDrafts(card.threadId))?.id ?? null
-            : null;
-        if (commsId === brought.commsId && draftId === brought.draftId) return brought;
-        itemChanged = true;
-        return { ...brought, commsId, draftId };
-      });
-      if (!itemChanged) return item;
-      cardChanged = true;
-      return { ...item, reading: { ...reading, brings } };
-    });
-    if (cardChanged) {
-      anyChanged = true;
-      return { ...card, items };
-    }
-    return card;
+    const enriched = enrichCard(card);
+    if (enriched !== card) anyChanged = true;
+    return enriched;
   });
   return anyChanged ? next : cards;
 }

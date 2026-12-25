@@ -20,6 +20,7 @@ import {
   type Grouped,
 } from '@dusk/shared';
 import { draftIdsOf } from '@dusk/shared/drafts';
+import { plainWords } from '@dusk/shared/markdown';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { typedSlotOf } from './draft-store';
@@ -111,7 +112,10 @@ export function draftsOfCard(
 
 /** Drafts with an open card in Needs you. */
 export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'comms'>): ReadonlySet<string> {
-  const openCards = snapshot.cards.filter((card) => card.status === 'open' && card.threadId);
+  const openCards = snapshot.cards
+    .filter((card) => card.status === 'open')
+    .flatMap((card) => (card.request?.ask ? [card, card.request.ask] : [card]))
+    .filter((card) => card.threadId);
   if (openCards.length === 0) return new Set();
   const outboundCards = openCards.filter((card) => card.kind === 'outbound_draft');
   const broughtIds = new Set(openCards.flatMap((card) => broughtDraftIdsOf(card)));
@@ -246,7 +250,13 @@ const foldedMessages = new WeakMap<CommsItem, string>();
 function foldedMessagesOf(item: CommsItem): string {
   let folded = foldedMessages.get(item);
   if (folded === undefined) {
-    folded = foldText([item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText, item.state === 'approved' ? (item.sentText ?? '') : ''].join('\n'));
+    const raw = [
+      item.subject,
+      ...(item.messages ?? []).map((m) => m.text),
+      item.fullText,
+      item.state === 'approved' ? (item.sentText ?? '') : '',
+    ];
+    folded = foldText([...raw, ...raw.map((text) => plainWords(text))].join('\n'));
     foldedMessages.set(item, folded);
   }
   return folded;
@@ -260,7 +270,7 @@ export interface PersonHit {
 
 /** The part of a long message around the first match, so the reader sees why it matched. */
 function around(text: string, words: readonly string[]): string {
-  const line = flat(text);
+  const line = plainWords(text);
   const at = Math.min(...words.map((word) => foldText(line).indexOf(word)).filter((index) => index >= 0));
   return Number.isFinite(at) && at > 24 ? `…${line.slice(at - 16)}` : line;
 }
@@ -285,7 +295,10 @@ export function searchPeople(
     for (const conversation of person.conversations) {
       const item = items.get(conversation.itemId);
       if (!item || !missing.every((word) => foldedMessagesOf(item).includes(word))) continue;
-      const message = [...(item.messages ?? [])].reverse().find((m) => missing.some((word) => foldText(m.text).includes(word)));
+      const message = [...(item.messages ?? [])].reverse().find((m) => {
+        const words = foldText(`${m.text}\n${plainWords(m.text)}`);
+        return missing.some((word) => words.includes(word));
+      });
       hits.push({
         person,
         found: {
@@ -395,7 +408,7 @@ const subjectKey = (subject: string) => foldText(flat(subject)).replace(/^(?:(?:
 /** The subject a mail draft names in its first line, when it has one. */
 function draftSubject(item: CommsItem | null): string | null {
   const line = /^\s*(?:subject|betreff)\s*:\s*(.+)$/im.exec(item?.fullText.split('\n').slice(0, 3).join('\n') ?? '');
-  return line ? subjectKey(line[1]) : null;
+  return line ? subjectKey(plainWords(line[1])) : null;
 }
 
 /** Every message of a day's calls or Slack mentions belongs in one flow. Other channels keep theirs apart. */

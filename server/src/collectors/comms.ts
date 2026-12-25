@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
-import { answeredByOwnReaction, lastOwnReactionIndex } from '../comms/first-look.js';
+import { answeredByOwnReaction, lastOwnReactionIndex, type FirstLookResult } from '../comms/first-look.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
@@ -1098,7 +1098,7 @@ function singleDecision(asks: PendingAsk[]): PendingAsk | undefined {
   return first && choices.every((ask) => ask.text === first.text) ? first : undefined;
 }
 
-function withdrawalScope(text: string) {
+export function withdrawalScope(text: string) {
   const withoutWithdrawal = text.replace(WITHDRAWAL_RE, '');
   const remainder = withoutWithdrawal.replace(SELF_RESOLUTION_RE, '');
   if (remainder === text || ACTIVE_ASK_RE.test(remainder)) return null;
@@ -1985,10 +1985,72 @@ function missiveTimes(seconds: unknown[]): number[] {
 /** A name or an address in a note. Empty when something else stands there. */
 const nameIn = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
+export interface RecipientBox {
+  name?: string | null;
+  address?: string | null;
+}
+
+/** Splits an email header recipient list on commas/semicolons outside double quotes. */
+function splitRecipientHeader(header: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < header.length; i += 1) {
+    const ch = header[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    if (!inQuotes && (ch === ',' || ch === ';')) {
+      const part = cur.trim();
+      if (part) out.push(part);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  const tail = cur.trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+/**
+ * Computes locally whether the person is a direct email recipient (`to`) or only in copy (`cc`),
+ * without storing or returning any email addresses.
+ */
+export function computeRecipientRole(
+  toEntries: readonly (string | RecipientBox)[],
+  ccEntries: readonly (string | RecipientBox)[],
+  ownAddresses: readonly string[],
+  ownNames: readonly string[]
+): 'to' | 'cc' | undefined {
+  const addrSet = new Set(ownAddresses.map((a) => a.trim().toLowerCase()).filter(Boolean));
+  const names = ownNames.map((n) => n.trim()).filter(Boolean);
+  if (addrSet.size === 0 && names.length === 0) return undefined;
+
+  const matches = (entry: string | RecipientBox): boolean => {
+    if (typeof entry === 'string') {
+      const raw = entry.trim();
+      if (!raw) return false;
+      const email = raw.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/)?.[0]?.toLowerCase();
+      if (email && addrSet.size > 0) return addrSet.has(email);
+      const display = raw.replace(/<[^>]*>/g, ' ').replace(/["'`]/g, ' ').replace(/\s+/g, ' ').trim();
+      return Boolean(display && names.length > 0 && isOperatorSender(display, names));
+    }
+    const email = entry.address?.trim().toLowerCase() ?? '';
+    if (email && addrSet.size > 0) return addrSet.has(email);
+    const display = entry.name?.trim() ?? '';
+    return Boolean(display && names.length > 0 && isOperatorSender(display, names));
+  };
+
+  if (toEntries.some(matches)) return 'to';
+  if (ccEntries.some(matches)) return 'cc';
+  return undefined;
+}
+
 function parseMissiveBody(
   body: string,
   operatorNames: string[],
-  operatorEmail?: string
+  operatorEmail?: string,
+  ownAddresses: readonly string[] = [],
+  ownNamesForRole: readonly string[] = operatorNames
 ): ParsedMessageBlock | null {
   const [jsonBlock] = jsonBlocksOf(body);
   const proseIntro = readableText(body
@@ -2020,6 +2082,8 @@ function parseMissiveBody(
           body?: string;
           delivered_at?: number;
           from_field?: { name?: string; address?: string };
+          to_fields?: { name?: string; address?: string }[];
+          cc_fields?: { name?: string; address?: string }[];
         }[];
         messages?: {
           id?: string;
@@ -2027,9 +2091,12 @@ function parseMissiveBody(
           body?: string;
           delivered_at?: number;
           from_field?: { name?: string; address?: string };
+          to_fields?: { name?: string; address?: string }[];
+          cc_fields?: { name?: string; address?: string }[];
         }[];
       };
 
+      const allOwnAddresses = [...new Set([...(operatorEmail ? [operatorEmail] : []), ...ownAddresses])];
       const entries: {
         sourceId?: string;
         ts: number;
@@ -2041,6 +2108,7 @@ function parseMissiveBody(
         external: boolean;
         automatedEvidence: boolean;
         address?: string;
+        recipientRole?: 'to' | 'cc';
       }[] = [];
       const commentList = [
         ...(Array.isArray(payload.internal_comments) ? payload.internal_comments : []),
@@ -2082,6 +2150,11 @@ function parseMissiveBody(
         const entryAddress = nameIn(m.from_field?.address) || undefined;
         const entrySender = nameIn(m.from_field?.name) || entryAddress || 'Contact';
         const senderForAuto = entryAddress || entrySender;
+        const toList = Array.isArray(m.to_fields) ? m.to_fields : [];
+        const ccList = Array.isArray(m.cc_fields) ? m.cc_fields : [];
+        const recipientRole = toList.length > 0 || ccList.length > 0
+          ? computeRecipientRole(toList, ccList, allOwnAddresses, ownNamesForRole)
+          : undefined;
         entries.push({
           sourceId: typeof m.id === 'string' ? m.id : undefined,
           ts: messageTimes[i],
@@ -2095,6 +2168,7 @@ function parseMissiveBody(
             (entryAddress ? isAutomatedSender(entryAddress) : false) ||
             isAutomatedEmailBody(judgedText(wholeBody) || previewLines, senderForAuto),
           address: entryAddress,
+          recipientRole,
         });
       }
 
@@ -2118,6 +2192,7 @@ function parseMissiveBody(
             text: boundedText,
             external: e.external,
             ...(e.address ? { address: e.address.toLowerCase() } : {}),
+            ...(e.recipientRole ? { recipientRole: e.recipientRole } : {}),
             automatedEvidence: e.automatedEvidence || undefined,
             ...(truncated ? { truncated: true } : {}),
             ...(!e.sourceId ? { syntheticId: true } : {}),
@@ -2161,7 +2236,9 @@ function parseMissiveBody(
 function parseEmailBody(
   body: string,
   operatorNames: string[],
-  operatorEmail?: string
+  operatorEmail?: string,
+  ownAddresses: readonly string[] = [],
+  ownNamesForRole: readonly string[] = operatorNames
 ): ParsedMessageBlock | null {
   // Strip fenced blocks first so metadata extraction and plain-text prose only inspect
   // the unquoted top message, never quoted email chains or ordinary prose inside the body.
@@ -2175,12 +2252,17 @@ function parseEmailBody(
   // Match even an empty first header. Only spaces and tabs can precede its value.
   const senderHeader = /^(?:-[ \t]*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:[ \t]*(.*)$/im;
   const subjectHeader = /^(?:-[ \t]*)?(?:\*\*)?Subject(?:\*\*)?:[ \t]*(.*)$/im;
+  const toHeaderRe = /^(?:-[ \t]*)?(?:\*\*)?To(?:\*\*)?:[ \t]*(.*)$/im;
+  const ccHeaderRe = /^(?:-[ \t]*)?(?:\*\*)?Cc(?:\*\*)?:[ \t]*(.*)$/im;
   const headerValue = (section: string, pattern: RegExp) =>
     section.match(pattern)?.[1].replace(/[`*]/g, '').trim();
   let sender = headerValue(topSection, senderHeader) ?? '';
   let subject = headerValue(topSection, subjectHeader) ?? '';
-  const recipient = headerValue(topSection, /^(?:-[ \t]*)?(?:\*\*)?To(?:\*\*)?:[ \t]*(.*)$/im)
-    ?.split(/[,;]/)[0].trim();
+  let toRaw = headerValue(topSection, toHeaderRe) ?? '';
+  let ccRaw = headerValue(topSection, ccHeaderRe) ?? '';
+  const recipient = toRaw ? splitRecipientHeader(toRaw)[0] : undefined;
+  let jsonToEntries: (string | RecipientBox)[] = [];
+  let jsonCcEntries: (string | RecipientBox)[] = [];
 
   // Extract prose strictly from the unquoted section outside fenced blocks (skipping boilerplate metadata lines)
   const proseLines = unquotedUnfenced
@@ -2234,6 +2316,29 @@ function parseEmailBody(
         const localHeaderWindow = body.slice(Math.max(previousEnd, blockStart - 900), blockStart);
         const localSender = headerValue(localHeaderWindow, senderHeader);
         const localSubject = headerValue(localHeaderWindow, subjectHeader);
+        const localTo = headerValue(localHeaderWindow, toHeaderRe);
+        const localCc = headerValue(localHeaderWindow, ccHeaderRe);
+        if (localTo !== undefined) toRaw = localTo;
+        if (localCc !== undefined) ccRaw = localCc;
+        const extractBoxes = (val: unknown): (string | RecipientBox)[] => {
+          if (typeof val === 'string' && val.trim()) return splitRecipientHeader(val);
+          if (!Array.isArray(val)) return [];
+          const out: (string | RecipientBox)[] = [];
+          for (const item of val) {
+            if (typeof item === 'string' && item.trim()) out.push(item.trim());
+            else if (item && typeof item === 'object') {
+              const obj = item as Record<string, unknown>;
+              const inner = obj.emailAddress && typeof obj.emailAddress === 'object' ? (obj.emailAddress as Record<string, unknown>) : obj;
+              out.push({
+                name: typeof inner.name === 'string' ? inner.name : undefined,
+                address: typeof inner.address === 'string' ? inner.address : undefined,
+              });
+            }
+          }
+          return out;
+        };
+        jsonToEntries = extractBoxes(parsed.toAddress ?? parsed.toRecipients ?? parsed.to_fields ?? parsed.to);
+        jsonCcEntries = extractBoxes(parsed.ccAddress ?? parsed.ccRecipients ?? parsed.cc_fields ?? parsed.cc);
 
         if (typeof parsed.sender === 'string' && parsed.sender.trim()) {
           sender = parsed.sender.trim();
@@ -2293,6 +2398,12 @@ function parseEmailBody(
 
   const resolvedSender = sender || 'Email';
   const isOp = isOperatorSender(resolvedSender, operatorNames, operatorEmail);
+  const allOwnAddresses = [...new Set([...(operatorEmail ? [operatorEmail] : []), ...ownAddresses])];
+  const toList = jsonToEntries.length > 0 ? jsonToEntries : (toRaw ? splitRecipientHeader(toRaw) : []);
+  const ccList = jsonCcEntries.length > 0 ? jsonCcEntries : (ccRaw ? splitRecipientHeader(ccRaw) : []);
+  const recipientRole = !isOp && (toList.length > 0 || ccList.length > 0)
+    ? computeRecipientRole(toList, ccList, allOwnAddresses, ownNamesForRole)
+    : undefined;
   const sourceId = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?Message[- ]?ID(?:\*\*)?:[ \t]*(.*)$/im)?.[1].trim();
   const receivedMatch = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:[ \t]*(.*)$/im);
   const received = parseMailTime(receivedMatch?.[1].replace(/[`*]/g, '').trim() ?? '');
@@ -2312,6 +2423,7 @@ function parseEmailBody(
         isOperator: isOp,
         ...received,
         text: combined.slice(0, MAX_COMMS_MSG_CHARS),
+        ...(recipientRole ? { recipientRole } : {}),
         ...(combined.length > MAX_COMMS_MSG_CHARS ? { truncated: true } : {}),
         ...(!sourceId ? { syntheticId: true } : {}),
       },
@@ -2361,16 +2473,18 @@ export function extractLastMessages(
   content: string,
   channel: string,
   operatorNames: string[],
-  operatorEmail?: string
+  operatorEmail?: string,
+  ownAddresses: readonly string[] = [],
+  ownNamesForRole: readonly string[] = operatorNames
 ): ParsedMessageBlock | null {
   const body = withoutLongBlanks(content).replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '').trim();
   if (!body) return null;
 
   if (channel === 'Missive') {
-    return parseMissiveBody(body, operatorNames, operatorEmail);
+    return parseMissiveBody(body, operatorNames, operatorEmail, ownAddresses, ownNamesForRole);
   }
   if (channel === 'Email') {
-    return parseEmailBody(body, operatorNames, operatorEmail);
+    return parseEmailBody(body, operatorNames, operatorEmail, ownAddresses, ownNamesForRole);
   }
   if (channel === 'Calls') {
     return parseCallBody(body);
@@ -2664,6 +2778,25 @@ export function openMessages(
   });
 }
 
+/** First-look classification and open messages for a stored row, using the exact collector rules. */
+export function firstLookOfStoredItem(
+  item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
+): FirstLookResult {
+  const attention = classifyStoredCommsItem(item, operatorNames, teamMemberNames);
+  const settledBy =
+    attention.waitReason === 'operator_replied'
+      ? 'operator'
+      : attention.waitReason === 'operator_reacted'
+        ? 'reaction'
+        : attention.waitReason === 'handled_by_team'
+          ? 'team'
+          : null;
+  const open = attention.state === 'needs_reply'
+    ? openMessages(item, operatorNames, teamMemberNames).map((entry) => entry.message)
+    : [];
+  return { ...attention, settledBy, open };
+}
+
 /** What someone wrote themselves, without the mail they answer or forward. */
 export function ownWords(text: string): string {
   const own = stripForwardedAndQuoted(text);
@@ -2884,7 +3017,11 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const content = fs.readFileSync(entry.full, 'utf8');
       const fm = parseFrontmatter(content, entry.f);
       if (!fm.internal && fm.channel) {
-        const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail);
+        const ownAddresses = [
+          ...(config.operatorEmail ? [config.operatorEmail] : []),
+          ...(config.me?.addresses ?? []),
+        ];
+        const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail, ownAddresses, namesOf(config));
         if (parsed) {
           parsed.archiveBackfill = archiveBackfill(entry.f, content);
           result = { fm, parsed };

@@ -13,6 +13,8 @@ import { HostError, NoLongerAsked, textHash, threadId as t3Id, UnknownOutcome } 
 import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
+import { allItems, laidOn, whatSays } from './asks/laid.js';
+import { isInOnePiece, withReading } from './asks/on-card.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
@@ -23,6 +25,7 @@ import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { isMessageCard, takesRequest } from '@dusk/shared/card-requests';
@@ -109,7 +112,8 @@ import {
   matchesPendingQuestion,
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
-import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
+import { hasMaskedLink, matchesCleanedMaskedText, restoreTimelineLinks, stripMaskedMarkdownLinks } from './collectors/t3-sign-in-links.js';
+import { inOrder } from './t3-host/conversation.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
@@ -203,12 +207,14 @@ import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from '.
 import { LinkedWork } from './comms/linked-work.js';
 import { WhoIsMe } from './comms/me.js';
 import { findDraftForMessage } from './comms/message-for-person.js';
+import { namesOf } from './comms/own-messages.js';
 import { registerCommsPeopleRoutes, registerMyNamesRoute } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
+import { CommsTurns } from './comms/turns.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
-import { cardsForView, ContextService } from './contexts/service.js';
+import { cardsForView, ContextService, isHidden } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -235,9 +241,9 @@ const olderPage = {
   error: 'This question has a form of its own now. Nothing was sent. Load this page again to answer it.', dispatchFailedBeforeDelivery: true,
 };
 
-function cardItemsMatch(card: InboxCard, hashes: readonly string[]): boolean {
-  return card.items.length === hashes.length && card.items.every((item, i) => hashDecisionItem(item) === hashes[i]);
-}
+const hashesOf = (items: readonly Parameters<typeof hashDecisionItem>[0][]): string[] => items.map((item) => hashDecisionItem(item));
+/** With what only a plan found, as everywhere where an answer names its item by its place. */
+const cardItemsMatch = (card: InboxCard, hashes: readonly string[]): boolean => isDeepStrictEqual(hashesOf(allItems(card)), hashes);
 
 /**
  * Whether an answer to the default of these items is for the one the person saw. The words of a default that names no
@@ -533,6 +539,109 @@ async function attributeTimelinePage(
     if (batch.messages.length < 40) break;
   }
   return markOperatorMessages(history, receipts).slice(-page.length);
+}
+
+/** Labels held messages that waited before this page by their written time, merging overlapping receipt windows so each is walked once. */
+async function attributeHeldMessages(
+  config: RuntimeConfig, threadId: string, held: ThreadMessageItem[], receipts: DispatchedReplyRecord[],
+  missing: () => void
+): Promise<ThreadMessageItem[]> {
+  if (!receipts.length || !held.length) return held;
+  const exactReceipts = receipts.filter((r) => r.messageId);
+  const exactIds = new Set(exactReceipts.map((r) => r.messageId!));
+  const legacyReceipts = receipts.filter((r) => !r.messageId);
+  const resolved = new Map<string, ThreadMessageItem>();
+  const pending: { item: ThreadMessageItem; ms: number; floor: number }[] = [];
+
+  for (const item of held) {
+    if (item.role !== 'user' || item.createdBy !== 'agent' || exactIds.has(item.id) || !legacyReceipts.length) {
+      resolved.set(item.id, markOperatorMessages([item], exactReceipts)[0]);
+      continue;
+    }
+    const ms = Date.parse(item.createdAt);
+    const hash = hashReplyText(item.text);
+    if (!Number.isFinite(ms)) {
+      resolved.set(item.id, item);
+      continue;
+    }
+    let floor = Infinity;
+    for (let i = legacyReceipts.length - 1; i >= 0; i--) {
+      const r = legacyReceipts[i];
+      if (r.messageHash !== hash) continue;
+      const from = r.createdAtMs;
+      const to = r.draftId ? Infinity : r.createdAtMs + DISPATCH_MATCH_MS;
+      if (from <= ms && to >= Math.min(ms, floor)) floor = Math.min(floor, from);
+    }
+    if (!Number.isFinite(floor)) {
+      resolved.set(item.id, item);
+      continue;
+    }
+    pending.push({ item, ms, floor });
+  }
+
+  if (pending.length) {
+    // Walk newest-first so nearby echoes reuse already-fetched 40-row history batches even when their
+    // individual receipt windows do not overlap, then match non-failed segments in written order.
+    pending.sort((a, b) => inOrder(b.item, a.item));
+    const segments: { history: ThreadMessageItem[]; items: ThreadMessageItem[]; failed: boolean; reachedStart: boolean }[] = [];
+    for (const entry of pending) {
+      let seg = segments.at(-1);
+      if (!seg || seg.failed || inOrder(entry.item, seg.history[0]) < 0) {
+        seg = { history: [entry.item], items: [entry.item], failed: false, reachedStart: false };
+        segments.push(seg);
+      } else {
+        seg.items.push(entry.item);
+      }
+      while (!seg.failed && !seg.reachedStart && Date.parse(seg.history[0].createdAt) >= entry.floor) {
+        const { createdAt, id } = seg.history[0];
+        const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
+        if (!batch || batch.partial) missing();
+        if (!batch || batch.messages.some((m) => m.id === id)) {
+          seg.failed = true;
+          break;
+        }
+        seg.history.unshift(...batch.messages);
+        if (batch.messages.length < 40) seg.reachedStart = true;
+      }
+    }
+    const orderedSegments = segments.reverse();
+    const okHistory: ThreadMessageItem[] = [];
+    const seen = new Set<string>();
+    for (const seg of orderedSegments) {
+      if (seg.failed) continue;
+      for (const m of seg.history) {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          okHistory.push(m);
+        }
+      }
+    }
+    okHistory.sort(inOrder);
+    const byId = new Map(markOperatorMessages(okHistory, receipts).map((m) => [m.id, m]));
+    for (const seg of orderedSegments) {
+      if (seg.failed) {
+        for (const item of seg.items) resolved.set(item.id, markOperatorMessages([item], exactReceipts)[0]);
+        continue;
+      }
+      for (const item of seg.items) {
+        const matched = byId.get(item.id);
+        resolved.set(
+          item.id,
+          matched
+            ? {
+                ...item,
+                ...(matched.sentByOperator ? { sentByOperator: true } : {}),
+                ...(matched.dispatchedCardId !== undefined ? { dispatchedCardId: matched.dispatchedCardId } : {}),
+                ...(matched.dispatchedAskMessageId !== undefined ? { dispatchedAskMessageId: matched.dispatchedAskMessageId } : {}),
+                ...(matched.dispatchedRequestId !== undefined ? { dispatchedRequestId: matched.dispatchedRequestId } : {}),
+              }
+            : markOperatorMessages([item], exactReceipts)[0]
+        );
+      }
+    }
+  }
+
+  return held.map((item) => resolved.get(item.id) ?? item);
 }
 
 class ClientRequestStorageError extends Error {}
@@ -1207,6 +1316,8 @@ export async function createApp(opts?: {
       checkAllItems?: boolean;
       rejectAppendedItems?: boolean;
       confirmSent?: boolean;
+      /** The places of the items whose answer goes by what a plan read of them. The message still has to say that. */
+      read?: number[];
     }
   ): Promise<boolean> {
     if (!card.threadId || !card.askMessageId || card.sourceRef !== `t3:${card.threadId}`) {
@@ -1295,11 +1406,24 @@ export async function createApp(opts?: {
       }
     }
     const liveItems = live.ask.block?.items ?? [];
+    const { bodyText } = live.ask;
+    const says = whatSays(bodyText);
+    const asked = allItems(card);
+    const gone = bodyText === card.body ? undefined : opts.read?.find((index) => !says(asked[index]));
+    if (gone !== undefined) {
+      reply.code(409).send({
+        error: `Question ${shownNumber(asked[gone], gone) ?? gone + 1} changed meanwhile. Look at it again before you send.`,
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
+    // Of what only a plan found the rules know nothing.
+    const selectedIndices = opts.selectedIndices?.filter((idx) => idx < card.items.length);
     if (asksInPassing(card)) {
       // It shows what is left of a message that can ask more, and what is new gets a card with the next reading.
-      const asked = new Set(liveItems.map((item) => hashDecisionItem(item)));
-      const answered = opts.selectedIndices?.length ? opts.selectedIndices.map((idx) => card.items[idx]) : card.items;
-      if (answered.every((item) => item && asked.has(hashDecisionItem(item)))) return false;
+      const asked = new Set(hashesOf(liveItems));
+      const answered = opts.selectedIndices?.length ? selectedIndices!.map((idx) => card.items[idx]) : card.items;
+      if (answered.every((item) => asked.has(hashDecisionItem(item)))) return false;
       reply.code(409).send({
         error: 'The agent worded this question anew. Refresh and read it again before sending.',
         dispatchFailedBeforeDelivery: true,
@@ -1313,13 +1437,13 @@ export async function createApp(opts?: {
       });
       return true;
     }
-    if (opts.selectedIndices && opts.selectedIndices.length > 0 && card.items.length > 0) {
-      for (const idx of opts.selectedIndices) {
+    if (opts.selectedIndices && opts.selectedIndices.length > 0) {
+      for (const idx of selectedIndices!) {
         const expected = card.items[idx];
         const current = liveItems[idx];
-        if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected) ||
+        if (!current || hashDecisionItem(current) !== hashDecisionItem(expected) ||
             (opts.defaultsTaken?.includes(idx) && !sameOwnDefaults(liveItems, card.items, [idx]))) {
-          const itemNum = (expected && shownNumber(expected, idx)) ?? idx + 1;
+          const itemNum = shownNumber(expected, idx) ?? idx + 1;
           reply.code(409).send({
             error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             dispatchFailedBeforeDelivery: true,
@@ -1346,13 +1470,14 @@ export async function createApp(opts?: {
   function quotable(card: InboxCard, selectedIndices: number[]) {
     const answered = extractValidAnsweredDecisions(card);
     const pending = new Set(selectedIndices);
-    card.items.forEach((_, index) => { if (!answered[index]) pending.add(index); });
+    const items = allItems(card);
+    items.forEach((_, index) => { if (!answered[index]) pending.add(index); });
     const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
     const first = selectedIndices.length ? Math.min(...selectedIndices) : -1;
     return {
-      ask: first >= 0 ? { ...card, summary: askedWords(card.items[first]) } : card,
+      ask: first >= 0 ? { ...card, summary: askedWords(items[first]) } : card,
       otherOpen: pending.size > 1 || others.length > 0,
-      siblings: [...others, ...card.items.filter((_, idx) => idx !== first).map(askedWords)],
+      siblings: [...others, ...items.filter((_, idx) => idx !== first).map(askedWords)],
     };
   }
 
@@ -1839,7 +1964,7 @@ export async function createApp(opts?: {
    * A card with items sums up the defaults that are left, so its own default is gone once it is answered.
    */
   const askOf = (card: InboxCard, seen = card.askMessageId ?? null) => JSON.stringify([seen ?? card.askCreatedAt,
-    card.items.length ? card.items.map((item) => hashDecisionItem(item)) : card.recommendedDefault, cardDraft(card).body,
+    card.items.length ? hashesOf(card.items) : card.recommendedDefault, cardDraft(card).body,
     store.repliesInOwnWords(card.id, seen)]);
 
   const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByPlan(card);
@@ -1872,7 +1997,7 @@ export async function createApp(opts?: {
   /** Whether a card still shows an ask, as it was before its answer went out. The link may close it for that very answer. */
   function stillShows(fresh: InboxCard | null, asked: InboxCard): fresh is InboxCard {
     const ask = asked.askMessageId ?? null;
-    const items = asked.items.map((item) => hashDecisionItem(item));
+    const items = hashesOf(allItems(asked));
     return cardAskStillMatches(fresh, ask, items) || Boolean(fresh && linkedSource(fresh) && closedByThread(fresh) &&
       (fresh.askMessageId ?? null) === ask && cardItemsMatch(fresh, items));
   }
@@ -2015,11 +2140,12 @@ export async function createApp(opts?: {
     if (card.metadata?.t3RuntimeRequest || !markDone) return true;
     // One reply in words does not settle several questions.
     if (!confirmSent && store.asksSeveral(card)) return true;
-    const pending = card.items.length - Object.keys(extractValidAnsweredDecisions(card)).length;
+    const all = allItems(card).length;
+    const pending = all - Object.keys(extractValidAnsweredDecisions(card)).length;
     const unresolved =
       card.kind === 'auth_grant' ||
       card.kind === 'outbound_draft' ||
-      card.items.length === 0 ||
+      all === 0 ||
       pending > 0;
     return unresolved && !confirmSent && (card.kind === 'auth_grant'
       ? isAuthFollowUp(message) || !isExplicitAuthCompletion(message)
@@ -2039,10 +2165,18 @@ export async function createApp(opts?: {
       },
     }));
 
-  /** Whether a card still shows the items its sender saw. */
+  /** Whether a card still shows the items its sender saw, as the rules found them. In which words a plan has read them is all the same here. */
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
-    (!expectedItems || cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item)))) &&
-    (!expectedItemHashes || cardItemsMatch(card, expectedItemHashes));
+    (!expectedItems || (card.items.length === expectedItems.length && card.items.every((item, idx) => {
+      const seen = expectedItems[idx];
+      return hashDecisionItem(item) === hashDecisionItem(seen) || (
+        matchesCleanedMaskedText(item.ask, seen.ask) &&
+        matchesCleanedMaskedText(item.context ?? '', seen.context ?? '') &&
+        matchesCleanedMaskedText(item.defaultAction, seen.defaultAction) &&
+        (item.deadlinePkt ?? null) === (seen.deadlinePkt ?? null)
+      );
+    }))) &&
+    (!expectedItemHashes || isDeepStrictEqual(expectedItemHashes, hashesOf(card.items)));
 
   type CardRetry = { id: string; message: string; messageId: string | null; sentAt: string };
 
@@ -2490,7 +2624,7 @@ export async function createApp(opts?: {
     broadcast: (event) => pages.send('workstreams_updated', event),
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
-    onRead: () => foundWorkstreams.noticed(),
+    onRead: (isOver) => foundWorkstreams.noticed(isOver),
     onPulls: (open) => knownPulls.takeBoard(open),
     ...opts?.trackerDeps,
   });
@@ -2558,6 +2692,16 @@ export async function createApp(opts?: {
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   planAtOnce = new PlanAtOnce({ config, store, automation });
+  const commsTurns = new CommsTurns({
+    store,
+    config,
+    askAtOnce: planAtOnce.ask,
+    mayRead: (row) => config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, contexts.hiddenGroups()),
+    isEnabled: () => automation.settings.enabled && automation.settings.tasks.some((t) => t.id === 'reconcile_comms' && t.enabled),
+    onChanged: () => sync.announce(),
+  });
+  automation.setCommsTurns(commsTurns);
+  sync.setCommsTurns(commsTurns);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   sync.tidyingUpdatedAt = () => automation.updatedAt;
   sync.tidies = () => automation.busy;
@@ -2619,7 +2763,10 @@ export async function createApp(opts?: {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
     // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
     const { profile, sorting, ...patch } = automationSettingsPatch
-      .extend({ profile: z.string().min(1).max(200).optional(), sorting: z.literal(true).optional() }).parse(req.body);
+      .extend({
+        profile: z.string().min(1).max(200).optional(),
+        sorting: z.literal(true).optional(),
+      }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
@@ -2629,6 +2776,7 @@ export async function createApp(opts?: {
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
         onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
+        if (plan) commsTurns.look();
       }
       configureAutomationTimer();
       planSaved();
@@ -2689,6 +2837,7 @@ export async function createApp(opts?: {
         // Recorded under the profile just checked, not one read from disk a moment later.
         automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
+        commsTurns.look();
       } else {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
@@ -2899,10 +3048,14 @@ export async function createApp(opts?: {
         if (!checkRecipient && body.expectedBodyHash === undefined && body.expectedDraftBody === undefined) return true;
         const draft = cardDraft(current);
         const text = draft.body ?? current.body;
+        const bodyHashMatched = body.expectedBodyHash !== undefined && (
+          matchesDraftBodyHash(text, body.expectedBodyHash) ||
+          (hasMaskedLink(text) && matchesDraftBodyHash(stripMaskedMarkdownLinks(text), body.expectedBodyHash))
+        );
         return (body.expectedDraftId === undefined || body.expectedDraftId === draft.id) &&
           matchesDraftRecipient(draft, body.expectedDraftContact, body.expectedDraftChannel) &&
-          (body.expectedDraftBody === undefined || body.expectedDraftBody.trim() === text.trim()) &&
-          (body.expectedBodyHash === undefined || matchesDraftBodyHash(text, body.expectedBodyHash));
+          (body.expectedBodyHash === undefined || bodyHashMatched) &&
+          ((bodyHashMatched && hasMaskedLink(text)) || body.expectedDraftBody === undefined || matchesCleanedMaskedText(text, body.expectedDraftBody));
       };
       const rejectStaleReply = (current: InboxCard | null) => {
         if (current && !matchesExpectedDraft(current)) {
@@ -2986,7 +3139,7 @@ export async function createApp(opts?: {
         }
       }
       const expectedAskMsgId = card.askMessageId ?? null;
-      const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+      const expectedItemHashes = hashesOf(allItems(card));
 
       const withParts = partsAround(body);
       if (!withParts) return reply.code(400).send(NOT_UPLOADED);
@@ -3500,8 +3653,18 @@ export async function createApp(opts?: {
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
+      const shown = withReading(card);
+      const all = allItems(card);
       const typed = withTypedAnswers(card, pressed);
-      const body = { ...typed, mayMove: typed.mayMove === true && answers.waitsForMove(card) };
+      const body = {
+        ...typed, mayMove: typed.mayMove === true && answers.waitsForMove(card),
+        // A page can still have the question in the words of the agent. One's own answer to it is the same, unless a plan took it apart.
+        decisions: typed.decisions.map((one) => {
+          const sees = ({ ask, context }: NeedsOperatorItem) => matchesCleanedMaskedText(ask, one.expectedAsk) && matchesCleanedMaskedText(context, one.expectedContext);
+          const isOwn = (one.choice === 'override' || one.choice === 'hold') && all[one.index]?.reading && sees(all[one.index]) && isInOnePiece(card, one.index);
+          return isOwn ? { ...one, expectedAsk: shown.items[one.index].ask, expectedContext: shown.items[one.index].context } : one;
+        }),
+      };
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;
@@ -3520,7 +3683,9 @@ export async function createApp(opts?: {
         return reply.code(409).send(closedMeanwhile(card));
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
-      const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+      const expectedItemHashes = hashesOf(all);
+      const read = body.decisions.flatMap(({ index, choice }) => ((choice === 'offered' || index >= card.items.length) && all[index] ? [index] : []));
+      const isReadAnew = (now: InboxCard | null) => read.length > 0 && (!now || laidOn(now)?.id !== laidOn(card)?.id);
       const defaultsTaken = body.decisions
         .filter(({ choice, awaitOperator, expectedDefaultAction }) => choice === 'default' || (awaitOperator && expectedDefaultAction))
         .map(({ index }) => index);
@@ -3528,7 +3693,7 @@ export async function createApp(opts?: {
       if (late) return reply.code(409).send(late);
       // A page from before this says nothing of its age, and its press wins over nothing.
       const known = body.waitedMs === undefined ? null : pressMs;
-      const composed = validateAndComposeDecisions(card, body, uploadsDir, known);
+      const composed = validateAndComposeDecisions(shown, body, uploadsDir, known);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
@@ -3541,7 +3706,7 @@ export async function createApp(opts?: {
       let threadDraftsForCard: CommsItem[] | null = null;
       for (const decision of body.decisions) {
         if (decision.choice !== 'offered' || typeof decision.offered !== 'number') continue;
-        const cardItem = card.items[decision.index];
+        const cardItem = all[decision.index];
         if (!cardItem?.reading?.answers[decision.offered]?.sent) continue;
         const messageBrings = cardItem.reading.brings.filter((b) => b.what === 'message');
         const override = decision.overrideText?.trim() ?? '';
@@ -3585,7 +3750,7 @@ export async function createApp(opts?: {
         const current = extractDecisionProgress(latest);
         for (const { index } of body.decisions) {
           if (current.revisions[index] !== validated.revisions[index] && !isPressedAfter(current.items[index], known)) {
-            return staleDecisionError(shownNumber(latest.items[index], index) ?? index + 1, current.items[index]);
+            return staleDecisionError(shownNumber(all[index], index) ?? index + 1, current.items[index]);
           }
         }
         return {
@@ -3627,6 +3792,7 @@ export async function createApp(opts?: {
           (await blockStaleLiveT3Ask(reply, card, {
             selectedIndices: body.decisions.map(({ index }) => index),
             defaultsTaken,
+            read,
             checkAllItems: body.decisions.length === 0,
             rejectAppendedItems: composed.allResolved || body.mayMove,
           }))
@@ -3639,7 +3805,7 @@ export async function createApp(opts?: {
         if (
           beforeDispatch?.threadId !== card.threadId ||
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
-          !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken)
+          !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken) || isReadAnew(beforeDispatch)
         ) {
           return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
@@ -3655,7 +3821,7 @@ export async function createApp(opts?: {
         const answered = composed.nextAnsweredDecisions.items;
         words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), {
           // Without a plan the button has answered the only item.
-          closes: body.mayMove && body.markDone !== false && card.items.length === 1,
+          closes: body.mayMove && body.markDone !== false && all.length === 1,
           close: (messageId, at) => {
             store.replyLeavesOpen(card.threadId!, messageId, null);
             finish(card, note, at);
@@ -3671,7 +3837,8 @@ export async function createApp(opts?: {
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words: message, alike, leavesOpen: !composed.allResolved,
           bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default' || choice === 'offered'),
-          late: () => overtaken(card, body, pressMs, { presses: false })?.error ?? null,
+          late: () => (isReadAnew(store.getCardById(id)) ? 'This question changed meanwhile. Look at it again before you send.'
+            : overtaken(card, body, pressMs, { presses: false })?.error ?? null),
         });
         if (!sent) return reply;
         ({ sentAt, messageId } = sent);
@@ -3877,8 +4044,14 @@ export async function createApp(opts?: {
           .send({ error: 'Outbound drafts, auth grants, and native T3 requests require explicit operator action.' });
       }
 
+      // The words on the card are those of a plan by now, and it says at each answer what that sets off.
+      const read = allItems(card).findIndex(({ reading }) => reading);
+      if (read >= 0) {
+        return reply.code(400).send({ error: `Item ${shownNumber(allItems(card)[read], read) ?? read + 1} needs a press of its own. Open the card to answer it.` });
+      }
+
       const expectedAskMsgId = card.askMessageId ?? null;
-      const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+      const expectedItemHashes = hashesOf(card.items);
 
       if (card.threadId && !source) {
         if (await blockWaitingPrompt(reply, card.threadId)) return reply;
@@ -3934,14 +4107,14 @@ export async function createApp(opts?: {
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
-            if (exp.expectedAsk !== undefined && exp.expectedAsk.trim() !== item.ask.trim()) {
+            if (exp.expectedAsk !== undefined && !matchesCleanedMaskedText(item.ask, exp.expectedAsk)) {
               return reply.code(409).send({
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
               exp.expectedContext !== undefined &&
-              (exp.expectedContext ?? '').trim() !== (item.context ?? '').trim()
+              !matchesCleanedMaskedText(item.context ?? '', exp.expectedContext ?? '')
             ) {
               return reply.code(409).send({
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
@@ -3949,7 +4122,7 @@ export async function createApp(opts?: {
             }
             if (
               exp.expectedDefaultAction !== undefined &&
-              exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
+              !matchesCleanedMaskedText(item.defaultAction, exp.expectedDefaultAction)
             ) {
               return reply.code(409).send({
                 error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
@@ -4177,7 +4350,7 @@ export async function createApp(opts?: {
       store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `You moved nothing: ${card.title}`, detail: null });
       return { ok: true, snapshot: sync.emitSnapshot() };
     }
-    const needed = card.items[index]?.needed;
+    const needed = withReading(card).items[index]?.needed;
     if (needed?.saidBy !== 'person' || needed.day !== day || needed.messageId !== messageId) {
       return reply.code(409).send({ error: 'This item changed. Refresh before you take the day off it.' });
     }
@@ -4730,20 +4903,31 @@ export async function createApp(opts?: {
     const read = () => getThreadTimelineMessagesWithMeta(config, threadId, MOST_TO_READ);
     const local = await fromHistory(threadId, () => ifAllowed(threadId, read));
     const linked = local ? null : environments.conversation(threadId);
-    const page = local ?? await linked!.page(MOST_TO_READ);
+    const linkedPage = linked ? await linked.forReading(MOST_TO_READ) : null;
+    const page = local ?? linkedPage!;
+    const unknownWritten = linkedPage?.unknownWritten;
+    const receiptAtById = new Map(
+      receipts.filter((r) => r.messageId).map((r) => [r.messageId!, new Date(r.createdAtMs).toISOString()])
+    );
     const named = local ? await attributeTimelinePage(config, threadId, page.messages, MOST_TO_READ, receipts, () => {})
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? await linked.message(askMessageId) : await getThreadSingleMessage(config, threadId, askMessageId);
-    const messages = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const raw = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
+    const messages = [...raw].sort((a, b) =>
+      inOrder({ createdAt: a.writtenAt ?? a.createdAt, id: a.id }, { createdAt: b.writtenAt ?? b.createdAt, id: b.id })
+    );
     const newest = messages.at(-1);
-    const isRunning = Boolean(page.activeRun) && Date.now() - Date.parse(newest?.createdAt ?? '') < STANDS_STILL_MS;
+    const isRunning = Boolean(page.activeRun) && Date.now() - Date.parse(newest ? (newest.writtenAt ?? newest.createdAt) : '') < STANDS_STILL_MS;
     // The agent may still be writing its newest one, and a message that was read is not read again.
     const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
     if (isCut) messages.pop();
     return {
-      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
-        id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: createdAt,
+      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt, writtenAt }): ThreadMessage => ({
+        id,
+        by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other',
+        text,
+        at: role === 'user' && unknownWritten?.has(id) ? (receiptAtById.get(id) ?? null) : (writtenAt ?? createdAt),
       })),
       isRunning, isCut,
     };
@@ -4769,12 +4953,18 @@ export async function createApp(opts?: {
     const receipts = store.getRecentDispatchedReplies(null, stored).get(stored) ?? [];
     const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
     const conversation = await fromHistory(threadId, () => sync.conversations.get(threadId, which, async (missing) => {
-      const timeline = await ifAllowed(threadId, () => getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId));
+      const timeline = await ifAllowed(threadId, () =>
+        getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId, { includeHeld: true })
+      );
       if (typeof timeline === 'string') return timeline;
-      const { activeRun, partial, messages } = timeline;
+      const { activeRun, partial, messages, held } = timeline;
       if (partial) missing();
       const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
-      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
+      const restored = await restoreTimelineLinks(config, threadId, attributed, missing, environments.localLinks);
+      if (!held?.length) return { messages: restored, activeRun };
+      const attributedHeld = await attributeHeldMessages(config, threadId, held, receipts, missing);
+      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missing, environments.localLinks);
+      return { messages: restored, held: restoredHeld, activeRun };
     }));
     reply.header('Cache-Control', 'private, no-store');
     if (conversation) return { ok: true, threadId, ...conversation };
@@ -4789,12 +4979,12 @@ export async function createApp(opts?: {
     const read = await fromHistory(threadId, () => ifAllowed(threadId, () => getThreadSingleMessage(config, threadId, messageId)));
     const message = read === null
       ? await environments.conversation(threadId).message(messageId)
-      : read && (await restoreTimelineLinks(config, threadId, [read]))[0];
+      : read && (await restoreTimelineLinks(config, threadId, [read], undefined, environments.localLinks))[0];
     if (!message) {
       return reply.code(404).send({ error: 'Message not found' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    return { ok: true, threadId, message: { textHash: textHash(message.text), ...message } };
+    return { ok: true, threadId, message: { textHash: textHash(read?.text ?? message.text), ...message } };
   });
 
   app.post('/api/threads/:threadId/settle', async (req, reply) => {
@@ -5549,7 +5739,11 @@ export async function createApp(opts?: {
       if (!matchesDraftRecipient(item, body.expectedContact, body.expectedChannel)) {
         return reply.code(409).send(changedDraft);
       }
-      if (body.expectedBodyHash !== undefined && !matchesDraftBodyHash(item.fullText, body.expectedBodyHash)) {
+      if (
+        body.expectedBodyHash !== undefined &&
+        !matchesDraftBodyHash(item.fullText, body.expectedBodyHash) &&
+        !(hasMaskedLink(item.fullText) && matchesDraftBodyHash(stripMaskedMarkdownLinks(item.fullText), body.expectedBodyHash))
+      ) {
         return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
       }
       if (inboundChanged(item) || (body.expectedEventId !== undefined &&
@@ -5560,7 +5754,7 @@ export async function createApp(opts?: {
         if (body.action === 'dismiss' && item.state !== 'needs_reply') {
           return reply.code(409).send({ error: 'This conversation is no longer waiting on you.' });
         }
-        if (body.action === 'undismiss' && (item.state !== 'waiting' || item.waitReason !== 'dismissed')) {
+        if (body.action === 'undismiss' && (item.state !== 'waiting' || (item.waitReason !== 'dismissed' && item.waitReason !== 'resolved_by_reconciler'))) {
           return reply.code(409).send({ error: 'This conversation changed and could not be put back.' });
         }
         let changed = false;
@@ -6282,7 +6476,7 @@ export async function createApp(opts?: {
     routeOf: (id) => connectorRuntime.connectorStore.getWorkspaceRoute(id),
   };
   sync.whoIsMe = new WhoIsMe(store, config, () => connectorRuntime.connectorStore.listConnectors());
-  registerMyNamesRoute(app, sync.whoIsMe, sync);
+  registerMyNamesRoute(app, sync.whoIsMe, sync, () => commsTurns.look());
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
   // An account that waits for a new sign-in keeps its items, as after any other failed read.
@@ -6333,7 +6527,16 @@ export async function createApp(opts?: {
   };
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
-    ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
+    ...opts?.linkedAccounts,
+    openMessages: () => store.listComms(),
+    now: opts?.connectors?.now,
+    ownIdentity: () => ({
+      addresses: [
+        ...(config.operatorEmail ? [config.operatorEmail] : []),
+        ...(config.me?.addresses ?? []),
+      ],
+      names: namesOf(config),
+    }),
   });
 
   // Serve built frontend when web/dist exists
@@ -6395,6 +6598,7 @@ export async function createApp(opts?: {
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
     outgoing.stop();
+    push.stop?.();
     answers.close();
     asks.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
@@ -6415,9 +6619,10 @@ export async function createApp(opts?: {
   });
 
   app.addHook('onClose', async () => {
+    commsTurns.stop();
     automation.close();
     await scheduledRun;
-    await outgoing.settled();
+    await Promise.all([outgoing.settled(), push.settled?.()]);
     await sync.close();
     await connectorRuntime.signIn.sessions.close();
     voice.close();

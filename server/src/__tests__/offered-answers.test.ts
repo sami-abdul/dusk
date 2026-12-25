@@ -147,6 +147,26 @@ describe('an answer that was read in the message', () => {
     expect([...answers, agent!].map(({ confirm }) => confirm)).toEqual([true, false, true]);
   });
 
+  it.each([['decision', false], ['auth_grant', false], ['outbound_draft', true]] as const)('goes by what a question says, and by the kind of its card only on a draft: %s', (kind, once) => {
+    const does = 'I put them on the page';
+    const files = { ...item(read({
+      quote: 'Accept these files for the new page?', answers: [answer('Yes', { says: 'Yes.' }), answer('No', { says: 'No.', effect: 'none' })],
+      default: { does, says: `Go with your default: ${does}`, waits: false, effect: 'here', confirm: false },
+    })), ask: 'Shall the page get these files?' };
+    // The plan names no sign-in where the agent does.
+    const letter = { ...item(read({ quote: 'Shall I print the letter with the staff login?', answers: [answer('Yes', { says: 'Yes.' })] })), ask: 'Shall the agent print the letter?' };
+    const on = { ...card([files, letter]), kind };
+    const presses = [files, letter].map((one) => withSecondPresses(on, { ...one, reading: one.reading! })).flatMap((one) => [...one.answers, ...(one.default ? [one.default] : [])]);
+    expect(presses.map(({ confirm }) => confirm)).toEqual([once, false, once, true]);
+    expect([say(on, { offered: 0 }).ok, say(on, { offered: 1 }).ok, say(on, { offered: 'default' }).ok]).toEqual([!once, true, !once]);
+  });
+
+  it('asks once where only a reading from before says that it asks twice', () => {
+    const one = item(read({ quote: 'Accept these files for the new page?', answers: [answer('Yes', { says: 'Yes.', confirm: true })] }));
+    expect(withSecondPresses(card([one]), { ...one, reading: one.reading! }).answers[0].confirm).toBe(false);
+    expect(say(card([one]), { offered: 0 }).ok).toBe(true);
+  });
+
   it.each(['defer', 'postpone', 'delay', 'hold off', 'wait with', 'leave out'])(
     'checks No when the plan calls it harmless to say no to "%s deploying to production"', (verb) => {
       const reading = read({ quote: `Should I ${verb} deploying to production?`, answers: [answer('No', { says: 'No.', effect: 'none' })] });
