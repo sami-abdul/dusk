@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useUnsentWork } from '@/lib/chunk-recovery';
-import { microphoneWords, speaksAt, useWriting, writeDown } from '@/lib/dictation';
+import { microphoneWords, noteSpeaking, speaksAt, useWriting, writeDown } from '@/lib/dictation';
 import { emptyLevels, pushLevel, rmsLevel } from '@/lib/voice-levels';
 
 const METER_INTERVAL_MS = 60;
@@ -21,6 +21,7 @@ interface ActiveTake {
   discard: boolean;
   place: string;
   targetKey?: string;
+  arrived: () => void;
   /** Says that nobody speaks any more. */
   over?: () => void;
 }
@@ -166,8 +167,12 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
           try {
             current.recorder.stop();
           } catch {
-            // ignore
+            current.over?.();
+            current.arrived();
           }
+        } else {
+          current.over?.();
+          current.arrived();
         }
         onDiscardedOnUnmountRef.current?.();
       }
@@ -182,6 +187,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
     setError(null);
 
     let stream: MediaStream | null = null;
+    let take: ActiveTake | null = null;
     const startedTargetKey = targetKeyRef.current;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -201,7 +207,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
           ? 'audio/webm'
           : '';
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      const take: ActiveTake = {
+      take = {
         id: nextTakeIdRef.current++,
         recorder,
         stream,
@@ -209,45 +215,59 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
         discard: false,
         place,
         targetKey: startedTargetKey,
+        arrived: () => {},
       };
+      const own = take;
       recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) take.chunks.push(ev.data);
+        if (ev.data.size > 0) own.chunks.push(ev.data);
       };
       recorder.onstop = async () => {
-        take.over?.();
-        // Release ONLY this take's own stream and meter; never disturb a newer take's stream.
-        if (activeTakeRef.current?.id === take.id) {
-          activeTakeRef.current = null;
-          stopMeter();
-          if (!unmountedRef.current) setRecording(false);
-        }
-        stopStream(take.stream);
-        const chunks = take.chunks;
-        take.chunks = [];
-        // One that was stopped goes on also when the field is gone by now. Leaving in the middle of one throws it away.
-        if (take.discard) return;
-        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        let outcome: Outcome;
         try {
-          // So few bytes hold no word.
-          const words = blob.size < 256 ? '' : await writeDown(blob, take.place);
-          // The person threw it away.
-          if (words === null) return;
-          outcome = { targetKey: take.targetKey, ...(words ? { words } : { error: 'No speech detected.' }) };
-        } catch (err) {
-          outcome = { error: (err as Error).message || 'Voice transcription failed' };
+          own.over?.();
+          // Release ONLY this take's own stream and meter; never disturb a newer take's stream.
+          if (activeTakeRef.current?.id === own.id) {
+            activeTakeRef.current = null;
+            stopMeter();
+            if (!unmountedRef.current) setRecording(false);
+          }
+          stopStream(own.stream);
+          const chunks = own.chunks;
+          own.chunks = [];
+          // One that was stopped goes on also when the field is gone by now. Leaving in the middle of one throws it away.
+          if (own.discard) return;
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+          let outcome: Outcome;
+          try {
+            // So few bytes hold no word.
+            const words = blob.size < 256 ? '' : await writeDown(blob, own.place);
+            // The person threw it away.
+            if (words === null) return;
+            outcome = { targetKey: own.targetKey, ...(words ? { words } : { error: 'No speech detected.' }) };
+          } catch (err) {
+            outcome = { error: (err as Error).message || 'Voice transcription failed' };
+          }
+          const field = fields.get(own.place);
+          try {
+            if (field) field(outcome);
+            else if ('error' in outcome) onBackgroundErrorRef.current?.(outcome.error);
+            else onBackgroundTranscriptRef.current?.(outcome.words, outcome.targetKey);
+          } catch (err) {
+            console.error('[voice]', err);
+          }
+        } finally {
+          own.over?.();
+          own.arrived();
         }
-        const field = fields.get(take.place);
-        if (field) field(outcome);
-        else if ('error' in outcome) onBackgroundErrorRef.current?.(outcome.error);
-        else onBackgroundTranscriptRef.current?.(outcome.words, outcome.targetKey);
       };
       recorder.start();
-      take.over = speaksAt(place);
-      activeTakeRef.current = take;
+      own.over = speaksAt(place);
+      own.arrived = noteSpeaking(place);
+      activeTakeRef.current = own;
       startMeter(stream);
       setRecording(true);
     } catch (err) {
+      take?.over?.();
+      take?.arrived();
       if (activeTakeRef.current?.stream === stream) activeTakeRef.current = null;
       stopStream(stream);
       stopMeter();
@@ -276,9 +296,13 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
           take.recorder.stop();
         } else {
           stopStream(take.stream);
+          take.over?.();
+          take.arrived();
         }
       } catch {
         stopStream(take.stream);
+        take.over?.();
+        take.arrived();
       }
     },
     [stopMeter, stopStream]

@@ -11,9 +11,11 @@ import type { CardRequest, CardRequestState, InboxCard } from './types';
 /** Whether words on this card answer nothing: they start an agent, or go to one that asks nothing now. */
 export const asksNothing = (card: InboxCard): boolean => (card.request ? !card.request.ask : takesRequest(card));
 
-/** What an answer on this card is for. It has the ID of the card on the page, which keeps the box and its messages. */
+/** What an answer on this card is for. It has the ID and group of the card on the page, which keeps the box and its messages. */
 export const askedOn = (card: InboxCard): InboxCard =>
-  card.request?.ask ? { ...card.request.ask, id: card.id } : asksNothing(card) ? { ...card, items: [] } : card;
+  card.request?.ask
+    ? { ...card.request.ask, id: card.id, workspace: card.workspace, groupId: card.groupId }
+    : asksNothing(card) ? { ...card, items: [] } : card;
 
 /** The IDs that a card waits under: its own, and that of what its agent asks. */
 export const waitsAs = ({ id, request }: InboxCard): string[] => (request?.ask ? [id, request.ask.id] : [id]);
