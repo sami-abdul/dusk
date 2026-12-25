@@ -103,7 +103,99 @@ export type WorkstreamRevertBody =
   | { kind: 'group_context'; id: string; before: string | null; after: string | null }
   | { kind: 'group_hidden'; id: string; before: boolean; after: boolean };
 
-export type WorkstreamRevert = WorkstreamRevertBody & { beforeVersion: number; afterVersion: number };
+/** Per-key version ranges touched by one maintenance change, so unrelated rows can undo independently. */
+export type VersionStamp = Record<string, { before: number; after: number }>;
+
+export type WorkstreamRevert = WorkstreamRevertBody & { stamp: VersionStamp };
+
+type TrackedSnapshot = {
+  kept: readonly KeptWorkstream[];
+  groups: readonly StoredGroup[];
+  hidden: ReadonlySet<string>;
+};
+
+function itemSlicesOf(given: KeptWorkstream['given'] | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!given) return out;
+  for (const place of given.brought ?? []) {
+    const key = placeKey(place);
+    if (place.part?.by === 'chosen' && place.tasks?.length) {
+      for (const taskId of place.tasks) out.set(`task:${taskId}`, JSON.stringify({ key, from: place.from ?? [] }));
+    } else {
+      out.set(`place:${key}`, JSON.stringify({ from: place.from ?? [] }));
+    }
+  }
+  for (const thread of given.broughtThreads ?? []) {
+    out.set(`thread:${thread.ref}`, JSON.stringify({ from: thread.from ?? [] }));
+  }
+  for (const place of given.own?.places ?? []) {
+    const key = placeKey(place);
+    if (place.part?.by === 'chosen' && place.tasks?.length) {
+      for (const taskId of place.tasks) if (!out.has(`task:${taskId}`)) out.set(`task:${taskId}`, `own:${key}`);
+    } else if (!out.has(`place:${key}`)) {
+      out.set(`place:${key}`, `own:${key}`);
+    }
+  }
+  for (const ref of given.own?.threads ?? []) {
+    if (!out.has(`thread:${ref}`)) out.set(`thread:${ref}`, 'own');
+  }
+  return out;
+}
+
+function touchedKeys(before: TrackedSnapshot, after: TrackedSnapshot): string[] {
+  const keys = new Set<string>();
+  const beforeWs = new Map(before.kept.map((one) => [one.id, one]));
+  const afterWs = new Map(after.kept.map((one) => [one.id, one]));
+  for (const id of new Set([...beforeWs.keys(), ...afterWs.keys()])) {
+    const b = beforeWs.get(id);
+    const a = afterWs.get(id);
+    const bg = b?.given;
+    const ag = a?.given;
+    const bItems = itemSlicesOf(bg);
+    const aItems = itemSlicesOf(ag);
+    if (!b || !a) {
+      keys.add(`ws:${id}:struct`);
+      keys.add(`ws:${id}:name`);
+      keys.add(`ws:${id}:context`);
+      keys.add(`ws:${id}:pinned`);
+      keys.add(`ws:${id}:group`);
+      for (const k of [...bItems.keys(), ...aItems.keys()]) keys.add(k);
+      if (bg?.dismissed?.of) keys.add(`ws:${bg.dismissed.of}:struct`);
+      if (ag?.dismissed?.of) keys.add(`ws:${ag.dismissed.of}:struct`);
+      continue;
+    }
+    if ((bg?.name ?? null) !== (ag?.name ?? null)) keys.add(`ws:${id}:name`);
+    if ((bg?.context ?? null) !== (ag?.context ?? null)) keys.add(`ws:${id}:context`);
+    if (Boolean(bg?.pinned) !== Boolean(ag?.pinned)) keys.add(`ws:${id}:pinned`);
+    if ((bg?.group ?? null) !== (ag?.group ?? null)) keys.add(`ws:${id}:group`);
+    if (!isDeepStrictEqual(bg?.dismissed ?? null, ag?.dismissed ?? null)) {
+      keys.add(`ws:${id}:struct`);
+      if (bg?.dismissed?.of) keys.add(`ws:${bg.dismissed.of}:struct`);
+      if (ag?.dismissed?.of) keys.add(`ws:${ag.dismissed.of}:struct`);
+      for (const k of [...bItems.keys(), ...aItems.keys()]) keys.add(k);
+    }
+    for (const k of new Set([...bItems.keys(), ...aItems.keys()])) {
+      if (bItems.get(k) !== aItems.get(k)) keys.add(k);
+    }
+  }
+  const beforeGroups = new Map(before.groups.map((one) => [one.id, one]));
+  const afterGroups = new Map(after.groups.map((one) => [one.id, one]));
+  for (const id of new Set([...beforeGroups.keys(), ...afterGroups.keys(), ...before.hidden, ...after.hidden])) {
+    const b = beforeGroups.get(id);
+    const a = afterGroups.get(id);
+    if (!b || !a) {
+      keys.add(`group:${id}:struct`);
+      keys.add(`group:${id}:name`);
+      keys.add(`group:${id}:context`);
+      keys.add(`group:${id}:hidden`);
+    } else {
+      if ((b.givenName ?? null) !== (a.givenName ?? null)) keys.add(`group:${id}:name`);
+      if ((b.context ?? null) !== (a.context ?? null)) keys.add(`group:${id}:context`);
+    }
+    if (before.hidden.has(id) !== after.hidden.has(id)) keys.add(`group:${id}:hidden`);
+  }
+  return [...keys];
+}
 
 function stripPlace(all: readonly (PlaceShare & { from?: string[] })[] | undefined, key: string, taskId?: string): (PlaceShare & { from?: string[] })[] | undefined {
   if (!all?.length) return undefined;
@@ -183,6 +275,10 @@ function revertOneMove(kept: readonly KeptWorkstream[], move: MovedItemRevert): 
     if (!hasBroughtPlace(target, move.placeKey, move.taskId)) return 'It was moved elsewhere since.';
   } else if (!(target.given?.broughtThreads ?? []).some((item) => item.ref === move.ref)) {
     return 'It was moved elsewhere since.';
+  }
+  for (const slice of move.slices) {
+    const source = kept.find(({ id }) => id === slice.workstreamId);
+    if (!source || source.given?.dismissed) return 'The workstream it came from is no longer in the list.';
   }
   const byWorkstream = new Map(move.slices.map((slice) => [slice.workstreamId, slice]));
   return kept.map((one) => {
@@ -288,6 +384,7 @@ export class FoundWorkstreams {
   /** The questions that waited when something was new the last time, and what was put off. */
   private asked = asText([], [], []);
   private midnight?: NodeJS.Timeout;
+  private tracking: VersionStamp | null = null;
   private isStopped = false;
   /** How many workstreams have finished work, as they heard it. */
   done = 0;
@@ -354,17 +451,32 @@ export class FoundWorkstreams {
     return this.finder.now.rows.find(({ one }) => one.id === id)?.share?.threads.map(({ ref }) => ref) ?? [];
   }
 
-  /** The name of the workstream that a thread or a task stands in: threads by `machine:thread`, tasks by their key. */
+  /**
+   * The name of the workstream that a thread or a task stands in: threads by `machine:thread`, tasks by `tracker:key`. One in a
+   * hidden group has no name here, because a thread or a task of it can stand in a group that shows too.
+   */
   names(): { threads: ReadonlyMap<string, string>; tasks: ReadonlyMap<string, string> } {
-    const names = new Map(this.workstreams().map(({ id, name }) => [id, name]));
+    const hidden = new Set(this.groups().filter((group) => group.hidden).map(({ id }) => id));
+    const names = new Map(this.workstreams().filter(({ groupId }) => !hidden.has(groupId)).map(({ id, name }) => [id, name]));
     const rows = this.finder.now.rows.flatMap(({ one, share }) => {
       const name = names.get(one.id);
       return name && share ? [{ name, share }] : [];
     });
     return {
       threads: new Map(rows.flatMap(({ name, share }) => share.threads.map(({ ref }) => [ref, name] as const))),
-      tasks: new Map(rows.flatMap(({ name, share }) => share.tasks.map(({ issue }) => [issue.issueKey, name] as const))),
+      tasks: new Map(rows.flatMap(({ name, share }) => share.tasks.map(({ tracker, issue }) => [`${tracker}:${issue.issueKey}`, name] as const))),
     };
+  }
+
+  /** Runs one change and collects the before/after version stamp of every workstream, group, or item key it touched. */
+  track<T>(run: () => T): { value: T; stamp: VersionStamp } {
+    const stamp: VersionStamp = {};
+    this.tracking = stamp;
+    try {
+      return { value: run(), stamp };
+    } finally {
+      this.tracking = null;
+    }
   }
 
   /** Read-only view of the current list and stored state, for the maintenance agent's hand. */
@@ -388,7 +500,6 @@ export class FoundWorkstreams {
       storedGroups: this.saved.groups(),
       hiddenGroups: this.saved.hiddenGroups(),
       configured: this.configured(),
-      version: this.saved.version(),
     };
   }
 
@@ -569,7 +680,7 @@ export class FoundWorkstreams {
   }
 
   /**
-   * Takes back one earlier change of the person's, also after a restart, in reverse version order.
+   * Takes back one earlier change of the person's, also after a restart and after unrelated changes.
    * Returns null when undone, or a plain sentence explaining why it stays as it is.
    */
   revert(edit: WorkstreamRevert): string | null {
@@ -577,11 +688,16 @@ export class FoundWorkstreams {
     let wrote = false;
     let problem: string | null = null;
     this.wholly(() => {
-      if (this.saved.version() !== edit.afterVersion) {
-        problem = 'Other workstream changes happened since, so this stays as it is.';
-        return;
-      }
       const { kept } = this.finder.now;
+      const checkStamp = (): boolean => {
+        for (const [key, { after }] of Object.entries(edit.stamp)) {
+          if (this.saved.versionOf(key) !== after) {
+            problem = 'Other workstream changes happened since, so this stays as it is.';
+            return false;
+          }
+        }
+        return true;
+      };
       const updateKept = (next: readonly KeptWorkstream[]) => {
         this.finder.change(next);
         this.last = null;
@@ -609,6 +725,7 @@ export class FoundWorkstreams {
           problem = 'Another workstream in this group has that name now.';
           return;
         }
+        if (!checkStamp()) return;
         updateKept(sayOf(kept, edit.id, { name: edit.before }));
       } else if (edit.kind === 'workstream_context') {
         const one = kept.find(({ id }) => id === edit.id);
@@ -616,12 +733,14 @@ export class FoundWorkstreams {
         if ((one.given?.context ?? null) !== edit.after) { problem = 'Its context changed since, and stays as it is.'; return; }
         const group = one.given?.group ?? one.shown?.groupId ?? one.group;
         if (!checkRestoredContext(group, edit.before)) return;
+        if (!checkStamp()) return;
         updateKept(sayOf(kept, edit.id, { context: edit.before }));
         wrote = true;
       } else if (edit.kind === 'workstream_pinned') {
         const one = kept.find(({ id }) => id === edit.id);
         if (!one || one.given?.dismissed) { problem = 'This workstream is no longer in the list.'; return; }
         if (Boolean(one.given?.pinned) !== edit.after) { problem = edit.after ? 'It is unpinned already.' : 'It is pinned already.'; return; }
+        if (!checkStamp()) return;
         updateKept(sayOf(kept, edit.id, { pinned: edit.before ? true : null }));
       } else if (edit.kind === 'workstream_group') {
         const one = kept.find(({ id }) => id === edit.id);
@@ -638,6 +757,7 @@ export class FoundWorkstreams {
           problem = 'Another workstream in its previous group has this name now.';
           return;
         }
+        if (!checkStamp()) return;
         updateKept(sayOf(kept, edit.id, { group: edit.before }));
       } else if (edit.kind === 'dismiss') {
         const one = kept.find(({ id }) => id === edit.id);
@@ -647,6 +767,7 @@ export class FoundWorkstreams {
         const clash = edit.before?.name !== undefined && this.workstreams().some((other) => other.id !== edit.id && other.groupId === targetGroup && isSame(other.name, call));
         const restoredGiven = edit.before ? (clash ? (({ name: _drop, ...rest }) => rest)(edit.before) : { ...edit.before }) : undefined;
         if (!checkRestoredContext(targetGroup, restoredGiven?.context)) return;
+        if (!checkStamp()) return;
         const needsStay = !this.finder.now.sight && !one.shown && !restoredGiven?.stays;
         const finalGiven = needsStay ? { ...restoredGiven, stays: true as const } : restoredGiven;
         const next = kept.map((item) => {
@@ -667,6 +788,7 @@ export class FoundWorkstreams {
           if (!kept.some(({ id }) => id === mergeTarget)) { problem = 'The workstream it was merged into is no longer there.'; return; }
           if (leadsBack(kept, edit.id, mergeTarget)) { problem = 'That workstream was merged into this one since, so this stays in the list.'; return; }
         }
+        if (!checkStamp()) return;
         const next = kept.map((item) => (item.id === edit.id ? { ...item, given: edit.before } : item));
         updateKept(next);
       } else if (edit.kind === 'move_items') {
@@ -676,6 +798,7 @@ export class FoundWorkstreams {
           if (typeof out === 'string') { problem = out; return; }
           next = out;
         }
+        if (!checkStamp()) return;
         updateKept(next);
       } else if (edit.kind === 'new_workstream') {
         const made = kept.find(({ id }) => id === edit.id);
@@ -702,6 +825,7 @@ export class FoundWorkstreams {
           if (typeof out === 'string') { problem = out; return; }
           next = out;
         }
+        if (!checkStamp()) return;
         updateKept(next.filter(({ id }) => id !== edit.id));
       } else if (edit.kind === 'new_group') {
         const used = this.workstreams().some(({ groupId }) => groupId === edit.id)
@@ -717,6 +841,7 @@ export class FoundWorkstreams {
           return;
         }
         if (!checkRestoredContext(edit.id, edit.before?.context)) return;
+        if (!checkStamp()) return;
         this.saved.restoreGroup(edit.id, edit.before);
         this.last = null;
       } else if (edit.kind === 'group_name') {
@@ -728,6 +853,7 @@ export class FoundWorkstreams {
           problem = 'Another group has that name now.';
           return;
         }
+        if (!checkStamp()) return;
         this.saved.restoreGroup(edit.id, { givenName: edit.before, context: stored?.context ?? null });
         this.last = null;
       } else if (edit.kind === 'group_context') {
@@ -735,6 +861,7 @@ export class FoundWorkstreams {
         if (!group) { problem = 'This group is no longer in the list.'; return; }
         if (group.context !== edit.after) { problem = 'Its context changed since, and stays as it is.'; return; }
         if (!checkRestoredContext(edit.id, edit.before)) return;
+        if (!checkStamp()) return;
         const isConfigured = this.configured().some(({ id }) => id === edit.id);
         this.saved.describeGroup(edit.id, edit.before, isConfigured);
         this.last = null;
@@ -742,10 +869,11 @@ export class FoundWorkstreams {
       } else if (edit.kind === 'group_hidden') {
         const isHidden = this.saved.hiddenGroups().has(edit.id);
         if (isHidden !== edit.after) { problem = edit.after ? 'It is shown already.' : 'It is hidden already.'; return; }
+        if (!checkStamp()) return;
         this.saved.hideGroup(edit.id, edit.before);
         this.last = null;
       }
-      this.saved.setVersion(edit.beforeVersion);
+      this.saved.restoreKeys(edit.stamp);
     });
     if (problem !== null) return problem;
     this.follow(beforeHidden);
@@ -767,11 +895,14 @@ export class FoundWorkstreams {
     const { last } = this;
     if (last?.answer.undo !== token) throw nothingToUndo();
     const [hidden, known] = [this.saved.hiddenGroups(), new Set(last.stand.kept.map(({ id }) => id))];
+    const beforeUndo = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
     this.wholly(() => {
       this.saved.putBack(last.groups, last.hidden);
       if (last.seen) this.deps.finished?.unsee(last.seen);
       this.finder.back(last.stand, [...last.stand.kept, ...this.finder.now.kept.filter(({ id }) => !known.has(id) && id !== last.made)]);
-      this.saved.bumpVersion();
+      const afterUndo = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
+      const touched = touchedKeys(beforeUndo, afterUndo);
+      if (touched.length) this.saved.bumpKeys(touched);
     });
     this.last = null;
     // The person can have written there since, and then it is over anyway.
@@ -818,8 +949,12 @@ export class FoundWorkstreams {
     this.finder.sorterChanged();
   }
 
-  /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */
-  noticed(): void {
+  /**
+   * To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list, and
+   * in any case when a tool `isOver`: it has been read, and one of them may still say that it is being read.
+   */
+  noticed(isOver = false): void {
+    if (isOver) this.told = '';
     this.finder.noticed();
     // News comes in bursts and waits a moment. An answer of the person's does not: its row and its number change with the card.
     if (this.isStopped || this.askedNow() === this.asked) return;
@@ -844,7 +979,19 @@ export class FoundWorkstreams {
       const { kept = before.stand.kept, ...more } = change();
       this.finder.change(kept);
       const nextSaid = this.said();
-      if (nextSaid !== was) this.saved.bumpVersion();
+      if (nextSaid !== was) {
+        const after = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
+        const touched = touchedKeys({ kept: before.stand.kept, groups: before.groups, hidden: before.hidden }, after);
+        if (touched.length) {
+          const stamped = this.saved.bumpKeys(touched);
+          if (this.tracking) {
+            for (const [key, range] of Object.entries(stamped)) {
+              if (key in this.tracking) this.tracking[key].after = range.after;
+              else this.tracking[key] = { ...range };
+            }
+          }
+        }
+      }
       return { ...more, said: nextSaid };
     });
     // One that changes nothing leaves it to the last one to be taken back.

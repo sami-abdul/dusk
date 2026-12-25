@@ -7,8 +7,8 @@ import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { Store } from '../db.js';
 import { MAINTENANCE_CHANGES_MAX } from '@dusk/shared';
 import type {
-  MaintenanceAgent as StartedAgent, MaintenanceAnswer, MaintenanceChange, MaintenanceChat, MaintenancePlan, MaintenanceSay, MaintenanceThing, MaintenanceUndo,
-  MaintenanceWords,
+  MaintenanceAgent as StartedAgent, MaintenanceAnswer, MaintenanceChange, MaintenanceChat, MaintenancePlan, MaintenanceQuestion, MaintenanceSay, MaintenanceThing,
+  MaintenanceUndo, MaintenanceWords,
 } from '../types.js';
 import { Conversation, type Turn, type Work } from './conversation.js';
 import type { Hand, Named, Outcome, Thing } from './hand.js';
@@ -146,9 +146,10 @@ export class MaintenanceAgent {
   // ---- What the page sends ----
 
   /** Takes a message, once for each ID. */
-  say({ chat, id, text, about, picks, timeZone }: MaintenanceSay): MaintenanceChat | NotTaken {
+  say({ chat, id, text, about, picks: pressed, timeZone }: MaintenanceSay): MaintenanceChat | NotTaken {
     if (this.talk.knows(id)) return this.chat();
     if (chat !== this.talk.id) return { refused: EMPTIED };
+    const picks = pressed ?? this.typed(text);
     const plan = this.deps.plan();
     const asked = picks ? this.talk.turn(picks.answer) : null;
     // A question that names something hidden by now is not there for the person either.
@@ -172,7 +173,7 @@ export class MaintenanceAgent {
       this.talk.add({
         words: { from: 'you', id, at, text, about: seen && { ...about, name: seen.name } },
         answer: {
-          from: 'agent', id: crypto.randomUUID(), to: id, at, state: 'waits', text: goesOn?.say ?? (proposal ? 'Nothing was changed.' : ''),
+          from: 'agent', id: crypto.randomUUID(), to: id, at, state: 'waits', text: goesOn?.say ?? (proposal ? (proposal.steps.length ? 'Nothing was changed.' : 'No agent started.') : ''),
           done: [], question: null, agents: [], opens: goesOn?.opens ?? [],
         },
         work: {
@@ -185,6 +186,13 @@ export class MaintenanceAgent {
     this.tell();
     this.next();
     return this.chat();
+  }
+
+  /** A yes or a no to what this agent asked itself, when it was typed and not pressed. A plan would only have it asked again. */
+  private typed(text: string): MaintenanceSay['picks'] {
+    const asked = this.talk.turns().find(({ answer, work }) => answer.question?.open && work.proposal);
+    const option = /^(yes|no)[.!]*$/i.exec(text.trim())?.[1].toLowerCase();
+    return asked && option ? { answer: asked.answer.id, option } : undefined;
   }
 
   /** What was done before stays, with its Undo. */
@@ -252,7 +260,7 @@ export class MaintenanceAgent {
       .catch((error: unknown) => {
         this.deps.log(error);
         const now = this.talk.turn(id);
-        if (now && this.isOn(id)) this.save(now, { state: 'failed', text: WRONG }, { todo: [], agent: '' });
+        if (now && this.isOn(id)) this.save(now, { state: 'failed', text: WRONG, question: null }, { todo: [], agent: '', proposal: null });
       })
       .finally(() => {
         this.going = null;
@@ -370,25 +378,36 @@ export class MaintenanceAgent {
 
   // ---- What the answer comes to ----
 
-  /** Keeps what the answer comes to before anything of it is done. */
+  /**
+   * Keeps what the answer comes to before anything of it is done. Two things wait for a yes: many changes at once, and an agent
+   * with tools. Each change needs the person's own words, but what an agent would do stands in a plan's words alone.
+   */
   private take(turn: Turn, { say, steps: wanted, options, agent, opens, names, hidden }: Read) {
     const whole = wanted.map((step) => this.whole(step));
     const steps = whole.map(({ step }) => step);
     const count = whole.reduce((sum, { changes }) => sum + changes, 0);
     const work = { hidden, told: names };
+    // As code it stands there letter by letter, the way the agent gets it.
+    const starts = agent && `An agent in T3 would get your words and this task: \`${agent}\``;
     if (count > MAINTENANCE_CHANGES_MAX) {
       const { text, named } = inShort(steps, (at) => offsetMinutesIn(turn.work.timeZone, new Date(at)) * 60_000);
       this.save(turn, {
-        text: `That would be ${count} changes at once. ${text} Nothing is changed yet.`,
-        question: { options: [{ id: YES, label: `Yes, make all ${count}`, hint: null }, { id: NO, label: 'No, leave it', hint: null }], picked: null, open: true },
+        text: [`That would be ${count} changes at once.`, text, starts, 'Nothing is changed yet.'].filter(Boolean).join(' '),
+        question: yesOrNo(`Yes, make all ${count}${agent && ' and start the agent'}`),
       }, { ...work, told: [...names, ...named], todo: [], proposal: { say, steps, agent, opens } });
+      return;
+    }
+    if (agent) {
+      // What the plan asks back stays in its text, and the buttons are for the yes.
+      this.save(turn, { text: [say, starts, 'Shall it start?'].filter(Boolean).join(' '), question: yesOrNo('Yes, start it'), opens },
+        { ...work, todo: steps, proposal: { say: '', steps: [], agent, opens: [] } });
       return;
     }
     this.save(turn, {
       text: say,
       question: options.length ? { options: options.map((one, index) => ({ id: `o${index + 1}`, ...one })), picked: null, open: true } : null,
       opens,
-    }, { ...work, todo: steps, agent });
+    }, { ...work, todo: steps });
   }
 
   /** A change with the single things that it comes to, and how many changes that makes. From here on it stays as it is. */
@@ -455,7 +474,8 @@ export class MaintenanceAgent {
     const keep = (why: string | null) => {
       const turn = this.talk.turn(answerId);
       if (!turn) return;
-      this.save(turn, { done: turn.answer.done.map((one) => (one.id === line ? { ...one, state: why === null ? 'undone' : 'kept', why } : one)) }, { hid: this.hidSince(hidden, turn.work) });
+      // A refusal can pass, such as when a later change is taken back too. So the line says why and keeps its Undo.
+      this.save(turn, { done: turn.answer.done.map((one) => (one.id === line ? { ...one, state: why === null ? 'undone' : 'done', why } : one)) }, { hid: this.hidSince(hidden, turn.work) });
     };
     try {
       let later: Promise<string | null> | undefined;
@@ -474,7 +494,7 @@ export class MaintenanceAgent {
     this.tell();
   }
 
-  /** The rest of a message, which only an agent with tools can do. */
+  /** The rest of a message, which only an agent with tools can do. There is one only after the person said yes to it. */
   private async startAgent(id: string): Promise<void> {
     const { work } = this.talk.turn(id)!;
     if (!work.agent) return;
@@ -487,6 +507,11 @@ export class MaintenanceAgent {
 
 /** What a plan's answer comes to, and which groups were hidden from it. */
 type Read = Meant & Pick<Work, 'hidden'>;
+
+/** A question of the app's own. A yes does what the answer keeps as its proposal, and nothing else. */
+const yesOrNo = (yes: string): MaintenanceQuestion => ({
+  options: [{ id: YES, label: yes, hint: null }, { id: NO, label: 'No, leave it', hint: null }], picked: null, open: true,
+});
 
 const isSameName = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
 /** What the person's own words can tell of: what they name, what was in front of them, and all that was done for them. */

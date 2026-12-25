@@ -74,10 +74,10 @@ export class CardRequests {
 
   /**
    * Keeps what a press asks for, before anything goes out. Every further try of it sends the same, so T3 has one thread,
-   * whatever becomes of the tasks meanwhile. `all` holds the files too that go with the words. Or it says why nothing
-   * starts: words about tasks that are gone are no order for those that came later, and no agent works out of sight.
+   * whatever becomes of the tasks meanwhile. `all` holds the files too that go with the words, and
+   * `left` what the maintenance agent left of them. Or it says why nothing starts: words about tasks that are gone are no order for those that came later, and no agent works out of sight.
    */
-  begin(card: InboxCard, press: string, { words, all }: { words: string; all: string },
+  begin(card: InboxCard, press: string, { words, all, left }: { words: string; all: string; left?: string },
     { environmentId, projectId, plan }: { environmentId: string; projectId: string; plan?: NewThread['plan'] }, seen?: readonly string[]): KeptRequest | Refused {
     const hidden = this.deps.hiddenGroups();
     if (isHidden(card, hidden)) return { refused: 'This card is in a hidden group now. Show that group first.' };
@@ -89,7 +89,7 @@ export class CardRequests {
     }
     const { threadId, messageId } = startIds(environmentId, projectId, press, words);
     const request: KeptRequest = {
-      cardIds: [card.id], press, words, text: requestWords(all, card, tasks), environmentId, machine: place.machine, projectId, project: place.project.title,
+      cardIds: [card.id], press, words, text: requestWords(all, card, tasks, undefined, left), environmentId, machine: place.machine, projectId, project: place.project.title,
       plan: plan ?? null, worktree: card.kind !== 'tracker_triage' && this.givesWorktree(environmentId, place.project), threadId, messageId,
       told: tasks.map(({ id }) => id), askedAt: new Date().toISOString(), startedAt: null, run: null, runId: null, runAt: null,
     };
@@ -190,6 +190,17 @@ export class CardRequests {
     }).sort((a, b) => b.askCreatedAt.localeCompare(a.askCreatedAt));
   }
 
+  /** The newest ask of this thread that a plan closed (by words or reading), outside the capped list or hidden groups. */
+  private closedAskOf(request: KeptRequest): InboxCard | undefined {
+    const here = request.environmentId === this.deps.config.t3EnvironmentId;
+    const keys = [request.threadId, scoped(request.environmentId, request.threadId)];
+    return this.deps.store.listPlanClosedAsks(keys).find((card) => {
+      if (isHostAlert(card) || !isAnsweredInWords(card)) return false;
+      const source = linkedSource(card);
+      return source ? source.environmentId === request.environmentId && source.threadId === request.threadId : here && card.threadId === request.threadId;
+    });
+  }
+
   /** What the thread of a card is called where the app keeps answers to it: T3's own ID on this computer, or else with the machine. */
   keyOf({ environmentId, threadId }: Pick<KeptRequest, 'environmentId' | 'threadId'>): string {
     return environmentId === this.deps.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId);
@@ -216,7 +227,9 @@ export class CardRequests {
       // no words and not say why.
       const [newest] = card.status === 'open' ? this.asksOf(request, stored) : [];
       if (newest) folded.add(newest.id);
-      return this.joined(card, request, now, newest && (state.cards.find(({ id }) => id === newest.id) ?? this.deps.asShown(newest)), state);
+      const closed = card.status === 'open' ? this.closedAskOf(request) : undefined;
+      const closedAsk = closed && !state.cards.some(({ id }) => id === closed.id) ? this.deps.asShown(closed) : undefined;
+      return this.joined(card, request, now, newest && (state.cards.find(({ id }) => id === newest.id) ?? this.deps.asShown(newest)), closedAsk, state);
     });
     const gone = joined.filter(({ id }) => folded.has(id));
     if (!gone.length) return { ...state, cards: joined };
@@ -234,7 +247,7 @@ export class CardRequests {
     };
   }
 
-  private joined(card: InboxCard, request: KeptRequest, now: StartedThread, ask: InboxCard | undefined, state: DashboardSnapshot): InboxCard {
+  private joined(card: InboxCard, request: KeptRequest, now: StartedThread, ask: InboxCard | undefined, closedAsk: InboxCard | undefined, state: DashboardSnapshot): InboxCard {
     const { environmentId, threadId, words, askedAt, press, messageId, machine, project } = request;
     const isHere = environmentId === this.deps.config.t3EnvironmentId;
     const key = isHere && this.deps.readsHistory() ? threadId : scoped(environmentId, threadId);
@@ -246,7 +259,7 @@ export class CardRequests {
     return {
       ...card, ...now.machine, threadId: listed?.threadId ?? key, threadTitle: now.title ?? listed?.title ?? project, threadLink,
       metadata: { ...card.metadata, ...(!isHere && { environment: { ...now.machine, threadId, signIn: false } }) },
-      request: { words, askedAt, press, messageId, machine: now.machine.environmentName || machine, project, state: stands, ...(ask && { ask }) },
+      request: { words, askedAt, press, messageId, machine: now.machine.environmentName || machine, project, state: stands, ...(ask && { ask }), ...(closedAsk && { closedAsk }) },
     };
   }
 

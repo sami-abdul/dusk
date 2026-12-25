@@ -13,6 +13,8 @@
 - [x] 2.7 An agent in T3 for what needs a tool
 - [x] 2.8 Nothing of a hidden group in the conversation, to the plan or in Recent activity, and everything back when it shows again
 - [x] 2.9 The single things of all changes counted before the first one is done, and a yes that brings all that was asked for
+- [x] 2.10 A yes before an agent starts, with its task in sight, and the person's words alone as its order
+- [x] 2.11 An Undo that is refused stays and says why, and Recent activity quotes nothing
 
 ## 3. The page
 

@@ -166,34 +166,35 @@ describe('WorkstreamsHand', () => {
       'You asked to pin Shop',
     ]));
 
-    // Restart the server: out-of-order Undo of only line 1 is refused cleanly, while full reverse-order Undo of all 4 succeeds.
+    // Restart the server: out-of-order Undo of line 1 alone succeeds without disturbing lines 2-4, and lines 2-4 undo cleanly after.
     await restart();
     expect(rowCalled('Invoicing')).toBeDefined();
     await agent.undo({ answer: answer.id, changes: [answer.done[0].id] });
-    const afterRefused = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === answer.id)!;
-    expect(afterRefused.done[0]).toMatchObject({ state: 'kept', why: 'Other workstream changes happened since, so this stays as it is.' });
-    expect(rowCalled('Invoicing')).toBeDefined();
+    const afterFirst = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === answer.id)!;
+    expect(afterFirst.done[0]).toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Billing')).toMatchObject({ id: billing.id, groupId: groupCalled('Contoso')!.id, context: 'Monthly invoices and retries' });
+    expect(rowCalled('Shop')!.pinned).toBe(true);
 
-    // Reverse-order Undo of lines 4, 3, 2 works cleanly, and line 1 stays applied because it was marked kept above.
+    // Undoing lines 2, 3 and 4 restores context, group and pin cleanly.
     await agent.undo({ answer: answer.id, changes: [answer.done[1].id, answer.done[2].id, answer.done[3].id] });
-    expect(rowCalled('Invoicing')).toMatchObject({ id: billing.id, groupId: billing.groupId, context: null });
+    expect(rowCalled('Billing')).toMatchObject({ id: billing.id, groupId: billing.groupId, context: null });
     expect(rowCalled('Shop')!.pinned).toBe(false);
 
     // A fresh multi-step answer undone all at once after restart unwinds every single step cleanly.
     plan = ({ workstreams, groups }) => {
-      const wInv = workstreams.find((w) => w.name === 'Invoicing')!.id;
+      const wBilling = workstreams.find((w) => w.name === 'Billing')!.id;
       const gContoso = groups.find((g) => g.name === 'Contoso')!.id;
       return {
         changes: [
-          change('rename_workstream', [wInv], 'rename Invoicing to Billing', { text: 'Billing' }),
-          change('move_workstream', [wInv], 'move it to Contoso', { to: gContoso }),
+          change('rename_workstream', [wBilling], 'rename Billing to Invoicing', { text: 'Invoicing' }),
+          change('move_workstream', [wBilling], 'move it to Contoso', { to: gContoso }),
         ],
       };
     };
-    const allUndo = await tell('Please rename Invoicing to Billing and move it to Contoso');
+    const allUndo = await tell('Please rename Billing to Invoicing and move it to Contoso');
     await restart();
     await agent.undo({ answer: allUndo.id, changes: allUndo.done.map(({ id }) => id) });
-    expect(rowCalled('Invoicing')).toMatchObject({ id: billing.id, groupId: billing.groupId });
+    expect(rowCalled('Billing')).toMatchObject({ id: billing.id, groupId: billing.groupId });
   });
 
   it('refuses Undo cleanly when a workstream was changed again since', async () => {
@@ -208,7 +209,7 @@ describe('WorkstreamsHand', () => {
 
     await agent.undo({ answer: first.id, changes: [first.done[0].id] });
     const updated = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === first.id)!;
-    expect(updated.done[0]).toMatchObject({ state: 'kept', why: 'Other workstream changes happened since, so this stays as it is.' });
+    expect(updated.done[0]).toMatchObject({ state: 'done', why: 'It has another name by now.' });
     expect(rowCalled('Payments')).toBeDefined();
   });
 
@@ -409,7 +410,7 @@ describe('WorkstreamsHand', () => {
     // Cannot undo new_workstream while shop-web (moved later) is still inside it, nor new_group while Mobile suite is in it.
     await agent.undo({ answer: answer.id, changes: [answer.done[1].id] });
     let msg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === answer.id)!;
-    expect(msg.done[1]).toMatchObject({ state: 'kept', why: 'Other workstream changes happened since, so this stays as it is.' });
+    expect(msg.done[1]).toMatchObject({ state: 'done', why: 'Other things were moved into it since, so it stays.' });
 
     // Undo all remaining changes from a fresh second answer or test clean full reverse undo.
     await agent.undo({ answer: answer.id, changes: [answer.done[2].id] });
@@ -552,7 +553,7 @@ describe('WorkstreamsHand', () => {
     // Trying to undo the first move while patient-app is now in Shop is refused cleanly.
     await agent.undo({ answer: first.id, changes: [first.done[0].id] });
     const firstMsg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === first.id)!;
-    expect(firstMsg.done[0]).toMatchObject({ state: 'kept', why: 'Other workstream changes happened since, so this stays as it is.' });
+    expect(firstMsg.done[0]).toMatchObject({ state: 'done', why: 'It was moved elsewhere since.' });
 
     // Undoing the second move puts patient-app back in Billing (NOT Patient app).
     await restart();
@@ -809,7 +810,7 @@ describe('WorkstreamsHand', () => {
     // Undoing the earlier restore would point Reports -> Exports -> Reports and vanish both; must be refused.
     await agent.undo({ answer: restored.id, changes: [restored.done[0].id] });
     const updated = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === restored.id)!;
-    expect(updated.done[0]).toMatchObject({ state: 'kept', why: 'Other workstream changes happened since, so this stays as it is.' });
+    expect(updated.done[0]).toMatchObject({ state: 'done', why: 'That workstream was merged into this one since, so this stays in the list.' });
     expect(rowCalled('Reports')).toBeDefined();
   });
 
@@ -840,7 +841,7 @@ describe('WorkstreamsHand', () => {
     expect(dismissOut[0]).toMatchObject({ text: 'Dismissed as out of date' });
 
     // Undoing the move while Shop is dismissed must be refused cleanly.
-    expect(hand.takeBack(moveOut[0].undo)).toBe('Other workstream changes happened since, so this stays as it is.');
+    expect(hand.takeBack(moveOut[0].undo)).toBe('The workstream it moved to was dismissed since.');
 
     // Undoing the dismissal first brings Shop back with printerRef, and then undoing the move removes printerRef cleanly.
     expect(hand.takeBack(dismissOut[0].undo)).toBeNull();
@@ -863,7 +864,7 @@ describe('WorkstreamsHand', () => {
     found.change(rowCalled('Reports')!.id, { context: 'Weekly exports for finance', contextWas: null });
     await agent.undo({ answer: restored.id, changes: [restored.done[0].id] });
     let msg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === restored.id)!;
-    expect(msg.done[0]).toMatchObject({ state: 'kept', why: 'Other workstream changes happened since, so this stays as it is.' });
+    expect(msg.done[0]).toMatchObject({ state: 'done', why: 'It was changed since, so it stays in the list.' });
     expect(rowCalled('Reports')!.context).toBe('Weekly exports for finance');
 
     // (b) New empty workstream + add context -> undo new_workstream refused.
@@ -874,7 +875,7 @@ describe('WorkstreamsHand', () => {
     found.change(rowCalled('Audit')!.id, { context: 'Quarterly security checks', contextWas: null });
     await agent.undo({ answer: madeWs.id, changes: [madeWs.done[0].id] });
     msg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === madeWs.id)!;
-    expect(msg.done[0]).toMatchObject({ state: 'kept', why: 'Other workstream changes happened since, so this stays as it is.' });
+    expect(msg.done[0]).toMatchObject({ state: 'done', why: 'It was changed since, so it stays.' });
     expect(rowCalled('Audit')!.context).toBe('Quarterly security checks');
 
     // (c) New empty group + add context -> undo new_group refused.
@@ -883,7 +884,7 @@ describe('WorkstreamsHand', () => {
     found.changeGroup(groupCalled('Advisory')!.id, { context: 'Board advisors', contextWas: null });
     await agent.undo({ answer: madeGroup.id, changes: [madeGroup.done[0].id] });
     msg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === madeGroup.id)!;
-    expect(msg.done[0]).toMatchObject({ state: 'kept', why: 'Other workstream changes happened since, so this stays as it is.' });
+    expect(msg.done[0]).toMatchObject({ state: 'done', why: 'This group was changed since, so it stays.' });
     expect(groupCalled('Advisory')!.context).toBe('Board advisors');
   });
 
@@ -1473,5 +1474,96 @@ describe('WorkstreamsHand', () => {
     expect(showAndMove.done[0]).toMatchObject({ state: 'done', text: 'Shown group again' });
     expect(showAndMove.done[1]).toMatchObject({ state: 'refused', why: 'It is in that workstream already.' });
     expect(found.detail(shop.id).tasks.map((t) => t.issueKey)).not.toContain('CAP-27');
+  });
+
+  it('C1-4: undoes one middle change independently of unrelated siblings and retries a refused Undo once the blocking change is undone', async () => {
+    // "One of three": pin Billing, rename Reports to Metrics, pin Shop -> Undo Reports alone succeeds, while Billing and Shop keep Undo.
+    plan = ({ workstreams }) => ({
+      changes: [
+        change('pin_workstream', [workstreams.find((w) => w.name === 'Billing')!.id], 'pin Billing'),
+        change('rename_workstream', [workstreams.find((w) => w.name === 'Reports')!.id], 'rename Reports to Metrics', { text: 'Metrics' }),
+        change('pin_workstream', [workstreams.find((w) => w.name === 'Shop')!.id], 'pin Shop'),
+      ],
+    });
+    const three = await tell('Pin Billing, rename Reports to Metrics, and pin Shop');
+    expect(three.done.map(({ state }) => state)).toEqual(['done', 'done', 'done']);
+
+    await agent.undo({ answer: three.id, changes: [three.done[1].id] });
+    let afterOne = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === three.id)!;
+    expect(afterOne.done.map(({ state, why }) => [state, why])).toEqual([
+      ['done', null],
+      ['undone', null],
+      ['done', null],
+    ]);
+    expect(rowCalled('Reports')).toBeDefined();
+    expect(rowCalled('Metrics')).toBeUndefined();
+    expect(rowCalled('Billing')!.pinned).toBe(true);
+    expect(rowCalled('Shop')!.pinned).toBe(true);
+
+    // Remaining two still undo cleanly afterwards.
+    await agent.undo({ answer: three.id, changes: [three.done[0].id, three.done[2].id] });
+    afterOne = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === three.id)!;
+    expect(afterOne.done.every(({ state }) => state === 'undone')).toBe(true);
+    expect(rowCalled('Billing')!.pinned).toBe(false);
+    expect(rowCalled('Shop')!.pinned).toBe(false);
+
+    // Retrying a temporarily refused Undo succeeds once the blocking change is undone.
+    plan = ({ workstreams }) => ({
+      changes: [change('rename_workstream', [workstreams.find((w) => w.name === 'Billing')!.id], 'rename Billing to Invoices', { text: 'Invoices' })],
+    });
+    const first = await tell('Rename Billing to Invoices');
+    plan = ({ workstreams }) => ({
+      changes: [change('rename_workstream', [workstreams.find((w) => w.name === 'Invoices')!.id], 'rename Invoices to Payments', { text: 'Payments' })],
+    });
+    const second = await tell('Rename Invoices to Payments');
+
+    await agent.undo({ answer: first.id, changes: [first.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === first.id)!.done[0])
+      .toMatchObject({ state: 'done', why: 'It has another name by now.' });
+
+    await agent.undo({ answer: second.id, changes: [second.done[0].id] });
+    expect(rowCalled('Invoices')).toBeDefined();
+
+    await agent.undo({ answer: first.id, changes: [first.done[0].id] });
+    expect(agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === first.id)!.done[0])
+      .toMatchObject({ state: 'undone', why: null });
+    expect(rowCalled('Billing')).toBeDefined();
+  });
+
+  it('C1-5: leaves thread and task titles out of Recent activity move summaries so later hiding never leaks them', () => {
+    const shop = rowCalled('Shop')!;
+    const cedarId = found.makeGroup('Cedar').made!;
+    const cedarWsId = found.createWorkstream('CedarRow', { groupId: cedarId }).made!;
+    const printerThread = [...found.inspect().work!.threads.values()].find((t) => t.title.includes('printer'))!;
+    const nw31 = [...found.inspect().work!.tasks.values()].find((t) => t.issue.issueKey === 'NW-31')!;
+
+    hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'thread', id: printerThread.ref, name: printerThread.title }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'Move printer thread to Shop',
+    });
+    hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'task', id: nw31.id, name: `${nw31.issue.issueKey} ${nw31.issue.title}` }],
+      to: { kind: 'workstream', id: shop.id, name: shop.name },
+      text: '',
+      at: null,
+      words: 'Move NW-31 to Shop',
+    });
+
+    // Move both items later into Cedar and hide Cedar.
+    found.moveThread(printerThread.ref, { workstreamId: cedarWsId });
+    found.moveTasks([nw31.id], { workstreamId: cedarWsId });
+    found.changeGroup(cedarId, { hidden: true });
+
+    const summaries = store.listRecentAudit(30, [cedarId]).map(({ summary }) => summary);
+    expect(summaries).toContain('You asked to move a thread to Shop');
+    expect(summaries).toContain('You asked to move a task to Shop');
+    expect(summaries.join('\n')).not.toContain(printerThread.title);
+    expect(summaries.join('\n')).not.toContain('NW-31');
+    expect(summaries.join('\n')).not.toContain(nw31.issue.title);
   });
 });

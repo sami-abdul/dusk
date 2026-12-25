@@ -34,4 +34,4 @@ The sentences go along at the one place through which every question of the app 
 
 ## What needs a tool
 
-Goes to an agent in T3, started as from a card. The order is the person's own words, and what the plan made of them stands below. For a card that no thread waits behind the agent belongs to that card. The ID of the answer is the press, so a second try is the same start to T3.
+Goes to an agent in T3, started as from a card, once the person said yes. A change needs a part of the person's words that asks for it, but a plan could quote any part for a task that it made up from a title. So the conversation shows that task as the agent gets it, and asks. A yes or a no may be typed too. The order is the person's own words, and what the plan made of them stands below as data: it tells what is meant where the order is short, and no comment or message may be taken from it. For a card that no thread waits behind the agent belongs to that card. The ID of the answer is the press, so a second try is the same start to T3.

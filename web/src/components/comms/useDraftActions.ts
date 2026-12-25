@@ -73,7 +73,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
   /** Changes with every sync, to look for later activity again. */
   stamp: string;
 }) {
-  const bodyHash = useMemo(() => sha256Hex(item.fullText), [item.fullText]);
+  const bodyHash = useMemo(() => item.sourceBodyHash ?? sha256Hex(item.fullText), [item.sourceBodyHash, item.fullText]);
   const confirmKey = draftConfirmKey(item);
   const noteKey = revisionNoteKey(item);
 
@@ -160,7 +160,7 @@ export function useDraftActions({ item, waiting = NONE, onSnapshot, onConfirmed,
   const [copied, setCopied] = useState<string | null>(null);
   const copy = useCallback(
     async (anyway = false) => {
-      if (copying) return;
+      if (copying || item.missingLinks) return;
       setCopying(true);
       holdDraft(item.id);
       try {
