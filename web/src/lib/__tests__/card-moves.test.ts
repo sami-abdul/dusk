@@ -689,6 +689,18 @@ describe('the notices', () => {
     await prioritizeCard(stale, 'urgent', show);
     expect(notices()[0]).toBe('Priority is now urgent | Pick a colour for a');
   });
+
+  it('name the tracker and the group when a choice holds for later cards of due tasks', async () => {
+    const due = card('d', { kind: 'tracker_triage', title: '25 tracker items due (19 overdue)', summary: 'OPS-1: Renew the certificate', threadId: null, sender: 'Plane', workspace: 'work', groupId: 'northwind' });
+    const dusk = serve(due);
+    await prioritizeCard(due, 'low', show);
+    expect(notices()[0]).toBe('Priority is now low | OPS-1: Renew the certificate | Remembered for cards from Plane in Northwind.');
+    await moveCards([dusk.card('d')], 'hidden', { show });
+    expect(notices()[0]).toBe('Hidden | OPS-1: Renew the certificate | Always hide cards from Plane in Northwind | Undo');
+    await accept();
+    expect(dusk.asked.at(-1)).toMatchObject({ path: '/api/rules', ruleType: 'suppress', matchField: 'due_tasks', matchValue: 'Plane', workspace: null, groupId: 'northwind' });
+    expect(notices()[0]).toBe('Hidden from now on | OPS-1: Renew the certificate | Later cards from Plane in Northwind go to Closed. The rule is in Settings. | Undo');
+  });
 });
 
 describe('what a person does right after a new priority', () => {

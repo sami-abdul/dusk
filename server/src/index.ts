@@ -731,6 +731,8 @@ export async function createApp(opts?: {
   // Before any sync writes, so a database that already held live usage is recognised as existing.
   const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
   applyPersonZone(onboarding.committedPreferences());
+  // After the person's time zone is known, so cards of two days in their zone are not merged as one.
+  store.dealOutOldDueCards();
   const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
   /** What everybody is let in as who brings the access token. It is stored, so the hash is a slow one, no help in guessing. */
   const withToken: LetInAs | null = config.apiToken
@@ -3937,7 +3939,13 @@ export async function createApp(opts?: {
     const body = cardStatusRequestSchema.parse(req.body);
 
     const card = store.getCardById(id);
-    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (!card) {
+      const hadGuard = body.expectedStatus !== undefined || body.expectedUpdatedAt !== undefined ||
+        body.expectedAskMessageId !== undefined || body.expectedResolutionNote !== undefined || body.expectedSnoozedUntil !== undefined;
+      return reply.code(hadGuard ? 409 : 404).send({
+        error: hadGuard ? 'This card changed. Refresh before updating its status.' : 'Card not found',
+      });
+    }
 
     // Undo and Reopen have nothing left to do for a card that is back by itself, such as with a newer ask.
     if (body.status === 'open' && card.status === 'open') return { ok: true, snapshot: sync.emitSnapshot() };
@@ -3948,7 +3956,6 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
-    const { title } = body.status === 'open' ? card : contexts.dropHiddenTasks(card);
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote: body.note ?? null,
@@ -3964,7 +3971,7 @@ export async function createApp(opts?: {
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: pressed(body.status, title),
+      summary: pressed(body.status, card.title),
       detail: body.snoozedUntil ?? body.note ?? null,
     });
 
@@ -4054,9 +4061,6 @@ export async function createApp(opts?: {
               expectedAskMessageId: state?.askMessageId,
             })) return null;
       }
-      if (body.status !== 'open') {
-        for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
-      }
       const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
         resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
@@ -4142,7 +4146,12 @@ export async function createApp(opts?: {
     const body = cardPriorityRequestSchema.parse(req.body);
 
     const card = store.getCardById(id);
-    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (!card) {
+      const hadGuard = body.expectedStatus !== undefined || body.expectedUpdatedAt !== undefined || body.expectedAskMessageId !== undefined;
+      return reply.code(hadGuard ? 409 : 404).send({
+        error: hadGuard ? 'This card changed. Refresh before updating its priority.' : 'Card not found',
+      });
+    }
 
     if (!matchesCardExpectations(card, body)) {
       return reply.code(409).send({ error: 'This card changed. Refresh before updating its priority.' });
@@ -4150,18 +4159,18 @@ export async function createApp(opts?: {
 
     const remembered = Boolean(body.remember && (card.threadId || card.sender));
     if (remembered) {
-      const matchField = card.threadId ? 'thread_id' : 'sender';
+      const matchField = card.threadId ? 'thread_id' : card.kind === 'tracker_triage' ? 'due_tasks' : 'sender';
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = PRIORITY_RANK[body.priority] >= PRIORITY_RANK[card.basePriority];
       // Replace any prior boost/demote rule for this same target so the latest operator choice wins
-      for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name);
+      for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name, card.groupId ?? null);
       store.addRule({
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,
         matchValue,
         matchName: card.threadId ? card.threadTitle : card.sender,
         workspace: card.threadId && card.workspace,
-        groupId: contexts.groupSeen(card),
+        groupId: card.groupId,
         priorityOverride: body.priority,
         reason: '',
         active: true,
@@ -5804,7 +5813,7 @@ export async function createApp(opts?: {
         workspace: z.string().max(200).nullable().default(null),
         /** The group that the person saw the card in, or the one a deleted rule stood in. */
         groupId: z.string().max(200).nullable().default(null),
-        matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
+        matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind', 'due_tasks']),
         matchValue: z.string().trim().min(1).max(1000),
         matchName: z.string().max(1000).nullable().default(null),
         priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().default(null),
@@ -5821,6 +5830,7 @@ export async function createApp(opts?: {
       rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
       rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
       (body.matchField !== 'sender' || Boolean(rule.matchName) === Boolean(body.matchName)) &&
+      (body.matchField !== 'due_tasks' || (rule.groupId ?? null) === body.groupId) &&
       (body.matchField === 'thread_id' || (rule.workspace ?? null) === body.workspace) && rule.priorityOverride === body.priorityOverride);
     // It may turn that rule on, and never off.
     const rule = !same ? store.addRule(body) : body.active ? store.toggleRule(same.id, true) : same;
