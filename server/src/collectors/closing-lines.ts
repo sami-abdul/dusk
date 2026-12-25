@@ -104,7 +104,7 @@ export function inlineNumbered(text: string): { lead: string | null; parts: stri
   const trimmed = text.trim();
   // Never split a single-choice question like "Pick (1) rollback or (2) forward fix"
   if (
-    /\b(?:pick|choose|select|prefer|either|between|decide\s+between)\b[^.\n]{0,40}(?:\(1\)|1\))/i.test(
+    /\b(?:pick|choose|select|prefer|either|between|decide\s+between)\b[^.\n]{0,40}(?:\(1\)|1[.)])/i.test(
       trimmed
     ) &&
     /\bor\b/i.test(trimmed)
@@ -129,7 +129,15 @@ export function inlineNumbered(text: string): { lead: string | null; parts: stri
   if (parts.slice(0, -1).some((p) => /\b(?:or|vs\.?)$/i.test(p))) {
     return null;
   }
-  return parts.length >= 2 ? { lead: worthKeeping(trimmed.slice(0, matches[0].index).trim()), parts } : null;
+  const rawLead = trimmed.slice(0, matches[0].index).trim();
+  if (
+    rawLead &&
+    (OFFERS_CHOICE.test(rawLead) || /\bprefer\b/i.test(rawLead)) &&
+    !parts.every((part) => /[?？؟]["'”’»)\]*_~`]*$/.test(part))
+  ) {
+    return null;
+  }
+  return parts.length >= 2 ? { lead: worthKeeping(rawLead), parts } : null;
 }
 
 // ---- What says that nothing is needed ----

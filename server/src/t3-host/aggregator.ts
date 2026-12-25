@@ -5,6 +5,7 @@ import { localHistoryState } from '../adapters/t3-history.js';
 import type { LanesAdapter } from '../adapters/types.js';
 import { hasItems, itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
+import { plainLines } from '../collectors/closing-card.js';
 import { asksForSomething, theirAsk, type AskedAt } from '../collectors/t3.js';
 import { cleanMaskedCard, cleanMaskedText, eligibleThread, hasMaskedLink } from '../collectors/t3-sign-in-links.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
@@ -997,7 +998,9 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
   if (question?.plain) {
     const { ask: summary, offer } = question.plain;
     asks.push(make('plain', question.id, question.finishedAt, {
-      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', runId: question.runId, ...wrote(question),
+      cardKind: 'decision', summary, body: question.text || summary,
+      items: plainLines(question.plain, question.finishedAt).items,
+      priority: 'high', runId: question.runId, ...wrote(question),
       ...(offer ? { offer } : {}),
     }));
   }

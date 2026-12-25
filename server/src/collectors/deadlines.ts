@@ -111,9 +111,19 @@ const RELATIVE_TOKEN = new RegExp(
   `\\b(within|in)\\s+(?:the\\s+next\\s+)?(${RELATIVE_QTY})\\s+(${RELATIVE_UNIT})\\b`,
   'gi'
 );
-/** Elapsed-time verbs right before "in 30 minutes" describe how long work takes, not a deadline. */
-const ELAPSED_IN_CUE =
-  /\b(?:takes?|took|taking|lasts?|lasted|lasting|runs?|ran|running|loads?|loaded|loading|finishes|finished|completes|completed|builds?|built|renders?|rendered|responds?|responded|solves?|solved|fixes?|fixed|done|settled|resolved|over|passed|older\s+than)\s+(?:about\s+|around\s+|roughly\s+|under\s+|less\s+than\s+|at\s+least\s+)?[`"'*_(\[]*$/i;
+/** Past-tense, elapsed-runtime, or negative-window clauses before "in/within <N> <unit>" are never deadlines. */
+const RELATIVE_ELAPSED_CLAUSE =
+  /\b(?:ran|finished|completed|built|copied|processed|imported|exported|migrated|synced|loaded|rendered|responded|solved|fixed|took|lasted|failed|crashed|broke|timed\s+out|spiked|dropped|happened|occurred|found|saw|checked|tested|merged|shipped|deployed|published|created|updated|sent|posted|logged|recorded|haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|wasn['’]?t|were\s+not|weren['’]?t|not\s+used|unused|inactive|idle)\b|\b(?:takes?|taking|lasts?|lasting|runs?|running|loads?|loading|finishes|completes|builds?|renders?|responds?|solves?|fixes?|done|settled|resolved|over|passed|older\s+than)\s+(?:[\w-]+\s+){0,5}[`"'*_(\[]*$/i;
+/** Policy, TTL, retention, or retry windows are subject matter, not a deadline on the card. */
+const RELATIVE_POLICY_CLAUSE =
+  /\b(?:ttl|time[- ]?to[- ]?live|retention|expir(?:e|es|ing|ation)|timeout|time[- ]?out|retr(?:y|ies|ying)|cooldown|rate[- ]?limit|grace\s+period)\b/i;
+/** Countdown cues that tie a relative duration to an agent default action or an explicit answer deadline. */
+const RELATIVE_OBJECTION_CUE =
+  /\b(?:unless|otherwise|if\s+(?:(?:i|we)\s+(?:hear\s+nothing|(?:don['’]?t|do\s+not)\s+hear)|(?:nobody|no\s+one)\s+objects?|you\s+(?:don['’]?t|do\s+not)\s+(?:object|stop|veto)))\b/i;
+const RELATIVE_FUTURE_ACT =
+  /\b(?:i|we)(?:['’]ll|\s+will|\s+plan\s+to|\s+intend\s+to|(?:['’]m|\s+am|['’]re|\s+are)\s+going\s+to)\s+(?!not\b)/i;
+const RELATIVE_REQUEST_CUE =
+  /\b(?:reply|respond|answer|decision|approval|confirmation|input|choice|sign-?off|go-?ahead|decide|approve|confirm|object|veto|stop\s+(?:me|us)|let\s+(?:me|us)\s+know|tell\s+(?:me|us)|say\s+(?:so|otherwise|no)|deadline|due)\b/i;
 /** A sentence without any of these says nothing about when. */
 const SAYS_WHEN = new RegExp(`${HAS_CLOCK.source}|${DAY_TOKEN.source}|${RELATIVE_TOKEN.source}|\\b(?:now|immediately|asap)\\b`, 'i');
 /** A sentence with more times than this is a table or a log. Its first ones are read. */
@@ -478,13 +488,19 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
       }
     }
     for (const rel of [...sentence.matchAll(RELATIVE_TOKEN)].slice(0, MAX_TIMES)) {
+      if (line === 'ask' && voice !== 'asks') continue;
       const prep = rel[1].toLowerCase();
       const amount = parseRelativeAmount(rel[2]);
       if (amount === null) continue;
       const prefix = wordsBefore(sentence, rel.index);
-      if (isEvent(prefix) || RECURRING_DAY.test(prefix) || RECURRING_CLOCK.test(prefix)) continue;
-      if (ELAPSED_IN_CUE.test(prefix)) continue;
-      if (voice === 'offers' && prep !== 'within') continue;
+      const clauseStart = Math.max(prefix.lastIndexOf(','), prefix.lastIndexOf(';'), prefix.lastIndexOf(':'), prefix.lastIndexOf('\u2014'));
+      const clauseBefore = clauseStart >= 0 ? prefix.slice(clauseStart + 1) : prefix;
+      if (isEvent(prefix) || RECURRING_DAY.test(prefix) || RECURRING_CLOCK.test(prefix) || RELATIVE_ELAPSED_CLAUSE.test(clauseBefore)) continue;
+      const hasCountdown = RELATIVE_OBJECTION_CUE.test(sentence) && RELATIVE_FUTURE_ACT.test(sentence);
+      if (!hasCountdown && RELATIVE_POLICY_CLAUSE.test(line === 'ask' ? sentence : clauseBefore)) continue;
+      if (line !== 'default' && !hasCountdown && !(prep === 'within' && RELATIVE_REQUEST_CUE.test(clauseBefore)) && !(line === 'text' && isTimeOnly(sentence))) {
+        continue;
+      }
       const unit = rel[3].toLowerCase();
       const label = rel[0].replace(/\s+/g, ' ').trim();
       const rank = prep === 'within' ? 7 : 5;

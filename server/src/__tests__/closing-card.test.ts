@@ -184,11 +184,20 @@ describe('The card of an agent\'s closing lines', () => {
     });
     expect(wordsAskOnceMore(safe.items[0])).toBe(false);
 
-    // Deleting, spending money, going live, and reaching a person all keep the second press.
+    // Deleting, spending money, going live, and reaching a person all keep the second press,
+    // including with leading adverbs, earlier passive clauses, or trailing destructive continuations.
     for (const risky of [
       'Unless you object within 2 hours, I will upgrade the account to the annual Pro plan for $99 per month.',
       'I will deploy to production in 30 minutes unless you object.',
       'Unless you tell me not to within 2 hours, I will email the customer the revised quote.',
+      'I found 14 log files older than 30 days. Unless you object within 2 hours, I will automatically delete the local copies.',
+      'Unless you object within 30 minutes, I will automatically rotate the staging API keys.',
+      'I will automatically revoke the staging API keys in 30 minutes unless you object first.',
+      'Unless you object, I will proceed to rotate the staging API keys.',
+      "I'll keep monitoring the queue; unless you object within 2 hours, I will delete all stale production backups.",
+      "I'll leave the draft untouched for now, and unless you object within 2 hours, I will delete the local copies automatically.",
+      "I'll stay on standby, and if I hear nothing in 30 minutes, I will rotate the staging API keys.",
+      'I will keep the archive unless you object within 2 hours, and delete the local copies.',
     ]) {
       const made = plainCard(risky);
       expect(made.reversibleDefault, risky).toBe(false);

@@ -144,6 +144,8 @@ export function plainLines(
     : plain.items?.length ? plain.items : [{ ask: plain.ask }];
   const items = rawItems.map((entry, idx): NeedsOperatorItem => {
     const def = entry.defaultAction ? classifyDefaultAction(entry.defaultAction, entry.ask) : null;
+    // Defense in depth: an unless-you-object default never lets a leading passive verb skip checking the full sentence.
+    const reversible = Boolean(def?.hasDefault && def.reversible && classifyDefaultAction(entry.ask).reversible);
     const due = itemDeadline(entry.ask, def?.hasDefault ? def.defaultAction : null, anchorIso);
     return {
       itemNumber: entry.itemNumber ?? idx + 1,
@@ -151,7 +153,7 @@ export function plainLines(
       ...(entry.context ? { context: entry.context } : {}),
       defaultAction: def?.defaultAction ?? '',
       hasDefault: def?.hasDefault ?? false,
-      reversible: def?.reversible ?? false,
+      reversible,
       deadlinePkt: due.deadlinePkt,
       deadlineAt: due.deadlineAt,
     };

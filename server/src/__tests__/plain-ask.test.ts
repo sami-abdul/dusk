@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { inlineNumbered } from '../collectors/closing-lines.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
 import { ASKS, OFFERS, REPORTS } from './fixtures/plain-messages.js';
 
@@ -201,6 +202,14 @@ describe('What an agent asks in plain words', () => {
       ['I will prune the stale snapshots in 1 hour unless you tell me not to.', 'prune the stale snapshots in 1 hour'],
       ['Unless you veto this within 2 hours, I will publish the update.', 'publish the update'],
       ['I will ship the patch at 18:00 unless I hear otherwise.', 'ship the patch at 18:00'],
+      ['Unless I hear from you within 2 hours, I will archive them to cold storage and delete the local copies.', 'archive them to cold storage and delete the local copies'],
+      ['Unless I hear back within 2 hours, I will archive the old reports.', 'archive the old reports'],
+      ['I will rotate the staging API keys in 30 minutes (unless you object first).', 'rotate the staging API keys in 30 minutes'],
+      ["I'll keep monitoring the queue; unless you object within 2 hours, I will delete all stale production backups.", 'delete all stale production backups'],
+      ["I'll leave the draft untouched for now, and unless you object within 2 hours, I will delete the local copies automatically.", 'delete the local copies automatically'],
+      ["I'll stay on standby, and if I hear nothing in 30 minutes, I will rotate the staging API keys.", 'rotate the staging API keys'],
+      ["I'll be offline for an hour, so unless you object within 2 hours, I will archive them to cold storage and delete the local copies.", 'archive them to cold storage and delete the local copies'],
+      ['I will keep the archive unless you object within 2 hours, and delete the local copies.', 'keep the archive, and delete the local copies'],
       ['If I hear nothing within 2 hours, I will archive the old reports.', 'archive the old reports'],
       ['I will rotate the keys in 30 minutes if I hear nothing.', 'rotate the keys in 30 minutes'],
       ['If nobody objects in 30 minutes, I will restart the worker.', 'restart the worker'],
@@ -256,5 +265,17 @@ describe('What an agent asks in plain words', () => {
       { itemNumber: 1, ask: 'Target backup time (02:00 or 04:00).', context: 'Before I finish the backup job, I need two answers:' },
       { itemNumber: 2, ask: 'How many daily copies should I keep, 7 or 14?', context: 'Before I finish the backup job, I need two answers:' },
     ]);
+
+    // Single-choice questions with inline numbered options must stay one item, not shatter into two.
+    for (const singleChoice of [
+      'Which approach should I take: (1) keep the current cache, (2) disable caching?',
+      'Which deployment slot do you prefer: 1. Staging; 2. Production?',
+      'Should I pick 1. rollback or 2. forward fix?',
+    ]) {
+      const parsed = readPlainAsk(singleChoice);
+      expect(parsed, singleChoice).not.toBeNull();
+      expect(parsed?.items, singleChoice).toBeUndefined();
+    }
+    expect(inlineNumbered('Pick 1. rollback or 2. forward fix.')).toBeNull();
   });
 });

@@ -167,6 +167,55 @@ describe('A question an agent asks in plain words', () => {
     await vi.waitFor(() => expect(d.alerts).toEqual([logs.id]));
   });
 
+  it('auto-closes an unless-you-object plain ask when DONE arrives after its deadline passes, but keeps it open before then', async () => {
+    const t3 = await anotherMachine();
+    const archiveText = 'I found 14 log files older than 30 days. Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
+    const doneEarly = 'Checking back in.\n\nDONE\nNeeds operator: none';
+    const doneLate = 'Archived the 14 log files and deleted the local copies.\n\nDONE\nNeeds operator: none';
+
+    // Run 1 asks at minute 1 (deadline = minute 121).
+    const startAt = at(1);
+    const earlyAt = at(60);
+    const lateAt = at(125);
+    const [row, messages, runs] = ran('auto', 'Auto cleanup', { says: [archiveText] });
+    const withDoneRule = ruleSince(0);
+    hold(t3, [row, messages, runs]);
+    const d = await dusk(t3, withDoneRule);
+    await open(d, 'auto');
+
+    // Run 2 ends with DONE at minute 60 (before the 2-hour deadline): card must stay open.
+    const earlyMsgs = [
+      ...messages,
+      { ...said('auto-2-start', 'user', 'Check status.', 59), createdBy: 'system', scheduledTaskId: 'sched-1', runId: 'run:auto:2' },
+      { ...said('auto-2-done', 'assistant', doneEarly, 60), runId: 'run:auto:2' },
+    ];
+    const earlyRuns = [...runs, { id: 'run:auto:2', status: 'completed', startedAt: at(59), completedAt: earlyAt }];
+    hold(t3, [{ ...row, latestRunId: 'run:auto:2', latestRunStartedAt: at(59), latestRunCompletedAt: earlyAt, updatedAt: earlyAt }, earlyMsgs, earlyRuns]);
+    t3.drop();
+    await later();
+    expect(await d.cards()).toEqual(['auto']);
+
+    // Run 3 ends with DONE at minute 125 (after the 2-hour deadline from minute 1): card must auto-close.
+    const lateMsgs = [
+      ...earlyMsgs,
+      { ...said('auto-3-start', 'user', 'Run cleanup.', 124), createdBy: 'system', scheduledTaskId: 'sched-2', runId: 'run:auto:3' },
+      { ...said('auto-3-done', 'assistant', doneLate, 125), runId: 'run:auto:3' },
+    ];
+    const lateRuns = [...earlyRuns, { id: 'run:auto:3', status: 'completed', startedAt: at(124), completedAt: lateAt }];
+    hold(t3, [{ ...row, latestRunId: 'run:auto:3', latestRunStartedAt: at(124), latestRunCompletedAt: lateAt, updatedAt: lateAt }, lateMsgs, lateRuns]);
+    t3.drop();
+    await open(d);
+    expect(await byThread(d, 'Auto cleanup')).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
+
+    // Even when the original plain ask scrolled out of the read window, stored content.items lets DONE close it.
+    const { id: askRowId } = d.store.db.prepare("SELECT id FROM environment_asks WHERE native_thread_id = 'auto' AND ask_id = 'auto-1-1'").get() as { id: string };
+    const stored = new EnvironmentAskStore(d.store.db).get(askRowId)!;
+    expect(stored.content.items).toMatchObject([{ hasDefault: true, deadlineAt: new Date(Date.parse(startAt) + 2 * 3_600_000).toISOString() }]);
+    const onlyLate = { ...emptyEvidence(), doneRuleFrom: 0 };
+    noteWindow(onlyLate, lateMsgs.slice(-2) as unknown as Message[]);
+    expect(closureOf({ kind: 'plain', askId: stored.askId, askAt: stored.askAt, content: stored.content }, onlyLate)).toMatchObject({ note: 'superseded_in_t3' });
+  });
+
   it('handles action-first unless-you-object asks, ignores non-asks, and splits inline questions into separate items', async () => {
     const t3 = await anotherMachine();
     const rotateText = 'I will rotate the staging API keys in 30 minutes unless you object first.';

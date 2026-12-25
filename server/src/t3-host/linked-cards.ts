@@ -431,10 +431,10 @@ export class LinkedCards {
 
   /** Whether a question in plain words asks the same and waits until its thread has got past something else. */
   private waitsBehind({ environmentId, nativeThreadId }: StoredAsk, { items }: NewCard): boolean {
-    return this.asks.standing(environmentId, nativeThreadId).some(({ resolutionNote, content }) => {
+    return this.asks.standing(environmentId, nativeThreadId).some(({ resolutionNote, askAt, content }) => {
       if (resolutionNote !== BEHIND) return false;
       const plain = readPlainAsk(besideDrafts(collected(content.body))) ?? content.summary;
-      return items.every((item) => isAskedIn(item, plainLines(plain).items));
+      return items.every((item) => isAskedIn(item, plainLines(plain, askAt || content.writtenAt || undefined).items));
     });
   }
 

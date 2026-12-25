@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { itemDeadline, parseClosingBlock } from '../collectors/t3.js';
+import { extractDeadlineLabel, itemDeadline, parseClosingBlock } from '../collectors/t3.js';
 import { setPersonTimeZone } from '../person-time.js';
 
 // Wednesday 23 December 2026, 20:30 in Pakistan.
@@ -483,7 +483,20 @@ describe('a time without a zone is the person\'s own', () => {
     ['The test completes within 5 minutes. Should I run it?', 'none'],
     ['Errors spiked in the last 2 hours. Should I roll back?', 'none'],
     ['Should I deploy in 30 minutes?', 'none'],
+    ['Should I expire unverified invitations within 7 days?', 'none'],
+    ['Should I purge sessions not used within 7 days?', 'none'],
+    ["I found 14 users who haven't confirmed within 3 days. Should I send a reminder?", 'none'],
+    ['Three nightly jobs failed on staging in 2 days. Should I pause the worker?', 'none'],
+    ['The test suite ran all 400 specs in 2 minutes. Should I merge #42?', 'none'],
+    ['The migration copied 2M rows in 15 minutes. Should I switch traffic?', 'none'],
+    ['I processed 500 invoices in 20 minutes. Should I email the summary?', 'none'],
+    ['The cache TTL expires in 30 minutes. Should I raise it to 2 hours?', 'none'],
+    ['File the grant above so the deploy finishes cleanly in 10 minutes.', 'none'],
   ])('reads no relative deadline in: %s / %s', (ask, fallback) => {
     expect(read(ask, fallback)).toEqual(none);
+  });
+
+  it('extractDeadlineLabel ignores elapsed runtime durations in grant sentences', () => {
+    expect(extractDeadlineLabel('File the grant above so the deploy finishes cleanly in 10 minutes.')).toBeNull();
   });
 });

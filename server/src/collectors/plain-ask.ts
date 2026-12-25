@@ -408,7 +408,7 @@ const OBJECTION_CLAUSE =
   '(?:' +
     '\\bunless (?:' +
       "you(?:'d| would| do)? (?:object\\b|stop (?:me|us)\\b|tell (?:me|us) (?:not to|otherwise)\\b|say (?:not to|otherwise|no)\\b|prefer otherwise\\b|want (?:otherwise|(?:me|us) to (?:stop|hold|wait))\\b|veto\\b|have (?:an? |any )?objections?\\b|mind\\b|disagree\\b)" +
-      '|(?:i|we) hear otherwise\\b' +
+      '|(?:i|we) hear (?:otherwise|back|from you)\\b' +
       '|(?:someone|somebody|anyone|anybody) (?:objects?|stops? (?:me|us)|vetoes?)\\b' +
       '|there (?:is an? |are (?:any )?)?objections?\\b' +
     ')' +
@@ -427,6 +427,8 @@ const DEFAULT_ACT = any(
 );
 const OBJECTION_IN_RAW = new RegExp(OBJECTION_CLAUSE.replaceAll("'", "['’]"), 'i');
 const WILL_IN_RAW = /\b(?:i|we)(?:['’]ll|\s+will|(?:['’]m|\s+am|['’]re|\s+are)\s+going\s+to|\s+plan\s+to|\s+intend\s+to)\s+(?!not\b)/i;
+const CLAUSE_END_BEFORE_OBJ = /(?:[;—–]|[,:]\s*(?:and|so|but|then)?|\b(?:and|so|but|then))\s*$/i;
+const TRAILING_CONTINUATION = /[,;]\s*(?:and|then)\b.+$/i;
 
 /** A colon separating a lead-in from the first question of several ("I need two answers: Should ...?"), never a clock or URL. */
 const COLON_LEAD = /^((?:[^:?؟:]|:(?=\d|\/))+?)\s*[:：]\s+(\S.*)$/;
@@ -447,25 +449,35 @@ function plain(raw: string): string {
   return text.length <= LONGEST_TITLE ? text : text.slice(0, LONGEST_TITLE).replace(/\s+\S*$/, '') + ' …';
 }
 
+/** The last match of a pattern in `text`, or null. */
+function lastMatch(pattern: RegExp, text: string): RegExpExecArray | null {
+  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  let found: RegExpExecArray | null = null;
+  for (const match of text.matchAll(global)) found = match;
+  return found;
+}
+
 /** The concrete step an agent says it will take unless the person objects, stripped of the condition and leading "I will". */
 function extractDefaultAction(raw: string): string | null {
   const text = unmark(raw);
   const objMatch = OBJECTION_IN_RAW.exec(text);
   if (!objMatch) return null;
   const beforeObj = text.slice(0, objMatch.index);
-  const willBefore = WILL_IN_RAW.exec(beforeObj);
+  const afterObj = text.slice(objMatch.index + objMatch[0].length);
+  const willBefore = lastMatch(WILL_IN_RAW, beforeObj);
+  const willAfter = WILL_IN_RAW.exec(afterObj);
+  const beforeAction = willBefore
+    ? beforeObj.slice(willBefore.index + willBefore[0].length).replace(/[\s,;–—(-]+$/, '').trim()
+    : '';
   let action = '';
-  if (willBefore) {
-    action = beforeObj.slice(willBefore.index + willBefore[0].length).replace(/[\s,;–—-]+$/, '').trim();
-    if (!action) {
-      const afterObj = text.slice(objMatch.index + objMatch[0].length);
-      const afterComma = afterObj.indexOf(',');
-      if (afterComma >= 0) action = afterObj.slice(afterComma + 1).trim();
-    }
-  } else {
-    const afterObj = text.slice(objMatch.index + objMatch[0].length);
-    const willAfter = WILL_IN_RAW.exec(afterObj);
-    if (willAfter) action = afterObj.slice(willAfter.index + willAfter[0].length).trim();
+  if (willAfter && (!beforeAction || CLAUSE_END_BEFORE_OBJ.test(beforeObj))) {
+    action = afterObj.slice(willAfter.index + willAfter[0].length).trim();
+  } else if (beforeAction) {
+    const continuation = TRAILING_CONTINUATION.exec(afterObj)?.[0].trim() ?? '';
+    action = continuation ? `${beforeAction}${continuation}` : beforeAction;
+  } else if (willBefore) {
+    const afterComma = afterObj.indexOf(',');
+    if (afterComma >= 0) action = afterObj.slice(afterComma + 1).trim();
   }
   action = action.replace(/[.!\s]+$/, '').trim();
   return action || null;
