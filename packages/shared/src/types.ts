@@ -96,11 +96,6 @@ export interface InboxCard {
    * it. Only a server from before the groups leaves it out.
    */
   groupId?: string | null;
-  /**
-   * The group of each due task that it counts, by the ID of the task. With tasks of several groups it stands in none
-   * and shows under each of those.
-   */
-  taskGroups?: Record<string, string | null>;
   priority: Priority;
   basePriority: Priority;
   manualPriorityOverride?: boolean;
@@ -443,7 +438,8 @@ export interface PreferenceRule {
   /** The group of the card that it was made from. A hidden group's rule is hidden too, since it can name what it is about. */
   groupId?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
-  matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
+  /** One about due tasks goes by the tracker, and keeps to the cards that stand in its group, or in none when it has none. */
+  matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind' | 'due_tasks';
   matchValue: string;
   /** What the thread or the sender was called. A rule of an earlier version may have none and go by a part of the sender. */
   matchName?: string | null;
