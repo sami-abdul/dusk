@@ -690,6 +690,8 @@ export const api = {
       ok: boolean;
       threadId: string;
       messages: ThreadMessageItem[];
+      /** Waited user messages written before this page whose run began inside it, for display only. */
+      held?: ThreadMessageItem[];
       activeRun?: ActiveRunInfo | null;
       /** What was said before these did not come, so nobody knows yet whether there is more. */
       more?: boolean;
