@@ -863,6 +863,7 @@ export class Store {
         ON cards(status, updated_at, resolved_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
       CREATE INDEX IF NOT EXISTS idx_workstreams_thread ON workstreams(thread_id);
       CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
+      CREATE INDEX IF NOT EXISTS idx_audit_log_action_created ON audit_log(action, target_type, created_at DESC);
     `);
 
     // Normalize legacy lowercase channel labels in comms_items
@@ -4654,22 +4655,33 @@ export class Store {
          ORDER BY updated_at DESC, rowid LIMIT 80`
       )
       .all(...hiddenGroups);
-    // Keep recent undoable plan-cleared rows in the snapshot even when >80 newer resting rows exist.
-    const undoable = this.db
+    // Keep recent undoable plan-cleared rows in the snapshot even when >80 newer resting rows exist,
+    // without adding a non-covering scan over comms_items.
+    const auditCleared = this.db
       .prepare(
-        `SELECT id FROM comms_items
-         WHERE direction = 'inbound' AND state = 'waiting' AND wait_reason = 'resolved_by_reconciler'
-           AND ${shown}
-           AND id IN (
-             SELECT target_id FROM audit_log
-             WHERE action = 'comms_turn_cleared' AND target_type = 'comms'
-             ORDER BY created_at DESC, rowid DESC LIMIT 30
-           )`
+        `SELECT target_id FROM audit_log
+         WHERE action = 'comms_turn_cleared' AND target_type = 'comms'
+         ORDER BY created_at DESC, rowid DESC LIMIT 30`
       )
-      .all(...hiddenGroups);
-    const ids = [...new Set([...idsOf(active), ...idsOf(others), ...idsOf(undoable)])];
-    return this.keptComms.list(ids)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      .all() as { target_id: string }[];
+    const baseIds = [...new Set([...idsOf(active), ...idsOf(others)])];
+    const baseSet = new Set(baseIds);
+    const extraUndoIds = [...new Set(auditCleared.map((r) => String(r.target_id)).filter((id) => !baseSet.has(id)))];
+    const items = [...this.keptComms.list(baseIds)];
+    if (extraUndoIds.length > 0) {
+      const hiddenSet = new Set(hiddenGroups);
+      for (const item of this.keptComms.list(extraUndoIds)) {
+        if (
+          item.direction === 'inbound' &&
+          item.state === 'waiting' &&
+          item.waitReason === 'resolved_by_reconciler' &&
+          !(item.groupId && hiddenSet.has(item.groupId))
+        ) {
+          items.push(item);
+        }
+      }
+    }
+    return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /**

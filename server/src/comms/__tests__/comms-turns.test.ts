@@ -443,7 +443,7 @@ describe('CommsTurns clear-only live turn reader, persistence, Undo, panel wordi
     try {
       const older = chatRow('older-cleared', 'Dana Reyes', [
         msg('o1', 'Dana Reyes', 'Status update only.', '2026-12-01T08:00:00Z'),
-      ], { createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T08:00:00Z', lastActivityAt: '2026-12-01T08:00:00Z' });
+      ], { groupId: 'g-shown', createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T08:00:00Z', lastActivityAt: '2026-12-01T08:00:00Z' });
       store.upsertCommsItem(older);
 
       for (let i = 0; i < 85; i += 1) {
@@ -470,6 +470,8 @@ describe('CommsTurns clear-only live turn reader, persistence, Undo, panel wordi
       expect(await turns.runNow()).toEqual({ cleared: 1, read: 1 });
       const snapComms = store.listComms();
       expect(snapComms.some((c) => c.id === 'older-cleared')).toBe(true);
+      // Hidden-group filter still hides the extra undoable row.
+      expect(store.listComms(['g-shown']).some((c) => c.id === 'older-cleared')).toBe(false);
     } finally {
       store.close();
     }

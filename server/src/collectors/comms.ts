@@ -1776,7 +1776,8 @@ function parseMissiveBody(
   body: string,
   operatorNames: string[],
   operatorEmail?: string,
-  ownAddresses: readonly string[] = []
+  ownAddresses: readonly string[] = [],
+  ownNamesForRole: readonly string[] = operatorNames
 ): ParsedMessageBlock | null {
   const [jsonBlock] = jsonBlocksOf(body);
   const proseIntro = readableText(body
@@ -1879,7 +1880,7 @@ function parseMissiveBody(
         const toList = Array.isArray(m.to_fields) ? m.to_fields : [];
         const ccList = Array.isArray(m.cc_fields) ? m.cc_fields : [];
         const recipientRole = toList.length > 0 || ccList.length > 0
-          ? computeRecipientRole(toList, ccList, allOwnAddresses, operatorNames)
+          ? computeRecipientRole(toList, ccList, allOwnAddresses, ownNamesForRole)
           : undefined;
         entries.push({
           sourceId: typeof m.id === 'string' ? m.id : undefined,
@@ -1963,7 +1964,8 @@ function parseEmailBody(
   body: string,
   operatorNames: string[],
   operatorEmail?: string,
-  ownAddresses: readonly string[] = []
+  ownAddresses: readonly string[] = [],
+  ownNamesForRole: readonly string[] = operatorNames
 ): ParsedMessageBlock | null {
   // Strip fenced blocks first so metadata extraction and plain-text prose only inspect
   // the unquoted top message, never quoted email chains or ordinary prose inside the body.
@@ -2127,7 +2129,7 @@ function parseEmailBody(
   const toList = jsonToEntries.length > 0 ? jsonToEntries : (toRaw ? splitRecipientHeader(toRaw) : []);
   const ccList = jsonCcEntries.length > 0 ? jsonCcEntries : (ccRaw ? splitRecipientHeader(ccRaw) : []);
   const recipientRole = !isOp && (toList.length > 0 || ccList.length > 0)
-    ? computeRecipientRole(toList, ccList, allOwnAddresses, operatorNames)
+    ? computeRecipientRole(toList, ccList, allOwnAddresses, ownNamesForRole)
     : undefined;
   const sourceId = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?Message[- ]?ID(?:\*\*)?:[ \t]*(.*)$/im)?.[1].trim();
   const receivedMatch = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:[ \t]*(.*)$/im);
@@ -2199,16 +2201,17 @@ export function extractLastMessages(
   channel: string,
   operatorNames: string[],
   operatorEmail?: string,
-  ownAddresses: readonly string[] = []
+  ownAddresses: readonly string[] = [],
+  ownNamesForRole: readonly string[] = operatorNames
 ): ParsedMessageBlock | null {
   const body = withoutLongBlanks(content).replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '').trim();
   if (!body) return null;
 
   if (channel === 'Missive') {
-    return parseMissiveBody(body, operatorNames, operatorEmail, ownAddresses);
+    return parseMissiveBody(body, operatorNames, operatorEmail, ownAddresses, ownNamesForRole);
   }
   if (channel === 'Email') {
-    return parseEmailBody(body, operatorNames, operatorEmail, ownAddresses);
+    return parseEmailBody(body, operatorNames, operatorEmail, ownAddresses, ownNamesForRole);
   }
   if (channel === 'Calls') {
     return parseCallBody(body);
@@ -2781,7 +2784,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           ...(config.operatorEmail ? [config.operatorEmail] : []),
           ...(config.me?.addresses ?? []),
         ];
-        const parsed = extractLastMessages(content, fm.channel, namesOf(config), config.operatorEmail, ownAddresses);
+        const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail, ownAddresses, namesOf(config));
         if (parsed) {
           parsed.archiveBackfill = archiveBackfill(entry.f, content);
           result = { fm, parsed };
