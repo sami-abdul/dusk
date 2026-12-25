@@ -156,7 +156,7 @@ const HOW_THINGS_ARE = new RegExp(
 );
 
 /** Nothing happens by such a line: "wait", "I wait for you", "none, because main is red". In doubt it is not one of them. */
-function onlyRests(raw: string): boolean {
+export function onlyRests(raw: string): boolean {
   const text = raw.replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").trim().replace(NO_CHANGE, 'none');
   // What was cut off could be a step.
   if (text.endsWith('…') || proposedDefaultAction(text) || AGENT_ACTS.test(text) || NAMES_A_STEP.test(text)) return false;
@@ -167,8 +167,11 @@ function onlyRests(raw: string): boolean {
         ![NAMES_A_DAY, UNTIL_SOMETHING, COMES_BY_ITSELF].some((more) => more.test(clause))));
 }
 
-/** "n/a", "tbd" and "no default" say that there is none. */
-const SAYS_NONE = /^(?:n\s*\/\s*a|not applicable|tbd|to\s+be\s+(?:decided|determined)|undecided|no default)\b/;
+/** "n/a", "tbd", "no default" and a bare "none" or "nothing" say that there is none. */
+const SAYS_NONE = /^(?:(?:n\s*\/\s*a|not applicable|tbd|to\s+be\s+(?:decided|determined)|undecided|no default)\b|(?:none|nothing)[.!;,:\s]*$)/;
+
+/** True when a default line says only that there is no default. */
+export const saysNoDefault = (raw: string | null | undefined): boolean => SAYS_NONE.test(bareAction(raw?.trim() ?? ''));
 
 export interface OwnDefault {
   /** The default line as the agent wrote it. */
@@ -184,7 +187,7 @@ export interface OwnDefault {
 export function ownDefault(item: Pick<NeedsOperatorItem, 'hasDefault' | 'defaultAction' | 'defaultNote'>): OwnDefault | null {
   const line = item.hasDefault ? item.defaultAction.trim() : '';
   const text = line || (item.defaultNote ?? '').trim();
-  if (!text || proposedDefaultAction(line) || SAYS_NONE.test(bareAction(text))) return null;
+  if (!text || proposedDefaultAction(line) || saysNoDefault(text)) return null;
   return { text, rests: onlyRests(text) };
 }
 

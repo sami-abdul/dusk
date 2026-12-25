@@ -149,4 +149,68 @@ describe('the rows that the words of the person change', () => {
     await receive(rows());
     expect(waiting.kept).toBeUndefined();
   });
+
+  it('keeps "Kept open" from coming or going under the hand after a refused Undo', async () => {
+    const first = { messageId: 'message-1', quote: 'Move it to Tuesday.' };
+    const second = { messageId: 'message-2', quote: 'Put it off until Friday.' };
+    await receive(rows(), first);
+    expect(waiting.kept).toEqual(first);
+
+    // Undo is pressed while the hand is on the panel, then refused by the server.
+    hand.here = true;
+    const stop = waiting.movesNow(null);
+    stop();
+
+    // A later sync that clears or replaces "Kept open" must wait until the hand leaves.
+    await receive(rows(), undefined);
+    expect(waiting.kept).toEqual(first);
+    await receive(rows(), second);
+    expect(waiting.kept).toEqual(first);
+
+    // Once the hand leaves it clears, and a later "Kept open" still waits when the hand is back.
+    await receive(rows(), undefined);
+    hand.here = false;
+    await act(async () => hand.gone());
+    expect(waiting.kept).toBeUndefined();
+
+    hand.here = true;
+    await receive(rows(), second);
+    expect(waiting.kept).toBeUndefined();
+    hand.here = false;
+    await act(async () => hand.gone());
+    expect(waiting.kept).toEqual(second);
+  });
+
+  it('never lets an Undo of "Kept open" bring a new one in under the hand when none was shown', async () => {
+    const second = { messageId: 'message-2', quote: 'Put it off until Friday.' };
+    hand.here = true;
+    waiting.movesNow(null);
+    await receive(rows(), second);
+    expect(waiting.kept).toBeUndefined();
+  });
+
+  it('keeps a row day steady under the hand after a refused Undo, while a duplicate skip does not cancel an active one', async () => {
+    const friday = { day: '2026-12-31', at: null, is: 'by', quote: 'Move to Friday.', messageId: 'message-2', saidBy: 'person' } as const;
+    const now = rows({}, tuesday);
+    await receive(now);
+    expect(moved(now)).toBe('2026-12-29');
+
+    hand.here = true;
+    const stop = waiting.movesNow(1);
+    stop();
+    const later = rows({}, friday);
+    await receive(later);
+    expect(moved(later)).toBe('2026-12-29');
+    expect(waiting.moves.has(1)).toBe(true);
+
+    // A duplicate click that cancels itself does not drop the in-flight Undo.
+    await receive(now);
+    const active = waiting.movesNow(1);
+    const duplicate = waiting.movesNow(1);
+    duplicate();
+    await receive(rows());
+    expect(moved(rows())).toBeUndefined();
+    expect(waiting.moves.size).toBe(0);
+    active();
+  });
 });
