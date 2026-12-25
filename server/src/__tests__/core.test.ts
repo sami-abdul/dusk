@@ -302,7 +302,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
         decisions: [{ index: 0, choice, expectedDefaultAction: defaultAction }],
       }, '');
       expect(compose('approve')).toMatchObject({ ok: false, status: 400 });
-      expect(compose('default')).toMatchObject(/^n\/a|^no default|^not applicable/i.test(defaultAction)
+      expect(compose('default')).toMatchObject(/^(?:none|nothing)$|^n\/a|^no default|^not applicable/i.test(defaultAction)
         ? { ok: false, status: 400 }
         : { ok: true, allResolved: true, message: expect.stringMatching(/^Your default is fine: .+[^.]\. Leave it so and ask again only when something changes\.$/) });
     } finally {

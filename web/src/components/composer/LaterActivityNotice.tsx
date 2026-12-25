@@ -1,5 +1,6 @@
 import type { DraftLaterActivity } from '@dusk/shared';
 import { useEffect, useRef } from 'react';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { formatRelativeTime } from '@/lib/api';
 
@@ -58,7 +59,7 @@ export function LaterActivityNotice({ activity, mode, busy = false, sendDisabled
       <BannerDescription>
         {activity.excerpt ? (
           <span data-later-activity-excerpt className="block break-words">
-            {activity.excerpt}
+            <InlineMarkdown plainLinks text={activity.excerpt} />
           </span>
         ) : null}
         {when ? (

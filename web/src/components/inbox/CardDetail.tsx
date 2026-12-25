@@ -940,9 +940,13 @@ export function CardDetail({
    * Takes back what the person's own words moved: the day of one question, or with null all that keeps the card open for
    * them. What the agent of this card asks has a card of its own, and those words are on that one.
    */
-  const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }) => void actions.runAction(`move:${index}`, 'undo', async () => {
-    onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
-  }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) });
+  const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }, onRefused?: () => void) => {
+    void actions.runAction(`move:${index}`, 'undo', async () => {
+      onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
+      return true;
+    }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) })
+      .then((ok) => { if (ok !== true) onRefused?.(); });
+  };
   const movingBack = (index: number | null) => actions.isBusy(`move:${index}`);
   const decisionPanel = showDecisions && (
     <DecisionPanel

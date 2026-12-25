@@ -14,6 +14,9 @@ export interface MarkNode {
   value?: string;
   url?: string;
   alt?: string | null;
+  ordered?: boolean | null;
+  start?: number | null;
+  data?: { hProperties?: Record<string, unknown>; [key: string]: unknown };
   children?: MarkNode[];
   /** Where it stands in the text it was read from. */
   position?: { start: { offset?: number }; end: { offset?: number } };
@@ -371,13 +374,37 @@ function settleEnd(nodes: MarkNode[]): MarkNode[] {
 }
 
 /**
+ * Keeps each item's own number from the source when an ordered list repeats, skips or restarts
+ * numbers. A list whose items all carry the same number (such as `1.` on every line) is still
+ * counted as usual.
+ */
+function keepListNumbers(list: MarkNode, source: string): void {
+  const items = list.children ?? [];
+  const numbers: number[] = [];
+  for (const item of items) {
+    const from = item.position?.start.offset;
+    if (from === undefined) return;
+    const match = /^[ \t]*(\d{1,9})[.)]/u.exec(source.slice(from, from + 16));
+    if (!match) return;
+    numbers.push(Number(match[1]));
+  }
+  if (numbers.length > 1 && numbers.every((n) => n === 1)) return;
+  const start = list.start ?? 1;
+  if (numbers.every((n, i) => n === start + i)) return;
+  items.forEach((item, i) => {
+    item.data = { ...item.data, hProperties: { ...item.data?.hProperties, value: numbers[i] } };
+  });
+}
+
+/**
  * Turns the marks that stand open into what they are meant as, those that are none back into signs, and `<br>` into a new
- * line. It changes the tree it gets, which was read from `source`.
+ * line. Also keeps the source numbers of ordered lists. It changes the tree it gets, which was read from `source`.
  */
 export function settleMarks<T extends MarkNode>(root: T, source: string): T {
   const end = lastLine(root);
   const visit = (node: MarkNode) => {
     if (!node.children) return;
+    if (node.type === 'list' && node.ordered) keepListNumbers(node, source);
     if (!LINES.has(node.type)) return node.children.forEach(visit);
     const line = node.children.map((one) => (one.type === 'html' && /^<br\s*\/?>$/iu.test(one.value ?? '') ? { type: 'break' } : one));
     const nodes = settled(withoutSigns(line, source), { marks: MAX_OPEN_MARKS });
@@ -442,7 +469,7 @@ export function phrasesOf(markdown: string): Phrase[] {
   };
   const apart = (sign: string) => { if (gap === null || gap === ' ') gap = sign; };
   const each = (nodes: readonly MarkNode[] = [], how: Marks = {}) => { for (const node of nodes) walk(node, how); };
-  const walk = (node: MarkNode & { ordered?: boolean | null; start?: number | null }, how: Marks) => {
+  const walk = (node: MarkNode, how: Marks) => {
     switch (node.type) {
       case 'text': case 'html': return say(node.value ?? '', how);
       case 'break': return say(' ', how);
@@ -465,7 +492,10 @@ export function phrasesOf(markdown: string): Phrase[] {
         apart(': ');
         node.children?.forEach((item, index) => {
           if (index > 0) apart(node.ordered ? ' ' : ', ');
-          if (node.ordered) say(`${(node.start ?? 1) + index}. `, {});
+          if (node.ordered) {
+            const value = item.data?.hProperties?.value;
+            say(`${typeof value === 'number' ? value : (node.start ?? 1) + index}. `, {});
+          }
           each(item.children);
         });
         return apart('. ');
