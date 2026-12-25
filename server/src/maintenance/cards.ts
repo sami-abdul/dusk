@@ -4,8 +4,21 @@ import { whenCardNeeded } from '@dusk/shared/when-needed';
 import { youAsked } from '../activity.js';
 import { cutText } from '../long-texts.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
-import type { CardStateSnapshot, CardStatus, InboxCard, MaintenanceThing, Priority } from '../types.js';
+import type { CardStateSnapshot, CardStatus, InboxCard, MaintenanceThing, Priority, TrackerItem } from '../types.js';
 import type { Hand, Mark, Named, Outcome, Thing, Wanted } from './hand.js';
+import type { Meant } from './question.js';
+
+/** What the app does with one open card itself, because words typed on it asked for that. */
+export interface CardOrder {
+  to: 'snoozed' | 'done' | 'hidden' | null;
+  until: string | null;
+  priority: Priority | null;
+  /** Something is left that only an agent with tools can do. */
+  needsAgent: boolean;
+}
+
+/** The card actions allowed from a card's own reply box. */
+export const CARD_BOX_ACTIONS = ['put_off', 'close', 'hide', 'priority'] as const;
 
 /** So many of each list are shown. The rest is counted. */
 const AT_MOST = { open: 200, later: 60, closed: 30 };
@@ -63,6 +76,40 @@ export class CardsHand implements Hand {
   };
 
   constructor(private readonly deps: CardsHandDeps) {}
+
+  /** The subset of `can` that a card's own reply box allows for one open card. */
+  cardBoxCan(card: Pick<InboxCard, 'source' | 'metadata'>): Record<string, string> {
+    return {
+      put_off: this.can.put_off,
+      ...(onlyClosesByItself(card) ? {} : { close: this.can.close, hide: this.can.hide }),
+      priority: this.can.priority,
+    };
+  }
+
+  /** One open card as its own reply box shows it, with only the tasks that the person saw on it. */
+  oneShown(mark: Mark, card: InboxCard, tasks?: readonly TrackerItem[]): { open: string; shown: Record<string, unknown[]> } {
+    const id = mark({ kind: 'card', id: card.id, name: card.title });
+    const details = this.all(card, this.deps.places());
+    if (card.kind === 'tracker_triage' && tasks) {
+      const { text: _drop, ...rest } = details;
+      return {
+        open: id,
+        shown: {
+          open_card: [{
+            id, ...rest,
+            tasks: tasks.slice(0, 12).map((task) => ({
+              key: short(task.issueKey, 40),
+              title: short(task.title),
+              ...(task.stateName && { state: short(task.stateName, 40) }),
+              ...(task.dueDate && { due: task.dueDate }),
+              tracker: task.source === 'linear' ? 'Linear' : 'Plane',
+            })),
+          }],
+        },
+      };
+    }
+    return { open: id, shown: { open_card: [{ id, ...details }] } };
+  }
 
   shows(mark: Mark, about: MaintenanceThing | null): Record<string, unknown[]> {
     const cards = this.deps.cards();
@@ -170,4 +217,30 @@ export class CardsHand implements Hand {
     if (wanted.rule) this.deps.dropRule(wanted.rule);
     return this.deps.putBack(wanted.back) ? null : `The card changed since, and stays as it is.${wanted.rule ? ' Later ones are not hidden any more.' : ''}`;
   }
+}
+
+/**
+ * Turns the maintenance reader's answer for one open card into what the app does with that card itself,
+ * or null when nothing of it is for the app. Never touches any other card or thing, and never forwards
+ * plan-invented text to an agent.
+ */
+export function cardOrderFromMeant(card: Pick<InboxCard, 'id' | 'source' | 'metadata'>, meant: Meant): CardOrder | null {
+  let to: CardOrder['to'] = null;
+  let until: string | null = null;
+  let priority: Priority | null = null;
+  for (const step of meant.steps) {
+    if (step.refused || !step.things.some((thing) => thing.kind === 'card' && thing.id === card.id)) continue;
+    if (step.do === 'put_off' && step.at) {
+      to = 'snoozed';
+      until = step.at;
+    } else if ((step.do === 'close' || step.do === 'hide') && !onlyClosesByItself(card)) {
+      to = step.do === 'close' ? 'done' : 'hidden';
+      until = null;
+    } else if (step.do === 'priority') {
+      const level = step.text.trim().toLowerCase();
+      if (PRIORITIES.includes(level)) priority = level as Priority;
+    }
+  }
+  if (!to && !priority) return null;
+  return { to, until, priority, needsAgent: Boolean(meant.agent) };
 }

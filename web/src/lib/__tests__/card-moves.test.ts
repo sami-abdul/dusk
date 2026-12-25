@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { lastMoveAt, moveCards, noticesWithRoom, openAgain, openCardsWith, prioritizeCard, sayAnswered, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { lastMoveAt, moveCards, noticesWithRoom, openAgain, openCardsWith, prioritizeCard, sayAnswered, sayMoved, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -840,5 +840,28 @@ describe('what a person does right after a new priority', () => {
     await moveCards([card('a'), card('b')], 'done', { show });
     expect(['a', 'b'].map((id) => dusk.card(id).status)).toEqual(['done', 'done']);
     expect(notices()).toEqual(['2 cards marked done | Undo', 'Priority not changed | Pick a colour for a | Dusk does not answer. | Try again']);
+  });
+});
+
+describe('sayMoved for card-box words', () => {
+  it('announces snooze/hide with Undo and Always hide offer, priority, and unchanged fallback', async () => {
+    const due = card('d', { kind: 'tracker_triage', title: '2 tracker items due', summary: 'NOR-1: Fix login', threadId: null, sender: 'Linear', workspace: 'work', groupId: 'northwind', status: 'hidden', resolutionNote: 'hidden_by_operator' });
+    const dusk = serve(due);
+    const page = { workspaces: dusk.workspaces, rules: [], cards: [due] } as unknown as DashboardSnapshot;
+    const back: CardStateSnapshot = {
+      id: 'd', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+      expectedStatus: 'hidden', expectedSnoozedUntil: null, expectedResolutionNote: 'hidden_by_operator',
+    };
+
+    sayMoved(due, { back, priority: 'high' }, page, show, 'An agent works on the rest.');
+    expect(notices()[0]).toBe('Hidden | NOR-1: Fix login | Priority is now high. An agent works on the rest. | Always hide cards from Linear in Northwind | Undo');
+    await press();
+    expect(dusk.card('d').status).toBe('open');
+
+    sayMoved(due, { back: null, priority: 'urgent' }, page, show, 'The tasks stay as they are in Linear.');
+    expect(notices()[0]).toBe('Priority is now urgent | NOR-1: Fix login | The tasks stay as they are in Linear.');
+
+    sayMoved(due, { back: null, priority: null }, page, show);
+    expect(notices()[0]).toBe('This card stays here | NOR-1: Fix login | It has changed since, or the time you named is over.');
   });
 });

@@ -88,6 +88,23 @@ describe('What the agent of a card reads', () => {
     }
     expect([requestParts(ORDER), requestParts('One\n\n---\n\nTwo')]).toEqual([null, null]);
   });
+
+  it('notes when the app handles the card part itself, or that the agent has no hold on a non-task card', () => {
+    const both = requestWords('Approve it, then hide this', review, [], NOW, { appDoes: true });
+    expect(both).toContain('5. Dusk itself does what the order says of the card');
+    expect(both).not.toContain('You have no hold on the card itself');
+
+    const plainReview = requestWords('Hide this', review, [], NOW);
+    expect(plainReview).toContain('5. You have no hold on the card itself.');
+
+    const fromChat = requestWords('Approve it', review, [], NOW, 'Approve the pull request');
+    expect(fromChat).toContain('left_for_you');
+    expect(fromChat).not.toContain('5. ');
+
+    const followUp = moreWords('And hide this too', card(), [], true);
+    expect(followUp).toContain('Dusk itself does what they say of the card');
+    expect(requestParts(followUp)).toEqual({ words: 'And hide this too', rest: expect.stringContaining('The words above the line are from the same person.') });
+  });
 });
 
 /* ---------- The project ---------- */
