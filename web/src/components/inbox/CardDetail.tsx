@@ -763,7 +763,14 @@ export function CardDetail({
         expectedDraftContact,
         expectedDraftChannel,
         expectedDraftBody,
-        expectedBodyHash: sha256Hex(expectedDraftBody),
+        expectedBodyHash:
+          typeof card.metadata.draftBody === 'string'
+            ? (typeof card.metadata.sourceDraftBodyHash === 'string'
+                ? card.metadata.sourceDraftBodyHash
+                : sha256Hex(expectedDraftBody))
+            : (typeof card.metadata.sourceTextHash === 'string'
+                ? card.metadata.sourceTextHash
+                : sha256Hex(expectedDraftBody)),
         markDone: true,
         confirmSent: true,
         confirmNotDelivered,

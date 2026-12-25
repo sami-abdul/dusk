@@ -298,7 +298,7 @@ function NamedLink({ href, words = '', children }: { href: string; words?: strin
 /** Links leave the app in a new tab. Anything that is not a web or mail address is plain text. */
 function Anchor({ href, node, children }: ComponentProps<'a'> & ExtraProps) {
   const isPlain = useContext(PlainWords);
-  if (!href || !/^(https?:\/\/|mailto:)/i.test(href)) return <span>{children}</span>;
+  if (!href || !/^(https?:\/\/|mailto:)/i.test(href) || /(?:\[|%5b)masked:/i.test(href)) return <span>{children}</span>;
   if (isPlain) return <NamedLink href={href} words={node ? hastText(node) : ''}>{children}</NamedLink>;
   return (
     <a href={href} target="_blank" rel="noopener noreferrer">

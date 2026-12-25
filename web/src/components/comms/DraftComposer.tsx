@@ -1,6 +1,6 @@
 import { beforeCut, BRAND } from '@dusk/shared';
 import { useEffect, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
-import { CloudOff, Copy, ExternalLink, MessageSquareReply, PencilLine, Scissors } from 'lucide-react';
+import { CloudOff, Copy, ExternalLink, Link2Off, MessageSquareReply, PencilLine, Scissors } from 'lucide-react';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
@@ -68,10 +68,31 @@ function OutdatedNotice({ sent, busy, onYes, onNo }: { sent: boolean; busy: bool
 
 const CARE = 'flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] leading-[17px] text-[var(--u-high-ink)]';
 
-/** An agent's draft in the composer. One of which a part is missing can only be read. */
+/** An agent's draft in the composer. One of which a part or a link is missing can only be read. */
 export function DraftComposer(props: DraftComposerProps) {
   const start = beforeCut(props.item.fullText);
-  return start === null ? <WholeDraft {...props} /> : <CutDraft {...props} start={start} />;
+  if (start !== null) return <CutDraft {...props} start={start} />;
+  if (props.item.missingLinks) return <MissingLinksDraft {...props} />;
+  return <WholeDraft {...props} />;
+}
+
+/** At least one link in this draft is hidden here, so Copy is held as for a cut draft. */
+function MissingLinksDraft({ item, to, menu }: DraftComposerProps) {
+  const thread = useOpenInT3()(item.threadLink);
+  return (
+    <ComposerFrame
+      data-draft-missing-links
+      data-read-only
+      chip={{ tone: 'high', icon: Link2Off, label: 'Draft, link missing' }}
+      to={`For ${to} · ${item.channel}`}
+      menu={menu}
+      hint="A link in this draft is missing here. Open the thread in T3 to read and copy all of it."
+      className={QUIET_FRAME}
+      left={(thread.link || thread.place) && <TheThread {...thread} variant="primary" />}
+    >
+      {item.fullText && <ComposerWords>{item.fullText}</ComposerWords>}
+    </ComposerFrame>
+  );
 }
 
 /** Its end is not known here, so it is neither copied nor marked as sent. */
