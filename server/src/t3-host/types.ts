@@ -227,7 +227,7 @@ export const questionItem = z.object({
 export type QuestionItem = z.infer<typeof questionItem>;
 const nativeRef = z.object({ driver: z.string().nullish(), nativeId: z.string().nullish() }).nullish().catch(null);
 /** Turn item types that are never the sibling action of an approval. */
-const NON_ACTION_ITEMS = new Set([
+export const NON_ACTION_ITEMS = new Set([
   'approval_request', 'user_input_request', 'secret_request', 'link_request',
   'user_message', 'assistant_message', 'reasoning', 'error', 'notification', 'system_notice',
   'checkpoint', 'plan', 'todo_list', 'fork', 'handoff', 'context_compaction',

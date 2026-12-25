@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { MaintenanceAnswer, MaintenanceChat, MaintenanceThing } from '@dusk/shared';
-import type { ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
+import { siblingVersion, type ApprovalAnswer, type ApprovalNow } from '@dusk/shared/t3-approvals';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import webpush from 'web-push';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
@@ -8,7 +8,7 @@ import * as dispatch from '../actions/t3-dispatch.js';
 import type { Reading } from '../maintenance/question.js';
 import { T3McpClient } from '../services/t3-mcp.js';
 import { T3_ASKS } from '../t3-host/adapter.js';
-import { approvalOf } from '../t3-host/approvals.js';
+import { approvalNow, approvalOf, resolvedApprovalKind } from '../t3-host/approvals.js';
 import { EnvironmentAskStore } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
@@ -1519,5 +1519,293 @@ describe('What Claude and sibling tool entries ask', () => {
     expect((await read(d, board['ACP call'])).approval).toMatchObject({
       kind: 'tool', tool: 'send_report', called: 'Run helper tool', fields: [{ name: 'channel', value: 'ops', isCode: true }],
     });
+  });
+
+  it('fails closed when driver is missing or non-Codex without a sibling, resolves fallbackDriver from host catalog and local history, and rejects trailing ellipsis', async () => {
+    const CODEX_PROVIDER = {
+      instanceId: 'codex-slot', driver: 'codex', displayName: 'Codex', enabled: true, status: 'ready', models: [],
+    };
+    const withoutRef = { ...WISH, nativeItemRef: undefined };
+
+    // Over the link: Claude thread with no nativeItemRef and a description-only prompt fails closed (uses host catalog fallbackDriver).
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER, CODEX_PROVIDER];
+    t3.asksLeave(listed('header', 'Website header'), { ...withoutRef, prompt: 'Build the website bundle' }, {}, START, null);
+    // Codex thread with no nativeItemRef resolves fallbackDriver='codex' from host catalog -> whole when complete, null when truncated with trailing "…".
+    t3.asksLeave(
+      listed('codex-ok', 'Codex plain', { providerInstanceId: 'codex-slot' }),
+      { ...withoutRef, prompt: COMMAND },
+      { id: 'request-codex-ok' },
+      START,
+      null,
+    );
+    t3.asksLeave(
+      listed('codex-cut', 'Codex cut', { providerInstanceId: 'codex-slot' }),
+      { ...withoutRef, prompt: 'pnpm --filter website build --release-notes alpha…' },
+      { id: 'request-codex-cut' },
+      START,
+      null,
+    );
+    // Unknown provider instance (not in catalog) with no nativeItemRef fails closed too.
+    expect(resolvedApprovalKind('command', null, null)).toBe('other');
+    expect(approvalNow({ id: 'req-x', createdAt: at(1), responseCapability: { type: 'live' } }, { type: 'approval_request', requestId: 'req-x', ...withoutRef, prompt: 'Build the website bundle' }, '/work/website', null)).toBeNull();
+
+    const d = await dusk(t3);
+    const board = await vi.waitFor(async () => {
+      const b = await d.board();
+      expect(approvalOf(b['Website header'])?.version).toBeTruthy();
+      expect(approvalOf(b['Codex plain'])?.version).toBeTruthy();
+      expect(approvalOf(b['Codex cut'])?.version).toBeTruthy();
+      return b;
+    }, { timeout: 10_000 });
+
+    expect(board['Website header'].summary).toBe('Asks for your permission');
+    expect((await read(d, board['Website header'])).approval).toBeNull();
+    expect(await press(d, board['Website header'], { decision: 'accept' }, '0'.repeat(64))).toMatchObject({ status: 409 });
+
+    expect(board['Codex plain'].summary).toBe('Wants to run a command');
+    expect((await read(d, board['Codex plain'])).approval).toMatchObject({ kind: 'command', words: COMMAND });
+
+    expect(board['Codex cut'].summary).toBe('Wants to run a command');
+    expect((await read(d, board['Codex cut'])).approval).toBeNull();
+    expect(t3.state.responds).toEqual([]);
+
+    // Local history: reads t.default_provider as fallbackDriver (claude fails closed; codex works unless truncated with "…").
+    const history = ownHistory();
+    history.hold(listed('header', 'Website header'), START);
+    history.asksLeave('header', 'request-claude', { ...withoutRef, prompt: 'Build the website bundle' });
+    history.hold(listed('codex-local', 'Codex local'), [said('codex-local-start', 'user', 'Please begin.', 0)]);
+    history.change("UPDATE orchestration_v2_projection_threads SET default_provider = 'codex' WHERE thread_id = 'codex-local'");
+    history.asksLeave('codex-local', 'request-codex-local', { ...withoutRef, prompt: COMMAND });
+    history.hold(listed('codex-local-cut', 'Codex local cut'), [said('codex-local-cut-start', 'user', 'Please begin.', 0)]);
+    history.change("UPDATE orchestration_v2_projection_threads SET default_provider = 'codex' WHERE thread_id = 'codex-local-cut'");
+    history.asksLeave('codex-local-cut', 'request-codex-local-cut', { ...withoutRef, prompt: 'pnpm --filter website build…' });
+
+    const local = await dusk(null, signUp(database()), history.config);
+    await local.sync.syncNow();
+    const localBoard = await local.board();
+    expect(localBoard['Website header'].summary).toBe('Asks for your permission');
+    expect((await read(local, localBoard['Website header'])).approval).toBeNull();
+    expect(localBoard['Codex local'].summary).toBe('Wants to run a command');
+    expect((await read(local, localBoard['Codex local'])).approval).toMatchObject({ kind: 'command', words: COMMAND });
+    expect((await read(local, localBoard['Codex local cut'])).approval).toBeNull();
+  }, 20_000);
+
+  it('holds back premature alerts when snapshot arrives before catalog or an ACP dynamic_tool sibling arrives late, and re-evaluates on catalog', async () => {
+    const CODEX_PROVIDER = {
+      instanceId: 'codex-slot', driver: 'codex', displayName: 'Codex', enabled: true, status: 'ready', models: [],
+    };
+    const ACP_PROVIDER = {
+      instanceId: 'agent', driver: 'acpRegistry', displayName: 'ACP', enabled: true, status: 'ready', models: [],
+    };
+
+    // Case 1: Startup race where snapshot arrives while catalog is still in flight.
+    let releaseCatalog!: () => void;
+    const t3 = await anotherMachine();
+    t3.state.providers = [CODEX_PROVIDER, CLAUDE_PROVIDER];
+    t3.state.holdCatalog = new Promise<void>((resolve) => { releaseCatalog = resolve; });
+    t3.asksLeave(
+      listed('codex-wait', 'Codex waits for catalog', { providerInstanceId: 'codex-slot' }),
+      { ...WISH, nativeItemRef: undefined, prompt: COMMAND },
+      { id: 'request-codex-wait' },
+      START,
+      null,
+    );
+    t3.asksLeave(
+      listed('claude-wait', 'Claude waits for catalog'),
+      { ...WISH, nativeItemRef: undefined, prompt: 'Claude wants to use mcp__mail__send' },
+      { id: 'request-claude-wait' },
+      START,
+      null,
+    );
+
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(expect.arrayContaining(['codex-wait', 'claude-wait'])), { timeout: 5000 });
+    await later();
+    // Before catalog arrives, neither thread files a premature "Wants to run a command" card or alert.
+    expect(await d.board()).toEqual({});
+    expect(d.alerts).toEqual([]);
+
+    // Releasing catalog re-evaluates pending requests immediately: Codex without nativeId files at once, Claude still waits for its sibling.
+    releaseCatalog();
+    await online(d);
+    await vi.waitFor(async () => {
+      expect((await d.board())['Codex waits for catalog']?.summary).toBe('Wants to run a command');
+    }, { timeout: 3000 });
+    expect((await d.board())['Claude waits for catalog']).toBeUndefined();
+
+    // Case 2: Late non-Claude (ACP) dynamic_tool sibling holds back filing/alerting until the sibling arrives, then alerts as a tool.
+    const t3a = await anotherMachine('studio-acp', 'Studio ACP');
+    t3a.state.providers = [ACP_PROVIDER];
+    const acpRef = { driver: 'acpRegistry', nativeId: 'call-late-99' };
+    const acpTurnId = 'provider-turn:provider:acpRegistry:native-turn:provider-instance%3Aagent%3Asess-99%3Aturn%3A1';
+    const acpSiblingId = `turn-item:provider:acpRegistry:native-item:${encodeURIComponent('provider-instance:agent:sess-99:tool:call-late-99')}`;
+    t3a.asksLeave(
+      listed('acp-late', 'ACP late tool', { providerInstanceId: 'agent' }),
+      { ...WISH, requestKind: 'command', prompt: 'Run helper tool', runId: 'run:acp-late:1', providerTurnId: acpTurnId, nativeItemRef: acpRef },
+      { id: 'request-acp-late' },
+      START,
+      null,
+    );
+    const da = await dusk(t3a);
+    await online(da);
+    await later();
+    expect(await da.board()).toEqual({});
+    expect(da.alerts).toEqual([]);
+
+    t3a.setSibling('acp-late', {
+      id: acpSiblingId, threadId: 'acp-late', runId: 'run:acp-late:1', providerTurnId: acpTurnId,
+      type: 'dynamic_tool', toolName: 'send_report', input: { channel: 'ops' }, nativeItemRef: acpRef,
+    }, true);
+    const acpCard = await vi.waitFor(async () => {
+      const found = (await da.board())['ACP late tool'];
+      expect(approvalOf(found)?.version).toBeTruthy();
+      return found;
+    }, { timeout: 5000 });
+    expect(acpCard.summary).toBe('Wants to use a tool');
+    await vi.waitFor(() => expect(da.alerts).toEqual([acpCard.id]));
+    const acpAlert = String(vi.mocked(webpush.sendNotification).mock.calls.at(-1)?.[1] ?? '');
+    expect(acpAlert).toContain('Wants to use a tool');
+    expect(acpAlert.toLowerCase()).not.toContain('command');
+  }, 20_000);
+
+  it('fails closed for ACP/Antigravity/Gemini drivers when the sibling entry is missing, and resolves ACP :tool: siblings from providerTurnId', async () => {
+    for (const driver of ['acpRegistry', 'antigravity', 'gemini']) {
+      expect(resolvedApprovalKind('command', driver, null)).toBe('other');
+      expect(approvalNow(
+        { id: 'req-acp', createdAt: at(1), responseCapability: { type: 'live' } },
+        { type: 'approval_request', requestId: 'req-acp', requestKind: 'command', prompt: 'Run helper tool', nativeItemRef: { driver, nativeId: 'call-42' } },
+        '/work/website',
+        null,
+      )).toBeNull();
+    }
+
+    const acpRef = { driver: 'acpRegistry', nativeId: 'call-missing' };
+    const acpTurnId = 'provider-turn:provider:acpRegistry:native-turn:provider-instance%3Aagent%3Asess-7%3Aturn%3A1';
+    const t3 = await anotherMachine();
+    t3.state.providers = [{ instanceId: 'agent', driver: 'acpRegistry', displayName: 'ACP', enabled: true, status: 'ready', models: [] }];
+    t3.asksLeave(
+      listed('header', 'Website header', { providerInstanceId: 'agent' }),
+      { ...WISH, requestKind: 'command', prompt: 'Run helper tool', runId: 'run:header:1', providerTurnId: acpTurnId, nativeItemRef: acpRef },
+      {},
+      START,
+      null,
+    );
+    const d = await dusk(t3);
+    const found = await shown(d, 10_000);
+    expect(found.summary).toBe('Asks for your permission');
+    expect((await read(d, found)).approval).toBeNull();
+    expect(await press(d, found, { decision: 'accept' }, '0'.repeat(64))).toMatchObject({ status: 409 });
+    expect(t3.state.responds).toEqual([]);
+
+    // Adding the real T3 ACP sibling under `<base>:tool:<nativeId>` (without a cached siblingId on the card) resolves cleanly on GET.
+    const realAcpId = `turn-item:provider:acpRegistry:native-item:${encodeURIComponent('provider-instance:agent:sess-7:tool:call-missing')}`;
+    t3.setSibling('header', {
+      id: realAcpId, threadId: 'header', runId: 'run:header:1', providerTurnId: acpTurnId,
+      type: 'dynamic_tool', toolName: 'send_report', input: { channel: 'ops' }, nativeItemRef: acpRef,
+    }, false);
+    expect((await read(d, found)).approval).toMatchObject({
+      kind: 'tool', tool: 'send_report', called: 'Run helper tool', fields: [{ name: 'channel', value: 'ops', isCode: true }],
+    });
+  }, 15_000);
+
+  it('publishes approval.updated before approval-sibling.updated on GET so stale card kind and version refresh even before subscribeThread finishes', async () => {
+    const ref = CLAUDE_REF('toolu_01RefreshOnGet000001');
+    const sibling = {
+      id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', providerTurnId: 'turn-1',
+      type: 'dynamic_tool', status: 'running', nativeItemRef: ref,
+      toolName: 'mcp__post__send_note', input: { to: 'sam@example.test' },
+    };
+    const wish = { ...WISH, requestKind: 'command', prompt: 'Claude wants to use mcp__post__send_note', runId: 'run:header:1', providerTurnId: 'turn-1', nativeItemRef: ref };
+    const dbPath = database();
+    const t3 = await anotherMachine();
+    t3.state.providers = [CLAUDE_PROVIDER];
+    t3.asksLeave(listed('header', 'Website header'), wish, {}, START, null);
+
+    // Case (a): Card filed without sibling, then Dusk restarts with slowToTell (empty state.approvals) while T3 now has the sibling.
+    const d1 = await dusk(t3, dbPath);
+    const beforeCard = await shown(d1, 10_000);
+    expect(beforeCard.summary).toBe('Asks for your permission');
+    await d1.close();
+
+    t3.setSibling('header', sibling, false);
+    t3.state.slowToTell = true;
+    const d2 = await dusk(t3, dbPath);
+    await online(d2);
+    expect((await read(d2, beforeCard)).approval).toMatchObject({ kind: 'tool', tool: 'mcp__post__send_note' });
+    const refreshedAfterRestart = await vi.waitFor(async () => {
+      const c = await card(d2);
+      expect(c.summary).toBe('Wants to use a tool');
+      return c;
+    }, { timeout: 5000 });
+    expect(approvalOf(refreshedAfterRestart)?.siblingId).toBe(sibling.id);
+
+    // Case (b): approval_request prompt changes silently on T3 while sibling stays unchanged; GET updates card's stored version.
+    const versionBefore = approvalOf(refreshedAfterRestart)!.version;
+    t3.changesLeave('header', { prompt: 'Claude wants to use mcp__post__send_note (updated)' });
+    expect((await read(d2, refreshedAfterRestart)).approval).toMatchObject({ called: 'Claude wants to use mcp__post__send_note (updated)' });
+    await vi.waitFor(async () => {
+      expect(approvalOf(await card(d2))?.version).not.toBe(versionBefore);
+    }, { timeout: 5000 });
+  }, 25_000);
+
+  it('excludes non-action items and empty nativeIds from local history SIBLING_SQL', async () => {
+    const ref = CLAUDE_REF('toolu_01RealSiblingOverError');
+    const history = ownHistory();
+    history.hold(listed('header', 'Website header'), START);
+    history.asksLeave(
+      'header', 'request-1',
+      { ...WISH, requestKind: 'command', prompt: 'Build the website bundle', runId: 'run:header:1', providerTurnId: 'turn-1', nativeItemRef: ref },
+      1,
+      { id: CLAUDE_ID(ref.nativeId), threadId: 'header', runId: 'run:header:1', providerTurnId: 'turn-1', ordinal: 2, type: 'command_execution', input: LONG_CMD, nativeItemRef: ref },
+    );
+    // A later non-action item (error) sharing the same nativeId with a higher ordinal must not shadow the real sibling.
+    history.putSibling('header', {
+      id: 'turn-item:err-9', threadId: 'header', runId: 'run:header:1', providerTurnId: 'turn-1', ordinal: 9,
+      type: 'error', status: 'failed', nativeItemRef: ref, failure: { message: 'transient warning' },
+    });
+
+    // Empty nativeId must never join two unrelated turn items.
+    const emptyRef = { driver: 'claudeAgent', nativeId: '' };
+    history.hold(listed('empty-id', 'Empty nativeId'), [said('empty-id-start', 'user', 'Please begin.', 0)]);
+    history.asksLeave(
+      'empty-id', 'request-empty',
+      { ...WISH, requestKind: 'command', prompt: 'Build the website bundle', runId: 'run:empty-id:1', nativeItemRef: emptyRef },
+      1,
+      { id: 'turn-item:cmd-empty', threadId: 'empty-id', runId: 'run:empty-id:1', ordinal: 2, type: 'command_execution', input: 'echo wrong', nativeItemRef: emptyRef },
+    );
+
+    const local = await dusk(null, signUp(database()), history.config);
+    await local.sync.syncNow();
+    const board = await local.board();
+    expect(board['Website header'].summary).toBe('Wants to run a command');
+    expect((await read(local, board['Website header'])).approval).toMatchObject({ kind: 'command', words: LONG_CMD });
+    expect(board['Empty nativeId'].summary).toBe('Asks for your permission');
+    expect((await read(local, board['Empty nativeId'])).approval).toBeNull();
+  });
+
+  it('marks file_change omitted when oldStr is empty and newStr is null or absent, and preserves null keys in siblingVersion', async () => {
+    const ref = CLAUDE_REF('toolu_01FileEmptyOldStr001');
+    const baseReq = { id: 'req-fc', createdAt: at(1), responseCapability: { type: 'live' } };
+    const baseEntry = { type: 'approval_request', requestId: 'req-fc', requestKind: 'file-change', prompt: 'Claude wants to edit notes.txt', runId: 'run:1', nativeItemRef: ref };
+    const baseSib = { id: CLAUDE_ID(ref.nativeId), type: 'file_change', fileName: 'notes.txt', operation: 'edit', runId: 'run:1', nativeItemRef: ref };
+
+    // oldStr: '' with newStr: null/undefined -> omitted: true
+    expect(approvalNow(baseReq, baseEntry, '/work/website', { ...baseSib, diffStr: null, oldStr: '', newStr: null }))
+      .toMatchObject({ kind: 'file-change', words: 'notes.txt', change: { diff: null, before: null, after: null, omitted: true } });
+    expect(approvalNow(baseReq, baseEntry, '/work/website', { ...baseSib, oldStr: '' }))
+      .toMatchObject({ kind: 'file-change', words: 'notes.txt', change: { diff: null, before: null, after: null, omitted: true } });
+    // Non-empty oldStr or non-null newStr stay explicit (omitted: false)
+    expect(approvalNow(baseReq, baseEntry, '/work/website', { ...baseSib, oldStr: '', newStr: 'added' }))
+      .toMatchObject({ change: { diff: null, before: '', after: 'added', omitted: false } });
+    expect(approvalNow(baseReq, baseEntry, '/work/website', { ...baseSib, oldStr: 'removed', newStr: null }))
+      .toMatchObject({ change: { diff: null, before: 'removed', after: null, omitted: false } });
+
+    // siblingVersion preserves null-valued keys inside dynamic_tool.input (and strips only undefined).
+    const vWithoutNull = siblingVersion({ type: 'dynamic_tool', toolName: 'send_note', input: { to: 'sam@example.test' } });
+    const vWithNull = siblingVersion({ type: 'dynamic_tool', toolName: 'send_note', input: { to: 'sam@example.test', dryRun: null } });
+    const vWithUndefined = siblingVersion({ type: 'dynamic_tool', toolName: 'send_note', input: { to: 'sam@example.test', dryRun: undefined } });
+    expect(vWithNull).not.toBe(vWithoutNull);
+    expect(vWithUndefined).toBe(vWithoutNull);
   });
 });

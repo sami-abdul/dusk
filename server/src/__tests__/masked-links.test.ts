@@ -528,6 +528,7 @@ describe('masked link safety and restoration', () => {
       `INSERT INTO orchestration_v2_projection_turn_items VALUES ('item-apr-1', 'rt-req', NULL, 1, 'approval_request', 'waiting', '${at(1)}', '${JSON.stringify({
         requestId: 'apr-1',
         requestKind: 'command',
+        nativeItemRef: { driver: 'codex' },
         createdAt: at(1),
         prompt: `Run deploy for [NW-1](${MASKED_LINEAR})`,
         reason: `Check [NW-1](${MASKED_LINEAR}) first`,

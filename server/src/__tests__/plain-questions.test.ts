@@ -177,7 +177,7 @@ describe('A question an agent asks in plain words', () => {
   it('is never a second card next to what T3 itself asks, or next to closing lines', async () => {
     const t3 = await anotherMachine();
     const thread = stopped('page', 'New start page');
-    const pending = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(2) };
+    const pending = { id: 'request-1', kind: 'permission', status: 'pending', createdAt: at(2) };
     t3.hold({ ...thread[0], pendingRuntimeRequest: pending }, thread[1], [pending]);
     // Closing lines wait too while T3 asks itself.
     const [lamp, lampSaid] = stopped('lamp', 'Lamp', NEEDS('Choose the lamp'));
@@ -209,7 +209,7 @@ describe('A question an agent asks in plain words', () => {
     await before.close();
     // The agent works again by itself, so long that a read holds nothing from before, and wants to run a command.
     const [row, messages, runs] = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
-    const request = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) };
+    const request = { id: 'request-1', kind: 'permission', status: 'pending', createdAt: at(4) };
     t3.hold({ ...row, pendingRuntimeRequest: request }, messages.slice(-1), [request]);
     t3.state.runs.set('page', runs.slice(1));
     const d = await dusk(t3, before.dbPath);
@@ -223,7 +223,7 @@ describe('A question an agent asks in plain words', () => {
   it('has its turn when the person puts away the card of an approval that T3 still waits for', async () => {
     const t3 = await anotherMachine();
     const [row, messages, runs] = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
-    const approval = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) };
+    const approval = { id: 'request-1', kind: 'permission', status: 'pending', createdAt: at(4) };
     t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
     t3.state.runs.set('page', runs);
     const d = await dusk(t3);
@@ -239,7 +239,7 @@ describe('A question an agent asks in plain words', () => {
 
   it('leaves its place to closing lines when the person puts away the card of an approval, and so does a failed run', async () => {
     const t3 = await anotherMachine();
-    const approval = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(1) };
+    const approval = { id: 'request-1', kind: 'permission', status: 'pending', createdAt: at(1) };
     const asksAgain: Run = { by: BY_ITSELF[0][1], says: [NEEDS('Choose the logo')] };
     for (const [row, messages, runs] of [ran('page', 'New start page', ASKED, asksAgain), ran('build', 'Build the app', { says: ['I build it now.'], status: 'failed' })]) {
       hold(t3, [row, messages, runs]);
@@ -279,7 +279,7 @@ describe('A question an agent asks in plain words', () => {
 
   it('has its turn after an approval only once T3 says what the agent wrote since', async () => {
     const t3 = await anotherMachine();
-    const [by, approval] = [BY_ITSELF[0][1], { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) }];
+    const [by, approval] = [BY_ITSELF[0][1], { id: 'request-1', kind: 'permission', status: 'pending', createdAt: at(4) }];
     const [row, messages, runs] = ran('page', 'New start page', ASKED, { by, status: 'running' });
     hold(t3, [row, messages, runs]);
     t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
@@ -303,7 +303,7 @@ describe('A question an agent asks in plain words', () => {
 
   it('comes back with its thread only once T3 says what that holds, when the agent works there', async () => {
     const t3 = await anotherMachine();
-    const [by, approval] = [BY_ITSELF[0][1], { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) }];
+    const [by, approval] = [BY_ITSELF[0][1], { id: 'request-1', kind: 'permission', status: 'pending', createdAt: at(4) }];
     hold(t3, ran('page', 'New start page', ASKED));
     const d = await dusk(t3);
     await open(d, 'page');
@@ -382,7 +382,7 @@ describe('A question an agent asks in plain words', () => {
   it('goes back behind an approval that T3 waits for once more, and has its turn again after that', () => {
     const { store, machines, told, list, read, asks } = byHand();
     const page = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
-    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const approval = { ...FORM, id: 'approval', kind: 'permission' };
     const says = (status: string) => machines.update('studio', { type: 'runtime-request.updated', threadId: 'page', request: { ...approval, status } });
     list({ ...page[0], pendingRuntimeRequest: approval, updatedAt: approval.createdAt });
     read(page, [approval]);
@@ -397,7 +397,7 @@ describe('A question an agent asks in plain words', () => {
 
   it('stays next to an approval whose card the person opens again, like closing lines, and so does what the agent asks after that', () => {
     const { store, machines, told, list, row, read, asks } = byHand();
-    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const approval = { ...FORM, id: 'approval', kind: 'permission' };
     const threads = (...says: string[]) => [ASKED, { says: [NEEDS('Choose the logo')] }].map((asked, n) =>
       ran(`page-${n}`, `Page ${n}`, asked, { by: BY_ITSELF[0][1], says, status: 'running' }));
     const now = threads();
@@ -433,7 +433,7 @@ describe('A question an agent asks in plain words', () => {
 
   it('stays next to a card that the person opened again also when the thread was archived, until T3 asks for the same approval once more', () => {
     const { store, machines, list, row, read, asks } = byHand();
-    const approval = { ...FORM, id: 'approval', kind: 'command' };
+    const approval = { ...FORM, id: 'approval', kind: 'permission' };
     const page = ran('page', 'New start page', { says: [NEEDS('Choose the logo')] }, { by: BY_ITSELF[0][1], says: [QUESTION] });
     const shop = ran('shop', 'New shop', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
     const waits = { ...shop[0], pendingRuntimeRequest: approval, updatedAt: approval.createdAt };
@@ -469,7 +469,7 @@ describe('A question an agent asks in plain words', () => {
   it.each(['the list', 'a read of the thread'])('goes behind an approval that %s names under the ID of one that was over, unless that is older news', (by) => {
     const { store, machines, told, list, row, read, asks } = byHand();
     const page = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
-    const first = { ...FORM, id: 'approval', kind: 'command' };
+    const first = { ...FORM, id: 'approval', kind: 'permission' };
     const names = (request: object, minute: number) => (by === 'the list'
       ? row({ ...page[0], pendingRuntimeRequest: request, updatedAt: at(minute) }) : read(page, [request]));
     list({ ...page[0], pendingRuntimeRequest: first, updatedAt: first.createdAt });
@@ -485,7 +485,7 @@ describe('A question an agent asks in plain words', () => {
   /** T3 uses the ID of an approval once more for the agent's next step, and gives it a new time. */
   describe('goes behind an approval that T3 asks for once more, which has its card again', () => {
     const shop = ran('shop', 'New shop', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
-    const first = { ...FORM, id: 'approval', kind: 'command' };
+    const first = { ...FORM, id: 'approval', kind: 'permission' };
     const again = { ...first, createdAt: at(7) };
     type Hand = ReturnType<typeof byHand>;
     const arrives = ({ list, read }: Hand, request: object | null, minute: number) => {
@@ -776,7 +776,7 @@ describe('A question an agent asks in plain words', () => {
 
       // 3. After a restart with another request on the list row, a late read of the earlier approval must not close the stored later one.
       const c = byHand(b.store);
-      const other = { id: 'other', kind: 'command', status: 'pending', createdAt: at(9) };
+      const other = { id: 'other', kind: 'permission', status: 'pending', createdAt: at(9) };
       c.list({ ...shop[0], latestVisibleMessage: shop[1][1], pendingRuntimeRequest: other, updatedAt: at(9) });
       c.machines.update('studio', { type: 'projection', threadId: 'shop', projection: {
         messages: shop[1].slice(0, 1), runs: shop[2], runtimeRequests: [{ ...first, status: 'resolved', resolvedAt: at(5) }], turnItems: { questions: [], wrong: [] },
@@ -842,7 +842,7 @@ describe('A question an agent asks in plain words', () => {
     const titles = { page: 'New start page', shop: 'New shop' };
     const threads = Object.entries(titles).map(([id, title]) => ran(id, title, ASKED, { by: BY_ITSELF[0][1], status: 'running' }));
     const waits = (minute: number) => {
-      const approval = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(minute) };
+      const approval = { id: 'approval', kind: 'permission', status: 'pending', createdAt: at(minute) };
       for (const [row, messages, runs] of threads) {
         t3.hold({ ...row, pendingRuntimeRequest: approval, updatedAt: at(minute) }, messages, [approval]);
         t3.state.runs.set(row.id, runs);
@@ -868,8 +868,8 @@ describe('A question an agent asks in plain words', () => {
   it('ignores an in-flight end lookup for an earlier approval once a newer one opens under the same ID', async () => {
     const t3 = await anotherMachine();
     const [row, messages, runs] = ran('shop', 'New shop', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
-    const first = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(4) };
-    const second = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(7) };
+    const first = { id: 'approval', kind: 'permission', status: 'pending', createdAt: at(4) };
+    const second = { id: 'approval', kind: 'permission', status: 'pending', createdAt: at(7) };
     t3.hold({ ...row, pendingRuntimeRequest: first, updatedAt: at(4) }, messages, [first]);
     t3.state.runs.set('shop', runs);
     const d = await dusk(t3);
@@ -1273,7 +1273,7 @@ describe('What an agent does after its question', () => {
     };
     expect(await goesOn({ by })).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'open' });
     expect(await d.cards()).toEqual(['page', 'page']);
-    expect(await goesOn({ by, status: 'running' }, { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(9) }))
+    expect(await goesOn({ by, status: 'running' }, { id: 'request-1', kind: 'permission', status: 'pending', createdAt: at(9) }))
       .toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'behind_another_ask', 'page/request-1': 'open' });
     expect(await goesOn({ by, says: [NEEDS('Choose the logo')] }))
       .toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'superseded_in_t3', 'page/request-1': 't3_request_completed', 'page/page-3-1': 'open' });
@@ -1750,7 +1750,7 @@ describe('A machine that was away for a week', () => {
     await later();
     // One is off the list for an approval when the machine comes back with one more, and has its card again after that.
     const [row, messages, runs] = ran('page-1', 'Page 1', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
-    const approval = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) };
+    const approval = { id: 'request-1', kind: 'permission', status: 'pending', createdAt: at(4) };
     t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
     t3.state.runs.set('page-1', runs);
     hold(t3, ran('page-3', 'Page 3', ASKED));

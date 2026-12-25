@@ -344,7 +344,7 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
   it('come back, without an alert, when a row older than the thread\'s own messages had closed them', async () => {
     const t3 = await anotherMachine();
     t3.hold(listed('import', 'Nightly import', { status: 'failed', latestRunStartedAt: at(2), latestRunCompletedAt: at(4), updatedAt: at(4) }));
-    const asked = { id: 'request-1', kind: 'command', createdAt: at(3) };
+    const asked = { id: 'request-1', kind: 'permission', createdAt: at(3) };
     t3.hold(listed('labels', 'Order labels', { status: 'waiting', activeRunId: 'run:labels:1', pendingRuntimeRequest: asked, updatedAt: at(3) }), [], [{ ...asked, status: 'pending' }]);
     const inbox = await dusk(t3, earlier([
       [ask('import', 'failed:run:import:1', 4, { kind: 'failed', runId: 'run:import:1', runStartedAt: at(2) }), 'run_recovered'],
@@ -664,7 +664,7 @@ describe('A failed run on another machine', () => {
 });
 
 describe('A question or an approval on another machine', () => {
-  const asked = { id: 'request-1', kind: 'command', createdAt: new Date().toISOString() };
+  const asked = { id: 'request-1', kind: 'permission', createdAt: new Date().toISOString() };
   const running = listed('import', 'Nightly import', { status: 'running', activeRunId: 'run:import:1', latestRunCompletedAt: null });
   const waiting = (title: string) => listed('import', title, { ...running, title, status: 'waiting', pendingRuntimeRequest: asked });
 

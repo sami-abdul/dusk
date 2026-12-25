@@ -1588,8 +1588,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         const isOver = now?.status !== 'pending';
         // It is news for the card too.
         if (now && isOver && card.status !== 'done') news({ type: 'runtime-request.updated', threadId, request: now });
-        else if (now && !isOver && now.sibling && (now.sibling.id !== siblingId || (now.cardVersion && now.cardVersion !== version))) {
-          news({ type: 'approval-sibling.updated', threadId, item: now.sibling });
+        else if (now && !isOver && ((now.cardVersion && now.cardVersion !== version) || (now.sibling && now.sibling.id !== siblingId))) {
+          if (now.item && 'version' in now.item) news({ type: 'approval.updated', threadId, item: now.item });
+          if (now.sibling) news({ type: 'approval-sibling.updated', threadId, item: now.sibling });
         }
         const tried = now && deps.store.answers.get<ApprovalAnswer>(card.threadId!, requestId);
         return {

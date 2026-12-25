@@ -852,7 +852,7 @@ export class RpcClient {
     const entryLink = linkOfRawItem(entry);
     if (entryLink?.type === 'approval_request' && entryLink.nativeId) {
       const runProvider = entryLink.runId ? live.runs.find((one) => one.id === entryLink.runId)?.providerInstanceId : undefined;
-      const providerInstanceId = runProvider ?? live.thread?.providerInstanceId ?? null;
+      const providerInstanceId = runProvider ?? live.thread?.providerInstanceId ?? this.options.held?.().get(thread)?.row.providerInstanceId ?? null;
       for (const candidateId of siblingItemIds(entry, siblingId, providerInstanceId)) {
         const rawSibling = await this.call('orchestration.getTurnItem', { threadId: thread, itemId: candidateId }, { waits: SLOW_WAITS });
         const found = z.object({ item: z.unknown() }).parse(rawSibling).item;

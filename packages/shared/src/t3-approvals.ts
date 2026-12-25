@@ -45,15 +45,25 @@ const SIBLING_WORDS = [
   'additions', 'deletions',
 ] as const;
 
-/** The same value with the fields of each record in one order, and without the empty ones. */
-const inOrder = (value: unknown): unknown => (Array.isArray(value) ? value.map(inOrder)
+/** The same value with the fields of each record in one order, without undefined (and without null unless `keepNull`). */
+const inOrder = (value: unknown, keepNull = false): unknown => (Array.isArray(value) ? value.map((one) => inOrder(one, keepNull))
   : typeof value === 'object' && value !== null
-    ? Object.entries(value).filter(([, one]) => one !== null && one !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, one]) => [name, inOrder(one)])
+    ? Object.entries(value)
+      .filter(([, one]) => one !== undefined && (keepNull || one !== null))
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, one]) => [name, inOrder(one, keepNull)])
     : value);
 
 /** Names what the sibling entry of an approval says, without keeping any of its words. */
-export const siblingVersion = (sibling: Readonly<Record<string, unknown>>): string =>
-  sha256Hex(JSON.stringify(inOrder(Object.fromEntries(SIBLING_WORDS.map((name) => [name, sibling[name]])))));
+export const siblingVersion = (sibling: Readonly<Record<string, unknown>>): string => {
+  const fields = SIBLING_WORDS.flatMap((name) => {
+    const value = sibling[name];
+    if (value === undefined) return [];
+    if (name === 'input') return [[name, inOrder(value, true)]];
+    return value === null ? [] : [[name, inOrder(value)]];
+  });
+  return sha256Hex(JSON.stringify(fields));
+};
 
 /** Joins the names of an approval entry and its sibling entry, so a change to either changes the card's version. */
 export const combineApprovalVersion = (requestVersion: string, actionVersion: string | null | undefined): string =>

@@ -651,7 +651,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   switch (event.type) {
     case 'catalog':
       Object.assign(host, { providers: event.providers, plans: event.plans ?? host.plans, plansAt: host.heardAt });
-      return touched([]);
+      return touched([...host.threads.values()].filter((t) => t.requests.size > 0).map((t) => t.row.id));
     case 'settings': host.settings = event.settings; return touched([]);
     case 'projects': host.projects = new Map(event.projects.map((project) => [project.id, project])); return touched([]);
     case 'project.updated': host.projects.set(event.project.id, event.project); return touched([]);
@@ -886,7 +886,7 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
       const kind = resolvedApprovalKind(request.kind, driver, action?.type ?? null);
       const requestVersion = entry?.version ?? null;
       const version = requestVersion ? combineApprovalVersion(requestVersion, action?.version ?? null) : null;
-      const waitsForAction = request.kind === 'command' && isClaudeDriver(driver) && !action;
+      const waitsForAction = request.kind === 'command' && !action && (!entry || !driver || isClaudeDriver(driver) || Boolean(entry.nativeId));
       const summary = approvalLine(kind);
       return make('request', requestId, request.createdAt, { cardKind: 'auth_grant', summary, body: summary, items: [], priority: 'high',
         approval: { requestId, kind, itemId: entry?.id ?? null, siblingId: action?.id ?? null, requestVersion, version },

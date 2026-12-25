@@ -62,10 +62,8 @@ const MOST_LETTERS = 60_000;
 const MAYBE_CUT = /^[^\s:]+: [^]{399,400}$/;
 /** T3 adds this line when it cuts a large field for transport. */
 const TRANSPORT_CUT = '… output truncated for transport';
-/** Claude's sentence when T3 summarizes a non-shell tool in `prompt` instead of showing what goes to it. */
-const CLAUDE_SUMMARY = /^Claude wants to /i;
-/** Drivers whose `approval_request.prompt` holds the complete action even without a sibling entry. */
-const WHOLE_WITHOUT_SIBLING = new Set(['codex', 'acpRegistry', 'antigravity', 'gemini']);
+/** Drivers whose `approval_request.prompt` is proven whole even without a sibling entry, and where `command` is always a shell command. */
+const WHOLE_WITHOUT_SIBLING = new Set(['codex']);
 /** How the entry of an approval stands while T3 waits for an answer to it. */
 const WAITS = new Set(['waiting', 'pending', 'in_progress']);
 /** What a choice is called where that says no more than the button here. */
@@ -100,6 +98,18 @@ export function siblingItemIds(
   add(knownSiblingId);
   if (driver) {
     add(turnItemFromProviderItem(driver, nativeId));
+    // ACP tool items derive their turn-item ID from `<nativeThreadId>:tool:<toolCallId>` (and v2 scopes by provider instance),
+    // matching the prefix carried by `providerTurnId` before `:turn:<n>`.
+    const turnPart = parsed.providerTurnId?.match(/:native-turn:([^]+)$/)?.[1];
+    if (turnPart) {
+      try {
+        const decodedTurn = decodeURIComponent(turnPart);
+        const turnBase = decodedTurn.replace(/:turn:[^:]+$/, '');
+        if (turnBase !== decodedTurn) add(turnItemFromProviderItem(driver, `${turnBase}:tool:${nativeId}`));
+      } catch {
+        // Ignore malformed encoding in providerTurnId.
+      }
+    }
     // ACP v2 scopes provider item IDs by instance ID while keeping the raw toolCallId on `nativeItemRef.nativeId`.
     if (providerInstanceId && !isClaudeDriver(driver) && driver !== 'codex') {
       add(turnItemFromProviderItem(driver, `provider-instance:${encodeURIComponent(providerInstanceId)}:${nativeId}`));
@@ -157,7 +167,7 @@ export function resolvedApprovalKind(
     return requestKind === 'file-read' ? 'file-read' : 'tool';
   }
   if (siblingType) return requestKind === 'command' ? 'other' : requestKind;
-  if (requestKind === 'command' && isClaudeDriver(driver)) return 'other';
+  if (requestKind === 'command' && (!driver || !WHOLE_WITHOUT_SIBLING.has(driver))) return 'other';
   return requestKind;
 }
 
@@ -270,11 +280,11 @@ export function approvalNow(
   raw: unknown,
   folder: string | null,
   rawSibling?: unknown,
-  options?: { trustedSibling?: boolean },
+  options?: { trustedSibling?: boolean; fallbackDriver?: string | null },
 ): Approval | null {
   const said = entry.safeParse(raw).data;
   if (!said || said.requestId !== request.id || !isT3ApprovalKind(said.requestKind)) return null;
-  const driver = said.nativeItemRef?.driver?.trim() || null;
+  const driver = said.nativeItemRef?.driver?.trim() || options?.fallbackDriver?.trim() || null;
   const approvalLink = linkOfRawItem(raw);
 
   // Verify any supplied sibling entry belongs to the same turn and native tool call (unless SQLite already joined it pre-masking).
@@ -344,7 +354,7 @@ export function approvalNow(
       kind = 'file-change';
       if (fc.diffStr?.trim()) {
         change = { diff: fc.diffStr, before: null, after: null, omitted: false };
-      } else if (fc.oldStr !== null && fc.oldStr !== undefined || fc.newStr !== null && fc.newStr !== undefined) {
+      } else if (Boolean(fc.oldStr) || (fc.newStr !== null && fc.newStr !== undefined)) {
         change = { diff: null, before: fc.oldStr ?? null, after: fc.newStr ?? null, omitted: false };
       } else {
         change = { diff: null, before: null, after: null, omitted: true };
@@ -371,11 +381,9 @@ export function approvalNow(
     }
   } else {
     // No sibling entry: allow only when `prompt` itself is proven whole.
-    if (!prompt.trim() || MAYBE_CUT.test(prompt) || isTruncated(prompt)) return null;
+    if (!prompt.trim() || MAYBE_CUT.test(prompt) || prompt.trimEnd().endsWith('…') || isTruncated(prompt)) return null;
     if (said.requestKind !== 'mcp-elicitation' && said.requestKind !== 'permission') {
-      if (isClaudeDriver(driver)) return null;
-      if (driver !== null && !WHOLE_WITHOUT_SIBLING.has(driver)) return null;
-      if (driver === null && CLAUDE_SUMMARY.test(prompt)) return null;
+      if (!driver || !WHOLE_WITHOUT_SIBLING.has(driver)) return null;
     }
     kind = said.requestKind;
     words = prompt;

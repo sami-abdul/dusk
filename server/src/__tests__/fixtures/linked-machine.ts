@@ -65,8 +65,8 @@ export type Wanted = Record<string, unknown> & { id: string; type: 'secret_reque
 export interface Given { threadId: string; turnItemId: string; answer: { type: 'save' | 'decline'; secret?: string; values?: Record<string, string> } }
 /** An answer to a question or an approval, as Dusk sends it. */
 export type Respond = Answer & { type: string; commandId: string; threadId: string; requestId: string };
-/** What an agent asks leave for, as T3's entry has it for an agent of Claude. */
-export const WISH = { requestKind: 'command', prompt: 'pnpm build', options: [
+/** What an agent asks leave for, as T3's entry has it for an agent of Codex. */
+export const WISH = { requestKind: 'command', prompt: 'pnpm build', nativeItemRef: { driver: 'codex' }, options: [
   { decision: 'decline', label: 'Decline' }, { decision: 'acceptForSession', label: 'Always allow this session' }, { decision: 'accept', label: 'Approve' }] };
 
 /** Long enough for all that T3 has sent, and what Dusk makes of it, to be through. */
@@ -113,6 +113,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     reads: [] as string[], failReads: 0, afterRead: (_threadId: string) => {},
     /** When set, `getThreadProjection` answers wait for this promise before going out. */
     holdReads: null as Promise<void> | null,
+    /** When set, `subscribeServerConfig` snapshot waits for this promise before going out. */
+    holdCatalog: null as Promise<void> | null,
     /** Sends the repository details right after every full list, as T3 does while they are news. */
     detailsAfterList: true,
     /** The first message of a connection, when a test sets it. */
@@ -367,7 +369,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       }
       if (tag === 'subscribeServerConfig') {
         streams.set('config', frame.id);
-        return void chunk('config', { type: 'snapshot', config: { environment: { environmentId: id }, providers: state.providers, ...state.settings } });
+        const send = () => void chunk('config', { type: 'snapshot', config: { environment: { environmentId: id }, providers: state.providers, ...state.settings } });
+        return state.holdCatalog ? void state.holdCatalog.then(send) : send();
       }
       if (tag === 'orchestration.subscribeThread') {
         streams.set(payload.threadId, frame.id);

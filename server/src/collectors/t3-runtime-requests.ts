@@ -10,7 +10,7 @@ import { approvalNow, howApprovalEnded, linkOfRawItem, resolvedApprovalKind, typ
 import { NOT_PENDING } from '../t3-host/asks.js';
 import { headline, howItEnded, keep, questionOf, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
 import { withoutCodes } from '../t3-host/sign-ins.js';
-import { HostError, signInItem, type SignIn } from '../t3-host/types.js';
+import { HostError, NON_ACTION_ITEMS, signInItem, type SignIn } from '../t3-host/types.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
 import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
@@ -26,6 +26,7 @@ interface RuntimeRow {
   thread_id: string;
   run_id: string | null;
   thread_title: string;
+  default_provider: string | null;
   turn_item_id: string;
   request_id: string | null;
   type: RequestType;
@@ -44,7 +45,7 @@ interface RuntimeRow {
   sibling_json: string | null;
 }
 const REQUEST_COLUMNS = [
-  'thread_id', 'run_id', 'thread_title', 'turn_item_id', 'request_id', 'type', 'status', 'created_at', 'label', 'reason', 'url',
+  'thread_id', 'run_id', 'thread_title', 'default_provider', 'turn_item_id', 'request_id', 'type', 'status', 'created_at', 'label', 'reason', 'url',
   'placeholder', 'fields_json', 'request_kind', 'questions_json', 'approval_json', 'sibling_json',
 ] as const satisfies readonly (keyof RuntimeRow)[];
 
@@ -75,6 +76,7 @@ const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
 const ANSWERS_SQL = "json_extract(i.payload_json, '$.questionAnswer.answers')";
 /** How a sign-in stands. The status of its entry is the same for one that was declined and one whose agent was stopped. */
 const SECRET_SQL = "json_extract(i.payload_json, '$.secretStatus')";
+const NON_ACTION_SQL = `(${[...NON_ACTION_ITEMS].map((kind) => `'${kind}'`).join(', ')})`;
 /**
  * The sibling entry of an approval in the same turn, matched inside SQLite before `t3-history` masks high-entropy
  * tool IDs. Uses only columns present on every T3 and test schema (`thread_id`, `turn_item_id`, `type`, `payload_json`).
@@ -84,8 +86,9 @@ const SIBLING_SQL = `(
   FROM orchestration_v2_projection_turn_items s
   WHERE s.thread_id = i.thread_id
     AND s.turn_item_id != i.turn_item_id
-    AND s.type != 'approval_request'
+    AND s.type NOT IN ${NON_ACTION_SQL}
     AND json_extract(i.payload_json, '$.nativeItemRef.nativeId') IS NOT NULL
+    AND TRIM(json_extract(i.payload_json, '$.nativeItemRef.nativeId')) != ''
     AND json_extract(s.payload_json, '$.nativeItemRef.nativeId') = json_extract(i.payload_json, '$.nativeItemRef.nativeId')
     AND COALESCE(json_extract(s.payload_json, '$.runId'), '') = COALESCE(json_extract(i.payload_json, '$.runId'), '')
     AND COALESCE(json_extract(s.payload_json, '$.providerTurnId'), '') = COALESCE(json_extract(i.payload_json, '$.providerTurnId'), '')
@@ -147,7 +150,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
       const sibling = parsed(row.sibling_json);
       const saidObj = said === null ? null : record(said);
       const siblingObj = sibling === null ? null : record(sibling);
-      const driver = saidObj ? linkOfRawItem(saidObj)?.driver ?? null : null;
+      const driver = (saidObj ? linkOfRawItem({ type: 'approval_request', ...saidObj })?.driver : null) ?? (row.default_provider?.trim() || null);
       const siblingType = typeof siblingObj?.type === 'string' ? siblingObj.type : null;
       const kind = resolvedApprovalKind(requestKind, driver, siblingType);
       const requestVersion = saidObj === null ? null : approvalVersion(requestId, saidObj);
@@ -242,7 +245,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
     // CROSS JOIN keeps SQLite on each thread's own steps. T3 keeps no statistics about its tables, and
     // without them SQLite would read every step of every thread, two seconds on a T3 with months of use.
     const result = await runT3Sql<RuntimeRow>(config, `SELECT
-        t.thread_id, t.title AS thread_title, i.turn_item_id, i.type, i.status,
+        t.thread_id, t.title AS thread_title, t.default_provider, i.turn_item_id, i.type, i.status,
         json_extract(i.payload_json, '$.requestId') AS request_id,
         json_extract(i.payload_json, '$.runId') AS run_id,
         COALESCE(json_extract(i.payload_json, '$.createdAt'), i.updated_at) AS created_at,
@@ -386,9 +389,9 @@ export async function readT3Approval(config: RuntimeConfig, threadId: string, re
 ): Promise<{ isOver: boolean; approval: Approval | null }> {
   if (!isValidThreadId(threadId) || !validItemId(itemId)) return { isOver: true, approval: null };
   const { rows: [row], error } = await runT3Sql<{
-    thread_title: string; status: string; approval_json: string; sibling_json: string | null; folder: string | null;
+    thread_title: string; default_provider: string | null; status: string; approval_json: string; sibling_json: string | null; folder: string | null;
   }>(config,
-    `SELECT t.title AS thread_title, r.status, i.payload_json AS approval_json,
+    `SELECT t.title AS thread_title, t.default_provider, r.status, i.payload_json AS approval_json,
         ${SIBLING_SQL} AS sibling_json,
         json_extract(s.payload_json, '$.cwd') AS folder
       FROM orchestration_v2_projection_turn_items i
@@ -400,11 +403,11 @@ export async function readT3Approval(config: RuntimeConfig, threadId: string, re
   if (error) throw new HostError('What the agent wants cannot be read right now.', 503);
   if (!row || !eligibleThread(config, threadId, row.thread_title)) return { isOver: true, approval: null };
   // The reader can take T3's name of the request for a token.
-  const said = { ...record(parsed(row.approval_json)), requestId };
+  const said = { type: 'approval_request', ...record(parsed(row.approval_json)), requestId };
   const sibling = parsed(row.sibling_json);
   return {
     isOver: row.status !== 'pending',
-    approval: approvalNow({ id: requestId, createdAt: '' }, said, row.folder, sibling, { trustedSibling: true }),
+    approval: approvalNow({ id: requestId, createdAt: '' }, said, row.folder, sibling, { trustedSibling: true, fallbackDriver: row.default_provider }),
   };
 }
 

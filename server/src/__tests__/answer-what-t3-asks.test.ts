@@ -602,7 +602,7 @@ describe('A question whose card a person closed in the version before', () => {
 describe('An approval that nobody gave', () => {
   /** A thread whose agent wants to run a command and waits for a yes. */
   function wants(t3: Machine) {
-    const pending = { id: 'request-header', kind: 'command', status: 'pending', createdAt: at(1),
+    const pending = { id: 'request-header', kind: 'permission', status: 'pending', createdAt: at(1),
       responseCapability: { type: 'live', providerSessionId: 'session-1' } };
     t3.hold(listed('header', 'Website header', { status: 'waiting', activeRunId: 'run:header:1', pendingRuntimeRequest: pending }),
       [said('header-start', 'user', 'Please begin.', 0)], [pending]);
