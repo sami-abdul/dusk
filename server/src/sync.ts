@@ -60,6 +60,7 @@ import { getTodayPkt } from './collectors/trackers.js';
 import type { WhoIsMe } from './comms/me.js';
 import { namesOf } from './comms/own-messages.js';
 import { CommsPeople } from './comms/people.js';
+import type { CommsTurns } from './comms/turns.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
@@ -203,6 +204,8 @@ export class SyncEngine {
   unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
   whoIsMe?: WhoIsMe;
+  /** Reads Comms conversations through the tidying plan to say whose turn each one is. */
+  private commsTurns?: CommsTurns;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
   /** When tidying last ran or was changed. */
@@ -324,6 +327,11 @@ export class SyncEngine {
     return this.emitSnapshot();
   }
 
+  /** Wires the live Comms turn reader so newly stored messages trigger a debounced reading. */
+  setCommsTurns(turns: CommsTurns): void {
+    this.commsTurns = turns;
+  }
+
   /** An account's answer was stored. Open pages show it, and what it alerts goes out, without a pass. */
   private accountFiled(filed: FiledAccount): void {
     if (this.closing) return;
@@ -332,7 +340,10 @@ export class SyncEngine {
     // Only an account's sign-in and repair cards can alert. Its items never do.
     const alerts = [`auto-health:linked:${id}`, `auto-health:connector:${id}`].filter((alert) => this.store.getCardById(alert)?.status === 'open');
     if (notify && alerts.length > 0) this.pushOpenCards((card) => alerts.includes(card.id));
-    if (changed) this.announce();
+    if (changed) {
+      this.announce();
+      this.commsTurns?.look();
+    }
   }
 
   /** When T3 and the other sources were last read. */
@@ -2252,6 +2263,9 @@ export class SyncEngine {
         classifyStoredCommsItem(item, namesOf(this.config),
           this.config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames)
       );
+    }
+    if (vaultNow.length > 0 || allowedWhatsappComms.length > 0 || vaultCommsRes.scannedOk) {
+      this.commsTurns?.look();
     }
     if (!t3Res.t3Error) {
       this.retireDrafts(t3Res, initialDispatchIds);
