@@ -228,6 +228,8 @@ export interface CardDetailProps {
   keysEnabled: boolean;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   onOpenHealth: () => void;
+  /** Opens the choice of a plan for tidying. */
+  onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
@@ -265,6 +267,7 @@ export function CardDetail({
   keysEnabled,
   onSnapshot,
   onOpenHealth,
+  onOpenTidyingPlan,
   onBusyChange,
   onBack,
   came = null,
@@ -346,11 +349,12 @@ export function CardDetail({
   const onItsWay = mine.some((one) => !isHeld(one, mine));
   // ── Tracker triage rows ride under the ask ──
   const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
+  const these = linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this';
   const files = (getStagedCardAttachments(card.id)?.files.length ?? 0) > 0;
   const suggested = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
   /** The words that start an agent, from the press until T3 has them. More words then go to the same agent. */
   const starting = mine.find(({ request, stopped }) => !stopped && request.to === 'reply' && request.options.start);
-  const agentStart = starting ? null : suggested;
+  const agentStart = starting && !suggested?.isRead ? null : suggested;
   const outbox = useOutbox(asked, decision, {
     card, start: agentStart?.start ?? undefined, machine: agentStart?.elsewhere,
     tasks: asksNothing(card) && linkedTrackers.length ? linkedTrackers.map(({ id }) => id) : undefined,
@@ -389,7 +393,7 @@ export function CardDetail({
     shown: ask,
     decision,
     send: outbox.send,
-    problem: starting ? null : agentStart?.problem,
+    problem: starting && !suggested?.isRead ? null : agentStart?.problem,
     startIsNews: agentStart?.isNews,
     includeAskContext: Boolean(card.threadId) && !asksNothing(card) && needsReplyContext(
       asked,
@@ -1690,6 +1694,7 @@ export function CardDetail({
               providerCatalog={providerCatalog}
               onRefreshCatalog={onRefreshCatalog}
               onOpenHealth={onOpenHealth}
+              onPickPlan={onOpenTidyingPlan}
               placeholder={
                 !open
                   ? over ? 'This card is closed' : undefined
@@ -1699,10 +1704,11 @@ export function CardDetail({
                       ? 'Add a note, or answer in your own words'
                       : startsAgain
                         ? 'A reply starts the agent again'
-                        : starting
+                        // Nobody knows yet whether words that a plan reads first go to one.
+                        : starting && !suggested?.isRead
                           ? 'Write more to the agent'
-                          : agentStart
-                            ? `Tell an agent what to do with ${linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this'}`
+                          : suggested
+                            ? suggested.isRead ? `Say what to do with ${these}, such as “defer until Monday”` : `Tell an agent what to do with ${these}`
                             : undefined
               }
             />

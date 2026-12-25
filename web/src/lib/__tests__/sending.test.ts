@@ -7,6 +7,10 @@ import type { DashboardSnapshot } from '@/lib/types';
 
 vi.mock('@/lib/cardToast', () => ({
   cardToast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+  cardToastRef: (card: { id: string; title: string }) => ({ cardId: card.id, cardTitle: card.title }),
+}));
+vi.mock('@/lib/card-moves', () => ({
+  sayMoved: vi.fn(),
 }));
 
 interface Request { cardId: string; to: string; clientRequestId: string; message?: string; markDone?: boolean; confirmNotDelivered?: boolean; sendAnyway?: string; waitedMs?: number }
@@ -58,10 +62,11 @@ async function openWindow() {
   const store = await import('@/lib/outgoing');
   const { holdsUnstored } = await import('@/lib/every-window');
   const { noteMachines, noteStarted, startSending } = await import('@/lib/sending');
+  const { sayMoved } = await import('@/lib/card-moves');
   const { cardToast } = await import('@/lib/cardToast');
   const shown: DashboardSnapshot[] = [];
   const stop = startSending((snapshot) => shown.push(snapshot));
-  return { ...store, holdsUnstored, noteMachines, noteStarted, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
+  return { ...store, holdsUnstored, noteMachines, noteStarted, startSending, stop, shown, sayMoved: vi.mocked(sayMoved), toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
 }
 type Page = Awaited<ReturnType<typeof openWindow>>;
 
@@ -626,5 +631,77 @@ describe('what to change about finished work', () => {
     await pass();
     expect([page.outgoing(), page.arrived()]).toMatchObject([[{ stopped: true, mayHaveArrived: false, reason: newer }], []]);
     expect(page.toast.error.mock.calls).toEqual([['Your reply was not sent', { cardId: '', description: `“The booking flow”: ${newer}` }]]);
+  });
+});
+
+describe('words handled on the card itself', () => {
+  it('announces the move with Undo and leaves arrived empty when no agent started', async () => {
+    const movedCard = {
+      id: 'due-1', title: '2 tasks due', workspace: 'w', kind: 'tracker_triage', status: 'snoozed', snoozedUntil: '2026-01-05T09:00:00.000Z', threadId: null,
+      summary: 'NOR-1', items: [], metadata: { trackerItemIds: ['t-1'] },
+    };
+    const back = { id: 'due-1', status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null, expectedStatus: 'snoozed', expectedSnoozedUntil: '2026-01-05T09:00:00.000Z', expectedResolutionNote: null };
+    answers = [() => Response.json({
+      ok: true, messageId: null, askSuperseded: false, moved: { back, priority: null },
+      snapshot: { ...state(), cards: [movedCard], trackers: [{ id: 't-1', source: 'linear', workspace: 'w' }] },
+    })];
+    const page = await openWindow();
+    write(page, 'defer until Monday', {
+      cardId: 'due-1', title: '2 tasks due', machine: null, ask: page.NO_ASK,
+      request: { to: 'reply', message: 'defer until Monday', options: { expectedAskMessageId: null } },
+    });
+    await pass();
+    expect([page.outgoing(), page.arrived()]).toEqual([[], []]);
+    expect(page.sayMoved).toHaveBeenCalledWith(movedCard, { back, priority: null }, expect.anything(), expect.any(Function), 'The tasks stay as they are in Linear.');
+
+    // When an agent also started on the rest, `besides` names its machine and project.
+    const movedWithAgent = { ...movedCard, id: 'due-2', request: { machine: 'Laptop', project: 'Shop' } };
+    answers = [() => Response.json({
+      ok: true, messageId: 't3-both', askSuperseded: false, moved: { back, priority: null },
+      snapshot: { ...state(), cards: [movedWithAgent], trackers: [{ id: 't-1', source: 'linear', workspace: 'w' }] },
+    })];
+    write(page, 'fix one, then hide this', {
+      cardId: 'due-2', title: '2 tasks due', machine: null, ask: page.NO_ASK,
+      request: { to: 'reply', message: 'fix one, then hide this', options: { expectedAskMessageId: null } },
+    });
+    await pass();
+    expect(page.sayMoved).toHaveBeenLastCalledWith(movedWithAgent, { back, priority: null }, expect.anything(), expect.any(Function), 'An agent works on the rest, on Laptop in Shop.');
+
+    // Finding 6 & 7: when no agent started and the card did not stay moved (unchanged or already undone), besides passes undefined.
+    const reopenedCard = { ...movedCard, id: 'due-3', status: 'open', snoozedUntil: null };
+    answers = [
+      () => Response.json({
+        ok: true, messageId: null, askSuperseded: false, moved: { back: null, priority: null },
+        snapshot: { ...state(), cards: [reopenedCard], trackers: [{ id: 't-1', source: 'linear', workspace: 'w' }] },
+      }),
+      () => Response.json({
+        ok: true, messageId: null, askSuperseded: false, moved: { back, priority: null },
+        snapshot: { ...state(), cards: [reopenedCard], trackers: [{ id: 't-1', source: 'linear', workspace: 'w' }] },
+      }),
+    ];
+    write(page, 'defer until earlier', {
+      cardId: 'due-3', title: '2 tasks due', machine: null, ask: page.NO_ASK,
+      request: { to: 'reply', message: 'defer until earlier', options: { expectedAskMessageId: null } },
+    });
+    await pass();
+    expect(page.sayMoved).toHaveBeenLastCalledWith(reopenedCard, { back: null, priority: null }, expect.anything(), expect.any(Function), undefined);
+    write(page, 'defer until Monday', {
+      cardId: 'due-3', title: '2 tasks due', machine: null, ask: page.NO_ASK,
+      request: { to: 'reply', message: 'defer until Monday', options: { expectedAskMessageId: null } },
+    });
+    await pass();
+    expect(page.sayMoved).toHaveBeenLastCalledWith(reopenedCard, { back, priority: null }, expect.anything(), expect.any(Function), undefined);
+  });
+
+  it('says "Your words were not sent" when a NO_ASK message stops without options.start', async () => {
+    const reason = 'This needs an agent, and no computer can start one now.';
+    answers = [() => refused(reason, 409, { needsEdit: true })];
+    const page = await openWindow();
+    write(page, 'fix this task', {
+      cardId: 'due-1', title: '2 tasks due', machine: null, ask: page.NO_ASK,
+      request: { to: 'reply', message: 'fix this task', options: { expectedAskMessageId: null } },
+    });
+    await pass();
+    expect(page.toast.error.mock.calls).toEqual([['Your words were not sent', { cardId: 'due-1', cardTitle: '2 tasks due', description: reason }]]);
   });
 });

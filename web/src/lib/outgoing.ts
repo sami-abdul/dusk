@@ -68,7 +68,7 @@ export interface Outgoing {
 }
 
 /** What words for an agent are for, when it asks nothing. They stay in one row, whatever becomes of the tasks on the card. */
-const NO_ASK = '/';
+export const NO_ASK = '/';
 
 /** What an open card asks now. The words belong to it, because an agent can change them under one ID. */
 export const askOf = (card: InboxCard): string =>

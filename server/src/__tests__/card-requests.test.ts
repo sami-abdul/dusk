@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { InboxCard, T3Project, WorkspaceDefinition } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CardRequests, type RequestDeps } from '../requests/service.js';
+import type { Reading } from '../maintenance/question.js';
+import { CardRequests, HIDDEN_CARD, TASKS_CHANGED, type RequestDeps } from '../requests/service.js';
 import type { KeptRequest } from '../requests/store.js';
 import { requestWords } from '../requests/words.js';
 import type { StartedThread } from '../t3-host/aggregator.js';
@@ -60,11 +61,11 @@ const TWO_GROUPS = [workspace('work', { trackerSources: ['linear'] }), workspace
 const hide = (contextId: string) => ask('PATCH', '/api/settings/contexts', { contextId, hidden: true });
 
 /** Dusk on Laptop with this many due tasks of Linear on one card, connected to these machines. */
-async function dusk(machines: StandIn[], due = 2, workspaces?: WorkspaceDefinition[]) {
+async function dusk(machines: StandIn[], due = 2, workspaces?: WorkspaceDefinition[], more?: Parameters<typeof accountsBench>[0]) {
   const data = mkdtempSync(path.join(os.tmpdir(), 'card-requests-'));
   cleanup.push(() => rmSync(data, { recursive: true, force: true }));
   writeFileSync(path.join(data, 'environment-id'), 'laptop');
-  bench = await accountsBench({ configOverride: { t3EnvironmentId: 'laptop', t3DataDir: data, ...(workspaces && { workspaces }) } });
+  bench = await accountsBench({ ...more, configOverride: { t3EnvironmentId: 'laptop', t3DataDir: data, ...(workspaces && { workspaces }), ...more?.configOverride } });
   for (let n = 1; n <= due; n++) bench.services.linear.mine.push(make.linearIssue(n));
   if (due) await bench.connect('linear');
   await bench.tick();
@@ -109,7 +110,7 @@ const noted = (run: StartedThread['run']) =>
 /** The requests of the app on made-up machines, as `more` says. They start wherever they are told to. */
 const requestsWith = (more: Partial<Omit<RequestDeps, 'machines'>> & { machines?: Partial<RequestDeps['machines']> } = {}) => new CardRequests({
   store: bench.store, config: { t3EnvironmentId: 'laptop' }, hiddenGroups: () => new Set(), threadsFor: () => [], plansFor: () => ({}), readsHistory: () => false,
-  readAgain: async () => {}, asShown: (one) => one, ...more,
+  readsWords: () => false, readAgain: async () => {}, asShown: (one) => one, ...more,
   machines: { starters: () => [], startsIn: () => ({ machine: 'Laptop', project: { id: 'project-1', title: 'website' } as T3Project }), startedThread: () => null, workLists: () => [], ...more.machines },
 });
 
@@ -916,5 +917,213 @@ describe('Other cards without a thread', () => {
     expect(await send(ORDER, { attachments: [file], start: { environmentId: 'studio', projectId: 'project-1' } }))
       .toMatchObject({ status: 409, error: 'Files stay on this computer. Send your words without them.', dispatchFailedBeforeDelivery: true });
     expect([launches(laptop), launches(studio)]).toEqual([0, 0]);
+  });
+});
+
+const blankReading = (more: Partial<Reading> = {}): Reading => ({
+  say: '', changes: [], look: [], options: [], agent: '', opens: [], ...more,
+});
+
+describe('Words about the card itself', () => {
+  it('snooze, close, hide, or prioritize the card through the maintenance reader with Undo and no agent', async () => {
+    const laptop = await machine('laptop');
+    const future = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 16);
+    let answer: Reading = blankReading({
+      changes: [{ do: 'put_off', ids: ['c1'], to: '', text: '', at: future, because: 'defer this' }],
+    });
+    const readMaintenance = vi.fn(async () => ({ data: answer }));
+    await dusk([laptop], 2, undefined, { readMaintenance });
+    expect(bench.sync.buildSnapshot().readsCardWords).toBe(true);
+
+    const press = randomUUID();
+    const res = await send('defer this until later', { press });
+    expect(res).toMatchObject({ status: 200, ok: true, messageId: null, keptOpen: false, moved: { priority: null, back: { id: card()?.id ?? res.moved.back.id, status: 'open', expectedStatus: 'snoozed' } } });
+    expect(launches(laptop)).toBe(0);
+    expect(bench.store.listRecentAudit().find(({ action }) => action === 'card_snoozed')?.summary).toMatch(/^You asked to snooze:/);
+
+    // Undo restores the card, and a retry of the same press after Undo never moves it again.
+    expect((await ask('POST', '/api/cards/batch-restore', { entries: [res.moved.back] })).status).toBe(200);
+    expect(card().status).toBe('open');
+    const retry = await send('defer this until later', { press, on: card() });
+    expect(retry).toMatchObject({ status: 200, ok: true, keptOpen: true, moved: res.moved });
+    expect(card().status).toBe('open');
+    expect(readMaintenance).toHaveBeenCalledTimes(1);
+
+    // Priority change works without moving the card or starting an agent.
+    answer = blankReading({ changes: [{ do: 'priority', ids: ['c1'], to: '', text: 'urgent', at: '', because: 'urgent' }] });
+    const ranked = await send('make this urgent');
+    expect(ranked).toMatchObject({ status: 200, ok: true, messageId: null, keptOpen: true, moved: { back: null, priority: 'urgent' } });
+    expect(card().priority).toBe('urgent');
+    expect(launches(laptop)).toBe(0);
+  });
+
+  it('starts an agent with only the person\'s own words when both card move and agent work are requested', async () => {
+    const laptop = await machine('laptop');
+    const readMaintenance = vi.fn(async () => ({
+      data: blankReading({
+        changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'hide this' }],
+        agent: 'SECRET_PLAN_INVENTED_PROMPT_TEXT',
+      }),
+    }));
+    await dusk([laptop], 0, undefined, { readMaintenance });
+    bench.services.github.review.push(make.githubPull(7));
+    await bench.connect('github');
+    await bench.tick();
+    const [review] = cards();
+
+    const res = await send('Approve it, then hide this', { on: review, tasks: undefined });
+    expect(res).toMatchObject({ status: 200, ok: true, keptOpen: false, moved: { back: { id: review.id, expectedStatus: 'hidden' }, priority: null } });
+    expect(res.messageId).toBeTruthy();
+    expect(launches(laptop)).toBe(1);
+    const sentText = firstWords(laptop);
+    expect(sentText.startsWith('Approve it, then hide this\n\n---\n\n')).toBe(true);
+    expect(sentText).toContain('itself does what the order says of the card');
+    expect(sentText).not.toContain('SECRET_PLAN_INVENTED_PROMPT_TEXT');
+  });
+
+  it('falls back to T3 when the maintenance plan cannot answer, and allows card-only orders with no computer connected', async () => {
+    const laptop = await machine('laptop');
+    const readMaintenance = vi.fn(async () => ({ none: 'no-room' as const, why: 'No room.' }));
+    await dusk([laptop], 2, undefined, { readMaintenance });
+
+    const fallback = await send(ORDER);
+    expect(fallback).toMatchObject({ status: 200, ok: true, keptOpen: true });
+    expect(fallback.moved).toBeUndefined();
+    expect(launches(laptop)).toBe(1);
+    expect(firstWords(laptop).startsWith(`${ORDER}\n\n---\n\n`)).toBe(true);
+
+    // With no connected computer, a card-only order still moves the card while an agent order refuses cleanly.
+    await bench.close();
+    const readOffline = vi.fn(async (prompt: string) => ({
+      data: prompt.includes('not mine')
+        ? blankReading({ changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'not mine' }] })
+        : blankReading({ agent: 'Close the tasks' }),
+    }));
+    await dusk([], 2, undefined, { readMaintenance: readOffline });
+    const needsAgent = await send('close the tasks', { start: undefined });
+    expect(needsAgent).toMatchObject({ status: 409, needsEdit: true, error: 'This needs an agent, and no computer can start one now.' });
+    expect(card().status).toBe('open');
+    const hideOnly = await send('not mine', { start: undefined });
+    expect(hideOnly).toMatchObject({ status: 200, ok: true, messageId: null, keptOpen: false, moved: { back: { expectedStatus: 'hidden' } } });
+    expect(cards()).toEqual([]);
+  });
+
+  it('leaves later tasks on a card of their own when snoozing due tasks, and refuses when seen tasks are gone', async () => {
+    const laptop = await machine('laptop');
+    const future = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 16);
+    const readMaintenance = vi.fn(async () => ({
+      data: blankReading({ changes: [{ do: 'put_off', ids: ['c1'], to: '', text: '', at: future, because: 'defer' }] }),
+    }));
+    await dusk([laptop], 2, undefined, { readMaintenance });
+    const before = card();
+    bench.services.linear.mine.push(make.linearIssue(3, { title: 'Arrived later' }));
+    await bench.tick();
+    expect(card().metadata.trackerItemIds).toHaveLength(3);
+
+    // Snoozing with only the two seen tasks keeps them on the snoozed card; the third gets its own open card on the next tick.
+    const res = await send('defer these', { on: before });
+    expect(res).toMatchObject({ status: 200, ok: true, keptOpen: false });
+    await bench.tick();
+    expect(cards()).toHaveLength(1);
+    expect(card().metadata.trackerItemIds).toEqual(['linear:linear-issue-3']);
+
+    // When all seen tasks are gone, card-only words are refused cleanly.
+    const gone = await send('defer these', { on: card(), tasks: ['linear:nonexistent'] });
+    expect(gone).toMatchObject({ status: 409, needsEdit: true, error: TASKS_CHANGED });
+  });
+
+  it('never reads or moves a card in a hidden group, and blocks retry via outOfSight when hidden meanwhile', async () => {
+    const studio = await machine('studio');
+    studio.project({ id: 'garden', title: 'Garden shop', workspaceRoot: '/work/garden' });
+    const readMaintenance = vi.fn(async () => ({
+      data: blankReading({ changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'hide' }] }),
+    }));
+    await dusk([studio], 2, TWO_GROUPS, { readMaintenance });
+
+    // Card in hidden group is refused before the maintenance plan is called.
+    const workCard = card();
+    expect((await hide('work')).status).toBe(200);
+    expect(await send('hide this', { on: workCard, start: undefined })).toMatchObject({ status: 409, error: HIDDEN_CARD });
+    expect(readMaintenance).not.toHaveBeenCalled();
+
+    // Retry guard (`outOfSight`): first try loses the command on garden project, user hides garden group, retry refuses without starting an agent.
+    expect((await ask('PATCH', '/api/settings/contexts', { contextId: 'work', hidden: false })).status).toBe(200);
+    readMaintenance.mockResolvedValue({ data: blankReading({ agent: 'Work on it' }) });
+    const press = randomUUID();
+    const firstCard = card();
+    const start = { environmentId: 'studio', projectId: 'garden' };
+    studio.state.loses = 'command';
+    expect(await send(ORDER, { press, on: firstCard, start })).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    await online(studio);
+    expect((await hide('garden')).status).toBe(200);
+    expect(await send(ORDER, { press, on: firstCard, start }))
+      .toMatchObject({ status: 409, needsEdit: true, error: 'That project is no longer there. Edit your words and pick another one.' });
+    expect(studio.state.started).toHaveLength(0);
+
+    // When T3 already has the thread (lost answer), outOfSight returns null so the retry only discovers it.
+    const foundReqs = requestsWith({
+      hiddenGroups: () => new Set(['garden']),
+      machines: {
+        startsIn: () => ({ machine: 'Studio', project: { id: 'garden', title: 'Garden shop', groupId: 'garden', workspace: 'garden' } as T3Project }),
+        startedThread: () => ({
+          there: true, run: 'works', runId: 'r-1', title: null,
+          machine: { environmentId: 'studio', environmentName: 'Studio', environmentKind: 'desktop', activeRoute: 'tailscale', stale: false, linkOut: 'app' },
+        }),
+      },
+    });
+    const keptReq = {
+      cardIds: [firstCard.id], press, words: ORDER, text: ORDER, environmentId: 'studio', machine: 'Studio', projectId: 'garden',
+      project: 'Garden shop', plan: null, worktree: false, threadId: 't-retry', messageId: 'm-retry', told: ['linear:linear-issue-1'],
+      askedAt: new Date().toISOString(), startedAt: null, run: null, runId: null, runAt: null,
+    } satisfies KeptRequest;
+    expect(foundReqs.outOfSight(firstCard, keptReq)).toBeNull();
+  });
+
+  it('isolates card_orders by card_id when a clientRequestId is reused across cards (Finding 4)', async () => {
+    const readMaintenance = vi.fn(async () => ({
+      data: blankReading({ changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'hide this' }] }),
+    }));
+    await dusk([], 0, undefined, { readMaintenance });
+    bench.services.github.review.push(make.githubPull(7), make.githubPull(8));
+    await bench.connect('github');
+    await bench.tick();
+    const [cardA, cardB] = cards();
+    expect(cardA.id).not.toBe(cardB.id);
+
+    const sharedPress = randomUUID();
+    const first = await send('hide this', { press: sharedPress, on: cardA, tasks: undefined, start: undefined });
+    expect(first).toMatchObject({ status: 200, ok: true, moved: { back: { id: cardA.id, expectedStatus: 'hidden' } } });
+
+    // Reusing the same press on cardB must hide cardB and return cardB's Undo state, not cardA's.
+    const second = await send('hide this', { press: sharedPress, on: cardB, tasks: undefined, start: undefined });
+    expect(second).toMatchObject({ status: 200, ok: true, moved: { back: { id: cardB.id, expectedStatus: 'hidden' } } });
+    expect(bench.store.getCardById(cardB.id)?.status).toBe('hidden');
+  });
+
+  it('tags card-box audit entries with group:<groupId> so they stay hidden after card deletion (Finding 5)', async () => {
+    const readMaintenance = vi.fn(async () => ({
+      data: blankReading({ changes: [{ do: 'hide', ids: ['c1'], to: '', text: '', at: '', because: 'not mine' }] }),
+    }));
+    await dusk([], 2, TWO_GROUPS, { readMaintenance });
+    const workCard = card();
+    expect(workCard.groupId).toBe('work');
+
+    const res = await send('not mine, private harbor detail', { on: workCard, start: undefined });
+    expect(res).toMatchObject({ status: 200, ok: true });
+    // Simulate due-card merge (`deleteDueCard`) or 30-day card pruning deleting the card row.
+    bench.store.db.prepare('DELETE FROM cards WHERE id = ?').run(workCard.id);
+    expect((await hide('work')).status).toBe(200);
+
+    const audit = bench.sync.buildSnapshot().recentAudit;
+    expect(audit.some((entry) => entry.targetId === workCard.id || (entry.detail ?? '').includes('private harbor detail'))).toBe(false);
+  });
+
+  it('returns a retryable error without needsEdit when no computer can start and the tidying plan is unavailable (Finding 8)', async () => {
+    const readMaintenance = vi.fn(async () => ({ none: 'no-room' as const, why: 'No room.' }));
+    await dusk([], 2, undefined, { readMaintenance });
+    const res = await send('defer until Monday', { start: undefined });
+    expect(res).toMatchObject({ status: 503, dispatchFailedBeforeDelivery: true });
+    expect(res.needsEdit).toBeUndefined();
+    expect(String(res.error)).toMatch(/tidying plan/i);
   });
 });
