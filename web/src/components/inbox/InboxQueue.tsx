@@ -13,8 +13,8 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
-import { useHandSigns, type OnHand } from '@/hooks/useDayClock';
 import { useFinger } from '@/hooks/useMediaQuery';
+import { useHandIn } from '@/hooks/useSteadyPlaces';
 import { formatLocalTime, tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
 import { agentState } from '@/lib/card-request';
@@ -456,8 +456,8 @@ export interface InboxQueueProps {
   /** False where a finger works the list and it has the screen to itself: no card is open there. */
   marksOpenCard?: boolean;
   nowMs: number;
-  /** No row moves under the hand of somebody who is at work in the queue. */
-  onHand?: OnHand;
+  /** Hears of each sign that somebody is at work in the queue, with its moment, and of null once nobody is. No row moves under their hand. */
+  onHand?: (at: number | null) => void;
   workspaceLabelFor: ((card: InboxCard) => string | null) | null;
   selectMode: boolean;
   selectedIds: Set<string>;
@@ -510,7 +510,7 @@ export function InboxQueue({
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
   const filtered = filter !== '|';
   const listKey = `${placeKey}|${filter}`;
-  const signs = useHandSigns(onHand);
+  const hand = useHandIn(onHand);
 
   const nothingToday =
     statusTab === 'open' && !filtered && cards.length > 0 && sections !== null &&
@@ -539,7 +539,7 @@ export function InboxQueue({
       data-inbox-queue
       aria-label="Needs you queue"
       inert={covered || undefined}
-      {...signs}
+      {...hand}
       className={cn(
         hiddenOnMobile ? 'hidden lg:flex' : 'flex',
         'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'

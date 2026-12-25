@@ -10,8 +10,8 @@ import { Button, useFingers } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
 import { WorkRowBones } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
-import { useHandSigns, useSteadyClock } from '@/hooks/useDayClock';
 import type { Point } from '@/hooks/useHold';
+import { useHandIn, useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { lastMoveAt } from '@/lib/card-moves';
 import { linkedCard, waitsAs } from '@/lib/card-request';
@@ -20,7 +20,7 @@ import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope'
 import { useArrived } from '@/lib/outgoing';
 import { spring } from '@/lib/springs';
 import type {
-  ContextVisibilityEntry, DismissedWorkstream, FinishedWork, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamNeed, WorkstreamsAnswer,
+  ContextVisibilityEntry, DismissedWorkstream, FinishedWork, FoundWorkstream, InboxCard, WorkGroup, WorkPlace, WorkstreamNeed, WorkstreamsAnswer,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { typedContext } from '@/lib/work-context-typed';
@@ -93,6 +93,8 @@ export function forgetWorkPageForTest(tab: WorkTab = 'all'): void {
   left = { ...START, tab };
 }
 
+/** The rows keep their places by another way, so of the hook for a list of cards this one takes only the clock. */
+const NO_CARDS: readonly InboxCard[] = [];
 const same = (a: Chosen | null, b: Chosen | null) => a?.kind === b?.kind && a?.id === b?.id;
 const LINES = '[data-work-row], [data-work-group-need], [data-work-loose]';
 const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-group-need]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
@@ -151,8 +153,8 @@ export function WorkstreamsPage({
   const wide = layout === 'wide';
   const listRef = useRef<HTMLDivElement>(null);
   /** The time by which every row has its place and its day. It moves nothing under a hand on the list. */
-  const [listMs, onHand] = useSteadyClock(nowMs);
-  const handSigns = useHandSigns(onHand);
+  const { nowMs: listMs, onHand } = useSteadyPlaces(NO_CARDS, nowMs);
+  const hand = useHandIn(onHand);
   /** What the person wrote to is with its agent as soon as T3 has the words, before the server's list says so. */
   const answer = useMemo(() => {
     const told = answered(new Set(arrivals.flatMap(({ piece }) => piece ?? [])))(changes.answer);
@@ -1042,7 +1044,7 @@ export function WorkstreamsPage({
             role={nothing ? undefined : 'tabpanel'}
             aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
             data-work-list
-            {...handSigns}
+            {...hand}
             onScroll={({ currentTarget: list }) => {
               giveBackRoom(list);
               left = { ...left, scroll: list.scrollTop };
