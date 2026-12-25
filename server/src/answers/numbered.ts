@@ -1,6 +1,6 @@
 import { proposedDefaultAction } from '@dusk/shared/decision-policy';
 import { quotedAnswer } from '@dusk/shared/decisions';
-import { lineThatMovesIt, movesAway, MOVES_IT, movesItem, namesDay, NUMBERED_LINE } from '@dusk/shared/moves';
+import { lineThatMovesIt, movesAway, MOVES_IT, movesItem, namesDay, numberedAnswer } from '@dusk/shared/moves';
 import { parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personClock, personToday } from '../person-time.js';
@@ -48,16 +48,18 @@ export interface NumberedAnswers {
   isWhole: boolean;
 }
 
+const nonemptyLines = (text: string) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+
 /**
  * The lines of a text by the index of the item that each is for, or null when it says anything else, or something twice for one item. What
- * Defer writes for an item gives way to the line that the person typed for it.
+ * Defer writes for an item gives way to the line that the person typed for it. Only a reply read from the thread
+ * can name a question by a quote. A note beside a button follows the same rule as the page.
  */
-function linesOf(text: string, all: readonly AskItem[], items: InboxCard['items']): Map<number, string> | null {
+function linesOf(text: readonly string[], all: readonly AskItem[], items?: InboxCard['items']): Map<number, string> | null {
   const lines = new Map<number, string>();
-  for (const line of text.split(/\r?\n/).map((one) => one.trim()).filter(Boolean)) {
-    const [, number, words] = NUMBERED_LINE.exec(line) ?? [];
-    const [item, another] = number ? all.filter(({ shown }) => shown === Number(number)) : [];
-    const said = number ? item && !another && { index: item.index, words } : quotedAnswer(items, line);
+  const shown = all.map((item) => item.shown);
+  for (const line of text) {
+    const said = numberedAnswer(line, shown, items ? 'thread' : 'note') ?? (items && quotedAnswer(items, line));
     if (!said || !isHold(lines.get(said.index) ?? DEFERS)) return null;
     lines.set(said.index, said.words);
   }
@@ -74,10 +76,11 @@ export function numberedAnswers(ask: Asked, text: string, writtenAt = new Date()
   const own = ownWords(text);
   const all = itemsOf(ask);
   const [only, ...others] = all;
-  // Whoever moves "it" to a day needs no number for the only thing there is, and the button "Not now" writes none there. Any other
-  // thing that they move is for a plan to tell, and so is what they say after it: that can take it back.
-  const move = others.length ? null : heldUntil(own, writtenAt) ? own : lineThatMovesIt(own.split('\n').at(-1)!);
-  return whatLinesSay(ask, all, linesOf(own, all, ask.items) ?? (move === null ? null : new Map([[only.index, move]])), writtenAt);
+  // A single "Not now" has no number. Thanks on a separate line leaves the day alone. Other words can take it back.
+  const lines = nonemptyLines(own);
+  const hold = lines.length === 2 && THANKS.test(lines[1]) ? lines[0] : own;
+  const move = others.length ? null : heldUntil(hold, writtenAt) ? hold : lineThatMovesIt(lines.at(-1) ?? '');
+  return whatLinesSay(ask, all, linesOf(lines, all, ask.items) ?? (move === null ? null : new Map([[only.index, move]])), writtenAt);
 }
 
 type Asked = Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>;
@@ -159,7 +162,7 @@ function exactDay(words: string, writtenAt: string): { day: string; time: string
 export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'moved' | 'toRead' | 'mayMove'> {
   const note = (payload.note ?? '').trim();
   const all = itemsOf(card);
-  const said = note && card.items.length ? whatLinesSay(card, all, linesOf(ownWords(note), all, card.items), new Date().toISOString()) : null;
+  const said = note && card.items.length ? whatLinesSay(card, all, linesOf(nonemptyLines(ownWords(note)), all), new Date().toISOString()) : null;
   const changed = new Set(Array.isArray(card.metadata.changedItemIndices) ? card.metadata.changedItemIndices as unknown[] : []);
   const typed = [...said?.settled ?? []].filter(([index]) => !changed.has(index));
   const { items: answered, revisions } = extractDecisionProgress(card);

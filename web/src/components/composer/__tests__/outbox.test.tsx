@@ -384,6 +384,19 @@ describe('The default, taken at one press', () => {
     expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
   });
 
+  it('keeps a typed answer for Edit when Not now follows a refusal', async () => {
+    await show(one());
+    await on(() => { pane.decision.setChoice(0, 'override'); pane.decision.setText(0, 'Sky blue'); });
+    await press();
+    await stop();
+    const before = outgoing();
+    expect(await on(() => pane.sendAtOnce([{ index: 0, choice: 'hold', until: '2027-01-02' }]))).toBe('Not sent');
+    expect(outgoing()).toEqual(before);
+    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
+    await edit(before[0]);
+    expect(box().choices).toEqual([[0, 'override', 'Sky blue']]);
+  });
+
   it('stays back when something was written since, until both are brought together', async () => {
     await show(one());
     await take();

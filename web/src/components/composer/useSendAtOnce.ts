@@ -14,7 +14,7 @@ interface Message {
   id: string;
   /** Missing in one that answers nothing. */
   answers?: DecisionSelection[];
-  /** Carries a note, attached files, or a staged lane alongside the answers. */
+  /** Carries a typed answer, a note, attached files or a staged lane. */
   hasExtras: boolean;
   /** Why it stands still. Missing while it is on its way. */
   stands?: NotOut;
@@ -32,7 +32,7 @@ function messagesOf(card: InboxCard): Message[] {
     const sent = request.to === 'decide' ? request.options : null;
     const failed = stopped && !mayHaveArrived;
     const stands = stopped ? (mayHaveArrived ? 'Not confirmed' : 'Not sent') : isHeld(message, mine) ? 'Waiting' : undefined;
-    const hasExtras = Boolean(sent?.note || sent?.attachments?.length || sent?.lane);
+    const hasExtras = Boolean(sent?.note || sent?.attachments?.length || sent?.lane || sent?.decisions.some(({ overrideText }) => overrideText));
     return {
       id,
       answers: sent?.decisions,

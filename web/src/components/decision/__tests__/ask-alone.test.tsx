@@ -8,6 +8,7 @@ import { clearAllScopedDrafts } from '@/lib/draft-store';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { DecisionPanel, type DecisionPanelProps } from '../DecisionPanel';
 import { DecisionRow } from '../DecisionRow';
+import { previewReply } from '../logic';
 import { DayField, NotNowMenu } from '../NotNow';
 import { useDecisionDraft, type DecisionDraftState } from '../useDecisionDraft';
 import { useSteadyAsk } from '../useSteadyAsk';
@@ -119,6 +120,21 @@ describe('the only question', () => {
     expect([selections(), hasAttr((await row(0)).view(), 'once')]).toEqual([[], false]);
   });
 
+  it('asks again when Done after a sign-in lets the agent deploy, without a reading', async () => {
+    const ask = 'Sign in. Then I deploy to production.';
+    const item = { ask, sensitive: true, confirmDone: true, defaultAction: '', reversible: false, deadlinePkt: null };
+    const { press, sent, row, selections, onSend } = await questions(asked([item], { kind: 'auth_grant' }));
+    await press(0, 'done');
+    expect(sent).not.toHaveBeenCalled();
+    const shown = await row(0);
+    expect(shown.markup()).toContain(ask);
+    const strip = byAttr(shown.view(), 'once', 'unsure') as unknown as { says: string; second: { onSend: () => void } };
+    expect(strip.says).toBe('I did it.');
+    strip.second.onSend();
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(selections()).toMatchObject([{ choice: 'done', confirmed: true }]);
+  });
+
   it('opens that strip for a merge that goes live too, though the plan calls it harmless', async () => {
     const merge = { does: 'merge it', says: 'Go with your default: merge it', waits: false, effect: 'here', confirm: true } as const;
     const { press, sent, row, selections } = await questions(asked([read('Merge the pull request that changes the production database?', { default: merge })]));
@@ -163,6 +179,18 @@ describe('"Not now"', () => {
   };
   const at = (iso: string) => vi.useFakeTimers({ now: new Date(iso), toFake: ['Date'] });
   const ALWAYS = [['Pick a day', 'other'], ['Without a day', 'none']];
+
+  it.each(['1. blue', 'On “Which colour?”: blue'])('shows both the day and the note for one question: %s', async (note) => {
+    at('2026-12-25T09:00:00');
+    const item = { ask: 'Which colour?', defaultAction: '', deadlinePkt: null, reversible: false };
+    const { panel, state, selections, putOff } = await questions(asked([item]), { hasNote: true });
+    await act(async () => state().setNote(note));
+    await putOff(0, '2026-12-26');
+    expect(panel.markup()).toContain('The card stays open');
+    expect(previewReply(state().rows, selections(), { note: state().draft.note })).toBe(
+      `Not now, I come back to this on Saturday 26 December. Do not act on this yet.\n\n${note}`
+    );
+  });
 
   it('asks until when, says before that what it does, and sends the day that was picked', async () => {
     at('2026-12-25T09:00:00');
@@ -248,6 +276,15 @@ describe('a line in the reply box with the number of a question', () => {
   const plain = (ask: string) => ({ ask, defaultAction: 'Use three', hasDefault: true, reversible: true, deadlinePkt: null });
   const three = () => questions(asked(['Pick the retry count', 'Which blue?', 'Pick the region'].map(plain)), { hasNote: true });
 
+  it('gives no exact count while a typed question still needs reading', async () => {
+    const { panel, press, state } = await three();
+    await press(1, 'default');
+    await act(async () => state().setNote('1. Why?'));
+    expect(panel.markup()).toMatch(/data-decision-outcome[^>]*><\/span>/);
+    await act(async () => state().setNote(''));
+    expect(panel.markup()).toContain('2 questions stay open');
+  });
+
   it('is the answer to that one at once, and lets go of the button that was chosen there', async () => {
     const { panel, row, part, press, selections, state } = await three();
     await press(1, 'default');
@@ -262,7 +299,7 @@ describe('a line in the reply box with the number of a question', () => {
     expect([byAttr(second.view(), 'data-choice-button', 'default').disabled, (await part(1, NotNowMenu)).disabled]).toEqual([true, true]);
     expect((await row(0)).markup()).not.toContain('data-in-message');
     // Only the first one is sure to stay open. What the line settles is known once it is read.
-    expect(panel.markup()).toMatch(/data-decision-outcome[^>]*>1 question stays open</);
+    expect(panel.markup()).toMatch(/data-decision-outcome[^>]*><\/span>/);
     await press(0, 'default');
     expect(panel.markup()).toMatch(/data-decision-outcome[^>]*><\/span>/);
     // Nothing brings the button back but the person.
