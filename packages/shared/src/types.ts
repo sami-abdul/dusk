@@ -593,6 +593,14 @@ export interface CardStateSnapshot {
   expectedAskMessageId?: string | null;
 }
 
+/** What the app did with a card itself, because the person's words on it asked for that. */
+export interface CardMoved {
+  /** What puts the card back as it was, or null when only its priority changed or it could not move. */
+  back: CardStateSnapshot | null;
+  /** Its new priority, when the words asked for one. */
+  priority: Priority | null;
+}
+
 /**
  * What keeps tidying from doing all it could: it is paused or off, no plan is picked, none of the plans has
  * room, or every part of it is turned off.
@@ -714,6 +722,11 @@ export interface DashboardSnapshot {
    * starts with it. Elsewhere T3 picks, as for any new thread. Left out while no card takes words for an agent.
    */
   cardPlans?: Record<string, PlanChoice>;
+  /**
+   * The picked plan reads first what a person types on a card without a thread, so words about the card itself need no
+   * agent. Left out while no card takes words, or when no plan can read them.
+   */
+  readsCardWords?: true;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];
