@@ -486,6 +486,7 @@ export const api = {
       /** The hash of the text a linked machine's card showed. */
       expectedTextHash?: string;
       expectedItems?: ExpectedReplyItem[];
+      expectedItemHashes?: string[];
       expectedDraftId?: string | null;
       expectedDraftContact?: string | null;
       expectedDraftChannel?: string | null;
@@ -521,6 +522,9 @@ export const api = {
         expectedTextHash: opts.expectedTextHash,
         ...(opts.expectedItems && opts.expectedItems.length > 0
           ? { expectedItems: opts.expectedItems }
+          : {}),
+        ...(opts.expectedItemHashes && opts.expectedItemHashes.length > 0
+          ? { expectedItemHashes: opts.expectedItemHashes }
           : {}),
         ...(opts.expectedDraftId !== undefined ? { expectedDraftId: opts.expectedDraftId } : {}),
         ...(opts.expectedDraftContact !== undefined
@@ -868,7 +872,7 @@ export function nextMondayLocalDate(nowMs = Date.now()): string {
 }
 
 export function safeHttpUrl(raw: string | null | undefined): string | null {
-  if (!raw) return null;
+  if (!raw || /(?:\[|%5b)masked:/i.test(raw)) return null;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {

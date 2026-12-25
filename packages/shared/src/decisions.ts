@@ -308,9 +308,12 @@ export function putOffWords(until?: string | null): string {
 /** So much of an agent's own words is enough for it to know them again. */
 const KNOWN_BY = 80;
 
-/** The start of some words, on one line and without a quotation mark, so nothing in them can end a quotation of them. */
+/** A link in Markdown, also one whose address the history reader hides in part. */
+const LINKED = /\[((?:[^\][]|\[[^\][]*\])+)\]\((?:https?:\/\/|mailto:)(?:\[masked:[a-z-]+\]|\([^\s()]*\)|[^\s()[\]])*(?: "[^"]*")?\)/gi;
+
+/** The start of some words, on one line, of a link only its words, and without a quotation mark, so nothing in them can end a quotation of them. */
 function startOf(text: string): string {
-  const words = text.replace(/["\u201c-\u201f\u00ab\u00bb]/g, "'").replace(/\s+/g, ' ').trim();
+  const words = text.replace(LINKED, '$1').replace(/["\u201c-\u201f\u00ab\u00bb]/g, "'").replace(/\s+/g, ' ').trim();
   return words.length <= KNOWN_BY ? words : `${words.slice(0, KNOWN_BY).replace(/\s+\S*$/, '')}...`;
 }
 
@@ -440,6 +443,7 @@ export function computeQuestionsHash(questions: readonly RuntimeQuestion[]): str
  * the end of it, and the agent can change what is between them, so such a card brings a hash of all of it.
  */
 export function askTextHash({ body, metadata }: Pick<InboxCard, 'body' | 'metadata'>): string {
+  if (typeof metadata.sourceTextHash === 'string' && metadata.sourceTextHash) return metadata.sourceTextHash;
   return (metadata.environment as Partial<EnvironmentSource> | undefined)?.textHash ?? sha256Hex(body);
 }
 

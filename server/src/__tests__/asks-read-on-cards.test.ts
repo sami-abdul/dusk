@@ -101,13 +101,17 @@ async function shop(where: Where, withPlan = true, asks: Said = ASKS, readAnswer
       const { revisions = {} } = (shown.metadata.answeredDecisions ?? {}) as { revisions?: Record<string, string> };
       return d.send(shown, 'decide', { expectedTextHash: askTextHash(shown), decisions: answers.map((one) => {
         const index = Number(one.index);
-        const { ask, context } = shown.items[index];
-        return { ...(one.choice === 'offered' && { reading: shown.askReading?.id }), expectedAsk: ask, expectedContext: context ?? '', expectedPriorAnsweredAt: revisions[index] ?? null, ...one };
+        const { ask, context, sourceHash } = shown.items[index];
+        return { ...(one.choice === 'offered' && { reading: shown.askReading?.id }), expectedAsk: ask, expectedContext: context ?? '', ...(sourceHash && { expectedItemHash: sourceHash }),
+          expectedPriorAnsweredAt: revisions[index] ?? null, ...one };
       }) });
     },
-    /** Sends what stands in the box below the questions, as `buildExpectedReplyItems` of the page has them. */
-    reply: (shown: InboxCard, message: string) => d.send(shown, 'reply', { message, expectedTextHash: askTextHash(shown),
-      expectedItems: shown.items.filter(({ after }) => after === undefined).map(({ ask, context, defaultAction, deadlinePkt, mark }) => ({ ask, context, defaultAction, deadlinePkt, mark })) }),
+    /** Sends what stands in the box below the questions, with these as `useOutbox` of the page names them. */
+    reply(shown: InboxCard, message: string) {
+      const own = shown.items.filter(({ after }) => after === undefined);
+      return d.send(shown, 'reply', { message, expectedTextHash: askTextHash(shown), ...(own.every(({ sourceHash }) => sourceHash) ? { expectedItemHashes: own.map(({ mark, sourceHash }) => mark ?? sourceHash) }
+        : { expectedItems: own.map(({ ask, context, defaultAction, deadlinePkt, mark }) => ({ ask, context, defaultAction, deadlinePkt, mark })) }) });
+    },
     async send({ id, askMessageId }: InboxCard, route: 'decide' | 'reply' | 'take-default', what: Record<string, unknown> = {}) {
       const { status, body } = await inbox.call('POST', `/cards/${encodeURIComponent(id)}/${route}`, { clientRequestId: randomUUID(), expectedAskMessageId: askMessageId, ...what });
       return status === 200 ? 'sent' : `${status}: ${body.error}`;
@@ -445,4 +449,39 @@ it('says which question changed when the agent gave it no number', { timeout: 60
   d.holds({ ...ASKS, text: NEEDS('Merge both branches?'), createdAt: now, updatedAt: now });
   expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toBe('409: Question 1 changed meanwhile. Look at it again before you send.');
   expect(d.sent()).toEqual([]);
+});
+
+it('shows and sends a link by its words where the history reader hides its address', { timeout: 60_000 }, async () => {
+  const LINK = '[SHOP-1](https://linear.[masked:high-entropy])';
+  const d = await shop('this computer', true, { ...ASKS, text: `The shop is ready. Shall I close ${LINK} too?\n\nNEEDS YOU\nNeeds operator:\n1. Shall I merge ${LINK} at noon?\n2. Shall I order the frame of ${LINK}?\nDefault: I leave ${LINK} open` });
+  const before: InboxCard = await d.card();
+  const YES = [{ says: 'yes', effect: 'here' as const }];
+  d.says((say) => [
+    item(say('Shall I close'), { ask: 'Shall the agent close the ticket of the shop?', answers: YES }),
+    item(say('Shall I merge'), { guesses: [1], ask: 'Shall the branch of the shop go in at noon?', answers: YES }),
+    item(say('Shall I order'), { guesses: [2], ask: 'Shall the agent order the frame?', answers: YES, default: [{ lines: say('I leave'), effect: 'here' }] }),
+  ]);
+  await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+  const shown: InboxCard = await d.card();
+  expect(JSON.stringify([before, shown])).not.toContain('[masked:');
+  expect(shown.items.map(({ reading }) => reading!.quote)).toEqual(['Shall I merge SHOP-1 at noon?', 'Shall I order the frame of SHOP-1?', 'Shall I close SHOP-1 too?']);
+  expect(shown.items[1].reading!.default).toMatchObject({ does: 'I leave SHOP-1 open', says: 'Go with your default: I leave SHOP-1 open' });
+  // What is stored has the words as the history reader gave them, and a page can tell those of the plan from those of the agent.
+  expect(d.inbox.store.getCardById(shown.id)!.items[0].ask).toContain(LINK);
+  expect(shown.items[0].sourceHash).not.toBe(before.items[0].sourceHash);
+
+  // Words beside the questions name these by their marks. An older page or a phone has only the words that it shows.
+  const inWords = ({ ask, context, defaultAction, hasDefault, reversible, deadlinePkt }: NeedsOperatorItem): NeedsOperatorItem => ({ ask, context, defaultAction, hasDefault, reversible, deadlinePkt });
+  expect(await d.reply({ ...before, items: before.items.map((one) => ({ ...inWords(one), ask: one.ask.replace('SHOP-1', 'SHOP-2') })) }, 'Which branch is it?')).toMatch(/^409: /);
+  expect(await d.reply({ ...before, items: before.items.map(inWords) }, 'Which branch is it?')).toBe('sent');
+  expect(await d.reply(shown, 'And who made it?')).toBe('sent');
+  expect(await d.decideOn(before, { index: 0, choice: 'override', overrideText: 'Yes, at noon.' })).toBe('sent');
+  expect(await d.decideOn(shown, { index: 1, choice: 'offered', offered: 'default', confirmed: true, expectedItemHash: 'other words' })).toMatch(/^409: /);
+  expect(await d.decideOn(shown, { index: 1, choice: 'offered', offered: 'default', confirmed: true })).toBe('sent');
+  expect(await d.decideOn(shown, { index: 2, choice: 'offered', offered: 0 })).toBe('sent');
+  expect(d.sent()).toEqual([
+    expect.stringMatching(/Which branch is it\?$/), expect.stringMatching(/And who made it\?$/), expect.stringMatching(/^1\. Answer: Yes, at noon\.$/m),
+    '[Re: Shall I order the frame of SHOP-1?]\n\n2. Go with your default: I leave SHOP-1 open', 'On “Shall I close SHOP-1 too?”: Yes.',
+  ]);
+  expect(d.sent().join()).not.toContain('masked');
 });

@@ -112,8 +112,8 @@ import {
   matchesPendingQuestion,
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
+import { hasMaskedLink, matchesCleanedMaskedText, restoreTimelineLinks, stripMaskedMarkdownLinks } from './collectors/t3-sign-in-links.js';
 import { inOrder } from './t3-host/conversation.js';
-import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
 import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
@@ -2163,7 +2163,16 @@ export async function createApp(opts?: {
 
   /** Whether a card still shows the items its sender saw, as the rules found them. In which words a plan has read them is all the same here. */
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
-    [expectedItems && hashesOf(expectedItems), expectedItemHashes].every((seen) => !seen || isDeepStrictEqual(seen, hashesOf(card.items)));
+    (!expectedItems || (card.items.length === expectedItems.length && card.items.every((item, idx) => {
+      const seen = expectedItems[idx];
+      return hashDecisionItem(item) === hashDecisionItem(seen) || (
+        matchesCleanedMaskedText(item.ask, seen.ask) &&
+        matchesCleanedMaskedText(item.context ?? '', seen.context ?? '') &&
+        matchesCleanedMaskedText(item.defaultAction, seen.defaultAction) &&
+        (item.deadlinePkt ?? null) === (seen.deadlinePkt ?? null)
+      );
+    }))) &&
+    (!expectedItemHashes || isDeepStrictEqual(expectedItemHashes, hashesOf(card.items)));
 
   type CardRetry = { id: string; message: string; messageId: string | null; sentAt: string };
 
@@ -3020,10 +3029,14 @@ export async function createApp(opts?: {
         if (!checkRecipient && body.expectedBodyHash === undefined && body.expectedDraftBody === undefined) return true;
         const draft = cardDraft(current);
         const text = draft.body ?? current.body;
+        const bodyHashMatched = body.expectedBodyHash !== undefined && (
+          matchesDraftBodyHash(text, body.expectedBodyHash) ||
+          (hasMaskedLink(text) && matchesDraftBodyHash(stripMaskedMarkdownLinks(text), body.expectedBodyHash))
+        );
         return (body.expectedDraftId === undefined || body.expectedDraftId === draft.id) &&
           matchesDraftRecipient(draft, body.expectedDraftContact, body.expectedDraftChannel) &&
-          (body.expectedDraftBody === undefined || body.expectedDraftBody.trim() === text.trim()) &&
-          (body.expectedBodyHash === undefined || matchesDraftBodyHash(text, body.expectedBodyHash));
+          (body.expectedBodyHash === undefined || bodyHashMatched) &&
+          ((bodyHashMatched && hasMaskedLink(text)) || body.expectedDraftBody === undefined || matchesCleanedMaskedText(text, body.expectedDraftBody));
       };
       const rejectStaleReply = (current: InboxCard | null) => {
         if (current && !matchesExpectedDraft(current)) {
@@ -3627,7 +3640,7 @@ export async function createApp(opts?: {
         ...typed, mayMove: typed.mayMove === true && answers.waitsForMove(card),
         // A page can still have the question in the words of the agent. One's own answer to it is the same, unless a plan took it apart.
         decisions: typed.decisions.map((one) => {
-          const sees = ({ ask, context }: NeedsOperatorItem) => one.expectedAsk?.trim() === ask.trim() && (one.expectedContext ?? '').trim() === (context ?? '').trim();
+          const sees = ({ ask, context }: NeedsOperatorItem) => matchesCleanedMaskedText(ask, one.expectedAsk) && matchesCleanedMaskedText(context, one.expectedContext);
           const isOwn = (one.choice === 'override' || one.choice === 'hold') && all[one.index]?.reading && sees(all[one.index]) && isInOnePiece(card, one.index);
           return isOwn ? { ...one, expectedAsk: shown.items[one.index].ask, expectedContext: shown.items[one.index].context } : one;
         }),
@@ -4000,14 +4013,14 @@ export async function createApp(opts?: {
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
-            if (exp.expectedAsk !== undefined && exp.expectedAsk.trim() !== item.ask.trim()) {
+            if (exp.expectedAsk !== undefined && !matchesCleanedMaskedText(item.ask, exp.expectedAsk)) {
               return reply.code(409).send({
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
               exp.expectedContext !== undefined &&
-              (exp.expectedContext ?? '').trim() !== (item.context ?? '').trim()
+              !matchesCleanedMaskedText(item.context ?? '', exp.expectedContext ?? '')
             ) {
               return reply.code(409).send({
                 error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
@@ -4015,7 +4028,7 @@ export async function createApp(opts?: {
             }
             if (
               exp.expectedDefaultAction !== undefined &&
-              exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
+              !matchesCleanedMaskedText(item.defaultAction, exp.expectedDefaultAction)
             ) {
               return reply.code(409).send({
                 error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
@@ -4853,10 +4866,10 @@ export async function createApp(opts?: {
       const { activeRun, partial, messages, held } = timeline;
       if (partial) missing();
       const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
-      const restored = await restoreTimelineLinks(config, threadId, attributed, missing);
+      const restored = await restoreTimelineLinks(config, threadId, attributed, missing, environments.localLinks);
       if (!held?.length) return { messages: restored, activeRun };
       const attributedHeld = await attributeHeldMessages(config, threadId, held, receipts, missing);
-      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missing);
+      const restoredHeld = await restoreTimelineLinks(config, threadId, attributedHeld, missing, environments.localLinks);
       return { messages: restored, held: restoredHeld, activeRun };
     }));
     reply.header('Cache-Control', 'private, no-store');
@@ -4872,12 +4885,12 @@ export async function createApp(opts?: {
     const read = await fromHistory(threadId, () => ifAllowed(threadId, () => getThreadSingleMessage(config, threadId, messageId)));
     const message = read === null
       ? await environments.conversation(threadId).message(messageId)
-      : read && (await restoreTimelineLinks(config, threadId, [read]))[0];
+      : read && (await restoreTimelineLinks(config, threadId, [read], undefined, environments.localLinks))[0];
     if (!message) {
       return reply.code(404).send({ error: 'Message not found' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    return { ok: true, threadId, message: { textHash: textHash(message.text), ...message } };
+    return { ok: true, threadId, message: { textHash: textHash(read?.text ?? message.text), ...message } };
   });
 
   app.post('/api/threads/:threadId/settle', async (req, reply) => {
@@ -5632,7 +5645,11 @@ export async function createApp(opts?: {
       if (!matchesDraftRecipient(item, body.expectedContact, body.expectedChannel)) {
         return reply.code(409).send(changedDraft);
       }
-      if (body.expectedBodyHash !== undefined && !matchesDraftBodyHash(item.fullText, body.expectedBodyHash)) {
+      if (
+        body.expectedBodyHash !== undefined &&
+        !matchesDraftBodyHash(item.fullText, body.expectedBodyHash) &&
+        !(hasMaskedLink(item.fullText) && matchesDraftBodyHash(stripMaskedMarkdownLinks(item.fullText), body.expectedBodyHash))
+      ) {
         return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
       }
       if (inboundChanged(item) || (body.expectedEventId !== undefined &&
