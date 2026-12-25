@@ -2498,7 +2498,7 @@ export async function createApp(opts?: {
     store, here: () => config.t3EnvironmentId, threads: environments, changed: () => foundWorkstreams.noticed(),
     warn: (err) => app.log.warn({ err }, 'The finished work could not be read'),
   });
-  const foundWorkstreams = new FoundWorkstreams({
+  const foundWorkstreams: FoundWorkstreams = new FoundWorkstreams({
     store, config, finished,
     machines: () => environments.threadLists(),
     tools: trackerWorkstreams,
@@ -2519,7 +2519,7 @@ export async function createApp(opts?: {
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
-  const workMessages = new WorkMessages({
+  const workMessages: WorkMessages = new WorkMessages({
     store, found: foundWorkstreams, people: sync.people, device: () => config.t3EnvironmentId, hiddenGroups: () => contexts.hiddenGroups(),
     workspaceOf: (group) => listContexts(config.workspaces).find(({ id }) => id === group)?.workspaceIds[0] ?? fallbackWorkspaceId(config),
     changed: () => foundWorkstreams.announce(),
@@ -2570,7 +2570,7 @@ export async function createApp(opts?: {
     profileProblem: () => t3ProfileProblem(config),
     withoutT3: () => withoutT3(config),
   });
-  const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms, workMessages);
+  const automation: AutomationService = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms, workMessages);
   planAtOnce = new PlanAtOnce({ config, store, automation });
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   sync.tidyingUpdatedAt = () => automation.updatedAt;
