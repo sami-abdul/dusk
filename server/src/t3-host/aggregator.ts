@@ -741,7 +741,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
   // The agent went on after a question it left open, and a later run failed: that is news of its own. So is a message of the
   // person that never got to the agent, because its run failed at the start, or a failed run that surely began after the ask.
   const closingRun = closing ? runOfMark(state, closing) : null;
-  const newerRun = closing && !onRun(closing, run) && (
+  const newerRun = closing && !onRun(closing, run) && !state.behind.has(run.id || '') && !state.behind.has('') && (
     (run.startedAt !== null && time(run.startedAt) > closing.at) ||
     Boolean(run.id && closingRun?.id && run.id !== closingRun.id &&
       (!run.startedAt || time(run.startedAt) >= time(closing.writtenAt) ||
