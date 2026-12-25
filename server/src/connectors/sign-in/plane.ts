@@ -172,19 +172,26 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
   };
   const listed = { fields: FIELDS, expand: EXPAND };
   /** The module of each item of a project. An item does not say it itself, and a module does not name its archived ones. */
-  const modulesOf = async (project: string, hasArchived: boolean): Promise<Map<string, NamedPart> | null> => {
+  const modulesOf = async (project: string, archivedCount: number): Promise<Map<string, NamedPart> | null> => {
     const modules = await rowsOf('module', { action: 'list', project_id: project });
     if (!modules?.length) return modules && new Map();
     const only = { project_id: project, fields: 'id' };
     const archived = (pql: string) => rowsOf('workitem', { action: 'list_archived', pql, ...only });
-    const someArchived = hasArchived ? await archived('module IS NOT NULL') : [];
+    let someArchived: Row[] | null = archivedCount > 0 ? await archived('module IS NOT NULL') : [];
+    // A server that ignores `pql` on `list_archived` sends every archived item for both IS NOT NULL and IS NULL.
+    if (someArchived && archivedCount > 0 && someArchived.length === archivedCount) {
+      const noneArchived = await archived('module IS NULL');
+      if (!noneArchived || noneArchived.length > 0) someArchived = [];
+    }
+    const someIds = new Set((someArchived ?? []).map(({ id }) => String(id)));
     const of = new Map<string, NamedPart>();
     for (const row of modules) {
       const module = namedPart(row);
       const items = module && (row.total_issues === 0 ? [] : await rowsOf('module', { action: 'list_workitems', module_id: module.id, ...only }));
       const old = module && someArchived?.length ? await archived(`module = "${module.id}"`) : someArchived;
       if (!module || !items || !old) return null;
-      for (const { id } of [...items, ...old]) if (!of.has(String(id))) of.set(String(id), module);
+      const matchingOld = old.every(({ id }) => someIds.has(String(id))) ? old : [];
+      for (const { id } of [...items, ...matchingOld]) if (!of.has(String(id))) of.set(String(id), module);
     }
     return of;
   };
@@ -212,7 +219,7 @@ export function planeTasks(ask: AskTool, facts: Record<string, string>): TaskLis
       }
       if (tasks.length > MOST_TASKS) return null;
       // They only sort what is counted, so a project that does not give them is counted all the same.
-      const modules = await unlessRefused(modulesOf(place.project, tasks.some(({ archived }) => archived)).catch((error: unknown) => {
+      const modules = await unlessRefused(modulesOf(place.project, tasks.filter(({ archived }) => archived).length).catch((error: unknown) => {
         if (error instanceof ServiceError && error.problem === 'forbidden') return new Map<string, NamedPart>();
         throw error;
       }));

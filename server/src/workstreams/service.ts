@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
 import type { SignedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
+import { ServiceError } from '../connectors/sign-in/index.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
 import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr, type OpenPulls } from './github.js';
@@ -206,7 +207,15 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       sources.set('github', async () => ({ rows: [], ...await readWaiting(ask, config, previous.get('github')?.prs) }));
     }
     for (const [tracker, read] of signedIn) {
-      sources.set(tracker, async () => ({ ...await readSignedIn(config, tracker, read), tasks: signedInTasks(tracker, read.tasks()) }));
+      sources.set(tracker, async () => {
+        const brought = await readSignedIn(config, tracker, read);
+        try {
+          return { ...brought, tasks: signedInTasks(tracker, read.tasks()) };
+        } catch (err) {
+          if (err instanceof ServiceError && err.problem === 'gone') return brought;
+          throw err;
+        }
+      });
     }
     for (const tracker of signedOut) {
       sources.set(tracker, () => Promise.reject(new TrackerReadError('The account waits for a new sign-in', 'signed_out')));

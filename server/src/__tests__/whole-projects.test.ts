@@ -497,6 +497,20 @@ describe('the modules of Plane', () => {
     expect(await whole(checkout, beta)).toEqual([undefined, undefined]);
   });
 
+  it('leave archived tasks without a module when Plane sign-in ignores pql on list_archived', async () => {
+    await connect('plane', 'a browser sign-in', modules);
+    const allArchived = modules.filter(({ archived }) => archived).map(({ id }) => ({ id }));
+    company.odd.toolAnswer = (tool, args) => (tool === 'workitem' && args.action === 'list_archived' && args.pql
+      ? {
+        result: {
+          content: [{ type: 'text', text: JSON.stringify({ results: allArchived, total_count: allArchived.length, count: allArchived.length, next_page_results: false }) }],
+          structuredContent: { results: allArchived, total_count: allArchived.length, count: allArchived.length, next_page_results: false },
+        },
+      } : undefined);
+    await whole(checkout);
+    expect(modulesOf()).toEqual({ 'WEB-1': 'Beta', 'WEB-2': 'Beta', 'WEB-3': null, 'WEB-4': null, 'WEB-5': null });
+  });
+
   it.each([['nothing by itself', 0, 4], ['what is over', 3, null]])('and an older Plane without a list of the archived tasks: a project that archives %s', async (_, archiveIn, count) => {
     const open = modules.filter(({ archived }) => !archived).map((one) => ({ ...one, modules: [] }));
     await connect('plane', 'a key', [...open, fakeIssue(6, { project: 'Checkout', ...done('09') })]);
