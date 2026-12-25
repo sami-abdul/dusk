@@ -15,14 +15,14 @@ import { brought, broughtThread, dismissed, restored, say, sayOf } from './chang
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
 import { claimsHiddenWork } from './hidden.js';
-import { isTracker, joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
+import { joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
 import { endsOf, type Laid } from './lay.js';
 import { plainKey } from './names.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
 import { placing } from './said.js';
-import { holdTasks, type PlaceShare } from './shares.js';
+import { holdTasks, picks, type PlaceShare } from './shares.js';
 import { atOnce } from './slices.js';
 import { detailOf, looseOf, placeIdOf, refsOf, showRows, type Asked } from './shown.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
@@ -292,12 +292,14 @@ function leadsBack(kept: readonly KeptWorkstream[], sourceId: string, targetId: 
 
 const groupOfKept = (one: KeptWorkstream) => one.given?.group ?? one.shown?.groupId ?? one.group;
 
-/** Whether `move.slices` restores an exclusive claim on its visible source(s), so nothing can leak back into a hidden group. */
+/** Whether `move.slices` restores a Tier-1 `brought` / `broughtThreads` claim (so stale earlier `from` history is skipped). */
+const hasBroughtSlice = (move: MovedItemRevert): boolean => move.slices.some((slice) => Boolean(
+  slice.brought?.length || slice.broughtThreads?.length,
+));
+
+/** Whether `move.slices` restores an exclusive Tier-1 or thread claim that cannot be beaten by workstream `context` on cold start. */
 const hasExclusiveSlice = (move: MovedItemRevert): boolean => move.slices.some((slice) => Boolean(
-  slice.brought?.length
-  || slice.broughtThreads?.length
-  || slice.ownThread
-  || slice.ownPlaces?.some((place) => isTracker(place) && place.part?.by !== 'chosen' && !place.given),
+  slice.brought?.length || slice.broughtThreads?.length || slice.ownThread,
 ));
 
 interface AppliedMove {
@@ -379,7 +381,7 @@ function applyOneMoveRevert(
   return { kept: nextKept, applied: { move, movedPlace, fromIds } };
 }
 
-/** Verifies once on the true post-undo `finalKept` that no non-exclusive move lands in a hidden group. */
+/** Verifies once on the true post-undo `finalKept` that no reverted move lands in a hidden group. */
 function checkPostUndoHidden(
   finalKept: readonly KeptWorkstream[],
   preKept: readonly KeptWorkstream[],
@@ -389,11 +391,10 @@ function checkPostUndoHidden(
   list: Stand['list'],
   groups: readonly StoredGroup[],
 ): string | null {
-  if (!hidden.size) return null;
-  const toCheck = moves.filter(({ move }) => !hasExclusiveSlice(move));
-  if (!toCheck.length) return null;
+  if (!hidden.size || !moves.length) return null;
   const endOf = endsOf(preKept);
-  for (const { fromIds } of toCheck) {
+  for (const { move, fromIds } of moves) {
+    if (hasBroughtSlice(move)) continue;
     for (const fromId of fromIds) {
       const source = preKept.find(({ id }) => id === fromId);
       if (!source) continue;
@@ -403,7 +404,13 @@ function checkPostUndoHidden(
       }
     }
   }
-  if (!sight) return 'Still loading your work list. Try again in a moment.';
+  if (!sight) {
+    const hasHiddenContext = groups.some((group) => hidden.has(group.id) && Boolean(group.context));
+    const needsSight = moves.some(({ move, movedPlace }) => !hasExclusiveSlice(move)
+      || (hasHiddenContext && move.kind === 'place' && !move.taskId && !movedPlace?.part
+        && move.slices.some((slice) => slice.brought?.some((place) => !place.part))));
+    return needsSight ? 'Still loading your work list. Try again in a moment.' : null;
+  }
   const after = placing(sight, { kept: finalKept, groups });
   const allLaid = [...after.overlay.listed, ...after.overlay.hidden];
   let taskHolders: Map<string, { laid: Laid }[]> | null = null;
@@ -414,7 +421,8 @@ function checkPostUndoHidden(
     }
     return taskHolders;
   };
-  for (const { move, movedPlace } of toCheck) {
+  for (const { move, movedPlace } of moves) {
+    const exclusive = hasExclusiveSlice(move);
     if (move.kind === 'thread') {
       const landedHead = after.heads.get(move.ref);
       if (landedHead && hidden.has(landedHead)) return 'The group it came from is hidden.';
@@ -425,7 +433,7 @@ function checkPostUndoHidden(
         || parts.some((part) => part.threads.includes(move.ref) && part.group !== null && hidden.has(after.ids.of.get(part.group) ?? '')))) {
         return 'The workstream it came from is in a hidden group.';
       }
-      if (!landedHead && !landedRows.length && !landedApart.length) {
+      if (!landedHead && !landedRows.length && !landedApart.length && (!exclusive || sight.work.threads.has(move.ref))) {
         const threadPlace = sight.work.threads.get(move.ref)?.place;
         const fallback = (threadPlace ? after.homes.get(threadPlace) : undefined) ?? list?.rest;
         if (fallback && hidden.has(fallback)) return 'The group it came from is hidden.';
@@ -437,7 +445,7 @@ function checkPostUndoHidden(
         ? [...new Set((holdersOfTasks().get(task.id) ?? []).map(({ laid }) => laid))]
         : allLaid.filter((laid) => after.things.get(laid)!.places.some((place) => place.id === barePlace && !place.part));
       if (landedRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
-      if (!landedRows.length) {
+      if (!landedRows.length && (!exclusive || Boolean(task))) {
         const home = after.homes.get(barePlace) ?? list?.rest;
         if (home && hidden.has(home)) return 'The group it came from is hidden.';
       }
@@ -445,15 +453,24 @@ function checkPostUndoHidden(
       const barePlace = movedPlace?.id ?? move.placeKey;
       const exactRows = allLaid.filter((laid) =>
         after.things.get(laid)!.places.some((place) => placeKey(place) === move.placeKey));
-      const landedRows = exactRows.length
-        ? exactRows
-        : movedPlace?.part
+      if (exactRows.length) {
+        if (exactRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
+      } else {
+        const wholeRows = movedPlace?.part
           ? allLaid.filter((laid) => after.things.get(laid)!.places.some((place) => place.id === barePlace && !place.part))
           : [];
-      if (landedRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
-      if (!landedRows.length) {
-        const home = after.homes.get(barePlace) ?? list?.rest;
-        if (home && hidden.has(home)) return 'The group it came from is hidden.';
+        if (wholeRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
+        if (movedPlace?.part) {
+          for (const task of sight.work.tasks.values()) {
+            if (task.place !== barePlace || !picks(movedPlace, task)) continue;
+            const taskRows = [...new Set((holdersOfTasks().get(task.id) ?? []).map(({ laid }) => laid))];
+            if (taskRows.some((laid) => hidden.has(after.groups.get(laid)!))) return 'The workstream it came from is in a hidden group.';
+          }
+        }
+        if (!wholeRows.length && (!exclusive || sight.work.places.has(barePlace))) {
+          const home = after.homes.get(barePlace) ?? list?.rest;
+          if (home && hidden.has(home)) return 'The group it came from is hidden.';
+        }
       }
     }
   }

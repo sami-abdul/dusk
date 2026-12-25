@@ -2183,4 +2183,131 @@ describe('WorkstreamsHand', () => {
     expect(hand.takeBack(movedRepo[0].undo)).toBeNull();
     expect(rowCalled('Patient app')!.places.some((p) => p.name === 'northwind/patient-app')).toBe(true);
   });
+
+  it('R4F-1: blocks Undo when hidden workstream context steals ownPlaces (Path A) or hidden group context hijacks a brought source workstream (Path B)', async () => {
+    // Path A: slice.ownPlaces on tracker project beaten by hidden workstream context.
+    const contoso = groupCalled('Contoso')!;
+    const dataCleanup = rowCalled('Data cleanup')!;
+    const exportsRow = rowCalled('Exports')!;
+    const shop = rowCalled('Shop')!;
+    const dcPlace = dataCleanup.places.find((p) => p.name === 'Data cleanup')!;
+    expect(dcPlace).toBeDefined();
+
+    // Dismiss and restore Data cleanup so it holds the Linear project via given.own.places.
+    found.dismiss(dataCleanup.id, { why: 'out_of_date' });
+    found.restore(dataCleanup.id);
+    expect(found.inspect().kept.find(({ id }) => id === dataCleanup.id)?.given?.own?.places.some((p) => p.id === dcPlace.id)).toBe(true);
+
+    // Move Data cleanup project to Exports, then add Shop context naming it while Contoso is visible, then hide Contoso.
+    const movedOwn = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'place', id: dcPlace.id, name: dcPlace.name, within: dataCleanup.id }],
+      to: { kind: 'workstream', id: exportsRow.id, name: exportsRow.name },
+      text: '',
+      at: null,
+      words: 'move Data cleanup to Exports',
+    });
+    expect(rowCalled('Exports')!.places.some((p) => p.id === dcPlace.id)).toBe(true);
+    found.change(shop.id, { context: 'Also owns the Data cleanup project.' });
+    found.changeGroup(contoso.id, { hidden: true });
+
+    // Undoing would drop Data cleanup from Exports and let hidden Shop's context steal it -> must refuse!
+    expect(hand.takeBack(movedOwn[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(rowCalled('Exports')!.places.some((p) => p.id === dcPlace.id)).toBe(true);
+
+    // Cold start before scan also fails closed for ownPlaces when a group is hidden.
+    await restart(false);
+    expect(hand.takeBack(movedOwn[0].undo)).toBe('Still loading your work list. Try again in a moment.');
+    await look();
+    found.changeGroup(contoso.id, { hidden: false });
+    found.change(shop.id, { context: null });
+    expect(hand.takeBack(movedOwn[0].undo)).toBeNull();
+    expect(rowCalled('Data cleanup')!.places.some((p) => p.id === dcPlace.id)).toBe(true);
+
+    // Path B: slice.brought returning a whole project to auto-found Billing while hidden Contoso group context names that project.
+    await bootWith(source(busy()));
+    const northwindB = groupCalled('Northwind')!;
+    const contosoB = groupCalled('Contoso')!;
+    const dcB = rowCalled('Data cleanup')!;
+    const billingB = rowCalled('Billing')!;
+    const dcPlaceB = dcB.places.find((p) => p.name === 'Data cleanup')!;
+
+    // First move Data cleanup into auto-found Billing (Billing.given?.group stays undefined).
+    found.move(dcPlaceB.id, { workstreamId: billingB.id });
+    expect(rowCalled('Billing')!.places.some((p) => p.id === dcPlaceB.id)).toBe(true);
+
+    // Create Temp in Northwind with Data cleanup (so move.slices holds Billing's brought slice, and Temp.given.group = northwindB.id).
+    const createdTemp = hand.carryOut({
+      do: 'new_workstream',
+      things: [{ kind: 'place', id: dcPlaceB.id, name: dcPlaceB.name, within: billingB.id }],
+      to: { kind: 'group', id: northwindB.id, name: northwindB.name },
+      text: 'Temp',
+      at: null,
+      words: 'create Temp with Data cleanup',
+    });
+    expect(rowCalled('Temp')!.places.some((p) => p.id === dcPlaceB.id)).toBe(true);
+
+    // Set Contoso group context naming Data cleanup while Contoso is visible, then hide Contoso.
+    found.changeGroup(contosoB.id, { context: 'Owns the Data cleanup project.' });
+    found.changeGroup(contosoB.id, { hidden: true });
+
+    // Undoing Temp would restore Data cleanup to auto-found Billing and pull Billing into hidden Contoso -> must refuse!
+    expect(hand.takeBack(createdTemp[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(rowCalled('Temp')).toBeDefined();
+    expect(rowCalled('Billing')!.groupId).toBe(northwindB.id);
+
+    // Cold start before scan also fails closed when a whole-place brought move reverts while a hidden group has context.
+    await restart(false);
+    expect(hand.takeBack(createdTemp[0].undo)).toBe('Still loading your work list. Try again in a moment.');
+    await look();
+    found.changeGroup(contosoB.id, { hidden: false });
+    found.changeGroup(contosoB.id, { context: null });
+    expect(hand.takeBack(createdTemp[0].undo)).toBeNull();
+    expect(rowCalled('Temp')).toBeUndefined();
+    expect(rowCalled('Billing')!.groupId).toBe(northwindB.id);
+    expect(rowCalled('Billing')!.places.some((p) => p.id === dcPlaceB.id)).toBe(true);
+  });
+
+  it('R4F-2: refuses partial-place Undo when exactRows is empty and a matching task would land in a hidden chosen holder', async () => {
+    const base = busy();
+    const patientThread = base.machines[0].threads.find((t) => t.id === 'patient')!;
+    // Link NW-32 (claimed by Billing's start:billing) plus NW-37 (no start: match) so Patient app keeps Platform#chosen.
+    patientThread.issues = [...patientThread.issues, { key: 'NW-32', title: 'NW-32' }, { key: 'NW-37', title: 'NW-37' }];
+    await bootWith(source(base));
+
+    const contoso = groupCalled('Contoso')!;
+    const billing = rowCalled('Billing')!;
+    const exportsRow = rowCalled('Exports')!;
+    const patient = rowCalled('Patient app')!;
+    const billingPlatformPart = billing.places.find((p) => p.name === 'Platform' && p.part !== null)!;
+    expect(billingPlatformPart).toBeDefined();
+    expect(found.detail(billing.id).tasks.map((t) => t.issueKey)).toContain('NW-32');
+    expect(found.detail(patient.id).tasks.map((t) => t.issueKey)).toContain('NW-37');
+    expect(found.detail(patient.id).tasks.map((t) => t.issueKey)).not.toContain('NW-32');
+
+    // Move Patient app (which holds Platform#chosen for NW-32 & NW-37) to Contoso.
+    found.change(patient.id, { groupId: contoso.id });
+
+    // Move Platform#start:billing from Billing to Exports, dismiss Billing as wrong (visible Northwind), then hide Contoso.
+    const movedPart = hand.carryOut({
+      do: 'move_into_workstream',
+      things: [{ kind: 'place', id: billingPlatformPart.id, name: billingPlatformPart.name, within: billing.id }],
+      to: { kind: 'workstream', id: exportsRow.id, name: exportsRow.name },
+      text: '',
+      at: null,
+      words: 'move Platform billing part to Exports',
+    });
+    expect(found.detail(exportsRow.id).tasks.map((t) => t.issueKey)).toContain('NW-32');
+    found.dismiss(billing.id, { why: 'wrong' });
+    found.changeGroup(contoso.id, { hidden: true });
+
+    // Undoing would leave exactRows empty and drop NW-32 into hidden Patient app's chosen share -> must refuse!
+    expect(hand.takeBack(movedPart[0].undo)).toBe('The workstream it came from is in a hidden group.');
+    expect(found.detail(exportsRow.id).tasks.map((t) => t.issueKey)).toContain('NW-32');
+
+    // Once Contoso is shown again, Undo succeeds and NW-32 lands in Patient app.
+    found.changeGroup(contoso.id, { hidden: false });
+    expect(hand.takeBack(movedPart[0].undo)).toBeNull();
+    expect(found.detail(patient.id).tasks.map((t) => t.issueKey)).toContain('NW-32');
+  });
 });
