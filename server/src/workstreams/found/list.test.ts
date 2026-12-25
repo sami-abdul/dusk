@@ -1001,6 +1001,20 @@ describe('when it looks', () => {
     expect([facts.mock.calls.length, vi.getTimerCount()]).toEqual([4, 0]);
   });
 
+  it('tells the windows that a tool has been read, also when all is as they last heard', async () => {
+    const told: string[] = [];
+    const found = start(source(busy()), { announce: ({ state }) => told.push(state) });
+    found.start();
+    await pass(60_000);
+    told.length = 0;
+    found.noticed();
+    await pass(1_100);
+    expect(told).toEqual([]);
+    found.noticed(true);
+    await pass(1_100);
+    expect(told).toEqual(['done']);
+  });
+
   it('says at once that a question was answered or came, and reads none of them once it has stopped', async () => {
     const asks = [ask('card-1', 'Studio:billing', 'Which tax rate?'), ask('card-2', 'Attic:t1', 'Elsewhere')];
     const read = vi.fn(() => [...asks]);

@@ -109,6 +109,8 @@ export interface RowModel {
   readingId?: string;
   /** An earlier message of the conversation asks for it, and the newest one does not. */
   askedBefore?: NeedsOperatorItem['askedBefore'];
+  /** Hash of the raw stored item when display link cleaning changed its visible text. */
+  sourceHash?: string;
 }
 
 export interface RowDraft {
@@ -141,6 +143,8 @@ export interface RowDraft {
   baseAsk?: string;
   /** Context text observed when this item draft was staged or reopened (`''` if none). */
   baseContext?: string;
+  /** Raw source hash observed when this item draft was staged or reopened (stable across display link cleaning). */
+  baseSourceHash?: string;
 }
 
 export type RowStaleReason = 'revision' | 'default_changed' | 'ask_changed' | 'answers_changed' | null;
@@ -389,6 +393,7 @@ function describeItem(
     ...(moved && { moved }),
     ...(reading && { reading, readingId: card.askReading?.id }),
     ...(item.askedBefore && { askedBefore: item.askedBefore }),
+    ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
   if (reading) return row;
   const press = (choice: 'default' | 'approve' | 'done', unsure: boolean, unread = false) => {
@@ -573,10 +578,11 @@ export function dayWords({ day, at }: Pick<Needed, 'day' | 'at'>): string {
  * exists), so Send never silently adopts a changed or newly added proposal.
  */
 export function isRowDefaultStale(
-  row: RowDefault,
+  row: RowDefault & Partial<Pick<RowModel, 'sourceHash'>>,
   entry: RowDraft | undefined
 ): boolean {
   if (!entry || (entry.choice !== 'approve' && entry.choice !== 'default')) return false;
+  if (row.sourceHash && entry.baseSourceHash && entry.baseSourceHash === row.sourceHash) return false;
   const currentDefault = rowDefaultAction(row, entry.choice);
   if (entry.baseDefaultAction !== undefined) {
     return entry.baseDefaultAction !== currentDefault;
@@ -592,13 +598,16 @@ export function isRowDefaultStale(
  * never silently receive an answer written for another question.
  */
 export function isRowAskStale(
-  row: Partial<Pick<RowModel, 'ask' | 'context'>>,
+  row: Partial<Pick<RowModel, 'ask' | 'context' | 'sourceHash'>>,
   entry: RowDraft | undefined,
   isReopened = false
 ): boolean {
   if (!isReopened && !holdsWork(entry)) return false;
   const currentAsk = rowAskText(row);
   if (!currentAsk) return false;
+  if (row.sourceHash && entry?.baseSourceHash) {
+    return entry.baseSourceHash !== row.sourceHash;
+  }
   if (entry?.baseAsk === undefined) return true;
   if (entry.baseAsk.trim() !== currentAsk) return true;
   const currentContext = rowContextText(row);
@@ -617,7 +626,7 @@ export function isRowAskStale(
  */
 export function rowDraftStaleReason(
   row: Pick<RowModel, 'answered'> &
-    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses' | 'sourceHash'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): RowStaleReason {
@@ -641,7 +650,7 @@ export function rowDraftStaleReason(
  */
 export function isRowDraftStale(
   row: Pick<RowModel, 'answered'> &
-    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses' | 'sourceHash'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): boolean {
@@ -750,7 +759,7 @@ export function canTakeAllDefaults(rows: RowModel[], draft: DecisionDraft): bool
  */
 export function applyReviewLatestToDraft(
   row: Pick<RowModel, 'index' | 'answered'> &
-    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context' | 'presses' | 'sourceHash'>> & { revision?: string | null },
   draft: DecisionDraft
 ): DecisionDraft {
   const index = row.index;
@@ -781,6 +790,7 @@ export function applyReviewLatestToDraft(
           baseAnsweredAt: rowRevision(row),
           ...(currentAsk ? { baseAsk: currentAsk } : {}),
           baseContext: currentContext,
+          ...(row.sourceHash ? { baseSourceHash: row.sourceHash } : {}),
         },
       },
       reopened: nextReopened,
@@ -796,6 +806,7 @@ export function applyReviewLatestToDraft(
         baseAnsweredAt: rowRevision(row),
         ...(currentAsk ? { baseAsk: currentAsk } : {}),
         baseContext: currentContext,
+        ...(row.sourceHash ? { baseSourceHash: row.sourceHash } : {}),
       },
     },
     reopened: nextReopened,
@@ -819,6 +830,8 @@ export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): Deci
       current?.baseAsk !== undefined ? current.baseAsk : hasLegacyDraft ? undefined : rowAskText(row);
     const baseContext =
       current?.baseContext !== undefined ? current.baseContext : hasLegacyDraft ? undefined : rowContextText(row);
+    const baseSourceHash =
+      current?.baseSourceHash !== undefined ? current.baseSourceHash : hasLegacyDraft ? undefined : row.sourceHash;
     const press = defaultPress(row)!;
     next[String(row.index)] = {
       ...chosenAs(press),
@@ -828,6 +841,7 @@ export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): Deci
       ...(press.choice === 'default' && { baseDefaultAction: rowDefaultAction(row) }),
       ...(baseAsk !== undefined ? { baseAsk } : {}),
       ...(baseContext !== undefined ? { baseContext } : {}),
+      ...(baseSourceHash !== undefined ? { baseSourceHash } : {}),
     };
   }
   return { ...draft, rows: next };
@@ -847,9 +861,11 @@ export interface BuiltSelections {
 export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft): DecisionSelection {
   const { index } = row;
   const entry = draft.rows[String(index)];
+  const expectedHash = entry?.baseSourceHash ?? row.sourceHash;
   const seen = {
     expectedAsk: entry?.baseAsk ?? rowAskText(row),
     expectedContext: entry?.baseContext ?? rowContextText(row),
+    ...(expectedHash && { expectedItemHash: expectedHash }),
     // What the person says here counts more than their earlier words that settled it.
     expectedPriorAnsweredAt: settledByWords(row) ? rowRevision(row)
       : entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt
@@ -975,6 +991,15 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
   };
   const latestAskFor = (idx: number): string => (refreshedCard.items[idx]?.ask ?? '').trim();
   const latestContextFor = (idx: number): string => (refreshedCard.items[idx]?.context ?? '').trim();
+  const latestSourceHashFor = (idx: number): string | undefined => refreshedCard.items[idx]?.sourceHash;
+  const priorSourceHashFor = (idx: number): string | undefined => {
+    const fromPrev =
+      previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
+        ? previousDraft.rows[String(idx)]?.baseSourceHash
+        : undefined;
+    if (fromPrev !== undefined) return fromPrev;
+    return submittedDecisions.find((s) => s.index === idx)?.expectedItemHash;
+  };
   const priorAskFor = (idx: number): string | undefined => {
     const fromPrev =
       previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
@@ -994,6 +1019,9 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
     return typeof fromSubmitted === 'string' ? fromSubmitted : undefined;
   };
   const askChanged = (idx: number): boolean => {
+    const latestHash = latestSourceHashFor(idx);
+    const priorHash = priorSourceHashFor(idx);
+    if (latestHash && priorHash) return priorHash !== latestHash;
     const prior = priorAskFor(idx);
     const latest = latestAskFor(idx);
     if (!latest) return false;
@@ -1005,6 +1033,9 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
   };
   const defaultChanged = (idx: number, choice: DecisionChoice | null): boolean => {
     if (choice !== 'approve' && choice !== 'default') return false;
+    const latestHash = latestSourceHashFor(idx);
+    const priorHash = priorSourceHashFor(idx);
+    if (latestHash && priorHash && priorHash === latestHash) return false;
     const prior = priorDefaultFor(idx);
     const latest = latestDefaultFor(idx, choice);
     if (prior !== undefined) return prior !== latest;
@@ -1034,6 +1065,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
         baseAnsweredAt: latestRevisions[idx] ?? null,
         baseAsk: latestAskFor(idx),
         baseContext: latestContextFor(idx),
+        ...(latestSourceHashFor(idx) ? { baseSourceHash: latestSourceHashFor(idx) } : {}),
       };
       if (row.choice === 'approve' || row.choice === 'default') {
         entry.baseDefaultAction = priorDefaultFor(idx) ?? latestDefaultFor(idx, row.choice);
@@ -1063,6 +1095,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
       baseAnsweredAt: latestRevisions[sel.index] ?? null,
       baseAsk: latestAskFor(sel.index),
       baseContext: latestContextFor(sel.index),
+      ...(latestSourceHashFor(sel.index) ? { baseSourceHash: latestSourceHashFor(sel.index) } : {}),
     };
     if (sel.choice === 'approve' || sel.choice === 'default') {
       entry.baseDefaultAction =
@@ -1101,6 +1134,11 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
         entry.baseContext = row.baseContext;
       } else if (nextRows[key]?.baseContext !== undefined) {
         entry.baseContext = nextRows[key].baseContext;
+      }
+      if (row.baseSourceHash !== undefined) {
+        entry.baseSourceHash = row.baseSourceHash;
+      } else if (nextRows[key]?.baseSourceHash !== undefined) {
+        entry.baseSourceHash = nextRows[key].baseSourceHash;
       }
       nextRows[key] = entry;
     }
@@ -1330,6 +1368,7 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
         typeof value.baseDefaultAction === 'string' ? value.baseDefaultAction : undefined;
       const baseAsk = typeof value.baseAsk === 'string' ? value.baseAsk : undefined;
       const baseContext = typeof value.baseContext === 'string' ? value.baseContext : undefined;
+      const baseSourceHash = typeof value.baseSourceHash === 'string' ? value.baseSourceHash : undefined;
       const rowDraft: RowDraft = { choice, text: typeof value.text === 'string' ? value.text : '' };
       if (read) Object.assign(rowDraft, { offered, says });
       if (choice === 'hold' && (value.until === null || /^\d{4}-\d{2}-\d{2}$/.test(value.until ?? ''))) rowDraft.until = value.until;
@@ -1338,6 +1377,7 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       if (baseDefaultAction !== undefined) rowDraft.baseDefaultAction = baseDefaultAction;
       if (baseAsk !== undefined) rowDraft.baseAsk = baseAsk;
       if (baseContext !== undefined) rowDraft.baseContext = baseContext;
+      if (baseSourceHash !== undefined) rowDraft.baseSourceHash = baseSourceHash;
       rows[key] = rowDraft;
     }
     const note = typeof parsed.note === 'string' ? parsed.note : '';
