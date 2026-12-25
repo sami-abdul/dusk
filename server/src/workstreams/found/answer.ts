@@ -6,7 +6,8 @@ import { joinPlaces, keysOf } from './kept.js';
 import { namedInSettings } from './named.js';
 import { alikeKey, areAlike, isPeriod, nameKey, partsOf, plainKey, shown, tidy, unnumbered } from './names.js';
 import { Owners, type Things } from './owners.js';
-import { areShared, isChanged, isOpen, LATELY, owning, reachOf, singly, type AskedRow, type AskedThing, type Numbered, type Side } from './question.js';
+import { areShared, follows, isChanged, isOpen, LATELY, linked, owning, partsOfThing, reachOf, sidesOf, singly, type AskedRow, type AskedThing, type Numbered, type Side } from './question.js';
+export { follows } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
 import type { Slices } from './slices.js';
@@ -77,6 +78,8 @@ const TURNS = 4;
 const NO_NAME = /[<>{}[\]|\\`*_~^=#@]|:\/\/|www\.|\.\w{2,4}(?:\/|$)|[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]|\p{L}+-\d+|\d{5,}/u;
 /** `shop-web` and `notes_api`, and not "E-mail" or "Sign-in". */
 const SLUG = /^[\p{Ll}\p{N}]+(?:[-_./][\p{Ll}\p{N}]+)+$/u;
+/** Numbered account stand-ins sent when a login is unknown. */
+const ACCOUNT = /^account \d+$/i;
 
 type Asked = AskedRow | AskedThing;
 /** What a row is made of. */
@@ -97,20 +100,6 @@ const heaviest = <T>(all: Iterable<readonly [T, number]>): T | undefined => {
   return [...sums].sort((a, b) => b[1] - a[1])[0]?.[0];
 };
 const mostOf = <T>(all: Iterable<T>) => heaviest([...all].map((one) => [one, 1] as const));
-/** These in parts that hang together, by what links two of them. */
-function linked<T>(all: Iterable<T>, isLink: (one: T, other: T) => boolean): T[][] {
-  let parts: T[][] = [];
-  for (const one of all) {
-    const near = parts.filter((part) => part.some((other) => isLink(one, other)));
-    parts = [...parts.filter((part) => !near.includes(part)), [...near.flat(), one]];
-  }
-  return parts;
-}
-
-/** What a thread goes along with when its row is divided: one of the person's with itself, and an agent's with the thread it works for, or else with its place. */
-export const follows = ({ threads, places }: Parts, { own, ref, leader, place }: Thread): string | null =>
-  (own ? ref : leader !== null && threads.includes(leader) ? leader : places.some(({ id }) => id === place) ? place : null);
-
 /** The plan's name in the spelling that the row had, when both have the same words. "PX mobile" is better than "Px mobile". */
 function respell(said: string, names: readonly string[]): string {
   const old = names.find((name) => name.toLowerCase() === said.toLowerCase())?.split(' ');
@@ -286,8 +275,8 @@ export class Answering {
       const key = this.groupIds.get(id);
       const same = this.groupCalled(name);
       if (key) {
-        // Another group has that name. What is in this one can say so by its ID.
-        if (!this.fixed.has(key) && !same) this.groupNames.set(key, name);
+        // Another group has that name, or its name was kept out of the question. What is in this one can say so by its ID.
+        if (!this.fixed.has(key) && !this.asked.unnamed?.has(key) && !same) this.groupNames.set(key, name);
         continue;
       }
       const stands = this.stood?.get(id);
@@ -315,7 +304,7 @@ export class Answering {
     if (this.stood) return said || null;
     if (said.length > 4 * WORK_NAME_MAX || NO_NAME.test(said)) return null;
     const whole = tidy(said);
-    if (SLUG.test(whole) || this.repositories.has(whole.toLowerCase())) return null;
+    if (SLUG.test(whole) || ACCOUNT.test(whole) || this.repositories.has(whole.toLowerCase())) return null;
     const over = this.groupNames.get(group ?? '') ?? '';
     const name = withoutGroup(whole, over);
     // "Acme 2026" says no more than the group and the year.
@@ -549,20 +538,14 @@ export class Answering {
   /** What a row is made of, or what goes along with a thread or a place when it leaves its row. */
   private partsOf(one: Asked): Things {
     if (isRow(one)) return this.ownOf(this.leftOf(one, this.was(one.stream) ?? one.stream));
-    const { kind, ref, row } = one;
-    const its = row ? this.following(row, new Set([ref])) : [];
-    return { threads: kind === 'thread' ? [...new Set([ref, ...its])] : its, places: kind === 'place' ? [{ id: ref, part: null }] : [] };
+    return partsOfThing(this.work, one);
   }
 
   /** The same, by its owners. A row that has things of two owners is several, and what nobody can be named for says nothing then. */
   private sidesOf(one: Asked): Side[] {
     const all = this.partsOf(one);
     // A thread can work for a place and stay where it is when that leaves.
-    const by = isRow(one) || !one.row ? all.threads : one.row.stream.threads;
-    const known = singly(this.work, { threads: [...all.threads], places: [...all.places] as PlaceShare[] }).filter((single) => this.owners.of(single).size > 0);
-    const sides = linked(known, (a, b) => this.owners.areOne(a, b));
-    const agents = [...all.threads].filter((ref) => !isOpen(this.work.threads.get(ref)));
-    return sides.length < 2 ? [{ ...all, by }] : sides.map((side) => ({ threads: [...side.flatMap(({ threads }) => [...threads]), ...agents], places: side.flatMap(({ places }) => [...places]), by }));
+    return sidesOf(this.owners, this.work, all, isRow(one) || !one.row ? all.threads : one.row.stream.threads);
   }
 
   /**

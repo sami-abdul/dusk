@@ -13,13 +13,14 @@
 
 ## 3. Everywhere else
 
-- [ ] 3.1 Comms: the rows, About, and what is written to a person
-- [ ] 3.2 Workstreams: the rows, the panel and the page of a group
-- [ ] 3.3 Search finds words that stand in marks, and shows them without
-- [ ] 3.4 Recent activity, Health and Settings
+- [x] 3.1 Comms: the rows, About, and what is written to a person
+- [x] 3.2 Workstreams: the rows, the panel and the page of a group
+- [x] 3.3 Search finds words that stand in marks, and shows them without
+- [x] 3.4 Recent activity, Health and Settings
+- [x] 3.5 Ordered lists keep their own numbers from the text, except when every line starts with `1.`
 
 ## 4. Checks
 
 - [x] 4.1 One made-up text with every kind of mark, drawn in each place by a test
-- [ ] 4.2 The same text in every place of a running copy at 1440x900, 1100x760 and on a phone, light and dark, before and after
-- [ ] 4.3 On a card of a linked machine with real T3
+- [x] 4.2 The same text in every place of a running copy at 1440x900, 1100x760 and on a phone, light and dark, before and after
+- [x] 4.3 On a card of a linked machine with real T3

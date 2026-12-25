@@ -1,4 +1,5 @@
 import { BRAND, isSlackChannel, type CommsAbout, type CommsFact, type CommsPerson } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { localClock, localDayKey } from '@/components/chat/grouping';
 import { hasClosedDraft, isComment, timeOf as momentOf, waitingSinceOf, type CommsThread } from './comms-people';
 import { NoAnswerError } from './reach';
@@ -112,7 +113,7 @@ export function plainLine(text: string): string {
 
 /** The first words of a text, for a sentence that has to say which one it means. */
 export function excerptOf(text: string, max = 90): string {
-  const line = text.trim().replace(/\s+/g, ' ');
+  const line = plainWords(text);
   const chars = Array.from(line);
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
 }

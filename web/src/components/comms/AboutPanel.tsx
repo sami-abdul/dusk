@@ -2,6 +2,7 @@ import type { CommsAbout, CommsCall, CommsOpenPoint } from '@dusk/shared';
 import { useRef } from 'react';
 import { CircleDot, GitPullRequest, MessagesSquare, PencilLine, Phone, RefreshCw, type LucideIcon } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { SideLine, SideSection } from '@/components/side-panel';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeAboutLink } from '@/lib/comms-about';
@@ -175,7 +176,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, onThi
                 register={hover.registerItem}
                 data-about-work={entry.kind}
                 icon={WORK_ICON[entry.kind]}
-                text={entry.title}
+                text={<InlineMarkdown plainLinks text={entry.title} />}
                 meta={[WORK_WORD[entry.kind], entry.state, momentWords(entry.at, nowMs), place && `In ${place}`].filter(Boolean).join(' · ')}
                 metaTitle={fullMoment(entry.at)}
                 href={link?.href}

@@ -1,10 +1,10 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import { isNeededTodayOrOverdue, neededTogether, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { newerInThread } from '@/components/inbox/NewerInThread';
 import { createToaster, toast } from '@/components/liquid-glass/glass-toast';
-import { InlineMarkdown } from '@/components/MarkdownText';
 import { usePageAlerts } from '@/hooks/usePageAlerts';
 import { chosenAlerts } from '@/lib/alert-choice';
 import { onSoundAllowed, playSound, soundAllowed } from '@/lib/alert-sound';
@@ -30,7 +30,10 @@ const topRight = createToaster<ReactNode>();
 /** What asks on a card: the agent that it went to, or else the card itself. */
 const asking = (card: InboxCard) => card.request?.ask ?? card;
 
-const nameOf = (card: InboxCard) => cardToastRef(card).cardTitle ?? cardSource(card);
+const nameOf = (card: InboxCard) => {
+  const raw = cardToastRef(card).cardTitle;
+  return raw ? plainWords(raw) : cardSource(card);
+};
 
 /**
  * What a notice says of the cards: the one card, or how many they are and where they come from. `ofTheDay` says of one
@@ -56,7 +59,7 @@ export function newCardWords(
   // Where the thread names the card, its headline is only a state, such as "Run failed".
   const from = [
     ofTheDay(card) && neededWords(asking(card)),
-    (card.request && agentState(card.request)?.words) ?? (title === source ? cardHeadline(card) : source),
+    (card.request && agentState(card.request)?.words) ?? (title === source ? plainWords(cardHeadline(card)) : source),
     groupOf(card),
   ];
   return { title, from: from.filter((words) => words && words !== title).join(' · ') };
@@ -121,7 +124,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
     if (next !== said.current) {
       said.current = next;
       if (words) {
-        queue(<span className="line-clamp-2"><InlineMarkdown plainLinks text={words.title} /></span>, {
+        queue(<span className="line-clamp-2">{words.title}</span>, {
           id: NEW_CARDS,
           duration: STAYS_MS,
           description: words.from && <span className="line-clamp-2">{words.from}</span>,
