@@ -4,14 +4,14 @@ import { ASK_READ_WAIT_MS, type AskRead, type InboxCard, type NeedsOperatorItem 
 import { hashDecisionItem } from '@dusk/shared/decisions';
 import { itemsOf } from '../answers/question.js';
 import type { AnswerReader } from '../answers/reader.js';
-import type { Store } from '../db.js';
+import { BACK_AT, type Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { allItems } from './laid.js';
 import { lay } from './on-card.js';
 import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, givesAccess, MOST, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
-import { readAnswer, type ReadAsk } from './reading.js';
+import { readAnswer, readParts, type ReadAsk } from './reading.js';
 import type { AskReadings, ReadingNote } from './readings.js';
 import { short } from './words.js';
 
@@ -187,10 +187,10 @@ export class AskReader {
 
   /**
    * Since when the buttons of a card wait for its first reading, if they do. That is at most `ASK_READ_WAIT_MS` after the card
-   * came, and never for one that lay there when the server started.
+   * came, and never for one that lay there when the server started, or that is back from later.
    */
   waitsSince(card: InboxCard): string | undefined {
-    if (!isReadable(card) || card.kind === 'auth_grant' || readOf(card)) return undefined;
+    if (!isReadable(card) || card.kind === 'auth_grant' || readOf(card) || card.metadata[BACK_AT]) return undefined;
     const name = nameOf(card);
     const since = this.since.get(name) ?? Date.now();
     this.since.set(name, since);
@@ -303,12 +303,17 @@ export class AskReader {
         return 'done';
       }
     }
-    // The days that a plan read before are none that the rules know. What only a plan found goes along by its words alone, since the
-    // next reading may say it is none.
+    // The days that a plan read before are none that the rules know. What only a plan found goes along by its words, since the next reading
+    // may say it is none. On a card without a list it is that card's own ask, or parts of it, and these keep what the rules know of that.
     const filed = asksOf({ ...card, items: this.deps.store.filedItems(id) });
-    const more = allItems(card).slice(card.items.length).map(({ ask, mark }): NeedsOperatorItem => ({ ask, mark, defaultAction: '', reversible: false, deadlinePkt: null }));
-    const all = card.items.length ? [...filed, ...more] : more.length ? more : filed;
+    const [own] = card.items.length ? [] : filed;
+    const more = allItems(card).slice(card.items.length).map(({ ask, mark, defaultAction, hasDefault, reversible, deadlinePkt, deadlineAt }): NeedsOperatorItem => (
+      own && mark === hashDecisionItem(own) ? { ...own, deadlinePkt, deadlineAt }
+        : { ask, mark, deadlinePkt, deadlineAt, ...(own?.hasDefault && hasDefault ? { defaultAction, hasDefault, reversible } : { defaultAction: '', reversible: false }) }));
+    const all = own && more.length ? more : [...filed, ...more];
     const found = all.length > MOST.guesses ? filed : all;
+    // While the person did nothing with any of them.
+    const isInParts = own && found === more && more.every(({ mark }) => mark) && !Object.keys(extractDecisionProgress(card).revisions).length;
     const isAccess = givesAccess(card);
     const question = askQuestion(thread.messages, askMessageId, found, { isAccess });
     if (!question) return 'later';
@@ -318,8 +323,8 @@ export class AskReader {
     if (this.stop.signal.aborted || ('none' in answer && answer.none === 'stopped')) return 'soon';
     if ('none' in answer && answer.none !== 'unusable') return 'later';
     if (!this.isWanted(card)) return 'soon';
-    const reading = 'data' in answer ? readAnswer(answer.data, question, found) : null;
-    const read = reading && 'items' in reading ? { ...(isAccess ? withoutPersonsWords(reading, question) : reading), marks: marksOf(found) } : null;
+    const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, found, own) : readAnswer(answer.data, question, found);
+    const read = reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
     const by = 'data' in answer ? answer.by : '';
     // What the agent writes now is read once it stops, also when T3 then names no later time.
     this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read);
@@ -336,7 +341,8 @@ export class AskReader {
     const filed = store.getCardById(id);
     if (!filed || !isReadable(filed)) return false;
     const { answers, isForOther } = this.deps;
-    const { askReading, reading } = lay(filed, whole, { by, at: readAt, isTouched: answers.readFor(filed.threadId, filed.askMessageId).length > 0 });
+    // With the times that the rules found, and not the days that were read since.
+    const { askReading, reading } = lay({ ...filed, items: store.filedItems(id) }, whole, { by, at: readAt, isTouched: answers.readFor(filed.threadId, filed.askMessageId).length > 0 });
     const { askReading: had, ...facts } = filed.metadata;
     const card = { ...filed, metadata: { ...facts, ...(askReading && { askReading }) } };
     const outcome = outcomeOf(card, reading, {
@@ -408,7 +414,7 @@ function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadA
 }
 
 /** Why it closed, for the list of what is closed. */
-function noteOf({ by, isAskedAgain }: NonNullable<CardOutcome['closes']>): string {
-  if (!by) return isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
+function noteOf({ by, isAskedAgain, isAnswered }: NonNullable<CardOutcome['closes']>): string {
+  if (!by) return isAnswered ? 'all_decisions_answered' : isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
   return by.quote ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(by.quote, 140)}` : 'operator_confirmed';
 }

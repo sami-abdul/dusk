@@ -32,22 +32,39 @@ const wordsOf = ({ ask, context, defaultAction, hasDefault, reversible }: NeedsO
 const foundMark = ({ reading }: NeedsOperatorItem): string =>
   hashDecisionItem({ ask: reading!.quote, context: `${reading!.nth ?? 1}`, defaultAction: reading!.default?.does ?? '' });
 
-function foundItem({ defaultAction, hasDefault, reversible, reading }: NeedsOperatorItem, after: number, mark: string): FoundItem {
+/** `due`: the ask of the rules that gives it its time. One that only a plan found is in `needed`. */
+function foundItem({ defaultAction, hasDefault, reversible, reading }: NeedsOperatorItem, after: number, mark: string, due?: NeedsOperatorItem): FoundItem {
   const { number, quote } = reading!;
-  return { ...(number !== null && { itemNumber: number }), ask: quote, defaultAction, hasDefault, reversible, deadlinePkt: null, deadlineAt: null, reading: reading!, mark, after };
+  const { deadlinePkt = null, deadlineAt = null } = due ?? {};
+  return { ...(number !== null && { itemNumber: number }), ask: quote, defaultAction, hasDefault, reversible, deadlinePkt, deadlineAt, reading: reading!, mark, after };
 }
 
 /** What of an item the person acts by. A plan words the rest anew each time that it reads the same. */
 const substanceOf = ({ reading }: Pick<NeedsOperatorItem, 'reading'>): string => {
-  const { kind, number, quote, open, answers, default: agent, brings, missing } = reading!;
-  return JSON.stringify([kind, number, quote, open, answers, agent, brings, missing]);
+  const { kind, number, sharesNumber, nth, quote, open, answers, default: agent, brings, missing } = reading!;
+  return JSON.stringify([kind, number, sharesNumber, nth, quote, open, answers, agent, brings, missing]);
 };
 
 /** Whether a reading says no more of an item than the card does without it. */
 const saysNoMore = ({ ask, reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
-  const { kind, number, answers, brings, missing } = reading!;
-  return kind === 'ask' && number === (item.itemNumber ?? null) && !answers.length && !brings.length && !missing && loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
+  const { kind, number, sharesNumber, nth, answers, brings, missing } = reading!;
+  // An answer to one of two that are called the same has to say which.
+  return kind === 'ask' && number === (item.itemNumber ?? null) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
+    loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
 };
+
+/**
+ * What was read of a card, for what is filed for it now. It stays while the message says all of that. After that it goes, unless the
+ * card would close without it: all else there has an answer, and nobody has answered what only the plan found.
+ */
+export function keptReading(card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata' | 'body'>, { items, body }: Pick<InboxCard, 'items' | 'body'>): LaidReading | undefined {
+  const laid = laidOn(card);
+  if (!laid || card.body === body || [...Object.values(laid.items), ...laid.more.map(({ item }) => item)].every(whatSays(body))) return laid;
+  const { items: answered } = extractDecisionProgress(card);
+  const { items: without } = extractDecisionProgress({ ...card, items, metadata: { ...card.metadata, askReading: undefined } }, card.items);
+  const isOpen = laid.more.some((_, at) => !answered[card.items.length + at]);
+  return isOpen && items.length > 0 && items.every((_, index) => without[index]) ? laid : undefined;
+}
 
 /**
  * What a card shows of a new reading, and that reading by the places of the items that the card has with it. An item that has an
@@ -59,11 +76,12 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const { items: own } = card;
   const all = allItems(card);
   const before = laidOn(card);
-  const answered = extractDecisionProgress(card).items;
+  const { items: answered, revisions } = extractDecisionProgress(card);
   // A card without items asks what its summary says.
-  const asks = all.length ? all : asksOf(card);
-  const marks = marksOf(asks);
-  const guesses = reading.marks ?? marksOf(asksOf(card));
+  const rules = asksOf(card);
+  const asks = all.length ? all : rules;
+  const [marks, ruleMarks] = [asks, rules].map(marksOf);
+  const guesses = reading.marks ?? ruleMarks;
   const foundMarks = reading.items.map(foundMark);
   const says = whatSays(card.body);
   const isHere = (place: number) => reading.askedIn[place] === card.askMessageId && says({ reading: reading.items[place].reading });
@@ -80,42 +98,49 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
     if (place !== undefined) homes.set(place, index);
   });
   const placeOf = (index: number) => [...homes].find(([, home]) => home === index)?.[0];
+  /** The ask of the rules by which this is due. Of several parts it is the ones that have a time, or all where none has. */
+  const dueBy = (place: number) => asks.filter(({ deadlineAt }, index) => {
+    const timed = meant[index].filter((one) => reading.items[one].deadlineAt);
+    return deadlineAt && (timed.length ? timed : meant[index]).includes(place);
+  }).sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
 
-  /** What an item gets that it did not have, or null where it stays as it was. */
-  const news = (index: number, had: Pick<NeedsOperatorItem, 'reading'> | undefined): NeedsOperatorItem | null => {
+  /** The place of what an item gets that it did not have. Without one it stays as it was. */
+  const news = (index: number, had: Pick<NeedsOperatorItem, 'reading'> | undefined): number | undefined => {
     const place = placeOf(index);
-    if (place === undefined || answered[index] || !isHere(place) || isAccess(place) || asksForPassword([asks[index]])) return null;
+    if (place === undefined || answered[index] || !isHere(place) || isAccess(place) || asksForPassword([asks[index]])) return undefined;
     const read = reading.items[place];
-    return (meant[index].length < 2 && saysNoMore(read, asks[index])) || (had && substanceOf(had) === substanceOf(read)) ? null : read;
+    return (meant[index].length < 2 && saysNoMore(read, asks[index])) || (had && substanceOf(had) === substanceOf(read)) ? undefined : place;
   };
   const items: LaidReading['items'] = {};
   own.forEach((_, index) => {
     const had = before?.items[index]?.itemHash === marks[index] ? before.items[index] : undefined;
-    const read = news(index, had);
-    const laid = read ? { itemHash: marks[index], words: wordsOf(read), reading: read.reading! } : had;
+    const place = news(index, had);
+    const laid = place === undefined ? had : { itemHash: marks[index], words: wordsOf(reading.items[place]), reading: reading.items[place].reading! };
     if (laid) items[index] = laid;
   });
   const more = (before?.more ?? []).flatMap((had, at): LaidReading['more'] => {
     const index = own.length + at;
-    const read = news(index, had.item);
-    if (read) return [{ item: foundItem(read, had.item.after, had.item.mark), words: wordsOf(read) }];
-    // It never was an ask, or another item says it by now.
+    const place = news(index, had.item);
+    if (place !== undefined) return [{ item: foundItem(reading.items[place], had.item.after, had.item.mark, dueBy(place)), words: wordsOf(reading.items[place]) }];
+    // It never was an ask, or another item says it by now. What the person did something with stays.
     const isOver = reading.gone.some(({ rule, settledBy }) => guesses[rule] === marks[index] && !settledBy) || (meant[index].length > 0 && placeOf(index) === undefined);
-    return isOver && !answered[index] ? [] : [had];
+    return isOver && !answered[index] && !revisions[index] ? [] : [had];
   });
 
   const others = reading.items.flatMap((_, place) => (homes.has(place) || !isHere(place) ? [] : [place]));
-  // With one item the card asks for the same as before, so what the person wrote about it counts for that.
-  const isWhole = !all.length && others.length === 1 && meant[0].includes(others[0]);
+  // With one item the card asks for the same as it does without, so what the person wrote about it counts for that. This can also be
+  // what is left once a reading took back the parts that an earlier one found in it.
+  const isWhole = !own.length && !more.length && others.length === 1 && Boolean(reading.ofRules[guesses.indexOf(ruleMarks[0])]?.includes(others[0]));
   // Where a card has no items, the page shows these in place of its message, so none may be missing.
-  const isShown = all.length > 0 || !(others.some(isAccess) || asksForPassword(asks) || (isWhole ? saysNoMore(reading.items[others[0]], asks[0]) : isTouched));
+  const isShown = isWhole ? !(isAccess(others[0]) || asksForPassword(rules) || saysNoMore(reading.items[others[0]], rules[0]))
+    : all.length > 0 || !(others.some(isAccess) || asksForPassword(rules) || isTouched);
   for (const place of isShown ? others.filter((one) => !isAccess(one)) : []) {
     const { [place]: read } = reading.items;
     const part = all.length ? meant.findIndex((places) => places.includes(place)) : -1;
     // An item in the words of the rules, or with an answer, says all that was read of it.
     if (part >= 0 && part < own.length && (!items[part] || answered[part])) continue;
     const above = [...homes].filter(([other, home]) => other < place && home < own.length).map(([, home]) => home);
-    more.push({ item: foundItem(read, part < 0 ? Math.max(-1, ...above) : asks[part].after ?? part, isWhole ? marks[0] : foundMarks[place]), words: wordsOf(read) });
+    more.push({ item: foundItem(read, part < 0 ? Math.max(-1, ...above) : asks[part].after ?? part, isWhole ? ruleMarks[0] : foundMarks[place], dueBy(place)), words: wordsOf(read) });
   }
 
   const { title } = reading;
@@ -124,12 +149,12 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const id = createHash('sha1').update(JSON.stringify([title, items, more])).digest('hex').slice(0, 16);
   const isAny = title !== '' || more.length > 0 || Object.keys(items).length > 0;
   const askReading = isSame ? before : isAny ? { askMessageId: card.askMessageId ?? null, id, title, by, at, items, more } : undefined;
-  return { askReading, reading: byItems(allItems({ ...card, metadata: { askReading } }), reading, guesses, foundMarks) };
+  const shown = allItems({ ...card, metadata: { askReading } });
+  return { askReading, reading: byItems(shown.length ? shown : rules, reading, guesses, foundMarks) };
 }
 
 /** A reading by the places of these items, in place of the asks that went with the question. */
 function byItems(items: readonly NeedsOperatorItem[], reading: ReadAsk, guesses: readonly string[], foundMarks: readonly string[]): ReadAsk {
-  if (!items.length) return reading;
   const marks = marksOf(items);
   // A part that has an item of its own is none of the item that it was a part of.
   const isOwn = (place: number, but: number) => items.some(({ mark, after }, index) => index !== but && after !== undefined && mark === foundMarks[place]);

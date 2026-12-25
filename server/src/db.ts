@@ -28,7 +28,8 @@ import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
-import { allItems, keptReading } from './asks/laid.js';
+import { allItems } from './asks/laid.js';
+import { keptReading } from './asks/on-card.js';
 import { AskReadings } from './asks/readings.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
@@ -57,7 +58,7 @@ import type {
 } from './types.js';
 
 /** Where the data of a card says when it came back from Later. */
-const BACK_AT = 'backFromLaterAt';
+export const BACK_AT = 'backFromLaterAt';
 
 function normalizeContact(value: unknown): string {
   return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ') : '';
@@ -1982,7 +1983,7 @@ export class Store {
       const isSameText = sameAskMessageEarly && Boolean(input.askMessageId) && existing.body === input.body;
       // The answers that this one brings for what only a plan found go by the same reading.
       const { askReading: _, ...facts } = input.metadata;
-      const askReading = sameAskMessageEarly ? keptReading(existing, input.body) : undefined;
+      const askReading = sameAskMessageEarly ? keptReading(existing, input) : undefined;
       input = { ...input, metadata: { ...facts, ...(askReading && { askReading }) } };
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));

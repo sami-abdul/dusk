@@ -1208,8 +1208,8 @@ export async function createApp(opts?: {
       checkAllItems?: boolean;
       rejectAppendedItems?: boolean;
       confirmSent?: boolean;
-      /** The items whose answer goes by what a plan read of them. The message still has to say that. */
-      read?: NeedsOperatorItem[];
+      /** The places of the items whose answer goes by what a plan read of them. The message still has to say that. */
+      read?: number[];
     }
   ): Promise<boolean> {
     if (!card.threadId || !card.askMessageId || card.sourceRef !== `t3:${card.threadId}`) {
@@ -1300,11 +1300,11 @@ export async function createApp(opts?: {
     const liveItems = live.ask.block?.items ?? [];
     const { bodyText } = live.ask;
     const says = whatSays(bodyText);
-    const gone = bodyText === card.body ? undefined : opts.read?.find((item) => !says(item));
-    if (gone) {
-      const index = allItems(card).indexOf(gone);
+    const asked = allItems(card);
+    const gone = bodyText === card.body ? undefined : opts.read?.find((index) => !says(asked[index]));
+    if (gone !== undefined) {
       reply.code(409).send({
-        error: `Question ${shownNumber(gone, index) ?? index + 1} changed meanwhile. Look at it again before you send.`,
+        error: `Question ${shownNumber(asked[gone], gone) ?? gone + 1} changed meanwhile. Look at it again before you send.`,
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -3547,7 +3547,7 @@ export async function createApp(opts?: {
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = hashesOf(all);
-      const read = body.decisions.filter(({ index, choice }) => choice === 'offered' || index >= card.items.length).flatMap(({ index }) => all[index] ?? []);
+      const read = body.decisions.flatMap(({ index, choice }) => ((choice === 'offered' || index >= card.items.length) && all[index] ? [index] : []));
       const isReadAnew = (now: InboxCard | null) => read.length > 0 && (!now || laidOn(now)?.id !== laidOn(card)?.id);
       const defaultsTaken = body.decisions
         .filter(({ choice, awaitOperator, expectedDefaultAction }) => choice === 'default' || (awaitOperator && expectedDefaultAction))

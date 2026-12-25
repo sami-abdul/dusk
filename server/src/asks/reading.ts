@@ -4,7 +4,7 @@ import {
   type Priority,
 } from '@dusk/shared/types';
 import { ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
-import { itemPrefix, sentWords } from '@dusk/shared/decisions';
+import { hashDecisionItem, itemPrefix, sentWords } from '@dusk/shared/decisions';
 import { asksForPassword } from '../answers/question.js';
 import { extractDeadlineLabel } from '../collectors/deadlines.js';
 import { personToday } from '../person-time.js';
@@ -81,6 +81,20 @@ const PLAIN = new Map<string, { label: string; says: string; all?: true }>([
 export function readAnswer(answer: PlanAnswer, question: AskQuestion, rules: readonly NeedsOperatorItem[] = []): Reading {
   const items = answer.items.filter(({ kind }) => kind !== 'aside').length;
   return items > MOST.items ? { wrong: 'It found more than eight things to do.' } : new Reader(question, rules).read(answer);
+}
+
+/**
+ * The same for the `parts` that an earlier reading found in the only ask of a card, which is `own`. Where this reading takes all of them
+ * back, that ask is judged by itself: the agent can say there that it needs the person, and no plan takes that back.
+ */
+export function readParts(answer: PlanAnswer, question: AskQuestion, parts: readonly NeedsOperatorItem[], own: NeedsOperatorItem): Reading {
+  const reading = readAnswer(answer, question, parts);
+  if ('wrong' in reading || reading.gone.length < parts.length || reading.gone.some(({ settledBy }) => settledBy)) return reading;
+  const whole = readAnswer({ ...answer, guesses: [{ guess: 1, is: 'no ask', line: 0 }] }, question, [own]) as ReadAsk;
+  return {
+    ...whole, marks: [own, ...parts].map((one) => hashDecisionItem(one)), ofRules: [...whole.ofRules, ...reading.ofRules],
+    gone: [...whole.gone, ...reading.gone.map((one) => ({ ...one, rule: one.rule + 1 }))],
+  };
 }
 
 /** An item that belongs on a card. */

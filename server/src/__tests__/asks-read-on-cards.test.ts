@@ -382,3 +382,13 @@ it('sends no answer that was read before when the plan has read the message anew
   expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toBe('sent');
   expect(d.sent()).toEqual(['[Re: Which colour, red or blue?]\n\n1. blue']);
 });
+
+it('says which question changed when the agent gave it no number', { timeout: 60_000 }, async () => {
+  const d = await shop('this computer');
+  d.says((say) => [item(say(ASK), { guesses: [1], ask: 'Merge it?', answers: [{ says: 'yes', effect: 'here' }] })]);
+  await vi.waitFor(async () => expect((await d.card()).askReading).toBeDefined());
+  const now = new Date().toISOString();
+  d.holds({ ...ASKS, text: NEEDS('Merge both branches?'), createdAt: now, updatedAt: now });
+  expect(await d.decide({ index: 0, choice: 'offered', offered: 0 })).toBe('409: Question 1 changed meanwhile. Look at it again before you send.');
+  expect(d.sent()).toEqual([]);
+});

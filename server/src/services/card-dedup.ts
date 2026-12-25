@@ -1,10 +1,11 @@
 import type { Store } from '../db.js';
 import type { CardStateSnapshot, InboxCard } from '../types.js';
 import { allItems } from '../asks/laid.js';
+import { asksOf } from '../asks/outcome.js';
 import { asksInPassing } from '../collectors/reports.js';
 import { classifyDefaultAction, tellUnread } from '../collectors/t3.js';
 import { keeping, withoutLongBlanks } from '../long-texts.js';
-import { extractDecisionProgress } from './decisions.js';
+import { extractDecisionProgress, hashDecisionItem } from './decisions.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
 type Reason = NonNullable<InboxCard['resolutionReason']>;
@@ -21,10 +22,15 @@ export function trackedPullRequests(raw: unknown): PullRequestState[] {
   });
 }
 
-/** What a card asks, also what only a plan found. One without a list of items asks what its summary says, unless a plan found several. */
+/**
+ * What a card asks, also what only a plan found. One without a list of items asks what its summary says, and where a plan found just that
+ * it says so in those words, like a card of the same ask that nobody has read.
+ */
 export function asks(card: Candidate): string[] {
   const items = allItems(card);
-  return card.items.length || items.length > 1 ? items.map((item) => item.ask) : [card.summary];
+  if (!items.length) return [card.summary];
+  const own = card.items.length ? null : hashDecisionItem(asksOf(card)[0]);
+  return items.map(({ ask, mark }) => (own && mark === own ? card.summary : ask));
 }
 
 const PR_DEADLINE_TZ = '(?:pkt|utc|gmt|est|edt|pst|pdt|cst|cdt|bst|ist|cet|cest)';

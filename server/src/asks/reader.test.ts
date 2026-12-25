@@ -1,4 +1,4 @@
-import { ASK_READ_WAIT_MS, hashDecisionItem, type AskRead, type StoredAnsweredDecisionsState } from '@dusk/shared';
+import { ASK_READ_WAIT_MS, hashDecisionItem, itemPrefix, type AskRead, type StoredAnsweredDecisionsState } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isNonBlockingUndatedCard } from '@dusk/shared/when-needed';
 import { askPlan, conversation, item, when, type At, type Said } from '../__tests__/fixtures/asks.js';
@@ -653,6 +653,15 @@ describe('what the page shows of it', () => {
   const PAGE = (at: At, more: object = {}) => item(at('Can you look'), { guesses: [2], ask: 'Can you look at it?', answers: answers('yes'), ...more });
   const shown = (box: Inbox, card: InboxCard) => withReading(box.now(card));
   const asks = (box: Inbox, card: InboxCard) => shown(box, card).items.map(({ ask }) => ask);
+  /** What the person does with a question on its page: they answer it, or put it off without a day. */
+  const does = (box: Inbox, card: InboxCard, { index, text }: { index: number; text?: string }) => {
+    const { metadata, askMessageId } = box.now(card);
+    const { items = {}, revisions = {}, held } = progress(box.now(card)) ?? {};
+    const at = new Date().toISOString();
+    const itemHash = itemsOf(box.now(card))[index].mark;
+    box.store.updateCardMetadata(card.id, { ...metadata, answeredDecisions: { askMessageId, revisions: { ...revisions, [index]: at },
+      ...(text ? { items: { ...items, [index]: { choice: 'override', text, answeredAt: at, itemHash, itemNumber: index + 1 } }, held } : { items, held: { ...held, [index]: at } }) } });
+  };
   /** The agent writes on, and the plan reads it all again. */
   const readsAgain = async (box: Inbox, body: string, reading: Parameters<Inbox['says']>[0]) => {
     box.thread('shop', [body, 'I look at the prices meanwhile.']);
@@ -746,6 +755,59 @@ describe('what the page shows of it', () => {
     expect(progress(box.now(card))?.items[0]).toMatchObject({ text: 'Green.' });
   });
 
+  it('names a question by its words once another has its number', async () => {
+    const box = inbox();
+    const twice = { body: `${ASK}\n\nAnd for the shop:\n1. Which size does the sign get?`, items: [{ ...TWO[0], itemNumber: 1 }, { ...TWO[1], itemNumber: 2 }] };
+    const colour = (at: At) => item(at('Which colour'), { guesses: [1], ask: TWO[0].ask });
+    const sign = (at: At) => item(at('Which size'), { ask: 'Which size gets the sign?' });
+    const card = await shop(box, [], twice);
+    const prefixes = () => shown(box, card).items.map((one, index) => itemPrefix(one, index, true));
+    await box.says((at) => [colour(at), PAGE(at)]);
+    expect(prefixes()).toEqual(['1. ', '2. ']);
+    await readsAgain(box, twice.body, (at) => [colour(at), PAGE(at), sign(at)]);
+    expect(prefixes()).toEqual([`1, “${TWO[0].ask}”: `, '2. ', '1, “Which size does the sign get?”: ']);
+  });
+
+  describe('beside what the person did', () => {
+    const LETTERS = 'Shall I use the big letters for it?';
+    const letters = (at: At) => item(at('Shall I use'), { ask: 'Does the menu get big letters?', answers: answers('yes') });
+    const NO_LETTERS = (at: At) => ({ guesses: [{ guess: 3, is: 'no ask' as const, line: 0 }], items: [COLOURS(at), PAGE(at)] });
+    /** A card with one question more than the rules found, once the person did this with it. */
+    const after = async (...did: Parameters<typeof does>[2][]) => {
+      const box = inbox();
+      const card = await shop(box, [], { body: `${ASK}\n${LETTERS}` });
+      await box.says((at) => [COLOURS(at), PAGE(at), letters(at)]);
+      for (const one of did) does(box, card, one);
+      return { box, card };
+    };
+
+    it('stays in place of closing its card, until a plan reads the new words of the agent', async () => {
+      for (const isAll of [false, true]) {
+        const { box, card } = await after({ index: 0, text: 'Green.' }, { index: 1, text: 'It is fine.' }, ...(isAll ? [{ index: 2, text: 'Yes.' }] : []));
+        const body = `${ASK}\nShall I take large letters for it?`;
+        for (let pass = 0; pass < 2; pass += 1) box.file({ body });
+        expect([box.now(card).status, box.now(card).resolutionNote]).toEqual(isAll ? ['done', 'all_decisions_answered'] : ['open', null]);
+        if (isAll) continue;
+        expect(asks(box, card)[2]).toBe('Does the menu get big letters?');
+        await readsAgain(box, body, NO_LETTERS);
+        expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'all_decisions_answered' });
+        // Who opens it again wants to see it.
+        box.store.updateCardStatus(card.id, 'open');
+        box.store.movedByHand([card.id]);
+        box.thread('shop', [body, 'The prices are in.']);
+        await box.look();
+        await box.says(NO_LETTERS);
+        expect(box.now(card).status).toBe('open');
+      }
+    });
+
+    it('stays when they put it off, whatever a plan calls it', async () => {
+      const { box, card } = await after({ index: 2 });
+      await readsAgain(box, `${ASK}\n${LETTERS}`, NO_LETTERS);
+      expect([box.now(card).status, asks(box, card).length]).toEqual(['open', 3]);
+    });
+  });
+
   it('has nothing of an ask in a later message, which gets a card of its own', async () => {
     const box = inbox();
     const card = await shop(box, ['May I order the paper for it?']);
@@ -782,6 +844,57 @@ describe('what the page shows of it', () => {
       expect([itemsOf(box.now(card))[0].mark, box.now(card).items]).toEqual([mark, []]);
       await readsAgain(box, PRINT.body, (at) => [print(at), size(at)]);
       expect(asks(box, card)).toEqual(['Print the menu?', 'Which size gets it?']);
+    });
+
+    it('is not taken back where the agent says that it needs the person, as a whole or part by part', async () => {
+      const none = (...guesses: number[]) => () => ({ guesses: guesses.map((guess) => ({ guess, is: 'no ask' as const, line: 0 })) });
+      for (const [body, status] of [[`${PRINT.body}\n\nNEEDS YOU`, 'open'], [PRINT.body, 'done']] as const) {
+        for (const parts of [[print], [print, size]]) {
+          const box = inbox();
+          const card = await shop(box, [], { ...PRINT, body });
+          await box.says((at) => parts.map((part) => part(at)));
+          expect(asks(box, card)).toHaveLength(parts.length);
+          await readsAgain(box, body, none(...parts.map((_, index) => index + 1)));
+          expect(box.now(card).status).toBe(status);
+          // The card asks what it did before a plan found parts in that.
+          if (status === 'open' && parts.length > 1) expect([asks(box, card), itemsOf(box.now(card))]).toMatchObject([[], [{ ask: PRINT.summary }]]);
+        }
+      }
+    });
+
+    it('is due when the rules say so, also as a part, and is settled by the words of the person alone then', async () => {
+      const DUE = '2026-12-25T13:00:00.000Z';
+      const due = { ...PRINT, body: 'The page is up. Shall I print the menu by 18:00? Which size do you want?', summary: 'Shall I print the menu by 18:00?', dueAt: DUE, defaultDeadlinePkt: '18:00' };
+      const box = inbox();
+      const card = await shop(box, [], due);
+      await box.says((at) => [print(at), size(at)]);
+      expect(shown(box, card).items.map(({ deadlineAt, deadlinePkt }) => [deadlineAt, deadlinePkt])).toEqual([[DUE, '18:00'], [null, null]]);
+      does(box, card, { index: 1, text: 'A4.' });
+      expect(box.now(card)).toMatchObject({ dueAt: DUE, defaultDeadlinePkt: '18:00' });
+
+      box.thread('shop', [due.body, 'All of that is done.']);
+      await box.look();
+      await box.says((at) => ({ guesses: [settled(1, at('All of that')), settled(2, at('All of that'))] }));
+      expect(box.now(card)).toMatchObject({ status: 'open', dueAt: DUE });
+      box.thread('shop', [due.body, 'All of that is done.', ['person', 'Thanks, print it.']]);
+      await box.look();
+      await box.says((at) => ({ guesses: [settled(1, at('Thanks'))] }));
+      expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'Thanks, print it.' });
+    });
+
+    it('is over with its pull request only when that is all it asks', async () => {
+      const PULL = 'Please merge PR #41.';
+      const metadata = { pullRequests: [{ repository: 'made-up/shop', number: 41, state: 'MERGED' }] };
+      for (const isMore of [true, false]) {
+        const box = inbox();
+        const body = `The menu is ready. Shall I print it too?\n\n${PULL}`;
+        const card = await shop(box, [['person', 'I looked at the pull request.']], { kind: 'pr_review', items: [], summary: PULL, body, metadata });
+        await box.says((at) => (isMore ? { guesses: [settled(1, at('I looked'))], items: [item(at('Shall I print'), { ask: 'Print the menu?', answers: answers('yes') })] }
+          : [item(at('Please merge'), { guesses: [1], ask: 'Merge it?', answers: answers('yes') })]));
+        expect(asks(box, card)).toEqual([isMore ? 'Print the menu?' : 'Merge it?']);
+        reconcileCards(box.store);
+        expect(box.now(card)).toMatchObject(isMore ? { status: 'open' } : { status: 'done', resolutionReason: 'pr_merged' });
+      }
     });
 
     it('stays one ask when the person wrote about it before', async () => {
@@ -843,11 +956,15 @@ describe('what the page shows of it', () => {
     const since = box.asks.waitsSince(card);
     expect(Date.now() - Date.parse(since!)).toBeLessThan(1000);
     expect(box.asks.waitsSince(card)).toBe(since);
-    // One that lay there when the server started had its buttons already, and a sign-in runs out.
+    // One that lay there when the server started had its buttons already, and so had one that the person had put off. A sign-in runs out.
+    const isLater = box.file({ threadId: 'later' });
+    box.store.updateCardStatus(isLater.id, 'snoozed', { snoozedUntil: '2026-12-24T14:30:00.000Z' });
     const again = new AskReader(box.deps);
     open.push(again);
     const signIn = box.file({ threadId: 'till', kind: 'auth_grant' });
-    expect([again.waitsSince(card), again.waitsSince(signIn)]).toEqual([undefined, undefined]);
+    const back = box.file({ threadId: 'later' });
+    expect(back.status).toBe('open');
+    expect([card, signIn, back].map((one) => again.waitsSince(one))).toEqual([undefined, undefined, undefined]);
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ASK_READ_WAIT_MS);
     expect(box.asks.waitsSince(card)).toBeUndefined();
     vi.restoreAllMocks();

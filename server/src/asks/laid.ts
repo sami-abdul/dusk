@@ -57,9 +57,3 @@ export function whatSays(message: string): (item: Pick<NeedsOperatorItem, 'readi
     return agentsWords(item).every((words) => said!.includes(loose(words.replace(/\.{3}$/, '')).text));
   };
 }
-
-/** What was read of a card, for as long as its message says all of that. */
-export function keptReading(card: Pick<InboxCard, 'askMessageId' | 'metadata' | 'body'>, body: string): LaidReading | undefined {
-  const laid = laidOn(card);
-  return laid && (card.body === body || [...Object.values(laid.items), ...laid.more.map(({ item }) => item)].every(whatSays(body))) ? laid : undefined;
-}

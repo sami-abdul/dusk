@@ -10,9 +10,9 @@ import { loose, plainWords } from './words.js';
 export interface CardOutcome {
   /**
    * Nothing of it waits any more. `by` are the last words that settled something of it. Without any the agent asked again, and a
-   * newer card of its thread has that, or else it never asked for anything.
+   * newer card of its thread has that, or all that is left has an answer, or else it never asked for anything.
    */
-  closes: { by: SettlingWords | null; isAskedAgain: boolean } | null;
+  closes: { by: SettlingWords | null; isAskedAgain: boolean; isAnswered: boolean } | null;
   /** Items that later words settled, by their index, while others still wait. */
   folds: { index: number; by: SettlingWords }[];
   /** When each item is needed that no words settled, by its index. */
@@ -86,7 +86,10 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
   const words = over.flatMap(({ settledBy }) => settledBy ?? []).sort((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? ''));
   // A run that failed is news also when it asks for nothing.
   const mayClose = !isKept && (card.kind !== 'failed_run' || words.length === over.length);
-  const closes = mayClose && over.length + again.length > 0 && !waits.length && !others.length ? { by: words.at(-1) ?? null, isAskedAgain: again.length > 0 } : null;
+  // With an answer to all that is left, such as when the reading took back the last open item. Who opened that again wants to see it.
+  const isAnswered = !over.length && !again.length && !waits.length;
+  const closes = mayClose && !waits.length && !others.length && !(isAnswered && card.reopenedAt)
+    ? { by: words.at(-1) ?? null, isAskedAgain: again.length > 0, isAnswered } : null;
   const needed: CardOutcome['needed'] = {};
   for (const { index, mark } of hasItems ? asks : []) {
     const parts = partsOf(index);
