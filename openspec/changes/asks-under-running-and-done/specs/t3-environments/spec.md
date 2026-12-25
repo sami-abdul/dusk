@@ -1,9 +1,9 @@
 ## ADDED Requirements
 
 ### Requirement: Asks Under RUNNING Or DONE On A Linked Machine
-What a message under `RUNNING` or `DONE` asks SHALL make the same card for a thread of a linked machine as for one of this computer: the same points, priority, defaults and alerts. A linked thread SHALL have at most one such card beside its newest question, and the next message with a `Needs operator:` line SHALL replace it. It SHALL NOT close a question that the agent stopped for, nor be hidden by one. When the agent stops for something newer, both SHALL close as asked again later, with the same line in Recent activity as for this computer. Words a person types in T3 SHALL close a card under `RUNNING` or `DONE` only when they fit what it asks. What another card of the thread asks already SHALL have no card of its own. A message under `RUNNING` or `DONE` that holds a draft SHALL have a card with its text.
+What a message under `RUNNING` or `DONE` asks SHALL make the same card for a thread of a linked machine as for one of this computer: the same points, priority, defaults and alerts. A linked thread SHALL have at most one such card beside its newest question, and the next message with a `Needs operator:` line SHALL replace it. It SHALL NOT close a question that the agent stopped for, nor be hidden by one. When the agent stops for something newer, both SHALL close with the reason that the agent asked again on a newer card, with the same line in Recent activity as for this computer. Words a person types in T3 SHALL close a card under `RUNNING` or `DONE` only when they fit what it asks. What another card of the thread asks already SHALL have no card of its own. A message under `RUNNING` or `DONE` that holds a draft SHALL have a card with its text.
 
-On a linked thread a newer question that the agent stops for SHALL also take the place of a card in Later, of a failed run that asks nothing, and of a draft that the agent stopped for. That draft SHALL go on waiting under Drafts in Comms.
+On a linked thread a newer question that the agent stops for SHALL also take the place of a card in Later, of a failed run that asks nothing, and of a draft that the agent stopped for. That draft SHALL go on waiting under Drafts in Comms. A question that an earlier version left out SHALL stay away when the card of its message was answered, because the answer ended the ask there.
 
 #### Scenario: A report every hour on a linked machine
 - **WHEN** an agent on a linked machine writes the same four questions every hour in slightly other words
@@ -23,7 +23,7 @@ On a linked thread a newer question that the agent stops for SHALL also take the
 
 #### Scenario: Asked twice, and then something else
 - **WHEN** an agent on a linked machine stops for a question, ends a later run with `DONE` and the same question, and then stops for another one
-- **THEN** only the last question is open, and the first is closed as asked again later
+- **THEN** only the last question is open, and the first is closed because the agent asked again
 
 #### Scenario: A draft while the agent goes on
 - **WHEN** a question waits, and the agent on the linked machine closes with `RUNNING` and a draft to somebody

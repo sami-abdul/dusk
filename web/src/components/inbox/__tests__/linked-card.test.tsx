@@ -526,7 +526,7 @@ describe('the card of a paired machine', () => {
   });
 
   it('is not "Done" when another card took its place', () => {
-    for (const [note, says] of Object.entries({ superseded_duplicate: 'another card has the same', asked_again_later: 'asked again later' })) {
+    for (const [note, says] of Object.entries({ superseded_duplicate: 'another card has the same', asked_again_later: 'the agent asked again, on a newer card' })) {
       expect(markup(linkedCard({ status: 'done', resolutionNote: note }))).toContain('Status: Closed · ' + says);
     }
   });

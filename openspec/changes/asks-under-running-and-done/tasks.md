@@ -43,3 +43,5 @@
 - [x] 5.9 A read-only run on real threads: 65 open cards become 10, each the newest thing that its agent asks
 - [ ] 5.10 Scenes on two real T3 servers with this rule, both versions
 - [x] 5.11 Together with the reading of the person's words: what waits for another day stays, an answered point stays on the card until the agent has the answer, and lines with numbers reach a report
+- [x] 5.12 A question that an earlier version left out is asked, a day or an answer stays with its own question, and an open card stays beside an older one with the same words
+- [x] 5.13 What a plan read goes on: a card that it closed stays closed, and the day of a point stays from report to report

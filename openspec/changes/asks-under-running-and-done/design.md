@@ -30,7 +30,7 @@ Rejected: the limit with the newest first. The person would still face ten cards
 ### 2. A card goes on or closes
 All that a thread asks in passing has one fixed fingerprint, so every step that looks for the card finds the same one without comparing words. The points of the newest message are the points of the card. The card goes on, with its ID, first time, typed text and snooze, when the newer message still speaks of the same thing. A question that the agent stops for takes that card over when it asks one of its points again.
 
-Otherwise the older card closes and the newer question has a card of its own. The reason is "asked again later", at the time of the newer question. The card keeps its message and its points, so that whoever weighs the words of a thread later finds them. Recent activity has one line for each thread and each read, with Undo, and nothing rings. A newer message can show nothing, because the person dealt with all of it already. Then the older card closes with "the agent went on", and there is no line.
+Otherwise the older card closes and the newer question has a card of its own. The reason is "the agent asked again, on a newer card", at the time of the newer question. The card keeps its message and its points, so that whoever weighs the words of a thread later finds them. Recent activity has one line for each thread and each read, with Undo, and nothing rings. A newer message can show nothing, because the person dealt with all of it already. Then the older card closes with "the agent went on", and there is no line.
 
 "none" closes a report, because each report says all that is open. When it only answers a question back from the person, it closes nothing. A wish stays until a `DONE` of its own run leaves it out, because a schedule in the same thread ends with "none" every hour. A state word alone, without the line, says nothing about the points.
 
@@ -64,6 +64,10 @@ Decided once, when a report or a wish is first filed. A point is left out when a
 
 A card that the person closed on the card stays closed, with its answer, and the next report gets a new one. A card that its thread closed opens again when a report asks the same, and so does one that words typed in T3 closed, because those are only taken for an answer.
 
+A card that a plan closed, by the rules of `plan-reads-the-asks`, stays closed however often its message is read again, also when the note says that the agent asked again on a newer card. The next report that asks the same shows it again until the plan has read that one too. Rejected: keeping it away, because the plan has not read those words yet, and in doubt a point is shown.
+
+The day that a plan read for a point goes on with the point to the next report, until the plan has read that one. It does so only where the report says it in the same words on the same day, because "tomorrow" moves on, or where another message said it. A day that the person took back stays known as that. Rejected: leaving each report without a day until it is read, because a point for Thursday would then stand under today for some time after every report.
+
 ### 6. Alerts
 A card under `RUNNING` alerts only for a sign-in or a grant, whatever priority a rule gives it. A new sign-in on a card that was already there alerts as well. The alert names the sign-in, also when another point stands first, because the agent waits for nothing else. Rejected: the sign-in as the heading of the card, because an answer quotes that heading. A card under `DONE` never alerts. A `NEEDS YOU` that takes over a report's card alerts like any other.
 
@@ -78,6 +82,10 @@ Ordinary text after an empty line below the points is no question. It goes with 
 
 ### 8. A message that is read in other words than before
 The new parser words some old messages differently. A card is the same card when it shows the same message with the same text, so an answered one stays closed and an open one gets its list, without a second card.
+
+An earlier version can have left a question of the message out, and then nobody has seen it. A closed card is the end of its message only when it showed every question, by the words of each. Otherwise it is filed anew, and a point keeps its answer and its day where it is surely the same one. What the person dismissed stays away. Over the link a card with an answer stays closed too, because the answer ended the ask there. Rejected: the number of points as the sign, because one point can have become two that the person has read as one.
+
+Two messages of a thread can ask the same words. The older card is the card of the newer one only where nothing of its own message is left to show, so an open card does not go away beside an older one.
 
 ### 9. Words typed in T3
 With `answers-read-at-once` a plan reads for each open question of a thread what the words settle there. This section says which question they are for, and what holds while no plan can read them.
@@ -103,7 +111,7 @@ A report that asks something takes the question's place, because it says what is
 A draft goes out from its card, so the card has to show the text the agent means. A message with a draft therefore waits for a yes of its own under every state word. It is never folded into the card of a report, nor hidden behind another question. A newer text to the same person in the same place takes the older one's place. A `DONE` that asks for the yes again without the text leaves the question to the card that has the text. Rejected: the rules for reports and wishes, because the card would then keep the older text, and a yes would send that one.
 
 ### 14. "Nothing new"
-A need that begins with "nothing new", "nothing beyond" or "nothing for this" asks for nothing, and says that something from before still waits. So it makes no card and closes none, under any state word. "Nothing new from the printer, shall I call them?" is a question. "nothing else" and "nothing more" stay a plain none.
+A need that begins with "nothing new", "nothing beyond" or "nothing for this" asks for nothing, and says that something from before still waits. So it closes nothing under any state word, and makes no card under `RUNNING` and `DONE`. An agent that stops with it waits all the same, so it is a question of its own while nothing from before it waits, and the next one takes its place. Rejected: no card in that case either, because the agent would stand still and nothing would say so. "Nothing new from the printer, shall I call them?" is a question. "nothing else" and "nothing more" stay a plain none under `RUNNING` and `DONE`.
 
 ### 15. The update from the limit of ten
 When the server first starts with this version, it opens of each thread the newest question that the limit had put away, unless the thread has asked something since. The others count as asked again, at the time of the question after them. The first read then weighs what opened like any other question, so one that was answered in T3 closes with that, and what opened takes the place of the older ones that were open until then. No alert tells of it. Recent activity has a line only for those that a person could see until now.

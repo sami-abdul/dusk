@@ -132,6 +132,31 @@ describe.each([...SIDES, ['on this computer in the quick reading', () => onThisC
       }
       await changesNothing();
     });
+
+    it('is "nothing new" itself while nothing from before that waits, and never under a word that waits for nobody', async () => {
+      const NEWS = ['Nothing new from you yet, both posts are ready.', 'Nothing new for this step'];
+      for (const state of ['RUNNING', 'DONE']) await agent(state, [NEWS[0]]);
+      expect(all()).toEqual([]);
+      for (const words of [...NEWS, DAY]) {
+        await stops(words);
+        expect(asks()).toEqual([[words]]);
+        await changesNothing();
+      }
+      await stops(NEWS[0]);
+      expect(asks()).toEqual([[DAY]]);
+      // Nothing waits any more once the question has its answer, and the agent has stopped all the same.
+      await types('Tuesday.');
+      await stops(NEWS[1]);
+      expect(asks()).toEqual([[NEWS[1]]]);
+      await changesNothing();
+    });
+
+    it('is not "nothing new" beside the card of a report that waits', async () => {
+      await reports([LIST]);
+      await stops('Nothing new from you, the price list still waits.');
+      expect(asks()).toEqual([[LIST]]);
+      await changesNothing();
+    });
   });
 
 describe.each(SIDES)('a card that the person opened again, %s', { timeout: 60_000 }, (_where, make) => {

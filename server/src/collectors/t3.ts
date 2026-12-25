@@ -5506,6 +5506,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const isReport = (ask: EvaluatedThreadAsk): boolean => isPassing(ask) && ask.state === 'RUNNING';
   /** A run that failed, and a report on it that asks nothing. */
   const isFailureOnly = (ask: EvaluatedThreadAsk): boolean => ask.state === 'FAILED' && (!ask.items.length || ask.block?.leavesOpen === true);
+  /** An agent that stops, and says only that there is nothing new. */
+  const isNothingNew = (ask: EvaluatedThreadAsk): boolean => ask.state === 'NEEDS YOU' && ask.block?.leavesOpen === true;
   /**
    * Whether the agent can say by itself that this is dealt with. What it asked in passing can hold a sign-in among
    * other questions, which nobody answered with that.
@@ -6582,8 +6584,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (!asked) continue;
 
     const others = [...apart(), ...openAsks].filter((ask) => stoodBefore(ask, asked) && (isPassing(asked) || ask.dedupKey !== asked.dedupKey));
-    // "Nothing new" is a question of its own only while nothing from before it waits.
-    if (asked.state === 'NEEDS YOU' && parsed?.leavesOpen && others.some((ask) => !isFailureOnly(ask))) {
+    // "Nothing new" is a question of its own only while nothing from before it waits. The next one takes its place.
+    if (isNothingNew(asked) && others.some((ask) => !isFailureOnly(ask) && !isNothingNew(ask))) {
       for (const known of [timelineAskByIdx, saidByIdx, askedByIdx]) known.delete(i);
       continue;
     }
