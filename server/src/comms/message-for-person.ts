@@ -129,7 +129,10 @@ export function findCommsForMessage(
     return person.conversations.some((conv) => conv.kind === 'chat' && !conv.archived && scope.contactEmailOf!(conv.itemId) === email);
   };
 
-  const search = (candidates: readonly CommsPerson[], groupId: string | null): MatchedCommsChat | 'ambiguous' | null => {
+  const search = (
+    candidates: readonly CommsPerson[],
+    groupId: string | null
+  ): MatchedCommsChat | 'ambiguous' | 'no_channel' | null => {
     if (candidates.length === 0) return null;
     const tiers: Array<(person: CommsPerson) => boolean> = [];
     if (wantedEmail) {
@@ -149,8 +152,8 @@ export function findCommsForMessage(
       const found = candidates.filter(matches);
       if (found.length === 0) continue;
       if (found.length === 1) {
-        const conversation = newestChat(found[0], via, groupId);
-        return conversation ? { commsId: conversation.itemId, person: found[0], conversation } : null;
+        const conversation = newestChat(found[0], via, groupId) ?? (groupId ? newestChat(found[0], via, null) : null);
+        return conversation ? { commsId: conversation.itemId, person: found[0], conversation } : 'no_channel';
       }
       // Multiple people share this name: only resolve if `via` narrows them to a single person with a live chat on that channel.
       if (via?.trim()) {
@@ -169,7 +172,7 @@ export function findCommsForMessage(
   if (scope.groupId) {
     const inGroup = people.filter((person) => hasLiveChat(person, scope.groupId));
     const hit = search(inGroup, scope.groupId);
-    if (hit === 'ambiguous') return null;
+    if (hit === 'ambiguous' || hit === 'no_channel') return null;
     if (hit) return hit;
   }
 
@@ -177,7 +180,7 @@ export function findCommsForMessage(
     (person) => (!scope.workspace || person.workspace === scope.workspace) && hasLiveChat(person, null)
   );
   const hit = search(inWorkspace, null);
-  return hit === 'ambiguous' ? null : hit;
+  return hit === 'ambiguous' || hit === 'no_channel' ? null : hit;
 }
 
 /** Whether a draft's contact is compatible with a brought message's `to` recipient. */

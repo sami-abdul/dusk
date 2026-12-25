@@ -3516,34 +3516,112 @@ export async function createApp(opts?: {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
 
-      // Resolve any shared Comms drafts for "I sent it" offered answers so Card and Comms never confirm the same draft twice.
+      // Resolve any shared Comms drafts for "I sent it" offered answers so Card and Comms never confirm the same draft twice,
+      // and an item whose Comms draft was already approved settles cleanly without resending or getting stuck on 409.
       const sentBroughtDrafts: CommsItem[] = [];
       const seenSentDraftIds = new Set<string>();
+      const alreadyApprovedIndices = new Set<number>();
       const threadDraftsForCard = card.threadId ? store.threadDrafts(card.threadId) : [];
+      const normSentText = (value: string) => value.replace(/\r\n?/g, '\n').trim().replace(/\s+/g, ' ');
       for (const decision of body.decisions) {
         if (decision.choice !== 'offered' || typeof decision.offered !== 'number') continue;
         const cardItem = card.items[decision.index];
         if (!cardItem?.reading?.answers[decision.offered]?.sent) continue;
-        for (const brought of cardItem.reading.brings) {
-          if (brought.what !== 'message') continue;
+        const messageBrings = cardItem.reading.brings.filter((b) => b.what === 'message');
+        const itemDrafts: CommsItem[] = [];
+        for (const brought of messageBrings) {
           const draft =
             (brought.draftId ? store.getCommsById(brought.draftId) : null) ??
             findDraftForMessage(card, brought, threadDraftsForCard);
-          if (draft && draft.direction === 'outbound_draft' && !seenSentDraftIds.has(draft.id)) {
-            seenSentDraftIds.add(draft.id);
-            sentBroughtDrafts.push(draft);
+          if (draft && draft.direction === 'outbound_draft') {
+            itemDrafts.push(draft);
+            if (!seenSentDraftIds.has(draft.id)) {
+              seenSentDraftIds.add(draft.id);
+              sentBroughtDrafts.push(draft);
+            }
           }
         }
-      }
-      if (!arrived && sentBroughtDrafts.length > 0) {
-        if (sentBroughtDrafts.some((draft) => draft.state === 'approved')) {
-          return reply.code(409).send({
-            error: 'This draft is already confirmed. Nothing was sent to T3.',
-            dispatchFailedBeforeDelivery: true,
-          });
+        if (
+          !arrived &&
+          messageBrings.length > 0 &&
+          itemDrafts.length === messageBrings.length &&
+          itemDrafts.every((d) => d.state === 'approved')
+        ) {
+          const override = decision.overrideText?.trim() ?? '';
+          const changedOverride =
+            override.length > 0 &&
+            itemDrafts.every((d) => normSentText(d.fullText) !== normSentText(override));
+          if (changedOverride) {
+            return reply.code(409).send({
+              error: 'This draft is already confirmed. Reply in the box if you sent different words.',
+              dispatchFailedBeforeDelivery: true,
+            });
+          }
+          alreadyApprovedIndices.add(decision.index);
         }
+      }
+      if (!arrived && alreadyApprovedIndices.size > 0) {
+        const unsentDecisions = body.decisions.filter((d) => !alreadyApprovedIndices.has(d.index));
+        const hasNoteOrFiles = Boolean(body.note?.trim()) || (body.attachments?.length ?? 0) > 0;
+        if (unsentDecisions.length === 0 && !hasNoteOrFiles) {
+          // Every pressed item's draft was already confirmed in Comms; settle the card locally without notifying T3 again.
+          const settleAt = new Date(pressMs).toISOString();
+          const closedBySharedDraft = new Set<string>();
+          let resolvedNow = false;
+          store.transaction(() => {
+            const latest = store.getCardById(card.id);
+            if (latest && !latest.metadata.t3RuntimeRequest) {
+              store.updateCardMetadata(card.id, {
+                ...latest.metadata,
+                answeredDecisions: composed.nextAnsweredDecisions,
+              });
+              if (composed.allResolved) {
+                store.updateCardStatus(card.id, 'done', {
+                  resolutionNote: composed.message.slice(0, 140),
+                  resolvedAt: settleAt,
+                });
+                resolvedNow = true;
+              }
+            }
+            for (const draft of sentBroughtDrafts) {
+              const latestDraft = store.getCommsById(draft.id);
+              if (!latestDraft) continue;
+              for (const pairedId of store.findPairedOutboundDraftCardIds(latestDraft)) closedBySharedDraft.add(pairedId);
+              store.closeDraftCards(latestDraft, composed.message.slice(0, 140), { resolvedAt: settleAt });
+              for (const otherId of store.settleBroughtDraftOnCards(latestDraft, 'approved_sent', composed.message.slice(0, 140), { resolvedAt: settleAt })) {
+                closedBySharedDraft.add(otherId);
+              }
+            }
+            store.reconcileWorkstreamsFromOpenCards();
+          });
+          if (source && resolvedNow) environments.answered(source);
+          for (const otherId of closedBySharedDraft) {
+            if (otherId === card.id) continue;
+            const other = store.getCardById(otherId);
+            const otherSource = other?.status === 'done' ? linkedSource(other) : null;
+            if (otherSource) environments.answered(otherSource);
+          }
+          return {
+            ok: true,
+            allResolved: resolvedNow,
+            askSuperseded: false,
+            dispatchedMessage: composed.message,
+            messageId: null,
+            snapshot: sync.emitSnapshot(),
+          };
+        }
+        // Other items or a note still need to go to T3: compose only those for T3 so the already-confirmed draft is not sent twice.
+        if (unsentDecisions.length > 0) {
+          const toSend = validateAndComposeDecisions(card, { ...body, decisions: unsentDecisions }, uploadsDir, known);
+          if (toSend.ok) composed.message = toSend.message;
+        } else if (body.note?.trim()) {
+          composed.message = body.note.trim();
+        }
+      }
+      const pendingSentDrafts = sentBroughtDrafts.filter((draft) => draft.state !== 'approved');
+      if (!arrived && pendingSentDrafts.length > 0) {
         const keysToAcquire: string[] = [];
-        for (const draft of sentBroughtDrafts) {
+        for (const draft of pendingSentDrafts) {
           const contactKey = draft.contact.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
           const channelKey = normalizeCommsChannel(draft.channel).toLowerCase();
           keysToAcquire.push(`draft:${draft.id}`);

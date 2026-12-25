@@ -452,7 +452,9 @@ export function CardDetail({
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
   };
-  const broughtOnCard = hasBroughtMessage(card);
+  const elsewhere = answeredElsewhere(asked, decision.dirty);
+  const showDecisions = !elsewhere && listsDecisions(asked);
+  const broughtOnCard = showDecisions && hasBroughtMessage(ask);
   const isDraftCard = card.kind === 'outbound_draft' && !broughtOnCard;
   /**
    * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
@@ -463,14 +465,14 @@ export function CardDetail({
     () => {
       if (card.kind !== 'outbound_draft') return null;
       if (broughtOnCard) {
-        const remaining = open ? draftsOfCard(card, snapshot.comms) : [];
+        const remaining = open ? draftsOfCard(ask, snapshot.comms, { excludeBrought: true }) : [];
         return remaining.length > 0 ? remaining : null;
       }
       return source !== null || draftIdsOf(card.metadata).length > 1 || isCut(originalDraft)
-        ? (open ? draftsOfCard(card, snapshot.comms) : [])
+        ? (open ? draftsOfCard(card, snapshot.comms, { excludeBrought: false }) : [])
         : null;
     },
-    [broughtOnCard, source, open, card, originalDraft, snapshot.comms]
+    [broughtOnCard, source, open, card, ask, originalDraft, snapshot.comms]
   );
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
@@ -508,9 +510,6 @@ export function CardDetail({
       setDraftState({ text: originalDraft, sourceChanged: false });
     }
   }, [draftStorageKey, originalDraftHash, originalDraft]);
-
-  const elsewhere = answeredElsewhere(asked, decision.dirty);
-  const showDecisions = !elsewhere && listsDecisions(asked);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
   const [askFull, setAskFull] = useState<{ id: string; words: string; text: string } | null>(null);
@@ -916,8 +915,8 @@ export function CardDetail({
   );
   const draftBar = open && (listed ? listed.length > 0 && (
     <div className="flex flex-col gap-3">
-      <CardDrafts card={card} comms={snapshot.comms} people={snapshot.people} offline={!online} replying={onItsWay}
-        stamp={snapshot.syncedAt} onSnapshot={onSnapshot} />
+      <CardDrafts card={broughtOnCard ? ask : card} comms={snapshot.comms} people={snapshot.people} offline={!online} replying={onItsWay}
+        stamp={snapshot.syncedAt} onSnapshot={onSnapshot} excludeBrought={broughtOnCard} />
     </div>
   ) : isDraftCard && (
     <div className="shrink-0">

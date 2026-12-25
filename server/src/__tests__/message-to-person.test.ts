@@ -270,6 +270,28 @@ describe('findCommsForMessage', () => {
       conversations: [chatConv({ itemId: 'chat-billing', channel: 'Slack', channelGroup: 'Slack' })],
     });
     expect(findCommsForMessage('#billing', 'Slack', [billing], scope)?.commsId).toBe('chat-billing');
+
+    // Group match without the requested channel must NOT fall back to a different person in another group.
+    const danaEmailInGroup = person({
+      id: 'p-dana-group',
+      name: 'Dana Reyes',
+      conversations: [chatConv({ itemId: 'chat-dana-email', groupId: 'grp-northwind', channel: 'Email', channelGroup: 'Email' })],
+    });
+    const danaWaOtherGroup = person({
+      id: 'p-dana-other',
+      name: 'Dana Smith',
+      conversations: [chatConv({ itemId: 'chat-dana-other-wa', groupId: 'grp-other', channel: 'WhatsApp', channelGroup: 'WhatsApp' })],
+    });
+    expect(findCommsForMessage('Dana', 'WhatsApp', [danaEmailInGroup, danaWaOtherGroup], scope)).toBeNull();
+    // If that same person (Dana Reyes) also has a WhatsApp chat in another group, link hers.
+    const danaBoth = {
+      ...danaEmailInGroup,
+      conversations: [
+        ...danaEmailInGroup.conversations,
+        chatConv({ itemId: 'chat-dana-reyes-wa', groupId: 'grp-other', channel: 'WhatsApp', channelGroup: 'WhatsApp' }),
+      ],
+    };
+    expect(findCommsForMessage('Dana', 'WhatsApp', [danaBoth, danaWaOtherGroup], scope)?.commsId).toBe('chat-dana-reyes-wa');
   });
 
   it('extracts contact emails from contact or linkedReply.recipient', () => {
@@ -564,12 +586,31 @@ describe('card and Comms two-way sync for a plan-read message', () => {
     expect(studio.state.answers).toHaveLength(1);
   });
 
-  it('refuses card "I sent it" if the shared Comms draft is already approved', async () => {
+  it('settles card "I sent it" locally without resending to T3 if the shared Comms draft is already approved, and refuses contradictory override text', async () => {
     const { d, studio, card, draftId } = await setupLinkedDusk(true);
-    // Simulate draft already confirmed in Comms without the card item yet marked answered.
+    // Simulate draft already confirmed in Comms while the card item still shows open (e.g. after a re-read).
     d.store.updateCommsState(draftId, 'approved');
 
-    const res = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/decide`, {
+    // Contradictory overrideText is refused without dispatching.
+    const changedRes = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/decide`, {
+      decisions: [
+        {
+          index: 0,
+          choice: 'offered',
+          offered: 0,
+          reading: READING.id,
+          overrideText: 'Completely different words that were not confirmed.',
+          expectedPriorAnsweredAt: null,
+        },
+      ],
+      clientRequestId: randomUUID(),
+      expectedAskMessageId: card.askMessageId,
+    });
+    expect(changedRes).toMatchObject({ status: 409, body: { dispatchFailedBeforeDelivery: true } });
+    expect(studio.state.answers).toHaveLength(0);
+
+    // Pressing "I sent it" with the confirmed text settles the item locally with 200 and sends nothing to T3.
+    const settleRes = await d.call('POST', `/cards/${encodeURIComponent(card.id)}/decide`, {
       decisions: [
         {
           index: 0,
@@ -582,8 +623,95 @@ describe('card and Comms two-way sync for a plan-read message', () => {
       clientRequestId: randomUUID(),
       expectedAskMessageId: card.askMessageId,
     });
-    expect(res).toMatchObject({ status: 409, body: { dispatchFailedBeforeDelivery: true } });
+    expect(settleRes).toMatchObject({ status: 200, body: { ok: true, messageId: null } });
     expect(studio.state.answers).toHaveLength(0);
+    const afterSettle = d.store.getCardById(card.id)!;
+    expect(afterSettle.status).toBe('open');
+    expect((afterSettle.metadata.answeredDecisions as { items: Record<string, { choice: string }> }).items['0']?.choice).toBe(
+      'offered'
+    );
+  });
+
+  it('waits until all brought messages on a single item are confirmed in Comms before settling that item', async () => {
+    const studio = await anotherMachine();
+    const danaText = 'Hi Dana, the quotes are ready.';
+    const omarText = 'Hi Omar, the quotes are ready.';
+    const body = [
+      'Two notes to send:',
+      '',
+      `> ${danaText}`,
+      '',
+      `> ${omarText}`,
+      '',
+      'NEEDS YOU',
+      'Needs operator: Send both notes.',
+      'Default: wait',
+    ].join('\n');
+    studio.hold(...makeThread('two-msgs', 'Two messages', ['assistant', body]));
+    const d = await dusk(studio);
+    await d.shows('Two messages');
+    await vi.waitFor(() => expect(d.store.listCards('open').find((c) => c.threadId === '@studio/two-msgs')).toBeDefined(), {
+      timeout: 5000,
+    });
+
+    const card = d.store.listCards('open').find((c) => c.threadId === '@studio/two-msgs')!;
+    const msgDana = broughtMsg({ to: 'Dana Reyes', text: danaText, messageId: 'two-msgs-1' });
+    const msgOmar = broughtMsg({ to: 'Omar Lindt', text: omarText, messageId: 'two-msgs-1' });
+    d.store.upsertCard({
+      ...card,
+      workspace: 'work',
+      items: [{ ...card.items[0]!, reading: readAskItem([msgDana, msgOmar]) }],
+    });
+    d.sync.reconcileBroughtDrafts();
+
+    const danaDraftId = readDraftId(card.threadId!, card.askMessageId, msgDana);
+    const omarDraftId = readDraftId(card.threadId!, card.askMessageId, msgOmar);
+    expect(d.store.getCommsById(danaDraftId)?.state).toBe('pending_review');
+    expect(d.store.getCommsById(omarDraftId)?.state).toBe('pending_review');
+
+    // Confirming Dana's draft alone must NOT settle the item, close the card, or retire Omar's draft.
+    expect((await d.call('POST', `/comms/${encodeURIComponent(danaDraftId)}/confirm`, { action: 'approved_sent' })).status).toBe(200);
+    expect(d.store.getCardById(card.id)?.status).toBe('open');
+    d.sync.reconcileBroughtDrafts();
+    expect(d.store.getCommsById(omarDraftId)?.state).toBe('pending_review');
+
+    // Confirming Omar's draft settles the item and closes the card.
+    expect((await d.call('POST', `/comms/${encodeURIComponent(omarDraftId)}/confirm`, { action: 'approved_sent' })).status).toBe(200);
+    expect(d.store.getCardById(card.id)?.status).toBe('done');
+  });
+
+  it('verifies a draft_read_ draft whose source is an earlier plain progress message over T3 live connection', async () => {
+    const studio = await anotherMachine();
+    const quoteText = 'Hi Nora, here are the two test quotes for Friday.';
+    const progressMsg = `I drafted this earlier:\n\n> ${quoteText}`;
+    const laterAsk = 'Nora still has not received the quotes.\n\nNEEDS YOU\nNeeds operator: Send the quotes to Nora.\nDefault: wait';
+    studio.hold(...makeThread('earlier-quote', 'Earlier quote', ['assistant', progressMsg], ['assistant', laterAsk]));
+    const d = await dusk(studio);
+    await d.shows('Earlier quote');
+    await vi.waitFor(
+      () => expect(d.store.listCards('open').find((c) => c.threadId === '@studio/earlier-quote')).toBeDefined(),
+      { timeout: 5000 }
+    );
+
+    const card = d.store.listCards('open').find((c) => c.threadId === '@studio/earlier-quote')!;
+    const msg = broughtMsg({ messageId: 'earlier-quote-1', text: quoteText });
+    d.store.upsertCard({
+      ...card,
+      workspace: 'work',
+      items: [{ ...card.items[0]!, reading: readAskItem([msg]) }],
+    });
+    d.sync.reconcileBroughtDrafts();
+
+    const draftId = readDraftId(card.threadId!, card.askMessageId, msg);
+    expect(d.store.getCommsById(draftId)?.state).toBe('pending_review');
+
+    // ThreadRead.check must read the live progress message text and return clear / allow confirm.
+    const check = await d.call('GET', `/comms/${encodeURIComponent(draftId)}/later-activity`);
+    expect(check.status).toBe(200);
+    expect(check.body).toEqual({ state: 'clear', laterActivity: null });
+    const confirm = await d.call('POST', `/comms/${encodeURIComponent(draftId)}/confirm`, { action: 'approved_sent' });
+    expect(confirm.status).toBe(200);
+    expect(d.store.getCardById(card.id)?.status).toBe('done');
   });
 
   it('confirms a draft_read_ draft from Comms against a quote block, settles the item on a multi-item card, and closes a single-item card', async () => {

@@ -309,6 +309,18 @@ describe('the card of a paired machine', () => {
       expect(multiHtml).toContain('data-decision-panel');
       expect(multiHtml).toContain('Hi Omar, shipping is booked.');
       expect(fields(multiHtml)).toEqual(['Hi Omar, shipping is booked.']);
+
+      // On a read-only paired machine where DecisionPanel is hidden by AnswerElsewhere, the draft still renders in CardDrafts.
+      const readOnlyCard = {
+        ...card,
+        metadata: {
+          ...card.metadata,
+          environment: { ...(card.metadata.environment as Record<string, unknown>), readOnly: true },
+        },
+      };
+      const readOnlyHtml = page(readOnlyCard, [readDraft]);
+      expect(readOnlyHtml).not.toContain('data-decision-panel');
+      expect(fields(readOnlyHtml)).toEqual(['Hi Dana, the shop is ready.']);
     });
 
     it('has what Comms has for it, beside the box for an answer', () => {

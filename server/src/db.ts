@@ -2695,6 +2695,7 @@ export class Store {
     const rows = this.db.prepare(
       `SELECT * FROM cards WHERE thread_id = ? AND workspace = ? AND status IN ('open', 'snoozed')`
     ).all(item.threadId, item.workspace);
+    const threadDrafts = this.threadDrafts(item.threadId);
     const nowIso = resolvedAt ?? new Date().toISOString();
     let changed = false;
     const closedCardIds: string[] = [];
@@ -2702,22 +2703,32 @@ export class Store {
       const card = this.rowToCard(row);
       if (card.items.length === 0) continue;
       const progress = extractDecisionProgress(card);
+      const matchesBrought = (brought: NonNullable<InboxCard['items'][number]['reading']>['brings'][number]): boolean => {
+        if (brought.what !== 'message') return false;
+        if (brought.draftId) return brought.draftId === item.id;
+        if (card.threadId && item.id === readDraftId(card.threadId, card.askMessageId ?? null, brought)) return true;
+        if (item.sourceMessageId && brought.messageId !== item.sourceMessageId) return false;
+        return (
+          (sameWords(item.fullText, brought.text) || sameStart(item.fullText, brought.text)) &&
+          contactCompatible(item.contact, brought.to)
+        );
+      };
       const matched: number[] = [];
       for (let i = 0; i < card.items.length; i += 1) {
         if (progress.items[i]) continue;
-        const brings = card.items[i]?.reading?.brings;
-        if (!brings?.length) continue;
-        const fits = brings.some((brought) => {
-          if (brought.what !== 'message') return false;
-          if (brought.draftId) return brought.draftId === item.id;
-          if (card.threadId && item.id === readDraftId(card.threadId, card.askMessageId ?? null, brought)) return true;
-          if (item.sourceMessageId && brought.messageId !== item.sourceMessageId) return false;
-          return (
-            (sameWords(item.fullText, brought.text) || sameStart(item.fullText, brought.text)) &&
-            contactCompatible(item.contact, brought.to)
-          );
+        const messageBrings = card.items[i]?.reading?.brings.filter((b) => b.what === 'message') ?? [];
+        if (messageBrings.length === 0 || !messageBrings.some(matchesBrought)) continue;
+        // When an item brings several messages, do not mark the whole item sent or archived while another message on it still waits.
+        const othersSettled = messageBrings.every((brought) => {
+          if (matchesBrought(brought)) return true;
+          const otherDraft =
+            (brought.draftId ? this.getCommsById(brought.draftId) : null) ??
+            findDraftForMessage(card, brought, threadDrafts);
+          return action === 'approved_sent'
+            ? otherDraft?.state === 'approved'
+            : !otherDraft || otherDraft.state !== 'pending_review';
         });
-        if (fits) matched.push(i);
+        if (othersSettled) matched.push(i);
       }
       if (matched.length === 0) continue;
       const openIndices = card.items.map((_, index) => index).filter((index) => !progress.items[index]);
@@ -2730,10 +2741,10 @@ export class Store {
       }
       for (const index of matched) {
         const cardItem = card.items[index]!;
-        const msg = cardItem.reading?.brings.find((b) => b.what === 'message');
+        const msgs = cardItem.reading?.brings.filter((b) => b.what === 'message') ?? [];
         progress.items[index] = {
           choice: 'offered',
-          text: msg ? sentWords(msg.to, msg.text) : 'Confirmed sent.',
+          text: msgs.length > 0 ? msgs.map((msg) => sentWords(msg.to, msg.text)).join('\n') : 'Confirmed sent.',
           answeredAt: nowIso,
           itemHash: hashDecisionItem(cardItem),
           itemNumber: cardItem.itemNumber ?? index + 1,

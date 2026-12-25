@@ -94,10 +94,16 @@ export function broughtDraftIdsOf(card: Pick<InboxCard, 'askMessageId' | 'items'
 }
 
 /** The drafts in Comms that a card asks a person to send, while they wait, in the order they were written. */
-export function draftsOfCard(card: InboxCard, comms: readonly CommsItem[]): CommsItem[] {
+export function draftsOfCard(
+  card: InboxCard,
+  comms: readonly CommsItem[],
+  { excludeBrought = true }: { excludeBrought?: boolean } = {}
+): CommsItem[] {
   if (card.kind !== 'outbound_draft' || !card.threadId) return [];
-  const shownInReading = new Set(broughtDraftIdsOf(card));
-  const waiting = comms.filter((item) => isPendingDraft(item) && item.threadId && !shownInReading.has(item.id) && isAbout(card, item));
+  const shownInReading = excludeBrought ? new Set(broughtDraftIdsOf(card)) : null;
+  const waiting = comms.filter(
+    (item) => isPendingDraft(item) && item.threadId && (!shownInReading || !shownInReading.has(item.id)) && isAbout(card, item)
+  );
   const named = draftIdsOf(card.metadata);
   // Without an ID the first one that fits is meant
   return named.length > 0 ? waiting.sort((a, b) => named.indexOf(a.id) - named.indexOf(b.id)) : waiting.slice(0, 1);
