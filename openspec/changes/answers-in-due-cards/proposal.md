@@ -19,7 +19,7 @@ The plan reads what a person answers in their own words. Two answers did not do 
 
 ## Impact
 
-- `web/src/lib/still-open.ts`, `card-moves.ts`: what stays while somebody is at it, the notice and its Undo.
-- `server/src/answers/question.ts`: which words of a sentence count.
+- `web/src/lib/still-open.ts`, `card-moves.ts`: what stays while somebody is at it, the notice and its Undo. Their tests are `web/src/lib/__tests__/still-open.test.ts` and `web/src/lib/__tests__/card-moves.test.ts`.
+- `server/src/answers/question.ts`, with `server/src/answers/question.test.ts`: which words of a sentence count.
 - `scripts/answer-try/cases.mjs`: four new made-up answers, and one that people read either way.
 - `scripts/e2e-smoke.mjs`: a card of due tasks whose agent asks something.
