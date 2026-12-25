@@ -10,6 +10,7 @@ import { PromptComposer, type PromptComposerProps } from '@/components/composer/
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { AlertCard } from '@/components/inbox/AlertCard';
+import { hasBroughtMessage, listsDecisions } from '@/components/inbox/card-actions';
 import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
 import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
 import { InboxView } from '@/components/InboxView';
@@ -270,6 +271,73 @@ describe('the card of a paired machine', () => {
     const page = (card: InboxCard, comms: CommsItem[], t3?: ReturnType<typeof t3State>) =>
       markup(card, { snapshot: { ...snapshotOf([card]), comms, people: groupCommsPeople(comms) } }, t3);
     const fields = (html: string) => [...html.matchAll(/<textarea[^>]*data-draft-editor[^>]*>([^<]*)</g)].map((match) => match[1]);
+
+    it('shows a reading brought message in DecisionPanel without duplicating the draft editor or bar', () => {
+      const readDraft = draftItem({ id: 'draft_read_dana', contact: 'Dana Reyes', threadId: '@studio/colours', text: 'Hi Dana, the shop is ready.' });
+      const card = {
+        ...drafted(readDraft),
+        askReading: { id: 'reading-1', title: 'Send message to Dana', needsYou: true, by: 'Studio', at: at(10) },
+        items: [{
+          ask: 'Send message to Dana.',
+          defaultAction: '',
+          hasDefault: false,
+          reversible: true,
+          deadlinePkt: null,
+          reading: {
+            kind: 'do' as const,
+            number: null,
+            oneOfSeveral: false,
+            about: '',
+            quote: 'Send message to Dana.',
+            open: false,
+            answers: [{ label: 'I sent it', says: 'I sent Dana your text.', effect: 'none' as const, confirm: false, sent: true as const }],
+            default: null,
+            brings: [{
+              what: 'message' as const,
+              to: 'Dana Reyes',
+              via: 'WhatsApp',
+              text: readDraft.fullText,
+              messageId: 'message-draft',
+              writtenAt: at(10),
+              draftId: readDraft.id,
+              commsId: null,
+            }],
+            missing: null,
+            priority: 'normal' as const,
+          },
+        }],
+      };
+      expect(hasBroughtMessage(card)).toBe(true);
+      expect(listsDecisions(card)).toBe(true);
+      const html = page(card, [readDraft]);
+      expect(html).toContain('data-decision-panel');
+      expect(html).not.toMatch(/data-draft-editor|data-draft-confirm/);
+      // The ask bubble strips the formatted draft block because DecisionPanel already shows it.
+      expect(askOf(html)[0]).not.toContain('Draft for Dana Reyes');
+
+      // When a multi-draft outbound_draft card brings only the first draft in its reading, the second still renders its confirm box.
+      const secondDraft = draftItem({ id: 'draft_omar_other', contact: 'Omar Lindt', threadId: '@studio/colours', text: 'Hi Omar, shipping is booked.' });
+      const multiCard = {
+        ...card,
+        metadata: { ...card.metadata, draftId: readDraft.id, draftIds: [readDraft.id, secondDraft.id] },
+      };
+      const multiHtml = page(multiCard, [readDraft, secondDraft]);
+      expect(multiHtml).toContain('data-decision-panel');
+      expect(multiHtml).toContain('Hi Omar, shipping is booked.');
+      expect(fields(multiHtml)).toEqual(['Hi Omar, shipping is booked.']);
+
+      // On a read-only paired machine where DecisionPanel is hidden by AnswerElsewhere, the draft still renders in CardDrafts.
+      const readOnlyCard = {
+        ...card,
+        metadata: {
+          ...card.metadata,
+          environment: { ...(card.metadata.environment as Record<string, unknown>), readOnly: true },
+        },
+      };
+      const readOnlyHtml = page(readOnlyCard, [readDraft]);
+      expect(readOnlyHtml).not.toContain('data-decision-panel');
+      expect(fields(readOnlyHtml)).toEqual(['Hi Dana, the shop is ready.']);
+    });
 
     it('has what Comms has for it, beside the box for an answer', () => {
       const card = drafted(first);
