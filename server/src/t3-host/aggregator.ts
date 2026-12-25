@@ -12,6 +12,7 @@ import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { KnownPulls } from '../pulls/known-pulls.js';
 import { extractDecisionProgress } from '../services/decisions.js';
+import { askAlias } from '../services/push.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
@@ -45,20 +46,35 @@ import type { MachineWork, WorkList, WorkThread } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Why = Pick<Failure, 'runId' | 'reason' | 'limitEndsAt'>;
+/** Cached words of a form, bound to the occurrence that asked it so an older form's words never leak onto a later one under the same ID. */
+type QuestionWords = {
+  /** Which occurrence of the request `value` belongs to (`time(createdAt)`), or null when heard live without a pending request. */
+  at: number | null;
+  itemId: string;
+  /** Whether `value` came from a thread read tied to `at`, rather than a live `question.updated`. */
+  fromRead: boolean;
+  value: KeptQuestion | null;
+  /** Live words heard after `at` already held words, held for a later pending request arriving under the same ID. */
+  fresh?: { itemId: string; value: KeptQuestion | null };
+};
 type Thread = {
   row: ShellThread;
   /** Pending runtime requests. */
   requests: Map<string, Pending>;
   /** The pending set is T3's whole list, not one request the thread list named. */
   requestsKnown: boolean;
+  /** Newest `createdAt` seen for each non-sign-in request ID, kept even when it leaves `requests`. */
+  lastRequestAt: Map<string, number>;
   /** Requests T3 reported as no longer pending, with when each had come up. The next step of an agent can need one under the same ID. */
   finished: Map<string, number>;
   /** Requests that were over and that T3 waits on once more, until their asks are open again. */
   again: Set<string>;
   /** What T3 said of how requests ended, until their asks have it. */
   ends: Map<string, { end: RuntimeRequest; isLive: boolean }>;
-  /** The words of its questions, by the ID of the request. Null for words that a card cannot show. */
-  questions: Map<string, KeptQuestion | null>;
+  /** The words of its questions, by the ID of the request. Null `value` for words that a card cannot show. */
+  questions: Map<string, QuestionWords>;
+  /** Questions whose words were ambiguous when a later occurrence arrived and need a fresh read from T3. */
+  rereadQuestions: Set<string>;
   /** The sign-ins it waits for, by their ID. Their words are here alone, and are never stored. */
   signIns: Map<string, SignIn>;
   /** Those of which T3 said what they ask, or was asked it, since it sent its whole list. */
@@ -390,10 +406,15 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const older = sequence < said.requests || Boolean(named && !pending);
   const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
+  const questions = existing?.questions ?? new Map<string, QuestionWords>();
+  const lastRequestAt = existing?.lastRequestAt ?? new Map<string, number>();
+  const rereadQuestions = existing?.rereadQuestions ?? new Set<string>();
+  if (!pending && !older && existing) clearDroppedFresh(questions, existing.requests.keys());
   // The words of a form are not those of a later one under its ID. The thread itself brings them.
-  const before = pending && existing?.requests.get(pending.id);
-  if (pending && before && !before.userOnly && !pending.userOnly && time(pending.createdAt) > time(before.createdAt)) existing?.questions.delete(pending.id);
-  if (pending) requests.set(pending.id, pending);
+  if (pending) {
+    advanceQuestion({ questions, lastRequestAt, rereadQuestions }, pending);
+    requests.set(pending.id, pending);
+  }
   if (pending && existing?.finished.delete(pending.id)) existing.again.add(pending.id);
   const evidence = existing?.evidence ?? emptyEvidence(row.id);
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
@@ -407,10 +428,10 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   // The stream of one whose agent works begins with all that T3 holds of it.
   if (!existing && active.has(row.status)) behind.add('');
   const state: Thread = {
-    row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Map(),
+    row: { ...row, latestVisibleMessage }, requests, requestsKnown, lastRequestAt, finished: existing?.finished ?? new Map(),
     // An agent's thread comes in anew each time T3 waits for a person there.
     again: existing?.again ?? new Set(row.isAgents && pending ? [pending.id] : []),
-    ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
+    ends: existing?.ends ?? new Map(), questions, rereadQuestions,
     signIns: existing?.signIns ?? new Map(), readSignIns: existing?.readSignIns ?? new Set(),
     unnamedSignIns: existing?.unnamedSignIns ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), takenBack: existing?.takenBack ?? new Set(), read: existing?.read ?? false,
@@ -433,11 +454,39 @@ const isOver = ({ finished }: Pick<Thread, 'finished'>, { id, createdAt }: Pick<
 const isEarlierRequest = (existing: Pending | undefined, request: Pick<Pending, 'createdAt' | 'userOnly'>): boolean =>
   existing !== undefined && !existing.userOnly && !request.userOnly && time(existing.createdAt) > time(request.createdAt);
 
+/** Drops same-item in-place rewording cache once its request leaves the pending set, while keeping words of a distinct turn item. */
+function clearDroppedFresh(questions: Map<string, QuestionWords>, droppedIds: Iterable<string>) {
+  for (const id of droppedIds) {
+    const entry = questions.get(id);
+    if (entry?.fresh && entry.fresh.itemId === entry.itemId) delete entry.fresh;
+  }
+}
+
+/** Binds unattached live words or advances cached words when a pending request arrives, dropping stale words of earlier occurrences. */
+function advanceQuestion(state: Pick<Thread, 'questions' | 'lastRequestAt' | 'rereadQuestions'>, request: Pending) {
+  if (request.userOnly) return;
+  const at = time(request.createdAt);
+  const prev = state.lastRequestAt.get(request.id);
+  const entry = state.questions.get(request.id);
+  if (entry) {
+    if (entry.at === null) {
+      state.questions.set(request.id, { ...entry, at });
+    } else if (at > entry.at) {
+      if (entry.fresh) state.questions.set(request.id, { at, itemId: entry.fresh.itemId, fromRead: false, value: entry.fresh.value });
+      else {
+        state.questions.delete(request.id);
+        if (!entry.fromRead && request.kind === 'user_input') state.rereadQuestions.add(request.id);
+      }
+    }
+  }
+  if (prev === undefined || at > prev) state.lastRequestAt.set(request.id, at);
+}
+
 /** Takes in that T3 waits for a request, which can have the ID of one that was over. */
 function waitFor(state: Thread, request: Pending) {
   const before = state.requests.get(request.id);
   if (isEarlierRequest(before, request)) return;
-  if (before && !before.userOnly && !request.userOnly && time(request.createdAt) > time(before.createdAt)) state.questions.delete(request.id);
+  advanceQuestion(state, request);
   if (state.finished.delete(request.id)) state.again.add(request.id);
   state.requests.set(request.id, request);
 }
@@ -449,14 +498,50 @@ const isEndedQuestion = ({ status, answers }: Pick<QuestionItem, 'status' | 'ans
   Boolean(answers) || (status !== null && status !== undefined && OVER_QUESTION.has(status));
 
 /** Takes in the words of a question. Once it is over, nobody needs them any more. */
-function hear(state: Thread, item: QuestionItem, isLive = false) {
+function hear(state: Thread, item: QuestionItem, isLive = false, requestAt: number | null = null) {
   const { id, requestId, questions } = item;
+  const existing = state.questions.get(requestId);
   if (isEndedQuestion(item)) {
-    if (state.finished.has(requestId) || isLive) state.questions.delete(requestId);
+    if (isLive) {
+      if (existing?.fresh && existing.fresh.itemId !== id) {
+        state.questions.set(requestId, { at: null, itemId: existing.fresh.itemId, fromRead: false, value: existing.fresh.value });
+      } else state.questions.delete(requestId);
+    } else if (state.finished.has(requestId) && existing && (requestAt === null || existing.at === null || existing.at <= requestAt)) {
+      state.questions.delete(requestId);
+    }
     return;
   }
-  if (!isLive && state.finished.has(requestId)) state.questions.delete(requestId);
-  else state.questions.set(requestId, questions && keep(requestId, id, questions));
+  const kept = questions && keep(requestId, id, questions);
+  if (!isLive) {
+    if (requestAt === null) return;
+    if (state.finished.has(requestId) && !(requestAt > state.finished.get(requestId)!)) {
+      if (existing && (existing.at === null || existing.at <= requestAt)) state.questions.delete(requestId);
+      return;
+    }
+    if (existing && existing.at !== null && requestAt < existing.at) return;
+    const keepFresh = existing && existing.at === requestAt && existing.fresh && existing.fresh.itemId !== id ? existing.fresh : undefined;
+    state.questions.set(requestId, { at: requestAt, itemId: id, fromRead: true, value: kept, ...(keepFresh ? { fresh: keepFresh } : {}) });
+    state.rereadQuestions.delete(requestId);
+    return;
+  }
+  const pending = state.requests.get(requestId);
+  const pendingAt = pending && !pending.userOnly ? time(pending.createdAt) : null;
+  if (pendingAt !== null) {
+    if (!existing || existing.at === null || existing.at < pendingAt) {
+      state.questions.set(requestId, { at: pendingAt, itemId: id, fromRead: false, value: kept });
+    } else if (existing.at === pendingAt) {
+      if (existing.itemId === id && isDeepStrictEqual(existing.value, kept)) return;
+      if (existing.itemId !== id) state.questions.set(requestId, { ...existing, fresh: { itemId: id, value: kept } });
+      else state.questions.set(requestId, { at: pendingAt, itemId: id, fromRead: false, value: kept, fresh: { itemId: id, value: kept } });
+    }
+    return;
+  }
+  if (existing && existing.at !== null) {
+    if (existing.itemId === id && isDeepStrictEqual(existing.value, kept)) return;
+    state.questions.set(requestId, { ...existing, fresh: { itemId: id, value: kept } });
+  } else {
+    state.questions.set(requestId, { at: null, itemId: id, fromRead: false, value: kept });
+  }
 }
 
 /** A sign-in as T3's list names it, and how it stands. */
@@ -497,9 +582,17 @@ function close(state: Thread, request: RuntimeRequest, isLive = false) {
   const at = isSignIn ? Infinity : time(request.createdAt);
   if (!isLive && (isEarlierRequest(pending, request) || at < (state.finished.get(request.id) ?? -Infinity))) return;
   state.requests.delete(request.id);
-  state.questions.delete(request.id);
+  const existingWords = state.questions.get(request.id);
+  if (existingWords?.fresh && existingWords.fresh.itemId !== existingWords.itemId) {
+    state.questions.set(request.id, { at: null, itemId: existingWords.fresh.itemId, fromRead: false, value: existingWords.fresh.value });
+  } else state.questions.delete(request.id);
+  state.rereadQuestions.delete(request.id);
   state.signIns.delete(request.id);
-  state.finished.set(request.id, isLive ? Math.max(state.finished.get(request.id) ?? -Infinity, time(pending?.createdAt), at) : at);
+  const closedAt = isLive ? Math.max(state.finished.get(request.id) ?? -Infinity, time(pending?.createdAt), at) : at;
+  state.finished.set(request.id, closedAt);
+  if (!isSignIn && Number.isFinite(closedAt) && closedAt > (state.lastRequestAt.get(request.id) ?? -Infinity)) {
+    state.lastRequestAt.set(request.id, closedAt);
+  }
   state.again.delete(request.id);
   state.ends.set(request.id, { end: request, isLive });
   if (request.kind === 'user_input' && request.status === 'resolved') {
@@ -571,6 +664,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     const isBefore = (r: RuntimeRequest) => isEarlierRequest(state.requests.get(r.id), r);
     if (!late) {
       const listed = new Set(projection.runtimeRequests.filter((r) => !isBefore(r)).map((r) => r.id));
+      const dropped = [...state.requests.keys()].filter((id) => !listed.has(id) && !state.requests.get(id)!.userOnly && !(time(state.requests.get(id)!.createdAt) > end));
+      clearDroppedFresh(state.questions, dropped);
       // A request raised after the newest message the read holds is newer than the read. A sign-in is not among them.
       state.requests = new Map([...state.requests].filter(([id, r]) => r.userOnly || (!listed.has(id) && time(r.createdAt) > end)));
       state.requestsKnown = true;
@@ -594,7 +689,14 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     // The words that came with an earlier form are not those of the later one either.
     const passed = new Set(projection.runtimeRequests.filter(isBefore).map((r) => r.id));
-    for (const item of projection.turnItems?.questions ?? []) if (!passed.has(item.requestId)) hear(state, item);
+    const reqAt = new Map(projection.runtimeRequests.filter((r) => !isBefore(r)).map((r) => [r.id, time(r.createdAt)]));
+    for (const item of projection.turnItems?.questions ?? []) {
+      if (passed.has(item.requestId)) continue;
+      const current = state.requests.get(item.requestId);
+      const itemAt = reqAt.get(item.requestId)
+        ?? (current && !current.userOnly && !late && (end === -Infinity || time(current.createdAt) <= end) ? time(current.createdAt) : null);
+      if (itemAt !== null) hear(state, item, false, itemAt);
+    }
     // When a run started does not change, so even a late read says it. Nor does a run come back once it was taken back.
     const older = late || (event.sequence ?? Infinity) < said.run;
     noteRuns(state, projection.runs, older);
@@ -718,7 +820,7 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
  * `isInFront` says of an ask whether others wait behind its card, `onWords` what the person's words are for it, and `isKept`
  * whether they moved it to another day.
  */
-function liveAsks(adapter: T3HostAdapter, state: Thread, isInFront: (id: string) => boolean, onWords: (ask: AskInput) => Weighed,
+function liveAsks(adapter: T3HostAdapter, state: Thread, isInFront: (id: string, newer?: AskInput) => boolean, onWords: (ask: AskInput) => Weighed,
   isKept: (ask: AskInput) => boolean, extraAsides: (ask: AskInput) => readonly Aside[] = () => []): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
@@ -740,13 +842,14 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isInFront: (id: string)
       const summary = 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
       return make('request', request.id, request.createdAt, { ...shared, summary, body: summary });
     }
-    const question = state.questions.get(request.id) ?? null;
+    const entry = state.questions.get(request.id);
+    const question = entry && entry.at === time(request.createdAt) ? entry.value : null;
     return make('request', request.id, request.createdAt, { ...shared, ...(request.userOnly ? { signIn: null } : { question }),
       summary: question ? headline(question.questions) : UNREAD_QUESTION, body: question ? questionsText(question.questions) : UNREAD_QUESTION });
   });
   if (row.isAgents) return asks;
   // Closing lines and a failed run wait behind what T3 asks itself. `settle` says what a question in plain words waits for.
-  const isAsking = asks.some(({ id }) => isInFront(id));
+  const isAsking = asks.some((ask) => isInFront(ask.id, ask));
   const last = latestClosing(state.evidence);
   const run = latestRun(state);
   // The run that began last. While a message waits, the latest run is the one it will begin.
@@ -917,7 +1020,9 @@ export class EnvironmentAggregator {
   /** Hears how the T3 of each machine sees the pull requests on its threads. */
   pulls?: Pick<KnownPulls, 'hear' | 'forget'>;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
-  onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null) => void;
+  onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null, askAt: string) => void;
+  /** Called when a form advanced under the same ID after ambiguous live words, so the current form is read from T3. */
+  onReread?: (environmentId: string, threadId: string) => void;
   /** Called for a sign-in of which T3 named only the ID, to hear what it asks for or how it ended. Fails when T3 did not say. */
   onUnread?: (environmentId: string, threadId: string, signInId: string) => Promise<unknown>;
   /** Files again the asks that wait for the history reader. */
@@ -1307,7 +1412,7 @@ export class EnvironmentAggregator {
         const its = withAsides(atFirst, onWords(ask).asides);
         return !(isInPassing(ask) ? openInPassing(its) : openClosingAsks(its)).some((mark) => mark.id === ask.askId) || replaced(ask);
       };
-      const isInFront = (id: string) => this.cards.isInFront(id);
+      const isInFront = (id: string, newer?: AskInput) => this.cards.isInFront(id, newer);
       const storedById = new Map(stored.map((ask) => [ask.id, ask]));
       const extraAsides = (ask: AskInput): readonly Aside[] => {
         const own = storedById.get(ask.id);
@@ -1411,7 +1516,9 @@ export class EnvironmentAggregator {
       const record = (ask: AskInput) => {
         // After a start T3 names a question before it sends the words, which are known from before. Words that it did
         // send and that no card can show take the place of those. A later form under the same ID has words of its own.
-        const before = ask.content.question === null && !state.questions.has(ask.askId)
+        const entry = state.questions.get(ask.askId);
+        const hasWords = entry !== undefined && entry.at === time(ask.askAt);
+        const before = ask.content.question === null && !hasWords
           ? stored.find(({ id, askAt }) => id === ask.id && !(time(ask.askAt) > time(askAt)))?.content : undefined;
         if (before?.question) ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
         // Of a sign-in only its line is known from before.
@@ -1430,7 +1537,11 @@ export class EnvironmentAggregator {
           (!newest || !onOneRun(newest, ask, runs));
         const reopen = ask.kind === 'request' ? state.again.delete(ask.askId)
           : reopenedPlaceholder || (fresh && !isPlaceholder(ask) && !unreadAfter(ask).length);
+        const prior = ask.kind === 'request' && ask.content.signIn === undefined ? this.asks.get(ask.id) : null;
         this.asks.record(ask, reopen, first(ask.askId));
+        if (prior?.cardId && time(ask.askAt) > time(prior.askAt) && !this.store.getCardById(prior.cardId)) {
+          this.store.releasePush([askAlias(ask.environmentId, ask.nativeThreadId, ask.askId)], prior.cardId);
+        }
       };
       for (const ask of others) if (found.includes(ask)) record(ask);
       const known = stored.find((ask) => ask.id === question?.id);
@@ -1519,6 +1630,10 @@ export class EnvironmentAggregator {
         this.asks.snooze(environmentId, threadId, state.row.snoozedUntil ?? null);
       }
       this.readSignIns(environmentId, held);
+      if (held.rereadQuestions.size) {
+        held.rereadQuestions.clear();
+        this.onReread?.(environmentId, threadId);
+      }
     }
     if (listed) {
       for (const ask of this.asks.open(environmentId)) {
@@ -1534,12 +1649,24 @@ export class EnvironmentAggregator {
     this.forgetTyped(ask);
   }
 
+  /** Whether a question or an approval under this ID has moved on to a later asking since `askAt`. */
+  isAdvanced(environmentId: string, threadId: string, requestId: string, askAt: string): boolean {
+    const at = time(askAt);
+    const held = this.lookup(environmentId, threadId);
+    const pending = held?.requests.get(requestId);
+    if (pending && !pending.userOnly && time(pending.createdAt) > at) return true;
+    if ((held?.lastRequestAt.get(requestId) ?? -Infinity) > at) return true;
+    if ((held?.finished.get(requestId) ?? -Infinity) > at) return true;
+    const stored = this.asks.get(scoped(environmentId, threadId) + '/' + requestId);
+    return stored !== null && stored.kind === 'request' && stored.content.signIn === undefined && time(stored.askAt) > at;
+  }
+
   /** T3 no longer waits for this question, approval or sign-in, and did not say how it ended. `held` is its thread, while that is here. */
   private noLongerWaits(ask: StoredAsk, held?: Thread) {
     const { environmentId, nativeThreadId, askId, content } = ask;
     this.forgetTyped(ask);
     if (!this.asks.over(ask.id, NOT_PENDING)) return;
-    if (content.signIn === undefined) this.onUnclear?.(environmentId, nativeThreadId, askId, content.question?.itemId ?? null);
+    if (content.signIn === undefined) this.onUnclear?.(environmentId, nativeThreadId, askId, content.question?.itemId ?? null, ask.askAt);
     else if (held) {
       // `readSignIns` asks how it ended, and again with the next news when T3 cannot say so yet.
       held.readSignIns.delete(askId);

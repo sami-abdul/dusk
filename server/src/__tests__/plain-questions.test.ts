@@ -4,7 +4,7 @@ import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
 import { Store } from '../db.js';
-import { pushKey } from '../services/push.js';
+import { askAlias, askPushAlias, pushKey } from '../services/push.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { closedIn, closureOf, emptyEvidence, EnvironmentAskStore, noteWindow, openPlainAsk, withAsides } from '../t3-host/asks.js';
@@ -89,10 +89,11 @@ const open = (d: Dusk, ...threads: string[]) => vi.waitFor(async () => expect(aw
 const byThread = async (d: Dusk, title: string) => (await d.board())[title];
 
 /** Dusk without a server and a connection. A test hands it what T3 sends, and `told` has the threads that each alert is about. */
-function byHand(store = new Store(':memory:'), status = 'online', untold: readonly InboxCard[] = []) {
+function byHand(store = new Store(':memory:'), status = 'online', untold: readonly InboxCard[] = [], addedAt = at(0)) {
   const none = path.join(path.dirname(database()), 'none');
+  const askStore = new EnvironmentAskStore(store.db);
   const machines = new EnvironmentAggregator({ t3EnvironmentId: 'this-device', workspaces: [], wattsonDir: none } as unknown as RuntimeConfig,
-    new EnvironmentAskStore(store.db), store);
+    askStore, store);
   cleanup.push(() => machines.stop());
   const threadOf = (card: InboxCard) => linkedSource(card)!.threadId;
   const told: [string, string[]][] = [];
@@ -101,7 +102,7 @@ function byHand(store = new Store(':memory:'), status = 'online', untold: readon
   machines.onHeld = (card) => held.push(threadOf(card));
   machines.onOpened = (card) => told.push(['one', [threadOf(card)]]);
   machines.untold = () => untold;
-  machines.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt: at(0) }, status } as unknown as T3HostAdapter);
+  machines.attach({ host: { id: 'studio', name: 'Studio', kind: 'desktop', enabled: true, addedAt }, status } as unknown as T3HostAdapter);
   const list = (...rows: Listed[]) => machines.update('studio', { type: 'snapshot', threads: rows as unknown as ShellThread[] });
   const row = (thread: Listed) => machines.update('studio', { type: 'thread.updated', thread: thread as unknown as ShellThread });
   /** T3 sends a thread whole, with what it asks itself and the words of that. */
@@ -111,7 +112,7 @@ function byHand(store = new Store(':memory:'), status = 'online', untold: readon
   const asks = () => Object.fromEntries((store.db.prepare(
     "SELECT native_thread_id || '/' || ask_id AS ask, coalesce(resolution_note, status) AS how FROM environment_asks ORDER BY ask_id",
   ).all() as { ask: string; how: string }[]).map(({ ask, how }) => [ask, how]));
-  return { store, machines, told, held, list, row, read, asks, threadOf };
+  return { store, askStore, machines, told, held, list, row, read, asks, threadOf };
 }
 
 describe('A question an agent asks in plain words', () => {
@@ -545,7 +546,7 @@ describe('A question an agent asks in plain words', () => {
       arrives(before, first, 4);
       byPerson(before, 'done');
       before.machines.remove('studio');
-      const d = byHand(before.store);
+      const d = byHand(before.store, 'online', [], at(9));
       arrives(d, first, 9);
       d.machines.check();
       expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'open' });
@@ -560,12 +561,63 @@ describe('A question an agent asks in plain words', () => {
       arrives(before, first, 4);
       byPerson(before, 'done');
       before.machines.remove('studio');
-      const d = byHand(before.store);
+      // Pairing again sets addedAt after `again` (at(7)); the confirmed later asking on a known card still alerts.
+      const d = byHand(before.store, 'online', [], at(9));
       arrives(d, again, 9);
       d.machines.check();
       expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+      const opened = d.store.listCards('open');
+      expect(opened.map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+      expect(d.told.length).toBe(1);
+      expect(d.store.hasPushBeenSent(askPushAlias(opened[0], 'this-device')!)).toBe(false);
+    });
+
+    it('and stays put away after re-pairing when a later asking replaced an open one before it was put away', () => {
+      const before = byHand();
+      arrives(before, first, 4);
+      const { length } = before.told;
+      arrives(before, again, 7);
+      // Card stayed open: keeps first.createdAt for alert dedup, no second alert, remembers again.createdAt.
+      expect(before.told.length - length).toBe(0);
+      expect(before.store.listCards('open')[0].askCreatedAt).toBe(first.createdAt);
+      expect(linkedSource(before.store.listCards('open')[0])?.askAt).toBe(again.createdAt);
+      byPerson(before, 'done');
+      before.machines.remove('studio');
+      const d = byHand(before.store, 'online', [], at(9));
+      arrives(d, again, 9);
+      d.machines.check();
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['shop-1-1']);
+      expect(d.told).toEqual([]);
+      // A third asking after that is news again.
+      const third = { ...first, createdAt: at(10) };
+      arrives(d, third, 10);
       expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
       expect(d.told.length).toBe(1);
+    });
+
+    it('and gets a new card and alert when the earlier put-away card was pruned after 30 days', () => {
+      const d = byHand();
+      arrives(d, first, 4);
+      const [{ id: oldCardId }] = d.store.listCards('open');
+      const alias = askAlias('studio', 'shop', first.id);
+      d.store.markPushSent(alias, oldCardId);
+      byPerson(d, 'done');
+      const longAgo = new Date(Date.now() - 31 * DAY).toISOString();
+      d.store.db.prepare('UPDATE cards SET updated_at = ? WHERE id = ?').run(longAgo, oldCardId);
+      expect(d.store.pruneOldResolvedCards(30)).toBe(1);
+      expect(d.askStore.prune(30)).toBe(0);
+      expect(d.store.getCardById(oldCardId)).toBeNull();
+      // The old occurrence stays ignored with no replacement card or alert.
+      const beforeSecond = d.told.length;
+      arrives(d, first, 5);
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['shop-1-1']);
+      expect(d.told.length - beforeSecond).toBe(0);
+      // A genuinely newer asking clears the dangling card ID, files a fresh card, and releases the old push alias.
+      arrives(d, again, 8);
+      expect(d.asks()).toEqual({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+      expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+      expect(d.told.length - beforeSecond).toBe(1);
+      expect(d.store.hasPushBeenSent(alias)).toBe(false);
     });
 
     it('whatever a read from before it says of the first one', () => {
@@ -619,9 +671,40 @@ describe('A question an agent asks in plain words', () => {
       }
     });
 
+    it('without inheriting a put-away form\'s words or alerting with them after an empty row or a wordless read', () => {
+      vi.useFakeTimers();
+      try {
+        const words = (question: string, id = WORDS.id) => ({
+          ...WORDS, id, questions: readQuestions([{ id: 'colour', header: 'Header', question, options: [{ label: 'Blue', description: '' }] }]),
+        });
+        for (const via of ['empty-row', 'wordless-read'] as const) {
+          const d = byHand();
+          const said = () => d.store.listCards('open').filter((card) => linkedSource(card)!.askId === FORM.id).map(({ body }) => body);
+          d.list({ ...shop[0], pendingRuntimeRequest: FORM, updatedAt: at(4) });
+          d.read(shop, [FORM], [words('Which colour?', 'item-a')]);
+          expect(said()).toEqual([expect.stringContaining('Which colour?')]);
+          byPerson(d, 'done');
+          const { length } = d.told;
+          const laterForm = { ...FORM, createdAt: at(7) };
+          if (via === 'empty-row') {
+            d.row({ ...shop[0], pendingRuntimeRequest: null, updatedAt: at(5) });
+            d.row({ ...shop[0], pendingRuntimeRequest: laterForm, updatedAt: at(7) });
+          } else {
+            d.read(shop, [laterForm], []);
+          }
+          // Must wait for B's words rather than reopening or alerting with A's wording.
+          expect([via, said(), d.told.length - length]).toEqual([via, [], 0]);
+          d.read(shop, [laterForm], [words('Which font?', 'item-b')]);
+          expect([via, said(), d.told.length - length]).toEqual([via, [expect.stringContaining('Which font?')], 1]);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('without keeping the first form\'s words over a live update, or dropping new words heard just before it', () => {
-      const words = (question: string, status = 'waiting') => ({
-        ...WORDS, status, answers: status === 'completed' ? { colour: 'Blue' } : null,
+      const words = (question: string, status = 'waiting', id = WORDS.id) => ({
+        ...WORDS, id, status, answers: status === 'completed' ? { colour: 'Blue' } : null,
         questions: readQuestions([{ id: 'colour', header: 'Header', question, options: [{ label: 'Blue', description: '' }] }]),
       });
       const d = byHand();
@@ -642,6 +725,34 @@ describe('A question an agent asks in plain words', () => {
       const third = { ...FORM, createdAt: at(9) };
       d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: third });
       expect(said()).toEqual([expect.stringContaining('Which size?')]);
+    });
+
+    it('keeps a newer form\'s words when its question arrives before its pending request without an end event', () => {
+      const words = (question: string, id: string) => ({
+        ...WORDS, id, status: 'waiting', answers: null,
+        questions: readQuestions([{ id: 'colour', header: 'Header', question, options: [{ label: 'Blue', description: '' }] }]),
+      });
+      for (const nextId of ['item-b', 'item-a'] as const) {
+        const d = byHand();
+        const said = () => d.store.listCards('open').filter((card) => linkedSource(card)!.askId === FORM.id).map(({ body }) => body);
+        d.list({ ...shop[0], pendingRuntimeRequest: FORM, updatedAt: at(4) });
+        d.read(shop, [FORM], [words('Which colour?', 'item-a')]);
+        expect(said()).toEqual([expect.stringContaining('Which colour?')]);
+        // Without an end event for A, B's question.updated arrives before B's pending runtime-request.updated.
+        d.machines.update('studio', { type: 'question.updated', threadId: 'shop', item: words('Which font?', nextId) as never });
+        if (nextId !== 'item-a') expect(said()).toEqual([expect.stringContaining('Which colour?')]);
+        const second = { ...FORM, createdAt: at(7) };
+        d.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: second });
+        expect([nextId, said()]).toEqual([nextId, [expect.stringContaining('Which font?')]]);
+      }
+      // Ambiguous case: A had no confirmed words yet when live words arrived before B's pending update -> drops and rereads.
+      const amb = byHand();
+      const reread: string[] = [];
+      amb.machines.onReread = (_env, threadId) => reread.push(threadId);
+      amb.list({ ...shop[0], pendingRuntimeRequest: FORM, updatedAt: at(4) });
+      amb.machines.update('studio', { type: 'question.updated', threadId: 'shop', item: words('Which font?', 'item-b') as never });
+      amb.machines.update('studio', { type: 'runtime-request.updated', threadId: 'shop', request: { ...FORM, createdAt: at(7) } });
+      expect(reread).toEqual(['shop']);
     });
 
     it('and stays over or open despite late rows and late reads of the earlier one', () => {
@@ -752,6 +863,44 @@ describe('A question an agent asks in plain words', () => {
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/page-1-1': 'behind_another_ask', 'shop/shop-1-1': 'behind_another_ask' }), { timeout: 5000 });
     await open(d, 'page', 'shop');
     await vi.waitFor(() => expect(d.alerts).toHaveLength(5), { timeout: 5000 });
+  });
+
+  it('ignores an in-flight end lookup for an earlier approval once a newer one opens under the same ID', async () => {
+    const t3 = await anotherMachine();
+    const [row, messages, runs] = ran('shop', 'New shop', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const first = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(4) };
+    const second = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(7) };
+    t3.hold({ ...row, pendingRuntimeRequest: first, updatedAt: at(4) }, messages, [first]);
+    t3.state.runs.set('shop', runs);
+    const d = await dusk(t3);
+    await open(d, 'shop');
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'shop/approval': 'open' }));
+
+    // A disappears from the list, starting onUnclear's lookup while its resolved result is held in flight.
+    let releaseLookup!: () => void;
+    t3.state.holdReads = new Promise<void>((resolve) => { releaseLookup = resolve; });
+    const readsBefore = t3.state.reads.length;
+    t3.hold({ ...row, pendingRuntimeRequest: null, updatedAt: at(5) }, messages, [{ ...first, status: 'resolved', resolvedAt: at(5) }]);
+    t3.send(t3.updated(t3.rows.get('shop')!));
+    await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(readsBefore), { timeout: 5000 });
+
+    // While A's lookup is still in flight, B opens under the same ID.
+    t3.hold({ ...row, pendingRuntimeRequest: second, updatedAt: at(7) }, messages, [second]);
+    t3.live('shop', 'runtime-request.updated', second);
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' }), { timeout: 5000 });
+
+    // Now A's resolved lookup arrives: it must be discarded and must not close B or mark B finished.
+    releaseLookup();
+    t3.state.holdReads = null;
+    await later();
+    expect(d.asks()).toMatchObject({ 'shop/approval': 'open', 'shop/shop-1-1': 'behind_another_ask' });
+    expect((await byThread(d, 'New shop')).status).toBe('open');
+    // Ordinary rows still keep B open, and a genuine live cancellation still closes B.
+    t3.send(t3.updated(t3.rows.get('shop')!));
+    await later();
+    expect(d.asks()).toMatchObject({ 'shop/approval': 'open' });
+    t3.live('shop', 'runtime-request.updated', { ...second, status: 'cancelled', resolvedAt: at(8) });
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'shop/approval': 't3_request_cancelled', 'shop/shop-1-1': 'open' }), { timeout: 5000 });
   });
 
   it('leaves it to the closing lines where a message has them, whatever else it asks', async () => {

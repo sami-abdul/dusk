@@ -385,9 +385,11 @@ export class EnvironmentAskStore {
       if (!isAnew && !UNTIL_NAMED.has(existing.resolutionNote ?? '') && !(reopen && reopenable(existing, listedFirst))) return 'resolved';
       this.db.prepare(
         `UPDATE environment_asks SET status = 'open', kind = ?, resolved_at = NULL, resolution_note = NULL, closure_json = NULL,
-           reopened_at = ?, ask_at = ?, content_json = ?, created_at = ?, updated_at = ? WHERE id = ? AND status = 'done'`
+           reopened_at = ?, ask_at = ?, content_json = ?, created_at = ?, updated_at = ?,
+           card_id = CASE WHEN ? AND card_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cards WHERE id = environment_asks.card_id) THEN NULL ELSE card_id END
+         WHERE id = ? AND status = 'done'`
       ).run(ask.kind, isAnew ? null : existing.reopenedAt, isAnew || existing.resolutionNote === RECOVERED ? ask.askAt : existing.askAt, content,
-        isAnew ? now : existing.createdAt, now, ask.id);
+        isAnew ? now : existing.createdAt, now, isAnew ? 1 : 0, ask.id);
       return 'reopened';
     }
     // One message can be both kinds in turn: T3 calls the run of a finished report failed, or the message is changed.
@@ -395,7 +397,14 @@ export class EnvironmentAskStore {
     this.db.prepare('UPDATE environment_asks SET kind = ?, content_json = ?, updated_at = ? WHERE id = ? AND status = ?')
       .run(ask.kind, content, now, ask.id, 'open');
     // Nothing said here that the one before was over, for example because the connection was gone.
-    if (isAnew) this.db.prepare('UPDATE environment_asks SET ask_at = ?, created_at = ?, reopened_at = NULL, card_due = 1 WHERE id = ?').run(ask.askAt, now, ask.id);
+    // A genuinely newer request under a pruned card's ID drops that dangling card link so it can file anew.
+    if (isAnew) {
+      this.db.prepare(
+        `UPDATE environment_asks SET ask_at = ?, created_at = ?, reopened_at = NULL, card_due = 1,
+           card_id = CASE WHEN card_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM cards WHERE id = environment_asks.card_id) THEN NULL ELSE card_id END
+         WHERE id = ?`
+      ).run(ask.askAt, now, ask.id);
+    }
     return 'updated';
   }
 

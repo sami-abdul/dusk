@@ -218,9 +218,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   aggregate.onReturned = (cards) => (cards.length > 1 ? sync.notifyTogether(cards) : sync.notifyCards(cards));
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
   // T3 said no more than that a question is over, as its list does after a reconnect. One look says how.
-  aggregate.onUnclear = (id, threadId, requestId, itemId) => {
+  aggregate.onUnclear = (id, threadId, requestId, itemId, askAt) => {
     void hosts.get(id)?.question(threadId, requestId, itemId).then((now) => {
-      if (now && now.status !== 'pending') publish(id, { type: 'runtime-request.updated', threadId, request: now });
+      if (!now || now.status === 'pending' || aggregate.isAdvanced(id, threadId, requestId, askAt)) return;
+      publish(id, { type: 'runtime-request.updated', threadId, request: now });
+    }, () => undefined);
+  };
+  aggregate.onReread = (id, threadId) => {
+    void hosts.get(id)?.read(threadId).then((projection) => {
+      publish(id, { type: 'projection', threadId, projection });
     }, () => undefined);
   };
 

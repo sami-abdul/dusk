@@ -251,6 +251,7 @@ export class LinkedCards {
     const settled = doneByWords(words);
     if (settled) this.asks.answer(ask.id, { answered: true, by: read!.closed!.said });
     const weigh = () => evaluateCardWithRules(words, this.store.listRules());
+    const renewed = card !== null && isNewUnderItsId(ask, card);
     let askedAgain = card !== null && isAskedAnew(ask, card);
     // It alerts like a new one, although T3 calls it like the one before.
     if (card && askedAgain) this.store.releasePush([askPushAlias(card, this.config.t3EnvironmentId)!], card.id);
@@ -333,8 +334,8 @@ export class LinkedCards {
     else this.store.carryPush(alertedAs, pushKey(filed.card), filed.card.id);
     // Nor is what waited on another machine before the person connected that, where dozens can wait at
     // once. This holds for the ask alone: when the agent asks the same again later, the card alerts.
-    const waited = ask.environmentId !== this.config.t3EnvironmentId && time(ask.askAt) < time(machine.addedAt);
-    if (waited) this.store.markPushSent(askPushAlias(filed.card, this.config.t3EnvironmentId)!, filed.card.id);
+    const waited = ask.environmentId !== this.config.t3EnvironmentId && !renewed && time(ask.askAt) < time(machine.addedAt);
+    if (waited && filed.isNew) this.store.markPushSent(askPushAlias(filed.card, this.config.t3EnvironmentId)!, filed.card.id);
     result.changed ||= filed.changed || Boolean(back);
     if (filed.isNew && filed.card.status === 'open' && !old && !waited) result.opened.push(filed.card);
     return 0;
@@ -485,11 +486,15 @@ export class LinkedCards {
    * a question of T3 does not put it away: T3 says that it is over, or waits on it once more. What T3 asks once more is
    * in front again.
    */
-  isInFront(id: string): boolean {
+  isInFront(id: string, newer?: Pick<AskInput, 'kind' | 'askAt' | 'content'>): boolean {
     const ask = this.asks.get(id);
     if (!ask?.cardId) return true;
+    const isAnew = Boolean(newer && newer.kind === 'request' && newer.content.signIn === undefined && time(newer.askAt) > time(ask.askAt));
     const card = this.store.getCardById(ask.cardId);
-    if (!card || card.status === 'hidden' || ask.reopenedAt || card.reopenedAt) return false;
+    if (!card) return isAnew;
+    if (card.status === 'hidden') return false;
+    if (isAnew) return true;
+    if (ask.reopenedAt || card.reopenedAt) return false;
     return card.status !== 'done' || this.comesBack(card) !== null || isAskedAnew(ask, card);
   }
 
@@ -576,9 +581,13 @@ export class LinkedCards {
     // The alert of a sign-in names its thread, whose title can hold the link or the code. The history reader takes them out too.
     const threadTitle = content.signIn ? withoutCodes(content.threadTitle) : content.threadTitle;
     const machine = this.machine(ask.environmentId);
+    const requestAt = ask.kind === 'request'
+      ? (card && time(linkedSource(card)?.askAt) > time(ask.askAt) ? linkedSource(card)!.askAt : ask.askAt)
+      : undefined;
     const environment: LinkedSource = {
       environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
       threadId: ask.nativeThreadId, askId: ask.askId, request: ask.kind === 'request',
+      ...(requestAt ? { askAt: requestAt } : {}),
       // A run that T3 calls failed alerts once, whatever is known of it first. One that it says ended well does not count.
       ...(content.runId && (ask.kind === 'failed' || content.runFailed) ? { runId: content.runId } : {}),
     };
@@ -628,6 +637,9 @@ function shows(card: InboxCard, ask: StoredAsk): boolean {
 /** Whether a question of T3 was answered on its card, here or in T3. One that may stay open can go out without any answer to tell. */
 const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length) || card.resolutionNote === 'answered_in_dusk';
 
+/** The newest T3 request time this card has stood for, separate from `askCreatedAt` which keeps alert deduplication steady while open. */
+const latestRequestAt = (card: InboxCard) => Math.max(time(card.askCreatedAt), time(linkedSource(card)?.askAt));
+
 /**
  * Whether T3 asked for something new under the ID of what a closed card shows, since that card closed. The clock here
  * alone does not say so: a machine that was taken out of Connections and is back brings an ask that a person had put away.
@@ -635,7 +647,7 @@ const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length)
  */
 const isNewUnderItsId = (ask: StoredAsk, card: InboxCard) => ask.kind === 'request' && ask.content.signIn === undefined &&
   card.status === 'done' && (ask.cardId === null || ask.cardId === card.id) && card.resolvedAt !== null &&
-  time(ask.createdAt) >= time(card.resolvedAt) && time(ask.askAt) > time(card.askCreatedAt);
+  time(ask.createdAt) >= time(card.resolvedAt) && time(ask.askAt) > latestRequestAt(card);
 
 /** Whether T3 waits once more on a question or an approval of this card: after an answer, or since the card was closed. */
 const isAskedAnew = (ask: StoredAsk, card: InboxCard) =>
