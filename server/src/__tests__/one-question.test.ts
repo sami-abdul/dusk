@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { extractDecisionProgress } from '../services/decisions.js';
 import { pushKey } from '../services/push.js';
 import { lines, onALinkedMachine, onThisComputer, SIDES, talk, type Point, type Side } from './fixtures/both-sides.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
 vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-24'));
 vi.mock('../services/push.js', async (original) => ({ ...(await original<object>()), ...(await import('./fixtures/quiet-sources.js')).quietPush() }));
+
+/** Dusk as it was when it stopped at a blank line below the first default. */
+const older = vi.hoisted(() => ({ is: false }));
+vi.mock('../collectors/closing-lines.js', async (original) => {
+  const now = await original<typeof import('../collectors/closing-lines.js')>();
+  const { untilTheGap } = await import('./fixtures/older-lists.js');
+  return { ...now, readClosingPairs: (...args: Parameters<typeof now.readClosingPairs>) => (older.is ? untilTheGap(now) : now.readClosingPairs)(...args) };
+});
 
 const DAY = 'Pick the day for the Northwind workshop, Tuesday or Thursday.';
 const DAY_AGAIN = 'Which day for the Northwind workshop: Tuesday or Thursday?';
@@ -377,6 +386,47 @@ describe('on a linked machine', { timeout: 60_000 }, () => {
     await changesNothing();
     await undo();
     expect(asks()).toEqual([[DAY]]);
+    await changesNothing();
+  });
+});
+
+describe.each(SIDES)('a question that the version before an update had left out, %s', { timeout: 60_000 }, (_where, make) => {
+  beforeEach(async () => { older.is = true; side = await make(); });
+  afterEach(async () => { older.is = false; await side.end(); });
+  const STATES = ['NEEDS YOU', 'RUNNING', 'DONE'];
+  /** That version shows the first question alone. Then `meanwhile` happens to its card, and the update. */
+  async function updated(state: string, meanwhile: (id: string) => Promise<unknown> = async () => {}) {
+    const run = await side.say('user', 'agent', 'Go on.');
+    await side.say('assistant', 'agent', `Here is where it stands.\n\n${lines(state, [[LIST, 'the old one']])}\n\n${lines('', [[LOGO, 'the first one']]).trim()}`, run);
+    await side.read();
+    expect(asks()).toEqual([[LIST]]);
+    const { id } = only();
+    await meanwhile(id);
+    // It did not know that a report leaves out what another card asks.
+    const { reportedAt: _, ...metadata } = side.dusk.store.getCardById(id)!.metadata;
+    side.dusk.store.updateCardMetadata(id, metadata);
+    older.is = false;
+    await side.restart();
+    return id;
+  }
+
+  it.each(STATES)('comes to the card of the other one while that is open under %s', async (state) => {
+    const id = await updated(state);
+    expect([asks(), all().map((card) => card.id)]).toEqual([[[LIST, LOGO]], [id]]);
+    await changesNothing();
+  });
+
+  it.each(STATES)('is asked under %s once the other one had closed by itself', async (state) => {
+    await updated(state, async (id) => { side.dusk.store.updateCardStatus(id, 'done', { resolutionNote: 'pr_merged' }); });
+    expect(asks()).toEqual([[LIST, LOGO]]);
+    await changesNothing();
+  });
+
+  it.each(STATES)('is asked under %s once the other one had its answer', async (state) => {
+    await updated(state, () => decides(only(), LIST));
+    // Over the link an answer ends a question for good, before an update as well as after it.
+    const left = waiting().map((card) => card.items.filter((_, i) => !extractDecisionProgress(card).items[i]).map((item) => item.ask));
+    expect(left).toEqual(make === onThisComputer ? [[LOGO]] : []);
     await changesNothing();
   });
 });

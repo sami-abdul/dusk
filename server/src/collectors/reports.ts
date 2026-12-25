@@ -1,7 +1,7 @@
 import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { ASKED_AGAIN } from '../activity.js';
 import { keeping } from '../long-texts.js';
-import { extractValidAnsweredDecisions } from '../services/decisions.js';
+import { extractValidAnsweredDecisions, showedAll } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { isSignIn } from './closing-card.js';
@@ -417,9 +417,11 @@ export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk,
   const isShut = (card: InboxCard) => ['answered', 'put away'].includes(fateOf(card, talk));
   const shown = cards.find((card) => card.askMessageId === found.askMessageId && card.body === found.body && !card.metadata.t3RuntimeRequest);
   if (shown) {
-    // What a message shows is decided once.
-    if (isShut(shown)) return { items: [], ...without(shown) };
-    const kept = found.items.filter((item) => shown.items.some((its) => repeats(item, its)));
+    // What a message shows is decided once, by this rule. A version before it may have stopped before one of the questions.
+    const isLeftOut = shown.metadata.reportedAt === undefined && shown.status !== 'hidden' && !showedAll(shown.items, found.items);
+    if (isShut(shown) && !isLeftOut) return { items: [], ...without(shown) };
+    const elsewhere = isLeftOut ? dealtWithBy(found, [shown, ...takes], cards.filter((card) => card !== shown), talk) : [];
+    const kept = found.items.filter((item, i) => shown.items.some((its) => repeats(item, its)) || (isLeftOut && !elsewhere[i]));
     const back = closedByThread(shown) !== null || ['superseded_in_t3', ASKED_AGAIN, IN_T3].includes(shown.resolutionNote ?? '');
     const answered = answeredOn(shown.metadata);
     return {
