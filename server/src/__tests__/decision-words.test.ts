@@ -312,6 +312,7 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
       'Fix the worker waiting for a lock.',
       'Retry the jobs waiting on the queue.',
       'Tell customers to wait for v2.',
+      'Tell customers to wait for v2.1.',
       'Fix checkout, customers have to wait on the spinner.',
       'Blue. People are waiting for it.',
       'Ship v2.1, because people wait for it.',
@@ -389,11 +390,33 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
       'Offline mode, waiting for approval annoys people.',
       'Fix the task waiting on dana.',
       'Tell the team to wait for dana.',
+      "We aren't sure, the team is waiting for it.",
+      "We aren't ready yet, because it should wait for sync.",
+      "It isn't ready yet, because it should wait for the network.",
+      "I haven't checked yet, the team is waiting for it.",
+      "Dana hasn't replied yet, the team is waiting for it.",
+      'Dana has not replied yet, the team is waiting for it.',
+      'We should check first, the team is waiting for it.',
+      'Still working on it, the team is waiting for it.',
+      'Still reviewing, the team is waiting for it.',
+      'Awaiting approval, the team is waiting for it.',
+      'Postpone this, because it should wait for sync.',
+      'Delay this, because it should wait for sync.',
+      'Just a sec, the team is waiting for it.',
+      'Let us check first, the team is waiting for it.',
+      "Offline mode, because people are waiting for it already but I'm undecided.",
+      "Offline mode, waiting for the network is why we can't ship yet.",
+      "Offline mode, because people wait for it. We aren't ready yet.",
+      "Tell customers to wait for v2, I'm undecided.",
       `${'*'.repeat(4000)}, because people wait for it.`,
       `Blocked ${'*'.repeat(4000)}x, because people wait for it.`,
     ]) {
       expect(isGeneralFollowUp(deferral), `deferral should keep open: ${deferral}`).toBe(true);
     }
+
+    const dotStart = performance.now();
+    expect(isGeneralFollowUp(`Tell customers to wait for v1${'.'.repeat(50_000)}x`)).toBe(true);
+    expect(performance.now() - dotStart).toBeLessThan(500);
 
     // End-to-end: answering a single-question Default: none card over the paired link while the
     // local reader is broken closes the card immediately and keeps it closed after DONE + recovery.
