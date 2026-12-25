@@ -284,6 +284,15 @@ describe('The card of an agent', () => {
     expect(told('success')).toEqual([['Answer sent', undefined]]);
   });
 
+  it('takes the day off its question at "Undo", not off the card', async () => {
+    const needed = { day: '2026-12-08', at: null, is: 'from', quote: '', messageId: 'message-3', saidBy: 'person' } as const;
+    const ask = ownAsk({ items: [{ ...ownAsk().items[0], needed }] });
+    const page = await open(cardAtWork({ state: 'asks', ask }, { askMessageId: 'message-ask' }));
+    const panel = byType(page.view(), DecisionPanel) as unknown as ComponentProps<typeof DecisionPanel>;
+    await act(async () => panel.onUndoMove!(0, needed));
+    expect(sent).toEqual([{ to: '/api/cards/card-ask/undo-move', body: { index: 0, day: '2026-12-08', messageId: 'message-3' } }]);
+  });
+
   it('takes an answer in own words the same way', async () => {
     const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ items: [] }) }, { askMessageId: 'message-ask' }));
     await write(page, 'The one of Monday.');
@@ -292,15 +301,29 @@ describe('The card of an agent', () => {
     expect(sent[0].body).not.toHaveProperty('tasks');
   });
 
-  it('takes a day off the question again that the words of the person gave it', async () => {
-    const needed = { day: '2026-12-04', at: null, is: 'from' as const, quote: '2. move to Friday', messageId: 'message-2', saidBy: 'person' as const };
-    const [first] = ownAsk().items;
-    const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ items: [first, { ...first, ask: 'Which colour?', needed }] }) }, { askMessageId: 'message-ask' }));
-    answer = () => taken(cardAtWork());
-    const { onUndoMove } = byType(page.view(), DecisionPanel) as unknown as ComponentProps<typeof DecisionPanel>;
-    await act(async () => onUndoMove!(1, needed));
+  it('says why the ask stays open for words that move something, and takes them back on the ask', async () => {
+    const kept = { messageId: 'message-2', quote: 'Move the first one to Friday.' };
+    const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ keptBy: kept }) }, { askMessageId: 'message-ask' }));
+    expect(words(page.markup())).toContain('Kept open, because you moved something');
+    const panel = byType(page.view(), DecisionPanel) as unknown as ComponentProps<typeof DecisionPanel>;
+    const refused = vi.fn();
+    answer = () => json({ error: 'These words do not keep the card open any more.' }, 409);
+    await act(async () => panel.onUndoMove!(null, kept, refused));
     await settle();
-    expect(sent).toEqual([{ to: '/api/cards/card-ask/undo-move', body: { index: 1, day: '2026-12-04', messageId: 'message-2' } }]);
+    expect(refused).toHaveBeenCalledTimes(1);
+    const accepted = vi.fn();
+    answer = () => taken(cardAtWork());
+    await act(async () => panel.onUndoMove!(null, kept, accepted));
+    await settle();
+    expect(accepted).not.toHaveBeenCalled();
+    await act(async () => panel.onUndoMove!(0, { day: '2026-12-04', messageId: 'message-2' } as Parameters<NonNullable<typeof panel.onUndoMove>>[1]));
+    expect(sent).toEqual([
+      { to: '/api/cards/card-ask/undo-move', body: { messageId: 'message-2' } },
+      { to: '/api/cards/card-ask/undo-move', body: { messageId: 'message-2' } },
+      { to: '/api/cards/card-ask/undo-move', body: { index: 0, day: '2026-12-04', messageId: 'message-2' } },
+    ]);
+    // Without a list of questions the line stands above the box.
+    expect(markup(cardAtWork({ state: 'asks', ask: ownAsk({ items: [], keptBy: kept }) }))).toContain('data-kept-open');
   });
 
   it('sends the answer to a question of T3 to the ask too, and its notice leads to the card', async () => {

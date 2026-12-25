@@ -5,6 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -322,5 +323,71 @@ describe('the parts of the Mac check', () => {
     expect(JSON.parse(/^machines=(.*)$/m.exec(plan('readme', 'macos-26'))![1])).toEqual([{ name: 'readme', mac: 'macos-26', parts: 'readme' }]);
     const wrong = spawnSync(process.execPath, [path.join(folder, 'plan.mjs'), 'toaster'], { encoding: 'utf8', env: {} });
     expect(wrong).toMatchObject({ status: 2, stderr: expect.stringContaining('no part named toaster') });
+  });
+
+  it('whatsapp-reactions-shape prints schema shapes and counts only, collapses fields >15, and never prints paths on error', async () => {
+    const { inspectWhatsAppReactions } = await import(new URL('../../../scripts/mac-check/whatsapp-reactions-shape.mjs', import.meta.url).href);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-wa-reactions-'));
+    try {
+      const dbPath = path.join(tmp, 'ChatStorage.sqlite');
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZTEXT TEXT, ZMESSAGEINFO INTEGER);
+        CREATE TABLE ZWAMESSAGEINFO (Z_PK INTEGER PRIMARY KEY, ZRECEIPTINFO BLOB);
+      `);
+      const utf8 = new TextEncoder();
+      const field = (num: number, bytes: Uint8Array) => Uint8Array.from([(num << 3) | 2, bytes.length, ...bytes]);
+      const lid = '123450000000099@lid';
+      const phone = '15550001111@s.whatsapp.net';
+      // 7.1 (other reaction: 1=key, 2=senderJid, 3=emoji) + 7.2 (own reaction: 1=key, 2=emoji)
+      const otherEntry = Uint8Array.from([...field(1, utf8.encode('3EB0A1')), ...field(2, utf8.encode(lid)), ...field(3, utf8.encode('🔥'))]);
+      const ownEntry = Uint8Array.from([...field(1, utf8.encode('3EB0A2')), ...field(2, utf8.encode('👍'))]);
+      // Extra outer field 20 must collapse to "other:w2" (never spelling out ASCII bytes)
+      const varintTag20 = Uint8Array.from([((20 << 3) | 2) & 0x7f | 0x80, (20 << 3) >> 7, 4, 0x30, 0x61, 0x30, 0x62]);
+      const blob1 = Uint8Array.from([...field(7, Uint8Array.from([...field(1, otherEntry), ...field(2, ownEntry)])), ...varintTag20]);
+      // Field 7.2 holding arbitrary ASCII text "0a0b" must NOT leak decoded inner bytes
+      const badOwn = field(7, field(2, Uint8Array.from([...field(2, utf8.encode('0a0b'))])));
+      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (1, ?)').run(blob1);
+      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(badOwn);
+      db.prepare('INSERT INTO ZWAMESSAGE VALUES (1, ?, 1)').run('Secret project note');
+      db.prepare('INSERT INTO ZWAMESSAGE VALUES (2, ?, 2)').run(`Dana Reyes ${phone}`);
+      db.close();
+
+      const report = inspectWhatsAppReactions(dbPath, 100);
+      const serialized = JSON.stringify(report);
+      expect(report.ok).toBe(true);
+      expect(report.schema.joinMode).toBe('ZWAMESSAGE.ZMESSAGEINFO=ZWAMESSAGEINFO.Z_PK');
+      expect(report.counts).toMatchObject({
+        messagesScanned: 2,
+        nonEmptyBlobs: 2,
+        validProtobufBlobs: 2,
+        blobsWithField7Bytes: 2,
+        field7EntriesTotal: 3,
+      });
+      expect(report.outerFieldWireTypes['other:w2']).toBe(1);
+      expect(report.outerFieldWireTypes['20:w2']).toBeUndefined();
+      expect(report.field7EntryKinds).toEqual({ '7.1_other_emoji': 1, '7.2_own_emoji': 1, unexpected: 1 });
+      expect(report.field7SenderKinds).toEqual({ lid: 1 });
+      expect(serialized).not.toContain('Secret');
+      expect(serialized).not.toContain('Dana Reyes');
+      expect(serialized).not.toContain('123450000000099');
+      expect(serialized).not.toContain('15550001111');
+      expect(serialized).not.toContain('🔥');
+      expect(serialized).not.toContain('👍');
+      expect(serialized).not.toContain('0a0b');
+      expect(serialized).not.toContain('6:w0');
+
+      // On a corrupt/unreadable file, returns fixed { ok: false, reason: 'cannot_read' } with zero paths
+      const badFile = path.join(tmp, 'DanaPrivateFolder', 'broken.sqlite');
+      fs.mkdirSync(path.dirname(badFile), { recursive: true });
+      fs.writeFileSync(badFile, 'not a sqlite file');
+      const errOut = spawnSync(process.execPath, [path.join(folder, 'whatsapp-reactions-shape.mjs'), badFile], { encoding: 'utf8' });
+      expect(errOut.status).toBe(1);
+      expect(JSON.parse(errOut.stdout)).toEqual({ ok: false, reason: 'cannot_read' });
+      expect(errOut.stdout + errOut.stderr).not.toContain('DanaPrivateFolder');
+      expect(errOut.stdout + errOut.stderr).not.toContain(tmp);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

@@ -3,6 +3,8 @@ import { sayMoved } from './card-moves';
 import { askedOn } from './card-request';
 import { cardToast } from './cardToast';
 import type { Source } from './environments-api';
+import { isFinishedCard, quoted } from './finished-card';
+import { replyToFinished } from './found-workstreams-api';
 import { takeOverOldOutbox } from './old-outbox';
 import { change, LIMIT_MS, nextOf, NO_ASK, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
@@ -24,7 +26,10 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** The cards that this window is at, or waits in line for. */
 const busy = new Set<string>();
 
-const linkTo = ({ cardId, title }: Outgoing) => ({ cardId, cardTitle: title });
+/** What an agent finished has no card to open, so its name stands in the words. */
+const about = ({ cardId, title }: Outgoing, words?: string) => (isFinishedCard(cardId)
+  ? { cardId: '', description: [quoted(title), words].filter(Boolean).join(': ') }
+  : { cardId, cardTitle: title, description: words });
 
 /** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */
 function leftOn(card: InboxCard | undefined): string | undefined {
@@ -59,16 +64,14 @@ function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResul
   const started = its.find(({ status }) => status === 'open') ?? its[0];
   if (started) {
     const { machine, project } = started.request!;
-    cardToast.success('An agent works on it', { ...linkTo(message), cardId: started.id, description: `On ${machine}, in ${project}.` });
+    cardToast.success('An agent works on it', { ...about(message, `On ${machine}, in ${project}.`), cardId: started.id });
     return;
   }
   const answers = message.request.to === 'decide' ? message.request.options.decisions.length : 0;
   const what = answers === 0 ? 'Reply sent' : answers === 1 ? 'Answer sent' : `${answers} answers sent`;
-  cardToast.success(message.machine ? `${what} to ${message.machine}` : what, { ...linkTo(message), description: leftOn(card) });
-  if (result.askSuperseded) {
-    cardToast.warning('The agent asked again meanwhile', {
-      ...linkTo(message), description: 'Your reply went through. The card stays open with the newer ask.',
-    });
+  cardToast.success(message.machine ? `${what} to ${message.machine}` : what, about(message, leftOn(card)));
+  if (result.askSuperseded && message.request.to !== 'finished') {
+    cardToast.warning('The agent asked again meanwhile', about(message, 'Your reply went through. The card stays open with the newer ask.'));
   }
 }
 
@@ -76,22 +79,21 @@ function sayStopped(message: Outgoing, status: number): void {
   // On a card that asks nothing they reply to nobody.
   const what = message.ask === NO_ASK ? 'Your words' : 'Your reply';
   const became = message.mayHaveArrived ? 'may have arrived' : what === 'Your words' ? 'were not sent' : 'was not sent';
-  cardToast.error(`${what} ${became}`, { ...linkTo(message), description: message.reason });
+  cardToast.error(`${what} ${became}`, about(message, message.reason));
   // The card is no longer what the person answered, so the page shows what it says now.
   if (status === 409) void api.getSnapshot().then((snapshot) => onSnapshot?.(snapshot), () => undefined);
 }
 
 /** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
 async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
-  const { id, cardId, askCardId = cardId, ask, at, againAt = at, request, sentAnyway, knows } = message;
+  const { id, cardId, askCardId = cardId, ask, at, pressedAt = at, againAt = pressedAt, request, sentAnyway, knows } = message;
+  const any = { clientRequestId: id, signal: AbortSignal.timeout(LIMIT_MS), ...(sentAnyway && { confirmNotDelivered: true }) };
+  if (request.to === 'finished') {
+    const { lane, attachments } = request.options;
+    return replyToFinished(request.piece, request.message, { ...any, lane, attachments });
+  }
   const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
-  const each = {
-    clientRequestId: id,
-    waitedMs: Math.max(0, Date.now() - againAt),
-    markDone: request.options.markDone !== false && !more,
-    signal: AbortSignal.timeout(LIMIT_MS),
-    ...(sentAnyway && { confirmNotDelivered: true }),
-  };
+  const each = { ...any, waitedMs: Math.max(0, Date.now() - againAt), markDone: request.options.markDone !== false && !more };
   return request.to === 'reply'
     ? api.replyCard(askCardId, request.message, { ...request.options, ...each, ...(knows && { sendAnyway: knows }) })
     : api.decideCard(askCardId, { ...request.options, ...each });

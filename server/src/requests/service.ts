@@ -87,8 +87,9 @@ export class CardRequests {
   /** The tasks on a card without those of a hidden group, in the order of the app. With `seen`, only those that the person saw. */
   tasksOn(card: InboxCard, seen?: readonly string[]): TrackerItem[] {
     const hidden = this.deps.hiddenGroups();
-    const shown = new Set(idsOn(card).filter((id) => (!seen || seen.includes(id)) && !isHidden({ groupId: card.taskGroups?.[id] }, hidden)));
-    return this.deps.store.listTrackerItems().filter(({ id }) => shown.has(id));
+    if (isHidden(card, hidden)) return [];
+    const shown = new Set(idsOn(card).filter((id) => !seen || seen.includes(id)));
+    return this.deps.store.listTrackerItems().filter((item) => shown.has(item.id) && !isHidden(item, hidden));
   }
 
   /** Whether nothing is left on a card of tasks of what the person saw there. */
@@ -130,7 +131,8 @@ export class CardRequests {
     const place = this.deps.machines.startsIn(request.environmentId, request.projectId);
     if (isHidden(card, hidden)) return { refused: HIDDEN };
     if (place && isHidden(place.project, hidden)) return { refused: NO_PROJECT, needsEdit: true };
-    return request.told.some((id) => isHidden({ groupId: card.taskGroups?.[id] }, hidden)) ? { refused: TASKS_CHANGED, needsEdit: true } : null;
+    const isGone = this.deps.store.listTrackerItems().some((item) => request.told.includes(item.id) && isHidden(item, hidden));
+    return isGone ? { refused: TASKS_CHANGED, needsEdit: true } : null;
   }
 
   /** Whether T3 gives a new thread there a worktree of its own. A folder without a repository has none to give. */

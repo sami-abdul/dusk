@@ -29,7 +29,7 @@ import { environmentNameSchema } from '@dusk/shared/schemas';
 import type { T3Answers } from '@dusk/shared/t3-asks';
 import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
 import { BASE_SCOPES, HostError, MACHINE_SCOPES, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
-  type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Project, type Projection,
+  type AuthSession, type Descriptor, type Dispatch, type Ending, type Environment, type HostStatus, type Patch, type Project, type Projection,
   type QuestionItem, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent } from './types.js';
 
 /** How long a reply waits for a connection that went away before it may go another way, and how long the machine keeps its page. */
@@ -841,6 +841,12 @@ export class T3HostAdapter {
   async read(id: string): Promise<Projection> {
     if (!this.client?.ready || !this.connected) throw offline();
     return this.client.timeline(id);
+  }
+
+  /** How a thread came to its newest message, and what changed on the way, as T3 says just now. */
+  async ending(id: string): Promise<Ending> {
+    if (!this.client?.ready || !this.connected) throw offline();
+    return this.client.ending(id);
   }
 
   /**

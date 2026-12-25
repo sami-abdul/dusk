@@ -379,7 +379,7 @@ export function sayAnswered(closed: Answered[], show: Show, unsent = false): voi
   const said = excerptOf(plainWords(words), 140);
   const line = unsent ? 'What you had begun to write is still there.' : undefined;
   if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line });
-  else sayClosed(`Your answer closed this ${inside ? 'question' : 'card'}`, left, show, { card: inside ?? card, line: line ?? (said && `You wrote “${said}”.`) });
+  else sayClosed(`Your answer closed this ${inside ? 'question' : 'card'}`, left, show, { card: inside ?? card, line: line ?? (said && `You wrote “${said}”${/[.!?]$/.test(said) ? '' : '.'}`) });
 }
 
 /**
@@ -403,6 +403,12 @@ export function sayMoved(card: InboxCard, { back, priority }: CardMoved, page: D
   });
 }
 
+/** Opens again what closed by itself, and says so. `left` says how each card was and how it stands now, `cards` are those of the page. */
+export function openAgain(left: CardStateSnapshot[], cards: readonly InboxCard[], show: Show): Promise<void> {
+  const card = left.length === 1 ? cards.find(({ id }) => id === left[0].id) : undefined;
+  return takeBack({ id: newId(), at: Date.now(), card, from: left[0].status, staying: 0, left: [...left], total: left.length, back: 0, show });
+}
+
 /** Gives a card another priority and says so. */
 export async function prioritizeCard(card: InboxCard, priority: Priority, show: Show, id = newId()): Promise<void> {
   const before = ranked.get(card.id);
@@ -413,12 +419,14 @@ export async function prioritizeCard(card: InboxCard, priority: Priority, show: 
 }
 
 async function rank(card: InboxCard, priority: Priority, show: Show, id: string): Promise<InboxCard> {
-  let whose = cameFrom(card) ? 'thread' : card.sender ? 'sender' : null;
+  let whose = cameFrom(card) ? 'this thread' : card.sender ? 'this sender' : null;
   let now = card;
   try {
     const { snapshot } = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
     show(snapshot);
     now = cardIn(snapshot, card.id) ?? card;
+    const target = hideTarget(card);
+    if (target?.matchField === 'due_tasks') whose = `cards ${fromWhom(target, snapshot)}`;
   } catch (err) {
     const { snapshot, trouble } = await lookAgain(err, show);
     if (!snapshot || cardIn(snapshot, card.id)?.priority !== priority) {
@@ -428,7 +436,7 @@ async function rank(card: InboxCard, priority: Priority, show: Show, id: string)
     // It may have got this priority in another way, and then nothing is remembered.
     whose = null;
   }
-  say(id, rankedWords(priority), { card, line: whose ? `Remembered for this ${whose}.` : undefined });
+  say(id, rankedWords(priority), { card, line: whose ? `Remembered for ${whose}.` : undefined });
   return now;
 }
 

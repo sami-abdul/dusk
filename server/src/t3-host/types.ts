@@ -122,6 +122,8 @@ export const message = z.object({
   scheduledTaskId: z.string().nullish(),
   /** The thread whose agent wrote it, on this machine or on a linked one. */
   senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(),
+  /** T3 wrote it by itself, to make a long conversation shorter. */
+  idleCompaction: z.unknown().optional(),
   // T3 lists messages with one of these from anywhere in the thread, also from before its newest part.
   delegatedCompletion: z.unknown().optional(), workflowScript: z.unknown().optional(),
 }).transform((said): typeof said & { words?: string } => {
@@ -238,7 +240,7 @@ const askedFor = {
   id: threadId, runId: maybeText, reason: z.unknown(), url: z.unknown(), startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
 };
 /** A page that a browser can open, and that does not hide behind the name of another one. A reader can have hidden a part of its address. */
-function pageOf(raw: string): string | null {
+export function pageOf(raw: string): string | null {
   const url = raw.length <= 8_192 && !raw.includes('[masked:') && URL.canParse(raw) ? new URL(raw) : null;
   return url && /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : null;
 }
@@ -328,6 +330,19 @@ export const projection = z.object({
   runs: z.array(run).default([]),
 });
 export type Projection = z.infer<typeof projection>;
+/** The folder of a thread as it was after a run, with how many files the run changed there. Of a long list T3 sends only a part, and says how many there are. */
+const checkpoint = z.object({
+  runId: z.string().nullish(), status: z.string(), files: z.array(z.unknown()).default([]),
+  filesTotal: z.object({ count: z.number() }).optional().catch(undefined),
+}).transform(({ runId, status, files, filesTotal }) => ({ runId: runId ?? null, isRead: status === 'ready', files: filesTotal?.count ?? files.length }));
+/** A pull request that is linked with a thread. With `created` and `agent` for a source, the agent of the thread opened it or linked it. */
+const linkedPull = z.object({ url: z.string().transform(pageOf), source: z.string(), linkedAt: z.string() });
+/** How a thread came to its newest message, with what its runs changed. */
+export const ending = projection.pick({ messages: true, runs: true }).extend({
+  thread: z.object({ pullRequests: z.array(z.unknown()).transform((all) => all.flatMap((one) => linkedPull.safeParse(one).data ?? [])).catch([]) }),
+  checkpoints: z.array(checkpoint),
+});
+export type Ending = z.infer<typeof ending>;
 /**
  * A thread for who begins to follow it. Of all its entries only what went wrong is read here, and what asks a person:
  * the words of the questions and of the sign-ins. A window always has those that wait.
@@ -350,6 +365,7 @@ export const followed = projection.extend({
 const entry = z.object({ item: z.object({
   threadId, ordinal: z.number(), type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
   createdBy: z.string().nullish(), text: spoken.nullish(),
+  scheduledTaskId: z.string().nullish(), senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(), idleCompaction: z.unknown().optional(),
   startedAt: z.string().nullish(), completedAt: z.string().nullish(), updatedAt: z.string(),
 }) });
 const entries = z.array(z.unknown()).transform((items) => items.flatMap((item) => entry.safeParse(item).data?.item ?? []));

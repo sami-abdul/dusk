@@ -6,6 +6,7 @@ import {
   countCommsPeople,
   findCommsPerson,
   groupCommsPeople,
+  hasQuestionMark,
   inGroup,
   isOnItsWay,
   isPendingDraft,
@@ -19,6 +20,7 @@ import {
   type Grouped,
 } from '@dusk/shared';
 import { draftIdsOf } from '@dusk/shared/drafts';
+import { plainWords } from '@dusk/shared/markdown';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { typedSlotOf } from './draft-store';
@@ -216,7 +218,8 @@ const foldedMessages = new WeakMap<CommsItem, string>();
 function foldedMessagesOf(item: CommsItem): string {
   let folded = foldedMessages.get(item);
   if (folded === undefined) {
-    folded = foldText([item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText].join('\n'));
+    const raw = [item.subject, ...(item.messages ?? []).map((m) => m.text), item.fullText];
+    folded = foldText([...raw, ...raw.map((text) => plainWords(text))].join('\n'));
     foldedMessages.set(item, folded);
   }
   return folded;
@@ -230,7 +233,7 @@ export interface PersonHit {
 
 /** The part of a long message around the first match, so the reader sees why it matched. */
 function around(text: string, words: readonly string[]): string {
-  const line = flat(text);
+  const line = plainWords(text);
   const at = Math.min(...words.map((word) => foldText(line).indexOf(word)).filter((index) => index >= 0));
   return Number.isFinite(at) && at > 24 ? `…${line.slice(at - 16)}` : line;
 }
@@ -255,7 +258,10 @@ export function searchPeople(
     for (const conversation of person.conversations) {
       const item = items.get(conversation.itemId);
       if (!item || !missing.every((word) => foldedMessagesOf(item).includes(word))) continue;
-      const message = [...(item.messages ?? [])].reverse().find((m) => missing.some((word) => foldText(m.text).includes(word)));
+      const message = [...(item.messages ?? [])].reverse().find((m) => {
+        const words = foldText(`${m.text}\n${plainWords(m.text)}`);
+        return missing.some((word) => words.includes(word));
+      });
       hits.push({
         person,
         found: {
@@ -365,7 +371,7 @@ const subjectKey = (subject: string) => foldText(flat(subject)).replace(/^(?:(?:
 /** The subject a mail draft names in its first line, when it has one. */
 function draftSubject(item: CommsItem | null): string | null {
   const line = /^\s*(?:subject|betreff)\s*:\s*(.+)$/im.exec(item?.fullText.split('\n').slice(0, 3).join('\n') ?? '');
-  return line ? subjectKey(line[1]) : null;
+  return line ? subjectKey(plainWords(line[1])) : null;
 }
 
 /** Every message of a day's calls or Slack mentions belongs in one flow. Other channels keep theirs apart. */
@@ -540,6 +546,7 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
       text: m.text,
       variant: comment ? 'note' : undefined,
       delivery: m.isOperator && !comment ? 'read' : undefined,
+      ...(m.reactions?.length ? { reactions: m.reactions } : {}),
     };
   });
   if (isPendingDraft(item)) return [];
@@ -757,12 +764,38 @@ export function personInFilter(
   return { ...person, conversations: [...active], next, waitingSince };
 }
 
+/**
+ * Inbound messages at the end of a conversation that still wait on the operator:
+ * stops at the last operator message and removes messages settled by the operator's own reactions
+ * (the reacted message and earlier non-question messages, keeping any earlier open question mark).
+ */
+export function openInboundMessages(item: CommsItem): CommsMessage[] {
+  const run: CommsMessage[] = [];
+  for (const message of [...(item.messages ?? [])].reverse()) {
+    if (isComment(item, message) || !message.text.trim()) continue;
+    if (message.isOperator) break;
+    run.unshift(message);
+  }
+  let lastReacted = -1;
+  for (let i = run.length - 1; i >= 0; i -= 1) {
+    if (run[i].reactions?.some((reaction) => reaction.by === 'you')) {
+      lastReacted = i;
+      break;
+    }
+  }
+  if (lastReacted < 0) return run;
+  return run.filter((message, index) => {
+    if (index > lastReacted) return true;
+    if (message.reactions?.some((reaction) => reaction.by === 'you')) return false;
+    return hasQuestionMark(message.text);
+  });
+}
+
 /** When the oldest message without an answer came. */
 export function waitingSinceOf(item: CommsItem): string | null {
   if (!isWaitingOnOperator(item)) return null;
-  const messages = (item.messages ?? []).filter((message) => !isComment(item, message));
-  let since: string | null = null;
-  for (let i = messages.length - 1; i >= 0 && !messages[i].isOperator; i -= 1) since = messages[i].sentAt ?? since;
+  const open = openInboundMessages(item);
+  const since = open.find((message) => Boolean(message.sentAt))?.sentAt ?? null;
   return since ?? item.lastInboundAt ?? item.lastActivityAt ?? item.updatedAt;
 }
 

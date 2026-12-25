@@ -13,13 +13,15 @@ const after = [row('shop', 'north', { standing: 'quiet' }), row('prices', 'north
 /** Then that one was answered too, and the prices ask. */
 const later = [row('shop', 'north', { standing: 'quiet' }), row('prices', 'north', { standing: 'needs_you' }), row('archive', 'harbor')];
 let heard: Map<string, () => void>;
+let letGo: (id: string) => void;
 let view: Awaited<ReturnType<typeof mount<string>>>;
 
 const list = (rows: FoundWorkstream[], { of = 'all', open = true, nowMs = NOW } = {}) => function List() {
   const shown = shownWork({ groups, workstreams: rows });
-  const listed = (order: WorkOrder | null) => listWork(shown, { tab: 'all', query: '', order });
-  const order = useSteadyOrder(() => orderOf(listed(null)), { of, open, nowMs });
-  return listed(order).flatMap(({ rows: all, quiet }) => [...all, ...quiet]).map((hit) => hit.row.id).join(' ');
+  const listed = (order: WorkOrder | null) => listWork(shown, { tab: 'all', query: '', nowMs, order });
+  const steady = useSteadyOrder(() => orderOf(listed(null)), { of, open, nowMs });
+  letGo = steady.letGo;
+  return listed(steady.order).flatMap(({ rows: all, quiet }) => [...all, ...quiet]).map((hit) => hit.row.id).join(' ');
 };
 const [kept, anew, last] = ['shop prices archive', 'archive prices shop', 'prices shop archive'];
 
@@ -44,6 +46,16 @@ it('keeps every row where it is while the panel is open, and puts them in order 
   await view.again(list(after));
   await view.again(list(later));
   expect(view.now()).toBe(anew);
+});
+
+it('lets a single row go where it belongs, and the others keep their places', async () => {
+  view = await mount(list(before));
+  await view.again(list(after));
+  await act(async () => letGo('shop'));
+  // Behind the one of its group that is still there. The other group has not moved.
+  expect(view.now()).toBe('prices shop archive');
+  await act(async () => letGo('nobody'));
+  expect(view.now()).toBe('prices shop archive');
 });
 
 it('puts them in order with another tab, and when the person comes back to the page', async () => {
