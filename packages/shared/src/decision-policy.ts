@@ -196,10 +196,10 @@ export const agreesToWait = (text: string, itemNumber: number | null): string =>
   `${itemNumber === null ? 'Your' : `Item ${itemNumber}: your`} default is fine: ${text.replace(/[\s.]+$/, '')}. Leave it so and ask again only when something changes.`;
 
 const SUBORDINATE_CONDITION_PREFIX =
-  /^(?:(?:when(?!\s+(?:should|shall|can|could|would|will|do|does|did|is|are|was|were)\b)|if|unless|once|after|before|while|as\s+soon\s+as|provided(?:\s+that)?|assuming(?:\s+that)?)\s+[^,?;!]+,\s*)+/i;
+  /^(?:(?:when(?!\s+(?:should|shall|can|could|would|will|do|does|did|is|are|was|were)\b)|if|once|after|before|while|as\s+soon\s+as|provided(?:\s+that)?|assuming(?:\s+that)?)\s+[^,?;!]+,\s*)+/i;
 
 const POLITE_REQUEST_PREFIX =
-  /^(?:(?:please|kindly)\s+)*(?:(?:(?:can|could|would|will)\s+you\s+|(?:i|we)(?:['’]ll|\s+will|(?:['’]m|\s+am|['’]re|\s+are)\s+going\s+to)?\s+(?:still\s+|also\s+)?(?:need|want)\s+you\s+to\s+)(?:(?:please|kindly)\s+)*)?/i;
+  /^(?:(?:please|kindly)\s+)*(?:(?:(?:can|could|would|will)\s+you\s+|(?:i|we)\s+(?:still\s+|also\s+)?(?:need|want)\s+you\s+to\s+)(?:(?:please|kindly)\s+)*)?/i;
 
 const WH_WORDS = '(?:who|whom|whose|what|which|where|when|why|how)';
 
@@ -423,10 +423,10 @@ export function stepAsksForWords(ask: string): boolean {
 
 /** Time word or digit inside a leading time phrase such as "by 18:30," or "before 23 December, 12:00:". */
 const HAS_TIME_WORD_RE =
-  /\d|\b(?:today|tonight|tomorrow|noon|midnight|morning|afternoon|evening|night|eod|eow|asap|min(?:ute)?s?|h(?:ou)?rs?|days?|week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i;
+  /\d|\b(?:today|tonight|tomorrow|noon|midnight|morning|afternoon|evening|night|eod|eow|asap|week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i;
 const TIME_CHUNK = '(?:[^,.;:?!]|:(?=\\d))';
 const LEADING_TIME_RE = new RegExp(
-  `^(?:(?:by|before|after|until|till|on|at|in|within)\\s+(${TIME_CHUNK}{1,30}(?:,\\s*(?:\\d{1,2}:\\d{2}|(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|morning|afternoon|evening|night)${TIME_CHUNK}{0,20})?)|(?:today|tonight|tomorrow|this\\s+(?:morning|afternoon|evening|week)|next\\s+(?:week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day)))[*_\`]*(?:\\s*[,;—–-]\\s*|:\\s+)`,
+  `^(?:(?:by|before|after|until|till|on|at)\\s+(${TIME_CHUNK}{1,30}(?:,\\s*(?:\\d{1,2}:\\d{2}|(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|morning|afternoon|evening|night)${TIME_CHUNK}{0,20})?)|(?:today|tonight|tomorrow|this\\s+(?:morning|afternoon|evening|week)|next\\s+(?:week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day)))[*_\`]*(?:\\s*[,;—–-]\\s*|:\\s+)`,
   'i'
 );
 /** A leading issue/task key ("ABC-12,", "ABC-12:", "[ABC-12]", "PR #12:"). */
@@ -436,11 +436,6 @@ const LEADING_PLEASE_RE = /^(?:(?:please|kindly)[,:\s]+)+/i;
 const QUESTION_WORD_START_RE = new RegExp(`^${WH_WORDS}\\b`, 'i');
 /** First-step verbs that only ask the person to say or choose something, not to do a task outside Dusk. */
 const SAY_OR_CHOOSE_FIRST_STEP_RE = /^(?:say|reply|answer|tell|choose|pick|select|decide|name)\b/i;
-/** First-person future agent commitment ("I will ...", "We'll ..."): the agent acts, not the person. */
-const AGENT_FUTURE_COMMITMENT_RE =
-  /^(?:i|we)(?:['’]ll|\s+(?:will|shall|plan\s+to|intend\s+to)|(?:['’]m|\s+am|['’]re|\s+are)\s+going\s+to)(?!\s+(?:still\s+|also\s+)?(?:need|want)\s+you\s+to\b)\b/i;
-const UNLESS_AGENT_COMMITMENT_RE =
-  /\b(?:unless|if\s+(?:(?:i|we)\s+(?:hear\s+nothing|(?:don['’]?t|do\s+not)\s+hear)|(?:nobody|no\s+one)\s+(?:objects?|stops?\s+(?:me|us)|vetoes?|minds?)|you\s+(?:don['’]?t|do\s+not)\s+(?:object|stop(?:\s+(?:me|us))?|tell\s+(?:me|us)\s+not\s+to|say\s+otherwise|veto|mind)|there\s+(?:is|are)\s+no\s+objections?))\b/i;
 
 function stripAskLeadIn(sentence: string): string {
   let rest = sentence.trim().replace(/^[\s>*#_`-]+/, '');
@@ -480,17 +475,9 @@ export function isPlainQuestion(ask: string): boolean {
     }
     return true;
   }
-  const bodyOf = (sentence: string) => {
-    const stripped = stripAskLeadIn(sentence);
-    const afterCondition = stripped.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || stripped;
-    return afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
-  };
-  const body = bodyOf(sentences[0] ?? normalized);
+  const first = stripAskLeadIn(sentences[0] ?? normalized);
+  const afterCondition = first.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || first;
+  const body = afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
   if (!body) return false;
-  if (QUESTION_WORD_START_RE.test(body) || PREP_WH_PREFIX_RE.test(body) || SAY_OR_CHOOSE_FIRST_STEP_RE.test(body)) {
-    return true;
-  }
-  if (sentences.length === 1) return AGENT_FUTURE_COMMITMENT_RE.test(body);
-  const lastSentence = sentences.at(-1)!;
-  return UNLESS_AGENT_COMMITMENT_RE.test(lastSentence) && AGENT_FUTURE_COMMITMENT_RE.test(bodyOf(lastSentence));
+  return QUESTION_WORD_START_RE.test(body) || PREP_WH_PREFIX_RE.test(body) || SAY_OR_CHOOSE_FIRST_STEP_RE.test(body);
 }

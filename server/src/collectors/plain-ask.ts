@@ -12,7 +12,7 @@ export interface PlainAskItem {
   ask: string;
   itemNumber?: number;
   context?: string | null;
-  defaultAction?: string;
+  objectionOnly?: true;
 }
 
 export interface PlainAsk {
@@ -26,7 +26,7 @@ export interface PlainAsk {
    * agent went on after in the same run.
    */
   sure: boolean;
-  /** Separate points asked in the message, when there are several or when one names a default action. */
+  /** Separate points asked in the message, when there are several or when the person can object. */
   items?: PlainAskItem[];
 }
 
@@ -42,7 +42,7 @@ interface Part { kind: 'heading' | 'text' | 'item'; raw: string; seen: string }
  * `offers`: more work, if the person likes.
  */
 type Act = 'asks' | 'leave' | 'needs' | 'waits' | 'offers';
-interface Sentence { raw: string; words: string; question: boolean; part: number; act: Act | null; hasDefault: boolean }
+interface Sentence { raw: string; words: string; question: boolean; part: number; act: Act | null; objectionOnly: boolean }
 
 /** Longer lines and sentences are data, not words. Reading only this much of them keeps every pattern here fast. */
 const OPENING = 4_000;
@@ -128,7 +128,7 @@ function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
     if (/[\p{L}\p{N}]/u.test(all)) {
       const text = all.length <= LONGEST_SENTENCE ? all : `${all.slice(0, LONGEST_SENTENCE / 2)} ${all.slice(-LONGEST_SENTENCE / 2)}`;
       sentences.push({
-        raw: raw.slice(from, to).trim(), question: QUESTION.test(text), part, act: null, hasDefault: false,
+        raw: raw.slice(from, to).trim(), question: QUESTION.test(text), part, act: null, objectionOnly: false,
         words: text.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase(),
       });
     }
@@ -247,7 +247,7 @@ const NOTHING = new RegExp(`^(?!${BUT_ONE})${NONE}`);
 const WAITS = any(
   `\\b(?:i|we)(?:'ll| will|'m| am|'ve| have)? (?:\\w+ )?(?:wait|waiting|hold|holding|held|paused|stopped)\\b.{0,60}\\b(?:you|your|${YOURS})\\b`,
   `\\b(?:pending|awaiting|waiting (?:on|for)|blocked (?:on|by|until)) (?:you(?= to\\b|:|\\W*$)|(?:your |an? )?${YOURS}\\b)`,
-  "\\b(?:i|we) (?:can't|cannot|can not|won't|will not)\\b.{0,60}\\b(?:until|without|unless|before) (?:your\\b|you\\b(?! (?:ask|want|need|like|prefer|request|wish)\\b))",
+  "\\b(?:i|we) (?:can't|cannot|can not|won't|will not)\\b.{0,60}\\b(?:until|without|unless(?! you ask(?: me to)?[.!]*$)|before) your?\\b",
   // "I didn't notice it before you told me" tells what happened, and "I didn't send it before you confirm" waits.
   `\\b(?:i|we) (?:couldn't|could not|didn't|did not|haven't|have not)\\b.{0,60}\\b(?:(?:until|without|unless|before) (?:you(?: ${SETTLE}\\b|(?:'ve| have) \\w+)|your (?:\\w+ )?${YOURS}\\b)|(?:without|before) asking(?: you| first|\\W*$))`,
   "\\b(?:i|we) (?:couldn't|could not)(?! have\\b)\\b.{0,60}\\bwithout your?\\b",
@@ -409,11 +409,7 @@ const OBJECTION_CLAUSE =
   "|\\bif (?:(?:i|we) (?:hear nothing|(?:don't|do not) hear (?:otherwise|back|from you))\\b|(?:nobody|no one) (?:objects?|stops? (?:me|us)|vetoes?|minds?)\\b|you (?:don't|do not) (?:object|stop (?:me|us)|tell (?:me|us) not to|say otherwise|veto|mind)\\b|there (?:is no|are no) objections?\\b))";
 /** Positive future commitment by the agent ("I will ...", "I'll ...", "We are going to ..."), never "I won't" / "I will not". */
 const WILL_ACT = "\\b(?:i|we)(?:'ll| will|(?:'m| am|'re| are) going to| plan to| intend to) (?!not\\b)";
-const DEFAULT_ACT = any(`${OBJECTION_CLAUSE}[^.?!]{0,120}${WILL_ACT}`, `${WILL_ACT}[^.?!]{0,160}${OBJECTION_CLAUSE}`);
-
-/** Whether `text` states an action the agent will take unless the person objects. */
-export const isUnlessYouObjectAsk = (text: string): boolean =>
-  DEFAULT_ACT.test(text.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase());
+const OBJECTION_WINDOW = any(`${OBJECTION_CLAUSE}[^.?!]{0,120}${WILL_ACT}`, `${WILL_ACT}[^.?!]{0,160}${OBJECTION_CLAUSE}`);
 
 /** A colon separating a lead-in from the first question of several ("I need two answers: Should ...?"), never a clock or URL. */
 const COLON_LEAD = /^((?:[^:?؟:]|:(?=\d|\/))+?)\s*[:：]\s+(\S.*)$/;
@@ -441,7 +437,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
     return isNone ? null : 'needs';
   }
   if (heading && !(question && ASKS_YOU.test(words))) return null;
-  if (!question && !REPORTED.test(words) && DEFAULT_ACT.test(words)) return 'asks';
+  if (!question && !REPORTED.test(words) && OBJECTION_WINDOW.test(words)) return 'asks';
   if (question || LEADS_LIST.test(words)) {
     // Only the person knows whether they want it, whatever the agent says of it next.
     const isForPerson = LEAVE.test(words) || TO_PERSON.test(words) || CONFIRMS.test(words);
@@ -496,8 +492,8 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     const order = look && MORE_THAN_LOOK.test(sentence.words);
     sentence.act = reported || (look && !order) ? null
       : actOf(sentence, after(at), parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null) ?? (order ? 'asks' : null);
-    if (sentence.act !== null && !reported && !REPORTED.test(sentence.words) && DEFAULT_ACT.test(sentence.words)) {
-      sentence.hasDefault = true;
+    if (sentence.act !== null && !reported && !REPORTED.test(sentence.words) && OBJECTION_WINDOW.test(sentence.words)) {
+      sentence.objectionOnly = true;
     }
   });
 
@@ -520,7 +516,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     if (act === 'waits') return 1;
     if (act !== 'asks' && !(act === 'leave' && isHeldUp(sentence))) return 0;
     // Further up a question that names nobody is part of the report, unless the work stands still.
-    if (!open && part < nearEnd && !(question && (TO_PERSON.test(sentence.words) || LEAVE.test(sentence.words))) && !sentence.hasDefault) return 0;
+    if (!open && part < nearEnd && !(question && (TO_PERSON.test(sentence.words) || LEAVE.test(sentence.words))) && !sentence.objectionOnly) return 0;
     if (act === 'leave' && !question) return 1;
     if (act === 'asks' && leadsList(sentence)) return 7;
     return part < end ? 3 : act === 'asks' ? 6 : 5;
@@ -531,6 +527,11 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     .map((words, i, all) => (i === all.length - 1 || /[.,;:!?…。！？]$/.test(words) ? words : `${words},`)).join(' '));
 
   const pointsOf = (sentence: Sentence): { ask: string; items?: PlainAskItem[] } => {
+    if (sentence.objectionOnly) {
+      // Keep the full sentence for the clock. Only the title needs to fit on the card.
+      const title = sentence.raw.length <= LONGEST_TITLE ? sentence.raw : sentence.raw.slice(0, LONGEST_TITLE - 2).trimEnd() + ' …';
+      return { ask: title, items: [{ itemNumber: 1, ask: sentence.raw, objectionOnly: true }] };
+    }
     // Questions that stand together, or in one list, are asked together.
     const isQuestion = (other: Sentence | undefined) => Boolean(
       other?.question && (other.act === 'asks' || other.act === 'leave' || other.act === 'needs')
@@ -602,12 +603,6 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
       const lead = plain(above.raw).replace(/[\s:：,;]+$/, '');
       const both = `${lead}${/[.!?…。！？؟]["'”’»)\]]*$/.test(lead) ? '' : '.'} ${ask}`;
       if (both.length <= 120) headline = both;
-    }
-    if (sentence.hasDefault) {
-      const whole = unmark(sentence.raw);
-      const rest = sentences.filter((other) => other.part === sentence.part && other !== sentence && !(headline !== ask && other === above))
-        .map((other) => unmark(other.raw)).filter(Boolean).join(' ');
-      return { ask: headline, items: [{ itemNumber: 1, ask: headline === ask ? whole : headline, ...(rest ? { context: rest } : {}), defaultAction: whole }] };
     }
     return { ask: headline };
   };

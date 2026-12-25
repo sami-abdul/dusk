@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractDeadlineLabel, itemDeadline, parseClosingBlock } from '../collectors/t3.js';
+import { objectionDeadline } from '../collectors/deadlines.js';
 import { setPersonTimeZone } from '../person-time.js';
 
 // Wednesday 23 December 2026, 20:30 in Pakistan.
@@ -453,7 +454,7 @@ describe('a time without a zone is the person\'s own', () => {
     ['If nobody stops me in 30 minutes, I will rotate the staging API keys.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
     ["If you don't tell me not to in 30 minutes, I will archive the old logs.", '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
   ])('counts a relative duration from when the message finished: %s', (ask, label, due) => {
-    expect(read(ask, ask)).toEqual({ deadlinePkt: label, deadlineAt: due });
+    expect(objectionDeadline(ask, asked)).toEqual({ deadlinePkt: label, deadlineAt: due });
   });
 
   it.each([

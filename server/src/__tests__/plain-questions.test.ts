@@ -138,7 +138,7 @@ describe('A question an agent asks in plain words', () => {
     expect(await byThread(d, 'New start page')).toMatchObject({ id: card.id, status: 'done', resolutionNote: 'Publish it now.' });
   });
 
-  it('shows an unless-you-object ask with default, second press, deadline from finish time, and alerts once', async () => {
+  it('shows an unless-you-object ask with no approval, a deadline from finish time and one alert', async () => {
     const t3 = await anotherMachine();
     const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
     const archiveText = `I found 14 log files older than 30 days. ${archiveSentence}`;
@@ -154,18 +154,29 @@ describe('A question an agent asks in plain words', () => {
     const logs = await byThread(d, 'Log cleanup');
     expect(logs).toMatchObject({
       status: 'open',
-      recommendedDefault: archiveSentence,
+      recommendedDefault: null,
       reversibleDefault: false,
       dueAt: new Date(Date.parse(finishedAt) + 2 * 3_600_000).toISOString(),
     });
     expect(logs.items).toMatchObject([{
       itemNumber: 1,
-      hasDefault: true,
+      hasDefault: false,
       reversible: false,
-      onceMore: true,
+      objectionOnly: true,
       deadlineAt: new Date(Date.parse(finishedAt) + 2 * 3_600_000).toISOString(),
     }]);
     await vi.waitFor(() => expect(d.alerts).toEqual([logs.id]));
+    for (const choice of ['approve', 'default', 'done']) {
+      const result = await d.call('POST', `/cards/${encodeURIComponent(logs.id)}/decide`, {
+        decisions: [{ index: 0, choice, expectedDefaultAction: '', confirmed: true }],
+        expectedAskMessageId: logs.askMessageId,
+      });
+      expect(result.status).toBe(400);
+      expect(result.body.error).toContain('answer in words');
+    }
+    expect(t3.state.answers).toEqual([]);
+    expect(await d.answer('logs', 'Please leave the logs alone.')).toEqual([200, undefined]);
+    expect(t3.state.answers).toEqual(['logs: Please leave the logs alone.']);
   });
 
   it('auto-closes an unless-you-object plain ask when DONE arrives after its deadline passes, but keeps it open before then', async () => {
@@ -211,7 +222,7 @@ describe('A question an agent asks in plain words', () => {
     // Even when the original plain ask scrolled out of the read window, stored content.items lets DONE close it.
     const { id: askRowId } = d.store.db.prepare("SELECT id FROM environment_asks WHERE native_thread_id = 'auto' AND ask_id = 'auto-1-1'").get() as { id: string };
     const stored = new EnvironmentAskStore(d.store.db).get(askRowId)!;
-    expect(stored.content.items).toMatchObject([{ hasDefault: true, deadlineAt: new Date(Date.parse(startAt) + 2 * 3_600_000).toISOString() }]);
+    expect(stored.content.items).toMatchObject([{ objectionOnly: true, hasDefault: false, deadlineAt: new Date(Date.parse(startAt) + 2 * 3_600_000).toISOString() }]);
     const onlyLate = { ...emptyEvidence(), doneRuleFrom: 0 };
     noteWindow(onlyLate, lateMsgs.slice(-2) as unknown as Message[]);
     expect(closureOf({ kind: 'plain', askId: stored.askId, askAt: stored.askAt, content: stored.content }, onlyLate)).toMatchObject({ note: 'superseded_in_t3' });
@@ -237,11 +248,11 @@ describe('A question an agent asks in plain words', () => {
     const keys = await byThread(d, 'Staging keys');
     expect(keys).toMatchObject({
       status: 'open',
-      recommendedDefault: rotateText,
+      recommendedDefault: null,
       reversibleDefault: false,
       dueAt: new Date(Date.parse(at(1)) + 30 * 60_000).toISOString(),
     });
-    expect(keys.items).toMatchObject([{ itemNumber: 1, hasDefault: true, reversible: false, onceMore: true }]);
+    expect(keys.items).toMatchObject([{ itemNumber: 1, objectionOnly: true, hasDefault: false, reversible: false }]);
 
     const backup = await byThread(d, 'Backup job');
     expect(backup.items).toMatchObject([

@@ -2,13 +2,12 @@ import crypto from 'node:crypto';
 import { RUN_STOPPED } from '@dusk/shared/types';
 import type { ClosedByWords } from '@dusk/shared/decisions';
 import { keeping } from '../long-texts.js';
-import { extractDecisionProgress, wordsAskOnceMore } from '../services/decisions.js';
+import { extractDecisionProgress } from '../services/decisions.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
-import { itemDeadline } from './deadlines.js';
+import { objectionDeadline } from './deadlines.js';
 import type { PlainAsk } from './plain-ask.js';
 import {
   cardDeadline,
-  classifyDefaultAction,
   extractDraftBlocks,
   fingerprintAsk,
   inferCardKindAndPriority,
@@ -136,16 +135,16 @@ export function readClosingAsk(
 
 /** The closing lines that a question in plain words stands for. */
 export function plainLines(plain: string | Pick<PlainAsk, 'ask' | 'items'>, anchorIso?: string): ParsedClosingBlock {
-  const rawItems = typeof plain === 'string' ? [{ ask: plain }] : plain.items?.length ? plain.items : [{ ask: plain.ask }];
-  const items = rawItems.map((entry, idx): NeedsOperatorItem => {
-    const def = entry.defaultAction ? classifyDefaultAction(entry.defaultAction, [entry.ask, entry.context].filter(Boolean).join(' ')) : null;
-    const due = itemDeadline(entry.ask, def?.hasDefault ? def.defaultAction : null, anchorIso);
-    const item: NeedsOperatorItem = {
-      itemNumber: entry.itemNumber ?? idx + 1, ask: entry.ask, ...(entry.context ? { context: entry.context } : {}),
-      defaultAction: def?.defaultAction ?? '', hasDefault: def?.hasDefault ?? false, reversible: false, ...due,
-    };
-    return { ...item, reversible: Boolean(def?.hasDefault && def.reversible && !wordsAskOnceMore(item)) };
-  });
+  const title = typeof plain === 'string' ? plain : plain.ask;
+  const rawItems = typeof plain !== 'string' && plain.items?.length ? plain.items : [{ ask: title }];
+  const items = rawItems.map((entry, idx): NeedsOperatorItem => ({
+    itemNumber: entry.itemNumber ?? idx + 1,
+    ask: entry.objectionOnly ? title : entry.ask,
+    ...(entry.objectionOnly && { objectionOnly: true }),
+    ...(entry.context && { context: entry.context }),
+    defaultAction: '', hasDefault: false, reversible: false,
+    ...(entry.objectionOnly ? objectionDeadline(entry.ask, anchorIso) : { deadlinePkt: null, deadlineAt: null }),
+  }));
   return { state: 'NEEDS YOU', hadExplicitAskLine: true, items };
 }
 

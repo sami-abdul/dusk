@@ -103,10 +103,6 @@ describe('an open ask that asks for a task vs a plain question', () => {
     'Upload the signed PDF to the portal',
     'Set the NPM_TOKEN secret in the repository settings',
     'Press "Generate" or "Refresh" at https://ideas.example/draft',
-    "I'll need you to sign in to AWS.",
-    'I will need you to upload the signed PDF to the portal.',
-    "I'm going to need you to file the grant request.",
-    'I will deploy once you sign in. Sign in to AWS.',
   ])('keeps Done available for "%s"', (ask) => {
     expect(isPlainQuestion(ask)).toBe(false);
   });
@@ -163,17 +159,6 @@ describe('"Done" on whatever names something to do', () => {
     'choose option 1, 2 or 3 and make it yourself or tell me to',
     'by 18:30, tell me which of the two you want',
     'Can you tell me the account?',
-    'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.',
-    'I will rotate the staging API keys in 30 minutes unless you object first.',
-    "I'll keep three retries at 13:00 unless you say otherwise.",
-    'In 30 minutes, I will rotate the staging API keys unless you object.',
-    'Within 2 hours, I will archive them and delete the local copies unless you object.',
-    "Found 14 stale logs. I'll merge unless you object.",
-    "Found 14 logs. I'll go if no one minds.",
-    "Found 14 logs. I'll go if nobody stops me.",
-    "Found 14 logs. I'll go if there are no objections.",
-    "Found 14 logs. I'll go if you don't mind.",
-    "Found 14 logs. I'll go if you don't tell me not to.",
   ])('does not stand on "%s"', (ask) => {
     expect(isPlainQuestion(ask)).toBe(true);
   });

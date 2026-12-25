@@ -1,13 +1,12 @@
-## 1. Shared policy and relative deadlines
-- [x] 1.1 Update `isPlainQuestion` in `packages/shared/src/decision-policy.ts` so first-person future agent statements (`I will ...`, `Unless ..., I will ...`) do not offer `"Done"`
-- [x] 1.2 Add relative forward duration parsing (`within`/`in` minutes, hours, days) anchored to `anchorIso` in `server/src/collectors/deadlines.ts` with `YYYY-MM-DD HH:mm` / `YYYY-MM-DD` labels
+## 1. Timing and cards
+- [x] 1.1 Recognise an objection window in either clause order and keep the sentence as a title
+- [x] 1.2 Count relative deadlines from the end of the message on local and linked machines
+- [x] 1.3 Allow answers in the person's own words and Not now, skip approval shortcuts and preserve plan readings
 
-## 2. Plain-word ask rules and multi-question items
-- [x] 2.1 Add unless-you-object default-action detection in `server/src/collectors/plain-ask.ts` (whole sentence as `defaultAction`, rest of paragraph as `context`), and narrow `WAITS` so `"I won't touch it unless you ask."` stays a non-ask
-- [x] 2.2 Collect all consecutive inline questions in one paragraph (numbered and unnumbered, including those preceded by a `needs` colon lead-in) and expose structured `items` on `PlainAsk`
-- [x] 2.3 Wire `PlainAsk.items` and message `finishedAt` through `plainLines`, `readPlainQuestion`, `t3-host/linked-cards.ts`, `t3-host/passing-asks.ts`, `collectors/t3.ts`, and `asks/compare.ts`
+## 2. Questions in one paragraph
+- [x] 2.1 Show numbered and unnumbered questions separately
+- [x] 2.2 Keep the options for a single question together
 
-## 3. Tests and verification
-- [x] 3.1 Add failing-without-fix unit tests for every brief example and variant across `plain-ask.test.ts`, `deadline-reading.test.ts`, `closing-card.test.ts`, `plain-questions.test.ts`, and `default-note.test.ts`
-- [x] 3.2 Measure against the 184 plain endings (>= 63 asks, <= 9 offers, 0 reports) without copying any audit text into the repository
-- [x] 3.3 Run shared/server/web typechecks, targeted tests, `openspec validate --strict`, self-review, and GitHub CI
+## 3. Verification
+- [x] 3.1 Cover the reported sentences, timed alerts and the choices on the card with regression tests
+- [x] 3.2 Check the 184 endings against the original counts of 63 asks, 9 offers and no reports

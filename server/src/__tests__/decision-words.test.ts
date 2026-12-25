@@ -4,7 +4,7 @@ import { putOffWords } from '@dusk/shared/decisions';
 import { numberedAnswers, withTypedAnswers } from '../answers/numbered.js';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp, parseClosingBlock } from '../collectors/t3.js';
 import { personToday } from '../person-time.js';
-import { asksOnceMore, heldUntil, validateAndComposeDecisions, wordsAskOnceMore, type DecisionSelectionInput } from '../services/decisions.js';
+import { heldUntil, validateAndComposeDecisions, wordsAskOnceMore, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
 import { anotherMachine, cleanUp, database, DONE, dusk, listed, ownHistory, said } from './fixtures/linked-machine.js';
@@ -76,44 +76,10 @@ it.each([
   ['Shall I merge both?', 'Merge both', false],
   ['Rename the folder?', '', false],
   ['Which plan?', 'I wait for you', false],
-  // Defense in depth: a passive defaultAction on an unless-you-object ask never hides an irreversible action in the ask.
-  ["I'll keep monitoring the queue unless you object within 2 hours, I will delete all stale production backups.", 'keep monitoring the queue', true],
-  ["I'll keep monitoring the queue unless you object within 2 hours, I will publish the update.", 'keep monitoring the queue', true],
-  ["I'll keep the archive unless you object within 2 hours, I will delete it.", 'keep the archive', true],
-  ['I will keep the archive unless you object within 2 hours and delete the local copies.', 'keep the archive', true],
-  ['I will delete the local copies, unless you object within 2 hours, in which case I will keep them.', 'keep them', true],
-  // Harmless unless-you-object defaults and non-live merges stay one-press, and passive closing-block defaults are unchanged.
-  ["I'll keep three retries at 13:00 unless you say otherwise.", "I'll keep three retries at 13:00 unless you say otherwise.", false],
-  ['Unless you object within 2 hours, I will merge PR #42.', 'Unless you object within 2 hours, I will merge PR #42.', false],
-  ['Shall I delete the old backups?', 'Keep it as a draft', false],
 ])('knows by its words what no plan has read and cannot be taken back: %s %s', (ask, defaultAction, once) => {
   expect(wordsAskOnceMore({ ask, context: null, defaultAction, hasDefault: defaultAction !== '' })).toBe(once);
   // What stands beside the question can say where a merge goes too.
   if (/merge/i.test(ask)) expect(wordsAskOnceMore({ ask, context: 'Customers have it live a minute later.', defaultAction, hasDefault: defaultAction !== '' })).toBe(true);
-});
-
-it('keeps the whole-sentence and paragraph floor even when a plan calls an unless-you-object default harmless', () => {
-  const reading = (does: string, quote: string) => ({
-    id: 'r1', kind: 'ask' as const, number: 1, oneOfSeveral: false, ask: 'Go ahead?', about: '', quote, wrote: '',
-    open: false, brings: [], missing: null, priority: 'normal' as const,
-    answers: [{ label: 'Yes', says: 'Yes.', effect: 'here' as const, confirm: false }],
-    default: { does, says: `Go with your default: ${does}`, waits: false, effect: 'here' as const, confirm: false },
-    needed: null,
-  });
-  const riskyAsk = "I'll keep monitoring unless you object within 2 hours, I will go ahead.";
-  expect(asksOnceMore({
-    ask: riskyAsk,
-    context: 'I drafted the refund email to the customer for $250.',
-    defaultAction: riskyAsk,
-    reading: reading('Keep monitoring', riskyAsk),
-  }, 'default')).toBe(true);
-  const safeAsk = "I'll keep three retries at 13:00 unless you say otherwise.";
-  expect(asksOnceMore({
-    ask: safeAsk,
-    context: null,
-    defaultAction: safeAsk,
-    reading: reading('Keep three retries', safeAsk),
-  }, 'default')).toBe(false);
 });
 
 it.each(['1. blue', 'On “Which colour?”: blue'])('keeps the day and the note on a single question: %s', (note) => {

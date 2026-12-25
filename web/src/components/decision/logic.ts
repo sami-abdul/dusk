@@ -44,7 +44,7 @@ export interface StoredAnswer {
 }
 
 /** What the agent says it will do with an item, and under which condition. */
-export type ProposalKind = 'will' | 'needs_approval' | 'none';
+export type ProposalKind = 'will' | 'needs_approval' | 'none' | 'objection';
 
 /** Why an answer asks for a second press: it reaches somebody else, it cannot be taken back, or nobody can rule that out. */
 export type Once = 'outside' | 'final' | 'unsure';
@@ -403,12 +403,13 @@ function describeItem(
     ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
   if (reading) return row;
+  if (item.objectionOnly) return { ...row, proposal: 'objection', requiresAnswer: true, safe: false };
   const press = (choice: 'default' | 'approve' | 'done', unsure: boolean, unread = false) => {
     const says = choiceWords(row, { choice, awaitOperator: choice === 'approve' && sensitive });
     row.presses.push({ choice, label: choiceLabel(choice, row), says, ...(unsure ? { once: 'unsure' as const } : unread && { unread }) });
   };
-  // Nobody can tell what an earlier message holds that the ask only points at, and onceMore: false never clears !reversible.
-  const unsure = !sensitive && (pointsBack || Boolean(item.onceMore) || (hasDefault && !reversible));
+  // Nobody can tell what an earlier message holds that the ask only points at.
+  const unsure = !sensitive && (pointsBack || (item.onceMore ?? (hasDefault && !reversible)));
   if (own && !isOwnPlan(row)) press('default', !own.rests);
   else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
   // Whatever names something to do has "Done". Where a yes would fit too, nobody knows whose step it is, and the agent may
@@ -530,6 +531,7 @@ export function proposalLine(row: RowModel): { lead: string; text: string | null
     if (byDefault) return { lead: 'Default:', text: byDefault.does };
     return { lead: kind === 'offer' ? 'An offer of the agent. Nothing waits for it.' : 'Nothing happens until you answer.', text: null };
   }
+  if (row.proposal === 'objection') return { lead: 'The agent goes ahead by itself unless you object.', text: null };
   if (row.own) return { lead: 'Default:', text: row.own.text };
   if (row.proposal === 'none') {
     const waits = row.sensitive ? 'The agent waits for you' : 'The agent waits for your answer';

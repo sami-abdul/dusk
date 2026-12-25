@@ -4,7 +4,7 @@ import { readPlainAsk } from '../collectors/plain-ask.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { askDay } from '../services/alert-days.js';
-import { isDecisionItemSensitive, remainingDecisionSummary, wordsAskOnceMore } from '../services/decisions.js';
+import { isDecisionItemSensitive, remainingDecisionSummary } from '../services/decisions.js';
 import { isTier1PushWorthy } from '../services/push.js';
 import type { InboxCard } from '../types.js';
 
@@ -127,92 +127,66 @@ describe('The card of an agent\'s closing lines', () => {
     expect(card(ask('A')).fingerprint).not.toBe(card(ask('B')).fingerprint);
   });
 
-  it('builds a default-action card with its second press and deadline for an unless-you-object plain ask', () => {
+  it.each([
+    ['Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.', 120],
+    ['I will rotate the staging API keys in 30 minutes unless you object first.', 30],
+    ["I'll keep three retries at 16:00 unless you say otherwise.", 60],
+    ["I'll keep monitoring the queue; unless you object within 2 hours, I will delete all stale production backups.", 120],
+    ["I'll leave the draft untouched for now, and unless you object within 2 hours, I will delete the local copies automatically.", 120],
+    ["I'll stay on standby, and if I hear nothing in 30 minutes, I will rotate the staging API keys.", 30],
+    ["I'll be offline for an hour, so unless you object within 2 hours, I will archive them to cold storage and delete the local copies.", 120],
+    ['I will keep the archive unless you object within 2 hours, and delete the local copies.', 120],
+    ['Unless you object within 30 minutes, I will automatically rotate the staging API keys.', 30],
+    ['I will automatically revoke the staging API keys in 30 minutes unless you object first.', 30],
+    ['In 30 minutes, I will rotate the staging API keys unless you object.', 30],
+    ["I'll keep monitoring the queue unless you object within 2 hours, I will delete all stale production backups.", 120],
+    ["I'll keep monitoring the queue unless you object within 2 hours, I will publish the update.", 120],
+    ['I will keep the archive unless you object within 2 hours and delete the local copies.', 120],
+    ["I'll keep monitoring the queue unless you object within 2 hours and I'll delete all stale production backups.", 120],
+    ['I will delete the local copies, unless you object within 2 hours, in which case I will keep them.', 120],
+    ['I will delete all stale backups, unless you object within 2 hours; if you do, I will keep them.', 120],
+    ['If there are no objections within 2 hours, I will delete the local copies.', 120],
+    ['Unless you object within 2 hours, I will archive the logs and, after verification, delete them.', 120],
+    ['Unless you object within 2 hours, I will go ahead.', 120, 'The next step is to delete the archive.'],
+    ['Unless you object within 2 hours, I will archive ' + 'logs '.repeat(240) + 'and delete all backups.', 120],
+    ['Unless you object within 2 hours, I will publish the local report online.', 120],
+    ['Unless you object within 2 hours, I will archive `old__logs` and delete `old__logs`.', 120],
+    ["I'll keep watching `v2.1` unless you object within 2 hours.", 120, 'I will delete the backups.'],
+    ["I'll hold off for now, and unless you object within 2 hours, I will delete the backups.", 120],
+    ['Unless you object within 2 hours, I will archive the logs.', 120, ('a'.repeat(900) + '.\n').repeat(5)],
+    ['Unless you object within 2 hours, I will merge PR #42.', 120],
+    ["I'll go if no one minds.", null, 'Found 14 logs.'],
+  ] as const)('keeps the time but offers no agreement for %s', (sentence, minutes, before = '') => {
     setPersonTimeZone('Asia/Karachi');
-    const plainCard = (text: string, finishedAt = AT) => {
-      const plain = readPlainAsk(text);
-      if (!plain) throw new Error(`Expected plain ask for: ${text}`);
-      const said = readPlainQuestion('thread-1', text, plain, undefined, finishedAt);
-      return {
-        ...closingCard(said, {
-          threadId: 'thread-1', threadTitle: 'Ops', threadLink: null, workspace: 'studio', text,
-          messageId: 'message-1', createdAt: finishedAt, buriedTurns: 0,
-        }),
-        id: 'card-1',
-        updatedAt: finishedAt,
-        metadata: { closingState: said.state },
-      } as InboxCard;
-    };
-
-    const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
-    const archive = plainCard(`I found 14 log files older than 30 days. ${archiveSentence}`);
-    expect(archive).toMatchObject({ recommendedDefault: archiveSentence, reversibleDefault: false, dueAt: '2026-12-21T12:00:00.000Z', defaultDeadlinePkt: '2026-12-21 17:00' });
-    expect(archive.items).toMatchObject([{
-      itemNumber: 1, hasDefault: true, context: 'I found 14 log files older than 30 days.', defaultAction: archiveSentence,
-      reversible: false, deadlineAt: '2026-12-21T12:00:00.000Z', deadlinePkt: '2026-12-21 17:00',
+    const text = (before + ' ' + sentence).trim();
+    const plain = readPlainAsk(text)!;
+    const made = closingCard(readPlainQuestion('thread-1', text, plain, undefined, AT), {
+      threadId: 'thread-1', threadTitle: 'Work', threadLink: null, workspace: 'studio', text,
+      messageId: 'message-1', createdAt: AT, buriedTurns: 0,
+    });
+    const dueAt = minutes === null ? null : new Date(Date.parse(AT) + minutes * 60_000).toISOString();
+    expect(made).toMatchObject({ body: text, recommendedDefault: null, reversibleDefault: false, dueAt });
+    expect(made.items).toMatchObject([{
+      ask: sentence.length > 280 ? expect.stringMatching(/^Unless you object.*…$/) : sentence,
+      objectionOnly: true, hasDefault: false, defaultAction: '', reversible: false, deadlineAt: dueAt,
     }]);
-    expect(wordsAskOnceMore(archive.items[0])).toBe(true);
+    expect(made.items[0].context).toBeUndefined();
+  });
+
+  it('alerts for an objection today and waits for a later day', () => {
+    setPersonTimeZone('Asia/Karachi');
     const noQuiet = { enabled: false, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' };
-    expect(askDay(archive, Date.parse(AT), noQuiet)).toMatchObject({ isLater: false, waits: false });
-    expect(isTier1PushWorthy(archive, new Date(AT), noQuiet).shouldSend).toBe(true);
-
-    const rotateSentence = 'I will rotate the staging API keys in 30 minutes unless you object first.';
-    const rotate = plainCard(rotateSentence);
-    expect(rotate).toMatchObject({ recommendedDefault: rotateSentence, reversibleDefault: false, dueAt: '2026-12-21T10:30:00.000Z', defaultDeadlinePkt: '2026-12-21 15:30' });
-    expect(rotate.items[0]).toMatchObject({ hasDefault: true, reversible: false });
-    expect(wordsAskOnceMore(rotate.items[0])).toBe(true);
-
-    const safeSentence = "I'll keep three retries at 13:00 unless you say otherwise.";
-    const safe = plainCard(safeSentence, '2026-12-21T05:00:00.000Z');
-    expect(safe).toMatchObject({ recommendedDefault: safeSentence, reversibleDefault: true, dueAt: '2026-12-21T08:00:00.000Z' });
-    expect(wordsAskOnceMore(safe.items[0])).toBe(false);
-
-    // Deleting, sending, publishing, paying, or changing access anywhere in the sentence or paragraph keeps the second press.
-    for (const risky of [
-      'Unless you object within 2 hours, I will upgrade the account to the annual Pro plan for $99 per month.',
-      'I will deploy to production in 30 minutes unless you object.',
-      'Unless you tell me not to within 2 hours, I will email the customer the revised quote.',
-      'I found 14 log files older than 30 days. Unless you object within 2 hours, I will automatically delete the local copies.',
-      'Unless you object within 30 minutes, I will automatically rotate the staging API keys.',
-      'I will automatically revoke the staging API keys in 30 minutes unless you object first.',
-      'Unless you object, I will proceed to rotate the staging API keys.',
-      "I'll keep monitoring the queue; unless you object within 2 hours, I will delete all stale production backups.",
-      "I'll leave the draft untouched for now, and unless you object within 2 hours, I will delete the local copies automatically.",
-      "I'll stay on standby, and if I hear nothing in 30 minutes, I will rotate the staging API keys.",
-      'I will keep the archive unless you object within 2 hours, and delete the local copies.',
-      "I'll keep monitoring the queue unless you object within 2 hours, I will delete all stale production backups.",
-      "I'll keep monitoring the queue unless you object within 2 hours, I will publish the update.",
-      "I'll keep the archive unless you object within 2 hours, I will delete it.",
-      'Unless you object within 2 hours, I will send it.',
-      'Unless you object within 2 hours, I will pay it.',
-      'Unless you object within 2 hours, I will grant them access.',
-      'I will keep the archive unless you object within 2 hours and delete the local copies.',
-      "I'll keep monitoring the queue unless you object within 2 hours and I'll delete all stale production backups.",
-      'I will delete the local copies, unless you object within 2 hours, in which case I will keep them.',
-      'I will delete all stale backups, unless you object within 2 hours; if you do, I will keep them.',
-      'I will rotate the staging API keys in 30 minutes, unless you object — if you object, I will leave them as is.',
-      'I will delete the local copies unless you object within 2 hours, otherwise I will keep them.',
-      "I drafted the refund email to the customer for $250. I'll keep monitoring unless you object within 2 hours, I will go ahead.",
-    ]) {
-      const made = plainCard(risky);
-      expect(made.reversibleDefault, risky).toBe(false);
-      expect(wordsAskOnceMore(made.items[0]), risky).toBe(true);
+    for (const [when, later] of [['2 hours', false], ['3 days', true]] as const) {
+      const text = `Unless you object within ${when}, I will archive the old reports.`;
+      const made = closingCard(readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT), {
+        threadId: 'thread-1', threadTitle: 'Work', threadLink: null, workspace: 'studio', text,
+        messageId: 'message-1', createdAt: AT, buriedTurns: 0,
+      });
+      const shown = { ...made, id: 'card-1', updatedAt: AT } as InboxCard;
+      expect(askDay(shown, Date.parse(AT), noQuiet)).toMatchObject({ isLater: later, waits: later });
+      expect(isTier1PushWorthy(shown, new Date(AT), noQuiet).shouldSend).toBe(true);
+      if (later) expect(askDay(shown, Date.parse('2026-12-24T10:00:00Z'), noQuiet)).toMatchObject({ waits: false });
     }
-
-    // Harmless non-live merges stay wordsAskOnceMore === false while live merges ask once more.
-    expect(wordsAskOnceMore(plainCard('Unless you object within 2 hours, I will merge PR #42.').items[0])).toBe(false);
-    expect(wordsAskOnceMore(plainCard('Unless you object within 2 hours, I will merge PR #42 into production.').items[0])).toBe(true);
-
-    // "If there are no objections within 2 hours..." keeps its whole sentence as default and its relative deadline.
-    const noObjectionsSentence = 'If there are no objections within 2 hours, I will delete the local copies.';
-    const noObjections = plainCard(noObjectionsSentence);
-    expect(noObjections).toMatchObject({ recommendedDefault: noObjectionsSentence, reversibleDefault: false, dueAt: '2026-12-21T12:00:00.000Z' });
-    expect(wordsAskOnceMore(noObjections.items[0])).toBe(true);
-
-    // A future day waits for its day to alert, like every ask needed by a time.
-    const future = plainCard('Unless you object within 3 days, I will archive the old reports.');
-    expect(future.dueAt).toBe('2026-12-24T18:59:00.000Z');
-    expect(askDay(future, Date.parse(AT), noQuiet)).toMatchObject({ names: '2026-12-24', isLater: true, waits: true });
   });
 
   it('builds one item per question when a plain paragraph asks several questions', () => {

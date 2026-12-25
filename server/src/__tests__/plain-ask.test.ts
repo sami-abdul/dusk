@@ -169,7 +169,7 @@ describe('What an agent asks in plain words', () => {
     expect([10, 100, 1_000].map((times) => readPlainAsk(told.repeat(times) + 'Should I go on?')?.ask.endsWith('Should I go on?'))).toEqual([true, true, true]);
   });
 
-  it('finds an agent that will act unless the person objects, keeping the whole sentence as its default', () => {
+  it('finds an agent that will act unless the person objects, leaving no default to approve', () => {
     const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
     const archive = readPlainAsk(`I found 14 log files older than 30 days. ${archiveSentence}`);
     expect(archive).toEqual({
@@ -179,8 +179,7 @@ describe('What an agent asks in plain words', () => {
       items: [{
         itemNumber: 1,
         ask: archiveSentence,
-        context: 'I found 14 log files older than 30 days.',
-        defaultAction: archiveSentence,
+        objectionOnly: true,
       }],
     });
 
@@ -189,7 +188,7 @@ describe('What an agent asks in plain words', () => {
       ask: rotateSentence,
       offer: false,
       sure: true,
-      items: [{ itemNumber: 1, ask: rotateSentence, defaultAction: rotateSentence }],
+      items: [{ itemNumber: 1, ask: rotateSentence, objectionOnly: true }],
     });
 
     for (const text of [
@@ -226,7 +225,7 @@ describe('What an agent asks in plain words', () => {
         ask: text,
         offer: false,
         sure: true,
-        items: [{ itemNumber: 1, ask: text, defaultAction: text }],
+        items: [{ itemNumber: 1, ask: text, objectionOnly: true }],
       });
     }
 
