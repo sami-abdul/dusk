@@ -259,8 +259,9 @@ export function asSaid(sight: Sight, known: Known): Said {
   const byId = new Map(known.kept.map((one) => [one.id, one]));
   /** Those that the person put together, or took something out of. */
   const made = new Set(known.kept.flatMap((one) => [
-    ...(endOf(one) !== one || one.given?.own || one.given?.brought ? [endOf(one)] : []),
+    ...(endOf(one) !== one || one.given?.own || one.given?.brought || one.given?.broughtThreads ? [endOf(one)] : []),
     ...(one.given?.brought ?? []).flatMap(({ from = [] }) => from.flatMap((id) => byId.get(id) ?? []).map(endOf)),
+    ...(one.given?.broughtThreads ?? []).flatMap(({ from = [] }) => from.flatMap((id) => byId.get(id) ?? []).map(endOf)),
   ]));
   return {
     sorted: { groups: [...used].map((key) => ({ ...byKey.get(key)!, threads: loose.get(key)?.map(([ref]) => ref) ?? [] })), workstreams: [...rows.keys()], homes: homesNow },

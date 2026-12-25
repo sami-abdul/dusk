@@ -483,7 +483,7 @@ export class AutomationService {
    * as little as it can. `allow` says why nothing may go out any more, or null, and is asked right before the send. While none
    * can serve, the card that asks for one is up by the time this answers.
    */
-  async planAtOnce(about: Row, signal?: AbortSignal, quick = false): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
+  async planAtOnce(about: Row | null, signal?: AbortSignal, quick = false): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
     if (this.stopping) return { none: 'stopped', why: STOPPED_SHORT };
     if (!this.state.enabled) return { none: 'no-plan', why: 'Tidying is off.' };
     const { signal: changed } = this.atOnce;
@@ -499,7 +499,7 @@ export class AutomationService {
     const stop = signal ? AbortSignal.any([signal, changed]) : changed;
     return {
       plan, name: this.planNames.get(plan.provider) ?? plan.provider, signal: stop,
-      allow: () => (this.state.enabled ? this.permit(basis, stop) : INTERRUPTED) ?? (this.mayRead()(about) ? null : STOPPED_GONE),
+      allow: () => (this.state.enabled ? this.permit(basis, stop) : INTERRUPTED) ?? (!about || this.mayRead()(about) ? null : STOPPED_GONE),
     };
   }
 

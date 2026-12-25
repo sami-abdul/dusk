@@ -224,7 +224,7 @@ export const keyWords = remembered((text: string): readonly string[] => {
 /** The same for two names that a person would take for one. */
 export const nameKey = remembered((text: string) => keyWords(text).join(' '));
 /** The same only for two names that differ in nothing but capital letters. The person can have a "Website" and a "Website 2". */
-export const plainKey = (text: string) => text.trim().toLowerCase();
+export const plainKey = (text: string) => text.normalize('NFC').trim().toLowerCase();
 /** Whether what Dusk finds under one name can go to what the person calls by the other, as "Shops" to "Shop". A number makes two things of it. */
 export const areAlike = (one: string, other: string) => nameKey(one) === nameKey(other) && numberIn(one) === numberIn(other);
 /** A key that tells "Website" and "Website 2" apart while folding "Shops" and "Shop" together. */

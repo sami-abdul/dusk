@@ -10,6 +10,7 @@ import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
 import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
+import type { MaintenanceEvent } from './contracts/maintenance.js';
 import type { Needed } from './contracts/needed.js';
 import type { AlertRefusal, AlertSettings, T3InstallState, TidyingFault } from './contracts/onboarding.js';
 import type { PageAlert } from './contracts/page-alerts.js';
@@ -22,6 +23,7 @@ export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/found-workstreams.js';
+export * from './contracts/maintenance.js';
 export * from './contracts/needed.js';
 export * from './contracts/onboarding.js';
 export * from './contracts/page-alerts.js';
@@ -767,6 +769,7 @@ export interface LiveEventMap {
   timeline_updated: TimelineUpdatedEvent;
   workstreams_updated: WorkstreamsUpdatedEvent;
   workstreams_found: WorkstreamsFoundEvent;
+  maintenance: MaintenanceEvent;
   alert: PageAlert;
   catalog: { providers: unknown[] };
   heartbeat: { ts: string };
@@ -775,7 +778,7 @@ export interface LiveEventMap {
 export type LiveEventName = keyof LiveEventMap;
 
 export const LIVE_EVENT_NAMES = [
-  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'alert', 'catalog', 'heartbeat',
+  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'maintenance', 'alert', 'catalog', 'heartbeat',
 ] as const satisfies readonly LiveEventName[];
 
 // ---- Optional host integrations (GET /api/health) ----
