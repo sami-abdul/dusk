@@ -15,8 +15,8 @@ const LOUD = 0.3;
 /** Nobody hears it any more, so a tone may end there. */
 const GONE = 0.0002;
 const RISES_IN = 0.006;
-/** A sound that starts at once would lose its first moment while the device wakes up. */
-const AHEAD = 0.03;
+/** A device can stay silent for a moment after its audio runs: Firefox on a Mac lost 0.3 s of a sound after an hour without one. */
+const AHEAD = 0.5;
 /** From its start to the end of the last tone. */
 export const SOUND_MS = Math.round(1000 * (AHEAD + Math.max(...TONES.map(({ after }) => after)) + Math.max(...PARTS.map(({ lasts }) => lasts))));
 /** How long the browser has to say whether the page may play. It leaves one in which nobody pressed anything without an answer. */
@@ -82,8 +82,8 @@ function release(): void {
 async function starts(within: number): Promise<boolean> {
   needed += 1;
   try {
-    // Safari calls one that is about to rest still running.
-    if (resting) await inTime(resting, SAYS_IN_MS);
+    // Safari calls one that is about to rest still running. For one that never ran it says only much later that it rests.
+    if (resting && audio?.state === 'running') await inTime(resting, SAYS_IN_MS);
     audio ??= new AudioContext();
     if (audio.state !== 'running') await inTime(audio.resume(), within);
   } catch {

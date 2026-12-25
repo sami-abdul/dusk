@@ -3,6 +3,9 @@ import type { AuditEntry, CardStatus, InboxCard, PreferenceRule } from './types.
 
 type Named = Pick<InboxCard, 'title' | 'threadTitle'> | null;
 
+/** The reason of a card whose agent asked something newer, which took its place. */
+export const ASKED_AGAIN = 'asked_again_later';
+
 const PRESSED: Record<CardStatus, string> = { done: 'Done', hidden: 'Hidden', snoozed: 'Snoozed', open: 'Reopened' };
 
 /** What Recent activity says of a press that moved cards. The press comes first, because a long title gets cut. */
@@ -10,13 +13,16 @@ export const pressed = (status: CardStatus, what: string) => `${PRESSED[status]}
 
 /** What it says of a rule that hides cards, by the thread, the sender or the words that it goes by. */
 export const alwaysHides = ({ matchField, matchValue, matchName }: PreferenceRule) =>
-  `Always hide: ${matchField === 'keyword' ? `“${matchValue}”` : matchField === 'thread_id' ? matchName ?? 'a thread' : matchValue}`;
+  `Always hide: ${matchField === 'keyword' ? `“${matchValue}”` : matchField === 'thread_id' ? matchName ?? 'a thread'
+    : matchField === 'due_tasks' ? `due tasks from ${matchValue}` : matchValue}`;
 
 /** What it says of words sent to a thread from a card, by the way they were sent. A card can be gone by then. */
 export const sentFrom = {
   reply: (card: Named) => `Replied to ${card?.threadTitle ?? card?.title ?? 'a thread'}`,
   decide: (card: Named) => (card ? `Answered: ${card.title}` : 'Answered a question'),
   default: (card: Named) => (card ? `Approved the default: ${card.title}` : 'Approved a default'),
+  /** Of a sign-in it says what it was for, and nothing of what was typed. */
+  signIn: (card: Named, isSaved: boolean) => `${isSaved ? 'Saved in T3' : 'Declined'}: ${card?.title ?? 'a sign-in'}`,
 };
 
 export const cardCount = (n: number) => `${n} card${n === 1 ? '' : 's'}`;

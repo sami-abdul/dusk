@@ -13,6 +13,7 @@ import { CardDetail } from '@/components/inbox/CardDetail';
 import { byType, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { api, ApiError } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
+import { speaksAt } from '@/lib/dictation';
 import { clearAllScopedDrafts } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { outgoing, take } from '@/lib/outgoing';
@@ -150,6 +151,23 @@ describe('an answer that the server refuses', () => {
     // The ask is the same, so no line says that it changed.
     expect(box()).toEqual({ note: '1. Dark green.', rows: { 1: expect.objectContaining({ choice: 'override', text: 'Keep the old logo.' }) }, line: null });
   });
+
+  it('gives way to a "Not now" with another day, which goes out with the day that was picked last', async () => {
+    const one = asked('ask-day', [question('Which colour for the header?', 1)]);
+    const put = (until: string) => [{
+      index: 0, choice: 'hold' as const, until, expectedAsk: 'Which colour for the header?', expectedContext: '', expectedPriorAnsweredAt: null,
+    }];
+    const decide = vi.spyOn(api, 'decideCard').mockRejectedValueOnce(refusal(MOVED));
+    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(one));
+    await open(one);
+    await act(async () => void questions().onSendSelections(put('2026-12-28')));
+    await stopped(MOVED);
+    decide.mockResolvedValueOnce({ ok: true, messageId: 'm2', askSuperseded: false, allResolved: false, dispatchedMessage: '', snapshot: snapshotOf(one) });
+    await act(async () => void questions().onSendSelections(put('2026-12-29')));
+    await act(async () => vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(2), { interval: 1 }));
+    expect(decide.mock.calls.map(([, { decisions }]) => decisions)).toEqual([put('2026-12-28'), put('2026-12-29')]);
+    await act(async () => vi.waitFor(() => expect(outgoing()).toEqual([]), { interval: 1 }));
+  });
 });
 
 describe('the defaults, taken at one press', () => {
@@ -161,7 +179,8 @@ describe('the defaults, taken at one press', () => {
     vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(first));
     await open(first);
     const panel = await mount(() => DecisionPanel(questions()));
-    await act(async () => void (byType(panel.view(), DecisionRow).onTake as () => Promise<void>)());
+    const { row, onAnswer } = byType(panel.view(), DecisionRow) as unknown as ComponentProps<typeof DecisionRow>;
+    await act(async () => onAnswer(row.presses[0]));
     await act(async () => vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(1), { interval: 1 }));
     expect(decide.mock.calls[0][1].decisions).toEqual([{
       index: 0, choice: 'default', expectedDefaultAction: 'Keep it', expectedAsk: 'Which colour for the header?',
@@ -191,7 +210,7 @@ describe('the defaults, taken at one press', () => {
     await open(one);
     for (const extra of [{ hasNote: true }, { fileCount: 1 }, { lane: 'max' as const }]) {
       const mounted = await mount(() => DecisionPanel({ ...questions(), ...extra }));
-      expect(byType(mounted.view(), DecisionRow).onTake).toBeUndefined();
+      expect(byType(mounted.view(), DecisionRow).atOnce).toBe(false);
       await unmountAll();
     }
     await leave();
@@ -202,6 +221,32 @@ describe('the defaults, taken at one press', () => {
       expect(html).not.toContain('data-approve-defaults');
       expect(html).toContain('data-safe-defaults');
     }
+  });
+
+  it('stages it too while the person dictates for the reply box, and Send waits for the words and takes them along', async () => {
+    const warn = vi.spyOn(cardToast, 'warning').mockReturnValue('warn');
+    const one = asked('ask-voice', [question('Which colour for the header?', 1)]);
+    const decide = vi.spyOn(api, 'decideCard').mockResolvedValue({ ok: true, messageId: 'm1', askSuperseded: false, allResolved: true, dispatchedMessage: '', snapshot: snapshotOf(one) });
+    await open(one);
+    const goesAtOnce = async () => {
+      const { atOnce } = byType((await mount(() => DecisionPanel(questions()))).view(), DecisionRow);
+      await unmountAll();
+      return atOnce;
+    };
+    expect(await goesAtOnce()).toBe(true);
+    let written = () => {};
+    await act(async () => { written = speaksAt(one.id); });
+    expect(await goesAtOnce()).toBe(false);
+    await act(async () => questions().state.setChoice(0, 'default'));
+    await act(async () => questions().onSend());
+    expect([warn.mock.calls.map(([title]) => title), outgoing()]).toEqual([['Your recording is not text yet'], []]);
+    await act(async () => {
+      written();
+      composer().setNote('And tell Dana.');
+    });
+    await act(async () => questions().onSend());
+    await act(async () => vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(1), { interval: 1 }));
+    expect(decide.mock.calls[0][1]).toMatchObject({ note: 'And tell Dana.', decisions: [{ index: 0, choice: 'default' }] });
   });
 
   it('drops a stopped multi-question default once another question is answered elsewhere, and never bypasses Not confirmed or a lane', async () => {

@@ -1,6 +1,8 @@
+import { DAY_TOKEN } from '@dusk/shared/moves';
 import { timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
 import { momentOf, personOffsetMs, personTimeZone } from '../person-time.js';
 import type { NeedsOperatorItem } from '../types.js';
+import { CITY, zoneOfCity } from './city-zones.js';
 
 const MONTH_INDEX: Record<string, number> = {
   jan: 0,
@@ -55,12 +57,11 @@ function isValidExplicitCalendarDate(year: number, month0: number, day: number):
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month0 && dt.getUTCDate() === day;
 }
 
-const DAY_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|today|tomorrow|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?=\b|T\d)/gi;
 /** Short names of zones. One that is missing reads as the person's own zone, which most agents write in. */
 const ZONE_HOURS: Record<string, number> = {
   PKT: 5, UTC: 0, GMT: 0, Z: 0, EST: -5, EDT: -4, CST: -6, CDT: -5, MST: -7, MDT: -6,
   PST: -8, PDT: -7, BST: 1, CET: 1, CEST: 2, EET: 2, EEST: 3, IST: 5.5, SGT: 8, HKT: 8,
-  AWST: 8, JST: 9, KST: 9, AEST: 10, AEDT: 11, NZST: 12, NZDT: 13,
+  AWST: 8, JST: 9, KST: 9, AEST: 10, AEDT: 11, NZST: 12, NZDT: 13, TRT: 3,
 };
 /** Short names that hold in summer and in winter. */
 const ZONE_PLACES: Record<string, string> = {
@@ -85,6 +86,7 @@ const ZONE = [
   String.raw`-(?=\d{4}(?!\d))${OFFSET}`,
   String.raw`Etc/GMT[+-]\d{1,2}`,
   String.raw`(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Canada|Etc|Europe|Indian|Pacific|US)(?:/[A-Z][\w-]+){1,2}`,
+  CITY,
   UTC,
   ...ZONE_NAMES,
   // In small letters "est.", "ist" and "et" are words, except in "5pm est".
@@ -466,6 +468,8 @@ function readDeadline(plain: string, line: Line): DeadlineReading | null {
 /** How far a clock in the zone an agent wrote is ahead of UTC at a moment. Without a zone it is the person's. */
 function clockOffsetMs(zone: string | undefined, at: number): number {
   if (!zone) return personOffsetMs(at);
+  const city = zoneOfCity(zone);
+  if (city) return timeZoneOffsetMinutes(city, new Date(at)) * 60_000;
   // The place "Etc/GMT-5" is five hours ahead of UTC, not behind it.
   const offset = zone.includes('/') ? null : zone.match(/([+\u2212-])(\d{1,2}):?(\d{2})?$/);
   if (offset) return (offset[1] === '+' ? 1 : -1) * (Number(offset[2]) * 60 + Number(offset[3] ?? 0)) * 60_000;

@@ -2,14 +2,18 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import { cardAtWork, dueCard, ownAsk } from '@/components/request/__tests__/request-builders';
+import { piece } from '@/lib/__tests__/work-builders';
 import { api } from '@/lib/api';
+import { askedOn } from '@/lib/card-request';
 import { cardToast } from '@/lib/cardToast';
 import { hasUnsentComposerInput, sha256Hex } from '@/lib/draft-store';
+import { finishedCard } from '@/lib/finished-card';
 import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
-import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge } from '../useOutbox';
+import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay, type CardOutboxBadge, type OnCard } from '../useOutbox';
 import { useSendAtOnce } from '../useSendAtOnce';
 import { card } from './card-harness';
 
@@ -33,14 +37,17 @@ let root: Root;
 /** The pane of a card, with everything it does with an answer. */
 let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string) => void } & ReturnType<typeof useSendAtOnce>;
 
-function Pane({ shown }: { shown: InboxCard }) {
-  const decision = useDecisionDraft(useAnswersOnTheirWay(shown));
-  const { send, edit } = useOutbox(shown, decision);
-  const reply = useCardReply({ card: shown, decision, send, lanes: true });
-  pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply) };
+function Pane({ shown: card, on, questions }: { shown: InboxCard; on?: OnCard; questions?: InboxCard }) {
+  const shown = askedOn(card);
+  const decision = useDecisionDraft(useAnswersOnTheirWay(questions ?? shown));
+  const { send, edit } = useOutbox(shown, decision, on);
+  const reply = useCardReply({ card: shown, shown: questions, decision, send, lanes: true, problem: on && null });
+  pane = { decision, reply, edit: (id) => edit(id, reply), ...useSendAtOnce(shown, reply, decision.selections) };
   return null;
 }
-const show = (shown: InboxCard) => act(async () => root.render(<Pane key={shown.id} shown={shown} />));
+/** `questions`: the card as its questions still show it. */
+const show = (shown: InboxCard, on?: OnCard, questions?: InboxCard) =>
+  act(async () => root.render(<Pane key={shown.id} shown={shown} on={on} questions={questions} />));
 const on = <Result,>(what: () => Result) => act(async () => what());
 const write = (note: string) => on(() => pane.reply.setNote(note));
 const press = () => on(() => pane.reply.submit());
@@ -108,6 +115,24 @@ describe('Send', () => {
     expect([box(), pane.reply.lane]).toEqual([{ note: '', choices: [] }, null]);
     await edit(outgoing()[0]);
     expect([outgoing(), box(), pane.reply.lane]).toEqual([[], { note: 'Red', choices: [] }, 'max']);
+  });
+
+  it('tells an agent what to change about its finished work, and Edit brings that back as long as nothing newer is finished', async () => {
+    const flow = piece('flow', 'The booking flow', { threadId: 'thread-1', link: 't3-thread://v2/laptop/thread-1' });
+    const shown = finishedCard(flow, 'north', 'studio');
+    await show(shown);
+    await write('Bigger buttons');
+    await press();
+    expect(outgoing()).toMatchObject([{
+      cardId: 'finished:thread-1', title: 'The booking flow', machine: 'Studio', text: 'Bigger buttons', tries: 0,
+      request: { to: 'finished', piece: 'flow', message: 'Bigger buttons', options: { expectedAskMessageId: 'flow' } },
+    }]);
+    await edit(outgoing()[0]);
+    expect([outgoing(), box()]).toEqual([[], { note: 'Bigger buttons', choices: [] }]);
+    await press();
+    await show(finishedCard({ ...flow, id: 'flow-2' }, 'north', 'studio'));
+    await edit(outgoing()[0]);
+    expect(box()).toEqual({ note: 'Bigger buttons', choices: [], askChanged: 'text' });
   });
 
   it('keeps files and lane for a newer ask, and says to look at the files', async () => {
@@ -185,11 +210,82 @@ describe('Send', () => {
     expect(outgoing()).toMatchObject([{ ask: askOf(one({ body: 'Red or green?' })) }]);
   });
 
+  it('sends nothing right after a reading came into view, however long ago the server had it', async () => {
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const reading = {
+      kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: 'Red or blue?', open: false, default: null, brings: [], missing: null, priority: 'normal',
+      answers: [{ label: 'Red', says: 'red', effect: 'here', confirm: false }],
+    } as const;
+    const read = here({ items: [{ ...items[0], reading: { ...reading, brings: [], answers: [...reading.answers] } }] });
+    await show(here());
+    // Somebody is at the questions, so these stay as they are, and an answer to them goes out.
+    await show(read, undefined, here());
+    await write('Red');
+    expect(await press()).toBe(true);
+    now += 20 * LOOK_MS;
+    await show(read);
+    await write('Blue');
+    expect([await press(), outgoing().length]).toEqual([false, 1]);
+    now += LOOK_MS;
+    expect([await press(), outgoing().length]).toEqual([true, 2]);
+  });
+
+  it('sends at once after the words of the person moved an item to another day, and after Undo', async () => {
+    const needed = { day: '2026-12-29', at: null, is: 'from', quote: 'on Tuesday', messageId: 'message-1', saidBy: 'person' } as const;
+    const moved = one({ items: [{ ...items[0], needed, deadlineAt: '2026-12-29T18:59:59.000Z', deadlinePkt: '29 Dec' }] });
+    await show(one());
+    await write('And in capitals.');
+    await show(moved);
+    expect(await press()).toBe(true);
+    await write('Red');
+    await show(one());
+    expect([await press(), outgoing().length]).toEqual([true, 2]);
+  });
+
   it('sends at once on a card that was opened again, whose closed text was cut short', async () => {
     await show(one({ status: 'done', body: 'Red or' }));
     await show(one());
     await write('Red');
     expect([await press(), outgoing().length]).toEqual([true, 1]);
+  });
+});
+
+describe('Words on a card for an agent', () => {
+  const start = { environmentId: 'studio', projectId: 'p-far', plan: { provider: 'claude', model: 'haiku' } };
+
+  it('take the place and the tasks of the press along, and wait in one row whatever becomes of the tasks', async () => {
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const [before, after] = [dueCard(), dueCard({ body: 'NOR-2 is due', metadata: { trackerItemIds: ['linear:2'] } })];
+    await show(before, { card: before, start, machine: 'Studio', tasks: ['linear:1', 'linear:2'] });
+    await write('Close the first one.');
+    await press();
+    await show(after, { card: after, start, machine: 'Studio', tasks: ['linear:2'] });
+    await write('And the other one.');
+    now += LOOK_MS;
+    await press();
+    expect(pane.reply.askChangedLine).toBeNull();
+    const [first, second] = outgoing();
+    expect(first).toMatchObject({ cardId: 'card-due', title: '2 tracker items due', machine: 'Studio', text: 'Close the first one.',
+      request: { to: 'reply', options: { start, tasks: ['linear:1', 'linear:2'], expectedAskMessageId: null } } });
+    expect(second).toMatchObject({ request: { options: { start, tasks: ['linear:2'] } } });
+    expect(second.ask).toBe(first.ask);
+    expect(first).not.toHaveProperty('askCardId');
+  });
+
+  it('answer what the agent asked at the press, also when it asks something else since', async () => {
+    const asks = (id: string, body: string) => cardAtWork({ state: 'asks', ask: ownAsk({ id, askMessageId: id, body, items: [] }) }, { askMessageId: id });
+    const [first, next] = [asks('card-ask', 'Which one is the first?'), asks('card-next', 'And the others?')];
+    await show(first, { card: first });
+    await write('The one of Monday.');
+    await press();
+    await show(next, { card: next });
+    expect(outgoing()).toMatchObject([{ cardId: 'card-due', askCardId: 'card-ask', title: '2 tracker items due', machine: null, ask: askOf(askedOn(first)),
+      request: { options: { expectedAskMessageId: 'card-ask' } } }]);
+    // Brought back, they are marked as words for the earlier question.
+    await edit(outgoing()[0]);
+    expect(box()).toEqual({ note: 'The one of Monday.', choices: [], askChanged: 'text' });
   });
 });
 
@@ -219,10 +315,11 @@ describe('answers on their way', () => {
       id: 'm', cardId: 'card-1', ask: askOf(linked()), at: 2, request: { to: 'decide', options: { decisions: [{ index: 1, choice: 'approve' }] } }, ...more,
     }) as unknown as Outgoing;
     const revisions = { 0: '2026-12-20T02:00:00.000Z' };
-    const before = linked({ metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'hold', text: '', answeredAt: revisions[0] } }, revisions } } });
+    const held = { 2: '2026-12-20T01:00:00.000Z' };
+    const before = linked({ metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'hold', text: '', answeredAt: revisions[0] } }, revisions, held } } });
     const answered = (shown: InboxCard) => shown.metadata!.answeredDecisions;
     expect(answered(withAnswersOnTheirWay(before, [message({})]))).toEqual({
-      askMessageId: 'ask-1', revisions,
+      askMessageId: 'ask-1', revisions, held,
       items: { 0: { choice: 'hold', text: '', answeredAt: revisions[0] }, 1: { choice: 'approve', text: '', answeredAt: '', onItsWay: true } },
     });
     expect(withAnswersOnTheirWay(before, [message({ stopped: true }), message({ cardId: 'card-2' })])).toBe(before);
@@ -287,6 +384,19 @@ describe('The default, taken at one press', () => {
     expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
   });
 
+  it('keeps a typed answer for Edit when Not now follows a refusal', async () => {
+    await show(one());
+    await on(() => { pane.decision.setChoice(0, 'override'); pane.decision.setText(0, 'Sky blue'); });
+    await press();
+    await stop();
+    const before = outgoing();
+    expect(await on(() => pane.sendAtOnce([{ index: 0, choice: 'hold', until: '2027-01-02' }]))).toBe('Not sent');
+    expect(outgoing()).toEqual(before);
+    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
+    await edit(before[0]);
+    expect(box().choices).toEqual([[0, 'override', 'Sky blue']]);
+  });
+
   it('stays back when something was written since, until both are brought together', async () => {
     await show(one());
     await take();
@@ -307,9 +417,92 @@ describe('The default, taken at one press', () => {
     expect([await take(), row(), outgoing().map(({ request }) => request.to)]).toEqual(['Waiting', undefined, ['reply', 'decide']]);
     expect(cardToast.warning).toHaveBeenCalledWith('Waiting for an earlier message', expect.anything());
     // Its button says so until the message is gone.
-    expect(pane.gone).toBe(0);
+    expect([pane.gone, [...pane.standing]]).toEqual([0, [[0, 'Waiting']]]);
     await edit(outgoing()[1]);
-    expect([pane.gone, outgoing().length]).toEqual([1, 1]);
+    expect([pane.gone, outgoing().length, pane.standing.size]).toEqual([1, 1, 0]);
+  });
+
+  it('gives way to another answer while it waits, so the last press counts', async () => {
+    await show(one());
+    await write('Which header?');
+    await press();
+    await stop();
+    await take();
+    const other = { index: 0, choice: 'override', overrideText: 'Red', expectedAsk: 'Red or blue?', expectedContext: '', expectedPriorAnsweredAt: null } as const;
+    expect(await on(() => pane.sendAtOnce([other]))).toBe('Waiting');
+    expect(outgoing()).toMatchObject([{ request: { to: 'reply' } }, { request: { options: { decisions: [{ overrideText: 'Red' }] } } }]);
+  });
+
+  it('is told of at its question also when T3 refuses it long after the press, and until the message is gone', async () => {
+    await show(linked());
+    await on(() => pane.decision.setChoice(1, 'default'));
+    await on(() => pane.decision.setChoice(2, 'override'));
+    await on(() => pane.decision.setText(2, 'I do'));
+    await press();
+    expect(pane.standing.size).toBe(0);
+    await stop();
+    expect([...pane.standing]).toEqual([[1, 'Not sent'], [2, 'Not sent']]);
+    await stop({ mayHaveArrived: true });
+    expect([...pane.standing]).toEqual([[1, 'Not confirmed'], [2, 'Not confirmed']]);
+    await edit(outgoing()[0]);
+    expect(pane.standing.size).toBe(0);
+  });
+
+  it('says that nothing was sent only as long as the notice that says why, where the reply box took nothing', async () => {
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    await show(one());
+    await show(one({ askMessageId: 'ask-2', body: 'Red or green?' }));
+    vi.useFakeTimers();
+    expect([await take(), outgoing(), pane.gone]).toEqual(['Not sent', [], 0]);
+    await on(() => vi.advanceTimersByTime(4_000));
+    vi.useRealTimers();
+    expect(pane.gone).toBe(1);
+    now += LOOK_MS;
+    expect([await take(), outgoing().length]).toEqual([undefined, 1]);
+  });
+});
+
+describe('Send, after an earlier message with the same question stopped', () => {
+  const stop = (more: Partial<Outgoing> = {}) => on(() => change(outgoing()[0].id, (message) => ({ ...message, stopped: true, ...more })));
+  const choose = (...indexes: number[]) => on(() => { for (const index of indexes) pane.decision.setChoice(index, 'default'); });
+  const sendAll = () => on(() => pane.sendBox());
+  const answersOf = (message: Outgoing) => (message.request.to === 'decide' ? message.request.options.decisions.map(({ index }) => index) : []);
+
+  it('takes its place, as an answer at one press does, and brings along what was written since', async () => {
+    await show(linked());
+    await choose(0);
+    expect(await sendAll()).toBe(true);
+    for (const note of ['', 'And tell Dana.']) {
+      const [{ id }] = outgoing();
+      await stop();
+      expect([...pane.standing]).toEqual([[0, 'Not sent']]);
+      await choose(0);
+      await write(note);
+      expect(await sendAll()).toBe(true);
+      // One message, which goes out, and nothing says that it waits.
+      expect(outgoing().map(({ request }) => (request.to === 'decide' ? request.options.note ?? '' : null))).toEqual([note]);
+      expect([outgoing()[0].id === id, outgoing()[0].stopped, pane.standing.size, box().choices]).toEqual([false, undefined, 0, []]);
+    }
+    expect(cardToast.warning).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing where the earlier one would take an answer or words along, or may have arrived, and says why', async () => {
+    await show(linked());
+    await choose(0, 1);
+    await sendAll();
+    await stop();
+    await choose(0);
+    // The other question still waits for the answer in that message.
+    expect([await sendAll(), outgoing().map(answersOf), box().choices.length]).toEqual([false, [[0, 1]], 1]);
+    await choose(1);
+    expect([await sendAll(), outgoing().map(answersOf)]).toEqual([true, [[0, 1]]]);
+    await stop({ mayHaveArrived: true });
+    await choose(0, 1);
+    expect([await sendAll(), outgoing().length]).toEqual([false, 1]);
+    expect(vi.mocked(cardToast.warning).mock.calls.map(([, more]) => more?.description)).toEqual([
+      expect.stringContaining('Press Edit'), expect.stringContaining('may have arrived'),
+    ]);
   });
 });
 
@@ -466,6 +659,8 @@ it('lets the person decide about what an earlier version of the page had not sen
     { id: 'opt-4', cardId: 'card-1', stopped: true, mayHaveArrived: true },
   ]);
   expect(outgoing()[1].at).toBeGreaterThan(outgoing()[0].at);
+  // Its time gives its place, and each says when the person pressed Send.
+  expect(outgoing().map(({ at, pressedAt = at }) => new Date(pressedAt).toISOString())).toEqual(Array(3).fill('2026-12-20T02:00:00.000Z'));
   expect(kept.has('command-inbox:outbox:v1')).toBe(false);
   await show(here({ items }));
   await edit(outgoing()[0]);

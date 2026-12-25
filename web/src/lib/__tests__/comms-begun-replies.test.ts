@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { installBrowser } from '@/components/comms/__tests__/harness';
-import { leftReply, settleReplies } from '@/lib/comms-begun-replies';
+import { dropLeftText, leftReply, settleReplies } from '@/lib/comms-begun-replies';
 import { buildThreads, composerChoices } from '@/lib/comms-people';
-import { lockReply, readReplyLock } from '@/lib/comms-reply-lock';
+import { lockReply, markTakenBack, readReplyLock } from '@/lib/comms-reply-lock';
 import { readReply, writeReply } from '@/lib/comms-typed';
 import type { CommsItem } from '@/lib/types';
 import { ago, chat, directoryOf } from './comms-builders';
@@ -71,5 +71,67 @@ describe('a reply that was begun', () => {
     lockReply('older', ago(10));
     settleReplies([mira()]);
     expect(readReplyLock('older')).not.toBeNull();
+  });
+
+  it('offers a reply that did not go out before what was typed for that row, and leaves locks with a replyId alone', () => {
+    const answered = later(
+      mira(),
+      [[30, 'them', 'Can you look at the sketch?'], [5, 'me', 'Done.']],
+      {
+        linkedReply: {
+          connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'Sketch',
+          outgoing: { id: 'back-on-closed', text: 'Failed reply', at: ago(2), goesAt: ago(2), state: 'back', why: 'It was answered in Slack meanwhile.' },
+        },
+      }
+    );
+    writeReply(answered, 'Other note');
+    lockReply(answered.id, ago(1), { replyId: 'other-id' });
+    const first = left(answered)!;
+    expect(first).toMatchObject({ kind: 'reply', text: 'Failed reply', lockedAt: null, back: { id: 'back-on-closed', state: 'back' } });
+    // Dropping a back notice does not touch what was typed in the box or a server lock
+    dropLeftText(first);
+    expect([readReply(answered), readReplyLock(answered.id)?.replyId]).toEqual(['Other note', 'other-id']);
+    // Once taken back, what was typed in the box comes next, without claiming an Outlook lock
+    markTakenBack('back-on-closed');
+    const second = left(answered)!;
+    expect(second).toMatchObject({ kind: 'reply', text: 'Other note', lockedAt: null });
+    dropLeftText(second);
+    expect([readReply(answered), readReplyLock(answered.id)?.replyId]).toEqual(['', 'other-id']);
+  });
+
+  it('offers an unsure reply on a closed row as locked until it is dropped', () => {
+    const sentAt = ago(2);
+    const unsureOnClosed = later(
+      mira(),
+      [[30, 'them', 'Can you look at the sketch?'], [5, 'me', 'Done.']],
+      {
+        linkedReply: {
+          connectorId: 'missive', generation: 1, recipient: 'mira@studio.example', subject: 'Sketch',
+          outgoing: { id: 'unsure-on-closed', text: 'Unsure reply', at: sentAt, goesAt: sentAt, state: 'unsure' },
+        },
+      }
+    );
+    expect(left(unsureOnClosed)).toMatchObject({
+      kind: 'reply',
+      text: 'Unsure reply',
+      lockedAt: sentAt,
+      back: { id: 'unsure-on-closed', state: 'unsure' },
+    });
+    markTakenBack('unsure-on-closed');
+    expect(left(unsureOnClosed)).toBeNull();
+
+    // Once the conversation itself visibly carries those exact operator words after the send, no warning is needed
+    const arrivedAt = ago(1);
+    const visiblyArrived = later(
+      mira(),
+      [[30, 'them', 'Can you look at the sketch?'], [1, 'me', 'Unsure reply']],
+      {
+        linkedReply: {
+          connectorId: 'slack', generation: 1, recipient: 'Mira Holt', subject: 'Sketch',
+          outgoing: { id: 'unsure-arrived-visibly', text: 'Unsure reply', at: arrivedAt, goesAt: arrivedAt, state: 'unsure' },
+        },
+      }
+    );
+    expect(left(visiblyArrived)).toBeNull();
   });
 });

@@ -71,6 +71,22 @@ const AGENT_ACTS = new RegExp(
   `(?:['\u2019](?:m|re)| am| are) (?:${LEAD_IN} )*(?!(?:(?:wait|hold|paus|stopp|leav|keep|stay|miss|lack)ing|[a-z]+ (?:nothing|no|none))\\b)[a-z]+ing\\b)`
 );
 
+/** "Then the page is deployed", "after that it goes to everybody". */
+const THEN = /\b(?:then|afterwards|after that),? (?=(?:the|it|this|that|they|these|those|all|every[a-z]*|our|my|your) )/i;
+const LETS_THE_AGENT = /\b(?:so (?:that )?(?:I|we) can|(?:for|lets?|allows?|enables?) (?:me|us)(?: to)?)(?= )/g;
+
+/**
+ * What the agent does once the person has done their part, as in "sign in, then I publish it" and "sign in so I can publish it",
+ * and what then happens by itself: each from there to the end of its sentence.
+ */
+export function whatComesThen(text: string): string[] {
+  return text.replace(LETS_THE_AGENT, '; I').split(/(?<=[.!?])\s+|\n+/).flatMap((sentence) => {
+    const then = THEN.exec(sentence);
+    const at = [sentence.search(AGENT_ACTS), then ? then.index + then[0].length : -1].filter((place) => place >= 0);
+    return at.length ? [sentence.slice(Math.min(...at))] : [];
+  });
+}
+
 export interface DefaultNote {
   /** True when `text` is why the agent waits. False when it is what the agent does by itself. */
   waits: boolean;

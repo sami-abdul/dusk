@@ -86,6 +86,7 @@ export const t3HealthSchema = z.object({
     thisDevice: z.boolean(),
     ...machineConnectionSchema.pick({ state: true, route: true, reason: true }).shape,
     silent: z.boolean(),
+    refused: z.literal(true).optional(),
     lastSuccessAt: z.string().nullable(),
   })),
   openIn: z.object({

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { readQuestions } from '@dusk/shared/t3-asks';
-import type { CardSignIn, SignInField, SignInWords } from '@dusk/shared/t3-sign-ins';
+import { inOneDirection, type CardSignIn, type SignInField, type SignInForm, type SignInWords } from '@dusk/shared/t3-sign-ins';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
   type RouteKind, type T3Environment,
@@ -10,7 +10,7 @@ import {
   environmentIdSchema, environmentNameSchema, environmentPatchSchema, environmentRouteSchema, machineKindSchema,
   pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
 } from '@dusk/shared/schemas';
-import { cutText, readableText, shortTitle } from '../long-texts.js';
+import { cutText, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import { codeIn, withoutCodes } from './sign-ins.js';
 
@@ -122,6 +122,8 @@ export const message = z.object({
   scheduledTaskId: z.string().nullish(),
   /** The thread whose agent wrote it, on this machine or on a linked one. */
   senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(),
+  /** T3 wrote it by itself, to make a long conversation shorter. */
+  idleCompaction: z.unknown().optional(),
   // T3 lists messages with one of these from anywhere in the thread, also from before its newest part.
   delegatedCompletion: z.unknown().optional(), workflowScript: z.unknown().optional(),
 }).transform((said): typeof said & { words?: string } => {
@@ -215,46 +217,83 @@ export const questionItem = z.object({
 }).transform(({ id, requestId, questions, status, questionAnswer }) => ({
   id, requestId, questions, status: status ?? null, answers: questionAnswer?.answers ?? null }));
 export type QuestionItem = z.infer<typeof questionItem>;
+const signInWords = (text: string | null | undefined) => hide(inOneDirection(text ?? '').trim());
+/** What stands beside a field. T3 sets no limit to it, and only its own card shows a longer one. */
+const MAX_LABEL = 300;
+const besideField = z.string().max(MAX_LABEL);
 const signInField = z.object({
-  name: z.string().min(1), label: z.string(), placeholder: z.string().nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
+  // T3 names them like this. This server reads no request with `__proto__` in it.
+  name: z.string().regex(/^[A-Za-z][\w.-]{0,99}$/), label: besideField, placeholder: besideField.nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
 }).transform(({ name, label, placeholder, secret, optional }): SignInField => (
-  { name, label: hide(label.trim()) || name, placeholder: hide(placeholder?.trim() ?? '') || null, isHidden: secret !== false, isOptional: optional === true }));
+  { name, label: signInWords(label) || name, placeholder: signInWords(placeholder) || null, isHidden: secret !== false, isOptional: optional === true }));
+/** T3 takes the values by the names of their fields, so two of one name could not both be given. Agents can ask for eight. */
+const signInFields = z.array(signInField).min(1).max(20).refine((all) => new Set(all.map(({ name }) => name)).size === all.length);
+/** The one value of a request that names none. */
+function oneField(label: string, hint: unknown): SignInField[] | undefined {
+  const read = besideField.nullish().safeParse(hint);
+  return read.success ? [{ name: null, label, placeholder: signInWords(read.data) || null, isHidden: true, isOptional: false }] : undefined;
+}
 const maybeText = z.string().nullish().catch(null);
+/** What a part of a request says. Null for one that a newer T3 sends in another form, which nobody can read here. */
+const asText = (part: unknown) => (part == null ? '' : typeof part === 'string' ? part : null);
 const askedFor = {
-  id: threadId, runId: maybeText, reason: z.string().catch(''), url: maybeText, startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
+  id: threadId, runId: maybeText, reason: z.unknown(), url: z.unknown(), startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
 };
 /** A page that a browser can open, and that does not hide behind the name of another one. A reader can have hidden a part of its address. */
-function pageOf(raw: string): string | null {
+export function pageOf(raw: string): string | null {
   const url = raw.length <= 8_192 && !raw.includes('[masked:') && URL.canParse(raw) ? new URL(raw) : null;
   return url && /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : null;
 }
+/**
+ * Names every word of a request, in whatever order T3 sends its parts, and whether it leaves an empty one out or not. The
+ * same request has the same mark after a restart.
+ */
+const markOf = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts, (_name, part: unknown) => (
+  !part || typeof part !== 'object' || Array.isArray(part) ? part
+    : Object.fromEntries(Object.entries(part).filter(([, one]) => one != null).sort(([a], [b]) => (a < b ? -1 : 1)))))).digest('hex');
 /**
  * The entry with a sign-in, a key or a password that an agent asks for, or with a machine that T3 asks to connect. T3's
  * list names it by its own ID, and T3 keeps no request of it.
  */
 export const signInItem = z.discriminatedUnion('type', [
-  z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: maybeText, fields: z.unknown() }),
+  z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: z.unknown(), fields: z.unknown(),
+    /** `file` when the agent reads what is typed from a file of its own. Otherwise only T3 has it. */
+    delivery: z.unknown() }),
   z.object({ ...askedFor, type: z.literal('link_request'), linkStatus: z.string(), label: maybeText, hint: maybeText,
     /** How much the agent wants to be allowed there. T3 has it chosen already in the window that asks for the link. */
     requestedAccess: maybeText }),
 ]).transform((item): SignIn => {
-  const url = item.url ? pageOf(item.url.trim()) : null;
-  const reason = hide(readableText(item.reason).trim());
   const isSecret = item.type === 'secret_request';
-  const code = isSecret ? codeIn(`${reason}\n${item.label}`) : null;
-  const label = withoutCodes(hide(cutText(((isSecret ? item.label : item.label ?? item.hint) ?? '').trim(), 300)), code, url);
-  const one = isSecret ? [{ name: null, label, placeholder: hide(item.placeholder?.trim() ?? '') || null, isHidden: true, isOptional: false }] : [];
-  const fields = isSecret && item.fields != null ? z.array(signInField).min(1).max(50).safeParse(item.fields).data : one;
-  const isHidden = [reason, label, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
-  const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && (item.type === 'secret_request' || !item.requestedAccess);
+  const [why, page] = [asText(item.reason), asText(item.url)?.trim() ?? null];
+  const url = page ? pageOf(page) : null;
+  const read = readableText(why ?? '');
+  const reason = signInWords(read);
+  const name = signInWords(isSecret ? item.label : item.label ?? item.hint).replace(/\s+/g, ' ');
+  const whole = cutText(name, MAX_LABEL);
+  // Each is read by itself: a reason that ends with "enter the code" says nothing of the name after it.
+  const code = isSecret ? codeIn(reason) ?? codeIn(name) : null;
+  // A list and an alert show this one, and only the open card the whole.
+  const label = withoutCodes(whole, code, url);
+  const fields = !isSecret ? [] : item.fields == null ? oneField(whole, item.placeholder) : signInFields.safeParse(item.fields).data;
+  // A person reads all of it before they answer. Only blanks can be fewer.
+  const isRead = why !== null && read === withoutLongBlanks(why) && page !== null && (!page || url !== null) && name === whole && fields !== undefined;
+  const isHidden = [reason, whole, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
+  // A person has to know who gets what they type. Of a way that is new here, only T3 can say it.
+  const isKnown = isSecret ? item.delivery == null || item.delivery === 'file' : !item.requestedAccess;
+  const isWhole = isRead && !isHidden && isKnown;
+  const form = isSecret && isWhole ? { isReadable: item.delivery === 'file' || item.fields != null,
+    mark: markOf([item.id, item.label, item.reason, item.url, item.placeholder, item.delivery, item.fields]) } : null;
   return {
     id: item.id, kind: isSecret ? 'secret' : 'machine', label, state: isSecret ? item.secretStatus : item.linkStatus, runId: item.runId ?? null,
-    askedAt: item.startedAt ?? item.updatedAt ?? '', endedAt: item.completedAt ?? null, words: { reason, url, code, fields: fields ?? [], isWhole },
+    askedAt: item.startedAt ?? item.updatedAt ?? '', endedAt: item.completedAt ?? null,
+    words: { ...(whole !== label && { label: whole }), reason, url, code, fields: fields ?? [], isWhole }, form,
   };
 });
 /** Such a request as T3 has it. `state` is `pending` while it waits, and then says how it ended. */
 export type SignIn = Pick<CardSignIn, 'id' | 'kind' | 'label'> & {
   words: SignInWords; state: string; runId: string | null; askedAt: string; endedAt: string | null;
+  /** Null for what only T3 itself can take an answer to. */
+  form: SignInForm | null;
 };
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
@@ -291,6 +330,19 @@ export const projection = z.object({
   runs: z.array(run).default([]),
 });
 export type Projection = z.infer<typeof projection>;
+/** The folder of a thread as it was after a run, with how many files the run changed there. Of a long list T3 sends only a part, and says how many there are. */
+const checkpoint = z.object({
+  runId: z.string().nullish(), status: z.string(), files: z.array(z.unknown()).default([]),
+  filesTotal: z.object({ count: z.number() }).optional().catch(undefined),
+}).transform(({ runId, status, files, filesTotal }) => ({ runId: runId ?? null, isRead: status === 'ready', files: filesTotal?.count ?? files.length }));
+/** A pull request that is linked with a thread. With `created` and `agent` for a source, the agent of the thread opened it or linked it. */
+const linkedPull = z.object({ url: z.string().transform(pageOf), source: z.string(), linkedAt: z.string() });
+/** How a thread came to its newest message, with what its runs changed. */
+export const ending = projection.pick({ messages: true, runs: true }).extend({
+  thread: z.object({ pullRequests: z.array(z.unknown()).transform((all) => all.flatMap((one) => linkedPull.safeParse(one).data ?? [])).catch([]) }),
+  checkpoints: z.array(checkpoint),
+});
+export type Ending = z.infer<typeof ending>;
 /**
  * A thread for who begins to follow it. Of all its entries only what went wrong is read here, and what asks a person:
  * the words of the questions and of the sign-ins. A window always has those that wait.
@@ -313,6 +365,7 @@ export const followed = projection.extend({
 const entry = z.object({ item: z.object({
   threadId, ordinal: z.number(), type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
   createdBy: z.string().nullish(), text: spoken.nullish(),
+  scheduledTaskId: z.string().nullish(), senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(), idleCompaction: z.unknown().optional(),
   startedAt: z.string().nullish(), completedAt: z.string().nullish(), updatedAt: z.string(),
 }) });
 const entries = z.array(z.unknown()).transform((items) => items.flatMap((item) => entry.safeParse(item).data?.item ?? []));
@@ -350,6 +403,8 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
   z.object({ type: z.literal('question.updated'), threadId, item: z.custom<QuestionItem>() }),
   z.object({ type: z.literal('sign-in.updated'), threadId, item: z.custom<SignIn>(), sequence }),
+  // T3 has no sign-in by that ID any more, so nobody can say how it ended.
+  z.object({ type: z.literal('sign-in.gone'), threadId, id: threadId }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
   z.object({ type: z.literal('failure.updated'), threadId, failure }),
@@ -374,6 +429,8 @@ export const notGiven = () => new HostError('T3 did not give the earlier message
 export class Unencrypted extends HostError {}
 /** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
 export class UnknownOutcome extends HostError {}
+/** T3 did not take the answer, because it no longer waits for it: what was asked is over, or is something else by now. */
+export class NoLongerAsked extends HostError {}
 export class AuthError extends HostError {
   constructor(message = 'T3 ended this connection. Connect this machine again.') { super(message, 403); }
 }

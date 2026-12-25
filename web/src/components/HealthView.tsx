@@ -183,7 +183,7 @@ function Machines({ t3, lost, nowMs, onManage }: { t3: T3Health; lost: boolean; 
   );
 }
 
-/** What the agents of this computer check on their own. Only a computer with their kit has any. */
+/** What the agents of this computer check on their own, and what no press here changes. */
 function MoreChecks({ rows, nowMs }: { rows: HealthCheck[]; nowMs: number }) {
   const [open, setOpen] = useState(false);
   const panel = useId();

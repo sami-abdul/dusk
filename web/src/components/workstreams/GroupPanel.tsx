@@ -11,6 +11,7 @@ import { fullMoment, shortAge } from '@/lib/comms-words';
 import type { FoundPullRequest, FoundTask, InboxCard, WorkGroup, WorkGroupDetail } from '@/lib/types';
 import { contentsOf, needsIn, partShown, pullsWith, tasksWith, type PanelPart } from '@/lib/workstreams-list';
 import { pullWords, taskState, todayKey } from '@/lib/workstreams-words';
+import { needsBeside } from './asks';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { NoneLeft, PanelParts, useNeeded } from './PanelParts';
 import { SearchField } from './SearchField';
@@ -132,7 +133,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
       <h3 className="px-2 pt-4 text-[12px] leading-[17px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>Without a workstream</h3>
       <p className="px-2 pt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
         {group.loose.tasks + group.loose.pullRequests > 0
-          ? `These belong to ${group.name} and to none of its workstreams.` : `Everything in ${group.name} belongs to a workstream.`}
+          ? `These belong to ${group.name} and to none of its workstreams.` : `Every task and pull request of ${group.name} belongs to a workstream.`}
       </p>
       {detail && !few && (
         <div className="flex flex-col gap-2 px-2 pt-3 pb-1">
@@ -195,7 +196,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
   );
 }
 
-export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave'> {
+export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave' | 'needed' | 'press' | 'onPutOff'> {
   /** Its name, where the page has no title of its own for it. */
   title?: ReactNode;
   /** The part that was asked for. Without one it begins with what needs the person. */
@@ -211,17 +212,19 @@ export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, '
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one group: what needs the person in any of its workstreams, and what it is about. */
-export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
+export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, needed: askedFor, press, onPutOff, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
   const { group, detail, failed, onRetry, nowMs } = about;
-  const needs = needsIn({ asks: cards.length }, detail);
+  const beside = needsBeside(group, cards, asks?.snapshot.cards ?? NO_CARDS);
+  const needs = needsIn({ asks: cards.length, beside }, detail);
   const needed = useNeeded(needs);
-  const parts: PanelPart[] = needs > 0 ? ['needs', 'about'] : ['about'];
+  // Until it is read, nobody knows whether a review or a task there says what the person is needed for
+  const parts: PanelPart[] = needs > 0 || (!detail && beside.length > 0) ? ['needs', 'about'] : ['about'];
   const shown = partShown(parts, part);
   return (
     <PanelParts of={group} title={title} parts={parts} counts={{ needs }} shown={shown} onPart={onPart} fills={shown === 'needs' && cards.length > 0}>
       {needed && needs === 0 && part !== 'about' && <NoneLeft rows={more} />}
       {shown === 'needs'
-        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} />
+        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} beside={beside} needed={askedFor} press={press} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />
         : <AboutGroup {...about} />}
     </PanelParts>
   );

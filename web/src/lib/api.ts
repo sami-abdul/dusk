@@ -1,9 +1,9 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
+import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, Needed, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
-import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
 /** What a 401 means for the page. */
 export interface Refusal {
@@ -357,7 +357,10 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           uncertainConfirmation = err.uncertainConfirmation === true;
           if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
-          outcome = { repeat: err.repeat === true, mayHaveArrived: err.mayHaveArrived === true };
+          outcome = {
+            repeat: err.repeat === true, mayHaveArrived: typeof err.mayHaveArrived === 'boolean' ? err.mayHaveArrived : undefined,
+            isOver: err.isOver === true, ...(err.needsEdit === true && { needsEdit: true }),
+          };
           unencrypted = err.unencrypted === true;
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
@@ -381,6 +384,13 @@ export type { DecisionChoice, DecisionSelection } from '@dusk/shared';
 
 export interface ReplyAttachment {
   path: string;
+}
+
+/** Where words on a card that no thread waits behind start an agent. Without a plan T3 picks one. */
+export interface AgentStart {
+  environmentId: string;
+  projectId: string;
+  plan?: PlanChoice;
 }
 
 export interface ExpectedReplyItem {
@@ -456,6 +466,13 @@ export const api = {
       body: JSON.stringify({ requestId, mark, answers }),
     }).then(assertMutationResult),
 
+  /** What a person gives for a sign-in that T3 asks for. The server hands it to that T3 alone, and nobody here keeps it. */
+  answerSignIn: (id: string, { id: signInId, mark }: { id: string; mark: string }, answer: SignInAnswer) =>
+    apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/sign-in`, {
+      method: 'POST',
+      body: JSON.stringify({ signInId, mark, answer }),
+    }).then(assertMutationResult),
+
   /**
    * Free-text reply to the card's thread. Always pass `expectedAskMessageId` from the card the
    * operator is looking at, so a reply to an ask that changed underneath is refused with 409.
@@ -479,7 +496,13 @@ export const api = {
       sendAnyway?: string;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
+      /** On a card that no thread waits behind: where the words start an agent. */
+      start?: AgentStart;
+      /** The tasks that such a card showed, by ID. */
+      tasks?: string[];
       clientRequestId?: string;
+      /** How long ago the person sent it. What they have written to the agent since then counts more. */
+      waitedMs?: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -510,7 +533,10 @@ export const api = {
           : {}),
         ...(opts.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         attachments: opts.attachments ?? [],
+        ...(opts.start ? { start: opts.start } : {}),
+        ...(opts.tasks ? { tasks: opts.tasks } : {}),
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+        waitedMs: opts.waitedMs,
       }),
     }).then(assertMutationResult),
 
@@ -534,6 +560,8 @@ export const api = {
       markDone?: boolean;
       confirmNotDelivered?: boolean;
       clientRequestId?: string;
+      /** How long ago the person pressed. What they have written to the agent since then counts more. */
+      waitedMs: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -550,6 +578,7 @@ export const api = {
         markDone: payload.markDone,
         ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         clientRequestId: payload.clientRequestId,
+        waitedMs: payload.waitedMs,
       }),
     }).then(assertMutationResult),
 
@@ -611,6 +640,16 @@ export const api = {
           ? { expectedAskMessageId: opts.expectedAskMessageId }
           : {}),
       }),
+    }).then(assertMutationResult),
+
+  /**
+   * Gives an item its old day back, or with the message alone says that its words move nothing. Takes what the person sees, so that
+   * another move stays.
+   */
+  undoMove: (id: string, seen: { messageId: string | null } & Partial<{ index: number } & Pick<Needed, 'day'>>) =>
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/undo-move`, {
+      method: 'POST',
+      body: JSON.stringify(seen),
     }).then(assertMutationResult),
 
   batchSetCardStatus: (
@@ -691,7 +730,7 @@ export const api = {
 
   confirmComms: (
     id: string,
-    action: 'approved_sent' | 'archive' | 'request_revision',
+    action: 'approved_sent' | 'archive' | 'request_revision' | 'dismiss' | 'undismiss',
     revisionNote?: string,
     opts?: {
       expectedBodyHash?: string;
@@ -837,3 +876,6 @@ export function safeHttpUrl(raw: string | null | undefined): string | null {
   }
   return null;
 }
+
+/** Whose page an address opens, as a person reads it. One that is not encrypted says so in front. */
+export const siteOf = ({ protocol, host }: URL): string => (protocol === 'http:' ? `http://${host}` : host);

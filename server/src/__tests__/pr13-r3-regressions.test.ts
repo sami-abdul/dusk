@@ -249,10 +249,10 @@ describe('A tracker outage freezes only that tracker\'s triage cards', () => {
     expect(hide.statusCode).toBe(200);
     return server;
   }
-  const triage = (store: Store, workspace: string) => store.listCards()
-    .filter((c) => c.kind === 'tracker_triage' && c.workspace === workspace);
+  const triage = (store: Store, group: string) => store.listCards()
+    .filter((c) => c.kind === 'tracker_triage' && c.groupId === group);
 
-  it('closes a snoozed Linear-only card whose issue moved to a hidden workspace while Plane answers 429', async () => {
+  it('takes a snoozed Linear card along when its issue moves to a hidden workspace while Plane answers 429', async () => {
     const { store, sync } = await inbox();
     const linear = vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [linearItem('visible')], error: null });
     const plane = vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [], error: null });
@@ -268,23 +268,22 @@ describe('A tracker outage freezes only that tracker\'s triage cards', () => {
     linear.mockResolvedValue({ items: [linearItem('hidden')], error: null });
     plane.mockResolvedValue({ items: [], error: 'Plane API error 429' });
     await sync.syncNow(false);
-    expect(store.getCardById(card.id)).toMatchObject({ status: 'done', resolutionNote: 'all_due_items_cleared', snoozedUntil: null });
-    expect(store.getCardById(planeCard.id)?.status).toBe('open');
+    expect(store.getCardById(card.id)).toMatchObject({ status: 'snoozed', groupId: 'hidden' });
+    expect(store.getCardById(planeCard.id)).toMatchObject({ status: 'open', groupId: 'visible', channel: 'Plane' });
 
-    // Once the snooze would have run out, the moved issue still never shows under the visible workspace.
-    store.db.prepare(`UPDATE cards SET snoozed_until = ? WHERE id = ? AND status = 'snoozed'`).run(at(-60), card.id);
+    // Once the snooze has run out, the moved issue still never shows under the visible workspace.
+    store.db.prepare(`UPDATE cards SET snoozed_until = ? WHERE id = ?`).run(at(-60), card.id);
     const snapshot = await sync.syncNow(false);
-    expect(store.getCardById(card.id)?.status).toBe('done');
-    expect(snapshot.cards.filter((c) => c.kind === 'tracker_triage' && c.status === 'open').map((c) => c.id)).toEqual([planeCard.id]);
-    expect(triage(store, 'hidden').map((c) => [c.status, c.metadata.trackerItemIds])).toEqual([['open', ['linear:issue-1']]]);
+    expect(snapshot.cards.filter((c) => c.kind === 'tracker_triage').map((c) => [c.id, c.status])).toEqual([[planeCard.id, 'open']]);
+    expect(triage(store, 'hidden').map((c) => [c.id, c.status, c.metadata.trackerItemIds])).toEqual([[card.id, 'open', ['linear:issue-1']]]);
   });
 
-  it('keeps every triage card of a workspace whose Linear read failed, and closes one that holds only Plane items', async () => {
+  it('keeps every Linear item while Linear cannot be read, also those of a card with items of both, and closes the Plane ones', async () => {
     const { store, sync } = await inbox();
     vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [], error: 'Linear API error 500' });
     vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [], error: null });
     const base = {
-      kind: 'tracker_triage', workspace: 'visible', priority: 'high', basePriority: 'high', score: 68, status: 'open',
+      kind: 'tracker_triage', workspace: 'visible', groupId: 'visible', priority: 'high', basePriority: 'high', score: 68, status: 'open',
       title: '1 tracker item due', summary: 'Due', body: 'Due', recommendedDefault: null, defaultDeadlinePkt: null,
       dueAt: null, askMessageId: null, reversibleDefault: false, items: [], threadId: null, threadTitle: null,
       threadLink: null, sourceRef: 'tracker:visible', sender: 'Linear', channel: 'Linear', buriedTurns: 0,
@@ -298,8 +297,11 @@ describe('A tracker outage freezes only that tracker\'s triage cards', () => {
     keep('unknown-card');
     keep('plane-card', ['plane:project-1:item-1']);
     await sync.syncNow(false);
-    expect(['linear-card', 'mixed-card', 'unknown-card', 'plane-card'].map((id) => [id, store.getCardById(id)?.status]))
-      .toEqual([['linear-card', 'open'], ['mixed-card', 'open'], ['unknown-card', 'open'], ['plane-card', 'done']]);
+    expect(triage(store, 'visible').map((c) => [c.id, c.status, c.sender, c.metadata.trackerItemIds]).sort()).toEqual([
+      ['linear-card', 'open', 'Linear', ['linear:issue-1', 'linear:issue-2']],
+      ['plane-card', 'done', 'Plane', ['plane:project-1:item-1']],
+      ['unknown-card', 'open', 'Linear', undefined],
+    ]);
   });
 });
 

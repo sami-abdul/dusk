@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { ReadAnswer } from '../../answers/question.js';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
@@ -195,6 +196,10 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     },
     /** T3 sends its list row for the thread again. */
     update,
+    /** Time goes by in T3. Returns what its clock says then. */
+    passes(minutes: number) { minute += minutes; return at(minute); },
+    /** The ID of the last thing said. */
+    newest: () => messages.at(-1)!.id,
     /** What the thread was sent, after the message that started it. */
     answers: () => sent().map((m) => m.text),
     answerIds: () => sent().map((m) => m.id),
@@ -242,9 +247,10 @@ export function pair(t3: FakeT3, dbPath: string, { history = false, scopes = t3.
  * history is here to read, unless `reads` is off. `history`: it goes on reading that while the connection
  * is away. `scopes`: what the code it was paired with allows. With `dbPath` it starts again on what it had,
  * and with `asleep` it does not wait for the machine. `kit`: the folder of the kit whose agents know lanes. `rule`: as `pair` has it.
+ * `readAnswer`: reads what a person writes, in place of a plan.
  */
 export async function startInbox(t3: FakeT3, { own = false, reads = true, history = false, dbPath = '', cli = 'missing-cli',
-  scopes = t3.session.scopes, asleep = false, kit = '', rule = '' } = {}) {
+  scopes = t3.session.scopes, asleep = false, kit = '', rule = '', readAnswer = undefined as ReadAnswer | undefined } = {}) {
   if (!dbPath) {
     dbPath = path.join(folder(), 'inbox.sqlite');
     pair(t3, dbPath, { history, scopes, rule });
@@ -265,7 +271,7 @@ esac
     writeFileSync(path.join(data, 'environment-id'), t3.id);
     writeFileSync(path.join(data, 'statev2.sqlite'), '');
   }
-  const { app, store, environments } = await createApp({ dbPath, disableTimer: true, configOverride: {
+  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, readAnswer, configOverride: {
     t3EnvironmentId: own ? t3.id : 'this-device', t3DataDir: own ? data : path.join(none, 'userdata'), t3CliBin: cli,
     t3HistoryBin: reads ? reader : 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: kit, linearEnvFile: none, planeEnvFile: none, excludeThreadTitlePatterns: [],
@@ -290,7 +296,7 @@ esac
   /** Turns the machine off or on in Connections. */
   const turn = (enabled: boolean) => app.inject({ method: 'PATCH', url: `/api/environments/${t3.id}`, payload: { enabled } });
   if (!asleep) await online();
-  return { app, store, environments, post, online, status, linked, shows, turn, close, dbPath };
+  return { app, store, answers: sync.answers!, environments, post, online, status, linked, shows, turn, close, dbPath };
 }
 export type Inbox = Awaited<ReturnType<typeof startInbox>>;
 
