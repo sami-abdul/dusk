@@ -1,6 +1,6 @@
 import { BRAND } from '@dusk/shared/brand';
 import {
-  failedReadWords, missingWords, readProblemWords, ServiceError, type SignedInIssue, type SignedInIssues, type SignIn, untilStopped, useKeyWords,
+  failedReadWords, missingWords, readProblemWords, ServiceError, type SignedInIssue, type SignedInIssues, type SignIn, type TaskLists, untilStopped, useKeyWords,
 } from '../connectors/sign-in/index.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
 import { selectorsUse, trackerItemWorkspace, type TrackerGroup, type TrackerSelectors } from './tracker-ownership.js';
@@ -16,6 +16,8 @@ export interface SignedInTracker {
   read(config: RuntimeConfig, signal?: AbortSignal): Promise<TrackerReadResult>;
   /** The same issues, for Workstreams. */
   issues(): Promise<SignedInIssues>;
+  /** Every task of a project, however it ended. */
+  tasks(): TaskLists;
 }
 
 type Tracker = 'linear' | 'plane';
@@ -65,6 +67,7 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
   const issues = () => signIn.list(tracker, generation);
   const signedIn: SignedInTracker = {
     issues,
+    tasks: () => signIn.tasks(tracker, generation),
     async read(config, signal) {
       const reason = unsortable(config, tracker);
       if (reason) return { items: [], error: reason, repair: useKeyWords(tracker), why: `${reason}. ${useKeyWords(tracker)}` };

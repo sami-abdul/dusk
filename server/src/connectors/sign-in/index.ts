@@ -2,14 +2,16 @@ import type { ConnectorStore } from '../store.js';
 import type { EncryptedTokenStore } from '../token-store.js';
 import { SignInAttempts } from './attempts.js';
 import { ServiceError } from './http.js';
-import { SignedInReads } from './reads.js';
-import { SERVICE_READS, type ServiceLists } from './service-reads.js';
+import type { TaskLists } from './reading.js';
+import { paced, SignedInReads } from './reads.js';
+import { SERVICE_READS, TASK_PACE_MS, TASK_READS, type ServiceLists, type TaskServiceId } from './service-reads.js';
 import { isSignInServiceId, SIGN_IN_SERVICES, type SignInService, type SignInServiceId } from './services.js';
 import { SignInSessions } from './sessions.js';
 import { readProblemWords, signedOutWords, toolName, useKeyWords } from './words.js';
 
 export { ServiceError } from './http.js';
-export type { SignedInIssue, SignedInIssues } from './reading.js';
+export { MOST_MOVED, MOST_TASKS } from './reading.js';
+export type { NamedPart, SignedInIssue, SignedInIssues, SignedInTask, TaskLists, TaskPlace } from './reading.js';
 export { untilStopped } from './reads.js';
 export { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from './routes.js';
 export { isSignInServiceId, type SignInService, type SignInServiceId } from './services.js';
@@ -19,6 +21,8 @@ export { CUT_SHORT_WORDS, failedReadWords, missingWords, readProblemWords, useKe
 export interface SignInStandIns {
   services?: Readonly<Record<SignInServiceId, SignInService>>;
   fetch?: typeof fetch;
+  /** The pause between two requests of a long read. */
+  paceMs?: number;
 }
 
 export interface SignInOptions extends SignInStandIns {
@@ -40,6 +44,8 @@ export interface SignIn {
   sessions: SignInSessions;
   /** The person's items at a service, read at most once a minute. For the account of `generation` only. */
   list<Id extends SignInServiceId>(id: Id, generation: number): Promise<ServiceLists[Id]>;
+  /** Every task of a project, however it ended. It asks the service each time, with a pause between two requests. */
+  tasks(id: TaskServiceId, generation: number): TaskLists;
   /** Lets the next `list` ask the service, also when the last one failed less than a minute ago. */
   askAgain(id: string): void;
   /** Asks a service who is signed in. `words` is a sentence for the person. */
@@ -51,6 +57,11 @@ export function createSignIn(options: SignInOptions): SignIn {
   const deps = { services, connectorStore, tokenStore, now, fetch: options.fetch ?? ((input, init) => fetch(input, init)) } satisfies Partial<SignInOptions>;
   const sessions = new SignInSessions(deps);
   const reads = new SignedInReads(now);
+  const accountOf = (id: SignInServiceId, generation: number) => {
+    const account = sessions.account(id);
+    if (account?.generation !== generation) throw new ServiceError('gone');
+    return account;
+  };
   return {
     attempts: new SignInAttempts({
       ...deps, sessions, reads, noSignIn,
@@ -58,9 +69,12 @@ export function createSignIn(options: SignInOptions): SignIn {
     }),
     sessions,
     async list<Id extends SignInServiceId>(id: Id, generation: number) {
-      const account = sessions.account(id);
-      if (account?.generation !== generation) throw new ServiceError('gone');
-      return reads.read(id, generation, () => SERVICE_READS[id].list(sessions.reader(id, generation), services[id], account.signIn));
+      const { signIn } = accountOf(id, generation);
+      return reads.read(id, generation, () => SERVICE_READS[id].list(sessions.reader(id, generation), services[id], signIn));
+    },
+    tasks(id, generation) {
+      const { signIn } = accountOf(id, generation);
+      return TASK_READS[id](paced(sessions.reader(id, generation), options.paceMs ?? TASK_PACE_MS[id]), services[id], signIn);
     },
     askAgain(id) {
       if (isSignInServiceId(id)) reads.askAgain(id);
