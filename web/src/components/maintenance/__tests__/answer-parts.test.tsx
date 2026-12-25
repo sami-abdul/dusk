@@ -181,6 +181,46 @@ describe('the rest of an answer', () => {
     expect(await last([line('c1', 'Pinned Price list')])).toBe('You stopped it here.');
   });
 
+  it('shows a change in a hidden group without a name or link, and keeps its Undo', async () => {
+    const hidden = [
+      line('h1', 'A change in a hidden group'),
+      line('h2', 'A change in a hidden group', { state: 'refused', why: 'Left out while a group is hidden.' }),
+    ];
+    const page = await show({ text: 'Left out while a group is hidden.', done: hidden });
+    expect(words(page.markup())).toEqual([
+      'Left out while a group is hidden.',
+      'A change in a hidden group', 'Undo',
+      'A change in a hidden group', 'Left out while a group is hidden.', 'Not done',
+    ]);
+    // Neither hidden line renders as a link button.
+    const lineButtons = findAll(page.view(), ({ type, props }) => type === 'button' && props['data-maintenance-undo'] === undefined);
+    expect(lineButtons).toEqual([]);
+    const changes = await partOf({ done: hidden }, 'Changes');
+    const lines = findAll(changes.view(), ({ props }) => props.change !== undefined);
+    await call(lines[0].props.onUndo);
+    expect(vi.mocked(undoChanges).mock.calls).toEqual([['a1', ['h1']]]);
+  });
+
+  it('renders a multi-line confirmation over 25 changes with all kinds and both buttons', async () => {
+    const confirmText = 'That would be 30 changes at once. Move workstream to “Security”: “Alpha”, “Beta” and 20 more. Pin workstream: “Gamma” and 7 more. Nothing is changed yet.';
+    const page = await show({
+      text: confirmText,
+      question: {
+        options: [
+          { id: 'yes', label: 'Yes, make all 30', hint: null },
+          { id: 'no', label: 'No, leave it', hint: null },
+        ],
+        picked: null,
+        open: true,
+      },
+    });
+    const text = words(page.markup()).join(' ');
+    expect(text).toContain('Move workstream to “Security”');
+    expect(text).toContain('Pin workstream: “Gamma” and 7 more.');
+    expect(text).toContain('Yes, make all 30');
+    expect(text).toContain('No, leave it');
+  });
+
   it('shows a ring while it reads, and says after a while that it can take a minute', async () => {
     vi.useFakeTimers({ now: Date.parse(NOW) });
     const page = await mount(() => Reading({ since: NOW, waits: false }));
