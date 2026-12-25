@@ -304,7 +304,7 @@ describe('the question about two clients who call their things alike', () => {
     expect(sentNorthwind.tied).toEqual([sentContoso.id]);
   });
 
-  it('omits a found group name made from an account on another host whose login is unknown', () => {
+  it('omits a found group name made from an account on another host whose login is unknown and keeps its real name when the plan names it', async () => {
     const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository}` } });
     const given = facts({
       machines: [machine('Studio', [
@@ -321,8 +321,30 @@ describe('the question about two clients who call their things alike', () => {
     });
     const asked = ask(given);
     expect(named(asked, 'repositories')).toEqual(['account 1/notes', 'account 1/rota', 'account 1/tools', 'contoso/shop']);
-    expect(asked.sent.groups.some((group) => group.name === undefined)).toBe(true);
+    const unnamed = asked.sent.groups.find((group) => group.name === undefined)!;
+    expect(unnamed).toBeDefined();
     expect(asked.data).not.toMatch(/dana[- ]?r/i);
+    for (const proposed of ['Account 1', 'External']) {
+      const got = await askPlan(given, (ids) => ({
+        groups: [{ id: unnamed.id, name: proposed }],
+        workstreams: ids.same().workstreams,
+      }));
+      expect(got.sorted.groups.map(({ name }) => name)).toContain('Dana r');
+      expect(got.sorted.groups.map(({ name }) => name)).not.toContain(proposed);
+    }
+  });
+
+  it('yields between thing-level tie checks when rows share links without tying whole rows', () => {
+    const given = tying(clients());
+    const work = gather(given);
+    const sorted = sortByRules(given, work);
+    const steps = asking(given, work, { sorted, settled: () => undefined, hidden: new Set() });
+    let yields = 0;
+    while (!steps.next().done) yields++;
+    const without = asking(clients(), gather(clients()), { sorted: sortByRules(clients(), gather(clients())), settled: () => undefined, hidden: new Set() });
+    let baseYields = 0;
+    while (!without.next().done) baseYields++;
+    expect(yields).toBeGreaterThan(baseYields);
   });
 });
 

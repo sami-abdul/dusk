@@ -61,6 +61,8 @@ export interface Numbered {
   rows: Map<string, AskedRow>;
   things: Map<string, AskedThing>;
   groups: Map<string, string>;
+  /** Groups whose names were kept out of the question. The plan never saw them, so it cannot rename them. */
+  unnamed?: ReadonlySet<string>;
 }
 
 export interface Question extends Numbered {
@@ -413,13 +415,20 @@ class Asking {
       yield;
       for (const other of all.slice(i + 1)) {
         if (!(isOut(one, other) || isOut(other, one))) continue;
+        yield;
         if (canTie(one.sides, other.sides)) {
           tie(one.row, [other.row.id]);
           tie(other.row, [one.row.id]);
           continue;
         }
-        tie(one.row, (thingsOf.get(other.row) ?? []).filter((thing) => canTie(one.sides, ofThing(thing))).map(({ id }) => id));
-        tie(other.row, (thingsOf.get(one.row) ?? []).filter((thing) => canTie(other.sides, ofThing(thing))).map(({ id }) => id));
+        for (const thing of thingsOf.get(other.row) ?? []) {
+          yield;
+          if (canTie(one.sides, ofThing(thing))) tie(one.row, [thing.id]);
+        }
+        for (const thing of thingsOf.get(one.row) ?? []) {
+          yield;
+          if (canTie(other.sides, ofThing(thing))) tie(other.row, [thing.id]);
+        }
       }
     }
     return tied;
@@ -462,8 +471,10 @@ class Asking {
       else loose.set(thing.group, { ...loose.get(thing.group), ...named });
       room -= JSON.stringify(named).length;
     }
+    const unnamed = new Set<string>();
     const shown = sorted.groups.filter(({ key }) => !hidden.has(key)).map(({ key, name: called, configured }) => {
       const groupName = !configured && this.numbered.has(slugWords(called).join(' ')) ? '' : this.say(called);
+      if (!configured && !groupName) unnamed.add(key);
       return {
         id: ids.get(key), ...(groupName ? { name: groupName } : {}), ...(configured ? { fixed: true } : {}), ...(this.work.apart.has(key) ? { apart: true } : {}), ...(loose.has(key) ? { loose: loose.get(key) } : {}),
       };
@@ -483,7 +494,7 @@ class Asking {
       else delete one.tied;
     }
     return {
-      ...numbered, text: `${INSTRUCTION}\n${JSON.stringify({ groups: shown, list })}`,
+      ...numbered, ...(unnamed.size ? { unnamed } : {}), text: `${INSTRUCTION}\n${JSON.stringify({ groups: shown, list })}`,
       schema: objectSchema({
         groups: arrayOf(objectSchema({ id: stringSchema, name: stringSchema })),
         workstreams: arrayOf(objectSchema({ name: stringSchema, group: stringSchema, has: arrayOf(stringSchema) })),

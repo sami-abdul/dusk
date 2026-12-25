@@ -21,8 +21,9 @@ The question SHALL build the owner sides of each row and of each single thing wi
 - **THEN** the sent entry still appears under `tied`
 
 ### Requirement: Unknown Host Accounts Stay Out Of Group Names
-When a repository belongs to a host whose sign-in name is unknown and its account goes out as a number, the question SHALL NOT send that account's name as the name of a found group.
+When a repository belongs to a host whose sign-in name is unknown and its account goes out as a number, the question SHALL NOT send that account's name as the name of a found group. When the plan returns a name for a group whose name was kept out of the question, the answer SHALL keep the group's existing name, and SHALL NOT accept a numbered account stand-in as a name.
 
 #### Scenario: Three repositories on another host
 - **WHEN** the GitHub login is known and the person has three repositories under `gitlab.com/dana-r/*`, so the rules create a group named after that account
 - **THEN** the question sends the repositories with a numbered account and omits the account's name from `groups`
+- **AND** if the plan returns a name such as `Account 1` or another replacement name for that group ID, the group keeps its existing name

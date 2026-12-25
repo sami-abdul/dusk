@@ -76,6 +76,8 @@ const NAME_WORDS = 7;
 const NO_NAME = /[<>{}[\]|\\`*_~^=#@]|:\/\/|www\.|\.\w{2,4}(?:\/|$)|[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]|\p{L}+-\d+|\d{5,}/u;
 /** `shop-web` and `notes_api`, and not "E-mail" or "Sign-in". */
 const SLUG = /^[\p{Ll}\p{N}]+(?:[-_./][\p{Ll}\p{N}]+)+$/u;
+/** Numbered account stand-ins sent when a login is unknown. */
+const ACCOUNT = /^account \d+$/i;
 
 type Asked = AskedRow | AskedThing;
 const isRow = (one: Asked): one is AskedRow => 'stream' in one;
@@ -265,8 +267,8 @@ export class Answering {
       const key = this.groupIds.get(id);
       const same = this.groupCalled(name);
       if (key) {
-        // Another group has that name. What is in this one can say so by its ID.
-        if (!this.fixed.has(key) && !same) this.groupNames.set(key, name);
+        // Another group has that name, or its name was kept out of the question. What is in this one can say so by its ID.
+        if (!this.fixed.has(key) && !this.asked.unnamed?.has(key) && !same) this.groupNames.set(key, name);
         continue;
       }
       const stands = this.stood?.get(id);
@@ -294,7 +296,7 @@ export class Answering {
     if (this.stood) return said || null;
     if (said.length > 4 * WORK_NAME_MAX || NO_NAME.test(said)) return null;
     let name = tidy(said);
-    if (SLUG.test(name) || this.repositories.has(name.toLowerCase())) return null;
+    if (SLUG.test(name) || ACCOUNT.test(name) || this.repositories.has(name.toLowerCase())) return null;
     const over = this.groupNames.get(group ?? '') ?? '';
     const [words, its] = [name.split(' '), over.split(' ').length];
     if (over && !isFolder(over) && nameKey(words.slice(0, its).join(' ')) === nameKey(over)) name = tidy(after(words, its).join(' '));
