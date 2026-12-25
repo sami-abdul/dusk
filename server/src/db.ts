@@ -33,13 +33,15 @@ import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
+import { allItems } from './asks/laid.js';
+import { keptReading } from './asks/on-card.js';
 import { AskReadings } from './asks/readings.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
 import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
-import { extractDecisionProgress, hashDecisionItem, plain, remainingDecisionSummary, showedAll, withTheirDays } from './services/decisions.js';
+import { dueByReading, extractDecisionProgress, hashDecisionItem, plain, remainingDecisionSummary, showedAll, withTheirDays } from './services/decisions.js';
 import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
@@ -61,7 +63,7 @@ import type {
 } from './types.js';
 
 /** Where the data of a card says when it came back from Later. */
-const BACK_AT = 'backFromLaterAt';
+export const BACK_AT = 'backFromLaterAt';
 
 function normalizeContact(value: unknown): string {
   return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ') : '';
@@ -2393,8 +2395,8 @@ export class Store {
     if (!fields) return null;
     const evaluated = evaluateCardWithRules({ ...card, ...fields }, this.listRules());
     return {
-      title: fields.title, summary: fields.summary, due_at: fields.dueAt,
-      default_deadline_pkt: fields.defaultDeadlinePkt, recommended_default: fields.recommendedDefault,
+      ...(fields.summary !== undefined && { title: fields.title, summary: fields.summary, recommended_default: fields.recommendedDefault }),
+      due_at: fields.dueAt, default_deadline_pkt: fields.defaultDeadlinePkt,
       base_priority: fields.basePriority,
       priority: card.manualPriorityOverride ? card.priority : evaluated.priority,
       score: card.manualPriorityOverride ? card.score : evaluated.score,
@@ -2420,10 +2422,11 @@ export class Store {
     this.updateCardColumns(id, { ...next, updated_at: nextCardVersion(card.updatedAt) });
   }
 
-  /** The items of a card as its reader filed them, without the days that a plan or the person gave them. */
-  filedItems(id: string): InboxCard['items'] {
+  /** The items of a card and its time as its reader filed them, without the days that a plan or the person gave them. */
+  asFiled(id: string): Pick<InboxCard, 'items' | 'dueAt' | 'defaultDeadlinePkt'> {
     const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
-    return row ? this.rowToCard({ ...row, metadata_json: '{}' }).items : [];
+    const { items = [], dueAt = null, defaultDeadlinePkt = null } = row ? this.rowToCard({ ...row, metadata_json: '{}' }) : {};
+    return { items, dueAt, defaultDeadlinePkt };
   }
 
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
@@ -2610,6 +2613,10 @@ export class Store {
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
       /** Nothing in the message is new. Only the rules may take other words from it than those of an older version did. */
       const isSameText = sameAskMessageEarly && Boolean(input.askMessageId) && existing.body === input.body;
+      // The answers that this one brings for what only a plan found go by the same reading.
+      const { askReading: _, ...facts } = input.metadata;
+      const askReading = sameAskMessageEarly ? keptReading(existing, input) : undefined;
+      input = { ...input, metadata: { ...facts, ...(askReading && { askReading }) } };
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
       const isReadAnew = isSameText && !isDeepStrictEqual(existingItemHashes, nextItemHashes);
@@ -2619,7 +2626,7 @@ export class Store {
           ? extractDecisionProgress({
               askMessageId: input.askMessageId ?? null,
               items: input.items,
-              metadata: existing.metadata,
+              metadata: { ...existing.metadata, askReading },
             }, existing.items, isSameText)
           : null;
       const terminalExternalClosures = new Set([
@@ -2704,8 +2711,8 @@ export class Store {
           nextStatus !== 'done' &&
           nextStatus !== 'hidden' &&
           preserved &&
-          input.items.length > 0 &&
-          input.items.every((_, idx) => Boolean(preserved.items[String(idx)]))
+          allItems(input).length > 0 &&
+          allItems(input).every((_, idx) => Boolean(preserved.items[String(idx)]))
       );
       const finalStatus: CardStatus = allPreservedAnswered ? 'done' : nextStatus;
       const finalResolutionNote = allPreservedAnswered ? 'all_decisions_answered' : nextResolutionNote;
@@ -3246,16 +3253,17 @@ export class Store {
   }
 
   /** What nobody answered on a card: all of it, what says it is about a draft, and how the drafts of its message stand. */
-  private unanswered(card: InboxCard): { left: number; aboutDrafts: number; drafts: number; waiting: number } {
+  private unanswered(card: InboxCard): { all: number; left: number; aboutDrafts: number; drafts: number; waiting: number } {
     const { items: answered } = extractDecisionProgress(card);
-    const left = card.items.filter((_, i) => !answered[i]);
+    const items = allItems(card);
+    const left = items.filter((_, i) => !answered[i]);
     const aboutDrafts = left.filter(({ ask }) =>
       THE_DRAFTS.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask.replace(/\bdrafts\b/gi, 'draft'), false).kind === 'outbound_draft');
     const { drafts, waiting } = this.db.prepare(
       `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
        WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
     ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number; waiting: number };
-    return { left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
+    return { all: items.length, left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
   }
 
   /**
@@ -3272,16 +3280,16 @@ export class Store {
    * confirmed, sent back or put away in Comms.
    */
   asksSeveral(card: InboxCard): boolean {
-    const { left, aboutDrafts, drafts, waiting } = this.unanswered(card);
+    const { all, left, aboutDrafts, drafts, waiting } = this.unanswered(card);
     // A card that shows a draft asks about it, also when no question says so.
-    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
+    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === all ? 1 : 0);
     return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
   }
 
   /** Whether nothing else on a card waits once this draft of it is dealt with. With `onlyAsk` it has to ask for one thing alone. */
   isLastOfCard(card: InboxCard, draftId: string | null, onlyAsk: boolean): boolean {
     return !draftIdsOf(card.metadata).some((id) => id !== draftId && this.isDraftWaiting(id)) &&
-      !(card.items.length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
+      !(allItems(card).length > 1 && (onlyAsk || this.asksBesideDrafts(card)));
   }
 
   /**
@@ -4265,7 +4273,7 @@ export class Store {
       (normalizedItems.length > 0
         ? normalizedItems.every((i) => i.hasDefault && i.reversible)
         : classifyDefaultAction(recommendedDefault).reversible);
-    return {
+    const card: InboxCard = {
       id: String(r.id),
       fingerprint: String(r.fingerprint),
       kind: r.kind as InboxCard['kind'],
@@ -4305,6 +4313,7 @@ export class Store {
       metadata,
       updatedAt: String(r.updated_at),
     };
+    return { ...card, ...dueByReading(card) };
   }
 
   // ---- Workstreams ----

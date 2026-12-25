@@ -30,10 +30,17 @@
 
 ## 5. The items that were read, on the card
 
-- [ ] 5.1 Every reader of T3 shows them in place of the ones of the rules, and compares by the ones of the rules
-- [ ] 5.2 The buttons wait up to twenty seconds for them, and the rules serve after that
-- [ ] 5.3 An answer that was read goes out only while the message still says what was read, and not when another reading came while it was on its way
-- [ ] 5.4 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
+- [x] 5.1 Every reader of T3 shows them in place of the ones of the rules, and compares by the ones of the rules
+- [x] 5.2 The buttons wait up to twenty seconds for them, and the rules serve after that
+- [x] 5.3 An answer that was read goes out only while the message still says what was read, and not when another reading came while it was on its way
+- [x] 5.4 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
+- [x] 5.5 Two questions with one number keep it, and an answer names each by its words
+- [x] 5.6 What only the plan found stands where the message has it, and the words of the agent beside a sentence of the plan are never cut, on a phone too
+- [x] 5.7 What the plan leaves out of a question stands below its sentence, and the rules for one more press see all that the agent wrote with it, but not what another question is about
+- [x] 5.8 The day that was read counts, on the card and for its alert, and a time of the rules only where the agent acts by itself then
+- [x] 5.9 What waits stays when another part of the same ask has its answer, and words typed to all of a question do not go out as the answer to a part of it
+- [x] 5.10 The alert on its day and Workstreams go by all that a card asks, each part with its own day
+- [x] 5.11 A link of which a part is hidden shows whole or by its words, and goes to the agent by its words
 
 ## 6. Threads without a card
 

@@ -54,12 +54,14 @@ export interface CardOutboxBadge {
   count: number;
 }
 
+/** The questions of a card that the rules found. What only a plan found is read anew any time. */
+const ownItems = ({ items }: Pick<InboxCard, 'items'>) => (items ?? []).filter((item) => typeof item?.ask === 'string' && item.after === undefined);
+
 /** The questions and defaults that a plain reply is for, so the server can tell whether they are still the same. */
-export function buildExpectedReplyItems({ items }: Pick<InboxCard, 'items'>): ExpectedReplyItem[] | undefined {
-  const expected = (items ?? [])
-    .filter((item) => typeof item?.ask === 'string')
-    .map(({ ask, context, defaultAction, deadlinePkt }) => ({
-      ask, context: context ?? null, defaultAction: defaultAction ?? '', deadlinePkt: deadlinePkt ?? null,
+export function buildExpectedReplyItems(card: Pick<InboxCard, 'items'>): ExpectedReplyItem[] | undefined {
+  const expected = ownItems(card)
+    .map(({ ask, context, defaultAction, deadlinePkt, mark }) => ({
+      ask, context: context ?? null, defaultAction: defaultAction ?? '', deadlinePkt: deadlinePkt ?? null, ...(mark && { mark }),
     }));
   return expected.length > 0 ? expected : undefined;
 }
@@ -187,8 +189,8 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
             message: text || FILES_ONLY_MESSAGE,
             options: {
               ...about,
-              ...(card.items.length > 0 && card.items.every((it) => Boolean(it.sourceHash))
-                ? { expectedItemHashes: card.items.map((it) => it.sourceHash!) }
+              ...(ownItems(card).length > 0 && ownItems(card).every((it) => Boolean(it.sourceHash))
+                ? { expectedItemHashes: ownItems(card).map((it) => it.mark ?? it.sourceHash!) }
                 : { expectedItems: buildExpectedReplyItems(card) }),
               // The server leaves the card open for a question back, and while several questions wait.
               markDone: card.kind !== 'outbound_draft',
