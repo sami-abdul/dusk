@@ -237,6 +237,12 @@ export function plainWords(text: string): string {
   return words;
 }
 
+/** Whether nearly all words of the second text stand in the first one: "Send Nora the text" in "Send Nora the text above". */
+export function holdsMost(text: string, words: string): boolean {
+  const [all, wanted] = [text, plainWords(words)].map((one): string[] => loose(one).text.match(/[\p{L}\p{N}]+/gu) ?? []);
+  return wanted.length > 2 && wanted.filter((word) => all.includes(word)).length >= wanted.length * 0.8;
+}
+
 /** A longer text as it stands, for somebody to copy: without the marks of a quotation or a block of code around all of it. */
 export function wholeText(text: string): string {
   let lines = withoutTurns(text).replace(/\r\n?/g, '\n').split('\n').filter((line) => !/^\s*(?:`{3,}|~{3,})\w*\s*$/.test(line));

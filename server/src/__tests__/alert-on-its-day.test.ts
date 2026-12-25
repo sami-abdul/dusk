@@ -287,6 +287,41 @@ describe('an ask for a later day', () => {
     expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['Ask a: Needed today. Pick a date']]);
   });
 
+  describe('that a plan took apart', () => {
+    /** The item of the rules stands for its first part, and only the plan has the second one. */
+    const takeApart = (first: Needed | null, second: Needed | null, more: Record<string, unknown> = {}) => {
+      ask('a', [null]);
+      const { askMessageId, metadata } = store.getCardById('a')!;
+      const read = { askMessageId, at: FRIDAY, by: 'Plan' };
+      const grant = { ...itemOf(null, { ask: 'File the grant' }), mark: 'grant', after: 0, reading: { quote: 'File the grant' } };
+      const needed = Object.fromEntries([first, second].flatMap((day, index) =>
+        (day ? [[index, { ...day, itemHash: index ? grant.mark : hashDecisionItem(itemOf(null)), deadlinePkt: null, deadlineAt: null }]] : [])));
+      store.updateCardMetadata('a', { ...metadata, ...more, askRead: { ...read, needsYou: true, needed }, askReading: { ...read, id: 'one', title: '', items: {}, more: [{ item: grant, words: {} }] } });
+    };
+
+    it('alerts on the day of the part that comes first, and on that of the other one once only that is left', async () => {
+      takeApart(on('2026-12-31'), on(TUESDAY));
+      expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['Ask a: Needed today. Pick a date']]);
+      const { askMessageId, metadata } = store.getCardById('a')!;
+      const answered = { choice: 'override', text: 'Filed', answeredAt: `${TUESDAY}T10:00:00.000Z`, itemHash: 'grant' };
+      store.updateCardMetadata('a', { ...metadata, answeredDecisions: { askMessageId, items: { 1: answered } } });
+      expect([await look('2026-12-30T09:00:00Z'), await look('2026-12-31T09:00:00Z')]).toEqual([[], ['Pick a date: Needed today. Pick a date']]);
+    });
+
+    it('alerts as it comes while one part waits now', async () => {
+      takeApart(on(TUESDAY), null);
+      expect(await look()).toEqual(['Ask a: Pick a date']);
+    });
+
+    it('alerts on the day to which the person moved what is left of it', async () => {
+      const at = new Date(FRIDAY).toISOString();
+      const answered = { choice: 'override', text: 'Friday', answeredAt: at, itemHash: hashDecisionItem(itemOf(null)) };
+      const moved = { ...on(TUESDAY, null, 'from'), saidBy: 'person', movedAt: at, itemHash: 'grant' };
+      takeApart(null, null, { answeredDecisions: { askMessageId: 'message-a', items: { 0: answered }, moved: { 1: moved } } });
+      expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['File the grant: Needed today. File the grant']]);
+    });
+  });
+
   it('is one alert with the others of its morning, which names them, and the one for a time of its own comes then', async () => {
     for (const id of ['a', 'b']) ask(id, [on(TUESDAY)]);
     ask('first', [on(TUESDAY, '12:00')]);

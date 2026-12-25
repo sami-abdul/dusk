@@ -15,7 +15,7 @@ import { FIGURE, figureNames, sharesWord } from './agents-words.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { citedParts, hidesSomething, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -621,12 +621,6 @@ export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]
  */
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
   asksForPassword([rule]) || ACCESS.test(rule.ask);
-/** Whether nearly all words of the second text stand in the first one: "Send Nora the text" in "Send Nora the text above". */
-function holdsMost(text: string, words: string): boolean {
-  const [all, wanted] = [text, plainWords(words)].map((one): string[] => loose(one).text.match(/[\p{L}\p{N}]+/gu) ?? []);
-  return wanted.length > 2 && wanted.filter((word) => all.includes(word)).length >= wanted.length * 0.8;
-}
-
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';
   if (what === 'file') return 'Tell me where the file is, with its full path or a link.';

@@ -1,15 +1,23 @@
 import { createHash } from 'node:crypto';
 import { hashDecisionItem } from '@dusk/shared/decisions';
 import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
-import { keeping } from '../long-texts.js';
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
-import { agentsWords, isAllOf, type FiledAsk, type PlanRow } from './agents-words.js';
+import { agentsWords, isAllOf, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
 import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
 import { asksForSecret, type ReadAsk } from './reading.js';
 import { loose, plainWords } from './words.js';
 
-/** Every look at the inbox wants the same ones. */
-const wordsBeside = keeping((texts: string) => agentsWords(...(JSON.parse(texts) as Parameters<typeof agentsWords>)));
+/** For so many cards they are kept, the ones wanted last. */
+const MOST_KEPT = 300;
+const kept = new Map<string, AgentsWords[]>();
+/** The agent's words for the rows of a card. Every look at the inbox wants the same ones, and they take a millisecond a card. */
+function wordsBeside(...asked: Parameters<typeof agentsWords>): AgentsWords[] {
+  const key = JSON.stringify(asked);
+  const words = kept.get(key) ?? agentsWords(...asked);
+  kept.delete(key);
+  if (kept.set(key, words).size > MOST_KEPT) kept.delete(kept.keys().next().value!);
+  return words;
+}
 /** The words of the message that a button both shows and sends. */
 const buttonsOf = ({ answers }: AskItem) => answers.flatMap(({ label, says }) => (!PLAIN.has(says) && loose(says).text === loose(label).text ? [label] : []));
 
@@ -29,7 +37,7 @@ export function withReading(card: InboxCard): InboxCard {
     const { ask, reading } = items[index];
     return { ask, about: reading!.about, quote: reading!.quote, buttons: buttonsOf(reading!), of: index < own ? index : null };
   });
-  wordsBeside(JSON.stringify([filed, rows, own > 0])).forEach(({ context, wrote }, place) => {
+  wordsBeside(filed, rows, own > 0).forEach(({ context, wrote }, place) => {
     const { [read[place]]: item } = items;
     items[read[place]] = { ...item, context: context || undefined, reading: { ...item.reading!, ...(wrote && { wrote }) } };
   });

@@ -1,7 +1,8 @@
 import type { NeedsOperatorItem } from '@dusk/shared/types';
 import { inferCardKindAndPriority } from '../collectors/t3.js';
+import { keeping } from '../long-texts.js';
 import { isDecisionItemSensitive, wordsAskOnceMore } from '../services/decisions.js';
-import { loose, placeOf, sentencesOf, touches, without } from './words.js';
+import { holdsMost, loose, placeOf, sentencesOf, touches, without } from './words.js';
 
 /**
  * A plan puts an ask in its own words and can leave out what matters: a limit, an amount, or what the agent does after a yes. So the
@@ -15,11 +16,14 @@ export const figureNames = (figure: string): string[] => [...new Set([figure, fi
 /** Words that stand in any ask, whatever it is about. */
 const FILLER = new Set(('shall should would could will must might does have been this that these those with your yours from into when what which where while then than they '
   + 'them their there here please want need only also just some more once still about after before like sure okay').split(' '));
-/** Whether two texts share a longer word or a figure, so that they can be about the same. */
+/** The longer words and the figures of a text that say what it is about. */
+const matterOf = (text: string) => new Set(loose(text).text.match(/[\p{L}\p{N}]{4,}|\d+/gu)?.filter((word) => !FILLER.has(word)));
+/** Whether two texts share one of these, so that they can be about the same. */
 export function sharesWord(one: string, other: string): boolean {
-  const [ones, others] = [one, other].map((text) => new Set(loose(text).text.match(/[\p{L}\p{N}]{4,}|\d+/gu)?.filter((word) => !FILLER.has(word))));
-  return [...ones].some((word) => others.has(word));
+  const others = matterOf(other);
+  return [...matterOf(one)].some((word) => others.has(word));
 }
+const hasAll = (all: ReadonlySet<string>, some: ReadonlySet<string>) => [...some].every((one) => all.has(one));
 
 /** Words that narrow an ask down, tie it to something or count, in the languages that share their letters with English. */
 const LIMITS = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[
@@ -64,11 +68,30 @@ export interface PlanRow {
 export interface AgentsWords { context: string; wrote: string }
 
 const hasWords = (text: string) => /[\p{L}\p{N}]/u.test(text);
+/** The number of a point, such as "2." or "Question 4:", is no figure of its words. The one of "29. December" is. */
+const POINT = /^[\s>*_#-]*(?:(?:question|point|item|step|frage|punkt)\s+)?\(?\d{1,3}[.):]+[*_]*(?=\s|$)(?!\s+(?:jan|feb|m[a\u00e4]r|apr|ma[iy]|ju[nl]|aug|sep|o[ck]t|nov|de[cz]))/i;
+/** What is left of a line or a sentence without what other rows and the buttons say. */
+const restOf = (text: string, said: readonly string[]) => without(text, said).replace(POINT, '');
 /** Whether a quote is all of an ask, and none of the others is a piece of it. */
 export const isAllOf = (ask: string, quote: string, others: readonly string[]): boolean => !hasWords(without(ask, [quote])) && !others.some((one) => placeOf(ask, one));
 const setsOff = (ask: string) => wordsAskOnceMore({ ask, defaultAction: '', hasDefault: false });
+/** A text without what goes to the agent itself: "tell me" sets nothing off, while "charge us" does. */
+const toOthers = (text: string) => text.replace(/(?<!\p{L})(?:ask|e-?mail|inform|message|notify|ping|send|tell|text) (?:me|us|the agent)(?![\p{L}'’])/giu, ' ');
 /** Whether these words alone call for one more press. */
-const callsForMore = (ask: string) => isDecisionItemSensitive({ ask, defaultAction: '' }) || setsOff(ask);
+function callsForMore(text: string): boolean {
+  const ask = toOthers(text);
+  return isDecisionItemSensitive({ ask, defaultAction: '' }) || setsOff(ask);
+}
+
+const IRREGULAR: Record<string, string> = { sent: 'send', paid: 'pay', bought: 'buy', told: 'tell', overwrote: 'overwrite', overwritten: 'overwrite' };
+/** The words that a word can be a form of: "dropped" of "drop", and "deletes" of "delete". */
+function basesOf(word: string): string[] {
+  const stem = word.replace(/(?:ies|ied)$/, 'y').replace(/(?:e?s|e?d|ing|ion)$/, '');
+  return [IRREGULAR[word] ?? word, stem, `${stem}e`, stem.replace(/(\p{L})\1$/u, '$1')];
+}
+/** Whether the rules know a word for something that reaches somebody, costs money or cannot be taken back. */
+const isDeed = keeping((word: string) => word === 'live' || setsOff(`Shall I ${word} it?`));
+const deedsIn = (text: string) => new Set(loose(toOthers(text)).text.match(/\p{L}{3,}/gu)?.flatMap((word) => basesOf(word).find(isDeed) ?? []));
 /** The sentences that name no sign-in, or also what a yes sets off. Beside several rows, a sign-in says nothing of a single one. */
 const withoutSignIns = (line: string) => sentencesOf(line).map(({ start, end }) => line.slice(start, end))
   .filter((one) => setsOff(one) || inferCardKindAndPriority('NEEDS YOU', one, false).kind !== 'auth_grant').join(' ');
@@ -90,7 +113,7 @@ export function agentsWords(asks: readonly FiledAsk[], rows: readonly PlanRow[],
     const shown = filed && (row.of !== null || (!hasList && index === 0)) ? filed : { ask: quote };
     const lines = (shown.context ?? '').split('\n').filter((line) => {
       const words = loose(line).text;
-      const isNew = hasWords(without(line, [quote, ...others, ...buttons])) && !loose(about).text.includes(words) && !seen.has(words);
+      const isNew = hasWords(restOf(line, [quote, ...others, ...buttons])) && !loose(about).text.includes(words) && !seen.has(words);
       seen.add(words);
       return isNew;
     });
@@ -101,15 +124,18 @@ export function agentsWords(asks: readonly FiledAsk[], rows: readonly PlanRow[],
 /** The sentences of an ask of which the words of the plan leave something out, or of which they share no word: a plan can speak of another matter than its place. */
 function leftOut(ask: string, { ask: says, about, quote, buttons }: PlanRow, others: readonly string[]): string {
   const known = `${says}\n${about}`;
-  const isOther = !sharesWord(says, quote);
+  const [isOther, deeds, matter] = [!sharesWord(says, quote), deedsIn(known), matterOf(known)];
+  const isMore = (words: string) => leavesOut(words, known) || !hasAll(deeds, deedsIn(words));
+  const isMoreThanAsked = (words: string) => isOther || isMore(words) || (!deedsIn(words).size && callsForMore(words) && !callsForMore(known));
   const place = placeOf(ask, quote);
-  const sentences = sentencesOf(ask).filter((one) => {
-    const words = without(ask.slice(one.start, one.end), [...others, ...buttons]);
-    if (leavesOut(words, known)) return true;
-    // What stands beside the quote is in none of the words that ask for one more press.
-    return place && touches(one, place) ? isOther || (callsForMore(words) && !callsForMore(known)) : callsForMore(words);
-  }).map(({ start, end }) => ask.slice(start, end));
-  // The rules can have written the ask anew, such as where it points at something above it.
-  const isMissing = !place && (isOther || leavesOut(without(quote, buttons), known));
-  return [...(isMissing ? [quote] : []), ...sentences].join(' ');
+  const sentences = sentencesOf(ask).map(({ start, end }) => ({ start, end, text: ask.slice(start, end) })).filter((one) => {
+    const words = restOf(one.text, [...others, ...buttons]);
+    if (place && touches(one, place)) return isMoreThanAsked(words);
+    // The rules can have written the ask anew, such as where it points at something above it. Then the quote stands for it.
+    if (!place && holdsMost(quote, one.text)) return false;
+    // What stands beside the quote is in none of the words that ask for one more press, and a question there can have no row.
+    const isAsked = others.some((other) => placeOf(one.text, other));
+    return isMore(words) || callsForMore(words) || (!isAsked && /\?\W*$/.test(words) && !hasAll(matter, matterOf(words)));
+  }).map(({ text }) => text);
+  return [...(!place && isMoreThanAsked(restOf(quote, buttons)) ? [quote] : []), ...sentences].join(' ');
 }

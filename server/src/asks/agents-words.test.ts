@@ -36,6 +36,42 @@ describe('below the words of a plan', () => {
     expect(wrote([{ ask: 'Shall I merge the branch? The tests are green.' }], [row('Shall the branch be merged?', 'Shall I merge the branch?')])).toEqual(['']);
   });
 
+  it.each<[words: string, shown: string, isLeftOut: boolean]>([
+    ['Shall I send the mail to Nora and delete the old list?', 'Should the agent send the mail to Nora?', true],
+    ['Shall I send the mail to Nora and delete the old list?', 'Should the mail to Nora be sent and the old list deleted?', false],
+    ['Pay invoice 41?', 'Should invoice 41 be paid?', false], ['Shall I drop the old copy?', 'Should the old copy be dropped?', false],
+    ['Shall I tidy the folder, which deletes the old drafts?', 'Should the folder be tidied?', true], ['Shall I change the live page?', 'Should the page be changed?', true],
+    ['Try the button and tell me whether it works.', 'Try the button on the test page.', false], ['Try the button and tell Nora whether it works.', 'Try the button on the test page.', true],
+    ['Approve the plan, and the shop will charge us for it?', 'Should the plan be approved?', true], ['Send me the photo, and I send it to Nora.', 'Send the agent the photo.', true],
+  ])('stands everything that a yes sets off, in whatever form the plan has it: %s | %s', (words, shown, isLeftOut) => {
+    expect(wrote([{ ask: words }], [row(shown, words)])).toEqual([isLeftOut ? words : '']);
+  });
+
+  it('stands what the agent wrote beside the question: what a yes sets off, and a question that has no row', () => {
+    const ask = 'Shall I tidy the folder? That deletes the old drafts. The folder is large. Which name shall it get?';
+    const tidy = row('Should the folder be tidied?', 'Shall I tidy the folder?');
+    expect(wrote([{ ask }], [tidy])).toEqual(['That deletes the old drafts. Which name shall it get?']);
+    const name = row('Which name does the folder get?', 'which name shall it get', { of: null });
+    expect(wrote([{ ask }], [tidy, name])).toEqual(['That deletes the old drafts.', '']);
+    // Neither a question that has a row of its own, nor one that asks for the same once more.
+    expect(wrote([{ ask: 'Shall I tidy the folder? For the summer fair, which name shall it get?' }], [tidy, name])).toEqual(['', '']);
+    expect(wrote([{ ask: 'Shall I tidy the folder? Is a tidied folder okay for you?' }], [tidy])).toEqual(['']);
+  });
+
+  it('stands no question of another row for its number alone, and a date still', () => {
+    const [file, invoice] = [row('Should the file be renamed?', 'Rename the file?'), row('Should invoice 41 be paid?', 'Pay invoice 41?')];
+    expect(wrote([{ ask: '1. Rename the file? 2. Pay invoice 41?' }], [file, { ...invoice, of: null }])).toEqual(['', '']);
+    expect(wrote([{ ask: file.quote, context: 'Question 2: Pay invoice 41?' }, { ask: invoice.quote }], [file, { ...invoice, of: 1 }])).toEqual(['', '']);
+    expect(wrote([{ ask: 'Rename the file? 29. December would do.' }], [file])).toEqual(['29. December would do.']);
+  });
+
+  it('goes by what stands in the message where the rules wrote the ask anew', () => {
+    const asks = [{ ask: 'Send Nora the text.' }];
+    const [short, long] = ['Send Nora the text above.', 'Send Nora the text above by 18:30.'];
+    expect([short, long].map((quote) => wrote(asks, [row('Send Nora the text for the printer.', quote)]))).toEqual([[''], [long]]);
+    expect(wrote(asks, [row('Is the flyer ready?', short)])).toEqual([short]);
+  });
+
   it('stands each line that the agent wrote around the question, those above the whole list once', () => {
     const above = 'Two things for the shop:';
     const asks = [

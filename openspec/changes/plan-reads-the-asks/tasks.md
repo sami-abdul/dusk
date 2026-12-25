@@ -39,6 +39,7 @@
 - [x] 5.7 What the plan leaves out of a question stands below its sentence, and the rules for one more press see all that the agent wrote with it, but not what another question is about
 - [x] 5.8 The day that was read counts, on the card and for its alert, and a time of the rules only where the agent acts by itself then
 - [x] 5.9 What waits stays when another part of the same ask has its answer, and words typed to all of a question do not go out as the answer to a part of it
+- [x] 5.10 The alert on its day and Workstreams go by all that a card asks, each part with its own day
 
 ## 6. Threads without a card
 
