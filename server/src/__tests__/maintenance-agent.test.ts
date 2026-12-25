@@ -178,10 +178,10 @@ describe('the maintenance agent', () => {
       changes: [change('close', shown.map(({ id }) => id), 'Close all'), change('remember', [], 'Linear is ours', { text: 'Linear is ours' })],
     });
     const asked = await tell('Close all, also in the tracker. Linear is ours');
-    expect(asked).toMatchObject({ done: [], opens: [], question: { options: [{ label: 'Yes, make all 26' }, { label: 'No, leave it' }] } });
-    expect(asked.text).toMatch(/^That would be 26 changes at once\. Close: .* and 17 more\. Remember “Linear is ours”\. Nothing is changed yet\.$/);
+    expect(asked).toMatchObject({ done: [], opens: [], question: { options: [{ label: 'Yes, make all 26 and start the agent' }, { label: 'No, leave it' }] } });
+    expect(asked.text).toMatch(/^That would be 26 changes at once\. Close: .* and 17 more\. Remember “Linear is ours”\. An agent in T3 would get your words and this task: `Close the tasks in Linear` Nothing is changed yet\.$/);
 
-    const done = await tell('Yes, make all 26', { picks: { answer: asked.id, option: asked.question!.options[0].id } });
+    const done = await tell('Yes, make all 26 and start the agent', { picks: { answer: asked.id, option: asked.question!.options[0].id } });
     expect(done).toMatchObject({ text: 'All of them are old.', opens: [{ label: 'See the rules', to: { kind: 'settings', id: 'rules' } }] });
     expect(lines(done).slice(24)).toEqual([
       ['Marked done', expect.any(String), 'done'], ['Remembered', 'Linear is ours', 'done'],
@@ -249,6 +249,8 @@ describe('the maintenance agent', () => {
     plan = ({ remembered }) => ({ changes: [change('forget', [remembered[0].id], 'forget that')] });
     const forgot = await tell('Forget that');
     expect([lines(forgot), await kept()]).toEqual([[['Not remembered any more', "Plane is Northwind's, Linear is ours", 'done']], []]);
+    // A sentence can name a group that is hidden later, and nothing would hide these lines then.
+    expect(recent()).toEqual(['You asked to forget a sentence', 'You asked to remember a sentence']);
     await call('POST', '/undo', { answer: forgot.id, changes: [forgot.done[0].id] });
     expect(await kept()).toEqual(["Plane is Northwind's, Linear is ours"]);
     // Undo in Settings sends it back under the ID that it had.
@@ -263,7 +265,7 @@ describe('the maintenance agent', () => {
     expect(((await call('DELETE', `/remembered/${id}`)).body as { sentences: unknown[] }).sentences).toHaveLength(1);
   });
 
-  it('leads to a remembered sentence in Settings, and takes none back that the person wrote anew since', async () => {
+  it('leads to a remembered sentence in Settings, takes none back that the person wrote anew since, and keeps Undo for later', async () => {
     const kept = async () => rememberedAnswerSchema.parse((await call('GET', '/remembered')).body).sentences;
     plan = () => ({ changes: [change('remember', [], 'Kim is my accountant', { text: 'Kim is my accountant' })] });
     const said = await tell('Kim is my accountant');
@@ -273,8 +275,13 @@ describe('the maintenance agent', () => {
     const [{ id }] = await kept();
     await call('PUT', `/remembered/${id}`, { text: 'Kim is my tax adviser' });
     await call('POST', '/undo', { answer: said.id, changes: [said.done[0].id] });
-    expect((await answerTo(said.to)).done).toMatchObject([{ state: 'kept', why: 'You changed this sentence since, and it stays. You can remove it in Settings.' }]);
+    expect((await answerTo(said.to)).done).toMatchObject([{ state: 'done', why: 'You changed this sentence since, and it stays. You can remove it in Settings.' }]);
     expect((await kept()).map(({ text }) => text)).toEqual(['Kim is my tax adviser']);
+    // What stood in the way is gone, so the same Undo works.
+    await call('PUT', `/remembered/${id}`, { text: 'Kim is my accountant' });
+    await call('POST', '/undo', { answer: said.id, changes: [said.done[0].id] });
+    expect([(await answerTo(said.to)).done, await kept()]).toMatchObject([[{ state: 'undone', why: null }], []]);
+    await call('POST', '/remembered', { id, text: 'Kim is my tax adviser' });
 
     // Brought back in Settings and then in the chat, it is there once.
     plan = ({ remembered }) => ({ changes: [change('forget', [remembered[0].id], 'forget it')] });
@@ -312,8 +319,16 @@ describe('the maintenance agent', () => {
     const asked = await tell('Close it');
     expect(asked.question).toEqual({ options: [{ id: 'o1', label: 'The invoice', hint: null }, { id: 'o2', label: 'The report', hint: 'from Dana' }], picked: null, open: true });
     plan = () => ({ agent: 'Set the task NOR-1 to done', opens: [{ id: 'settings/tidying-plan', label: 'Pick a plan' }, { id: 'nowhere', label: 'Nothing' }] });
-    const answer = await tell('The report', { picks: { answer: asked.id, option: 'o2' } });
-    expect((await answerTo((await chat()).messages.findLast(({ from }) => from === 'you')!.id)).opens).toEqual([{ label: 'Pick a plan', to: { kind: 'settings', id: 'tidying-plan' } }]);
+    const starts = await tell('The report', { picks: { answer: asked.id, option: 'o2' } });
+    expect(starts).toMatchObject({ text: 'An agent in T3 would get your words and this task: `Set the task NOR-1 to done` Shall it start?', done: [], agents: [] });
+    // A yes or a no may be typed too, and no plan reads it.
+    const before = questions.length;
+    expect(await tell(' No. ')).toMatchObject({ text: 'No agent started.', done: [], agents: [], question: null });
+    expect((await chat()).messages.find(({ id }) => id === starts.id)).toMatchObject({ question: { open: false, picked: 'no' } });
+    await tell('Set NOR-1 to done');
+    const answer = await tell('yes');
+    expect(questions).toHaveLength(before + 1);
+    expect(starts.opens).toEqual([{ label: 'Pick a plan', to: { kind: 'settings', id: 'tidying-plan' } }]);
     expect([lines(answer), answer.agents]).toEqual([[['No agent started', null, 'refused', 'No computer can start an agent now. Connect one in Settings, or open T3 there.']], []]);
     expect((await chat()).messages.find(({ id }) => id === asked.id)).toMatchObject({ question: { open: false, picked: 'o2' } });
     plan = () => ({});

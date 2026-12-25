@@ -2869,11 +2869,11 @@ export async function createApp(opts?: {
     hostAdapters.lanes.isAvailable() ? body : { ...body, lane: null };
 
   /** Starts the agent of a request, which its card shows from then on. */
-  async function startFor(request: KeptRequest): Promise<StartAnswer> {
+  async function startFor(request: KeptRequest, isQuiet = false): Promise<StartAnswer> {
     const { environmentId, projectId, plan, worktree, text } = request;
     const got = await startOnMachine(environmentId, request.press, {
       projectId, message: text, ...(plan && { plan }), ...(worktree && { worktree: 'HEAD' }),
-    }, request.words);
+    }, request.words, isQuiet);
     if (got.code === 200) cardRequests.kept.started(request);
     // T3 made no thread of it, so the card is as before. While nobody knows, it stays with this request.
     else if (!(got.answer as ReplyFailure).mayHaveArrived) cardRequests.kept.drop(request);
@@ -4541,9 +4541,10 @@ export async function createApp(opts?: {
   /**
    * Starts a thread on a paired machine, over its connection alone. The IDs are made from the press, so a further
    * try is the same start to T3, which never makes a second thread of it. `words` are the person's own, when the first
-   * message holds more than those.
+   * message holds more than those. With `isQuiet` Recent activity says where it started and not what for: the words can
+   * name a group that is hidden, now or later, and are no part of the thread that would hide the line.
    */
-  function startOnMachine(environmentId: string, press: string, asked: NewThread, words = asked.message): Promise<StartAnswer> {
+  function startOnMachine(environmentId: string, press: string, asked: NewThread, words = asked.message, isQuiet = false): Promise<StartAnswer> {
     const { ids, key } = overConnection(environmentId, press, { projectId: asked.projectId, message: words });
     const failed = (error: string, code: number, unclear: boolean): StartAnswer => ({ code, answer: {
       error, ...(code === 503 && { repeat: true }), ...(unclear ? { mayHaveArrived: true } : { dispatchFailedBeforeDelivery: true }),
@@ -4562,7 +4563,7 @@ export async function createApp(opts?: {
         try {
           store.recordAudit({
             action: 'start_workstream', targetType: 'thread', targetId: scoped(environmentId, threadId),
-            summary: `Started a thread in ${project} on ${machine}${asked.title ? `: ${asked.title}` : ''}`, detail: words.slice(0, 240),
+            summary: `Started a thread in ${project} on ${machine}${asked.title && !isQuiet ? `: ${asked.title}` : ''}`, detail: isQuiet ? null : words.slice(0, 240),
           });
         } catch (err) {
           console.warn('[threads/start] recordAudit failed after start:', err);
@@ -6168,7 +6169,7 @@ export async function createApp(opts?: {
       const groups = new Map(contexts.getState().contexts.map(({ contextId, label }) => [contextId, label]));
       return (card) => ({
         group: groups.get(groupOf(card) ?? '') ?? null,
-        workstream: threads.get(threadRefOf(card) ?? '') ?? cardRequests.tasksOn(card).map(({ issueKey }) => tasks.get(issueKey)).find(Boolean) ?? null,
+        workstream: threads.get(threadRefOf(card) ?? '') ?? cardRequests.tasksOn(card).map(({ source, issueKey }) => tasks.get(`${source}:${issueKey}`)).find(Boolean) ?? null,
       });
     },
     move: (cardId, to, until) => {
@@ -6211,11 +6212,11 @@ export async function createApp(opts?: {
     },
     planOn: (environmentId) => tidyingPlans([environmentId])[environmentId],
     start: async (environmentId, press, asked, words) => {
-      const { code, answer } = await startOnMachine(environmentId, press, asked, words);
+      const { code, answer } = await startOnMachine(environmentId, press, asked, words, true);
       const { error, mayHaveArrived } = answer as Partial<ReplyFailure>;
       return { code, error, unclear: mayHaveArrived };
     },
-    onCard: ({ id }, press, words, order) => {
+    onCard: ({ id }, press, words, task) => {
       const card = store.getCardById(id);
       if (!card || !takesRequest(card)) return null;
       return (async () => {
@@ -6223,10 +6224,10 @@ export async function createApp(opts?: {
         if (agent && agent.press !== press) return { code: 409, refused: 'An agent works on this card already. Write to it there.' };
         const place = cardRequests.placeFor(sync.buildSnapshot(), [], card);
         if (!place?.projectId) return { code: 409, refused: 'Pick the computer and the project for it on the card.' };
-        const next = agent ?? cardRequests.begin(card, press, { words, all: order },
+        const next = agent ?? cardRequests.begin(card, press, { words, all: words, left: task },
           { environmentId: place.environmentId, projectId: place.projectId, plan: tidyingPlans([place.environmentId])[place.environmentId] });
         if ('refused' in next) return { code: 409, refused: next.refused };
-        const { code, answer } = await startFor(next);
+        const { code, answer } = await startFor(next, true);
         const { error, mayHaveArrived } = answer as Partial<ReplyFailure>;
         return { code, error, unclear: mayHaveArrived };
       })();

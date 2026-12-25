@@ -16,6 +16,8 @@ export const ROUNDS = 3;
 const SAY_CHARS = 2_000;
 const LABEL_CHARS = 80;
 const HINT_CHARS = 160;
+/** The task of an agent. The person reads all of it before they say yes. */
+const TASK_CHARS = 1_000;
 const OPTIONS_AT_MOST = 6;
 /** More than anybody needs to look at in one round. */
 const LOOK_AT_MOST = 12;
@@ -74,7 +76,7 @@ const ASKED = [
   '"say": one or two short sentences to the person, in their language: the answer to their question, a question back, or why something cannot be done. Empty when the changes say it all.',
   '"look": short IDs of things that you have to know more about before you can answer. You are then asked again, with more about each. Leave the rest of the answer empty in that case. Empty when you know enough.',
   '"options": with a question back, two to four answers to it. "label" is what the person would write, and "hint" a second line or empty. Empty without a question.',
-  '"agent": what only an agent with tools can do, such as to change a task in its tracker, or to read code or a pull request. Write it as the task for that agent, with all that it needs to know, in the person\'s own words as far as they go. Empty when nothing of it is left.',
+  '"agent": what only an agent with tools can do, such as to change a task in its tracker, or to read code or a pull request. Write it as the task for that agent, with all that it needs to know, in the person\'s own words as far as they go. The app shows it to the person and asks for a yes, so do not ask for that yourself. Empty when nothing of it is left.',
   '"opens": where in the app the person does something themselves, with the short ID of a thing or one of the places in Settings, and "label", the one to four words on the button. Empty when nothing leads anywhere.',
 ];
 const RULES = [
@@ -188,7 +190,7 @@ export function meantBy(reading: Reading, { can, marks, words: writes, nowMs, of
     steps, look,
     options: options.map(({ label, hint }) => ({ label: short(label, LABEL_CHARS), hint: short(hint, HINT_CHARS) || null }))
       .filter(({ label }) => label).slice(0, OPTIONS_AT_MOST),
-    agent: agent.trim(),
+    agent: short(agent.replace(/`/g, "'"), TASK_CHARS),
     opens: opens.flatMap(({ id, label }) => {
       const place = id.trim().toLowerCase().replace(/^settings[/: ]+/, '');
       const thing = marks.of(id);

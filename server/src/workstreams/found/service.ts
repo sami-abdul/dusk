@@ -351,16 +351,20 @@ export class FoundWorkstreams {
     return this.finder.now.rows.find(({ one }) => one.id === id)?.share?.threads.map(({ ref }) => ref) ?? [];
   }
 
-  /** The name of the workstream that a thread or a task stands in: threads by `machine:thread`, tasks by their key. */
+  /**
+   * The name of the workstream that a thread or a task stands in: threads by `machine:thread`, tasks by `tracker:key`. One in a
+   * hidden group has no name here, because a thread or a task of it can stand in a group that shows too.
+   */
   names(): { threads: ReadonlyMap<string, string>; tasks: ReadonlyMap<string, string> } {
-    const names = new Map(this.workstreams().map(({ id, name }) => [id, name]));
+    const hidden = new Set(this.groups().filter((group) => group.hidden).map(({ id }) => id));
+    const names = new Map(this.workstreams().filter(({ groupId }) => !hidden.has(groupId)).map(({ id, name }) => [id, name]));
     const rows = this.finder.now.rows.flatMap(({ one, share }) => {
       const name = names.get(one.id);
       return name && share ? [{ name, share }] : [];
     });
     return {
       threads: new Map(rows.flatMap(({ name, share }) => share.threads.map(({ ref }) => [ref, name] as const))),
-      tasks: new Map(rows.flatMap(({ name, share }) => share.tasks.map(({ issue }) => [issue.issueKey, name] as const))),
+      tasks: new Map(rows.flatMap(({ name, share }) => share.tasks.map(({ tracker, issue }) => [`${tracker}:${issue.issueKey}`, name] as const))),
     };
   }
 

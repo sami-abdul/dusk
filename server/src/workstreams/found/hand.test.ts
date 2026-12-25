@@ -190,7 +190,7 @@ describe('WorkstreamsHand', () => {
 
     await agent.undo({ answer: first.id, changes: [first.done[0].id] });
     const updated = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === first.id)!;
-    expect(updated.done[0]).toMatchObject({ state: 'kept', why: 'It has another name by now.' });
+    expect(updated.done[0]).toMatchObject({ state: 'done', why: 'It has another name by now.' });
     expect(rowCalled('Payments')).toBeDefined();
   });
 
@@ -388,7 +388,7 @@ describe('WorkstreamsHand', () => {
     // Cannot undo new_workstream while shop-web (moved later) is still inside it, nor new_group while Mobile suite is in it.
     await agent.undo({ answer: answer.id, changes: [answer.done[1].id] });
     let msg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === answer.id)!;
-    expect(msg.done[1]).toMatchObject({ state: 'kept', why: 'Other things were moved into it since, so it stays.' });
+    expect(msg.done[1]).toMatchObject({ state: 'done', why: 'Other things were moved into it since, so it stays.' });
 
     // Undo all remaining changes from a fresh second answer or test clean full reverse undo.
     await agent.undo({ answer: answer.id, changes: [answer.done[2].id] });
@@ -531,7 +531,7 @@ describe('WorkstreamsHand', () => {
     // Trying to undo the first move while patient-app is now in Shop is refused cleanly.
     await agent.undo({ answer: first.id, changes: [first.done[0].id] });
     const firstMsg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === first.id)!;
-    expect(firstMsg.done[0]).toMatchObject({ state: 'kept', why: 'It was moved elsewhere since.' });
+    expect(firstMsg.done[0]).toMatchObject({ state: 'done', why: 'It was moved elsewhere since.' });
 
     // Undoing the second move puts patient-app back in Billing (NOT Patient app).
     await restart();
@@ -789,7 +789,7 @@ describe('WorkstreamsHand', () => {
     // Undoing the earlier restore would point Reports -> Exports -> Reports and vanish both; must be refused.
     await agent.undo({ answer: restored.id, changes: [restored.done[0].id] });
     const updated = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === restored.id)!;
-    expect(updated.done[0]).toMatchObject({ state: 'kept', why: 'That workstream was merged into this one since, so this stays in the list.' });
+    expect(updated.done[0]).toMatchObject({ state: 'done', why: 'That workstream was merged into this one since, so this stays in the list.' });
     expect(rowCalled('Reports')).toBeDefined();
   });
 
@@ -843,7 +843,7 @@ describe('WorkstreamsHand', () => {
     found.change(rowCalled('Reports')!.id, { context: 'Weekly exports for finance', contextWas: null });
     await agent.undo({ answer: restored.id, changes: [restored.done[0].id] });
     let msg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === restored.id)!;
-    expect(msg.done[0]).toMatchObject({ state: 'kept', why: 'It was changed since, so it stays in the list.' });
+    expect(msg.done[0]).toMatchObject({ state: 'done', why: 'It was changed since, so it stays in the list.' });
     expect(rowCalled('Reports')!.context).toBe('Weekly exports for finance');
 
     // (b) New empty workstream + add context -> undo new_workstream refused.
@@ -854,7 +854,7 @@ describe('WorkstreamsHand', () => {
     found.change(rowCalled('Audit')!.id, { context: 'Quarterly security checks', contextWas: null });
     await agent.undo({ answer: madeWs.id, changes: [madeWs.done[0].id] });
     msg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === madeWs.id)!;
-    expect(msg.done[0]).toMatchObject({ state: 'kept', why: 'It was changed since, so it stays.' });
+    expect(msg.done[0]).toMatchObject({ state: 'done', why: 'It was changed since, so it stays.' });
     expect(rowCalled('Audit')!.context).toBe('Quarterly security checks');
 
     // (c) New empty group + add context -> undo new_group refused.
@@ -863,7 +863,7 @@ describe('WorkstreamsHand', () => {
     found.changeGroup(groupCalled('Advisory')!.id, { context: 'Board advisors', contextWas: null });
     await agent.undo({ answer: madeGroup.id, changes: [madeGroup.done[0].id] });
     msg = agent.chat().messages.find((m): m is MaintenanceAnswer => m.from === 'agent' && m.id === madeGroup.id)!;
-    expect(msg.done[0]).toMatchObject({ state: 'kept', why: 'This group was changed since, so it stays.' });
+    expect(msg.done[0]).toMatchObject({ state: 'done', why: 'This group was changed since, so it stays.' });
     expect(groupCalled('Advisory')!.context).toBe('Board advisors');
   });
 
