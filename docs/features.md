@@ -20,6 +20,8 @@ Every other card of an agent has a field for a reply. It takes text, files and p
 
 Some cards come from a tool and not from an agent, such as tasks that are due or a review you were asked for on GitHub. A review has a button that opens it where it is. Or type on the card what you want done, such as "close the first one and move the rest to Friday". Dusk then starts an agent with your words and with what the card shows. Above the field you see on which computer and in which project it starts, and below it with which plan and model, and you can change each of them. The plan is the one you picked for tidying, or T3's own where that one cannot start a thread. The agent may do what T3 lets every new thread there do, and no more. For Linear, Plane or GitHub it uses the tools it has in T3, and says so when it has none.
 
+What is about the card itself, such as "defer this until Monday" or "not mine", needs no agent. With a plan for tidying, that plan reads your words first. Dusk then puts the card off, closes it, hides it or changes its priority within seconds, and **Undo** brings it back.
+
 From then on the card belongs to that agent. It shows what the agent does and asks, and what you write there goes to it. When the agent stops, Dusk reads the tasks again. Those that are done leave the card, and an empty card closes by itself.
 
 A card with somebody's message has no field. Your answer goes to that person, so the card leads to Comms.
@@ -77,6 +79,16 @@ Without a plan, Dusk sorts by repository and project. The plan you pick for tidy
 ## Health
 
 Whether your computers, your tools and your plans work, and how much is left of each plan. What needs a look stands first and says what it means, most of it with a button that leads to the fix. The number at **Health** counts these. A computer that is only switched off is named, but not counted. Dusk checks all this by itself.
+
+## Maintenance agent
+
+When something in your list is wrong, say so. Press the speech bubble next to **Tidy now**, or the key `T`, and write what is wrong or what you want changed, such as "Move Agents to Security". The plan you picked for tidying reads it, and Dusk does it.
+
+The field names the card or the workstream that is open, so "this" is enough. **Tell the maintenance agent** opens the chat with one thing named: with a card from its head or from **More**, and with a workstream, a group, a repository or a project from its menu.
+
+Everything it did stands there line by line, each with Undo. More than 25 changes at once need your yes first. When it cannot tell what you mean, it asks, and you press an answer. What only an agent with tools can do goes to a new one in T3, and a line shows how far that is and leads to its card. It never writes to a person, answers an agent for you, deletes anything or signs in. It opens the place where you do that.
+
+The conversation is the same on every device. What you write while Dusk does not answer waits there and goes out by itself, as a reply does. What you tell it about your work in general, such as "Plane is Northwind's, Linear is ours", it keeps word for word. **Settings** lists these sentences under Tidying, and there you change them, remove them or add one.
 
 ## Alerts
 

@@ -22,7 +22,8 @@ function ownOf({ one }: Listed, rows: readonly Listed[], kept: Kept): Things {
   // "Reports & Exports" is a thread of both.
   const others = rows.filter((other) => other.one !== one).map((other) => other.one);
   // What came to it with another one stays that one's, so that it can go back there.
-  const theirs = kept.filter(({ id, given }) => id !== one.id && given?.dismissed?.why !== 'wrong').flatMap(({ given }) => [...(given?.own ? [given.own] : []), { threads: [], places: given?.brought ?? [] }]);
+  const theirs = kept.filter(({ id, given }) => id !== one.id && given?.dismissed?.why !== 'wrong')
+    .flatMap(({ given }) => [...(given?.own ? [given.own] : []), { threads: given?.broughtThreads?.map(({ ref }) => ref) ?? [], places: given?.brought ?? [] }]);
   const { threads, places } = without(one, new Set([...others, ...theirs].flatMap(keysOf)));
   return { threads, places: places.filter((place) => isTracker(place) || place.main) };
 }
@@ -63,5 +64,19 @@ export function brought(kept: Kept, id: string, { id: at, part, tasks }: PlaceSh
     if (!given?.brought && !given?.own) return one;
     const rest = left(given.brought);
     return say(one, { brought: rest.length ? rest : null, own: given.own && { ...given.own, places: left(given.own.places) } });
+  });
+}
+
+/** Gives a thread to one alone. `from` has all that have it now. */
+export function broughtThread(kept: Kept, id: string, ref: string, from: readonly string[]): Kept {
+  const before = kept.flatMap(({ given }) => given?.broughtThreads ?? []).filter((one) => one.ref === ref);
+  const others = [...new Set([...from, ...before.flatMap((one) => one.from ?? [])])].filter((one) => one !== id);
+  const left = (all: readonly { ref: string; from?: string[] }[] = []) => all.filter((one) => one.ref !== ref);
+  return kept.map((one) => {
+    if (one.id === id) return say(one, { broughtThreads: [...left(one.given?.broughtThreads), { ref, from: others }] });
+    const { given } = one;
+    if (!given?.broughtThreads && !given?.own) return one;
+    const rest = left(given.broughtThreads);
+    return say(one, { broughtThreads: rest.length ? rest : null, own: given.own && { ...given.own, threads: given.own.threads.filter((key) => key !== ref) } });
   });
 }

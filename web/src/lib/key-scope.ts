@@ -52,13 +52,13 @@ export function isTypingTarget(target: EventTarget | null): boolean {
 /**
  * Inside a dialog, a menu or a listbox, keys belong to that surface. A menu that was closed fades out with the
  * focus still in it, for a second where the page is busy. The next key is for what lies below: the page, or a
- * dialog that is open.
+ * dialog that is open. The chat with the maintenance agent lies beside the page, not between it and its menus.
  */
 export function isOverlayTarget(target: EventTarget | null): boolean {
   const el = asElement(target);
   if (!el) return false;
   if (el.closest('[role="dialog"], [role="menu"]:not([data-state="closed"]), [role="listbox"], [data-lightbox]')) return true;
-  return el.closest('[role="menu"]') !== null && el.ownerDocument.querySelector('[role="dialog"]') !== null;
+  return el.closest('[role="menu"]') !== null && el.ownerDocument.querySelector('[role="dialog"]:not([data-maintenance-chat])') !== null;
 }
 
 /** A control that uses Space, Enter or the arrows itself. */

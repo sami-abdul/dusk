@@ -18,6 +18,7 @@ import { linkedCard, waitsAs } from '@/lib/card-request';
 import { finishedCardId } from '@/lib/finished-card';
 import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
 import { useArrived } from '@/lib/outgoing';
+import { closeChat, openChat, showsNow, useMaintenanceChat } from '@/lib/maintenance-chat';
 import { spring } from '@/lib/springs';
 import type {
   ContextVisibilityEntry, DismissedWorkstream, FinishedWork, FoundWorkstream, InboxCard, WorkGroup, WorkPlace, WorkstreamNeed, WorkstreamsAnswer,
@@ -26,7 +27,7 @@ import { cn } from '@/lib/utils';
 import { typedContext } from '@/lib/work-context-typed';
 import { PANEL_COLUMN } from '@/lib/work-panel-width';
 import {
-  answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
+  answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, placeName, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
   WORK_TABS, contentsOf, countWork, firstToShow, inTab, listWork, orderOf, partShown, partsOf, rests, rowsInOrder, shownWork, stopsIn, takeIn, type PanelPart, type WorkTab,
@@ -57,7 +58,7 @@ import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
 import { useWorkDrag } from './useWorkDrag';
-import { useWorkJump, type WorkJump } from './useWorkJump';
+import { groupIdOf, useWorkJump, type WorkJump } from './useWorkJump';
 import { useWorkKeys, type WorkLetter } from './useWorkKeys';
 import './work.css';
 
@@ -151,6 +152,8 @@ export function WorkstreamsPage({
   const layout = useCommsLayout();
   const phone = layout === 'phone';
   const wide = layout === 'wide';
+  /** The chat with the maintenance agent lies where the panel is, and gives the place back on closing. */
+  const chatOver = useMaintenanceChat((chat) => chat.open) && !phone;
   const listRef = useRef<HTMLDivElement>(null);
   /** The time by which every row has its place and its day. It moves nothing under a hand on the list. */
   const { nowMs: listMs, onHand } = useSteadyPlaces(NO_CARDS, nowMs);
@@ -277,7 +280,7 @@ export function WorkstreamsPage({
     ? partsOf({ ...panelRow, asks: waiting.length, beside: needsBeside(panelRow, waiting, held ?? []) }, details.work(panelRow.id))
     : [];
   /** Its pull requests are what the panel shows just now. */
-  const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
+  const pullsShown = !phone && !chatOver && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
   const latest = useRef({ wide, current, parts, pullsShown });
   latest.current = { wide, current, parts, pullsShown };
   // The focus goes along, for example when a change is taken back, so that the next key means the one that is marked
@@ -285,6 +288,11 @@ export function WorkstreamsPage({
     const at = focusedLine();
     if (current && at && !same(at, current)) focusLine(listRef.current, current);
   }, [current]);
+  // What is written to the maintenance agent meanwhile is about the one that is open.
+  const { id: openId, name: openName = '' } = (phone && !side ? undefined : group ?? panelRow) ?? {};
+  const openKind = group ? 'group' : 'workstream';
+  useEffect(() => showsNow(openId ? { kind: openKind, id: openId, name: openName } : null), [openKind, openId, openName]);
+  useEffect(() => () => showsNow(null), []);
 
   /** The group that would fold the open one away, once that is quiet or a search ends. */
   const foldedIn = open === null || phone ? undefined : sections.find((one) => one.quiet.some((hit) => hit.row.id === open))?.id;
@@ -397,6 +405,11 @@ export function WorkstreamsPage({
     setSlid(false);
     setSide(true);
   };
+  /** For what is read or written in the panel itself. The chat that lies over it makes way. */
+  const needSide = () => {
+    closeChat();
+    if (!latest.current.wide) showSide();
+  };
   /** Shows one in the panel. Nothing in the list moves. */
   const openWork = useCallback((id: string) => {
     choose({ kind: 'work', id });
@@ -405,9 +418,9 @@ export function WorkstreamsPage({
   /** Shows its pull requests. A second press goes on to what needs the person there, or else to what it is about. */
   const openPulls = useCallback((id: string) => {
     const one: Chosen = { kind: 'work', id };
-    const { current: was, parts: [begins], pullsShown: again, wide: beside } = latest.current;
+    const { current: was, parts: [begins], pullsShown: again } = latest.current;
     choose(one, { of: id, part: !again || !same(was, one) ? 'pulls' : begins === 'pulls' ? 'about' : begins });
-    if (!beside) showSide();
+    needSide();
   }, [choose]);
   const foldWork = useCallback((id: string) => steady({ kind: 'work', id }, () => setOpen((now) => (now === id ? null : id))), [steady]);
   /** What the search found in the group that was pressed there. */
@@ -430,7 +443,7 @@ export function WorkstreamsPage({
     return next;
   }), []);
 
-  const sideShown = side && !wide && current !== null;
+  const sideShown = side && !wide && !chatOver && current !== null;
   // What was open left the list. If it comes back, it does not open over the page by itself.
   useEffect(() => {
     if (side && !current) setSide(false);
@@ -477,17 +490,17 @@ export function WorkstreamsPage({
 
   /** One that was picked in another place still has to come into view. */
   const [arriving, setArriving] = useState(false);
-  useWorkJump(work, { jump, onJumped }, (one) => {
-    const { id, groupId: its } = one;
+  useWorkJump(work, { jump, onJumped }, (to) => {
+    const its = groupIdOf(to);
     // Whatever would leave it out
     if (groupId !== null && its !== groupId) onWorkspaceFilter?.('all');
     setQuery('');
     setTab('all');
-    choose({ kind: 'work', id });
+    choose({ kind: 'standing' in to ? 'work' : 'group', id: to.id });
     if (!wide) showSide();
     if (phone) return;
     // Among the quiet ones it would stay behind their line
-    if (rests(one)) setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
+    if ('standing' in to && rests(to)) setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
     setArriving(true);
   });
   useEffect(() => {
@@ -609,14 +622,14 @@ export function WorkstreamsPage({
 
   const startNaming = (one: Chosen, from: OpenMenu['from']) => {
     const listed = !covered && lineOf(listRef.current, one) !== null;
-    if (!listed && !wide) showSide();
+    if (!listed) needSide();
     typedName.current = null;
     setNaming({ ...one, from: listed ? from : 'panel' });
   };
   const write = (one: Chosen) => {
     // The field stands where the panel says what it is about
     choose(one, { of: one.id, part: 'about' });
-    if (!wide) showSide();
+    needSide();
     setWriting(one);
   };
   const rename = (one: Chosen, typed: string | null, byKey: boolean) => {
@@ -737,6 +750,10 @@ export function WorkstreamsPage({
     if (what.do === 'rename') return startNaming(one, from);
     if (what.do === 'context') return write(one);
     const group = kind === 'group' ? groupOf(id) : undefined;
+    if (what.do === 'tell') {
+      const name = (group ?? workOf(id))?.name ?? '';
+      return openChat(what.place ? { kind: 'place', id: what.place.id, within: id, name: placeName(what.place) } : { kind: group ? 'group' : 'workstream', id, name });
+    }
     if (group && what.do === 'hide') hide(group, true);
     const own = kind === 'work' ? workOf(id) : undefined;
     if (!own) return;
@@ -801,7 +818,7 @@ export function WorkstreamsPage({
     const done = own !== undefined && own.finished.length > 0 && (!asks || later);
     flushSync(() => {
       choose(one, { of: one.id, part: done ? 'done' : 'needs' });
-      if (!wide) showSide();
+      needSide();
     });
     document.querySelector<HTMLElement>(done ? '[data-work-done-foot] textarea' : '[data-work-ask-card]')?.focus({ preventScroll: true });
     return true;
@@ -1039,7 +1056,7 @@ export function WorkstreamsPage({
         stacked={!wide && layout !== 'folded'}
         bare={nothing}
         inert={covered}
-        panel={phone || wide || !current ? null : { label: panelName, open: sideShown, onPress: () => (sideShown ? closeSide() : showSide()) }}
+        panel={phone || wide || !current ? null : { label: panelName, open: sideShown, onPress: () => (sideShown ? closeSide() : needSide()) }}
       />
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">

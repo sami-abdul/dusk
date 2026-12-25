@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stateName } from '@dusk/shared/state-changes';
 import { KnownStates } from './known-states.js';
-import type { DashboardSnapshot, PageAlert, TimelineUpdatedEvent, WorkstreamsFoundEvent, WorkstreamsUpdatedEvent } from './types.js';
+import type { DashboardSnapshot, MaintenanceEvent, PageAlert, TimelineUpdatedEvent, WorkstreamsFoundEvent, WorkstreamsUpdatedEvent } from './types.js';
 
 /** A change waits this long for others to join it. */
 const JOIN_MS = 80;
@@ -18,6 +18,7 @@ interface LiveEvents {
   timeline_updated: TimelineUpdatedEvent;
   workstreams_updated: WorkstreamsUpdatedEvent;
   workstreams_found: WorkstreamsFoundEvent;
+  maintenance: MaintenanceEvent;
   alert: PageAlert;
   catalog: unknown;
 }
@@ -27,7 +28,7 @@ const asMessage = (event: string, payload: unknown) => Buffer.from(`event: ${eve
 /** Without thread IDs, `dbChanged` means any thread may have changed. */
 const anyThread = (event: TimelineUpdatedEvent) => event.dbChanged && event.threadIds.length === 0;
 
-/** Two events of one kind as the one that says both. Of the last three kinds, the newest says all that still counts. */
+/** Two events of one kind as the one that says both. Of the last four kinds, the newest says all that still counts. */
 const JOIN: { [K in keyof LiveEvents]: (older: LiveEvents[K], newer: LiveEvents[K]) => LiveEvents[K] } = {
   timeline_updated: (older, newer) => ({
     threadIds: anyThread(older) || anyThread(newer) ? [] : [...new Set([...older.threadIds, ...newer.threadIds])],
@@ -42,6 +43,7 @@ const JOIN: { [K in keyof LiveEvents]: (older: LiveEvents[K], newer: LiveEvents[
       ? { disconnected: [...new Set([...older.disconnected ?? [], ...newer.disconnected ?? []])] } : {}),
   }),
   workstreams_found: (_older, newer) => newer,
+  maintenance: (_older, newer) => newer,
   alert: (_older, newer) => newer,
   catalog: (_older, newer) => newer,
 };
