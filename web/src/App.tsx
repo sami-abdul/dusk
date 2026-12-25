@@ -911,7 +911,7 @@ export function App() {
     else if (to.kind === 'settings') openSettingsAt(settingsPlace(to.id));
     else if (to.kind === 'group') handleJumpToWork(to.id, 'group');
     // A repository or project stands in the workstream that holds it
-    else handleJumpToWork(to.kind === 'place' ? to.within ?? to.id : to.id);
+    else if (to.kind === 'workstream' || to.kind === 'place') handleJumpToWork(to.kind === 'place' ? to.within ?? to.id : to.id);
   }, [handleJumpToCard, handleJumpToComms, handleJumpToWork, openSettingsAt]);
 
   const navRef = useRef<HTMLDivElement>(null);
