@@ -5743,8 +5743,12 @@ export async function createApp(opts?: {
       try {
         store.transaction(() => {
           if (arrived) {
-            // Closed meanwhile, by the account or from another tab: nobody asked to put it away
+            // Closed meanwhile, by the account or from another tab: nobody asked to put it away,
+            // though an unsure reply the person just confirmed arrived still clears.
             if (item.state === 'needs_reply') store.markReplySent(item.id, arrived.text, replySentAt(arrived.at, item));
+            else if (item.linkedReply?.outgoing?.state === 'unsure') {
+              store.replaceOutgoingReply(item.id, item.linkedReply.outgoing, { ...item.linkedReply.outgoing, text: '', state: 'sent' });
+            }
           } else store.updateCommsState(item.id, nextState);
           if (body.action === 'approved_sent') store.closeDraftCards(item, confirmedNote, { resolvedAt: sentAt });
           else store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });

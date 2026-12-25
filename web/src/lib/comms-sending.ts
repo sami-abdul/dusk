@@ -119,7 +119,7 @@ function settle(item: CommsItem, replyId: string, { fate, ...told }: ReplyUndone
     // The one that it should have replaced stands in the conversation as before, with the same words
     const isThere = !told.text && own?.id === replyId && own.replaces !== undefined && own.replaces === outgoing?.id;
     if (words && !isThere) putBack(item, words);
-    markTakenBack(replyId);
+    if (words) markTakenBack(replyId);
     hasWords = Boolean(words);
   }
   letGo(item, replyId);
@@ -269,9 +269,9 @@ export async function takeBack(item: CommsItem, replyId: string, didNotArrive = 
   }
 }
 
-/** Lets go of a reply that came back and whose conversation takes no answer any more. False when the server does not hear it. */
-export async function forgetReply(item: CommsItem, replyId: string): Promise<boolean> {
-  const answer = await drop(item, replyId);
+/** Lets go of a reply that came back or may have arrived, on a conversation that takes no answer any more. False when the server does not hear it. */
+export async function forgetReply(item: CommsItem, replyId: string, didNotArrive = false): Promise<boolean> {
+  const answer = await drop(item, replyId, didNotArrive);
   if (answer) markTakenBack(replyId);
   else toast.error('Nothing changed', { description: `${BRAND.name} did not answer. Try again in a moment.` });
   return answer !== null;

@@ -159,7 +159,7 @@ export function Composer({
       atLeft.current = true;
       setDropping(true);
       try {
-        if (!(await forgetReply(left.item, left.back.id))) return;
+        if (!(await forgetReply(left.item, left.back.id, left.back.state === 'unsure'))) return;
       } finally {
         atLeft.current = false;
         setDropping(false);
@@ -177,7 +177,7 @@ export function Composer({
       atLeft.current = true;
       setDropping(true);
       try {
-        if (!(await forgetReply(left.item, left.back.id))) return;
+        if (!(await forgetReply(left.item, left.back.id, left.back.state === 'unsure'))) return;
       } finally {
         atLeft.current = false;
         setDropping(false);
