@@ -47,10 +47,10 @@ const storedItem = (messages: FirstLookMessage[], patch: Partial<CommsItem> = {}
 });
 
 describe('exact first look', () => {
-  it('treats an own word, photo, sticker, or own reaction as settling, while leaving an earlier question mark before an own reaction open', () => {
+  it('treats an own substantive reply or own reaction as settling, while keeping own stickers and earlier question marks open', () => {
     expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?')])).toBe(-1);
     expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?'), msg('2', 'Alex Morgan', 'Sure')])).toBe(1);
-    expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?'), msg('2', 'Alex Morgan', '[Sticker]')])).toBe(1);
+    expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?'), msg('2', 'Alex Morgan', '[Sticker]')])).toBe(-1);
     expect(dealtWithUpTo([msg('1', 'Dana Reyes', 'Can we meet?'), msg('2', 'Alex Morgan', '[Photo]')])).toBe(1);
     // Own reaction on a message with no earlier question settles everything up to it.
     expect(dealtWithUpTo([
@@ -92,12 +92,52 @@ describe('exact first look', () => {
     expect(flInternalSettled).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
   });
 
-  it('treats a colleague word in a group chat as ordinary text rather than handled_by_team', () => {
-    const fl = firstLookOfStoredItem(storedItem([
-      msg('1', 'Dana Reyes', 'When is the showcase?'),
-      msg('2', 'Lee Park', 'Thursday at 15:00.'),
-    ], { conversationKey: 'whatsapp-mac:1203630001@g.us', contact: 'Launch Group' }), ['Alex Morgan'], ['Lee Park']);
-    expect(fl.state).toBe('needs_reply');
+  it('preserves main first-look rules for deferrals, partial/conditional replies, own stickers, teammate replies, and compound asks (R2 #1, #2, #4)', () => {
+    // R2 #1: Deferral, partial answer, conditional approval, and own sticker all stay needs_reply in clear-only PR.
+    expect(firstLookOfStoredItem(storedItem([
+      msg('d1', 'Dana Reyes', 'Can you send the contract?'),
+      msg('d2', 'Alex Morgan', 'I will check tomorrow.'),
+    ]), ['Alex Morgan'], ['Lee Park']).state).toBe('needs_reply');
+    expect(firstLookOfStoredItem(storedItem([
+      msg('p1', 'Dana Reyes', 'Can you approve the budget? When is the demo?'),
+      msg('p2', 'Alex Morgan', 'The demo is at 3pm.'),
+    ]), ['Alex Morgan'], ['Lee Park']).state).toBe('needs_reply');
+    expect(firstLookOfStoredItem(storedItem([
+      msg('c1', 'Dana Reyes', 'Can you approve the budget?'),
+      msg('c2', 'Alex Morgan', 'Sure, if finance signs off.'),
+    ]), ['Alex Morgan'], ['Lee Park']).state).toBe('needs_reply');
+    expect(firstLookOfStoredItem(storedItem([
+      msg('st1', 'Dana Reyes', 'Can we meet at 5?'),
+      msg('st2', 'Alex Morgan', '[Sticker]'),
+    ]), ['Alex Morgan'], ['Lee Park']).state).toBe('needs_reply');
+
+    // R2 #2: Missive operator-directed/partial/conditional teammate replies & automated-then-teammate-name stay needs_reply.
+    expect(firstLookOfStoredItem(storedItem([
+      msg('m1', 'Dana Reyes', 'Alex, will you approve the budget? When is the demo?', { external: true }),
+      msg('m2', 'Lee Park', 'The demo is at 3pm.', { external: true }),
+    ], { channel: 'Missive', conversationKey: 'missive:r2-2a' }), ['Alex Morgan'], ['Lee Park']).state).toBe('needs_reply');
+    expect(firstLookOfStoredItem(storedItem([
+      msg('m1', 'Dana Reyes', 'Alex, will you approve the budget?', { external: true }),
+      msg('m2', 'Lee Park', 'The budget is approved pending confirmation.', { external: true }),
+    ], { channel: 'Missive', conversationKey: 'missive:r2-2b' }), ['Alex Morgan'], ['Lee Park']).state).toBe('needs_reply');
+    expect(firstLookOfStoredItem(storedItem([
+      msg('m0', 'noreply@mailer.example', 'This is an automated message.', { external: true, automatedEvidence: true }),
+      msg('m1', 'Lee Park', 'Please approve the Q1 invoice by Friday.', { external: true }),
+    ], { channel: 'Missive', conversationKey: 'missive:r2-2c' }), ['Alex Morgan'], ['Lee Park']).state).toBe('needs_reply');
+
+    // R2 #4: Compound message with two asks stays needs_reply after scoped or same-message withdrawal of only one ask.
+    const flScopedCompound = firstLookOfStoredItem(storedItem([
+      msg('cmp1', 'Dana Reyes', 'Can you approve the budget? When is the next demo?'),
+      msg('cmp2', 'Dana Reyes', 'Never mind the demo.'),
+    ]), ['Alex Morgan'], ['Lee Park']);
+    expect(flScopedCompound.state).toBe('needs_reply');
+    expect(flScopedCompound.open.map((m) => m.id)).toEqual(['cmp1']);
+
+    const flInlineCompound = firstLookOfStoredItem(storedItem([
+      msg('cmp3', 'Dana Reyes', 'Can you approve the budget? Where is the recording? I found it.'),
+    ]), ['Alex Morgan'], ['Lee Park']);
+    expect(flInlineCompound.state).toBe('needs_reply');
+    expect(flInlineCompound.open.map((m) => m.id)).toEqual(['cmp3']);
   });
 
   it('detects unread voice notes after dealtWithUpTo', () => {
@@ -432,6 +472,97 @@ describe('turn question packing and code checks', () => {
     expect(soloChecked).toMatchObject({ waits: true, override: 'direct_question' });
   });
 
+  it('computes origHasUnreactedInbound/origReactAt on full history and checks cut evidence/voice notes before early clears (R2 #3)', () => {
+    const oldAsk = msg('old-ask', 'Dana Reyes', 'Can you approve the budget?', { sentAt: '2026-11-15T10:00:00Z' });
+    const todayReacted = msg('today-hi', 'Dana Reyes', 'Happy holidays!', {
+      sentAt: '2026-12-24T12:00:00Z',
+      reactions: [{ emoji: '❤️', by: 'you', at: '2026-12-24T12:05:00Z' }],
+    });
+    // (a) WhatsApp: 35d-old ask dropped by 30-day window while today's message has an own heart reaction.
+    const [waBatch] = packTurnQuestions([makeChat('r2-3a', [oldAsk, todayReacted], {
+      firstLookWaits: true,
+      firstLookOpenIds: ['old-ask'],
+    })], { now: NOW, deterministic: true });
+    expect(waBatch.chats[0].messages.map((m) => m.id)).toEqual(['today-hi']);
+    expect(waBatch.chats[0].openEvidenceCut).toBe(true);
+    expect(waBatch.chats[0].origHasUnreactedInbound).toBe(true);
+    for (const rawWaits of ['yes', 'no', 'unsure'] as const) {
+      const checked = checkTurnAnswer(waBatch, {
+        chats: [{ id: waBatch.chats[0].promptId, waits: rawWaits, since: rawWaits === 'yes' ? 1 : 0, wants: rawWaits === 'yes' ? 'Dana wants budget approval.' : '', why: rawWaits === 'no' ? 'Only holiday wishes.' : '', youAuthors: [] }],
+      }).get('r2-3a')!;
+      expect(checked.waits, `wa:${rawWaits}`).toBe(true);
+      expect(checked.override, `wa:${rawWaits}`).not.toBe('own_reaction');
+      expect(checked.sinceId, `wa:${rawWaits}`).toBe('old-ask');
+    }
+
+    // (b) Missive: 35d-old external ask or voice note + private operator internal comment today.
+    for (const [id, oldText, expectedOverride] of [
+      ['r2-3b-text', 'Can you approve the budget?', 'incomplete_evidence'],
+      ['r2-3b-voice', '[Voice note]', 'voice_note'],
+    ] as const) {
+      const extOld = msg('ext-old', 'Dana Reyes', oldText, { external: true, sentAt: '2026-11-15T10:00:00Z' });
+      const internalNow = msg('int-now', 'Alex Morgan', 'Checking internally.', { external: false, sentAt: '2026-12-24T12:00:00Z' });
+      const [mBatch] = packTurnQuestions([makeChat(id, [extOld, internalNow], {
+        channel: 'Missive',
+        conversationKey: `missive:${id}`,
+        firstLookWaits: true,
+        firstLookOpenIds: ['ext-old'],
+      })], { now: NOW, deterministic: true });
+      expect(mBatch.chats[0].messages.map((m) => m.id)).toEqual(['int-now']);
+      expect(mBatch.chats[0].openEvidenceCut).toBe(true);
+      for (const rawWaits of ['yes', 'no', 'unsure'] as const) {
+        const checked = checkTurnAnswer(mBatch, {
+          chats: [{ id: mBatch.chats[0].promptId, waits: rawWaits, since: rawWaits === 'yes' ? 1 : 0, wants: rawWaits === 'yes' ? 'Dana is waiting.' : '', why: rawWaits === 'no' ? 'Only internal note.' : '', youAuthors: [] }],
+        }).get(id)!;
+        expect(checked.waits, `${id}:${rawWaits}`).toBe(true);
+        expect(checked.override, `${id}:${rawWaits}`).not.toBe('no_inbound');
+        if (rawWaits === 'no') expect(checked.override, `${id}:no`).toBe(expectedOverride);
+        expect(checked.sinceId, `${id}:${rawWaits}`).toBe('ext-old');
+      }
+    }
+  });
+
+  it('guards trailing non-withdrawal messages after a direct question and restored ask phrases like "let me know" / "need" (R2 #5)', () => {
+    // (a) Direct question followed by "Thanks!" or "Here are the slides." must stay protected in solo checks.
+    for (const trailing of ['Thanks!', 'Here are the slides.']) {
+      const chat = makeChat('r2-5a', [
+        msg('q1', 'Dana Reyes', 'Can you approve the budget?', { sentAt: '2026-12-24T10:00:00Z' }),
+        msg('q2', 'Dana Reyes', trailing, { sentAt: '2026-12-24T10:01:00Z' }),
+      ]);
+      const [solo] = packTurnQuestions([chat], { now: NOW, deterministic: true });
+      expect(solo.chats[0].isSolitaryDirectQuestion, trailing).toBe(true);
+      const checked = checkTurnAnswer(solo, {
+        chats: [{ id: solo.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Only slides.', youAuthors: [] }],
+      }).get('r2-5a')!;
+      expect(checked, trailing).toMatchObject({ waits: true, override: 'direct_question' });
+    }
+
+    // (b) Restored ask phrases ("let me know", "need", "send", "share") guard both batch and solo clears.
+    for (const askText of [
+      'Let me know when Friday works.',
+      'I need the signed contract today.',
+      'Send the updated quote when ready.',
+      'Share the launch deck before noon.',
+    ]) {
+      const victim = makeChat('r2-5b', [msg('a1', 'Dana Reyes', askText)]);
+      const other = makeChat('other', [msg('o1', 'Lee Park', 'The build is green.')]);
+      const [batch] = packTurnQuestions([victim, other], { now: NOW, deterministic: true });
+      const victimPrepared = batch.chats.find((c) => c.id === 'r2-5b')!;
+      expect(victimPrepared.hasOpenDirectQuestion, askText).toBe(true);
+      expect(victimPrepared.isSolitaryDirectQuestion, askText).toBe(true);
+      const batchChecked = checkTurnAnswer(batch, {
+        chats: batch.chats.map((c) => ({ id: c.promptId, waits: 'no' as const, since: 0, wants: '', why: 'Done.', youAuthors: [] })),
+      }).get('r2-5b')!;
+      expect(batchChecked, askText).toMatchObject({ waits: true, override: 'batch_recheck', needsRecheck: true });
+
+      const [solo] = packTurnQuestions([victim], { now: NOW, deterministic: true });
+      const soloChecked = checkTurnAnswer(solo, {
+        chats: [{ id: solo.chats[0].promptId, waits: 'no', since: 0, wants: '', why: 'Done.', youAuthors: [] }],
+      }).get('r2-5b')!;
+      expect(soloChecked, askText).toMatchObject({ waits: true, override: 'direct_question' });
+    }
+  });
+
   it('fixes Missive private attentionText (#4), first-email teammate name (#5), and scoped self-withdrawal (#6)', () => {
     // #4: External Missive request followed by operator private "Thanks" must stay needs_reply.
     const missivePrivateThanks = `---\nsource: missive\n---\n~~~json\n${JSON.stringify({
@@ -471,7 +602,7 @@ describe('turn question packing and code checks', () => {
     const realTeamReply = `---\nsource: missive\n---\n~~~json\n${JSON.stringify({
       external_messages: [
         { id: 'ext-c1', body: 'When does order 412 ship?', delivered_at: 1766500000, from_field: { name: 'Dana Reyes', address: 'dana@client.example' } },
-        { id: 'ext-t2', body: 'It shipped this morning and arrives Friday.', delivered_at: 1766500120, from_field: { name: 'Lee Park', address: 'lee@studio.example' } },
+        { id: 'ext-t2', body: 'Order 412 ships Friday at 3pm.', delivered_at: 1766500120, from_field: { name: 'Lee Park', address: 'lee@studio.example' } },
       ],
       internal_comments: [],
     })}\n~~~\n`;

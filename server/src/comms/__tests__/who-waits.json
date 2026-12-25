@@ -125,7 +125,7 @@
         }
       ],
       "expect": {
-        "firstLookWaits": false,
+        "firstLookWaits": true,
         "waits": false,
         "since": null
       }
@@ -369,7 +369,7 @@
           "sender": "Viktor Novak",
           "isOperator": false,
           "sentAt": "2026-12-24T16:10:00Z",
-          "text": "Your brochures shipped today. Just let me know if you ever need extra copies printed."
+          "text": "Your brochures shipped today. Happy to print extra copies anytime if that is useful."
         }
       ],
       "expect": {
@@ -1046,7 +1046,7 @@
         }
       ],
       "expect": {
-        "firstLookWaits": false,
+        "firstLookWaits": true,
         "waits": false,
         "since": null
       }
@@ -1544,7 +1544,7 @@
         }
       ],
       "expect": {
-        "firstLookWaits": false,
+        "firstLookWaits": true,
         "waits": false,
         "since": null
       }
@@ -1575,7 +1575,7 @@
         }
       ],
       "expect": {
-        "firstLookWaits": false,
+        "firstLookWaits": true,
         "waits": false,
         "since": null
       }

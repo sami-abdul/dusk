@@ -24,11 +24,11 @@ import { normalizeChannelGroup, readCommsRow } from '@dusk/shared/comms-people';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { firstLookOfStoredItem } from '../collectors/comms.js';
 import { t3ProfileOnDisk } from '../config.js';
-import { hasPendingOutgoingReply, isSettledAtLinkedSource } from '../db.js';
+import { hasPendingOutgoingReply } from '../db.js';
 import { runStructuredLlm } from '../services/automation-llm.js';
 import type { CommsItem, CommsWaitReason, RuntimeConfig } from '../types.js';
 import { hasOwnReaction, type FirstLookMessage, type FirstLookResult } from './first-look.js';
-import { MAX_AGE_DAYS, packTurnQuestions, type TurnChatInput, type TurnInputMessage, type TurnQuestionBatch } from './turn-question.js';
+import { isTurnEligibleRow, MAX_AGE_DAYS, packTurnQuestions, type TurnChatInput, type TurnInputMessage, type TurnQuestionBatch } from './turn-question.js';
 import { checkTurnAnswer, type CheckedTurnReading } from './turn-reading.js';
 
 export interface MadeUpCase {
@@ -360,9 +360,7 @@ export function loadChatsFromDb(
   const hiddenChatKeys = new Set<string>();
   const groups = new Map<string, { workspace: string; chatKey: string; isGroup: boolean; rows: { item: CommsItem; time: number; subject: string | null }[] }>();
   for (const item of items) {
-    if (item.direction === 'outbound_draft') continue;
-    if (item.state === 'archived' || item.state === 'approved') continue;
-    if (isSettledAtLinkedSource(item)) continue;
+    if (!isTurnEligibleRow(item)) continue;
     const row = readCommsRow(item);
     if (row.kind !== 'chat') continue;
     const key = `${item.workspace}\n${row.chatKey}`;

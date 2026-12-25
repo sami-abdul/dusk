@@ -174,35 +174,23 @@ describe('A long thread does not hold up the page', () => {
     expect(timesOver).toBeLessThan(5);
   });
 
-  it('reads 20 open long mails fast, and settles immediately once the operator replies', () => {
+  it('finds the 20 questions that 20 long mails about something else leave open, reading each fewer than 100 times over', () => {
     const lines = (line: (n: number) => string) => Array.from({ length: 30 }, (_, n) => line(n)).join(' ');
-    const inboundOnly = Array.from({ length: 20 }, (_, i) => ({
-      id: `m-${i}`, sender: 'Dana Reyes', isOperator: false, sentAt: message('m', 'user', i, '').created_at,
-      text: `${lines((n) => `Shelf ${n} of shop ${i} holds the paper and the frames.`)} Can you send poster ${i}?`,
-    }));
-    const openChat = {
+    const chat = {
       id: 'chat', workspace: 'studio', channel: 'Email', contact: 'Dana Reyes', subject: 'Posters', direction: 'inbound', state: 'needs_reply',
       preview: '', fullText: '', conversationKey: 'chat', updatedAt: message('m', 'user', 40, '').created_at,
-      messages: inboundOnly,
+      messages: Array.from({ length: 40 }, (_, i) => {
+        const text = i < 20
+          ? `${lines((n) => `Shelf ${n} of shop ${i} holds the paper and the frames.`)} Can you send poster ${i}?`
+          : lines((n) => `Lift ${n} in building ${i} stopped and the mechanic came.`);
+        return { id: `m-${i}`, sender: i < 20 ? 'Dana Reyes' : 'Operator', isOperator: i >= 20, sentAt: message('m', 'user', i, '').created_at, text };
+      }),
     } as unknown as CommsItem;
-    const { result, characters } = textRead(() => ({ row: classifyStoredCommsItem(openChat, ['Operator'], []), open: openMessages(openChat, ['Operator']) }));
+    const { result, characters } = textRead(() => ({ row: classifyStoredCommsItem(chat, ['Operator'], []), open: openMessages(chat, ['Operator']) }));
     expect(result.row.state).toBe('needs_reply');
     expect(result.open).toHaveLength(20);
-    expect(characters / inboundOnly.reduce((sum, { text }) => sum + text.length, 0)).toBeLessThan(100);
-
-    const repliedChat = {
-      ...openChat,
-      messages: [
-        ...inboundOnly,
-        ...Array.from({ length: 20 }, (_, i) => ({
-          id: `r-${i}`, sender: 'Operator', isOperator: true, sentAt: message('m', 'user', 20 + i, '').created_at,
-          text: lines((n) => `Lift ${n} in building ${i} stopped and the mechanic came.`),
-        })),
-      ],
-    } as unknown as CommsItem;
-    const settled = textRead(() => ({ row: classifyStoredCommsItem(repliedChat, ['Operator'], []), open: openMessages(repliedChat, ['Operator']) }));
-    expect(settled.result.row.state).toBe('waiting');
-    expect(settled.result.open).toHaveLength(0);
+    // 55 times today. It was 1,626 when each question was read again for each sentence that came after it.
+    expect(characters / chat.messages!.reduce((sum, { text }) => sum + text.length, 0)).toBeLessThan(100);
   });
 
   it('lets other work in at least 20 times while it reads a thread of 500 long put-offs', async () => {

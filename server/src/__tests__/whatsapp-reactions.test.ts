@@ -283,48 +283,45 @@ describe('first-look reaction rules (Finding 1: earlier questions stay open)', (
   const waits = { direction: 'inbound', state: 'needs_reply', waitReason: null };
   const reacted = { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
 
-  it('settles a later reacted message when an operator reply stands before it', () => {
+  it('settles a later reacted message when an operator reply answered the earlier question', () => {
     const chat = (reply: string) => [
       msg('m1', 'Mira Holt', false, 'Should we publish the release notes this afternoon?'),
       msg('m2', 'Operator', true, reply),
       msg('m3', 'Mira Holt', false, 'The release notes went live https://northwind.example/search?q=release', heart),
     ];
     expect(judge(chat('Yes, publish the release notes this afternoon.'))).toEqual(reacted);
-    // In the exact first look, any own message settles what came before it (the plan judges nuances).
-    expect(judge(chat('Go ahead once the final build is green.'))).toEqual(reacted);
+    // A reply with a condition leaves the question open without the emoji too, and an emoji on a later message is no answer to it.
+    expect(judge(chat('Go ahead once the final build is green.'))).toEqual(waits);
   });
 
-  it('keeps an earlier unanswered question open when no own message stands between it and a later reacted message', () => {
+  it('keeps a question open that the operator wrote past, whatever later message has the emoji', () => {
     const contract = msg('m1', 'Mira Holt', false, 'Can you send me the contract?');
-    const photos = msg('m2', 'Mira Holt', false, 'Here are the photos from dinner.', heart);
-    const openBeforeReaction = [contract, photos];
-    expect(judge(openBeforeReaction)).toEqual(waits);
-    expect(openIds(openBeforeReaction)).toEqual(['m1']);
-
-    // Adding a trailing thanks after the reacted message still keeps the earlier question open.
-    const thanked = [contract, photos, msg('m3', 'Mira Holt', false, 'Thanks!')];
+    const call = (reactions?: CommsMessage['reactions']) => msg('m2', 'Mira Holt', false, 'And what time is the call?', reactions);
+    const thanked = [contract, call(), msg('m3', 'Operator', true, 'At 3pm.'), msg('m4', 'Mira Holt', false, 'Thanks', heart)];
     expect(judge(thanked)).toEqual(waits);
     expect(openIds(thanked)).toEqual(['m1']);
+
+    const promised = [contract, msg('m2', 'Operator', true, "I'll check and get back to you."), msg('m3', 'Mira Holt', false, 'Thanks!', heart)];
+    expect(judge(promised)).toEqual(waits);
+    expect(openIds(promised)).toEqual(['m1']);
+
+    // The reply is about the call, although an emoji stands on that question too.
+    const both = [contract, call(heart), msg('m3', 'Operator', true, 'At 3pm.')];
+    expect(judge(both)).toEqual(waits);
+    expect(openIds(both)).toEqual(['m1']);
   });
 
   it('never opens a chat again that is closed without the emoji', () => {
     const team = ['Dana Reyes'];
     const asked = msg('m1', 'Mira Holt', false, 'Can you send the invoice?');
-    // Self-withdrawal closes on WhatsApp with or without an emoji on it.
-    const withdrawn = { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
-    expect(judge([asked, msg('m2', 'Mira Holt', false, 'Never mind, found it.')], team)).toEqual(withdrawn);
-    expect(judge([asked, msg('m2', 'Mira Holt', false, 'Never mind, found it.', heart)], team)).toEqual(withdrawn);
-
-    // Teammate public reply in a shared inbox (Missive) closes as handled_by_team with or without an emoji.
-    const sharedClosed = { direction: 'inbound', state: 'waiting', waitReason: 'handled_by_team' };
-    const judgeMissive = (messages: CommsMessage[]) => classifyCommsAttention({
-      channel: 'Missive', operatorNames: ['Operator'], teamMemberNames: team,
-      parsed: { messages, lastSender: messages.at(-1)!.sender, lastLine: messages.at(-1)!.text, isOperatorLast: false, tailBlock: '' },
-    });
-    const extAsk = { ...asked, external: true };
-    const extReply = { ...msg('m2', 'Dana Reyes', false, 'Sent the invoice just now.'), external: true };
-    expect(judgeMissive([extAsk, extReply])).toEqual(sharedClosed);
-    expect(judgeMissive([extAsk, { ...extReply, reactions: heart }])).toEqual(sharedClosed);
+    for (const [sender, text, reason] of [
+      ['Dana Reyes', 'Sent the invoice just now.', 'handled_by_team'],
+      ['Mira Holt', 'Never mind, found it.', 'acknowledged'],
+    ] as const) {
+      const closed = { direction: 'inbound', state: 'waiting', waitReason: reason };
+      expect(judge([asked, msg('m2', sender, false, text)], team), text).toEqual(closed);
+      expect(judge([asked, msg('m2', sender, false, text, heart)], team), text).toEqual(closed);
+    }
   });
 
   it('settles a statement of a teammate, and lets what came after the emoji decide', () => {

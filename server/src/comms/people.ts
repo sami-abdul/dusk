@@ -6,7 +6,7 @@ import { momentOf } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
 import type { FirstLookMessage } from './first-look.js';
 import { namesOf } from './own-messages.js';
-import { chatIdentityForRow, chatTurnStateForChat, mergeChatMessages } from './turn-question.js';
+import { chatIdentityForRow, chatTurnStateForChat, isTurnEligibleRow, mergeChatMessages } from './turn-question.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
 const LISTED_PEOPLE = 500;
@@ -144,10 +144,14 @@ export class CommsPeople {
       const singleHash = chatTurnStateForChat((stored.messages ?? []) as FirstLookMessage[], stored.channel, subject, isGroup);
       if (storedTurn.state === singleHash) {
         turnReading = storedTurn;
-      } else if (stored.linkedReply) {
+      } else if (stored.linkedReply && isTurnEligibleRow(stored)) {
         const siblings = this.store
           .listCommsInWorkspace(stored.workspace)
-          .filter((row) => row.id !== stored.id && chatIdentityForRow(row).chatKey === chatKey);
+          .filter((row) => {
+            if (row.id === stored.id || !isTurnEligibleRow(row)) return false;
+            const identity = chatIdentityForRow(row);
+            return identity.kind === 'chat' && identity.chatKey === chatKey;
+          });
         const merged = mergeChatMessages([...siblings, stored]);
         if (storedTurn.state === chatTurnStateForChat(merged, stored.channel, subject, isGroup)) {
           turnReading = storedTurn;

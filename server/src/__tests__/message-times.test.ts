@@ -182,7 +182,7 @@ describe('a message whose time moves', () => {
     chat(lines);
     mail();
     const before = pass();
-    expect([before.WhatsApp.state, before.Email.state]).toEqual([lines === CHAT ? 'needs_reply' : 'waiting', 'needs_reply']);
+    expect([before.WhatsApp.state, before.Email.state]).toEqual(['needs_reply', 'needs_reply']);
     expect(before.WhatsApp.messages!.some(({ id }) => id === before.WhatsApp.sourceMessageId)).toBe(lines === CHAT);
     store.updateCommsState(before.WhatsApp.id, 'archived');
     expect(store.resolveCommsEvent(before.Email, 'resolved_by_reconciler')).toBe(true);

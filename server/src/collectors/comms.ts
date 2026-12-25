@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
-import { firstLookClassify, type FirstLookHelpers, type FirstLookMessage, type FirstLookResult } from '../comms/first-look.js';
+import { answeredByOwnReaction, lastOwnReactionIndex, type FirstLookResult } from '../comms/first-look.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
@@ -609,15 +609,18 @@ export function messagesForAttention<T extends { text: string; isOperator?: bool
   messages: readonly T[]
 ): T[] {
   if (!isWhatsAppMacConversation(conversationKey)) return [...messages];
-  return messages.map((message) => (isWhatsAppMediaLabel(message.text) ? { ...message, text: message.text.slice(1, -1) } : message));
+  return messages
+    .filter((message) => !message.isOperator || countsAsUserAnswer({ isOperator: true, text: message.text }))
+    .map((message) => (isWhatsAppMediaLabel(message.text) ? { ...message, text: message.text.slice(1, -1) } : message));
 }
 
 /**
- * Whether a message from the user counts as an answer in the exact first look: any own word,
- * photo or sticker settles everything up to it.
+ * Whether a message from the user can answer anything. A sticker or a vault log's stub says
+ * nothing, so the rules here and the tidy-up's model gate both look past it.
  */
 export function countsAsUserAnswer(message: { isOperator: boolean; text: string }): boolean {
-  return message.isOperator;
+  // A voice note or photo the user sends is an answer; a sticker or a vault log's stub is not.
+  return message.isOperator && (hasWhatsAppMedia(message.text) || !isBridgeStubText(message.text));
 }
 
 function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {
@@ -885,10 +888,9 @@ function namesSubject(answer: string): boolean {
   return !!object && !/^(?:across|through|earlier|last|yesterday|\w+ly)$/i.test(object) && contentTopics(object, false).size > 0;
 }
 
-/** Used only for the turned side ("Waiting on them") in `openQuestions`. */
-function answersAsk(ask: string, newest: string, direct = true): boolean {
+function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | 'teammate'): boolean {
   // "Sent. Did you get it?" contains a result before the follow-up.
-  if (direct && /[?？؟]/.test(newest)) {
+  if (role === 'direct' && /[?？؟]/.test(newest)) {
     const [first] = newest.split(SENTENCE_BREAK_RE);
     if (!ACTION_RESULT_RE.test(first) && !APPROVAL_REPLY_RE.test(first)) return false;
     newest = first;
@@ -902,7 +904,7 @@ function answersAsk(ask: string, newest: string, direct = true): boolean {
   const asksWhen = !decision && asksForTime(ask);
   const explicitApproval = APPROVAL_REPLY_RE.test(newest);
   if (explicitApproval && approvalIsConditional(newest)) return false;
-  if (!explicitApproval && (decision || (direct && !ACTION_RESULT_RE.test(newest)))) {
+  if (!explicitApproval && (decision || (role === 'direct' && !ACTION_RESULT_RE.test(newest)))) {
     if (/\b(?:if|unless|once|when(?:ever)?|until|provided|assuming|pending|waiting|as (?:soon|long) as|subject to)\b/i.test(newest)) return false;
     if (decision && /\b(?:after|before)\b/i.test(newest) &&
         !(scheduleChoice && /\b(?:after|before)\s+(?:\d|lunch|breakfast|dinner|noon)/i.test(newest))) return false;
@@ -914,17 +916,17 @@ function answersAsk(ask: string, newest: string, direct = true): boolean {
   const futureTime = FUTURE_TIME_RE.test(answer);
   const proposesTime = /\b(?:works(?: for me)?|let['’]s do)\b/i.test(newest);
   if (!asksWhen && futureTime && !scheduleChoice) return false;
-  const sendingNow = direct && !decision && /\b(?:now|right away)\b/i.test(newest);
+  const sendingNow = role === 'direct' && !decision && /\b(?:now|right away)\b/i.test(newest);
   if (negatedOrPending || NEGATED_ACTION_RE.test(newest)) return false;
   if (futureDelivery && !sendingNow && !(decision && explicitApproval)) return false;
 
   const match = topicMatch(ask, answer, asksWhen || (futureTime && proposesTime));
   if (match === false) {
-    if (!direct || explicitApproval || verdict || namesSubject(newest)) return false;
+    if (role !== 'direct' || explicitApproval || verdict || namesSubject(newest)) return false;
   }
   const closure = /\b(?:confirmed|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
   const mentionsSchedule = futureTime || SCHEDULE_RE.test(newest);
-  if (!explicitApproval && (!decision || (direct && scheduleChoice))) {
+  if (role !== 'teammate' && !explicitApproval && (!decision || (role === 'direct' && scheduleChoice))) {
     if (asksWhen && !mentionsSchedule && ACTION_RESULT_RE.test(newest)) return false;
     return true;
   }
@@ -1096,7 +1098,7 @@ function singleDecision(asks: PendingAsk[]): PendingAsk | undefined {
   return first && choices.every((ask) => ask.text === first.text) ? first : undefined;
 }
 
-function withdrawalScope(text: string) {
+export function withdrawalScope(text: string) {
   const withoutWithdrawal = text.replace(WITHDRAWAL_RE, '');
   const remainder = withoutWithdrawal.replace(SELF_RESOLUTION_RE, '');
   if (remainder === text || ACTIVE_ASK_RE.test(remainder)) return null;
@@ -1141,35 +1143,75 @@ function askSendersNamedIn(candidates: readonly PendingAsk[]): (replyText: strin
     new Set(namesById.filter(({ names }) => names.some((re) => re.test(replyText))).map(({ id }) => id));
 }
 
-/**
- * Tracks questions asked by the operator (sides turned) against later answers from the other side.
- * Only used for `openQuestions` ("Waiting on them").
+/** Resolve each named answer against its own pending ask.
+ * A client can withdraw only their own ask. Plain thanks changes neither side.
+ * `turned` says that the sides are swapped, to find what the operator asked.
  */
-function conversationRepliesTurned(messages: CommsMessage[], names: string[]) {
+function conversationReplies(messages: CommsMessage[], team: string[], operatorNames: string[], turned = false) {
   const participants = new Set<string>();
   let pending: PendingAsk[] = [];
+  let lastExternal: CommsMessage | undefined;
+  let resolution: 'handled_by_team' | 'acknowledged' | null = null;
+  // What they said without asking, since the last answer they got.
+  let statements: number[] = [];
+  const takeBackStatements = (sender: string) => {
+    statements = statements.filter((index) => senderIdentity(messages[index].sender) !== senderIdentity(sender));
+  };
   for (const [messageIndex, message] of messages.entries()) {
     const { text, sender, isOperator } = message;
     if (isBridgeStubText(text)) continue;
     if (!isOperator && (isAutomatedSender(sender) || message.automatedEvidence)) continue;
+    const isInternalComment = message.external === false;
+    // Repeating the same reply on the same visibility cannot answer a different outstanding question.
+    // An external reply following an internal comment with identical wording is a real external send.
     const previous = messages[messageIndex - 1];
-    if (isOperator && previous?.isOperator && previous.text === text) continue;
+    if (
+      isOperator &&
+      previous?.isOperator &&
+      previous.text === text &&
+      (previous.external === false) === isInternalComment
+    ) {
+      continue;
+    }
+    const teammate = !isOperator && team.length > 0 && isTeammate(sender, team);
+    const externalSender = !isOperator && !teammate;
     if (!isOperator) participants.add(senderIdentity(sender));
 
-    const exception = isOperator && pending.length ? EXCLUDED_TOPIC_RE.exec(text) : null;
+    // An internal Missive comment (external === false) cannot answer an external client's ask,
+    // though it can answer an internal teammate comment or question.
+    const canAnswerAsk = (ask: PendingAsk) =>
+      (isOperator || !ask.requiresOperator) && !(isInternalComment && ask.fromExternalMessage);
+    const answerablePending = pending.filter(canAnswerAsk);
+
+    // Only the positive clause can name an answer. In "both approved except the
+    // invoice", the invoice restricts the scope even though it is the only noun.
+    const exception = !externalSender && answerablePending.length ? EXCLUDED_TOPIC_RE.exec(text) : null;
     const answerText = exception ? text.slice(0, exception.index).trim() : text;
-    const meetingAck = isOperator && /\bsee you\b/i.test(text) && isClosingAcknowledgment(text, names);
-    const scope = meetingAck ? 'one' : isOperator && pending.length ? affirmativeScope(answerText) : null;
+    const meetingAck = isOperator && /\bsee you\b/i.test(text) && isClosingAcknowledgment(text, operatorNames);
+    const scope = meetingAck ? 'one' : !externalSender && answerablePending.length ? affirmativeScope(answerText) : null;
     const withdrawal = !isOperator && !scope ? withdrawalScope(text) : null;
     const owned = withdrawal ? pending.filter((ask) => senderIdentity(ask.sender) === senderIdentity(sender)) : [];
-    if (!scope && !owned.length && isClosingAcknowledgment(text, names, true)) {
+    if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames, turned || !isOperator)) {
       if (!isOperator || !/^(?:will do|got it)\b/i.test(text)) continue;
     }
-    if (!isOperator && isForOthers(message, names) && !owned.length) continue;
+    // What somebody says to another one asks nothing here. They can still take back what they asked before.
+    if (externalSender && isForOthers(message, operatorNames) && !owned.length) continue;
+    // A teammate follow-up statement after the conversation is already resolved (with no new ask
+    // and no handoff/deferral to the operator) must not clear `resolution` and reopen the thread.
+    if (teammate && message.speaksTo !== 'you' && !pending.length && !lastExternal && resolution !== null) {
+      const { asks: followUpAsks } = analyzeMessageAsks(message, messageIndex, true, operatorNames);
+      if (!followUpAsks.length && !teamDefers(text, operatorNames)) {
+        continue;
+      }
+    }
+    if (!isInternalComment || !lastExternal) {
+      resolution = null;
+    }
     if (!isOperator && !scope) {
-      if (withdrawal) {
+      if (withdrawal && (externalSender || owned.length)) {
         const { singular, topic } = withdrawal;
         const matches = topic ? owned.filter((ask) => topicMatch(ask.text, topic) === true) : owned;
+        // "I found it" refers to one item. An unqualified "never mind" covers the sender's whole request.
         if (singular) {
           const target = topic || owned.length === 1 ? matches.at(-1) : matches.findLast((ask) => !asksForDecision(ask.text));
           pending = pending.filter((ask) => ask !== target);
@@ -1177,63 +1219,165 @@ function conversationRepliesTurned(messages: CommsMessage[], names: string[]) {
           const withdrawn = new Set(matches);
           pending = pending.filter((ask) => !withdrawn.has(ask));
         }
+        takeBackStatements(sender);
+        // A withdrawal only takes back what its sender said. Someone else's message still waits.
+        const othersWaiting = Boolean(lastExternal && senderIdentity(lastExternal.sender) !== senderIdentity(sender));
+        if (!othersWaiting) {
+          lastExternal = undefined;
+          resolution = 'acknowledged';
+        }
         continue;
       }
-      const { asks, selfWithdrawn } = analyzeMessageAsks(message, messageIndex, false, names);
-      if (selfWithdrawn) continue;
-      if (asks.length) {
+      // Teammates can ask questions as well as answer them. A request for
+      // the operator's own decision must survive another teammate's response.
+      const { asks, selfWithdrawn } = analyzeMessageAsks(message, messageIndex, teammate, operatorNames);
+      if (selfWithdrawn) {
+        takeBackStatements(sender);
+        if (lastExternal && senderIdentity(lastExternal.sender) === senderIdentity(sender) && !pending.length) {
+          lastExternal = undefined;
+        }
+        if (!pending.length && !lastExternal) resolution = 'acknowledged';
+        continue;
+      }
+      if (externalSender || asks.length) {
         pending.push(...asks);
         if (pending.length > MAX_OPEN_ASKS) pending = pending.slice(-MAX_OPEN_ASKS);
+        if (
+          externalSender &&
+          !isInternalComment &&
+          !isAutomatedSender(sender) &&
+          !message.automatedEvidence &&
+          (asks.length || !pending.length)
+        ) {
+          lastExternal = message;
+        }
+        if (externalSender && !isInternalComment && !asks.length) statements.push(messageIndex);
+        continue;
       }
-      continue;
+      // What a teammate tells the operator by a mention waits as well.
+      if (message.speaksTo === 'you') statements.push(messageIndex);
     }
 
+    if (isOperator && !isInternalComment) {
+      lastExternal = undefined;
+      statements = [];
+    }
     if (scope === 'both' || exception || APPROVAL_REPLY_RE.test(answerText) || DECISION_VERDICT_RE.test(answerText)) {
-      pending = pending.flatMap((ask) => splitApprovalObjects(ask, exception?.[1] ?? answerText, scope === 'both'));
+      pending = pending.flatMap((ask) => canAnswerAsk(ask)
+        ? splitApprovalObjects(ask, exception?.[1] ?? answerText, scope === 'both')
+        : [ask]);
     }
     const excluded = exception && new Set(pending.filter((ask) => topicMatch(ask.text, exception[1]) === true));
     if (excluded && !excluded.size) continue;
-    let candidates = pending.filter((ask) => !excluded?.has(ask));
+    const canAnswer = (ask: PendingAsk) => canAnswerAsk(ask) && !excluded?.has(ask);
+    let candidates = pending.filter(canAnswer);
+    // Match a confirmation or delivery with no named subject to the kind of
+    // question it can answer, even if another request came in more recently.
     if (meetingAck) candidates = candidates.filter((ask) => asksToConfirmSchedule(ask.text));
-    if (candidates.length > 1 && DELIVERY_RESULT_RE.test(answerText) && !contentTopics(answerText, false).size) {
+    if (isOperator && candidates.length > 1 && DELIVERY_RESULT_RE.test(answerText) &&
+        !contentTopics(answerText, false).size) {
       candidates = candidates.filter((ask) => DELIVERY_REQUEST_RE.test(ask.text));
       if (!singleDecision(candidates)) continue;
     }
     if (scope === 'both' || scope === 'all') {
       if (scope === 'both' && new Set(pending.map((ask) => ask.text)).size !== 2) continue;
-      pending = pending.filter((ask) => excluded?.has(ask) || !asksForDecision(ask.text));
+      // A plural yes can settle decisions, but cannot supply a time, place or name.
+      pending = pending.filter((ask) => !canAnswer(ask) || !asksForDecision(ask.text));
+      if (!isInternalComment) {
+        resolution = teammate ? 'handled_by_team' : null;
+        lastExternal = undefined;
+        statements = [];
+      } else if (!lastExternal) {
+        resolution = teammate ? 'handled_by_team' : null;
+      }
       continue;
     }
+    // Fix the target of a short answer before matching individual sentences.
+    // A repeated "Approved." must not drift to a second decision.
     const decision = singleDecision(candidates);
     const sentences = candidates.length > 1 ? answerText.split(SENTENCE_BREAK_RE) : [];
     const answers = sentences.length > 0 && sentences.length <= MAX_SENTENCES ? sentences : [answerText];
-    const fallback = answers.length === 1 ? candidates.at(-1) : undefined;
-    const direct = participants.size === 1 && pending.length === 1;
+    // A handoff or follow-up question applies to the whole team message.
+    if (teammate && answers.some((part) => !affirmativeScope(part) && teamDefers(part, operatorNames))) continue;
+    const fallback = answers.length === 1
+      ? candidates.at(-1) ?? (teammate && !isInternalComment ? lastExternal : undefined)
+      : undefined;
+    const direct = isOperator && participants.size === 1 && pending.length === 1;
+    const role = teammate ? 'teammate' : direct ? 'direct' : 'operator';
+    const isSubstantiveExternalOperatorReply =
+      isOperator &&
+      !isInternalComment &&
+      answerText.trim().length > 0 &&
+      !isClosingAcknowledgment(answerText, operatorNames);
     const sendersNamedIn = askSendersNamedIn(candidates);
     for (const answer of answers) {
       const affirmative = (answers.length === 1 ? scope : affirmativeScope(answer)) === 'one';
       const namedSenders = sendersNamedIn(answer);
+      const baseCandidates =
+        isOperator && !isInternalComment && candidates.some((candidate) => candidate.fromExternalMessage)
+          ? candidates.filter((candidate) => !candidate.clientReplyHandoff)
+          : candidates;
       const scopedCandidates = namedSenders.size
-        ? candidates.filter((candidate) => namedSenders.has(senderIdentity(candidate.sender)))
-        : candidates;
-      const scopedFallback = namedSenders.size ? scopedCandidates.at(-1) : fallback;
+        ? baseCandidates.filter((candidate) => namedSenders.has(senderIdentity(candidate.sender)))
+        : baseCandidates;
+      const scopedFallback = namedSenders.size
+        ? scopedCandidates.at(-1)
+        : (baseCandidates.length !== candidates.length ? baseCandidates.at(-1) : fallback);
       const ask = affirmative
         ? decision
         : scopedCandidates.findLast((candidate) => topicMatch(candidate.text, answer) === true) ?? scopedFallback;
-      if (!ask || (!affirmative && !answersAsk(ask.text, answer, direct))) continue;
-      pending = pending.filter((item) =>
-        excluded?.has(item) ||
-        item.text !== ask.text ||
-        (namedSenders.size > 0 && !namedSenders.has(senderIdentity(item.sender)))
+      const answersGenericHandoffDirectly = Boolean(
+        isSubstantiveExternalOperatorReply &&
+          ask &&
+          'clientReplyHandoff' in ask &&
+          ask.clientReplyHandoff &&
+          isGenericClientReplyHandoff(ask.text, operatorNames)
+      );
+      if (!ask || (!affirmative && !answersGenericHandoffDirectly && !answersAsk(ask.text, answer, role))) continue;
+      if (!isInternalComment) {
+        resolution = teammate ? 'handled_by_team' : null;
+        lastExternal = undefined;
+        statements = [];
+      } else if (!lastExternal) {
+        resolution = teammate ? 'handled_by_team' : null;
+      }
+      const clearedExternalAsk =
+        isOperator && !isInternalComment && Boolean((ask as PendingAsk).fromExternalMessage);
+      const clearedAskIndex = 'messageIndex' in ask ? ask.messageIndex : -1;
+      pending = pending.filter((item) => {
+        if (
+          isSubstantiveExternalOperatorReply &&
+          item.clientReplyHandoff &&
+          item.messageIndex < messageIndex &&
+          (isGenericClientReplyHandoff(item.text, operatorNames) ||
+            (clearedExternalAsk &&
+              item.messageIndex > clearedAskIndex &&
+              (topicMatch(item.text, answer) !== false || topicMatch(item.text, ask.text) === true)))
+        ) {
+          return false;
+        }
+        return (
+          !canAnswer(item) ||
+          item.text !== ask.text ||
+          (namedSenders.size > 0 && !namedSenders.has(senderIdentity(item.sender)))
+        );
+      });
+    }
+    if (isSubstantiveExternalOperatorReply && pending.some((item) => item.clientReplyHandoff && isGenericClientReplyHandoff(item.text, operatorNames))) {
+      pending = pending.filter(
+        (item) => !(item.clientReplyHandoff && item.messageIndex < messageIndex && isGenericClientReplyHandoff(item.text, operatorNames))
       );
     }
   }
-  return { pending };
+  return {
+    pending, resolution, statements, hasUnansweredExternal: Boolean(lastExternal),
+    lastExternalIndex: lastExternal ? messages.indexOf(lastExternal) : -1,
+    lastExternalSender: lastExternal?.sender ?? null,
+  };
 }
 
 interface CommsAttentionInput {
   sourceFile?: string | null;
-  conversationKey?: string | null;
   teamMemberNames?: string[];
   channel: string;
   parsed: ParsedMessageBlock;
@@ -1245,25 +1389,154 @@ export function classifyCommsAttention(input: CommsAttentionInput): CommsAttenti
   return { direction, state, waitReason };
 }
 
-function classifyConversation(input: CommsAttentionInput): CommsAttention & { open?: FirstLookMessage[] } {
-  const result = firstLookClassify({
-    channel: input.channel,
-    conversationKey: input.conversationKey,
-    sourceFile: input.sourceFile,
-    tailBlock: input.parsed.tailBlock,
-    archiveBackfill: input.parsed.archiveBackfill,
-    subjectOverride: input.parsed.subjectOverride,
-    bodyLooksAutomated: input.parsed.bodyLooksAutomated,
-    lastSender: input.parsed.lastSender,
-    lastSenderAddress: input.parsed.lastSenderAddress,
-    lastLine: input.parsed.lastLine,
-    isOperatorLast: input.parsed.isOperatorLast,
-    attentionText: input.parsed.attentionText,
-    messages: input.parsed.messages as FirstLookMessage[],
-    operatorNames: input.operatorNames,
-    teamMemberNames: input.teamMemberNames,
-  }, FIRST_LOOK_HELPERS);
-  return { direction: result.direction, state: result.state, waitReason: result.waitReason, open: result.open };
+type Verdict = CommsAttention & { pending?: PendingAsk[] };
+
+/** What the words say, and then what the operator's own emoji answer of it. */
+function classifyConversation(input: CommsAttentionInput): Verdict {
+  const { open = [], ...verdict } = classifyByWords(input);
+  const { messages } = input.parsed;
+  const lastReacted = lastOwnReactionIndex(messages);
+  // An emoji closes only what is open without it. It never opens a conversation again.
+  if (verdict.state !== 'needs_reply' || lastReacted < 0) return verdict;
+  const isAnswered = answeredByOwnReaction(messages);
+  const waits = { ...verdict, pending: verdict.pending?.filter(({ messageIndex }) => !isAnswered(messageIndex)) };
+  if (open.some((index) => !isAnswered(index))) return waits;
+  // What came after the emoji has the last word, such as a question of the operator.
+  const later = messages.slice(lastReacted + 1);
+  if (later.length === 0) return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
+  const { direction, state, waitReason } = classifyByWords({ ...input, parsed: { ...input.parsed, messages: later } });
+  return state === 'needs_reply' ? waits : { direction, state, waitReason };
+}
+
+/** The verdict without a look at reactions. `open` holds the indexes of the messages for which it waits. */
+function classifyByWords(input: CommsAttentionInput): Verdict & { open?: number[] } {
+  const { channel, parsed } = input;
+  if (channel === 'Calls') {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'call' };
+  }
+  if (parsed.archiveBackfill || archiveBackfill(input.sourceFile ?? '', parsed.tailBlock)) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'archive_backfill' };
+  }
+  const last = parsed.messages.at(-1);
+  const newestRaw = (parsed.attentionText || last?.text || parsed.lastLine).trim();
+
+  // Compute the inbound run since the operator last spoke externally (or at all on internal-only
+  // threads) so an internal Missive comment or trailing media/bridge stub never clears a preceding
+  // unanswered external message.
+  const hasExternalMessages = parsed.messages.some((m) => m.external === true);
+  const isEffectiveOperatorReply = (m: CommsMessage) =>
+    m.isOperator && (!hasExternalMessages || m.external !== false);
+  let runStart = parsed.messages.length;
+  while (runStart > 0 && !isEffectiveOperatorReply(parsed.messages[runStart - 1])) runStart--;
+  const inboundRun = parsed.messages
+    .slice(runStart)
+    .filter((m) => !(hasExternalMessages && m.isOperator && m.external === false));
+  const substantiveRun = inboundRun.filter((m) => !isBridgeStubText(m.text));
+
+  const { pending, resolution, statements, hasUnansweredExternal, lastExternalIndex, lastExternalSender } = conversationReplies(
+    parsed.messages, input.teamMemberNames ?? [], input.operatorNames ?? []
+  );
+  // Whoever spoke last speaks to somebody else. Only what was put to the operator by name before still waits.
+  const lastSaid = parsed.messages.findLast((m) => !isBridgeStubText(m.text));
+  const isPutToOperator = (index: number, text: string) =>
+    parsed.messages[index].speaksTo === 'you' || mentionsOperatorDirectly(text, input.operatorNames);
+  if (lastSaid && !lastSaid.isOperator && isForOthers(lastSaid, input.operatorNames) &&
+      !pending.some(({ messageIndex, text }) => isPutToOperator(messageIndex, text)) &&
+      !statements.some((index) => isPutToOperator(index, parsed.messages[index].text))) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'for_someone_else' };
+  }
+  const unanswered = pending.length > 0;
+  const unansweredMissiveExternal = hasExternalMessages && hasUnansweredExternal;
+  const lastMsgIdx = parsed.messages.length - 1;
+  const hasEarlierUnanswered =
+    pending.some((p) => p.messageIndex < lastMsgIdx) ||
+    (unansweredMissiveExternal && lastExternalIndex >= 0 && lastExternalIndex < lastMsgIdx);
+  if (!unanswered && !unansweredMissiveExternal && channel === 'WhatsApp' && isBridgeStubText(newestRaw)) {
+    if (parsed.messages.length === 0 || substantiveRun.length === 0) {
+      return { direction: 'inbound', state: 'waiting', waitReason: 'bridge_stub' };
+    }
+  }
+
+  const effectiveLast =
+    isBridgeStubText(newestRaw) && substantiveRun.length > 0
+      ? substantiveRun[substantiveRun.length - 1]
+      : last;
+  const newest = (
+    isBridgeStubText(newestRaw) && substantiveRun.length > 0
+      ? effectiveLast?.text ?? newestRaw
+      : newestRaw
+  ).trim();
+  const effectiveLastSender = (
+    isBridgeStubText(newestRaw) && substantiveRun.length > 0
+      ? effectiveLast?.sender ?? parsed.lastSender
+      : parsed.lastSender
+  );
+
+  const effectiveOperatorLast =
+    parsed.messages.length > 0
+      ? Boolean(parsed.messages[parsed.messages.length - 1].isOperator) && !unansweredMissiveExternal
+      : parsed.isOperatorLast;
+  if (!unanswered && !unansweredMissiveExternal) {
+    if (effectiveOperatorLast ||
+        (/\b(?:already replied|replied\s+['"“‘]done[.!]?['"”’])/i.test(newest) && !/[?？]/.test(newest))) {
+      return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' };
+    }
+    if (resolution) {
+      return { direction: 'inbound', state: 'waiting', waitReason: resolution };
+    }
+    const othersWaiting =
+      lastExternalSender !== null && senderIdentity(lastExternalSender) !== senderIdentity(effectiveLastSender);
+    if (withdrawalScope(newest) && !othersWaiting) {
+      return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
+    }
+  }
+
+  if (
+    !hasEarlierUnanswered &&
+    (isAutomatedSender(effectiveLastSender) ||
+      isAutomatedSender(parsed.lastSenderAddress ?? '') ||
+      isAutomatedContent({
+        subject: parsed.subjectOverride,
+        text: channel === 'Email' ? stripLeadingEmailHeaders(newest) : undefined,
+      }) ||
+      parsed.bodyLooksAutomated === true)
+  ) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'automated' };
+  }
+
+  // An unparsed summary/container note with no real person sender must never raise the Comms badge,
+  // unless an earlier real person's question in the thread is still unanswered.
+  const cleanSender = effectiveLastSender.trim();
+  if (!hasEarlierUnanswered && (!cleanSender || GENERIC_UNPARSED_SENDER_RE.test(cleanSender))) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'unparsed' };
+  }
+
+  // Every substantive inbound message since the operator last spoke must be an acknowledgment, so an
+  // unanswered question followed by "thanks" or a media stub still counts as waiting.
+  const run = (substantiveRun.length > 0 ? substantiveRun : inboundRun).filter((m) => !isForOthers(m, input.operatorNames));
+  const nameFillers = [...(input.operatorNames ?? []), cutText(effectiveLastSender, MAX_NAME).replace(/<[^>]*>/g, ' ')];
+  const runTexts =
+    channel === 'Email'
+      ? run.map((m, idx) =>
+          stripEmailSignOff(
+            stripForwardedAndQuoted(
+              stripLeadingEmailHeaders(
+                idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+              )
+            )
+          )
+        )
+      : run.map((m) => stripForwardedAndQuoted(m.text));
+  if (!unanswered && runTexts.length > 0 && runTexts.every((t) => isClosingAcknowledgment(t, nameFillers, true))) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
+  }
+
+  const open = [...pending.map(({ messageIndex }) => messageIndex), ...statements];
+  return {
+    direction: 'inbound', state: 'needs_reply', waitReason: null, pending,
+    // A teammate's statement is on neither list, and the conversation waits all the same.
+    open: open.length > 0 ? open : run.filter((_, i) => !isClosingAcknowledgment(runTexts[i], nameFillers, true)).map((m) => parsed.messages.indexOf(m)),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2344,22 +2617,24 @@ type StoredMessage = CommsMessage & { earlierMessagesOmitted?: true };
 const MAX_WHATSAPP_MERGE_FILES = 24;
 const MAX_EMAIL_MERGE_FILES = 60;
 
-function conversationPreview(messages: CommsMessage[], latest: string, open: readonly CommsMessage[] = []) {
+function conversationPreview(messages: CommsMessage[], latest: string, pending: PendingAsk[] = []) {
   if (messages.length <= MAX_STORED_MESSAGES) return { messages, preview: latest };
 
+  // Keep each unanswered source turn once. Moving the cutoff can displace
+  // another pending turn, so check it again for each question in source order.
   const earlier: CommsMessage[] = [];
   let start = messages.length - MAX_STORED_MESSAGES;
-  const openSet = new Set(open);
-  for (let i = 0; i < messages.length; i++) {
-    if (!openSet.has(messages[i])) continue;
-    if (i >= start || start === messages.length - 1) break;
-    earlier.push(messages[i]);
+  for (const { messageIndex } of pending) {
+    if (messageIndex >= start || start === messages.length - 1) break;
+    const original = messages[messageIndex];
+    if (earlier.at(-1) === original) continue;
+    earlier.push(original);
     start++;
   }
   const stored: StoredMessage[] = [...earlier, ...messages.slice(start)];
   stored[0] = { ...stored[0], earlierMessagesOmitted: true };
   const preview = earlier.length
-    ? open.slice(0, MAX_STORED_MESSAGES).map((m) => `${m.sender}: ${m.text}`).join(' · ').replace(/\s+/g, ' ').slice(0, 260)
+    ? pending.slice(0, MAX_STORED_MESSAGES).map((ask) => `${ask.sender}: ${ask.text}`).join(' · ').replace(/\s+/g, ' ').slice(0, 260)
     : latest;
   return { messages: stored, preview };
 }
@@ -2402,69 +2677,6 @@ function lastActivityIso(messages: CommsMessage[], fallbackMs: number): string {
   return new Date(fallbackMs).toISOString();
 }
 
-export function firstLookOfStoredItem(
-  item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
-): FirstLookResult {
-  if (item.linkedReply?.connectorId === 'outlook-zoho') item = { ...item, channel: 'Email' };
-  const messages: FirstLookMessage[] = (item.messages ?? []) as FirstLookMessage[];
-  const last = messages[messages.length - 1];
-  const previewSplit = item.preview.match(/^([^:\n]{1,64}):\s+([\s\S]*)$/);
-  const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? item.contact;
-  const lastText = last?.text ?? previewSplit?.[2] ?? item.preview;
-  const scansBody = item.channel === 'Email' || (item.channel === 'Missive' && last?.external === true);
-  return firstLookClassify({
-    channel: item.channel,
-    conversationKey: item.conversationKey,
-    sourceFile: item.sourceFile,
-    tailBlock: item.fullText,
-    lastSender,
-    lastLine: lastText.slice(0, 260),
-    isOperatorLast: last ? last.isOperator : item.direction === 'waiting_external',
-    subjectOverride: item.channel === 'Email' ? item.subject.replace(/\s+·\s+\d{4}-\d{2}-\d{2}$/, '') : undefined,
-    messages: messages.length > 0 ? messages : [],
-    attentionText: lastText,
-    bodyLooksAutomated:
-      scansBody &&
-      (Boolean(last?.automatedEvidence) ||
-        (item.channel === 'Email'
-          ? isAutomatedEmailBody(lastText || item.fullText, lastSender)
-          : isAutomatedEmailBody(lastText, lastSender))),
-    operatorNames,
-    teamMemberNames,
-  }, FIRST_LOOK_HELPERS);
-}
-
-const FIRST_LOOK_HELPERS: FirstLookHelpers = {
-  archiveBackfill,
-  isAutomatedSender,
-  isAutomatedContent,
-  isBridgeStubText,
-  isUnparsedSender: (sender) => {
-    const clean = sender.trim();
-    return !clean || GENERIC_UNPARSED_SENDER_RE.test(clean);
-  },
-  isForOthers,
-  mentionsOperatorDirectly,
-  isClosingAcknowledgment,
-  withdrawalOf: (text) => withdrawalScope(text),
-  isSameMessageSelfWithdrawal: (text) => {
-    const masked = withoutLinkMarks(text);
-    const lastQ = Math.max(masked.lastIndexOf('?'), masked.lastIndexOf('？'), masked.lastIndexOf('؟'));
-    if (lastQ < 0) return false;
-    const tail = text.slice(lastQ + 1).trim();
-    if (!tail) return false;
-    const scope = withdrawalScope(tail);
-    return scope !== null && scope.topic === null;
-  },
-  matchesTopic: (askText, topic) => topicMatch(askText, topic) === true,
-  isDecisionAsk: asksForDecision,
-  isTeammate,
-  senderIdentity,
-  stripForwardedAndQuoted,
-  stripLeadingEmailHeaders,
-  stripEmailSignOff,
-};
-
 /**
  * Re-evaluates a stored inbound row with the same rules, from the fields the store keeps.
  * Used for rows the current scan did not refresh, so older bot mail and closing
@@ -2490,7 +2702,6 @@ export function classifyStoredCommsItem(
     item.channel === 'Email' || (item.channel === 'Missive' && last?.external === true);
   return classifyCommsAttention({
     channel: item.channel,
-    conversationKey: item.conversationKey,
     sourceFile: item.sourceFile,
     teamMemberNames,
     operatorNames,
@@ -2545,19 +2756,45 @@ export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfi
 }
 
 /**
- * The stored messages that still wait for the operator, oldest first, by the exact first look.
- * Each comes with its asking sentences when present.
+ * The stored messages that still wait for the operator, oldest first, by the rules that make the
+ * conversation wait. Each comes with its open questions. A message without one counts too: "the login
+ * is broken", or a request in a language in which the rules read no questions.
  */
 export function openMessages(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): { message: CommsMessage; asks: string[] }[] {
-  const { open } = firstLookOfStoredItem(item, operatorNames, teamMemberNames);
-  return open.map((message) => {
-    const text = ownWords(message.text);
-    const rawAsks = askingParts(text);
-    const asks = rawAsks.length > MAX_SENTENCES ? [text] : rawAsks.filter((ask) => text.includes(ask));
-    return { message: { ...message, text }, asks };
+  const messages = messagesForAttention(item.conversationKey, item.messages ?? []);
+  const isAnswered = answeredByOwnReaction(messages);
+  const { pending, statements } = conversationReplies(messages, teamMemberNames, operatorNames);
+  const open = new Map<number, string[]>(statements.map((index) => [index, []]));
+  for (const { messageIndex, text } of pending) open.set(messageIndex, [...(open.get(messageIndex) ?? []), text]);
+  return [...open].filter(([index]) => !isAnswered(index)).sort(([a], [b]) => a - b).map(([index, asks]) => {
+    const whole = messages[index].text;
+    const text = ownWords(whole);
+    const asksItself = ACTIVE_ASK_RE.test(text) || TEAM_DECISION_REQUEST_RE.test(text);
+    // A message with one question comes back whole, with the mail quoted below it.
+    const own = asks.map((ask) => (ask === whole && asksItself ? text : ask));
+    return { message: { ...messages[index], text }, asks: own.filter((ask) => text.includes(ask)) };
   });
+}
+
+/** First-look classification and open messages for a stored row, using the exact collector rules. */
+export function firstLookOfStoredItem(
+  item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
+): FirstLookResult {
+  const attention = classifyStoredCommsItem(item, operatorNames, teamMemberNames);
+  const settledBy =
+    attention.waitReason === 'operator_replied'
+      ? 'operator'
+      : attention.waitReason === 'operator_reacted'
+        ? 'reaction'
+        : attention.waitReason === 'handled_by_team'
+          ? 'team'
+          : null;
+  const open = attention.state === 'needs_reply'
+    ? openMessages(item, operatorNames, teamMemberNames).map((entry) => entry.message)
+    : [];
+  return { ...attention, settledBy, open };
 }
 
 /** What someone wrote themselves, without the mail they answer or forward. */
@@ -2711,12 +2948,12 @@ export function openQuestions(
       theySaid = true;
       // Right after a question, "The printers have it on Monday" is the answer, whatever it names.
       if (isNext && !ASKS_TO_DO_RE.test(text) && !isAboutAnother(told, text, index)) return true;
-      if (answersAsk(text, told, true)) return true;
+      if (answersAsk(text, told, 'direct')) return true;
     }
     return false;
   };
   const open = new Map<number, string[]>();
-  for (const ask of conversationRepliesTurned(turned, names).pending) {
+  for (const ask of conversationReplies(turned, [], names, true).pending) {
     const asks = asksIn(ask.text);
     if (asks.length > 0 && !mayBeAnswered(ask)) open.set(ask.messageIndex, [...(open.get(ask.messageIndex) ?? []), ...asks]);
   }
@@ -2981,7 +3218,6 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
 
       const attention = classifyConversation({
         channel,
-        conversationKey,
         parsed: { ...parsed, isOperatorLast, messages: cleanMessages },
         sourceFile: entry.f,
         operatorNames: namesOf(config),
@@ -3013,7 +3249,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           ? `${parsed.subjectOverride} · ${fm.date}`
           : `${fm.title} · ${fm.date}`,
         fullText: parsed.tailBlock,
-        ...conversationPreview(cleanMessages, latest, attention.open),
+        ...conversationPreview(cleanMessages, latest, attention.pending),
         sourceFile: entry.f,
         threadId: null,
         threadLink: null,

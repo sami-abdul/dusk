@@ -1,23 +1,23 @@
 ## ADDED Requirements
 
-### Requirement: Exact First Look for Comms Turn
-Dusk SHALL determine a conversation's initial turn state from exact facts without word-likeness matching for the operator's own turn. The last message the operator sent (including a photo or sticker) or the last message by someone else carrying an own reaction from the operator SHALL settle all messages up to and including that point (while leaving an earlier open question mark before an own reaction open), except that an internal comment (`external === false`) in a shared inbox SHALL NOT settle an external message. A teammate's public reply in a shared inbox SHALL settle external messages before it as `handled_by_team` only when a prior external message from another sender exists and the teammate's reply does not ask a question or address the operator. Scoped self-withdrawals SHALL remove only matching prior messages from the same sender. `attentionText` SHALL be used only when the candidate is the original last message.
+### Requirement: Conservative First Look Preserved for Clear-Only Scope
+Dusk SHALL keep `main`'s existing collector first-look rules (`conversationReplies`, `countsAsUserAnswer`, teammate reply rules, and per-ask compound message splitting) intact while clear-only `CommsTurns` skips non-waiting rows, so deferrals, partial answers, conditional approvals, own stickers, partial/conditional/operator-addressed teammate replies, and partially withdrawn compound messages remain `needs_reply`.
 
-#### Scenario: Operator replied in different words
-- **WHEN** a contact asks a question and the operator replies later without sharing keywords with that question
-- **THEN** the exact first look marks the conversation as `waiting` with `operator_replied` rather than `needs_reply`
+#### Scenario: Deferral, partial answer, conditional approval, or own sticker stays open
+- **WHEN** a contact asks a question and the operator sends a deferral ("I will check tomorrow."), a partial answer to one of two questions, a conditional approval, or a WhatsApp `[Sticker]`
+- **THEN** the first look keeps the conversation `needs_reply` so nothing vanishes without Undo
 
 #### Scenario: Internal comment does not settle external mail or fake acknowledgment
 - **WHEN** an external contact sends an email in a shared inbox and the operator adds an internal comment (`external === false`) saying "Thanks"
-- **THEN** the internal comment does not advance the settled point and is not substituted as `attentionText` for the external message, so the conversation stays `needs_reply`
+- **THEN** the internal comment does not settle the external message, so the conversation stays `needs_reply`
 
-#### Scenario: First external email matching a teammate display name stays open
-- **WHEN** a first external Missive email asks for approval and its sender shares a configured teammate's display name with no prior external message
-- **THEN** the exact first look keeps the conversation `needs_reply` rather than `handled_by_team`
+#### Scenario: Compound message with scoped or partial withdrawal stays open
+- **WHEN** a sender sends "Can you approve the budget? When is the next demo?" and then writes "Never mind the demo."
+- **THEN** the first look splits asks per message, withdraws only the demo ask, and keeps the budget approval open in `needs_reply`
 
-#### Scenario: Scoped self-withdrawal leaves unrelated earlier ask open
-- **WHEN** a sender asks for budget approval, asks about a demo, and writes "No reply needed on the demo"
-- **THEN** the exact first look removes only the demo ask and keeps the conversation `needs_reply`
+#### Scenario: Waiting chats ordered ahead of older reacted chats for WhatsApp reaction watch
+- **WHEN** more than 30 older reacted WhatsApp chats exist alongside an older waiting chat
+- **THEN** `listWhatsAppReactionWatch` returns waiting chats first ahead of older already-reacted chats
 
 ### Requirement: Clear-Only Plan Readings for Waiting Chats
 Within seconds of new waiting messages being stored, Dusk SHALL batch eligible currently waiting conversations by workspace (up to 12 chats and measured <= 60,000 characters per question, up to 24 messages per chat within 30 days, up to 2,000 characters per message, stripped of links, keys, phone numbers, JIDs and email addresses, separated by a random border) and ask the tidying plan through `PlanAtOnce` whether each conversation still waits or can be cleared. Clear-only readings SHALL NEVER read non-waiting chats or put a non-waiting chat back onto "Waiting on you", SHALL NOT send any external message or mutate any external account, and SHALL operate under the existing tidying disclosure without requiring a new consent step.

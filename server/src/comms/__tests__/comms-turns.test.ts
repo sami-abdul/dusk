@@ -515,4 +515,75 @@ describe('CommsTurns clear-only live turn reader, persistence, Undo, panel wordi
       store.close();
     }
   });
+
+  it('ignores archived and source-settled sibling rows when matching stored turn readings in CommsPeople and applyStoredTurn (R2 #6)', async () => {
+    const store = new Store(':memory:');
+    try {
+      const linkedMeta = { connectorId: 'slack' as const, generation: 1, recipient: 'D888', subject: 'Release' };
+      const archivedSibling = chatRow('linked:slack:d888-arch', 'Sam Patel', [
+        msg('arch-1', 'Sam Patel', 'Old archived note.', '2026-12-20T09:00:00Z', { external: false }),
+      ], {
+        channel: 'Slack', conversationKey: 'D888', state: 'archived', linkedReply: linkedMeta,
+        createdAt: '2026-12-20T09:00:00Z', updatedAt: '2026-12-20T09:00:00Z', lastActivityAt: '2026-12-20T09:00:00Z',
+      });
+      const sourceSettledSibling = chatRow('linked:slack:d888-src', 'Sam Patel', [
+        msg('src-1', 'Sam Patel', 'Handled at source.', '2026-12-21T09:00:00Z', { external: false }),
+      ], {
+        channel: 'Slack', conversationKey: 'D888', state: 'waiting', waitReason: null, linkedReply: linkedMeta,
+        createdAt: '2026-12-21T09:00:00Z', updatedAt: '2026-12-21T09:00:00Z', lastActivityAt: '2026-12-21T09:00:00Z',
+      });
+      const open1 = chatRow('linked:slack:d888-open1', 'Sam Patel', [
+        msg('open-1', 'Sam Patel', 'Started the release build.', '2026-12-25T09:00:00Z', { external: false }),
+      ], {
+        channel: 'Slack', conversationKey: 'D888', linkedReply: linkedMeta,
+        createdAt: '2026-12-25T09:00:00Z', updatedAt: '2026-12-25T09:00:00Z', lastActivityAt: '2026-12-25T09:00:00Z',
+      });
+      const open2 = chatRow('linked:slack:d888-open2', 'Sam Patel', [
+        msg('open-2', 'Sam Patel', 'Release went out cleanly.', '2026-12-25T09:05:00Z', { external: false }),
+      ], {
+        channel: 'Slack', conversationKey: 'D888', linkedReply: linkedMeta,
+        createdAt: '2026-12-25T09:05:00Z', updatedAt: '2026-12-25T09:05:00Z', lastActivityAt: '2026-12-25T09:05:00Z',
+      });
+      store.upsertCommsItem(archivedSibling);
+      store.updateCommsState(archivedSibling.id, 'archived');
+      store.upsertCommsItem(sourceSettledSibling);
+      store.upsertCommsItem(open1);
+      store.upsertCommsItem(open2);
+
+      const turns = new CommsTurns({
+        store, config,
+        askAtOnce: async <T,>(req: AtOnceAsk<T>) => {
+          const [{ promptId }] = promptIdsFrom(req.prompt);
+          return {
+            data: req.validator.parse({
+              chats: [{ id: promptId, waits: 'no' as const, since: 0, wants: '', why: 'Sam only confirmed the release went out.', youAuthors: [] }],
+            }),
+            by: 'test-plan',
+          };
+        },
+        mayRead: () => true, isEnabled: () => true,
+        onChanged: () => {}, now: () => NOW, cooldownMs: 0,
+      });
+      expect(await turns.runNow()).toEqual({ cleared: 2, read: 1 });
+
+      // CommsPeople.read must ignore archived and source-settled siblings so the state hash matches.
+      const people = new CommsPeople(store, config);
+      const person = people.list().find((p) => p.name === 'Sam Patel')!;
+      const about = aboutPerson(person.id, {
+        store, people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store), config, hiddenGroups: () => new Set(),
+      })!;
+      expect(about.status.line).toBe('Sam only confirmed the release went out.');
+
+      // Store.applyStoredTurn must also ignore archived and source-settled siblings on subsequent refresh.
+      expect(store.applyStoredTurn(open2)).toEqual({
+        direction: 'inbound',
+        state: 'waiting',
+        waitReason: 'resolved_by_reconciler',
+      });
+      store.upsertCommsItem(open2);
+      expect(store.getCommsById(open2.id)).toMatchObject({ state: 'waiting', waitReason: 'resolved_by_reconciler' });
+    } finally {
+      store.close();
+    }
+  });
 });

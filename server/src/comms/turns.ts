@@ -1,13 +1,13 @@
 import { normalizeChannelGroup, readCommsRow } from '@dusk/shared/comms-people';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { firstLookOfStoredItem } from '../collectors/comms.js';
-import { hasPendingOutgoingReply, isSettledAtLinkedSource, type Store, type StoredTurnReading } from '../db.js';
+import { hasPendingOutgoingReply, type Store, type StoredTurnReading } from '../db.js';
 import type { AskAtOnce } from '../services/ask-at-once.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import { hasOwnReaction } from './first-look.js';
 import { namesOf } from './own-messages.js';
 import {
-  chatTurnStateForChat, MAX_AGE_DAYS, mergeChatMessages, packTurnQuestions, safeTurnSubject,
+  chatTurnStateForChat, isTurnEligibleRow, MAX_AGE_DAYS, mergeChatMessages, packTurnQuestions, safeTurnSubject,
   type TurnChatInput, type TurnInputMessage,
 } from './turn-question.js';
 import { checkTurnAnswer } from './turn-reading.js';
@@ -332,9 +332,7 @@ export class CommsTurns {
     const hiddenChatKeys = new Set<string>();
 
     for (const item of items) {
-      if (item.direction === 'outbound_draft') continue;
-      if (item.state === 'archived' || item.state === 'approved') continue;
-      if (isSettledAtLinkedSource(item)) continue;
+      if (!isTurnEligibleRow(item)) continue;
       const row = readCommsRow(item);
       if (row.kind !== 'chat') continue;
       if (!this.deps.mayRead({ workspace: item.workspace, groupId: item.groupId })) {

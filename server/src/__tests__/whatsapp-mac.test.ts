@@ -895,7 +895,7 @@ describe('WhatsApp routes', () => {
     expect(classifyStoredCommsItem(own)).toMatchObject({ state: 'waiting', waitReason: 'acknowledged' });
   });
 
-  it('treats an own sticker or voice note as an own message in the exact first look', () => {
+  it('treats an own voice note as an answer and an own sticker as leaving the chat open', () => {
     const item = (messages: { isOperator: boolean; text: string }[]) =>
       ({
         conversationKey: `whatsapp-mac:${PERSON}`, channel: 'WhatsApp', contact: 'Alex Example', preview: '', fullText: '',
@@ -905,7 +905,7 @@ describe('WhatsApp routes', () => {
     const voice = item([{ isOperator: false, text: 'Can you explain the invoice?' }, { isOperator: true, text: '[Voice note]' }]);
     expect(classifyStoredCommsItem(voice)).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
     const sticker = item([{ isOperator: false, text: 'Can we meet at 5?' }, { isOperator: true, text: '[Sticker]' }]);
-    expect(classifyStoredCommsItem(sticker)).toMatchObject({ state: 'waiting', waitReason: 'operator_replied' });
+    expect(classifyStoredCommsItem(sticker)).toMatchObject({ state: 'needs_reply' });
   });
 
   it('keeps an unread voice note from ever being cleared by the plan, while a trailing sticker is a stub', () => {

@@ -14,7 +14,7 @@ import {
   isFromSomebodyElse,
 } from './collectors/comms.js';
 import { ASKED_AGAIN, shownEntry } from './activity.js';
-import { chatIdentityForRow, chatTurnStateForChat, mergeChatMessages } from './comms/turn-question.js';
+import { chatIdentityForRow, chatTurnStateForChat, isTurnEligibleRow, mergeChatMessages } from './comms/turn-question.js';
 import type { CheckedTurnReading } from './comms/turn-reading.js';
 import type { FirstLookMessage } from './comms/first-look.js';
 import { sameStart, sameWords } from './collectors/masked-words.js';
@@ -4400,7 +4400,11 @@ export class Store {
     const singleHash = chatTurnStateForChat((item.messages ?? []) as FirstLookMessage[], item.channel, subject, isGroup);
     let matches = singleHash === turn.state;
     if (!matches && item.linkedReply) {
-      const siblings = this.listCommsInWorkspace(item.workspace).filter((row) => row.id !== item.id && chatIdentityForRow(row).chatKey === chatKey);
+      const siblings = this.listCommsInWorkspace(item.workspace).filter((row) => {
+        if (row.id === item.id || !isTurnEligibleRow(row)) return false;
+        const identity = chatIdentityForRow(row);
+        return identity.kind === 'chat' && identity.chatKey === chatKey;
+      });
       if (siblings.length > 0) {
         const merged = mergeChatMessages([...siblings, item]);
         matches = chatTurnStateForChat(merged, item.channel, subject, isGroup) === turn.state;

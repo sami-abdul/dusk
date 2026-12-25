@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import { clipLine, commsDisplayName, hasQuestionMark, normalizeChannelGroup, readCommsRow } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
-import { ownWords, teamBesides, teamOrMachine } from '../collectors/comms.js';
+import { askingParts, ownWords, teamBesides, teamOrMachine, withdrawalScope } from '../collectors/comms.js';
 import { personClock, personOffsetMs, personToday } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../services/automation-llm.js';
 import type { CommsItem, CommsWaitReason } from '../types.js';
@@ -86,6 +86,10 @@ export interface PreparedTurnChat {
   firstOpenFallback: TurnInputMessage | null;
   /** First open voice-note/media message across the full conversation (in case it fell before the 24-message slice). */
   firstVoiceFallback: TurnInputMessage | null;
+  /** Index of the last own emoji reaction across the full conversation (-1 when none). */
+  origReactAt: number;
+  /** Whether any original-sender message across the full conversation is unreacted inbound. */
+  origHasUnreactedInbound: boolean;
   /** True if any open original-sender message across the full conversation is a voice note or unread WhatsApp media. */
   hasUnreadVoiceOrMedia: boolean;
   /** True if any open original-sender message was omitted (24-msg / 30-day window) or truncated (>2,000 chars / collector cap). */
@@ -183,7 +187,7 @@ export function hasOutputIdentifier(text: string): boolean {
 const FENCED_CODE_RE = /(?:```|~~~)[\s\S]*?(?:```|~~~)/g;
 const QUOTED_TEXT_RE = /"[^"\n]{1,240}"/g;
 const DIRECT_ASK_PHRASE_RE =
-  /\b(?:please|confirm|can you|could you|would you|approve|review|waiting on|send me|send over|share the|share your|need your|need you to)\b/i;
+  /\b(?:please|confirm|can you|could you|would you|need|send|share|let me know|approve|review|waiting on)\b/i;
 
 function isDirectAskText(text: string): boolean {
   const stripped = sendable(ownWords(text))
@@ -193,6 +197,9 @@ function isDirectAskText(text: string): boolean {
   if (!stripped) return false;
   return hasQuestionMark(stripped) || DIRECT_ASK_PHRASE_RE.test(stripped);
 }
+
+const EXTRA_SELF_WITHDRAWAL_RE =
+  /\b(?:all set|scratch that|cancel that|ignore (?:my |that )?(?:last )?(?:message|question|request)|don['’]t worry about (?:it|that)|spotted it|(?:handled|resolved|fixed) (?:it|that) myself)\b/i;
 
 function analyzeDirectQuestions(
   chat: TurnChatInput
@@ -227,14 +234,25 @@ function analyzeDirectQuestions(
     if (run.length === 0) return false;
     const distinctSenders = new Set(run.map((m) => m.sender.trim().toLowerCase()).filter(Boolean));
     if (distinctSenders.size > 1) return false;
-    // If the person placed an own emoji reaction on a later message after this ask, let a solo plan
-    // reading decide whether that reaction settled the earlier ask too.
+    const askingMessages = run.filter((m) => isDirectAskText(m.text));
+    const lastAskIdx = run.findLastIndex((m) => isDirectAskText(m.text));
+    if (lastAskIdx < 0) return false;
+    const lastAsk = run[lastAskIdx];
+    // If the person placed an own emoji reaction on a later message after the last ask, let a solo
+    // plan reading decide whether that reaction settled the earlier ask too.
     const lastOwnReact = lastOwnReactionIndex(msgs);
-    const lastAsk = run[run.length - 1];
     if (lastOwnReact >= 0 && lastOwnReact > msgs.indexOf(lastAsk)) return false;
-    // A lone direct question (or a single-sender run whose newest message is still a direct question)
-    // has no answer, withdrawal, or reaction after it.
-    return isDirectAskText(lastAsk.text);
+    // Exempt only when a later message in the run explicitly withdraws the open ask(s) without
+    // leaving a second ask open (plain "Thanks!" or "Here are the slides." never exempts).
+    const singleAskInRun = askingMessages.length === 1 && askingParts(ownWords(lastAsk.text)).length <= 1;
+    const withdrawnAfter = run.slice(lastAskIdx + 1).some((m) => {
+      const clean = ownWords(m.text);
+      const scope = withdrawalScope(clean);
+      if (scope) return !scope.topic || singleAskInRun;
+      return singleAskInRun && !isDirectAskText(clean) && EXTRA_SELF_WITHDRAWAL_RE.test(clean);
+    });
+    if (withdrawnAfter) return false;
+    return true;
   };
 
   const isSolitaryDirectQuestion = checkSolitaryRun(visibleRun) || checkSolitaryRun(tailRun);
@@ -281,14 +299,24 @@ export function safeTurnSubject(channel: string, rawSubject: string | null | und
   return clipped && !/\S@\S/.test(clipped) && longNumbersIn(clipped).length === 0 ? clipped : null;
 }
 
+/** Whether a `comms_items` row participates in a chat's turn reading and state hash. */
+export function isTurnEligibleRow(
+  item: Pick<CommsItem, 'direction' | 'state' | 'linkedReply' | 'waitReason'>
+): boolean {
+  if (item.direction === 'outbound_draft') return false;
+  if (item.state === 'archived' || item.state === 'approved') return false;
+  if (item.linkedReply && item.state === 'waiting' && !item.waitReason) return false;
+  return true;
+}
+
 /** Chat identity for one `comms_items` row, matching `readCommsRow`. */
-export function chatIdentityForRow(item: CommsItem): { chatKey: string; isGroup: boolean; subject: string | null } {
+export function chatIdentityForRow(item: CommsItem): { kind: 'chat' | 'draft' | 'call'; chatKey: string; isGroup: boolean; subject: string | null } {
   const row = readCommsRow(item);
   const channelGroup = normalizeChannelGroup(item.channel);
   const rawSubject = channelGroup === 'Email' || channelGroup === 'Missive'
     ? (row.conversation?.subject ?? item.subject)
     : null;
-  return { chatKey: row.chatKey, isGroup: row.group !== null, subject: safeTurnSubject(item.channel, rawSubject) };
+  return { kind: row.kind, chatKey: row.chatKey, isGroup: row.group !== null, subject: safeTurnSubject(item.channel, rawSubject) };
 }
 
 /** Merges messages across all `comms_items` rows belonging to one chat, deduped and oldest-first. */
@@ -412,12 +440,18 @@ export function prepareTurnChat(
   const selected = selectTurnMessages(chat.messages);
   if (selected.length === 0) return null;
 
-  // Evaluate voice/media and open-evidence completeness on the FULL conversation using ORIGINAL senders
-  // before the 24-message slice or 2,000-character body clip can drop earlier open messages.
+  // Evaluate original-sender inbound/reaction presence, voice/media, and open-evidence completeness
+  // on the FULL conversation BEFORE the 24-message / 30-day slice or 2,000-character body clip can
+  // drop earlier open messages.
+  const origReactAt = lastOwnReactionIndex(chat.messages);
+  const origHasUnreactedInbound = chat.messages.some((m) => !m.isOperator && !hasOwnReaction(m));
   const origDealtAt = dealtWithUpTo(chat.messages);
-  const origOpenAll = chat.messages
-    .slice(origDealtAt + 1)
-    .filter((m) => !m.isOperator && !hasOwnReaction(m));
+  const firstLookOpenSet = new Set((chat.firstLookOpenIds ?? []).filter(Boolean));
+  const origOpenAll = chat.messages.filter((m, idx) =>
+    !m.isOperator &&
+    !hasOwnReaction(m) &&
+    (idx > origDealtAt || (Boolean(m.id) && firstLookOpenSet.has(m.id)))
+  );
   const selectedSet = new Set<TurnInputMessage>(selected);
   const omittedOpenMessage = origOpenAll.some((m) => !selectedSet.has(m));
   const earlierOmitted = chat.messages.some((m) => m.earlierMessagesOmitted === true);
@@ -506,6 +540,8 @@ export function prepareTurnChat(
     messages: selected,
     firstOpenFallback,
     firstVoiceFallback: voiceOrMediaMsg,
+    origReactAt,
+    origHasUnreactedInbound,
     hasUnreadVoiceOrMedia,
     openEvidenceCut: omittedOpenMessage || clippedOpenText || earlierOmitted,
     hasOpenDirectQuestion,

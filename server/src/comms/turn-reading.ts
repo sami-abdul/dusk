@@ -1,5 +1,5 @@
 import { commsDisplayName } from '@dusk/shared/comms-people';
-import { dealtWithUpTo, hasOwnReaction, hasUnreadVoiceNote, isVoiceNoteText, lastOwnReactionIndex, type FirstLookMessage } from './first-look.js';
+import { dealtWithUpTo, hasOwnReaction, hasUnreadVoiceNote, isVoiceNoteText, type FirstLookMessage } from './first-look.js';
 import { nameKey } from './own-messages.js';
 import { madeUpBeside, NO_NAME_RE, oneLine, sendable } from './summaries.js';
 import { hasOutputIdentifier, type PreparedTurnChat, type TurnAnswer, type TurnAnswerEntry, type TurnInputMessage, type TurnQuestionBatch } from './turn-question.js';
@@ -175,10 +175,11 @@ export function checkOneChatReading(
   const isEffectiveSelf = (idx: number) => chat.messages[idx].isOperator || youAuthorSet.has(chat.senderSafeNames[idx]);
   const effectiveMessages = chat.messages.map((m, idx) => (isEffectiveSelf(idx) ? { ...m, isOperator: true } : m));
 
-  // Evaluate own-reaction, no-inbound, and voice/media guards against ORIGINAL senders so a bad
-  // `youAuthors` guess can never hide an inbound message or bypass voice/media protection.
-  const origReactAt = lastOwnReactionIndex(chat.messages);
-  const origHasUnreactedInbound = chat.messages.some((m) => !m.isOperator && !hasOwnReaction(m));
+  // Evaluate own-reaction, no-inbound, and voice/media guards against FULL-conversation ORIGINAL
+  // senders (never sliced `chat.messages` alone and never weakened by `youAuthors`), and check
+  // voice/media and cut-evidence guards BEFORE any early clear.
+  const unreadVoiceOrMedia = chat.hasUnreadVoiceOrMedia || hasUnreadVoiceNote(chat.messages);
+  const blockEarlyClear = unreadVoiceOrMedia || (chat.openEvidenceCut && chat.firstLookWaits);
 
   // An unparsed note row (no real message from a person) may be cleared, never put onto the waiting list.
   if (chat.firstLookReason === 'unparsed' && !chat.firstLookWaits) {
@@ -200,8 +201,8 @@ export function checkOneChatReading(
     };
   }
 
-  // Every inbound message is already answered by an own reaction: the plan never takes an own reaction back.
-  if (origReactAt >= 0 && !origHasUnreactedInbound) {
+  // Every inbound message across the full chat is already answered by an own reaction: never take it back.
+  if (!blockEarlyClear && chat.origReactAt >= 0 && !chat.origHasUnreactedInbound) {
     const whyCheck = checkedSentence(entry.why, isMadeUp);
     return {
       chatId: chat.id,
@@ -220,8 +221,8 @@ export function checkOneChatReading(
     };
   }
 
-  // Nobody else wrote at all (operator-only chat based on original senders).
-  if (!origHasUnreactedInbound) {
+  // Nobody else wrote across the full chat (operator-only chat based on original senders).
+  if (!blockEarlyClear && !chat.origHasUnreactedInbound) {
     const whyCheck = checkedSentence(entry.why, isMadeUp);
     return {
       chatId: chat.id,
@@ -314,7 +315,6 @@ export function checkOneChatReading(
   }
 
   // Evaluate all clear-refusal guards on `entry.waits === 'no'`.
-  const unreadVoiceOrMedia = chat.hasUnreadVoiceOrMedia || hasUnreadVoiceNote(chat.messages);
   if (entry.waits === 'no') {
     const keepWaiting = (
       override: 'voice_note' | 'incomplete_evidence' | 'batch_recheck' | 'direct_question',

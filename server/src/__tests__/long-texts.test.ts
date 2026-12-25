@@ -375,11 +375,8 @@ describe('what a mail or a chat says', () => {
 
   it('tells the questions in hundreds of sentences apart', () => {
     const asked = said(`${'The shelf is blue. '.repeat(320)}Can you send the invoice? Can you confirm the venue?`);
-    const open = openMessages(talk([asked]), ['Operator']);
-    expect(open.map(({ asks }) => asks)).toEqual([['Can you send the invoice?', 'Can you confirm the venue?']]);
-    // On the turned side ("Waiting on them"), answering one leaves the other open.
-    const onThem = openQuestions({ conversationKey: 'k', messages: [{ ...asked, isOperator: true }, said('I sent the invoice.', false, 'm2')] }, ['Operator']);
-    expect(onThem.map(({ asks }) => asks)).toEqual([['Can you confirm the venue?']]);
+    const open = openMessages(talk([asked, said('I sent the invoice.', true, 'm2')]), ['Operator']);
+    expect(open.map(({ asks }) => asks)).toEqual([['Can you confirm the venue?']]);
   });
 
   it('counts a thousand questions in one message as one', () => {

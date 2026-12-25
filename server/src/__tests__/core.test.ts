@@ -208,21 +208,38 @@ describe('Comms replies in group conversations', () => {
     parsed: extractLastMessages(lines.join('\n'), 'WhatsApp', ['Operator'])!,
   });
 
-  it('keeps group chats open until the operator replies or the requester withdraws', () => {
-    // A colleague's word in a WhatsApp group stays needs_reply in exact first look (the plan judges it).
-    expect(classify(demo, answered)).toEqual({ state: 'needs_reply', direction: 'inbound', waitReason: null });
-    expect(classify(demo, '**Client B**: Thanks!').state).toBe('needs_reply');
-    expect(classify(budget, demo, '**Client B**: Never mind, found them.').state).toBe('needs_reply');
-    expect(classify(budget, '**Client B**: Never mind, found them.').state).toBe('needs_reply');
-    // Self-withdrawal clears the requester's own ask when nobody else is waiting.
-    expect(classify(demo, '**Client B**: Never mind, found it.').waitReason).toBe('acknowledged');
-    // Operator's own reply settles the chat in exact first look.
-    expect(classify(budget, demo, '**Operator**: The demo starts at 3pm.').waitReason).toBe('operator_replied');
+  it.each([
+    [demo, answered],
+    [demo, '**Operator**: The demo starts at 3pm.'],
+    ['**Client B**: Where are the files?', '**Client B**: Never mind, found them.'],
+    ['**Client B**: Is the invoice paid?', '**Teammate**: The invoice was already paid. No reply needed on that.'],
+    ['**Client B**: Thanks!', '**Teammate**: The invoice was already paid. No reply needed on that.'],
+    [demo, '**Client A**: Never mind the budget.'],
+  ])('preserves a pending topic across %s and %s', (question, reply) => {
+    expect(classify(budget, question, reply)).toEqual({ state: 'needs_reply', direction: 'inbound', waitReason: null });
+    expect(classify(budget, question, reply, '**Client B**: Thanks!').state).toBe('needs_reply');
+  });
+
+  it.each(['**Client B**: Thank you!', '**Client B**: Thanks!', '**Teammate B**: Got it, thanks'])(
+    'preserves confirmed team answers before %s without treating thanks as an answer', (thanks) => {
+      expect(classify(demo, answered, thanks).waitReason).toBe('handled_by_team');
+      expect(classify(demo, thanks).state).toBe('needs_reply');
+      expect(classify(demo, '**Teammate**: I am not sure.', thanks).state).toBe('needs_reply');
+      expect(classify(demo, answered, thanks, budget).state).toBe('needs_reply');
+    }
+  );
+
+  it('lets separate answers and withdrawals resolve their own asks in either order', () => {
+    const approval = '**Teammate**: The budget is approved.';
+    expect(classify(budget, demo, answered, approval).waitReason).toBe('handled_by_team');
+    expect(classify(budget, demo, approval, answered, '**Client B**: Thanks!').waitReason).toBe('handled_by_team');
     expect(classify(budget, demo, answered, '**Operator**: Budget approved.').waitReason).toBe('operator_replied');
-    // A bridge stub after the operator's reply is waiting (bridge_stub), not needs_reply.
-    expect(classify(budget, demo, '**Operator**: The demo starts at 3pm.', '**Client B**: [image omitted]').waitReason).toBe('bridge_stub');
-    // A new question after the operator's reply reopens it.
-    expect(classify(demo, '**Operator**: At 3pm.', '**Client B**: Thanks, can you share the link?').state).toBe('needs_reply');
+    expect(classify(budget, demo, '**Operator**: The demo starts at 3pm.', '**Client B**: [image omitted]').state).toBe('needs_reply');
+    expect(classify('**Client A**: I will send the notes.', demo, answered).waitReason).toBe('handled_by_team');
+    expect(classify(budget, demo, '**Client A**: Never mind the budget.', answered).waitReason).toBe('handled_by_team');
+    expect(classify(demo, answered, '**Client B**: Thanks, can you share the link?').state).toBe('needs_reply');
+    expect(classify(budget, '**Client B**: Never mind, found them.').state).toBe('needs_reply');
+    expect(classify(demo, '**Client B**: Never mind, found it.').waitReason).toBe('acknowledged');
   });
 });
 

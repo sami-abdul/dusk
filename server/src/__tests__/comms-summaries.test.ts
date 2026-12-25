@@ -525,7 +525,7 @@ describe('what comes back', () => {
     const result = await summarize();
     const listed = { id: expect.any(String), itemId: item.id };
     expect(about(item)).toMatchObject({
-      status: { line: 'One thing waits for you.' },
+      status: { line: 'They asked: “Can you send me the price list?” You wrote since, but this is still open.' },
       summary: {
         text: 'Dana needs the price list by Friday 18 December, she asked twice.',
         waitingOnYou: [{ ...listed, text: 'Send the price list by Friday 18 December', at: item.messages![0].sentAt, messageId: item.messages![0].id }],
@@ -728,12 +728,12 @@ describe('what comes back', () => {
 
   it('lists three points a side at most, each with a message, and what was found besides them', async () => {
     agree();
-    const item = chat('Dana Reyes', ['> When does it start?', 'Can you send the menu?', 'Who books the hall?', 'What about the band?', 'Is there parking?']);
+    const item = chat('Dana Reyes', ['Can you send the menu?', 'Who books the hall?', '> When does it start?', 'What about the band?', 'Is there parking?']);
     plan(() => ({
       waitingOnYou: [
         // Three that cannot be shown, so what they claim to stand for stays too.
-        point('Answer from nowhere', [], ['f1']), point('Answer number nine', [9], ['f2']), point(' ', [2], ['f3']),
-        point('Send the menu', [2], ['f1']), point(`Say ${'who books the hall '.repeat(20)}`, [3], ['f2']),
+        point('Answer from nowhere', [], ['f1']), point('Answer number nine', [9], ['f2']), point(' ', [1], ['f3']),
+        point('Send the menu', [1], ['f1']), point(`Say ${'who books the hall '.repeat(20)}`, [2], ['f2']),
         point('Say what the band does', [4], ['f3']), point('One too many', [5], ['f4']),
       ],
       waitingOnThem: [],
