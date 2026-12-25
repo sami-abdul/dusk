@@ -21,10 +21,11 @@ export interface WorkGroup {
 }
 
 /**
- * How a workstream stands, the one that needs the person first. `waiting` is one that stands still until somebody else does
- * something. One thing that waits for somebody does not make it that, as long as anything else there goes on.
+ * How a workstream stands, the one that needs the person first. `done` is one in which an agent has finished something that
+ * the person has not looked at yet, also while others are at work there. `waiting` is one that stands still until somebody
+ * else does something. One thing that waits for somebody does not make it that, as long as anything else there goes on.
  */
-export const WORKSTREAM_STANDINGS = ['needs_you', 'moving', 'waiting', 'quiet'] as const;
+export const WORKSTREAM_STANDINGS = ['needs_you', 'done', 'moving', 'waiting', 'quiet'] as const;
 export type WorkstreamStanding = (typeof WORKSTREAM_STANDINGS)[number];
 
 /** `t3_project` is a T3 project that has no repository. One that has a repository is shown as that repository. */
@@ -103,6 +104,38 @@ export type WorkBuildStage = (typeof WORK_BUILD_STAGES)[number];
 export type WorkBuildCounts = Record<WorkBuildStage, number>;
 export const NO_BUILDS: Readonly<WorkBuildCounts> = { running: 0, held: 0, review: 0, ready: 0, idle: 0, landed: 0 };
 
+/**
+ * A piece of work that an agent has finished in a conversation of the person's, and that they have not looked at yet. A
+ * conversation has one at most: a newer one takes the place of the older one.
+ */
+export interface FinishedWork {
+  /** Of this one piece. The next one of the same conversation has another. */
+  id: string;
+  /** Its conversation, as the calls under `/api/threads` take it, on whichever machine it is. */
+  threadId: string;
+  /** The title of that conversation. */
+  thread: string;
+  /** `t3-thread://v2/<environmentId>/<threadId>`, as of a `WorkAgent`. */
+  link: string;
+  machine: string;
+  /** What is finished, in one line. */
+  what: string;
+  /** How to look at it or try it, in one line. */
+  look: string | null;
+  /** Where to look, such as the pull request or the page. */
+  url: string | null;
+  /** When the agent said so. */
+  at: string;
+  /** Who says that it is finished: the plan, or the first look, which goes by what T3 knows for sure. */
+  by: 'plan' | 'rule';
+}
+
+/** The same in the detail, with what the agent wrote. */
+export interface FinishedReport extends FinishedWork {
+  /** The whole message in which it says that it is done, as Markdown. Null when T3 no longer has it. */
+  report: string | null;
+}
+
 /** One thing the person is working on. */
 export interface FoundWorkstream {
   /** Stays the same for good. It is never made from the name. */
@@ -133,6 +166,8 @@ export interface FoundWorkstream {
   asks: number;
   /** The cards of those asks, the most urgent first, so that a press on the number can open them there. */
   askCards: string[];
+  /** The newest first, also when it needs the person first. */
+  finished: FinishedWork[];
   counts: { threads: number; tasks: number; pullRequests: number };
   /** Null without a tracker, and when one was read only in part: then no number would be right. */
   progress: WorkProgress | null;
@@ -236,6 +271,9 @@ export interface FoundPullRequest extends TrackerPullRequest {
 
 /** `GET /api/workstreams/:id`, read when one is opened. */
 export interface FoundWorkstreamDetail extends FoundWorkstream, WorkBuildsAnswer {
+  finished: FinishedReport[];
+  /** What was finished there and no longer waits for a look: looked at, answered, or 14 days old. The newest first, ten at most. */
+  finishedBefore: FinishedWork[];
   /** What waits, the person's own first. */
   waits: WorkstreamWait[];
   tasks: FoundTask[];
@@ -442,6 +480,16 @@ export interface WorkstreamChange extends ContextChange {
 
 /** `POST /api/workstreams/:id/dismiss`. One that is gone already answers with the list, and with no error. */
 export type WorkstreamDismiss = { why: 'out_of_date' | 'wrong' } | { why: 'duplicate'; of: string };
+
+/**
+ * Two calls about a finished piece have no shape of their own.
+ *
+ * `POST /api/workstreams/finished/:id/seen`: it looks good. That sends nothing to anybody. It answers as every change does,
+ * with the `undo` that takes it back, and for a piece that is gone already with the list and no error.
+ *
+ * `POST /api/workstreams/finished/:id/reply`: what to change about it, for the agent. It takes a `finishedReplyRequestSchema`
+ * and answers as the reply to a card does. Once T3 has the message, the piece ends.
+ */
 
 /** `POST /api/workstreams/:id/merge`. Everything of that workstream goes into this one, as with a duplicate. */
 export interface WorkstreamMerge {

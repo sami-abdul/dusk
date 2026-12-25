@@ -51,7 +51,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['J', '↓'], label: 'Next workstream' },
       { keys: ['K', '↑'], label: 'Previous workstream' },
       { keys: ['↵'], label: 'Show what needs you there' },
-      { keys: ['A'], label: 'Answer it, with the keys of a card' },
+      { keys: ['A'], label: 'Answer it, or say what to change' },
       { keys: ['Esc'], label: 'Go back from a question to its row' },
       { keys: ['→', '←'], label: 'Show its tasks, or fold them' },
       { keys: ['C'], label: 'Write what it is about' },

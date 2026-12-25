@@ -285,11 +285,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               {row.sensitive ? 'You told the agent to wait' : 'You said “Not now”'} {whenWords(row.heldAt, Date.now())}.
             </p>
           )}
-          {row.context && (
-            <p className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
-              <InlineMarkdown text={row.context} />
+          {[row.context, row.beside].map((words, i) => words && (
+            <p key={i} className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
+              <InlineMarkdown text={words} />
             </p>
-          )}
+          ))}
           {row.moved && onUndoMove && (
             <MovedLine moved={row.moved} item={multi ? `question ${row.number}` : 'this question'} roomy={roomy} disabled={disabled || movingBack || taking} onUndo={onUndoMove} />
           )}

@@ -3,10 +3,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { cardAtWork, dueCard, ownAsk } from '@/components/request/__tests__/request-builders';
+import { piece } from '@/lib/__tests__/work-builders';
 import { api } from '@/lib/api';
 import { askedOn } from '@/lib/card-request';
 import { cardToast } from '@/lib/cardToast';
 import { hasUnsentComposerInput, sha256Hex } from '@/lib/draft-store';
+import { finishedCard } from '@/lib/finished-card';
 import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
@@ -111,6 +113,24 @@ describe('Send', () => {
     expect([box(), pane.reply.lane]).toEqual([{ note: '', choices: [] }, null]);
     await edit(outgoing()[0]);
     expect([outgoing(), box(), pane.reply.lane]).toEqual([[], { note: 'Red', choices: [] }, 'max']);
+  });
+
+  it('tells an agent what to change about its finished work, and Edit brings that back as long as nothing newer is finished', async () => {
+    const flow = piece('flow', 'The booking flow', { threadId: 'thread-1', link: 't3-thread://v2/laptop/thread-1' });
+    const shown = finishedCard(flow, 'north', 'studio');
+    await show(shown);
+    await write('Bigger buttons');
+    await press();
+    expect(outgoing()).toMatchObject([{
+      cardId: 'finished:thread-1', title: 'The booking flow', machine: 'Studio', text: 'Bigger buttons', tries: 0,
+      request: { to: 'finished', piece: 'flow', message: 'Bigger buttons', options: { expectedAskMessageId: 'flow' } },
+    }]);
+    await edit(outgoing()[0]);
+    expect([outgoing(), box()]).toEqual([[], { note: 'Bigger buttons', choices: [] }]);
+    await press();
+    await show(finishedCard({ ...flow, id: 'flow-2' }, 'north', 'studio'));
+    await edit(outgoing()[0]);
+    expect(box()).toEqual({ note: 'Bigger buttons', choices: [], askChanged: 'text' });
   });
 
   it('keeps files and lane for a newer ask, and says to look at the files', async () => {
@@ -519,6 +539,8 @@ it('lets the person decide about what an earlier version of the page had not sen
     { id: 'opt-4', cardId: 'card-1', stopped: true, mayHaveArrived: true },
   ]);
   expect(outgoing()[1].at).toBeGreaterThan(outgoing()[0].at);
+  // Its time gives its place, and each says when the person pressed Send.
+  expect(outgoing().map(({ at, pressedAt = at }) => new Date(pressedAt).toISOString())).toEqual(Array(3).fill('2026-12-20T02:00:00.000Z'));
   expect(kept.has('command-inbox:outbox:v1')).toBe(false);
   await show(here({ items }));
   await edit(outgoing()[0]);

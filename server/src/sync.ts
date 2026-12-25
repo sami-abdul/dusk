@@ -14,6 +14,7 @@ import {
   parseStoredVaultConnectorSources,
   reconcileVaultConnectorSources,
 } from './collectors/health.js';
+import { isBareNothing } from './collectors/closing-lines.js';
 import {
   collectFromT3,
   compareOpenT3CardsForCap,
@@ -22,7 +23,6 @@ import {
   findInactiveThreadIds,
   fingerprintAsk,
   getT3DbChangeSignature,
-  isNoOpAsk,
   matchDispatchedReplies,
   PER_THREAD_OPEN_ASK_CAP,
   readT3ChangeMark,
@@ -194,6 +194,8 @@ export class SyncEngine {
   tidyingUpdatedAt?: () => string | null;
   /** Whether tidying runs now. */
   tidies?: () => boolean;
+  /** How many workstreams have finished work that the person has not looked at. */
+  workDone?: () => number;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
@@ -775,11 +777,16 @@ export class SyncEngine {
       if (!idx) continue;
 
       if (idx.scannedMsgIds.has(c.askMessageId)) {
-        if (idx.openFpsByMsg.get(c.askMessageId)?.has(c.fingerprint)) continue;
+        const openFps = idx.openFpsByMsg.get(c.askMessageId);
+        if (openFps?.has(c.fingerprint)) continue;
+        // Nobody amended a message that has the text of the card. An older version took other words from it, and this is still its card.
+        const isSameText = evalInput.messages.find((m) => m.message_id === c.askMessageId)?.text?.trim() === c.body;
+        if (isSameText && openFps && ![...openFps].some((fp) => this.store.getCardByFingerprint(fp))) continue;
+        const resolvedFps = idx.resolvedFpsByMsg.get(c.askMessageId);
         const note =
           c.status === 'done' &&
           c.resolutionNote === 'capped_by_per_thread_limit' &&
-          idx.resolvedFpsByMsg.get(c.askMessageId)?.has(c.fingerprint)
+          (resolvedFps?.has(c.fingerprint) || (isSameText && resolvedFps))
             ? 'answered_in_t3'
             : 'superseded_duplicate';
         this.store.updateCardStatus(c.id, 'done', { resolutionNote: note });
@@ -807,7 +814,8 @@ export class SyncEngine {
     if (!rawCard.threadId || rawCard.metadata.t3RuntimeRequest || rawCard.status !== 'open') {
       return false;
     }
-    const existing = this.store.getCardByFingerprint(rawCard.fingerprint);
+    const filed = this.store.filedAs(rawCard);
+    const existing = filed && this.store.getCardByFingerprint(filed);
     if (
       existing &&
       existing.status === 'done' &&
@@ -1021,7 +1029,7 @@ export class SyncEngine {
     }
     // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as settled or non-user
     await this.closeInactive(t3Res, this.store.listOpenT3ThreadIds());
-    this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
+    this.store.resolveNoOpOpenT3Cards(isBareNothing);
 
     // Re-check ONLY newly reserved dispatched_replies recorded while collectFromT3 was in flight,
     // preserving collectFromT3's chronological 1-to-1 matching for earlier echoes so a direct
@@ -1486,6 +1494,7 @@ export class SyncEngine {
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
         storedDrafts: (threadId) => this.store.threadDrafts(threadId),
         isAsked: (threadId, messageId) => this.store.getWaitingCard(threadId, messageId) !== null,
+        filedAs: (ask) => this.store.filedAs(ask),
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
         answeredThreads: this.store.answeredThreads(),
@@ -2593,6 +2602,7 @@ export class SyncEngine {
       ...(tidyingFault ? { tidyingFault } : {}),
       tidyingUpdatedAt: this.tidyingUpdatedAt?.() ?? null,
       ...(this.tidies?.() ? { tidying: true as const } : {}),
+      ...(this.workDone ? { workDone: this.workDone() } : {}),
       subscriptions,
       trackers,
       rules,

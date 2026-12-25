@@ -4,7 +4,7 @@ import {
   contentsOf, countWork, firstToShow, groupsNamed, listWork, orderOf, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullsWith,
   pullTurn, rowsInOrder, shownWork, takeIn, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
-import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
+import { group, piece, pill, place, pull, row, task, waitsOn } from './work-builders';
 
 const groups = [group('north', 'Northwind'), group('harbor', 'Harbor Studio'), group('old', 'Old', { hidden: true })];
 const rows = [
@@ -23,10 +23,17 @@ describe('which workstreams stand on the page', () => {
     expect(names(list())).toEqual(['north shop prices (stores)', 'harbor archive (letter)']);
   });
 
+  it('puts what is done after what needs the person and before what moves, and it has a tab of its own', () => {
+    const booked = row('booked', 'harbor', { standing: 'done', finished: [piece('flow', 'The booking flow')] });
+    const with1 = shownWork({ groups, workstreams: [...rows, booked] });
+    expect(names(list({}, with1))).toEqual(['north shop prices (stores)', 'harbor booked archive (letter)']);
+    expect([countWork(with1.rows).done, names(list({ tab: 'done' }, with1))]).toEqual([1, ['harbor booked']]);
+  });
+
   it('leaves out everything of a hidden group', () => {
     const shown = shownWork({ groups, workstreams: rows });
     expect(shown.rows.map(({ id }) => id)).not.toContain('past');
-    expect(countWork(shown.rows)).toEqual({ all: 5, needs_you: 1, moving: 1, waiting: 1 });
+    expect(countWork(shown.rows)).toEqual({ all: 5, needs_you: 1, done: 0, moving: 1, waiting: 1 });
   });
 
   it('keeps to one group when the app is set to it', () => {
@@ -104,6 +111,16 @@ describe('the places that the list keeps while a person is at work in it', () =>
     expect(after({}, { order }, gifts('moving'))).toEqual(stands);
   });
 
+  it('gives a row that may go a place where it belongs, and keeps that one too', () => {
+    const order = kept();
+    const freed = { ...order, rows: new Map([...order.rows].filter(([id]) => id !== 'shop')) };
+    const rests = shownWork({ groups, workstreams: rows.map((one) => (one.id === 'shop' ? { ...one, standing: 'waiting' as const } : one)) });
+    const stands = ['north prices shop (stores)', 'harbor archive (letter)'];
+    expect(names(list({ order: freed }, rests))).toEqual(stands);
+    takeIn(freed, list({ order: freed }, rests));
+    expect(after({ shop: { standing: 'needs_you' } }, { order: freed })).toEqual(stands);
+  });
+
   it('follows what the person moves, pins or dismisses', () => {
     const order = kept();
     expect(after({ shop: { groupId: 'harbor' } }, { order })).toEqual(['north prices (stores)', 'harbor shop archive (letter)']);
@@ -156,6 +173,18 @@ describe('a search', () => {
     expect(by('theo mira')).toEqual(['Theo: Return policy page']);
     // Letters from the middle of a name are not somebody
     expect(by('heo')).toEqual([]);
+  });
+
+  it('finds what an agent finished by its name, how to look at it and its conversation, and shows a line only for what the row does not', () => {
+    const booked = row('booked', 'north', {
+      standing: 'done', status: 'It is ready.', next: { text: 'Ship it', url: null },
+      finished: [piece('flow', 'The booking flow', { look: 'Open it on a phone', thread: 'Calendar' }), piece('list', 'The price list', { look: 'Read the first page' })],
+    });
+    const by = (query: string) => list({ query }, shownWork({ groups, workstreams: [booked] })).flatMap(({ rows: hits }) => hits.map(({ found: line }) => line && [line.kind, line.text]));
+    expect([by('booking'), by('on a phone')]).toEqual([[null], [null]]);
+    expect([by('calendar'), by('price list'), by('first page')]).toEqual([[['finished', 'Calendar']], [['finished', 'The price list']], [['finished', 'Read the first page']]]);
+    // The row says what is finished in place of these two
+    expect([by('ready'), by('ship')]).toEqual([[], []]);
   });
 
   it('finds a workstream by what it is about without a line for it, and nothing for other words', () => {
@@ -285,6 +314,9 @@ describe('what a workstream holds', () => {
     // Before it is read, the row is all that is known
     expect([at({ standing: 'needs_you' }), at({ standing: 'needs_you' }, 'Theo')]).toEqual([['needs', 'about'], ['about']]);
     expect([partShown(['pulls', 'about'], null), partShown(['pulls', 'about'], 'about'), partShown(['pulls', 'about'], 'needs')]).toEqual(['pulls', 'about', 'pulls']);
+    // What is finished comes after a question and before the rest
+    const finished = [piece('flow', 'The booking flow')];
+    expect([at({ finished, asks: 1, ...pulls }), at({ finished, ...pulls })]).toEqual([['needs', 'done', 'pulls', 'about'], ['done', 'pulls', 'about']]);
   });
 
   it('puts the pull requests that need something first, also those of a task', () => {

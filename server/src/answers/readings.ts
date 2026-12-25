@@ -18,6 +18,8 @@ export interface Verdict {
   time?: string | null;
   /** The person moved this item, or something of its ask, and what they did later took the day off it. */
   keeps?: true;
+  /** It was said of the only question that an older version saw where this ask has several. */
+  ofOne?: true;
 }
 
 /** Whether the person has put something off to another day here. Its ask then stays, whatever the agent does, until it asks for the same anew. */
@@ -117,9 +119,9 @@ export class AnswerReadings {
       .run(threadId, messageId, askMessageId, wordsHash, JSON.stringify(items), asksBack ? 1 : 0, writtenAt, state, new Date().toISOString(), ANSWER_QUESTION_VERSION);
   }
 
-  /** Forgets what was read of a message. */
-  forget(threadId: string, messageId: string): void {
-    this.db.prepare('DELETE FROM answer_readings WHERE thread_id = ? AND message_id = ?').run(threadId, messageId);
+  /** Forgets what was read of a message, for all asks or for this one. */
+  forget(threadId: string, messageId: string, askMessageId: string | null = null): void {
+    this.db.prepare('DELETE FROM answer_readings WHERE thread_id = ? AND message_id = ? AND ask_message_id = COALESCE(?, ask_message_id)').run(threadId, messageId, askMessageId);
   }
 
   mark(threadId: string, messageId: string, state: Reading['state']): void {

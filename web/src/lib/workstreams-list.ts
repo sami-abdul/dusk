@@ -1,17 +1,17 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
 import type {
-  FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
   WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
 } from './types';
 
 /** Which workstreams the page shows, and in which order. No screen, no words. */
 
-export const WORK_TABS = ['all', 'needs_you', 'moving', 'waiting'] as const;
+export const WORK_TABS = ['all', 'needs_you', 'done', 'moving', 'waiting'] as const;
 export type WorkTab = (typeof WORK_TABS)[number];
 
 /** What a search found inside a workstream, when what the row shows does not hold the words. */
 export interface WorkFound {
-  kind: 'task' | 'pull_request' | 'place' | 'context';
+  kind: 'task' | 'pull_request' | 'place' | 'context' | 'finished';
   ref: string | null;
   text: string;
 }
@@ -41,6 +41,9 @@ export interface WorkSection {
 }
 
 export const PINNED = 'pinned';
+
+/** What an agent finished there, once that is what the workstream stands for. */
+export const doneIn = ({ standing, finished }: Pick<FoundWorkstream, 'standing' | 'finished'>): FinishedWork | null => (standing === 'done' ? finished[0] ?? null : null);
 
 const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
 /** The one that needs the person first. The server's order stands among equals. */
@@ -150,15 +153,19 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const doing = (...more: string[]) => theirs.find(({ on, text, ref }) => holds(words.filter((word) => !begins(on, word)), [text, ref, ...more]));
   const wait = doing() ?? doing(row.name, groupName, ...row.waitsOn);
   if (wait) return { row, found: waitFound(wait) };
-  const seen = [row.name, groupName, row.status, row.next?.text, ...row.waitsOn];
+  const done = doneIn(row);
+  const seen = [row.name, groupName, done ? done.what : row.status, done?.look ?? row.next?.text, ...row.waitsOn];
   if (holds(words, seen)) return { row, found: null };
-  const behind = [row.context, row.about, ...row.places.map(({ name }) => name)];
+  const texts = ({ what, look, thread }: FinishedWork) => [what, look, thread];
+  const behind = [row.context, row.about, ...row.places.map(({ name }) => name), ...row.finished.flatMap(texts)];
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
   if (!holds(words, [...seen, ...behind, ...theirs.map(({ on }) => on), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
+  const piece = row.finished.find((one) => holds(missing, texts(one)));
+  if (piece) return { row, found: { kind: 'finished', ref: null, text: texts(piece).find((text) => holds(missing, [text])) ?? piece.what } };
   const task = tasks.find((one) => holds(missing, taskTexts(one)));
   if (task) return { row, found: taskFound(task) };
   const pull = pulls.find((one) => holds(missing, pullTexts(one)));
@@ -361,7 +368,7 @@ export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, o
 }
 
 /** What the panel shows of a workstream, in the order of its switch. */
-export const PANEL_PARTS = ['needs', 'pulls', 'about'] as const;
+export const PANEL_PARTS = ['needs', 'done', 'pulls', 'about'] as const;
 export type PanelPart = (typeof PANEL_PARTS)[number];
 
 /** How many things there need the person: questions, reviews, and late or due tasks. */
@@ -369,9 +376,11 @@ export const needsIn = ({ asks }: Pick<FoundWorkstream, 'asks'>, detail: Pick<Fo
   asks + (detail?.waits ?? []).filter(({ on }) => on === 'you').length;
 
 /** The parts that have something in them. Until it is read, the row knows whether something needs the person. */
-export function partsOf(row: Pick<FoundWorkstream, 'asks' | 'standing' | 'counts'>, detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined): PanelPart[] {
-  const needs = needsIn(row, detail) > 0 || (!detail && row.standing === 'needs_you');
-  return PANEL_PARTS.filter((part) => (part === 'needs' ? needs : part === 'pulls' ? row.counts.pullRequests > 0 : true));
+export function partsOf(row: Pick<FoundWorkstream, 'asks' | 'standing' | 'counts' | 'finished'>, detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined): PanelPart[] {
+  const has: Record<PanelPart, boolean> = {
+    needs: needsIn(row, detail) > 0 || (!detail && row.standing === 'needs_you'), done: row.finished.length > 0, pulls: row.counts.pullRequests > 0, about: true,
+  };
+  return PANEL_PARTS.filter((part) => has[part]);
 }
 
 /** The part that shows: the one that was asked for, or else the first that has something in it. */
