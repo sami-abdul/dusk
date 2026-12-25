@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { groupOf } from '@dusk/shared/groups';
 import { plainWords } from '@dusk/shared/markdown';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
+import { hasEditedDraft, nextAskOf, type CameAs } from '@/components/inbox/card-actions';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { EmptyInbox, type InboxFix } from '@/components/inbox/EmptyInbox';
 import { emptyWords } from '@/components/inbox/empty-words';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
+import { NotSent } from '@/components/inbox/NotSent';
 import {
   lastShown,
   listPlaces,
@@ -17,6 +20,7 @@ import {
   rememberList,
   revealQueueRow,
 } from '@/components/inbox/queue-place';
+import { hasHiddenGroups, leftBehind, resolveUnsentGroup, unsentOn, useFollowAsks, type NotSentCard } from '@/components/inbox/unsent';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
@@ -26,7 +30,7 @@ import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
-import { moveCards } from '@/lib/card-moves';
+import { isPutAway, moveCards } from '@/lib/card-moves';
 import { linkedCard } from '@/lib/card-request';
 import { cardText } from '@/lib/card-search';
 import { cardToastRef } from '@/lib/cardToast';
@@ -35,7 +39,8 @@ import {
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
-import { byClosing, byReturn, isOver } from '@/lib/closed-reason';
+import { byClosing, byReturn, endedHere, isOver } from '@/lib/closed-reason';
+import { useAwaitsWords } from '@/lib/dictation';
 import { onDuskComputer } from '@/lib/dusk-computer';
 import type { Source } from '@/lib/environments-api';
 import { groupNamer, resolveFilter } from '@/lib/groups';
@@ -43,6 +48,7 @@ import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import { showsNow } from '@/lib/maintenance-chat';
 import {
   ensureShortcutGuardInstalled,
+  goOnTyping,
   isShortcutSuppressedAfterInvoluntaryBlur,
 } from '@/lib/shortcut-guard';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -395,7 +401,8 @@ export function InboxView({
   }, []);
 
   const { contextVisibility, workspaces } = snapshot;
-  const groupNames = useMemo(() => groupNamer({ contextVisibility, workspaces }), [contextVisibility, workspaces]);
+  const groupScope = useMemo(() => ({ contextVisibility, workspaces }), [contextVisibility, workspaces]);
+  const groupNames = useMemo(() => groupNamer(groupScope), [groupScope]);
   // An alert is about what every group runs on, so it names none.
   const groupLabel = (card: InboxCard) =>
     ((workspaceFilter === 'all' || !inGroup(card, workspaceFilter)) && !isHostAlert(card) ? groupNames(card) : null);
@@ -438,6 +445,17 @@ export function InboxView({
     });
   }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, groupNames]);
 
+  /** The same filters, for what was written on cards that closed. One that is gone goes by the group it was saved under. */
+  const showsUnsent = (card: InboxCard | undefined, { title, text, group }: NotSentCard) => {
+    const q = queueQuery.trim().toLowerCase();
+    if (!card && hasHiddenGroups(groupScope)) return false;
+    const resolved = card ? { group: groupOf(card), hidden: false } : resolveUnsentGroup(group, groupScope);
+    if (resolved.hidden) return false;
+    if (workspaceFilter !== 'all' && resolved.group !== workspaceFilter) return false;
+    if (threadFilter && (!card || card.threadId !== threadFilter.threadId)) return false;
+    return !q || `${title} ${text}`.toLowerCase().includes(q) || Boolean(card && cardText(card, trackerById).includes(q));
+  };
+
   const openSections = useMemo(
     () => (statusTab === 'open'
       ? groupOpenCards(filteredCards.map(asPlaced), queueNowMs).map((section) => ({ ...section, cards: section.cards.map(asItIs) })) : null),
@@ -476,6 +494,7 @@ export function InboxView({
     await moveCards(ticked, to, {
       show: onSnapshot,
       snoozedUntil,
+      also: to === 'done' || to === 'hidden' ? leftBehind(ticked) : undefined,
       // What could not be moved stays ticked for another try.
       onMoved: (ids) => {
         setSelectedIds((now) => new Set([...now].filter((id) => !ids.includes(id))));
@@ -511,27 +530,55 @@ export function InboxView({
   useEffect(() => {
     lastShown.workspace = workspaceFilter;
   }, [workspaceFilter]);
-  // A card on the screen whose thread went to another group has left the list. It stays open until the person goes on.
-  const openRef = useRef<{ id: string; list: string } | null>(null);
-  const movedCard = cardShown && chosenCard && openRef.current?.id === chosenCard.id && openRef.current.list === placeKey &&
-    tabOf(chosenCard) === statusTab && !inGroup(chosenCard, workspaceFilter) ? chosenCard : null;
+  /** The card on the screen, how it came there, and whether it stays there although it is closed. */
+  const openRef = useRef<{ id: string; list: string; came: CameAs | null; stays: boolean } | null>(null);
+  const before = openRef.current?.list === placeKey ? openRef.current : null;
+  const here = cardShown && chosenCard && before?.id === chosenCard.id ? chosenCard : null;
+  // One whose thread went to another group has left the list. It stays open until the person goes on.
+  const movedCard = here && tabOf(here) === statusTab && !inGroup(here, workspaceFilter) ? here : null;
+  // So does one that closed under the person's hands. What they wrote is on it, unless it goes along to the next ask.
+  const speaks = useAwaitsWords(here?.id ?? '');
+  const staysClosed = (card: InboxCard, stayed: boolean) => {
+    const theirs = isPutAway(card);
+    if (!theirs && (speaks || hasEditedDraft(card))) return true;
+    return !nextAskOf(card, snapshot.cards) && (stayed || (!theirs && unsentOn(card.id) !== null));
+  };
+  const closedCard = here && before && statusTab === 'open' && here.status !== 'open' && staysClosed(here, before.stays) ? here : null;
   const activeCard = missingJumpCardId
     ? null
-    : movedCard ?? openCardFor({
+    : movedCard ?? closedCard ?? openCardFor({
         listed: filteredCards,
         tab: statusScopedCards,
         chosenId: backInGroup ? null : (chosenCard?.id ?? reloadedCardId),
         place: listPlaces.get(placeKey),
         // The agent's report on a failed run takes the place of the card the run had before it.
-        replacementFor: (gone, place) =>
-          linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids)),
+        replacementFor: (gone, place) => {
+          const now = snapshot.cards.find(({ id }) => id === gone.id);
+          const next = now ? nextAskOf(now, snapshot.cards) : null;
+          return (next && filteredCards.find(({ id }) => id === next.id)) ??
+            linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids));
+        },
       });
+  /** Set when nobody opened this card: the one before it closed, and not by the person's own doing. */
+  const came = ((): CameAs | null => {
+    if (!before || !activeCard) return null;
+    if (before.id === activeCard.id) return before.came;
+    if (jumpRequest || selectedCardId !== before.id) return null;
+    if (chosenCard && nextAskOf(chosenCard, snapshot.cards) === activeCard) return 'along';
+    return chosenCard && (isPutAway(chosenCard) || endedHere(chosenCard)) ? null : 'instead';
+  })();
 
   useEffect(() => {
-    openRef.current = activeCard && { id: activeCard.id, list: placeKey };
-    // Where the one that moved stood says which card comes after it.
-    if (activeCard && !movedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
-  }, [placeKey, statusScopedCards, activeCard, movedCard]);
+    openRef.current = activeCard && { id: activeCard.id, list: placeKey, came, stays: activeCard === closedCard };
+    // Where the one that has left the list stood says which card comes after it.
+    if (activeCard && !movedCard && !closedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
+  }, [placeKey, statusScopedCards, activeCard, movedCard, closedCard, came]);
+
+  const went = useFollowAsks(snapshot.cards, Date.parse(snapshot.syncedAt) || nowMs, groupScope);
+  useLayoutEffect(() => {
+    // The words went along to the next ask, and the caret goes with them.
+    if (came === 'along') goOnTyping(cardRef.current?.querySelector<HTMLTextAreaElement>('[data-prompt-composer] textarea'), true);
+  }, [came, activeCard?.id, went]);
 
   const handledJumpNonceRef = useRef<number | null>(null);
   useEffect(() => {
@@ -699,6 +746,22 @@ export function InboxView({
           onSelectCard(id);
           setMobileDetailOpen(true);
         }}
+        above={statusTab === 'open' && !selectMode && (
+          <NotSent
+            cards={snapshot.cards}
+            scope={groupScope}
+            openCardId={isLargeViewport || !touch ? (activeCard?.id ?? null) : null}
+            shows={showsUnsent}
+            covered={cardShown && !isLargeViewport}
+            onOpen={(id) => {
+              setMissingJumpCardId(null);
+              // It opens in this list, where it stands.
+              openRef.current = { id, list: placeKey, came: null, stays: true };
+              onSelectCard(id);
+              setMobileDetailOpen(true);
+            }}
+          />
+        )}
       />
 
       <section
@@ -779,6 +842,7 @@ export function InboxView({
                 onOpenHealth={onOpenHealth}
                 onBusyChange={setDetailBusy}
                 onBack={() => setMobileDetailOpen(false)}
+                came={came}
                 providerCatalog={providerCatalog}
                 onRefreshCatalog={onRefreshCatalog}
                 connectorNudges={connectorNudges}

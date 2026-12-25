@@ -1,9 +1,11 @@
 import { expect, it } from 'vitest';
-import { closedReason, doneLabel, howClosed } from '@/lib/closed-reason';
+import { closedReason, doneLabel, endedHere, howClosed } from '@/lib/closed-reason';
 
 it('says of a card that a later message of the agent settled what the agent wrote, and that nobody did it here', () => {
   const note = 'agent_wrote: The **branch** is merged.';
-  expect([doneLabel(note), closedReason(note)]).toEqual(['Closed', 'the agent wrote “The branch is merged.”']);
+  expect([doneLabel(note), closedReason(note), endedHere({ resolutionNote: note })]).toEqual([
+    'Closed', 'the agent wrote “The branch is merged.”', false,
+  ]);
   expect(howClosed({ status: 'done', resolutionNote: note })).toBe('The agent wrote “The branch is merged.”');
 });
 
@@ -12,5 +14,7 @@ it('says so of one that never asked for anything', () => {
 });
 
 it('leaves what the person answered in their words', () => {
-  expect([doneLabel('Take the green one.'), closedReason('Take the green one.')]).toEqual(['Done', 'Take the green one.']);
+  expect([doneLabel('Take the green one.'), closedReason('Take the green one.'), endedHere({ resolutionNote: 'Take the green one.' })]).toEqual([
+    'Done', 'Take the green one.', true,
+  ]);
 });
