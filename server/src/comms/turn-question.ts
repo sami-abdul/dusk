@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
 import { clipLine, commsDisplayName, hasQuestionMark, normalizeChannelGroup, readCommsRow } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
-import { askingParts, countsAsUserAnswer, ownWords, teamBesides, teamOrMachine, withdrawalScope } from '../collectors/comms.js';
+import { askingParts, countsAsUserAnswer, isBridgeStubText, isClosingAcknowledgment, ownWords, teamBesides, teamOrMachine, withdrawalScope } from '../collectors/comms.js';
 import { personClock, personOffsetMs, personToday } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../services/automation-llm.js';
 import type { CommsItem, CommsWaitReason } from '../types.js';
@@ -11,7 +11,7 @@ import { dealtWithUpTo, hasOwnReaction, hasUnreadVoiceNote, isVoiceNoteText, las
 import { dayWords, longNumbersIn, NO_NAME_RE, NUMBER_RE, sendable } from './summaries.js';
 
 /** Bumped when the question shape or rules change so older cached readings are re-read. */
-export const TURN_QUESTION_VERSION = 3;
+export const TURN_QUESTION_VERSION = 4;
 
 export const MAX_CHATS_PER_QUESTION = 12;
 export const MAX_QUESTION_CHARS = 60_000;
@@ -28,6 +28,7 @@ export type TurnWriter = 'you' | 'them' | 'team';
 export interface TurnInputMessage extends FirstLookMessage {
   itemId?: string;
   earlierMessagesOmitted?: boolean;
+  earlierOpenBeforeClip?: boolean;
 }
 
 /** One chat ready to be packed into a batch question. */
@@ -463,20 +464,37 @@ export function prepareTurnChat(
   );
   const selectedSet = new Set<TurnInputMessage>(selected);
   const omittedOpenMessage = origOpenAll.some((m) => !selectedSet.has(m));
-  const openBeforeDealt =
-    origDealtAt >= 0 &&
+  const isWaMac = isWhatsAppMacConversation(chat.conversationKey);
+  const isSettlingExternalOp = (m: TurnInputMessage): boolean => {
+    if (!m.isOperator || m.external === false) return false;
+    if (!countsAsUserAnswer(m)) return false;
+    const trimmed = m.text.trim();
+    if (!trimmed) return false;
+    if (!isWaMac && isBridgeStubText(trimmed)) return false;
+    if (isClosingAcknowledgment(trimmed, [...chat.operatorNames])) return false;
+    return true;
+  };
+  const lastSettlingOpAt = chat.messages.findLastIndex(isSettlingExternalOp);
+  const allKeptInternal = chat.messages.every((m) => m.external === false);
+  const hasEarlierOpenBeforeClip = chat.messages.some((m) => m.earlierOpenBeforeClip === true);
+  const openBeforeSettlingOp =
+    lastSettlingOpAt >= 0 &&
     chat.messages.some(
       (m, idx) =>
-        idx < origDealtAt &&
+        idx < lastSettlingOpAt &&
         !m.isOperator &&
         !hasOwnReaction(m) &&
         Boolean(m.id) &&
         firstLookOpenSet.has(m.id)
     );
   const earlierOmitted = chat.messages.some(
-    (m, idx) => m.earlierMessagesOmitted === true && (origDealtAt < idx || openBeforeDealt)
+    (m, idx) =>
+      m.earlierMessagesOmitted === true &&
+      (allKeptInternal ||
+        hasEarlierOpenBeforeClip ||
+        lastSettlingOpAt <= idx ||
+        openBeforeSettlingOp)
   );
-  const isWaMac = isWhatsAppMacConversation(chat.conversationKey);
   const unansweredFrom = chat.messages.findLastIndex(countsAsUserAnswer) + 1;
   const waMacUnreadMedia =
     isWaMac &&

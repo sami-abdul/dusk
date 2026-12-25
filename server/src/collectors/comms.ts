@@ -593,7 +593,7 @@ function archiveBackfill(file: string, text: string): boolean {
 const BRIDGE_STUB_RE =
   /^\[(?:WhatsApp message type \d+, not shown by the bridge|one-time code omitted|(?:image|photo|picture|video|audio|voice(?: note)?|sticker|document|file|media|attachment|contact|location)(?:\s+omitted)?)\]$|^<Media omitted>$/i;
 
-function isBridgeStubText(text: string): boolean {
+export function isBridgeStubText(text: string): boolean {
   return BRIDGE_STUB_RE.test(text.trim());
 }
 
@@ -1389,7 +1389,7 @@ export function classifyCommsAttention(input: CommsAttentionInput): CommsAttenti
   return { direction, state, waitReason };
 }
 
-type Verdict = CommsAttention & { pending?: PendingAsk[] };
+type Verdict = CommsAttention & { pending?: PendingAsk[]; open?: number[] };
 
 /** What the words say, and then what the operator's own emoji answer of it. */
 function classifyConversation(input: CommsAttentionInput): Verdict {
@@ -1397,15 +1397,26 @@ function classifyConversation(input: CommsAttentionInput): Verdict {
   const { messages } = input.parsed;
   const lastReacted = lastOwnReactionIndex(messages);
   // An emoji closes only what is open without it. It never opens a conversation again.
-  if (verdict.state !== 'needs_reply' || lastReacted < 0) return verdict;
+  if (verdict.state !== 'needs_reply' || lastReacted < 0) return { ...verdict, open };
   const isAnswered = answeredByOwnReaction(messages);
-  const waits = { ...verdict, pending: verdict.pending?.filter(({ messageIndex }) => !isAnswered(messageIndex)) };
-  if (open.some((index) => !isAnswered(index))) return waits;
+  const remainingOpen = open.filter((index) => !isAnswered(index));
+  const waits: Verdict = {
+    ...verdict,
+    pending: verdict.pending?.filter(({ messageIndex }) => !isAnswered(messageIndex)),
+    open: remainingOpen,
+  };
+  if (remainingOpen.length > 0) return waits;
   // What came after the emoji has the last word, such as a question of the operator.
   const later = messages.slice(lastReacted + 1);
   if (later.length === 0) return { direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' };
-  const { direction, state, waitReason } = classifyByWords({ ...input, parsed: { ...input.parsed, messages: later } });
-  return state === 'needs_reply' ? waits : { direction, state, waitReason };
+  const laterVerdict = classifyByWords({ ...input, parsed: { ...input.parsed, messages: later } });
+  const { direction, state, waitReason } = laterVerdict;
+  if (state !== 'needs_reply') return { direction, state, waitReason };
+  return {
+    ...waits,
+    pending: laterVerdict.pending?.map((ask) => ({ ...ask, messageIndex: ask.messageIndex + lastReacted + 1 })),
+    open: (laterVerdict.open ?? []).map((idx) => idx + lastReacted + 1),
+  };
 }
 
 /** The verdict without a look at reactions. `open` holds the indexes of the messages for which it waits. */
@@ -1531,7 +1542,11 @@ function classifyByWords(input: CommsAttentionInput): Verdict & { open?: number[
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
   }
 
-  const open = [...pending.map(({ messageIndex }) => messageIndex), ...statements];
+  const open = [
+    ...pending.map(({ messageIndex }) => messageIndex),
+    ...statements,
+    ...(unansweredMissiveExternal && lastExternalIndex >= 0 ? [lastExternalIndex] : []),
+  ];
   return {
     direction: 'inbound', state: 'needs_reply', waitReason: null, pending,
     // A teammate's statement is on neither list, and the conversation waits all the same.
@@ -2612,12 +2627,21 @@ export interface VaultCommsResult {
 
 const MAX_RECENT_NON_WAITING = 500;
 const MAX_STORED_MESSAGES = 40;
-type StoredMessage = CommsMessage & { earlierMessagesOmitted?: true };
+type StoredMessage = CommsMessage & {
+  earlierMessagesOmitted?: true;
+  earlierOpenBeforeClip?: true;
+};
 /** WhatsApp logs are one file per day; Email threads are one file per message. */
 const MAX_WHATSAPP_MERGE_FILES = 24;
 const MAX_EMAIL_MERGE_FILES = 60;
 
-function conversationPreview(messages: CommsMessage[], latest: string, pending: PendingAsk[] = []) {
+function conversationPreview(
+  messages: CommsMessage[],
+  latest: string,
+  pending: PendingAsk[] = [],
+  openIndices: readonly number[] = [],
+  operatorNames: string[] = []
+) {
   if (messages.length <= MAX_STORED_MESSAGES) return { messages, preview: latest };
 
   // Keep each unanswered source turn once. Moving the cutoff can displace
@@ -2632,7 +2656,28 @@ function conversationPreview(messages: CommsMessage[], latest: string, pending: 
     start++;
   }
   const stored: StoredMessage[] = [...earlier, ...messages.slice(start)];
-  stored[0] = { ...stored[0], earlierMessagesOmitted: true };
+  const lastExternalOpIndex = messages.findLastIndex(
+    (m) =>
+      m.isOperator &&
+      m.external !== false &&
+      !isBridgeStubText(m.text) &&
+      m.text.trim().length > 0 &&
+      !isClosingAcknowledgment(m.text.trim(), operatorNames)
+  );
+  const clippedExternalWithoutKeptExternal =
+    messages.slice(0, start).some((m) => m.external === true) &&
+    !stored.some((m) => m.external === true);
+  const earlierOpenBeforeClip =
+    earlier.length > 0 ||
+    openIndices.some(
+      (idx) => idx >= 0 && (idx < start || (lastExternalOpIndex >= start && idx < lastExternalOpIndex))
+    ) ||
+    clippedExternalWithoutKeptExternal;
+  stored[0] = {
+    ...stored[0],
+    earlierMessagesOmitted: true,
+    ...(earlierOpenBeforeClip ? { earlierOpenBeforeClip: true } : {}),
+  };
   const preview = earlier.length
     ? pending.slice(0, MAX_STORED_MESSAGES).map((ask) => `${ask.sender}: ${ask.text}`).join(' · ').replace(/\s+/g, ' ').slice(0, 260)
     : latest;
@@ -3249,7 +3294,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           ? `${parsed.subjectOverride} · ${fm.date}`
           : `${fm.title} · ${fm.date}`,
         fullText: parsed.tailBlock,
-        ...conversationPreview(cleanMessages, latest, attention.pending),
+        ...conversationPreview(cleanMessages, latest, attention.pending, attention.open, namesOf(config)),
         sourceFile: entry.f,
         threadId: null,
         threadLink: null,
