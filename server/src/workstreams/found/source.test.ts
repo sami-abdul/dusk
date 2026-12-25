@@ -11,12 +11,12 @@ afterEach(() => setPersonTimeZone(null));
 describe('what the server knows of the work', () => {
   const studio = machine('Studio', [project('a', 'a', 'northwind/app'), project('b', 'Notes')], [thread('a', 'App', { id: 'app' }), { ...thread('b', 'Notes', { id: 'notes' }), running: true }]);
   const list = (label: string, state: string, arrived = false) => ({ environmentId: label, label, state, arrived, threads: [] });
-  interface Known { machines?: object[]; tools?: SourceSnapshot['configured']; asked?: Record<string, boolean>; rows?: SourceSnapshot['workstreams']; items?: object[]; logins?: string[]; putOff?: object[]; triage?: object[] }
+  interface Known { machines?: object[]; tools?: SourceSnapshot['configured']; asked?: Record<string, boolean>; rows?: SourceSnapshot['workstreams']; items?: object[]; logins?: string[]; putOff?: object[]; dueCards?: object[] }
   /** `asked` says of each tool that was asked whether it has answered. */
-  function from({ machines = [list('Studio', 'read', true)], tools = [], asked = {}, rows = [], items = [], logins = ['dana-at-work'], putOff = [], triage = [] }: Known = {}) {
+  function from({ machines = [list('Studio', 'read', true)], tools = [], asked = {}, rows = [], items = [], logins = ['dana-at-work'], putOff = [], dueCards = [] }: Known = {}) {
     return workSource({
       config: { workspaces: STARTING_WORKSPACES, operatorNames: ['Dana Reyes', '@danareyes', 'me'], excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig,
-      store: { listTrackerItems: () => items as never, listTriageCards: () => triage as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
+      store: { listTrackerItems: () => items as never, listDueCards: (status) => dueCards.filter((one) => (one as { status: string }).status === status) as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
       tools: {
         held: () => ({ configured: tools, unavailable: [], workstreams: rows, syncedAt: null }), logins: () => logins,
         asked: () => new Map(Object.entries(asked).map(([tool, hasAnswered]) => [tool, { account: `${tool}:1`, hasAnswered }])) as AskedSources,
@@ -82,10 +82,10 @@ describe('what the server knows of the work', () => {
     const { card: _card, ...putOff } = ask('card-2', 'Studio:app', 'Which size?', { day: '2026-12-28', at: until, is: 'from' });
     // One that has no time waits until its agent asks anew.
     expect(from({ putOff: [{ snoozedUntil: until }, { snoozedUntil: null }] }).asksPutOff()).toEqual([putOff]);
-    const triage = [
-      { status: 'snoozed', snoozedUntil: until, metadata: { trackerItemIds: ['linear:a1', 'plane:shop:b2'] } }, { status: 'snoozed', snoozedUntil: soon, metadata: { trackerItemIds: ['linear:c3'] } },
-      { status: 'open', snoozedUntil: null, metadata: { trackerItemIds: ['linear:d4'] } }, { status: 'snoozed', snoozedUntil: soon, metadata: {} },
+    const dueCards = [
+      { status: 'snoozed', snoozedUntil: until, taskIds: ['linear:a1', 'plane:shop:b2'] }, { status: 'snoozed', snoozedUntil: soon, taskIds: ['linear:c3'] },
+      { status: 'open', snoozedUntil: null, taskIds: ['linear:d4'] }, { status: 'snoozed', snoozedUntil: soon, taskIds: [] },
     ];
-    expect([...from({ triage }).tasksPutOff()]).toEqual([['linear:a1', Date.parse(until)], ['plane:b2', Date.parse(until)], ['linear:c3', Date.parse(soon)]]);
+    expect([...from({ dueCards }).tasksPutOff()]).toEqual([['linear:a1', Date.parse(until)], ['plane:b2', Date.parse(until)], ['linear:c3', Date.parse(soon)]]);
   });
 });

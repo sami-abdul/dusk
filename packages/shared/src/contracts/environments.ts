@@ -193,6 +193,8 @@ export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route'
   thisDevice: boolean;
   /** It has had no connection for a minute or more and none is on its way, so this is more than a short break. */
   silent: boolean;
+  /** With `history`: T3 there ended the connection, and does not let this app in again before the person connects it. */
+  refused?: true;
   /** When it last answered, for a machine that does not answer now. */
   lastSuccessAt: string | null;
 }
@@ -346,6 +348,10 @@ export interface SetupMapMachine {
   routes: SetupMapRoute[];
   /** The paired machine whose T3 links to this one, when this device's own T3 does not. */
   via?: string;
+  /** The person disconnected this device in Connections, so only their press connects it again. */
+  disconnected?: boolean;
+  /** This device's T3 has just started and has not answered or set up its command yet. */
+  opening?: boolean;
 }
 
 /** `GET /api/environments/setup-map`. */

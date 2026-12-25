@@ -1,5 +1,7 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { ArrowUpRight } from 'lucide-react';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { safeHttpUrl } from '@/lib/api';
 import { whenCut } from '@/lib/cut-text';
 import type { FoundWorkstreamDetail } from '@/lib/types';
@@ -15,7 +17,7 @@ const MOST_BONES = 8;
 
 export interface WorkPullsProps {
   /** The ID of the workstream. */
-  workstream: string;
+  workstream?: string;
   detail: FoundWorkstreamDetail | undefined;
   /** How many there will be. */
   count: number;
@@ -57,12 +59,13 @@ export function WorkPulls({ workstream, detail, count, failed, onRetry, nowMs, b
           const people = reviewersOf(pull, detail.waits);
           const task = taskOf(pull.url);
           const wait = turn === 'others' ? detail.waits.find(({ kind, on, url }) => kind === 'review' && on !== 'you' && url === pull.url) : undefined;
+          const title = plainWords(pull.title);
           return (
             <li key={pull.url} className="work-pull" data-work-pull={pull.number} data-turn={turn}>
               <span className="work-line-mark"><PullMark turn={turn} name={people[0]} beside={beside} /></span>
               <div>
                 <div className="work-pull-top">
-                  {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(pull.title)}>{pull.title}</a> : <span className="work-line-name" {...whenCut(pull.title)}>{pull.title}</span>}
+                  {href ? <a className="work-line-name" href={href} {...tab} {...whenCut(title)}><InlineMarkdown plainLinks text={pull.title} /></a> : <span className="work-line-name" {...whenCut(title)}><InlineMarkdown plainLinks text={pull.title} /></span>}
                   <span className="work-line-out">
                     {repositories.length > 1 && <span className="work-pull-of">{called(pull.repository)}</span>}
                     #{pull.number}
@@ -73,7 +76,7 @@ export function WorkPulls({ workstream, detail, count, failed, onRetry, nowMs, b
                   <b data-bad={turn === 'stuck' ? '' : undefined}>{`${pullWords(pull, detail.waits, nowMs)}${task ? '.' : ''}`}</b>
                   {task && <> <span>For {task.issueKey}</span></>}
                 </p>
-                {wait && onOpenConversation && <RemindButton workstream={workstream} wait={wait} onOpen={onOpenConversation} small className="work-line-act" />}
+                {workstream && wait && onOpenConversation && <RemindButton workstream={workstream} wait={wait} onOpen={onOpenConversation} small className="work-line-act" />}
               </div>
             </li>
           );

@@ -28,8 +28,14 @@ const DATABASE = [
   '| Compare the totals | 3m 12s | Passed |',
   '',
   'NEEDS YOU',
-  'Needs operator: three decisions, listed on the card.',
-  'Default: I wait for your answer.',
+  'Needs operator:',
+  '1. Move the shop to the new database tonight?',
+  '2. Which words for the notice on the shop?',
+  '3. Keep the old database?',
+  'Default:',
+  '1. Start at 22:00, after the last orders',
+  '2. Show "Back at 22:30"',
+  '3. Keep it for 7 days, then ask again',
 ].join('\n');
 
 /** What waits: the thread it is from, how much it presses, what it asks, and since when. */

@@ -73,9 +73,11 @@ When the message says that the asked work is done and only offers more, a card f
 - **THEN** the card stands at the end of the list and no alert is sent
 
 ### Requirement: A Question Stays Until It Is Dealt With
-The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, and a newer question of the agent SHALL take its place, also one with closing lines. An offer SHALL NOT take the place of a question. A question that the person asks back in the Inbox SHALL NOT close it, neither SHALL what the agent replies to that, nor an answer in the Inbox to another card of the thread.
+The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, and a newer question of the agent SHALL take its place, also one with closing lines under any word but `DONE`. An offer SHALL NOT take the place of a question. A question that the person asks back in the Inbox SHALL NOT close it, neither SHALL what the agent replies to that, nor an answer in the Inbox to another card of the thread.
 
-Neither `RUNNING` nor a `FAILED` that needs nothing from the person SHALL close it. A `DONE` SHALL close it only when the agent wrote both in one run with no message in between, as with a question that has closing lines. A `DONE` from before the machine was connected for the first time, or from before the first start with this rule, SHALL close what was asked before it.
+Neither `RUNNING` nor a `FAILED` that needs nothing from the person SHALL close it. A `DONE` SHALL close it only when the agent wrote both in one run with no message in between, as with a question that has closing lines, whether that `DONE` asks for something itself or not. A `DONE` from before the machine was connected for the first time, or from before the first start with this rule, SHALL close what was asked before it.
+
+When closing lines under `RUNNING` or `DONE` take its place and ask the same, its card SHALL go on with them, with its snooze and without another alert.
 
 What an agent, the system or a schedule puts into the thread SHALL NOT count as a message of the person, also when T3 names the person who made the schedule as its author.
 
@@ -115,6 +117,18 @@ What an agent, the system or a schedule puts into the thread SHALL NOT count as 
 - **WHEN** the agent goes on by itself and ends a message with `NEEDS YOU` and a question
 - **THEN** that question has the card
 
+#### Scenario: The agent goes on and asks the same
+- **WHEN** the agent goes on by itself and ends a message with `RUNNING` and the question once more
+- **THEN** the same card shows it in the newer words, stays snoozed if it was, and nothing alerts
+
+#### Scenario: The agent goes on and asks something else
+- **WHEN** the agent goes on by itself and ends a message with `RUNNING` and another question
+- **THEN** that question has a card, and the one in plain words closes
+
+#### Scenario: A schedule is done and has a wish
+- **WHEN** a schedule starts a run in that thread, and the agent ends it with `DONE` and asks for something else
+- **THEN** both have a card
+
 #### Scenario: Opened again
 - **WHEN** the person puts the card away and then opens it again, and the agent asks something else
 - **THEN** both cards are open, until the person answers them
@@ -151,7 +165,7 @@ A message SHALL count whole only when it ended a run that got through. When the 
 - **THEN** the question has a card
 
 ### Requirement: One Card for One Stop
-A question in plain words SHALL have no card while another card of its thread stands in front of it: that of something T3 itself asks, of closing lines, or of the run that asked it and then failed, whose card says both. Once that other card is closed, or the person has put it away, the question SHALL have its card, also when T3 no longer sends its message. A card that was there before SHALL come back as it was, without a second alert. In the same way, closing lines and a failed run SHALL wait behind what T3 itself asks, and SHALL have their card when the person puts that one away.
+A question in plain words SHALL have no card while another card of its thread stands in front of it: that of something T3 itself asks, of closing lines that the agent stopped with, or of the run that asked it and then failed, whose card says both. What the agent asks under `RUNNING` or `DONE` SHALL NOT stand in front of it. Once that other card is closed, or the person has put it away, the question SHALL have its card, also when T3 no longer sends its message. A card that was there before SHALL come back as it was, without a second alert. In the same way, closing lines and a failed run SHALL wait behind what T3 itself asks, and SHALL have their card when the person puts that one away.
 
 An answer in the Inbox to closing lines or to a failed run is a message of the person, so it SHALL count for the question behind that card too, and the question SHALL NOT come up while the answer is on its way to T3. An approval says nothing to a question. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form. When the person gives that answer in the Inbox, the form SHALL count as in front until T3 says that it has it, and neither a question nor closing lines SHALL come up in between.
 
@@ -172,6 +186,10 @@ A run that fails after the question is a stop of its own, also when only its clo
 #### Scenario: The run that asked failed
 - **WHEN** a run fails right after its agent asked something, and the person puts the card of the failed run away
 - **THEN** the question has a card at once
+
+#### Scenario: The agent asked something before without stopping for it
+- **WHEN** an agent asked something under `RUNNING` and later stops with a question in plain words
+- **THEN** both have a card, and "Yes, please." typed in T3 answers the question that it stopped for
 
 #### Scenario: Closing lines behind an approval
 - **WHEN** T3 waits for an approval in a thread with closing lines that nobody has answered, and the person puts the card of the approval away

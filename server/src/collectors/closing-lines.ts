@@ -138,7 +138,7 @@ const words = (list: string) => `(?:${list.trim().split(/\s*\|\s*/).map((word) =
 
 const NOW = 'right now|for now|now|yet|at the moment|at present|at this point|at this stage|at this time|for the moment|for the time being|currently';
 /** The next words of "needs your approval". "Nothing needs your approval but the price" goes on with something else. */
-const OF_YOURS = `(?: (?!${words('except|but|besides|only|save|beyond|than|or|and|until|till|unless|if|while|when|once|before|after|as|because|since|for|from|on|in|at|to|with|about')}\\b)[\\w-]+){1,3}`;
+const OF_YOURS = `(?: (?!${words('except|excluding|barring|but|besides|outside|only|save|beyond|than|until|till|unless|if|while|when|once|before|after|as|because|since|for|from|on|in|at|to|with|about')}\\b)[\\w-]+){1,3}`;
 /** "none", and what agents write for it: "nothing right now", "no action needed", "none until the import has ended". */
 const NOTHING = new RegExp(
   `^(?:none|nil|nobody|no\\s+one|n\\s*/\\s*a|not\\s+${words(`applicable|needed|required|necessary|${NOW}`)}|all\\s+${words('good|set|clear|done|fine')}` +
@@ -230,8 +230,12 @@ export function asksNothingNew(text: string): boolean {
   return /^nothing\s+(?:new|beyond|for\s+this)\b/i.test(plain) && !/[?\uff1f]/.test(plain);
 }
 
-/** A link, "#12", or behind a colon a path to a file or from the root, and any behind "Branch:". "Landing page: yes/no" is a choice. */
-const POINTER = /https?:\/\/\S+|#\d+\b|(?<=\bbranch:\s*`?)[\w.-]+\/[\w./-]+|(?<=:\s*`?)(?=[~/]|[\w./-]*\.\w)[\w.~-]*\/[\w./-]+/gi;
+/**
+ * A link, "#12", or behind a colon a path to a file or from the root, and any behind "Branch:". "Landing page: yes/no" and
+ * "New version: 1.2/1.3" are a choice.
+ */
+const POINTER = new RegExp('https?:\\/\\/\\S+|#\\d+\\b|(?<=\\bbranch:\\s*`?)[\\w.-]+\\/[\\w./-]+' +
+  '|(?<=:\\s*`?)(?!v?\\d+(?:\\.\\d+)+(?:\\/v?\\d+(?:\\.\\d+)+)+(?![\\w/-]|\\.\\w))(?=[~/]|[\\w./-]*\\.\\w)[\\w.~-]*\\/[\\w./-]+', 'gi');
 /** With any other word a line says more than where the work is: "Approve https://…", "PR #7: merge on green". */
 const PLACE_WORDS = new RegExp(`\\b${words('pr|prs|pull requests?|merge requests?|issues?|ticket|commits?|branch|links?|url|page|landing page|start page|site|website|' +
   'preview|repo|repository|files|folder|report|notes|docs?|document|screenshots?|pictures?|video|build|version|the|new|live|on|main|checks|tests|ci|green|passed|' +
@@ -502,6 +506,17 @@ function assignDefaults(entries: Entry[], given: Entry[]): (string | null)[] {
   return entries.map(() => all);
 }
 
+/**
+ * The same with an order above the points in front. An agent counts its defaults by the points, so the order has none, unless there
+ * is one for it as well or one stands for all of them.
+ */
+function withOrder(order: Entry[], entries: Entry[], given: Entry[]): (string | null)[] {
+  if (order.length && given.length === entries.length + 1) return assignDefaults([...order, ...entries], given);
+  const each = assignDefaults(entries, given);
+  const isForAll = each.every((one) => one === asOneText(given)) && !(given.length === entries.length && given[0].number !== null);
+  return [...order.map(() => (isForAll ? each[0] : null)), ...each];
+}
+
 interface Points extends Omit<ClosingPair, 'defaults' | 'rest'> {
   /** The rows below its last default that belong to none of its questions. */
   rest: ClosingRow[];
@@ -580,11 +595,13 @@ function readList(line: string, below: ClosingRow[]): Points {
     };
   }
   // Among points that ask, an order above them is an ask of its own. Numbers below it would count without it.
-  if (each && /[.!]$/.test(lead) && mayAsk(lead) && !isHeading && entries.every((entry) => entry.number === null)) {
-    entries.unshift({ number: null, words: lead, more: [], beside: [], own: null });
+  const order: Entry[] = each && /[.!]$/.test(lead) && mayAsk(lead) && !isHeading && entries.every((entry) => entry.number === null)
+    ? [{ number: null, words: lead, more: [], beside: [], own: null }] : [];
+  const defaultOf = withOrder(order, entries, given);
+  if (order.length) {
+    entries.unshift(...order);
     lead = '';
   }
-  const defaultOf = assignDefaults(entries, given);
   // One that goes only to points with a default of their own stands below the first of them.
   const taken = new Set(entries.flatMap((entry, i) => (entry.own === null ? [defaultOf[i]] : [])));
   const spare = entries.map((_, i) => (defaultOf[i] && !taken.has(defaultOf[i]) && defaultOf.indexOf(defaultOf[i]) === i ? [`Default: ${defaultOf[i]}`] : []));

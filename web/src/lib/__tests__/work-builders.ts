@@ -27,7 +27,7 @@ export const place = (id: string, name: string, more: Partial<WorkPlace> = {}): 
 /** What a workstream or a group needs the person for next. */
 export const need = (what: string, more: Partial<WorkstreamNeed> = {}): WorkstreamNeed => ({ what, now: false, day: null, at: null, is: 'by', card: null, about: null, url: null, ...more });
 const told = (standing: WorkstreamStanding): Pick<FoundWorkstream, 'standing' | 'apart' | 'nextNeeded' | 'thenNeeded'> =>
-  (standing === 'needs_you' ? { standing, apart: 'moving', nextNeeded: need('Answer it', { now: true }), thenNeeded: null } : { standing, apart: standing, nextNeeded: null, thenNeeded: null });
+  (standing === 'needs_you' ? { standing, apart: 'moving', nextNeeded: need('Answer it', { now: true }), thenNeeded: [] } : { standing, apart: standing, nextNeeded: null, thenNeeded: [] });
 /** The same one, once it stands like that. */
 export const stands = (one: FoundWorkstream, standing: WorkstreamStanding): FoundWorkstream => ({ ...one, ...told(standing) });
 /** One that needs the person needs them now, unless `nextNeeded` says something else. */
@@ -38,7 +38,7 @@ export const row = (id: string, groupId: string, { standing = 'moving', ...more 
 export const detailOf = (of: FoundWorkstream, more: Partial<FoundWorkstreamDetail> = {}): FoundWorkstreamDetail => ({
   ...of, finished: [], finishedBefore: [], waits: [], tasks: [], pullRequests: [], modules: [], builds: [], older: null, ...more,
 });
-export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, askCards: [], nextNeeded: null, thenNeeded: null, ...more });
+export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, askCards: [], nextNeeded: null, thenNeeded: [], ...more });
 export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more: Partial<WorkstreamsAnswer> = {}): WorkstreamsAnswer => ({
   groups, workstreams, dismissed: [], unsorted: 0,
   finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), unread: false, missing: [] },
@@ -54,6 +54,7 @@ export const matter = (about: string, title: string, more: Partial<WorkMatter> =
 export const message = (id: string, about: string, text: string, more: Partial<WorkMessage> = {}): WorkMessage => ({
   id, about, channel: 'Slack', direction: 'in', person: 'Theo', text, at: ago(3), conversation: 'talk-theo', url: null, link: 'certain', why: 'Names #214 in northwind/shop-web', ...more,
 });
+
 /** Something that an agent finished for the person. */
 export const piece = (id: string, what: string, more: Partial<FinishedWork> = {}): FinishedWork => ({
   id, threadId: `thread-${id}`, thread: `Thread ${id}`, link: `t3-thread://v2/local/thread-${id}`, machine: 'Studio', what, look: null, url: null, at: ago(1), by: 'plan', ...more,

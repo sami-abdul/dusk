@@ -53,12 +53,16 @@ describe('how a workstream stands', () => {
     expect(said).toMatchObject({ apart: 'moving', nextNeeded: { what: 'Pay the printer', day: '2026-12-20' }, next: { text: 'Pay the printer', url: 'https://example.com/NW-2' } });
     expect(said.waits.map(({ kind, on, text }) => [kind, on, text])).toEqual([['late', 'you', 'Pay the printer'], ['review', 'you', 'Correct the footer'], ['due', 'you', 'Send the contract']]);
     // What is overdue hides nothing that is still ahead.
-    expect(said.thenNeeded).toMatchObject({ what: 'Which of the two colours do you want?', now: true, card: 'card-1' });
+    expect(said.thenNeeded).toMatchObject([{ what: 'Which of the two colours do you want?', now: true, card: 'card-1' }, { what: 'Send the contract', day: today }, { what: 'Review “Correct the footer”' }]);
   });
 
   it('names what an agent asks as the next step, and a task by its words', () => {
     expect(stand([], { asks: [colour] })).toMatchObject({ standing: 'needs_you', status: 'One question waits for you.', next: { text: 'Answer: Which of the two colours do you want?', url: null } });
     expect(stand([['NW-1', 'Rename `cart` to **basket**', { by: 'Dana Reyes' }]]).next!.text).toBe('Rename cart to basket');
+    const taskNext = (title: string) => stand([['NW-1', title, { by: 'Dana Reyes' }]]).next!.text;
+    expect(taskNext('Delete `*.log`, `tmp/*` and **`**/old`**?')).toBe('Delete *.log, tmp/* and **/old?');
+    expect(taskNext('Approve ~~old~~ **the new pri…')).toBe('Approve old the new pri…');
+    expect(taskNext('Keep `**bold**` as written')).toBe('Keep **bold** as written');
   });
 
   const omars = (title: string, more: Issues[number][2] = {}): Issues[number] => ['NW-1', title, { by: 'Omar Haddad', moved: 4, ...more }];
@@ -123,14 +127,40 @@ describe('how a workstream stands', () => {
     });
   });
 
-  it('names behind the first one what is not overdue, and nothing when all of it is', () => {
+  it('names behind the first one the next few that are not overdue, and nothing when all of it is', () => {
     const [printer, sign, bank]: Issues = [['NW-1', 'Pay the printer', { ...own, due: '2026-11-24' }], ['NW-2', 'Order the signs', { ...own, due: '2026-12-22' }], ['NW-3', 'Call the bank', { ...own, due: '2026-12-29' }]];
-    const says = (issues: Issues, asks: OpenAsk[] = []) => { const { nextNeeded, thenNeeded } = stand(issues, { asks }); return [nextNeeded?.what, thenNeeded?.what ?? null]; };
+    const says = (issues: Issues, asks: OpenAsk[] = []) => { const { nextNeeded, thenNeeded } = stand(issues, { asks }); return [nextNeeded?.what, ...thenNeeded.map(({ what }) => what)]; };
     expect(says([printer, sign, bank])).toEqual(['Pay the printer', 'Call the bank']);
-    expect(says([printer, sign])).toEqual(['Pay the printer', null]);
+    expect(says([printer, sign])).toEqual(['Pay the printer']);
     expect(says([bank], [tuesday])).toEqual(['File the grant', 'Call the bank']);
     // "Now" is said once. Where the page lives by another clock, the day behind it can come first.
     expect(says([bank], [colour, { ...colour, card: 'card-3' }])).toEqual(['Which of the two colours do you want?', 'Call the bank']);
+  });
+
+  it('names more than one of them, since an hour passes before the next look and the page can live by another clock', () => {
+    const due = (title: string, day: string): Issues[number] => [title, title, { ...own, due: day }];
+    const by = (what: string, hour: string) => ask(what, 'Studio:app', what, { day: today, at: `${today}T${hour}:00.000Z` });
+    const says = (issues: Issues, asks: OpenAsk[]) => stand(issues, { asks }).thenNeeded.map(({ what }) => what);
+    const later = new Date(NOW + 3_600_000).toISOString().slice(11, 16);
+    const latest = new Date(NOW + 3 * 3_600_000).toISOString().slice(11, 16);
+    expect(says([due('Pay the printer', '2026-12-01')], [by('Pick a day', later), by('Pick a room', latest)])).toEqual(['Pick a day', 'Pick a room']);
+    // A day that ended a moment ago is still today further west. One of that day is enough, and none of the day before
+    expect(says([due('Pay the printer', '2026-12-01'), due('Order the signs', '2026-12-22'), due('Send the invoice', '2026-12-23'), due('Call the bank', '2026-12-23'), due('File the grant', '2026-12-29')], []))
+      .toEqual(['Send the invoice', 'File the grant']);
+    // However many there are, those of one time stand there once, and the list ends somewhere
+    expect(says(Array.from({ length: 9 }, (_, at) => due(`Day ${at}`, `2027-01-0${at + 1}`)).flatMap((one) => [one, due(`${one[0]}, too`, one[2]!.due!)]), []))
+      .toEqual(['Day 1', 'Day 2', 'Day 3', 'Day 4', 'Day 5']);
+  });
+
+  it('names every question whose time is ahead, since the panel has a line for each that the person put off', () => {
+    const due = Array.from({ length: 7 }, (_, at): Issues[number] => [`NW-${at}`, `Day ${at}`, { ...own, due: `2027-01-0${at + 1}` }]);
+    const until = (what: string, day: string) => ask(what, 'Studio:app', what, { day, at: `${day}T06:00:00.000Z`, is: 'from' });
+    const says = (asks: OpenAsk[]) => stand(due, { asks }).thenNeeded.map(({ what }) => what);
+    // Two that were put off until the same hour, and one until after all of the five times
+    expect(says([until('Pick a day', '2026-12-28'), until('Pick a room', '2026-12-28'), until('Pick a song', '2027-02-01')]))
+      .toEqual(['Pick a room', 'Day 0', 'Day 1', 'Day 2', 'Day 3', 'Day 4', 'Pick a song']);
+    // What waits now stands there as its card
+    expect(says([colour, { ...colour, card: 'card-3' }])).toEqual(['Day 0', 'Day 1', 'Day 2', 'Day 3', 'Day 4']);
   });
 
   it('does not need the person for a review that has no day, and still names it', () => {

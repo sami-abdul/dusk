@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { askPlan, but, dataOf, held, Ids } from '../../__tests__/made-up-plan.js';
 import { clients, facts, machine, many, project, row, thread, workspace } from '../../__tests__/made-up-work.js';
+import { Answering } from './answer.js';
 import { gather, type WorkFacts } from './facts.js';
 import { layOver, type LastList } from './last.js';
-import { asking, type Asked } from './question.js';
+import { Owners } from './owners.js';
+import { areShared, asking, numbering, type Asked } from './question.js';
 import { sortByRules } from './rules.js';
 import { atOnce } from './slices.js';
 
@@ -21,6 +23,13 @@ const rowsOf = ({ sorted, work }: Got) => sorted.workstreams.map(({ name, thread
   ])].sort(),
 }));
 const withThis = (got: Got, thing: string) => rowsOf(got).filter(({ has }) => has.includes(thing)).map(({ has }) => has);
+/** The group that an entry of the question is in. */
+const groupOf = (ids: Ids, name: string) => ids.sent.list.find((one) => one.name === name)!.group;
+/** The list after an answer, and at the next look without one. */
+const twice = async (given: WorkFacts, say: (ids: Ids) => unknown, last: LastList | null = null) => {
+  const got = await askPlan(given, say, { last });
+  return [got, await askPlan(given, () => null, { last: got.result.last, ask: silent })];
+};
 /** The rows that hold something of two of these three: one client, the other one, and what the person makes themself. */
 const mixed = (got: Got) => rowsOf(got).filter(({ has }) => [/^fabrikam|^plane: /i, /^boiler|^linear: boiler/i, /^launch|^linear: (?:rocket|website)/i].filter((side) => has.some((one) => side.test(one))).length > 1);
 
@@ -141,6 +150,450 @@ describe('the question about two clients who call their things alike', () => {
     const [desk, shop] = ['Price list', 'Newsletter'].map((name) => list.find((one) => one.name === name)!);
     expect([desk.tied, shop.tied]).toEqual([[shop.id], [desk.id]]);
   });
+
+  it('does not add up weak ties across several places of another entry', async () => {
+    const given = facts({
+      machines: [machine('Studio', [
+        ...['c1', 'c2', 'c3'].map((id) => project(id, id, `contoso/${id}`)),
+        ...['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map((id) => project(id, id, `boiler-shop/${id}`)),
+      ], [
+        thread('c1', 'Contoso: Portal', { id: 'c-main', made: 20, issues: ['CT-1', 'CT-2', 'CT-3'] }),
+        ...['c1', 'c2', 'c3'].map((id, i) => thread(id, `Build ${id}`, { by: 'agent', moved: 1, pulls: [[`contoso/${id}`, i + 1, `CT-${i + 1} Work`]] })),
+        thread('c1', 'Link c1 to b1', { by: 'agent', moved: 1, pulls: [['boiler-shop/b1', 11, 'Ask b1']] }),
+        thread('c2', 'Link c2 to b2', { by: 'agent', moved: 1, pulls: [['boiler-shop/b2', 12, 'Ask b2']] }),
+        thread('b1', 'Boiler Shop HQ', { id: 'b-main', made: 20, issues: ['DR-1', 'DR-2', 'DR-3', 'DR-4', 'DR-5', 'DR-6'] }),
+        ...['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map((id, i) => thread(id, `Ship ${id}`, { by: 'agent', moved: 1, pulls: [[`boiler-shop/${id}`, i + 20, `DR-${i + 1} Ship`]] })),
+      ])],
+      board: [
+        row('plane:planeProjects', 'Portal', null, many(4, (letter, i) => [`CT-${i + 1}`, `Portal ${letter}`])),
+        row('linear:linearProjects', 'Boiler Shop', null, many(6, (letter, i) => [`DR-${i + 1}`, `Boiler ${letter}`])),
+      ],
+    });
+    const work = gather(given);
+    const sorted = sortByRules(given, work);
+    const contoso = sorted.workstreams.find((row) => row.places.some(({ id }) => work.places.get(id)?.name === 'contoso/c1'))!;
+    const boiler = sorted.workstreams.find((row) => row.places.some(({ id }) => work.places.get(id)?.name === 'boiler-shop/b1'))!;
+    expect(contoso.places.filter(({ id }) => work.places.get(id)?.kind === 'repository')).toHaveLength(3);
+    expect(boiler.places.filter(({ id }) => work.places.get(id)?.kind === 'repository')).toHaveLength(6);
+    const { sent } = ask(given);
+    const sentContoso = sent.list.find(({ repositories = {} }) => Object.values(repositories).includes('contoso/c1'))!;
+    const sentBoiler = sent.list.find(({ repositories = {} }) => Object.values(repositories).includes('boiler-shop/b1'))!;
+    expect([sentContoso.tied, sentBoiler.tied]).toEqual([undefined, undefined]);
+    // Answer agrees: neither b1 nor b2 joins Contoso.
+    const got = await askPlan(given, (ids) => but(ids, [{ name: 'Portal', group: sentContoso.group, has: [sentContoso.id, ids.place('boiler-shop/b1'), ids.place('boiler-shop/b2')] }]));
+    expect(withThis(got, 'contoso/c1')[0]).not.toContain('boiler-shop/b1');
+    expect(withThis(got, 'contoso/c1')[0]).not.toContain('boiler-shop/b2');
+  });
+
+  it('does not offer a third client to a two-owner entry, while still tying its own linked place', () => {
+    const given = facts({
+      machines: [machine('Studio', [
+        project('api', 'api', 'fabrikam-labs/api'),
+        project('agents', 'agents', 'boiler-shop/agents'),
+        project('shop', 'shop', 'contoso/shop'),
+      ], [
+        thread('api', 'Fabrikam: Limits', { made: 20 }),
+        thread('agents', 'Fix the queue', { by: 'agent', moved: 1, pulls: [['boiler-shop/agents', 3, 'Fix the queue']] }),
+        thread('agents', 'Ask the API for the keys', { by: 'agent', moved: 1, pulls: [['fabrikam-labs/api', 9, 'Ask for the keys']] }),
+        thread('agents', 'Sync the shop', { by: 'agent', moved: 1, pulls: [['contoso/shop', 10, 'Sync the shop']] }),
+        thread('shop', 'Contoso: Shop', { made: 20 }),
+      ])],
+    });
+    const work = gather(given);
+    const rules = sortByRules(given, work);
+    const fabrikam = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'fabrikam-labs/api'))!;
+    const boiler = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'boiler-shop/agents'))!;
+    const contoso = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'contoso/shop'))!;
+    const both = { ...fabrikam, name: 'Door locks', threads: [...fabrikam.threads, ...boiler.threads], places: [...fabrikam.places, ...boiler.places] };
+    const sorted = { ...rules, workstreams: [both, contoso] };
+    const { text } = atOnce(asking(given, work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const ids = new Ids(dataOf(text));
+    const [sentBoth, sentContoso] = ids.rows('Door locks', contoso.name).map((id) => ids.sent.list.find((one) => one.id === id)!);
+    expect(sentBoth.both).toBe(true);
+    expect(sentBoth.tied).toBeUndefined();
+    expect(sentContoso.tied).toEqual([ids.place('boiler-shop/agents')]);
+  });
+
+  it('reads a row that the person put together through was when finding ties', () => {
+    // 1) Person merged a second owner's repo into an own-account row: `was` has no Boiler Shop side, so Contoso is not offered.
+    const added = facts({
+      machines: [machine('Studio', [
+        project('home', 'home', 'danareyes/home'),
+        project('agents', 'agents', 'boiler-shop/agents'),
+        project('shop', 'shop', 'contoso/shop'),
+      ], [
+        thread('home', 'Notes', { made: 20 }),
+        thread('agents', 'Fix the queue', { by: 'agent', moved: 1, pulls: [['boiler-shop/agents', 3, 'Fix the queue']] }),
+        thread('agents', 'Sync the shop', { by: 'agent', moved: 1, pulls: [['contoso/shop', 10, 'Sync the shop']] }),
+        thread('shop', 'Contoso: Shop', { made: 20 }),
+      ])],
+    });
+    const work1 = gather(added);
+    const rules1 = sortByRules(added, work1);
+    const home = rules1.workstreams.find((one) => one.places.some(({ id }) => work1.places.get(id)?.name === 'danareyes/home'))!;
+    const boiler = rules1.workstreams.find((one) => one.places.some(({ id }) => work1.places.get(id)?.name === 'boiler-shop/agents'))!;
+    const contoso1 = rules1.workstreams.find((one) => one.places.some(({ id }) => work1.places.get(id)?.name === 'contoso/shop'))!;
+    const merged1 = { ...home, name: 'Notes', threads: [...home.threads, ...boiler.threads], places: [...home.places, ...boiler.places] };
+    const { text: text1 } = atOnce(asking(added, work1, {
+      sorted: { ...rules1, workstreams: [merged1, contoso1] },
+      settled: (one) => (one === merged1 ? { parts: true } : undefined),
+      was: (one) => (one === merged1 ? home : one), hidden: new Set(),
+    }));
+    const sent1 = dataOf(text1);
+    const [sentMerged1, sentContoso1] = ['Notes', contoso1.name].map((name) => sent1.list.find((one) => one.name === name)!);
+    expect([sentMerged1.tied, sentContoso1.tied]).toEqual([undefined, undefined]);
+
+    // 2) Person merged a quiet second owner's repo into a tied row: `was` keeps the original tie with Contoso.
+    const kept = facts({
+      machines: [machine('Studio', [
+        project('api', 'api', 'fabrikam-labs/api'),
+        project('agents', 'agents', 'boiler-shop/agents'),
+        project('shop', 'shop', 'contoso/shop'),
+      ], [
+        thread('api', 'Fabrikam: Limits', { made: 20 }),
+        thread('api', 'Bridge shop', { by: 'agent', moved: 1, pulls: [['contoso/shop', 11, 'Bridge shop']] }),
+        thread('agents', 'Fix the queue', { by: 'agent', moved: 1, pulls: [['boiler-shop/agents', 3, 'Fix the queue']] }),
+        thread('shop', 'Contoso: Shop', { made: 20 }),
+      ])],
+    });
+    const work2 = gather(kept);
+    const rules2 = sortByRules(kept, work2);
+    const fabrikam = rules2.workstreams.find((one) => one.places.some(({ id }) => work2.places.get(id)?.name === 'fabrikam-labs/api'))!;
+    const boiler2 = rules2.workstreams.find((one) => one.places.some(({ id }) => work2.places.get(id)?.name === 'boiler-shop/agents'))!;
+    const contoso2 = rules2.workstreams.find((one) => one.places.some(({ id }) => work2.places.get(id)?.name === 'contoso/shop'))!;
+    const merged2 = { ...fabrikam, name: 'Limits', threads: [...fabrikam.threads, ...boiler2.threads], places: [...fabrikam.places, ...boiler2.places] };
+    const { text: text2 } = atOnce(asking(kept, work2, {
+      sorted: { ...rules2, workstreams: [merged2, contoso2] },
+      settled: (one) => (one === merged2 ? { parts: true } : undefined),
+      was: (one) => (one === merged2 ? fabrikam : one), hidden: new Set(),
+    }));
+    const sent2 = dataOf(text2);
+    const [sentMerged2, sentContoso2] = ['Limits', contoso2.name].map((name) => sent2.list.find((one) => one.name === name)!);
+    expect([sentMerged2.tied, sentContoso2.tied]).toEqual([[sentContoso2.id], [sentMerged2.id]]);
+  });
+
+  it('keeps sent ties when earlier tied places belong to an entry dropped for space', () => {
+    const given = facts({
+      machines: [machine('Studio', [
+        ...['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map((id) => project(id, id, `boiler-shop/${id}`)),
+        project('shop', 'shop', 'contoso/shop'),
+        project('desk', 'desk', 'northwind/desk'),
+      ], [
+        // Boiler Shop has 10 repos with agent threads only (low worth), 5 of them with PRs in contoso/shop.
+        ...['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map((id, i) => thread(id, `Ship ${id}`, {
+          by: 'agent', moved: 1, pulls: [[`boiler-shop/${id}`, i + 1, `DR-${i + 1} Ship`], ...(i < 5 ? [['contoso/shop', i + 50, `Sync ${id}`] as [string, number, string]] : [])],
+        })),
+        // Contoso and Northwind each have open threads of the person's (high worth) and a PR tying them.
+        thread('shop', 'Contoso: Shop', { id: 'c-shop', made: 20 }),
+        thread('shop', 'Contoso: Checkout', { id: 'c-pay', made: 19 }),
+        thread('desk', 'Northwind: Desk', { id: 'n-desk', made: 20 }),
+        thread('desk', 'Northwind: Prices', { id: 'n-prices', made: 19 }),
+        thread('desk', 'Bridge shop and desk', { by: 'agent', moved: 1, pulls: [['contoso/shop', 99, 'Bridge']] }),
+      ])],
+      board: [row('linear:linearProjects', 'Boiler Shop', null, many(10, (letter, i) => [`DR-${i + 1}`, `Boiler ${letter}`]))],
+    });
+    const work = gather(given);
+    const rules = sortByRules(given, work);
+    const boiler = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'boiler-shop/b1'))!;
+    const contoso = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'contoso/shop'))!;
+    const northwind = rules.workstreams.find((one) => one.places.some(({ id }) => work.places.get(id)?.name === 'northwind/desk'))!;
+    // Put Boiler Shop first so its 5 tied places come before Northwind in `tied.get(contoso)`.
+    const sorted = { ...rules, workstreams: [boiler, contoso, northwind] };
+    const full = atOnce(asking(given, work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const twoOnly = atOnce(asking(given, work, { sorted: { ...rules, workstreams: [contoso, northwind] }, settled: () => undefined, hidden: new Set() }));
+    // Pick a limit that fits Contoso and Northwind (plus reserved tied room), but not Boiler Shop.
+    const limit = twoOnly.text.length + 120;
+    expect(limit).toBeLessThan(full.text.length);
+    const tight = atOnce(asking(given, work, { sorted, settled: () => undefined, hidden: new Set() }, limit));
+    expect(tight.text.length).toBeLessThanOrEqual(limit);
+    const sent = dataOf(tight.text);
+    expect(sent.list.map(({ name }) => name)).toEqual([contoso.name, northwind.name]);
+    const [sentContoso, sentNorthwind] = sent.list;
+    expect(sentContoso.tied).toEqual([sentNorthwind.id]);
+    expect(sentNorthwind.tied).toEqual([sentContoso.id]);
+  });
+
+  it('omits a found group name made from an account on another host whose login is unknown and keeps its real name when the plan names it', async () => {
+    const elsewhere = (id: string, repository: string) => ({ ...project(id, id, repository), repository: { ...project(id, id, repository).repository!, key: `gitlab.com/${repository}` } });
+    const given = facts({
+      machines: [machine('Studio', [
+        project('shop', 'shop', 'contoso/shop'),
+        elsewhere('rota', 'dana-r/rota'),
+        elsewhere('notes', 'dana-r/notes'),
+        elsewhere('tools', 'dana-r/tools'),
+      ], [
+        thread('shop', 'Newsletter', { made: 20 }),
+        thread('rota', 'Shift rota', { made: 20 }),
+        thread('notes', 'Field notes', { made: 20 }),
+        thread('tools', 'Bench tools', { made: 20 }),
+      ])],
+    });
+    const asked = ask(given);
+    expect(named(asked, 'repositories')).toEqual(['account 1/notes', 'account 1/rota', 'account 1/tools', 'contoso/shop']);
+    const unnamed = asked.sent.groups.find((group) => group.name === undefined)!;
+    expect(unnamed).toBeDefined();
+    expect(asked.data).not.toMatch(/dana[- ]?r/i);
+    for (const proposed of ['Account 1', 'External']) {
+      const got = await askPlan(given, (ids) => ({
+        groups: [{ id: unnamed.id, name: proposed }],
+        workstreams: ids.same().workstreams,
+      }));
+      expect(got.sorted.groups.map(({ name }) => name)).toContain('Dana r');
+      expect(got.sorted.groups.map(({ name }) => name)).not.toContain(proposed);
+    }
+  });
+
+  it('yields between thing-level tie checks when rows share links without tying whole rows', () => {
+    const given = tying(clients());
+    const work = gather(given);
+    const sorted = sortByRules(given, work);
+    const steps = asking(given, work, { sorted, settled: () => undefined, hidden: new Set() });
+    let yields = 0;
+    while (!steps.next().done) yields++;
+    const without = asking(clients(), gather(clients()), { sorted: sortByRules(clients(), gather(clients())), settled: () => undefined, hidden: new Set() });
+    let baseYields = 0;
+    while (!without.next().done) baseYields++;
+    expect(yields).toBeGreaterThan(baseYields);
+  });
+});
+
+describe('what works for two owners at once', () => {
+  const given = facts({
+    machines: [machine('Studio', [project('home', 'home', 'danareyes/home'), project('api', 'api', 'fabrikam-labs/api')], [
+      thread('home', 'Northwind: Offer', { id: 'offer', made: 9 }), thread('home', 'Contoso: Offer 2027', { id: 'later', made: 9, pulls: [['danareyes/home', 6, 'Write the offer']] }),
+      thread('home', 'Look up the limits', { id: 'look', by: 'agent', moved: 1, pulls: [['danareyes/home', 7, 'API-1 Look up the limits', 'feat/api-1']] }), thread('api', 'Limit the calls', { id: 'limit', by: 'agent', moved: 1, pulls: [['fabrikam-labs/api', 8, 'API-1 Limit the calls', 'feat/api-1']] }),
+    ])],
+    board: [row('plane:planeProjects', 'Limits', null, [['API-1', 'Limit the calls']])],
+  });
+  const work = gather(given);
+  const side = (threads: string[], ...places: string[]) => ({
+    threads: threads.map((id) => `Studio:${id}`), by: threads.map((id) => `Studio:${id}`), places: places.map((name) => ({ id: [...work.places.values()].find((place) => place.name === name)!.id, part: null })),
+  });
+  it.each<[string, boolean, ReturnType<typeof side>, ReturnType<typeof side>]>([
+    ['a branch in the repository of a client that names the task', true, side([], 'fabrikam-labs/api'), side([], 'Limits')],
+    ['a branch in a repository of the person that names the task', false, side(['offer'], 'danareyes/home'), side([], 'Limits')],
+    ['a pull request in a repository of the person that has work of both', false, side(['offer'], 'danareyes/home'), side(['later'])],
+  ])('is %s: %s', (_what, isIt, one, other) => {
+    const owners = new Owners(given, work);
+    expect([areShared(owners, work, one, other), areShared(owners, work, other, one)]).toEqual([isIt, isIt]);
+  });
+});
+
+describe('an answer that takes things out of a row', () => {
+  const [PROJECT, REPOSITORY] = ['Door agents (Plane, fabrikam-labs)', 'door-agents'];
+  const [OWN, THEIRS] = ['danareyes/door-agents', 'fabrikam-labs/door-agents'];
+  /** With agents for the doors: a project of the one client, which a settings file names, and a repository in the person's own account, where something `isOpen` or nothing is. */
+  const life = ({ own = false, isOpen = false, repositories = [OWN] } = {}) => {
+    const { machines: [one], board, workspaces, ...rest } = clients({ own });
+    const agents = repositories.map((name) => thread(name, 'Open a door', { id: name, by: 'agent', made: 40, moved: isOpen ? 1 : 30 }));
+    return {
+      ...rest, workspaces: own ? workspaces.map((group) => (group.id === 'fabrikam' ? { ...group, planeProjects: ['Door agents'] } : group)) : workspaces,
+      machines: [{ ...one, projects: [...one.projects, ...repositories.map((name) => project(name, 'door-agents', name))], threads: [...one.threads, ...agents] }],
+      board: [...board, row('plane:planeProjects', 'Door agents', null, [['DA-1', 'Open the door']], own ? 'fabrikam' : 'work')],
+    };
+  };
+  /** An answer with more in these two entries. The doors are in one of them or nowhere. */
+  const giving = (theirs: (ids: Ids) => string[], own: (ids: Ids) => string[]) => (ids: Ids) => but(ids, [
+    { name: 'Security', group: groupOf(ids, 'Security'), has: [ids.row('Security'), ...theirs(ids)] }, { name: 'Launch security', group: groupOf(ids, 'Launch security'), has: [ids.row('Launch security'), ...own(ids)] },
+  ], [], ['Door agents']);
+
+  describe.each(LIVES.flatMap(([what, own]) => [[`${what} and work in the repository`, own, true], [`${what} and nothing open there`, own, false]] as const))('with %s', (_, own, isOpen) => {
+    const given = life({ own, isOpen });
+    it.each<[string, (ids: Ids) => string[], (ids: Ids) => string[]]>([
+      ['the project by its ID, and the row to another entry', (ids) => [ids.place(PROJECT)], (ids) => [ids.row('Door agents')]],
+      ['the repository by its ID, and the row to another entry', (ids) => [ids.row('Door agents')], (ids) => [ids.place(REPOSITORY)]],
+      ['both by their IDs', (ids) => [ids.place(PROJECT)], (ids) => [ids.place(REPOSITORY)]],
+    ])('puts each where it says: %s', async (_what, theirs, its) => {
+      const { list: before } = await askPlan(given, (ids) => ids.same());
+      for (const one of await twice(given, giving(theirs, its))) {
+        expect(withThis(one, 'plane: Door agents')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ'])]);
+        expect(withThis(one, OWN)).toEqual([expect.arrayContaining(['Launch: Security'])]);
+        expect(mixed(one)).toEqual([]);
+        // What left says nothing of the group of the rest.
+        expect(one.list).toEqual(Object.fromEntries(Object.entries(before).map(([group, names]) => [group, names.filter((name) => name !== 'Door agents')])));
+      }
+    });
+  });
+
+  it.each<[string, string, (ids: Ids) => string[]]>([
+    ['its one open project and calls it otherwise', 'Doors', (ids) => [ids.place(PROJECT)]],
+    ['its one open project beside an unknown ID', 'Doors', (ids) => [ids.place(PROJECT), 'W999']],
+    ['all that it has', 'Door agents', (ids) => [ids.place(PROJECT), ids.place(REPOSITORY)]],
+  ])('leaves a row whole when it names %s', async (_what, name, has) => {
+    for (const one of await twice(life(), (ids) => but(ids, [{ name, group: ids.group('Fabrikam labs'), has: has(ids) }], [], ['Door agents']))) {
+      expect(rowsOf(one)).toContainEqual({ name, has: [OWN, 'plane: Door agents'] });
+      expect(one.list['Fabrikam labs']).toContain(name);
+    }
+  });
+
+  it('keeps the person repository apart when an entry joins the client project with another row under the old name', async () => {
+    const got = await askPlan(life(), (ids) => but(ids, [
+      { name: 'Door agents', group: groupOf(ids, 'Security'), has: [ids.row('Security'), ids.place(PROJECT)] },
+    ], [], ['Door agents']));
+    expect(withThis(got, 'plane: Door agents')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ'])]);
+    expect(withThis(got, OWN)).toEqual([[OWN]]);
+    expect(mixed(got)).toEqual([]);
+  });
+
+  it('keeps the person repository apart when an entry joins the client project with a loose thread', async () => {
+    const { machines: [one], ...rest } = life();
+    const given = { ...rest, machines: [{ ...one, threads: [...one.threads, thread('f-platform', 'Fabrikam: Quick question?', { id: 'quick', made: 2 })] }] };
+    const got = await askPlan(given, (ids) => but(ids, [
+      { name: 'Doors', group: groupOf(ids, 'Security'), has: [ids.place(PROJECT), ids.thread('Fabrikam: Quick question?')] },
+    ], [], ['Door agents']));
+    expect(withThis(got, 'plane: Door agents')).toEqual([['Fabrikam: Quick question?', 'fabrikam-labs/platform', 'plane: Door agents']]);
+    expect(withThis(got, OWN)).toEqual([[OWN]]);
+    expect(mixed(got)).toEqual([]);
+  });
+
+  it('decides for each place whether it goes along', async () => {
+    for (const one of await twice(life({ repositories: [OWN, THEIRS] }), giving((ids) => [ids.place(PROJECT)], (ids) => [ids.row('Door agents')]))) {
+      expect(withThis(one, THEIRS)).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: Door agents'])]);
+      expect(withThis(one, OWN)).toEqual([expect.arrayContaining(['Launch: Security'])]);
+    }
+  });
+
+  it('does not mark a place that only went along as main', () => {
+    const base = life({ repositories: [OWN, THEIRS] });
+    const given = { ...base, board: [...base.board, row('plane:planeProjects', 'Door keys', null, [['DK-1', 'Cut a key', { state: 'completed' }]])] };
+    const work = gather(given);
+    const keys = [...work.places.values()].find((place) => place.name === 'Door keys')!.id;
+    const raw = sortByRules(given, work);
+    const sorted = {
+      ...raw,
+      workstreams: raw.workstreams.map((stream) => (stream.name === 'Door agents' ? { ...stream, places: [...stream.places, { id: keys, part: null }] } : stream)),
+    };
+    const asked = atOnce(numbering(work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const rowOf = (name: string) => [...asked.rows.values()].find(({ stream }) => stream.name === name)!;
+    const idOfPlace = (name: string) => [...asked.things.values()].find(({ kind, ref }) => kind === 'place' && work.places.get(ref)?.name === name)!.id;
+    const groupId = (group: string) => [...asked.groups].find(([, key]) => key === group)![0];
+    const [sec, launch, doors] = ['Security', 'Launch security', 'Door agents'].map(rowOf);
+    const got = {
+      work,
+      ...atOnce(new Answering(given, work, sorted, asked, {
+        groups: [],
+        workstreams: [
+          { name: 'Security', group: groupId(sec.stream.group), has: [sec.id, idOfPlace('Door agents')] },
+          { name: 'Launch security', group: groupId(launch.stream.group), has: [launch.id, doors.id] },
+        ],
+      }).result()),
+    };
+    expect(withThis(got, THEIRS)).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: Door agents', 'plane: Door keys'])]);
+    const security = got.sorted.workstreams.find(({ places }) => places.some(({ id }) => id === keys))!;
+    expect(security.places.find(({ id }) => id === keys)?.main).toBeUndefined();
+  });
+
+  it('decides whether a quiet place goes along without depending on row order', () => {
+    // Entry F (`Mixed`) holds row R3 (`boiler-shop/agents` + an unowned thread, losing `boiler-shop/agents` to `Boiler Shop`)
+    // and takes Fabrikam's project out of R1 (`Door agents`, which also holds Fabrikam's quiet repository `THEIRS` and `OWN`).
+    const base = life({ repositories: [OWN, THEIRS] });
+    const [machine0] = base.machines;
+    const given = { ...base, machines: [{ ...machine0, threads: [...machine0.threads, thread('rocket', 'Hold the door', { id: 'hold', made: 20 })] }] };
+    const work = gather(given);
+    const raw = sortByRules(given, work);
+    const boilerAgents = [...work.places.values()].find((place) => place.name === 'boiler-shop/agents')!.id;
+    const fabrikam = raw.groups.find(({ name }) => name === 'Fabrikam labs')!.key;
+    const sorted = {
+      ...raw,
+      workstreams: [
+        ...raw.workstreams.filter((stream) => !stream.threads.includes('Studio:hold')).map((stream) => (stream.name === 'Boiler Shop' ? { ...stream, places: stream.places.filter(({ id }) => id !== boilerAgents) } : stream)),
+        { name: 'Mixed', namedBy: 'rule' as const, others: [], group: fabrikam, threads: ['Studio:hold'], places: [{ id: boilerAgents, part: null, main: true as const }] },
+      ],
+    };
+    const asked = atOnce(numbering(work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const rowOf = (name: string) => [...asked.rows.values()].find(({ stream }) => stream.name === name)!;
+    const placeId = (name: string) => [...asked.things.values()].find(({ kind, ref }) => kind === 'place' && work.places.get(ref)?.name === name)!.id;
+    const groupId = (group: string) => [...asked.groups].find(([, key]) => key === group)![0];
+    const [mixedRow, boiler, launch, doors] = ['Mixed', 'Boiler Shop', 'Launch security', 'Door agents'].map(rowOf);
+    // `Mixed` comes before `Boiler Shop`, so `Door agents` is visited before `Mixed` in `takeOut`.
+    const got = {
+      work,
+      ...atOnce(new Answering(given, work, sorted, asked, {
+        groups: [],
+        workstreams: [
+          { name: 'Mixed', group: groupId(fabrikam), has: [mixedRow.id, placeId('Door agents')] },
+          { name: 'Boiler Shop', group: groupId(boiler.stream.group), has: [boiler.id, placeId('boiler-shop/agents')] },
+          { name: 'Launch security', group: groupId(launch.stream.group), has: [launch.id, doors.id] },
+        ],
+      }).result()),
+    };
+    expect(withThis(got, THEIRS)).toEqual([expect.arrayContaining(['Hold the door', 'plane: Door agents'])]);
+    expect(withThis(got, OWN)).toEqual([expect.arrayContaining(['Launch: Security'])]);
+    expect(withThis(got, 'boiler-shop/agents')).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+    expect(mixed(got)).toEqual([]);
+  });
+
+  it('stops when two refusals depend on each other without leaving a moved thread counted in its old row', () => {
+    // Own repositories `danareyes/alpha` and `danareyes/beta` put "alpha" and "beta" in `things`, so `Owners` sees no two owners while `readTie` ties each thread by its prefix.
+    const given = facts({
+      machines: [machine('Studio', [project('alpha', 'Alpha', 'danareyes/alpha'), project('beta', 'Beta', 'danareyes/beta')], [
+        thread('alpha', 'Alpha: First', { id: 'a1', made: 20 }), thread('beta', 'Beta: First', { id: 'b1', made: 19 }),
+        thread('alpha', 'Alpha: Second', { id: 'a2', made: 20 }), thread('beta', 'Beta: Second', { id: 'b2', made: 19 }),
+        thread('alpha', 'Alpha: Anchor', { id: 'aa', made: 18 }), thread('beta', 'Beta: Anchor', { id: 'ba', made: 18 }),
+      ])],
+    });
+    const work = gather(given);
+    const raw = sortByRules(given, work);
+    const alpha = 'found:alpha';
+    const beta = 'found:beta';
+    const sorted = {
+      ...raw,
+      groups: [
+        { key: alpha, name: 'Alpha', configured: null, threads: [] },
+        { key: beta, name: 'Beta', configured: null, threads: [] },
+      ],
+      workstreams: [
+        { name: 'Alpha anchor', namedBy: 'rule' as const, others: [], group: alpha, threads: ['Studio:aa'], places: [] },
+        { name: 'Beta anchor', namedBy: 'rule' as const, others: [], group: beta, threads: ['Studio:ba'], places: [] },
+        { name: 'First pair', namedBy: 'rule' as const, others: [], group: alpha, threads: ['Studio:a1', 'Studio:b1'], places: [] },
+        { name: 'Second pair', namedBy: 'rule' as const, others: [], group: alpha, threads: ['Studio:a2', 'Studio:b2'], places: [] },
+      ],
+    };
+    const asked = atOnce(numbering(work, { sorted, settled: () => undefined, hidden: new Set() }));
+    const idOfRow = (name: string) => [...asked.rows.values()].find(({ stream }) => stream.name === name)!.id;
+    const idOfThread = (ref: string) => [...asked.things.values()].find(({ kind, ref: its }) => kind === 'thread' && its === ref)!.id;
+    const alphaId = [...asked.groups].find(([, key]) => key === alpha)![0];
+    const got = {
+      work,
+      ...atOnce(new Answering(given, work, sorted, asked, {
+        groups: [],
+        workstreams: [
+          { name: 'First pair', group: alphaId, has: [idOfRow('First pair'), idOfThread('Studio:a2')] },
+          { name: 'Second pair', group: alphaId, has: [idOfRow('Second pair'), idOfThread('Studio:a1')] },
+        ],
+      }).result()),
+    };
+    expect(withThis(got, 'Alpha: First')).toEqual([['Alpha: First', 'Beta: First']]);
+    expect(withThis(got, 'Alpha: Second')).toEqual([['Alpha: Second', 'Beta: Second']]);
+  });
+
+  it('keeps a row in the group that the settings file names when the entry taking its project out is dropped', async () => {
+    const given = life({ own: true, isOpen: false });
+    const got = await askPlan(given, (ids) => but(ids, [
+      { name: '', group: groupOf(ids, 'Security'), has: [ids.place(PROJECT)] },
+      { name: 'Door agents', group: groupOf(ids, 'Launch security'), has: [ids.row('Door agents')] },
+    ], [], ['Door agents']));
+    expect(got.list.Fabrikam).toContain('Door agents');
+    expect(withThis(got, 'plane: Door agents')).toEqual([[OWN, 'plane: Door agents']]);
+  });
+
+  it('does not pull a client repository along when an unowned thread beside it moves to another client', async () => {
+    const { machines: [one], ...rest } = clients();
+    const given = {
+      ...rest,
+      machines: [{
+        ...one,
+        projects: [...one.projects, project('f-door', 'door', 'fabrikam-labs/door')],
+        threads: [...one.threads, thread('rocket', 'Door', { id: 'door', made: 20 }), thread('f-door', 'Check the door', { id: 'door-a', by: 'agent', made: 40, moved: 30 })],
+      }],
+    };
+    const got = await askPlan(given, (ids) => but(ids, [
+      { name: 'Boiler Shop', group: groupOf(ids, 'Boiler Shop'), has: [ids.row('Boiler Shop'), ids.thread('Door')] },
+    ], [], ['Door']));
+    expect(withThis(got, 'Door')).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+    expect(withThis(got, 'fabrikam-labs/door')).toEqual([['fabrikam-labs/door']]);
+    expect(mixed(got)).toEqual([]);
+  });
 });
 
 describe('where a thread works for two owners', () => {
@@ -184,6 +637,94 @@ describe('where a thread works for two owners', () => {
     for (const open of [true, false]) {
       const again = await askPlan(tying(clients(), open), (ids) => but(ids, [{ name: 'Door locks', group: ids.group('Fabrikam labs'), has: [ids.row('Door locks'), ...more(ids)] }]), { last });
       expect(rowsOf(again).map(({ has }) => has).sort()).toEqual(rowsOf(got).map(({ has }) => has).sort());
+    }
+  });
+
+  const taking = (name: string) => async () => {
+    const { result: { last } } = await joining();
+    return askPlan(tying(clients(), false), (ids) => but(ids, [
+      { name: 'Door locks', group: ids.group('Fabrikam labs'), has: ids.rows('Door locks', 'Security') }, { name, group: ids.sent.list.find((one) => one.name === 'Boiler Shop')!.group, has: [ids.place('boiler-shop/agents'), ...(name ? [ids.row('Boiler Shop')] : [])] },
+    ]), { last });
+  };
+
+  it('an answer that takes the one out of it again can put more of the other to it', async () => {
+    const got = await taking('Boiler Shop')();
+    expect(withThis(got, 'boiler-shop/agents')).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+    expect(locks(got)).toEqual(['Fabrikam: Security HQ', 'fabrikam-labs/api', 'fabrikam-labs/platform', 'plane: API', 'plane: Security']);
+  });
+
+  it('what an entry names and does not get counts for the row that it stays in', async () => {
+    const got = await taking('')();
+    expect(withThis(got, 'plane: API')).toEqual([LOCKS]);
+    expect(withThis(got, 'Fabrikam: Security HQ')[0]).not.toContain('boiler-shop/agents');
+  });
+
+  it('what an entry gets after all does not count for the row that it left', async () => {
+    // This thread ties the agents of the one to the bookings of the other. The entry that takes it out there has no name, so it stays.
+    const { machines: [one], ...rest } = life;
+    const given = { ...rest, machines: [{ ...one, threads: [...one.threads, thread('f-app', 'Fabrikam: Reminders', { id: 'reminders', issues: ['BOOK-1'], pulls: [['boiler-shop/agents', 12, 'Ask for the queue']] })] }] };
+    const { result: { last } } = await askPlan(given, (ids) => but(ids, [
+      { name: 'Door locks', group: groupOf(ids, 'Booking'), has: [ids.row('API'), ids.place('boiler-shop/agents')] }, { name: 'Booking', group: groupOf(ids, 'Booking'), has: ids.rows('Booking', 'Reminders') },
+    ]));
+    for (const got of await twice(given, (ids) => but(ids, [
+      { name: 'Booking', group: groupOf(ids, 'Booking'), has: [ids.row('Booking'), ids.place('boiler-shop/agents')] }, { name: '', group: groupOf(ids, 'Booking'), has: [ids.thread('Fabrikam: Reminders')] },
+      { name: 'Security', group: groupOf(ids, 'Security'), has: ids.rows('Security', 'Door locks') },
+    ]), last)) {
+      expect(withThis(got, 'Fabrikam: Reminders')).toEqual([['Fabrikam: Booking', 'Fabrikam: Reminders', 'boiler-shop/agents', 'fabrikam-labs/app', 'plane: Booking']]);
+      expect(withThis(got, 'plane: API')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'fabrikam-labs/api'])]);
+    }
+  });
+
+  it('what no entry names goes along with the rest of its owner when two take the row apart', async () => {
+    const { result: { last } } = await joining();
+    for (const got of await twice(life, (ids) => but(ids, [
+      { name: 'Boiler Shop', group: groupOf(ids, 'Boiler Shop'), has: [ids.row('Boiler Shop'), ids.place('boiler-shop/agents')] }, { name: 'Security', group: groupOf(ids, 'Security'), has: [ids.row('Security'), ids.place('API (Plane, fabrikam-labs)')] },
+    ], [], ['Door locks']), last)) expect(withThis(got, 'fabrikam-labs/api')).toEqual([expect.arrayContaining(['Fabrikam: Security HQ', 'plane: API'])]);
+  });
+
+  it('does not pull a client repository into another client row through a pull request when the plan takes them apart', async () => {
+    const { machines: [one], ...rest } = tying(clients());
+    const given = {
+      ...rest,
+      machines: [{
+        ...one,
+        projects: [...one.projects, project('f-web', 'website', 'fabrikam-labs/website')],
+        threads: [...one.threads, thread('f-web', 'Check the web', { id: 'f-web-a', by: 'agent', made: 40, moved: 30 })],
+      }],
+    };
+    const { work, result: { last: base } } = await askPlan(given, (ids) => ids.same());
+    const picked = new Set(['fabrikam-labs/api', 'fabrikam-labs/website', 'boiler-shop/agents']);
+    const isPicked = (id: string) => picked.has(work.places.get(id)?.name ?? '');
+    const places = base!.workstreams.flatMap((row) => row.places.filter(({ id }) => isPicked(id)));
+    const threads = base!.workstreams.flatMap((row) => row.threads.filter((ref) => isPicked(work.threads.get(ref)?.place ?? '')));
+    const left = base!.workstreams.map((row) => ({
+      ...row,
+      threads: row.threads.filter((ref) => !threads.includes(ref)),
+      places: row.places.filter(({ id }) => !isPicked(id)),
+    }));
+    const fabrikam = left.find(({ name }) => name === 'Security')!.group;
+    const last: LastList = {
+      ...base!,
+      workstreams: [...left, { name: 'Door locks', namedBy: 'plan', others: [], group: fabrikam, threads, places, isOver: true }],
+    };
+    const [first, again] = await twice(given, (ids) => but(ids, [
+      { name: 'Boiler Shop', group: groupOf(ids, 'Boiler Shop'), has: [ids.row('Boiler Shop'), ids.place('boiler-shop/agents')] },
+      { name: 'Door locks', group: groupOf(ids, 'Door locks'), has: [ids.row('Door locks')] },
+    ]), last);
+    expect(withThis(first, 'fabrikam-labs/api')).toEqual([['fabrikam-labs/api', 'fabrikam-labs/website']]);
+    expect(withThis(again, 'fabrikam-labs/api')).toEqual([['fabrikam-labs/api', 'plane: API']]);
+    for (const got of [first, again]) {
+      expect(withThis(got, 'boiler-shop/agents')).toEqual([expect.arrayContaining(['Boiler Shop HQ'])]);
+      expect(mixed(got)).toEqual([]);
+    }
+  });
+
+  it('an entry that names a thread beside its row has both, and what that works for', async () => {
+    const given = facts({ machines: [machine('Studio', [project('desk', 'desk', 'northwind/desk'), project('shop', 'shop', 'contoso/shop')], [
+      thread('desk', 'Price list', { id: 'prices', made: 20, pulls: [['contoso/shop', 5, 'Show the prices']] }), thread('desk', 'Price list again', { id: 'again', made: 19 }), thread('shop', 'Newsletter', { id: 'news', made: 20 }),
+    ])] });
+    for (const got of await twice(given, (ids) => but(ids, [{ name: 'Prices', group: groupOf(ids, 'Price list'), has: [ids.row('Price list'), ids.thread('Price list'), ids.row('Newsletter')] }]))) {
+      expect(withThis(got, 'Newsletter')).toEqual([expect.arrayContaining(['Price list', 'Price list again'])]);
     }
   });
 

@@ -3,6 +3,7 @@ import { GitPullRequest } from 'lucide-react';
 import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { SideLine, SideSection } from '@/components/side-panel';
 import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
@@ -104,7 +105,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
           register={hover.registerItem}
           lead={<span className="mt-px" title={one.stateName}><TaskMark {...one} /></span>}
           data-loose-task={one.issueKey}
-          text={one.title}
+          text={<InlineMarkdown plainLinks text={one.title} />}
           meta={[one.issueKey, state.text, who, shortAge(one.updatedAt, nowMs)].filter(Boolean).join(' · ')}
           metaTitle={one.updatedAt ? `Last moved ${fullMoment(one.updatedAt)}` : undefined}
           late={state.tone === 'late'}
@@ -119,7 +120,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
         register={hover.registerItem}
         icon={GitPullRequest}
         data-loose-pull={String(one.number)}
-        text={one.title}
+        text={<InlineMarkdown plainLinks text={one.title} />}
         meta={`${one.repository} #${one.number} · ${pullWords(one, detail?.waits ?? [], nowMs)}`}
         metaTitle={fullMoment(one.movedAt)}
         href={safeHttpUrl(one.url)}
@@ -196,7 +197,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
   );
 }
 
-export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave' | 'needed' | 'onPutOff'> {
+export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave' | 'needed' | 'press' | 'onPutOff'> {
   /** Its name, where the page has no title of its own for it. */
   title?: ReactNode;
   /** The part that was asked for. Without one it begins with what needs the person. */
@@ -212,7 +213,7 @@ export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, '
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one group: what needs the person in any of its workstreams, and what it is about. */
-export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, needed: askedFor, onPutOff, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
+export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, needed: askedFor, press, onPutOff, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
   const { group, detail, failed, onRetry, nowMs } = about;
   const beside = needsBeside(group, cards, asks?.snapshot.cards ?? NO_CARDS);
   const needs = needsIn({ asks: cards.length, beside }, detail);
@@ -224,7 +225,7 @@ export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, neede
     <PanelParts of={group} title={title} parts={parts} counts={{ needs }} shown={shown} onPart={onPart} fills={shown === 'needs' && cards.length > 0}>
       {needed && needs === 0 && part !== 'about' && <NoneLeft rows={more} />}
       {shown === 'needs'
-        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} beside={beside} needed={askedFor} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />
+        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} beside={beside} needed={askedFor} press={press} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />
         : <AboutGroup {...about} />}
     </PanelParts>
   );

@@ -24,7 +24,7 @@ it('gathers for a group what waits in its workstreams and in none of them, and n
     // The workstream says where a card stands, also when its own group is another one
     question('shop-1', 'In the shop', { groupId: 'harbor' }), question('site-1', 'On the site', { groupId: 'north' }),
     question('loose', 'In no workstream'), question('late', 'Answered', { status: 'done' }), question('nowhere', 'In no group', { groupId: null }),
-    question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: null, taskGroups: { one: 'north' } }),
+    question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: 'north' }),
     question('disk', 'The disk is full', { source: 'health', metadata: { host: 'studio' } }),
   ];
   const inGroups = (...askCards: string[][]) => ['north', 'harbor'].map((id, at) => group(id, id, { askCards: askCards[at] }));
@@ -35,6 +35,19 @@ it('gathers for a group what waits in its workstreams and in none of them, and n
   expect(waits(inGroups(['nowhere'], ['loose', 'late']))).toEqual([['shop-1', 'nowhere'], ['site-1', 'loose']]);
   // A server of before says it of none
   expect(waits([{ id: 'north' }, { id: 'harbor' }] as ReturnType<typeof inGroups>)).toEqual([['shop-1', 'loose'], ['site-1']]);
+});
+
+it('takes the card of due tasks for the question of the agent that works on them, as it stands in there', () => {
+  const its = question('question', 'Which of the two?', { groupId: 'north' });
+  const cards = [question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: null, request: {
+    words: 'Close them', askedAt: ago(5), press: 'press', messageId: 'message', machine: 'Laptop', project: 'website', state: 'asks', ask: its,
+  } })];
+  expect(ids(waitingOf(['question'], cards))).toEqual(['tasks']);
+  const waits = (its: string[], own: string[] = []) => ids(waitingIn({ id: 'north' }, { groups: [group('north', 'North', { askCards: own })], workstreams: [row('shop', 'north', { askCards: its })] }, cards));
+  expect([waits(['question']), waits([], ['question']), waits([])]).toEqual([['tasks'], ['tasks'], []]);
+  // So the row needs no second line for what that card asks, and names it once the card is put off
+  const beside = (shown: typeof cards, held = cards) => needBeside(need('Which of the two?', { card: 'question' }), shown, held)?.what ?? null;
+  expect([beside(cards), beside([]), beside([], [{ ...cards[0], status: 'snoozed' }])]).toEqual([null, null, 'Which of the two?']);
 });
 
 it('stands in the order of Needs you, with the newest question of a thread first and its older ones right after', () => {
@@ -59,8 +72,15 @@ it('says beside the questions what the person is needed for next, unless one of 
   // One that was put off speaks for itself once it stands among them, and one that the page does not hold stays
   expect([beside('later', [cards[0], cards[2]]), beside('unknown'), needBeside(null, [], cards)]).toEqual([null, 'It', null]);
   // Both that a row names, each for itself
-  const both = needsBeside({ nextNeeded: need('It', { card: 'open' }), thenNeeded: need('The grant', { day: '2026-12-29' }) }, [cards[0]], cards);
+  const both = needsBeside({ nextNeeded: need('It', { card: 'open' }), thenNeeded: [need('The grant', { day: '2026-12-29' }), need('The bank', { day: '2026-12-30' })] }, [cards[0]], cards);
   expect(both.map(({ what }) => what)).toEqual(['The grant']);
+  // And each question that they put off, however much comes before it. The others that come later are not for now
+  const late = { nextNeeded: need('The bill', { day: '2026-12-20' }), thenNeeded: [need('The bank', { day: '2026-12-24' }), need('The grant', { day: '2026-12-26' }), need('Three', { card: 'later', day: '2026-12-28' }), need('One', { card: 'open', day: '2026-12-29' })] };
+  expect(needsBeside(late, [cards[0]], cards).map(({ what }) => what)).toEqual(['The bill', 'The bank', 'Three']);
+  // A second question for the same time takes the place of nothing, and two questions of one card have one line
+  const monday = { day: '2026-12-28', card: 'later' };
+  const same = { nextNeeded: need('One', { card: 'open', day: '2026-12-28' }), thenNeeded: [need('Three', monday), need('And four', monday), need('The grant', { day: '2026-12-30' }), need('The bank', { day: '2026-12-31' })] };
+  expect(needsBeside(same, [cards[0]], cards).map(({ what }) => what)).toEqual(['Three', 'The grant']);
   expect(ids(asksInOrder([cards[2], question('low', 'Four', { priority: 'low' }), cards[0]], NOW))).toEqual(['open', 'low', 'later']);
 });
 

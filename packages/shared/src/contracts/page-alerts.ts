@@ -8,6 +8,8 @@ export interface PageAlert {
   /** Names it in the answer. */
   id: string;
   cardIds: string[];
+  /** Which of them are not new, but their day has come: that day, or the moment from which on the person is needed, by card. */
+  days?: Record<string, string>;
 }
 
 /**
@@ -33,4 +35,6 @@ export interface PageAlertVerdict {
   due: string[];
   /** `play`: this page rings. `missed`: a sound was due, and no page of this browser could play it. */
   sound: 'play' | 'missed' | null;
+  /** A notification of each of them goes to this browser, unless the person works in a page of it. */
+  notified: boolean;
 }

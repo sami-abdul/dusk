@@ -3,6 +3,7 @@ import { Fragment, useRef, useState, type ReactNode, type RefObject } from 'reac
 import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
 import { useOutboxBadges } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold } from '@/hooks/useHold';
 import { whenCut } from '@/lib/cut-text';
@@ -187,7 +188,7 @@ export function WorkList({
             {kind !== 'group' || isNewGroup(id) ? (
               <div className="work-group" data-work-day={day?.standing}>
                 <h2 className="work-group-name">{name}</h2>
-                <span className="work-group-count">{count}</span>
+                {count > 0 && <span className="work-group-count">{count}</span>}
               </div>
             ) : (
               <GroupLine index={index++} register={hover.registerItem} id={id} name={name} count={count} chosen={is(chosen, 'group', id) && (pressed === 'name' || !loose)} held={is(held, 'group', id)} naming={is(naming, 'group', id)} onOpen={openGroup('name')} onMenu={onMenu} onNamed={onNamed} typedName={typedName} />
@@ -218,7 +219,7 @@ export function WorkList({
                   onPress={() => (looseLine(loose) ? openGroup('loose', { words: looseFound?.words })(id) : needGroup(id))}
                 >
                   {looseLine(loose) ? <><b>{looseLine(loose)}</b>&ensp;without a workstream</> : <b>Not in a workstream</b>}
-                  {looseFound && <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</>}
+                  {looseFound && <>&ensp;·&ensp;{looseFound.first.ref} <InlineMarkdown plainLinks text={looseFound.first.text} /></>}
                 </FoldLine>
               </WithNeed>
             )}

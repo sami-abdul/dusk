@@ -1,3 +1,5 @@
+import type { AskItem } from '@dusk/shared';
+import { askedWords } from '@dusk/shared/decisions';
 import { formatReplyContextSummary } from '@dusk/shared/reply-context';
 import { describe, expect, it } from 'vitest';
 import type { OpenAsk } from '../answers/reader.js';
@@ -84,16 +86,35 @@ describe('A line above an answer that does not say from which card it came', () 
     expect(meant(quoting(quote, '2. Move to Tuesday next week.'), asks)).toEqual({ older: 'none, kept', newer: 'none' });
     expect(meant(quoting(quote, '2. Done.'), asks)).toEqual({ older: 'none', newer: 'none' });
   });
+
+  it('may mean an item that a plan read, in the words of the agent and not in the sentence of the plan', () => {
+    const quote = 'Tell me "browser" or "email" for the reviews, and whether customers may see the new page before the release goes out.';
+    const { at, ask } = newer('Where should the reviews go?', COLOUR);
+    const read: AskedAt = { at, ask: { ...ask, items: ask.items.map((item, index) => (index ? item : { ...item, reading: { quote } as AskItem })) } };
+    const line = formatReplyContextSummary(askedWords(read.ask.items[0]));
+    expect(line).toMatch(/^Tell me 'browser' or 'email' for the reviews, .*\.\.\.$/);
+    for (const words of WORDS) expect(meant(quoting(line, words), [OLDER, read])).toEqual({ older: 'none', newer: kept(words) });
+  });
 });
 
-it('gives an ask from after an answer the one that this was for, and nothing else', () => {
-  const early = (text: string, sentFor?: string | null) => theirAsk({ messageId: 'words', text, at: hour(12) }, asked('later', 13, BANK, COLOUR), [OLDER, newer(LEASE, COLOUR)], sentFor);
-  expect(early('1. Done.').to?.askMessageId).toBe('newer');
-  expect(early('1. Done.', 'older').to).toBe(OLDER.ask);
-  expect(early(quoting(LEASE, '2. Done.'), 'older').to).toBe(OLDER.ask);
-  for (const sentFor of [undefined, null, 'gone']) {
-    expect(early(quoting(BANK, '1. Done.'), sentFor)).toEqual({ messageId: 'words', text: quoting(BANK, '1. Done.'), at: hour(12) });
-  }
+describe('An ask that the agent wrote to its end after the words', () => {
+  const said = (text: string) => ({ messageId: 'words', text, at: hour(12) });
+  const early = (text: string, sentFor?: string | null, later = asked('later', 13, BANK, COLOUR)) => theirAsk(said(text), later, [OLDER, newer(LEASE, COLOUR)], sentFor);
+
+  it('gets the one that they were for, and nothing else', () => {
+    expect(early('1. Done.').to?.askMessageId).toBe('newer');
+    expect(early('1. Done.', 'older').to).toBe(OLDER.ask);
+    expect(early(quoting(LEASE, '2. Done.'), 'older').to).toBe(OLDER.ask);
+    expect(early(quoting(BANK, '1. Done.'))).toEqual(said(quoting(BANK, '1. Done.')));
+  });
+
+  it('is not answered by those from the card of another one, also when nobody knows that one here', () => {
+    expect(early('Yes', 'older')).toEqual({ ...said('Yes'), to: OLDER.ask, isForAnother: true });
+    for (const sentFor of [null, 'gone']) expect(early('Yes', sentFor)).toEqual({ ...said('Yes'), isForAnother: true });
+    expect(early('Yes').isForAnother).toBeUndefined();
+    // What is the same once more is no other one.
+    expect(early('Yes', 'older', asked('later', 13, BANK, LEASE, BAND)).isForAnother).toBeUndefined();
+  });
 });
 
 it('takes what is typed in T3 itself for an answer to what the agent asked last', () => {

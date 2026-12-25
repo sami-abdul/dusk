@@ -5,7 +5,7 @@
  */
 export const quietT3 = {
   collectFromT3: async () => ({
-    coverage: { scannedThreads: 0, totalThreads: 0, complete: true, incomplete: false, truncated: false, asksOmitted: 0, t3Error: null },
+    coverage: { scannedThreads: 0, totalThreads: 0, complete: true, incomplete: false, truncated: false, t3Error: null },
     pullRequestsByThread: new Map(), cards: [], workstreams: [], projects: [], projectsOk: true, draftComms: [],
     providerRuns24h: new Map(), activeRunsByThread: new Map(), threadVersions: new Map(),
     latestHumanReplyByThread: new Map(), latestHumanMessageByThread: new Map(), latestAuthConfirmByThread: new Map(),

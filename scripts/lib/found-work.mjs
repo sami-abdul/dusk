@@ -54,7 +54,7 @@ export function foundWork(nowMs = Date.now()) {
     const { tasks = [], pullRequests = [], ...more } = rest;
     const under = tasks.flatMap((one) => one.pullRequests.map((its) => ({ ...its, movedAt: one.updatedAt })));
     return {
-      id, groupId, name, namedBy: 'plan', about, context: null, backSince: null, pinned: false, standing, apart: standing === 'needs_you' ? 'moving' : standing, nextNeeded: null, thenNeeded: null, status,
+      id, groupId, name, namedBy: 'plan', about, context: null, backSince: null, pinned: false, standing, apart: standing === 'needs_you' ? 'moving' : standing, nextNeeded: null, thenNeeded: [], status,
       next: next && { text: next[0], url: next[1] ?? null }, waitsOn: [], asks: 0, askCards: [], places: [], movedAt: ago(moved), waits: [],
       counts: { threads: 2, tasks: tasks.length, pullRequests: under.length + pullRequests.length }, ...UNTOLD.row, ...UNTOLD.detail,
       ...more, tasks, pullRequests: [...under, ...pullRequests.map((one) => ({ movedAt: ago(moved), ...one }))],
@@ -199,7 +199,7 @@ export function foundWork(nowMs = Date.now()) {
       pullRequests: [{ ...pull('northwind/tools', 41, 'Newer version of the build tools', 'approved'), movedAt: null }],
     },
   };
-  const group = (id, name, more = {}) => ({ id, name, hidden: false, context: null, askCards: [], nextNeeded: null, thenNeeded: null, ...more });
+  const group = (id, name, more = {}) => ({ id, name, hidden: false, context: null, askCards: [], nextNeeded: null, thenNeeded: [], ...more });
   const gone = (id, name, groupId, why, days, of = null) => ({ id, name, groupId, why, of, at: ago(days * DAY) });
   return {
     groups: [
@@ -229,7 +229,7 @@ class Refused extends Error {
 const RANK = ['needs_you', 'done', 'moving', 'waiting', 'quiet'];
 /** A workstream that holds nothing yet. */
 const bare = () => ({
-  namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'quiet', apart: 'quiet', nextNeeded: null, thenNeeded: null, status: 'Nothing is open.', next: null, waitsOn: [],
+  namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'quiet', apart: 'quiet', nextNeeded: null, thenNeeded: [], status: 'Nothing is open.', next: null, waitsOn: [],
   asks: 0, askCards: [], counts: { threads: 0, tasks: 0, pullRequests: 0 }, places: [], waits: [], tasks: [], pullRequests: [], ...UNTOLD.row, ...UNTOLD.detail,
 });
 const shortNote = ({ waits, tasks, pullRequests, modules, builds, older, finishedBefore, finished, ...row }) => ({ ...row, finished: finished.map(unread) });
@@ -256,7 +256,7 @@ export function standInForFinding(Finding, work = foundWork()) {
     if (there?.hidden) refuse('A hidden group has this name. Show it again first.', 409);
     if (there) return there.id;
     const id = `group-${++made}`;
-    now.groups.push({ id, name, hidden: false, context: null, askCards: [], nextNeeded: null, thenNeeded: null });
+    now.groups.push({ id, name, hidden: false, context: null, askCards: [], nextNeeded: null, thenNeeded: [] });
     return id;
   };
   /** What the person says about one, unless another window changed it since they began to write. */

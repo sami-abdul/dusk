@@ -156,12 +156,43 @@ describe('the messages under a conversation', () => {
     vi.mocked(Date.now).mockRestore();
   });
 
+  it('stand below one that T3 has taken already, also when the clock shows the same moment or was set back', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const page = await open();
+    await call(() => { write('Red'); });
+    await call(() => { noteArrival(outgoing()[0], 't3-red'); write('And bold'); });
+    await call(() => { noteArrival(outgoing()[0], 't3-bold'); clock.mockReturnValue(Date.now() - 60_000); write('More'); });
+    expect(rows(page).map(([text]) => text)).toEqual(['Red', 'And bold', 'More']);
+    // Each says when the person pressed Send.
+    const times = () => [...page.markup().matchAll(/datetime="([^"]+)"/gi)].map(([, at]) => Date.parse(at) - Date.now());
+    expect(times().at(-1)).toBe(0);
+    await call(() => { noteArrival(outgoing()[0], 't3-more'); });
+    expect(times().at(-1)).toBe(0);
+    clock.mockRestore();
+  });
+
   it('come into view when they are sent, and not when the card opens', async () => {
     write('Red');
     await open();
     expect(scrollToEnd).not.toHaveBeenCalled();
     await call(() => write('And bold'));
     expect(scrollToEnd).toHaveBeenCalledOnce();
+  });
+
+  it('come into view also when the clock was set back, and none does because a newer one is gone', async () => {
+    const page = await open();
+    await call(() => write('Red'));
+    // The conversation has it at once, so nothing is left that says how late it was.
+    props = { ...props, shown: [{ id: 't3-red' }] };
+    await call(() => noteArrival(outgoing()[0], 't3-red'));
+    expect(arrived()).toEqual([]);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 60_000);
+    await call(() => write('And bold'));
+    await call(() => write('More'));
+    expect([rows(page).map(([text]) => text), scrollToEnd.mock.calls.length]).toEqual([['And bold', 'More'], 3]);
+    await call(() => void take(outgoing()[1].id));
+    expect([rows(page).map(([text]) => text), scrollToEnd.mock.calls.length]).toEqual([['And bold'], 3]);
+    clock.mockRestore();
   });
 
   it('leave the conversation where it is when the card has put them in sight itself', async () => {

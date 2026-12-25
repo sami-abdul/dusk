@@ -12,14 +12,15 @@ const BURST_MS = 10_000;
 /** So many rings are remembered, by browser and ask. */
 const RINGS = 500;
 
-const NOTHING: PageAlertVerdict = { due: [], sound: null };
+const NOTHING: PageAlertVerdict = { due: [], sound: null, notified: false };
 
 /** What a page said, and the way to tell it what comes of it. */
 interface Said extends PageAlertAnswer {
   decide: (verdict: PageAlertVerdict) => void;
 }
 
-type Asked = Pick<InboxCard, 'id' | 'askCreatedAt'>;
+/** What an alert tells of. With a `day` it is not the ask that is new but its day, or its time, that has come. */
+export type Asked = Pick<InboxCard, 'id' | 'kind' | 'askCreatedAt'> & { day?: string };
 type OpenPages = Pick<LivePages, 'size' | 'openSince' | 'send'>;
 
 /** What the server knows once the pages answered. */
@@ -31,7 +32,8 @@ export interface Heard {
 }
 
 interface Round {
-  cards: Asked[];
+  /** The cards of each alert that joined. Each goes out as a notification of its own. */
+  alerts: (readonly Asked[])[];
   mayRing: boolean;
   heard: Promise<Heard>;
 }
@@ -53,8 +55,11 @@ export class PageAlerts {
   private readonly rangAt = new Map<string, number>();
   private readonly rang = new Set<string>();
 
-  /** `waits` says whether a card still asks what it asked. */
-  constructor(private readonly waits: (card: Asked) => boolean) {}
+  /** `waits` says whether a card still asks what it asked, `notifies` whether a notification of these cards goes to a browser. */
+  constructor(
+    private readonly waits: (card: Asked) => boolean,
+    private readonly notifies: (browser: string, cards: readonly Asked[]) => boolean
+  ) {}
 
   /** From when the server has pages to tell. */
   follow(pages: OpenPages): void {
@@ -88,11 +93,11 @@ export class PageAlerts {
   tell(cards: readonly Asked[], mayRing: boolean): Promise<Heard> {
     if (!this.pages?.size) return Promise.resolve({ inUse: new Set(), answered: false });
     if (!this.next) {
-      const round: Round = { cards: [], mayRing, heard: this.last.then(() => this.run(round)) };
+      const round: Round = { alerts: [], mayRing, heard: this.last.then(() => this.run(round)) };
       this.next = round;
       this.last = round.heard.catch(() => {});
     }
-    this.next.cards.push(...cards);
+    this.next.alerts.push(cards);
     return this.next.heard;
   }
 
@@ -105,12 +110,16 @@ export class PageAlerts {
   private async run(round: Round): Promise<Heard> {
     await new Promise((joined) => setTimeout(joined, JOIN_MS));
     this.next = null;
-    const said = await this.ask(round.cards.map(({ id }) => id));
+    const said = await this.ask(round.alerts.flat());
     const verdicts = new Map<Said, PageAlertVerdict>();
     try {
-      const due = round.cards.filter(this.waits);
+      const alerts = round.alerts.map((cards) => cards.filter(this.waits)).filter(({ length }) => length > 0);
+      const due = alerts.flat();
       if (due.length > 0) {
-        for (const page of said) verdicts.set(page, { due: due.map(({ id }) => id), sound: null });
+        for (const page of said) {
+          const notified = alerts.every((cards) => this.notifies(page.browser, cards));
+          verdicts.set(page, { due: due.map(({ id }) => id), sound: null, notified });
+        }
         if (round.mayRing) this.ring(said, due, verdicts);
       }
     } finally {
@@ -119,7 +128,7 @@ export class PageAlerts {
     return { inUse: new Set(said.filter(({ inUse }) => inUse).map(({ browser }) => browser)), answered: said.length > 0 };
   }
 
-  private async ask(cardIds: string[]): Promise<Said[]> {
+  private async ask(cards: readonly Asked[]): Promise<Said[]> {
     const pages = this.pages!.size;
     const said: Said[] = [];
     if (pages === 0) return said;
@@ -135,7 +144,8 @@ export class PageAlerts {
           done();
         },
       };
-      this.pages!.send('alert', { id, cardIds });
+      const days = Object.fromEntries(cards.flatMap((card) => (card.day ? [[card.id, card.day]] : [])));
+      this.pages!.send('alert', { id, cardIds: cards.map((card) => card.id), ...(Object.keys(days).length > 0 ? { days } : {}) });
     });
     this.open = null;
     return said;
@@ -146,14 +156,14 @@ export class PageAlerts {
    * have the card before their eyes.
    */
   private ring(said: readonly Said[], due: readonly Asked[], verdicts: Map<Said, PageAlertVerdict>): void {
-    const cardIds = due.map(({ id }) => id);
+    const say = (page: Said, sound: PageAlertVerdict['sound']) => verdicts.set(page, { ...verdicts.get(page)!, sound });
     for (const browser of new Set(said.map((page) => page.browser))) {
       const pages = said.filter((page) => page.browser === browser);
       const player = pages.find(({ inUse, sound }) => inUse && sound !== 'blocked') ?? pages.find(({ sound }) => sound === 'ready');
       if (player?.sound === 'ready') {
-        if (this.takesTurn(browser, due)) verdicts.set(player, { due: cardIds, sound: 'play' });
+        if (this.takesTurn(browser, due)) say(player, 'play');
       } else if (!player) {
-        for (const page of pages) if (page.sound === 'blocked') verdicts.set(page, { due: cardIds, sound: 'missed' });
+        for (const page of pages) if (page.sound === 'blocked') say(page, 'missed');
       }
     }
   }

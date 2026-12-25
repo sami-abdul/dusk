@@ -8,7 +8,6 @@ import {
   checkLiveT3ThreadAskState,
   classifyDefaultAction,
   collectFromT3,
-  compareOpenT3CardsForCap,
   evaluateT3ThreadAsks,
   extractDeadlineLabel,
   fingerprintAsk,
@@ -31,8 +30,9 @@ import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decis
 import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
 import { formatReplyContextSummary, withReplyContext } from '../services/reply-context.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
+import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
 import { readFixturesInProcess } from './fixtures/in-process-reader.js';
-import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
+import { createHarness, minsAgo, sideBySide } from './fixtures/inbox-harness.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
 vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-20'));
@@ -436,51 +436,6 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           );
         }
 
-        // Isolation thread: north + south + admin role + other host + unrelated login PR & design asks
-        h.seedThread('th-isolate', 10);
-        h.seedMessage(
-          'iso-north-old',
-          'th-isolate',
-          'assistant',
-          'NEEDS YOU\nNeeds operator: Sign in to AWS for the north profile via https://login.example.invalid/device/OLD1\nDefault: Wait.',
-          minsAgo(60)
-        );
-        h.seedMessage(
-          'iso-south',
-          'th-isolate',
-          'assistant',
-          'NEEDS YOU\nNeeds operator: Use the refreshed link to sign in to AWS for the south profile https://login.example.invalid/device/NEW2\nDefault: Wait.',
-          minsAgo(50)
-        );
-        h.seedMessage(
-          'iso-admin',
-          'th-isolate',
-          'assistant',
-          'NEEDS YOU\nNeeds operator: Sign in to AWS admin for the north profile via https://login.example.invalid/device/NEW3\nDefault: Wait.',
-          minsAgo(45)
-        );
-        h.seedMessage(
-          'iso-host',
-          'th-isolate',
-          'assistant',
-          'NEEDS YOU\nNeeds operator: Sign in to AWS for the north profile via https://alt.example.invalid/device/NEW4\nDefault: Wait.',
-          minsAgo(40)
-        );
-        h.seedMessage(
-          'iso-pr',
-          'th-isolate',
-          'assistant',
-          'NEEDS YOU\nNeeds operator: Approve PR #123: add a login page\nDefault: Wait.',
-          minsAgo(35)
-        );
-        h.seedMessage(
-          'iso-design',
-          'th-isolate',
-          'assistant',
-          'NEEDS YOU\nNeeds operator: Approve the login flow design\nDefault: Wait.',
-          minsAgo(30)
-        );
-
         if (mode === 'warm') {
           await h.syncEngine.syncNow(false);
         }
@@ -502,19 +457,6 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           expect(open[0]?.kind, `${mode} ${id} kind`).toBe('auth_grant');
           expect(open[0]?.priority, `${mode} ${id} priority`).toBe('urgent');
         }
-
-        const isoOpen = snap.cards.filter((c) => c.threadId === 'th-isolate' && c.status === 'open');
-        expect(isoOpen.map((c) => c.askMessageId).sort(), `${mode} isolation`).toEqual([
-          'iso-admin',
-          'iso-design',
-          'iso-host',
-          'iso-north-old',
-          'iso-pr',
-          'iso-south',
-        ]);
-        expect(isoOpen.find((c) => c.askMessageId === 'iso-south')?.kind).toBe('auth_grant');
-        expect(isoOpen.find((c) => c.askMessageId === 'iso-pr')?.kind).toBe('pr_review');
-        expect(isoOpen.find((c) => c.askMessageId === 'iso-design')?.kind).toBe('decision');
       }
 
       // Query-param role distinction still preserved via cardResolutions
@@ -541,10 +483,25 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
         items: [{ ask: 'Open https://login.example.invalid/device/222?role=admin&profile=north and sign in to AWS', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
       };
       expect(cardResolutions([roleReader, roleAdmin]).size).toBe(0);
+
+      // Another profile, role or host is another sign-in, and a page about logins is none.
+      const apart = [
+        'Sign in to AWS for the north profile via https://login.example.invalid/device/OLD1',
+        'Use the refreshed link to sign in to AWS for the south profile https://login.example.invalid/device/NEW2',
+        'Sign in to AWS admin for the north profile via https://login.example.invalid/device/NEW3',
+        'Sign in to AWS for the north profile via https://alt.example.invalid/device/NEW4',
+        'Approve PR #123: add a login page',
+        'Approve the login flow design',
+      ].map((ask, i) => ({
+        ...roleReader, ...inferCardKindAndPriority('NEEDS YOU', ask, false), fingerprint: `fp-apart-${i}`, askMessageId: `m-apart-${i}`,
+        askCreatedAt: minsAgo(60 - i * 5), summary: ask, body: ask, items: [{ ...roleReader.items[0], ask }],
+      }));
+      expect(apart.map((card) => card.kind)).toEqual(['auth_grant', 'auth_grant', 'auth_grant', 'auth_grant', 'pr_review', 'decision']);
+      expect(cardResolutions(apart).size).toBe(0);
     }, 20_000);
   });
 
-  describe('3. Explicit multi-ask exclusions (cold & warm sync parity)', () => {
+  describe('3. Explicit multi-ask exclusions, where the person opened older questions again', () => {
     type MultiCase = [id: string, kind: 'd' | 'a', reply: string, expectedOpen: string[], labels?: string[]];
     const regular = ['Copper', 'Paper', 'Pearl'];
     const cases: MultiCase[] = [
@@ -573,8 +530,8 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       ['prefix-3-except-east', 'd', 'Use Red for all except Copper East.', ['Copper East'], ['Copper', 'Copper East', 'Copper East Coast']],
     ];
 
-    it('keeps excluded asks open across cold sync, warm syncNow, and warm syncT3Fast', async () => {
-      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+    it('keeps excluded asks open across warm syncNow and warm syncT3Fast', async () => {
+      for (const mode of ['warm-full', 'warm-fast'] as const) {
         const h = createHarness();
         cleanups.push(h.cleanup);
 
@@ -595,12 +552,11 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           });
         }
 
-        if (mode !== 'cold') {
-          const initial = await h.syncEngine.syncNow(false);
-          for (const [id, , , , labels = regular] of cases) {
-            const open = initial.cards.filter((c) => c.threadId === id && c.status === 'open');
-            expect(open, `${mode} initial ${id}`).toHaveLength(labels.length);
-          }
+        await sideBySide(h, minsAgo(100));
+        const initial = h.syncEngine.buildSnapshot();
+        for (const [id, , , , labels = regular] of cases) {
+          const open = initial.cards.filter((c) => c.threadId === id && c.status === 'open');
+          expect(open, `${mode} initial ${id}`).toHaveLength(labels.length);
         }
 
         for (const [id, , reply] of cases) {
@@ -625,85 +581,55 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
     }, 30_000);
 
     it('handles deploy permission exclusions, last-remaining-ask follow-up answers, and DONE after earlier keep-open replies', async () => {
-      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+      for (const mode of ['warm-full', 'warm-fast'] as const) {
         const h = createHarness();
         cleanups.push(h.cleanup);
+        const sync = () => (mode === 'warm-fast' ? h.syncEngine.syncT3Fast({ force: true }) : h.syncEngine.syncNow(false));
+        const asks = (tid: string, copper: string, paper: string, id = tid) => {
+          h.seedThread(tid, 30);
+          h.seedMessage(`${id}__Copper`, tid, 'assistant', `NEEDS YOU\nNeeds operator: ${copper}`, minsAgo(200));
+          h.seedMessage(`${id}__Paper`, tid, 'assistant', `NEEDS YOU\nNeeds operator: ${paper}`, minsAgo(180));
+        };
+        const deploy = (tid: string, id?: string) => asks(tid, 'May I deploy Copper?\nDefault: Wait.', 'May I deploy Paper?\nDefault: Wait.', id);
 
         // Opus #7: "May I deploy Copper?" & "May I deploy Paper?"
-        for (const [tid, reply] of [
+        const exclusions = [
           ['deploy-except', 'Everything is approved except Paper'],
           ['deploy-dont-touch', 'Deploy Copper. Do not touch Paper yet.'],
-        ] as const) {
-          h.seedThread(tid, 30);
-          h.seedMessage(`${tid}__Copper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', minsAgo(200));
-          h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(180));
-          if (mode !== 'cold') await h.syncEngine.syncNow(false);
-          h.seedMessage(`reply-${tid}`, tid, 'user', reply, minsAgo(20));
-        }
-
+        ] as const;
+        for (const [tid] of exclusions) deploy(tid);
         // Opus #12: Multi-ask cycle narrowed to 1 remaining open ask, then plain answer closes it
-        for (const [tid, secondReply, expectOpen] of [
-          ['last-other-one', 'Red for the other one.', []],
-          ['last-approved', 'Approved, go ahead.', []],
-          ['last-unrelated', 'Put the Friday demo on the calendar.', ['Paper']],
-        ] as const) {
-          h.seedThread(tid, 30);
-          h.seedMessage(`${tid}__Copper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: Please choose Red or Blue for the Copper label.\nDefault: none.', minsAgo(200));
-          h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: Please choose Red or Blue for the Paper label.\nDefault: none.', minsAgo(180));
-          if (mode !== 'cold') await h.syncEngine.syncNow(false);
-          h.seedMessage(`u1-${tid}`, tid, 'user', 'Use Blue for Copper.', minsAgo(60));
-          if (mode === 'warm-full') await h.syncEngine.syncNow(false);
-          if (mode === 'warm-fast') await h.syncEngine.syncT3Fast({ force: true });
-          h.seedMessage(`u2-${tid}`, tid, 'user', secondReply, minsAgo(20));
-          void expectOpen;
+        const lastOnes = [
+          ['last-other-one', 'Red for the other one.'],
+          ['last-approved', 'Approved, go ahead.'],
+          ['last-unrelated', 'Put the Friday demo on the calendar.'],
+        ] as const;
+        for (const [tid] of lastOnes) {
+          asks(tid, 'Please choose Red or Blue for the Copper label.\nDefault: none.', 'Please choose Red or Blue for the Paper label.\nDefault: none.');
         }
-
         // Opus #13: Earlier sibling ask had a contextual keep-open reply, then thread emits DONE
-        h.seedThread('done-after-keep-open', 30);
-        h.seedMessage('dko__Copper', 'done-after-keep-open', 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', minsAgo(200));
-        h.seedMessage('dko__Paper', 'done-after-keep-open', 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(180));
-        if (mode !== 'cold') {
-          await h.syncEngine.syncNow(false);
-        }
-        const copperCard = h.store.listCards('open').find((c) => c.askMessageId === 'dko__Copper');
-        const keepOpenText = '[Re: May I deploy Copper?]\n\nNot now. Do not act on this yet.';
-        h.store.recordDispatchedReply(
-          'done-after-keep-open',
-          copperCard?.id ?? 'card-dko-copper',
-          hashReplyText(keepOpenText),
-          minsAgo(60),
-          'u-dko-keep',
-          'dko__Copper'
-        );
-        h.seedMessage('u-dko-keep', 'done-after-keep-open', 'user', keepOpenText, minsAgo(60));
-        h.seedMessage('a-dko-done', 'done-after-keep-open', 'assistant', 'All steps complete.\n\nDONE\nNeeds operator: none\nDefault: none', minsAgo(20));
-
+        deploy('done-after-keep-open', 'dko');
         // Opus #13b: Earlier sibling ask had a contextual closing reply -> RUNNING -> later DONE closes remaining sibling
-        h.seedThread('done-after-running', 30);
-        h.seedMessage('dar__Copper', 'done-after-running', 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', minsAgo(200));
-        h.seedMessage('dar__Paper', 'done-after-running', 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(180));
-        if (mode !== 'cold') {
-          await h.syncEngine.syncNow(false);
-        }
-        const darCopperCard = h.store.listCards('open').find((c) => c.askMessageId === 'dar__Copper');
-        const scopedCloseText = '[Re: May I deploy Copper?]\n\nApproved. Please proceed.';
-        h.store.recordDispatchedReply(
-          'done-after-running',
-          darCopperCard?.id ?? 'card-dar-copper',
-          hashReplyText(scopedCloseText),
-          minsAgo(60),
-          'u-dar-close',
-          'dar__Copper'
-        );
-        h.seedMessage('u-dar-close', 'done-after-running', 'user', scopedCloseText, minsAgo(60));
+        deploy('done-after-running', 'dar');
+        await sideBySide(h, minsAgo(120));
+
+        for (const [tid, reply] of exclusions) h.seedMessage(`reply-${tid}`, tid, 'user', reply, minsAgo(20));
+        for (const [tid] of lastOnes) h.seedMessage(`u1-${tid}`, tid, 'user', 'Use Blue for Copper.', minsAgo(60));
+        await sync();
+        for (const [tid, secondReply] of lastOnes) h.seedMessage(`u2-${tid}`, tid, 'user', secondReply, minsAgo(20));
+
+        const onCard = (tid: string, id: string, words: string) => {
+          const text = `[Re: May I deploy Copper?]\n\n${words}`;
+          const card = h.store.listCards('open').find((c) => c.askMessageId === `${id}__Copper`)!;
+          h.store.recordDispatchedReply(tid, card.id, hashReplyText(text), minsAgo(60), `u-${id}`, `${id}__Copper`);
+          h.seedMessage(`u-${id}`, tid, 'user', text, minsAgo(60));
+        };
+        onCard('done-after-keep-open', 'dko', 'Not now. Do not act on this yet.');
+        h.seedMessage('a-dko-done', 'done-after-keep-open', 'assistant', 'All steps complete.\n\nDONE\nNeeds operator: none\nDefault: none', minsAgo(20));
+        onCard('done-after-running', 'dar', 'Approved. Please proceed.');
         h.seedMessage('a-dar-run', 'done-after-running', 'assistant', 'Deploying Copper now.\n\nRUNNING\nNeeds operator: none\nDefault: none', minsAgo(40));
         h.seedMessage('a-dar-done', 'done-after-running', 'assistant', 'Everything deployed.\n\nDONE\nNeeds operator: none\nDefault: none', minsAgo(20));
-
-        if (mode === 'warm-fast') {
-          await h.syncEngine.syncT3Fast({ force: true });
-        } else {
-          await h.syncEngine.syncNow(false);
-        }
+        await sync();
 
         const snap = h.syncEngine.buildSnapshot();
         const openFor = (tid: string) =>
@@ -1302,8 +1228,8 @@ describe('PR #12 Round 2 Lane 2 fixes', () => {
       ['sole-friday-demo', 'Put the Friday demo on the calendar.', ['Paper']],
     ];
 
-    it('resolves only valid answers for the sole remaining open ask across cold, warm full, and warm fast sync', async () => {
-      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+    it('resolves only valid answers for the sole remaining open ask across warm full and warm fast sync', async () => {
+      for (const mode of ['warm-full', 'warm-fast'] as const) {
         const h = createHarness();
         cleanups.push(h.cleanup);
 
@@ -1332,9 +1258,7 @@ describe('PR #12 Round 2 Lane 2 fixes', () => {
           h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(200));
         }
 
-        if (mode !== 'cold') {
-          await h.syncEngine.syncNow(false);
-        }
+        await sideBySide(h, minsAgo(150));
 
         for (const [tid] of soleRemainingCases) {
           h.seedMessage(`u1-${tid}`, tid, 'user', 'Use Blue for Copper.', minsAgo(100));
@@ -1389,8 +1313,8 @@ describe('PR #12 Round 2 Lane 2 fixes', () => {
       ['r2-skip-paper', 'Deploy Copper, skip Paper.', ['Paper']],
     ];
 
-    it('keeps deferred targets open across cold, warm full, and warm fast sync', async () => {
-      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+    it('keeps deferred targets open across warm full and warm fast sync', async () => {
+      for (const mode of ['warm-full', 'warm-fast'] as const) {
         const h = createHarness();
         cleanups.push(h.cleanup);
 
@@ -1400,9 +1324,7 @@ describe('PR #12 Round 2 Lane 2 fixes', () => {
           h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(160));
         }
 
-        if (mode !== 'cold') {
-          await h.syncEngine.syncNow(false);
-        }
+        await sideBySide(h, minsAgo(90));
 
         for (const [tid, reply] of deferralCases) {
           h.seedMessage(`reply-${tid}`, tid, 'user', reply, minsAgo(20));
@@ -1664,127 +1586,6 @@ if (args[0] === 'sql') {
     });
   });
 
-  describe('R2-6. Restore per-thread open-ask cap to 10 while ranking urgent/due asks #1 inside the cap (urgent-limit + clear-window)', () => {
-    it('caps routine undated asks at 10 with honest omission and keeps older urgent/due asks #1 inside the 10-card cap', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
-
-      const baseMs = Date.now() - 3 * 3600_000;
-      const at = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
-
-      // Thread 1: peer QA urgent-limit scenario (oldest ask is urgent+now, 11 newer routine undated asks -> capped at 10, urgent #1, omits 2 oldest routine)
-      h.seedThread('th-urgent-limit', 5, 'Alpha Urgent Limit');
-      h.seedMessage(
-        'ul-0',
-        'th-urgent-limit',
-        'assistant',
-        'NEEDS YOU\nNeeds operator: Urgent. Approve the payment fix now.\nDefault: Wait.',
-        at(0)
-      );
-      for (let i = 1; i <= 11; i++) {
-        h.seedMessage(
-          `ul-${i}`,
-          'th-urgent-limit',
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Choose a label for routine batch ${i}.\nDefault: Wait.`,
-          at(i)
-        );
-      }
-
-      // Thread 2: peer QA clear-window scenario (14 routine undated open asks -> capped at 10, asksOmitted: 4!)
-      h.seedThread('th-clear-window', 5, 'Alpha Clear Window');
-      for (let i = 1; i <= 14; i++) {
-        h.seedMessage(
-          `cw-${i}`,
-          'th-clear-window',
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Choose a label for routine item ${i}.\nDefault: Wait.`,
-          at(i)
-        );
-      }
-
-      // Thread 3: oldest ask has a concrete deadline, 11 newer routine undated asks -> capped at 10, dated #1, omits 2 oldest routine
-      h.seedThread('th-dated-limit', 5, 'Alpha Dated Limit');
-      h.seedMessage(
-        'dl-0',
-        'th-dated-limit',
-        'assistant',
-        'NEEDS YOU\nNeeds operator: Approve the invoice batch by 10:00 PKT.\nDefault: Wait.',
-        at(0)
-      );
-      for (let i = 1; i <= 11; i++) {
-        h.seedMessage(
-          `dl-${i}`,
-          'th-dated-limit',
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Choose a color for routine card ${i}.\nDefault: Wait.`,
-          at(i)
-        );
-      }
-
-      const collected = await collectFromT3(h.config);
-      expect(collected.t3Error).toBeNull();
-
-      const ulCards = collected.cards.filter((c) => c.threadId === 'th-urgent-limit' && c.status === 'open');
-      expect(ulCards).toHaveLength(10);
-      expect(ulCards[0]).toMatchObject({
-        askMessageId: 'ul-0',
-        priority: 'urgent',
-        defaultDeadlinePkt: 'Now',
-      });
-      expect(ulCards.some((c) => c.askMessageId === 'ul-1')).toBe(true);
-      expect(ulCards.some((c) => c.askMessageId === 'ul-9')).toBe(true);
-      expect(ulCards.some((c) => c.askMessageId === 'ul-10')).toBe(false);
-      expect(ulCards.some((c) => c.askMessageId === 'ul-11')).toBe(false);
-
-      const cwCards = collected.cards.filter((c) => c.threadId === 'th-clear-window' && c.status === 'open');
-      expect(cwCards).toHaveLength(10);
-      expect(cwCards.some((c) => c.askMessageId === 'cw-1')).toBe(true);
-      expect(cwCards.some((c) => c.askMessageId === 'cw-10')).toBe(true);
-      expect(cwCards.some((c) => c.askMessageId === 'cw-11')).toBe(false);
-      expect(cwCards.some((c) => c.askMessageId === 'cw-14')).toBe(false);
-
-      const dlCards = collected.cards.filter((c) => c.threadId === 'th-dated-limit' && c.status === 'open');
-      expect(dlCards).toHaveLength(10);
-      expect(dlCards[0]?.askMessageId).toBe('dl-0');
-      expect(dlCards[0]?.dueAt).toBeTruthy();
-
-      expect(collected.coverage.asksOmitted).toBe(8);
-      expect(collected.coverage.incomplete).toBe(true);
-
-      // End-to-end syncNow check: urgent payment card stays #1 inside cap 10, clear-window caps at 10
-      const snap = await h.syncEngine.syncNow(false);
-      expect(snap.cards.filter((c) => c.threadId === 'th-clear-window' && c.status === 'open')).toHaveLength(10);
-      expect(snap.cards.filter((c) => c.threadId === 'th-urgent-limit' && c.status === 'open')).toHaveLength(10);
-      expect(snap.cards.find((c) => c.askMessageId === 'ul-0')).toMatchObject({
-        threadId: 'th-urgent-limit',
-        status: 'open',
-        priority: 'urgent',
-        defaultDeadlinePkt: 'Now',
-      });
-      expect(snap.t3Coverage?.asksOmitted).toBe(8);
-      expect(snap.t3Coverage?.incomplete).toBe(true);
-
-      // Standalone clear-window check: 14 routine undated asks caps at 10 with asksOmitted === 4 and coverage.incomplete === true
-      const solo = createHarness();
-      cleanups.push(solo.cleanup);
-      solo.seedThread('th-solo-14', 5, 'Alpha Solo Fourteen');
-      for (let i = 1; i <= 14; i++) {
-        solo.seedMessage(
-          `s14-${i}`,
-          'th-solo-14',
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Pick a label for solo item ${i}.\nDefault: Wait.`,
-          at(i)
-        );
-      }
-      const soloRes = await collectFromT3(solo.config);
-      expect(soloRes.t3Error).toBeNull();
-      expect(soloRes.cards.filter((c) => c.threadId === 'th-solo-14' && c.status === 'open')).toHaveLength(10);
-      expect(soloRes.coverage.asksOmitted).toBe(4);
-      expect(soloRes.coverage.incomplete).toBe(true);
-    }, 20_000);
-  });
 });
 
 describe('PR #12 Round 3 Lane 2 fixes', () => {
@@ -2176,7 +1977,7 @@ if (args[0] === 'sql') {
   });
 
   describe('R3-4. Multi-ask deferrals, sole-remaining isolation & pure acks, apart from exclusions, and broad auth_grant', () => {
-    it('keeps Paper open for on-hold, no-decision, apart-from, other-than, unrelated commands, and pure acks across cold/warm/fast sync', async () => {
+    it('keeps Paper open for on-hold, no-decision, apart-from, other-than, unrelated commands, and pure acks across warm/fast sync', async () => {
       const multiCases: Array<[id: string, reply: string, expectedOpen: string[]]> = [
         ['r3-on-hold', 'Deploy Copper. Paper is on hold.', ['Paper']],
         ['r3-no-decision', 'No decision on Paper yet.', ['Copper', 'Paper']],
@@ -2197,7 +1998,7 @@ if (args[0] === 'sql') {
         ['r3-sole-paper-on-hold', 'Paper is on hold.', ['Paper']],
       ];
 
-      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+      for (const mode of ['warm-full', 'warm-fast'] as const) {
         const h = createHarness();
         cleanups.push(h.cleanup);
 
@@ -2213,7 +2014,7 @@ if (args[0] === 'sql') {
           h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: Please choose Red or Blue for the Paper label.\nDefault: none.', minsAgo(200));
         }
 
-        if (mode !== 'cold') await h.syncEngine.syncNow(false);
+        await sideBySide(h, minsAgo(120));
 
         for (const [tid, reply] of multiCases) {
           h.seedMessage(`u1-${tid}`, tid, 'user', reply, minsAgo(30));
@@ -2323,9 +2124,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
           );
         }
 
-        if (mode === 'warm-full' || mode === 'warm-fast') {
-          await h.syncEngine.syncNow(false);
-        }
+        if (mode === 'warm-full' || mode === 'warm-fast') await sideBySide(h, at(1.5));
 
         for (const afterDoneCount of counts) {
           const tid = `th-r4-boundary-${afterDoneCount}`;
@@ -2366,9 +2165,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
             .filter((c) => c.threadId === tid && c.status === 'open')
             .map((c) => c.askMessageId?.split('__')[1] ?? '')
             .sort();
-          expect(openAsks, `${mode} with ${afterDoneCount} post-DONE status msgs`).toEqual(
-            mode === 'cold-with-receipt' ? ['Copper', 'Paper'] : ['Paper']
-          );
+          expect(openAsks, `${mode} with ${afterDoneCount} post-DONE status msgs`).toEqual(['Paper']);
           const paperCard = snap.cards.find((c) => c.askMessageId === `${tid}__Paper`);
           expect(paperCard?.status, `${mode} Paper status at ${afterDoneCount}`).toBe('open');
         }
@@ -2385,7 +2182,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
       inc.seedThread(tid, 5, 'Alpha Incremental Boundary');
       inc.seedMessage(`${tid}__Copper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', at(0));
       inc.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', at(1));
-      await inc.syncEngine.syncNow(false);
+      await sideBySide(inc, at(1.5));
       const copper = inc.store.listCards('open').find((c) => c.askMessageId === `${tid}__Copper`)!;
       inc.store.updateCardStatus(copper.id, 'done', { resolutionNote: 'decided_in_t3' });
       inc.store.recordDispatchedReply(tid, copper.id, hashReplyText(approvalText), at(2), `${tid}__u`, `${tid}__Copper`);
@@ -2466,7 +2263,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
   });
 
   describe('R4-3. Explicit exclusions with "the <plural> except for <target>" (Codex R4 #7)', () => {
-    it('closes non-excluded targets and keeps the excluded target open across cold, warm-full, and warm-fast sync', async () => {
+    it('closes non-excluded targets and keeps the excluded target open across warm-full and warm-fast sync', async () => {
       const deployCases: Array<[id: string, reply: string, expectedOpen: string[]]> = [
         ['r4-the-deployments-except-for', 'Approve the deployments except for Paper.', ['Paper']],
         ['r4-the-deployments-comma-except-for', 'Approve the deployments, except for Paper.', ['Paper']],
@@ -2480,7 +2277,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
         ['r4-the-labels-except-for', 'Use Red for the labels except for Copper.', ['Copper']],
       ];
 
-      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+      for (const mode of ['warm-full', 'warm-fast'] as const) {
         const h = createHarness();
         cleanups.push(h.cleanup);
 
@@ -2495,7 +2292,7 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
           h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: Please choose Red or Blue for the Paper label.\nDefault: none.', minsAgo(200));
         }
 
-        if (mode !== 'cold') await h.syncEngine.syncNow(false);
+        await sideBySide(h, minsAgo(100));
 
         for (const [tid, reply] of [...deployCases, ...labelCases]) {
           h.seedMessage(`reply-${tid}`, tid, 'user', reply, minsAgo(20));
@@ -2518,367 +2315,6 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
           expect(openFor(tid), `${mode} ${tid}: ${reply}`).toEqual([...expectedOpen].sort());
         }
       }
-    }, 30_000);
-  });
-
-  describe('R4-4. Per-thread 10-card cap: deadline-first ranking, oldest-first tie-break, locally-closed slot freeing & cold/warm parity (Codex R4 #9 & #10)', () => {
-    it('ranks future dated asks ahead of 10 undated urgent asks and orders overdue < Now < future dueAt < undated urgent', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
-
-      const nowMs = Date.now();
-      const baseMs = nowMs - 3 * 3600_000;
-      const at = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
-
-      h.seedThread('th-r4-dated-over-urgent', 5, 'Alpha Dated Over Urgent');
-      // 10 undated urgent asks created earlier
-      for (let i = 1; i <= 10; i++) {
-        h.seedMessage(
-          `u-${i}`,
-          'th-r4-dated-over-urgent',
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Urgent incident check for service ${i}.\nDefault: Wait.`,
-          at(i)
-        );
-      }
-      // 1 future dated normal ask created AFTER all 10 urgent asks — MUST rank #1 ahead of all 10 undated urgent asks!
-      const futureDate = new Date(nowMs + 48 * 3600_000).toISOString().slice(0, 10);
-      h.seedMessage(
-        'dated-future',
-        'th-r4-dated-over-urgent',
-        'assistant',
-        `NEEDS YOU\nNeeds operator: Approve the quarterly plan by ${futureDate} 18:00 PKT.\nDefault: Wait.`,
-        at(20)
-      );
-
-      const collected = await collectFromT3(h.config);
-      expect(collected.t3Error).toBeNull();
-      const cards = collected.cards.filter((c) => c.threadId === 'th-r4-dated-over-urgent' && c.status === 'open');
-      expect(cards).toHaveLength(10);
-      expect(cards[0]?.askMessageId).toBe('dated-future');
-      expect(cards[0]?.dueAt).toBeTruthy();
-      expect(cards[0]?.priority).toBe('normal');
-      // Oldest 9 undated urgent asks (u-1..u-9) fill the remaining 9 slots; u-10 is omitted!
-      expect(cards.slice(1).map((c) => c.askMessageId)).toEqual([
-        'u-1', 'u-2', 'u-3', 'u-4', 'u-5', 'u-6', 'u-7', 'u-8', 'u-9',
-      ]);
-      expect(collected.coverage.asksOmitted).toBe(1);
-
-      // Verify strict tier order: overdue < Now < future dueAt < undated urgent
-      const tierHarness = createHarness();
-      cleanups.push(tierHarness.cleanup);
-      tierHarness.seedThread('th-tiers', 5, 'Alpha Tiers');
-      const pastDate = new Date(nowMs - 48 * 3600_000).toISOString().slice(0, 10);
-      tierHarness.seedMessage('t-urg', 'th-tiers', 'assistant', 'NEEDS YOU\nNeeds operator: Urgent check for queue A.\nDefault: Wait.', at(1));
-      tierHarness.seedMessage('t-future', 'th-tiers', 'assistant', `NEEDS YOU\nNeeds operator: Approve budget by ${futureDate} 14:00 PKT.\nDefault: Wait.`, at(2));
-      tierHarness.seedMessage('t-now', 'th-tiers', 'assistant', 'NEEDS YOU\nNeeds operator: Please approve release now.\nDefault: Wait.', at(3));
-      tierHarness.seedMessage('t-overdue', 'th-tiers', 'assistant', `NEEDS YOU\nNeeds operator: Sign off audit by ${pastDate} 10:00 PKT.\nDefault: Wait.`, at(4));
-      const tierRes = await collectFromT3(tierHarness.config);
-      expect(tierRes.cards.map((c) => c.askMessageId)).toEqual(['t-overdue', 't-now', 't-future', 't-urg']);
-    }, 20_000);
-
-    it('keeps oldest-first QA-1..QA-10 for 12 equally urgent asks and immediately surfaces QA-11..QA-12 with 0 omitted after Mark done', async () => {
-      for (const syncMode of ['full', 'fast'] as const) {
-        const h = createHarness();
-        cleanups.push(h.cleanup);
-        const baseMs = Date.now() - 3 * 3600_000;
-        const at = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
-
-        h.seedThread('th-qa-12', 5, 'Alpha QA Twelve');
-        for (let i = 1; i <= 12; i++) {
-          h.seedMessage(
-            `qa-${i}`,
-            'th-qa-12',
-            'assistant',
-            `NEEDS YOU\nNeeds operator: Urgent sign-off for QA-${i}.\nDefault: Wait.`,
-            at(i)
-          );
-        }
-
-        const snap1 = await h.syncEngine.syncNow(false);
-        const open1 = snap1.cards
-          .filter((c) => c.threadId === 'th-qa-12' && c.status === 'open')
-          .map((c) => c.askMessageId);
-        expect(open1, `${syncMode} initial 10`).toEqual([
-          'qa-1', 'qa-2', 'qa-3', 'qa-4', 'qa-5', 'qa-6', 'qa-7', 'qa-8', 'qa-9', 'qa-10',
-        ]);
-        expect(snap1.t3Coverage?.asksOmitted).toBe(2);
-        expect(snap1.t3Coverage?.incomplete).toBe(true);
-
-        // User clicks Select all -> Mark done on QA-1..QA-10
-        const openIds = snap1.cards
-          .filter((c) => c.threadId === 'th-qa-12' && c.status === 'open')
-          .map((c) => c.id);
-        h.store.batchUpdateCardStatus(openIds, 'done', { resolutionNote: 'marked_done' });
-
-        if (syncMode === 'fast') {
-          await h.syncEngine.syncT3Fast({ force: true });
-        } else {
-          await h.syncEngine.syncNow(false);
-        }
-        const snap2 = h.syncEngine.buildSnapshot();
-        const open2 = snap2.cards
-          .filter((c) => c.threadId === 'th-qa-12' && c.status === 'open')
-          .map((c) => c.askMessageId);
-        expect(open2, `${syncMode} after Mark done`).toEqual(['qa-11', 'qa-12']);
-        expect(snap2.t3Coverage?.asksOmitted).toBe(0);
-        expect(snap2.t3Coverage?.incomplete).toBe(false);
-      }
-    }, 20_000);
-
-    it('maintains cold/warm 14-ask cap parity (10 open, 4 omitted) AND reports 0 omitted when intermediate sync leaves all 12 visible open', async () => {
-      const baseMs = Date.now() - 3 * 3600_000;
-      const at = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
-
-      // 1. Cold sync of 14 equal asks -> 10 open, 4 omitted
-      const cold = createHarness();
-      cleanups.push(cold.cleanup);
-      cold.seedThread('th-14', 5, 'Alpha Fourteen');
-      for (let i = 1; i <= 14; i++) {
-        cold.seedMessage(`m-${i}`, 'th-14', 'assistant', `NEEDS YOU\nNeeds operator: Choose label for item ${i}.\nDefault: Wait.`, at(i));
-      }
-      const coldSnap = await cold.syncEngine.syncNow(false);
-      expect(coldSnap.cards.filter((c) => c.threadId === 'th-14' && c.status === 'open')).toHaveLength(10);
-      expect(coldSnap.t3Coverage?.asksOmitted).toBe(4);
-      expect(coldSnap.t3Coverage?.incomplete).toBe(true);
-
-      // 2. Warm sync of the SAME 14 asks (seeded 4 -> sync -> seeded 10 more -> sync -> fast sync) -> 10 open, 4 omitted (NEVER 14 open + 4 omitted!)
-      const warm = createHarness();
-      cleanups.push(warm.cleanup);
-      warm.seedThread('th-14', 5, 'Alpha Fourteen');
-      for (let i = 1; i <= 4; i++) {
-        warm.seedMessage(`m-${i}`, 'th-14', 'assistant', `NEEDS YOU\nNeeds operator: Choose label for item ${i}.\nDefault: Wait.`, at(i));
-      }
-      await warm.syncEngine.syncNow(false);
-      for (let i = 5; i <= 14; i++) {
-        warm.seedMessage(`m-${i}`, 'th-14', 'assistant', `NEEDS YOU\nNeeds operator: Choose label for item ${i}.\nDefault: Wait.`, at(i));
-      }
-      const warmSnap = await warm.syncEngine.syncNow(false);
-      expect(warmSnap.cards.filter((c) => c.threadId === 'th-14' && c.status === 'open').map((c) => c.askMessageId)).toEqual(
-        coldSnap.cards.filter((c) => c.threadId === 'th-14' && c.status === 'open').map((c) => c.askMessageId)
-      );
-      expect(warmSnap.t3Coverage?.asksOmitted).toBe(4);
-      expect(warmSnap.t3Coverage?.incomplete).toBe(true);
-
-      await warm.syncEngine.syncT3Fast({ force: true });
-      const warmFastSnap = warm.syncEngine.buildSnapshot();
-      expect(warmFastSnap.cards.filter((c) => c.threadId === 'th-14' && c.status === 'open')).toHaveLength(10);
-      expect(warmFastSnap.t3Coverage?.asksOmitted).toBe(4);
-      expect(warmFastSnap.t3Coverage?.incomplete).toBe(true);
-
-      // 3. Intermediate sync after QA-10: QA-1..QA-10 stored open, then QA-11 & QA-12 arrive with higher urgency
-      // -> warm cap reconciliation trims to top 10 (iq-11, iq-12, iq-1..iq-8), parks iq-9 & iq-10 with
-      // resolutionNote 'capped_by_per_thread_limit' and asksOmitted: 2 (matching cold sync!), then
-      // marking those 10 done immediately reopens iq-9 & iq-10 with asksOmitted: 0!
-      const inter = createHarness();
-      cleanups.push(inter.cleanup);
-      inter.seedThread('th-inter', 5, 'Alpha Intermediate');
-      for (let i = 1; i <= 10; i++) {
-        inter.seedMessage(`iq-${i}`, 'th-inter', 'assistant', `NEEDS YOU\nNeeds operator: Choose label for QA-${i}.\nDefault: Wait.`, at(i));
-      }
-      const interSnap1 = await inter.syncEngine.syncNow(false);
-      expect(interSnap1.cards.filter((c) => c.threadId === 'th-inter' && c.status === 'open')).toHaveLength(10);
-      expect(interSnap1.t3Coverage?.asksOmitted).toBe(0);
-
-      inter.seedMessage('iq-11', 'th-inter', 'assistant', 'NEEDS YOU\nNeeds operator: Urgent incident check for QA-11.\nDefault: Wait.', at(11));
-      inter.seedMessage('iq-12', 'th-inter', 'assistant', 'NEEDS YOU\nNeeds operator: Urgent incident check for QA-12.\nDefault: Wait.', at(12));
-      const interSnap2 = await inter.syncEngine.syncNow(false);
-      const interOpen2 = interSnap2.cards
-        .filter((c) => c.threadId === 'th-inter' && c.status === 'open')
-        .map((c) => c.askMessageId);
-      expect(interOpen2).toHaveLength(10);
-      expect(new Set(interOpen2)).toEqual(
-        new Set(['iq-11', 'iq-12', 'iq-1', 'iq-2', 'iq-3', 'iq-4', 'iq-5', 'iq-6', 'iq-7', 'iq-8'])
-      );
-      expect(interSnap2.t3Coverage?.asksOmitted).toBe(2);
-      expect(interSnap2.t3Coverage?.incomplete).toBe(true);
-      const cappedInter = inter.store
-        .listCards('done')
-        .filter((c) => c.threadId === 'th-inter' && c.resolutionNote === 'capped_by_per_thread_limit')
-        .map((c) => c.askMessageId)
-        .sort();
-      expect(cappedInter).toEqual(['iq-10', 'iq-9']);
-      // Internal capped rows must NEVER appear in projected snapshots (Closed tab, counts, or search)
-      expect(
-        interSnap2.cards.filter((c) => c.resolutionNote === 'capped_by_per_thread_limit')
-      ).toEqual([]);
-      expect(
-        interSnap2.cards.filter((c) => c.threadId === 'th-inter' && c.status === 'done')
-      ).toEqual([]);
-
-      // Marking the active 10 done immediately reopens the 2 capped cards with 0 omitted!
-      const interOpenIds = interSnap2.cards
-        .filter((c) => c.threadId === 'th-inter' && c.status === 'open')
-        .map((c) => c.id);
-      inter.store.batchUpdateCardStatus(interOpenIds, 'done', { resolutionNote: 'marked_done' });
-      await inter.syncEngine.syncT3Fast({ force: true });
-      const interReopenedSnap = inter.syncEngine.buildSnapshot();
-      expect(
-        interReopenedSnap.cards
-          .filter((c) => c.threadId === 'th-inter' && c.status === 'open')
-          .map((c) => c.askMessageId)
-      ).toEqual(['iq-9', 'iq-10']);
-      expect(interReopenedSnap.t3Coverage?.asksOmitted).toBe(0);
-      expect(interReopenedSnap.t3Coverage?.incomplete).toBe(false);
-
-      // 4. Upgrade cleanup from 50-cap build: 45 pre-existing open cards in store for one thread trim
-      // immediately to top 10 with capped_by_per_thread_limit, then surface next 10 after Mark done!
-      const upg = createHarness();
-      cleanups.push(upg.cleanup);
-      upg.seedThread('th-upg-45', 5, 'Alpha Upgrade 45');
-      for (let i = 1; i <= 45; i++) {
-        const askText = `Choose label for UPG-${i}.`;
-        const msgId = `upg-${i}`;
-        const createdAt = at(i);
-        upg.seedMessage(msgId, 'th-upg-45', 'assistant', `NEEDS YOU\nNeeds operator: ${askText}\nDefault: Wait.`, createdAt);
-        // Pre-populate store as if upgraded from the 50-cap build (all 45 stored open!)
-        upg.store.upsertCard({
-          fingerprint: fingerprintAsk('th-upg-45', 'decision', askText),
-          kind: 'decision',
-          workspace: 'ws-alpha',
-          priority: 'normal',
-          basePriority: 'normal',
-          score: 50,
-          status: 'open',
-          title: `Alpha Upgrade 45: ${askText}`,
-          summary: askText,
-          body: `NEEDS YOU\nNeeds operator: ${askText}\nDefault: Wait.`,
-          recommendedDefault: null,
-          defaultDeadlinePkt: null,
-          dueAt: null,
-          askMessageId: msgId,
-          reversibleDefault: false,
-          items: [{ itemNumber: 1, ask: askText, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-          threadId: 'th-upg-45',
-          threadTitle: 'Alpha Upgrade 45',
-          threadLink: 't3://thread/th-upg-45',
-          sourceRef: 't3:th-upg-45',
-          sender: 'Alpha Upgrade 45',
-          channel: 'T3 Thread',
-          buriedTurns: 0,
-          askCreatedAt: createdAt,
-          snoozedUntil: null,
-          resolvedAt: null,
-          resolutionNote: null,
-          appliedRuleIds: [],
-          metadata: {},
-        });
-      }
-      expect(upg.store.listCards('open').filter((c) => c.threadId === 'th-upg-45')).toHaveLength(45);
-      const upgSnap1 = await upg.syncEngine.syncNow(false);
-      const upgOpen1 = upgSnap1.cards.filter((c) => c.threadId === 'th-upg-45' && c.status === 'open');
-      expect(upgOpen1).toHaveLength(10);
-      expect(upgOpen1.map((c) => c.askMessageId)).toEqual([
-        'upg-1', 'upg-2', 'upg-3', 'upg-4', 'upg-5', 'upg-6', 'upg-7', 'upg-8', 'upg-9', 'upg-10',
-      ]);
-      expect(upgSnap1.t3Coverage?.asksOmitted).toBe(35);
-      expect(upgSnap1.t3Coverage?.incomplete).toBe(true);
-      expect(
-        upg.store.listCards('done').filter((c) => c.threadId === 'th-upg-45' && c.resolutionNote === 'capped_by_per_thread_limit')
-      ).toHaveLength(35);
-      // Capped rows stay hidden from projected snapshots while parked
-      expect(
-        upgSnap1.cards.filter((c) => c.resolutionNote === 'capped_by_per_thread_limit')
-      ).toEqual([]);
-
-      // Mark the top 10 done -> next 10 (upg-11..upg-20) immediately reopen!
-      upg.store.batchUpdateCardStatus(
-        upgOpen1.map((c) => c.id),
-        'done',
-        { resolutionNote: 'marked_done' }
-      );
-      const upgSnap2 = await upg.syncEngine.syncNow(false);
-      expect(
-        upgSnap2.cards
-          .filter((c) => c.threadId === 'th-upg-45' && c.status === 'open')
-          .map((c) => c.askMessageId)
-      ).toEqual([
-        'upg-11', 'upg-12', 'upg-13', 'upg-14', 'upg-15', 'upg-16', 'upg-17', 'upg-18', 'upg-19', 'upg-20',
-      ]);
-      expect(upgSnap2.t3Coverage?.asksOmitted).toBe(25);
-      expect(
-        upgSnap2.cards.filter((c) => c.resolutionNote === 'capped_by_per_thread_limit')
-      ).toEqual([]);
-    }, 30_000);
-
-    it('excludes active snoozed asks from the 10-card open cap, preserves external closure, wakes on expiry, and keeps capped rows out of Closed', async () => {
-      const baseMs = Date.now() - 2 * 3600_000;
-      const at = (minuteOffset: number) => new Date(baseMs + minuteOffset * 60_000).toISOString();
-      const fourHoursFromNow = new Date(Date.now() + 4 * 3600_000).toISOString();
-      const oneMinuteAgo = new Date(Date.now() - 60_000).toISOString();
-
-      const h = createHarness();
-      cleanups.push(h.cleanup);
-      h.seedThread('th-snooze-12', 5, 'Alpha Snooze 12');
-      for (let i = 1; i <= 12; i++) {
-        h.seedMessage(
-          `sn-${i}`,
-          'th-snooze-12',
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Approve release step QA-${i}.\nDefault: Wait.`,
-          at(i)
-        );
-      }
-
-      // 1. Cold sync: first 10 oldest open, 2 omitted
-      const snap1 = await h.syncEngine.syncNow(false);
-      const open1 = snap1.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'open');
-      expect(open1.map((c) => c.askMessageId)).toEqual([
-        'sn-1', 'sn-2', 'sn-3', 'sn-4', 'sn-5', 'sn-6', 'sn-7', 'sn-8', 'sn-9', 'sn-10',
-      ]);
-      expect(snap1.t3Coverage?.asksOmitted).toBe(2);
-
-      // 2. Snooze ONE card (sn-1) for 4h -> sn-11 immediately fills the freed open slot (10 open, 1 snoozed, 1 omitted)
-      const sn1Card = open1.find((c) => c.askMessageId === 'sn-1')!;
-      h.store.updateCardStatus(sn1Card.id, 'snoozed', { snoozedUntil: fourHoursFromNow });
-      const snap2 = await h.syncEngine.syncNow(false);
-      const open2 = snap2.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'open');
-      const snoozed2 = snap2.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'snoozed');
-      expect(open2.map((c) => c.askMessageId)).toEqual([
-        'sn-2', 'sn-3', 'sn-4', 'sn-5', 'sn-6', 'sn-7', 'sn-8', 'sn-9', 'sn-10', 'sn-11',
-      ]);
-      expect(snoozed2.map((c) => c.askMessageId)).toEqual(['sn-1']);
-      expect(snap2.t3Coverage?.asksOmitted).toBe(1);
-
-      // 3. Snooze remaining 9 of the original 10 (sn-2..sn-10) for 4h -> both sn-11 and sn-12 open, 10 snoozed, 0 omitted
-      const sn2to10Ids = open2
-        .filter((c) => c.askMessageId !== 'sn-11')
-        .map((c) => c.id);
-      h.store.batchUpdateCardStatus(sn2to10Ids, 'snoozed', { snoozedUntil: fourHoursFromNow });
-      const snap3 = await h.syncEngine.syncNow(false);
-      const open3 = snap3.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'open');
-      const snoozed3 = snap3.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'snoozed');
-      expect(open3.map((c) => c.askMessageId)).toEqual(['sn-11', 'sn-12']);
-      expect(snoozed3).toHaveLength(10);
-      expect(snap3.t3Coverage?.asksOmitted).toBe(0);
-      expect(snap3.t3Coverage?.incomplete).toBe(false);
-
-      // 4. External human reply in T3 answers snoozed sn-1 -> resolves to done cleanly (never stuck in Later)
-      h.seedMessage('u-ans-1', 'th-snooze-12', 'user', 'Approved release step QA-1.', at(20));
-      const snap4 = await h.syncEngine.syncNow(false);
-      const sn1After = h.store.getCardById(sn1Card.id);
-      expect(sn1After?.status).toBe('done');
-      expect(sn1After?.resolutionNote).toBe('answered_in_t3');
-      expect(snap4.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'snoozed')).toHaveLength(9);
-
-      // 5. Remaining 9 snoozes expire -> wake back to open -> 11 open candidates trim cleanly to top 10
-      // (sn-2..sn-11 open, sn-12 parked internally as capped_by_per_thread_limit and HIDDEN from snapshot!)
-      for (const s of h.store.listCards('snoozed').filter((c) => c.threadId === 'th-snooze-12')) {
-        h.store.updateCardStatus(s.id, 'snoozed', { snoozedUntil: oneMinuteAgo });
-      }
-      const snap5 = await h.syncEngine.syncNow(false);
-      const open5 = snap5.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'open');
-      expect(open5.map((c) => c.askMessageId)).toEqual([
-        'sn-2', 'sn-3', 'sn-4', 'sn-5', 'sn-6', 'sn-7', 'sn-8', 'sn-9', 'sn-10', 'sn-11',
-      ]);
-      expect(snap5.t3Coverage?.asksOmitted).toBe(1);
-      expect(snap5.cards.filter((c) => c.resolutionNote === 'capped_by_per_thread_limit')).toEqual([]);
-      expect(
-        h.store
-          .listCards('done')
-          .filter((c) => c.threadId === 'th-snooze-12' && c.resolutionNote === 'capped_by_per_thread_limit')
-          .map((c) => c.askMessageId)
-      ).toEqual(['sn-12']);
     }, 30_000);
   });
 
@@ -3187,10 +2623,22 @@ if (args[0] === 'sql') {
       expect(inferCardKindAndPriority('NEEDS YOU', 'Review the OAuth refactor', false).kind).toBe('decision');
 
       for (const ask of [
+        'Say when signing in should ask for a code',
+        'Fix how people log back in',
+        'Try the new wording for signing in',
+      ]) {
+        expect(inferCardKindAndPriority('NEEDS YOU', ask, false).kind, ask).toBe('decision');
+      }
+
+      for (const ask of [
         'Run gh auth login on the server',
         'Complete the Google sign-in',
         'AWS SSO sign-in needed',
         'Sign in to the OAuth service',
+        'Finish signing in to Paper',
+        'Please try logging in to Paper again',
+        'The session ran out. Log back in to Paper',
+        'Sign back into Paper',
       ]) {
         expect(inferCardKindAndPriority('NEEDS YOU', ask, false), ask).toEqual({
           kind: 'auth_grant',
@@ -3384,112 +2832,6 @@ if (args[0] === 'sql') {
     });
   });
 
-  describe('R5-4. Codex R5 #8: Per-thread 10-card cap respects rule & manual effective priority', () => {
-    function seedElevenNormalAsks(h: ReturnType<typeof createHarness>, tid: string) {
-      h.seedThread(tid, 5);
-      for (let i = 1; i <= 11; i++) {
-        const extra = i === 11 ? ' hypernova rollout' : '';
-        h.seedMessage(
-          `${tid}-ask-${i}`,
-          tid,
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Decide choice ${i} for alpha${extra}?\nDefault: Wait.`,
-          minsAgo(200 - i * 10)
-        );
-      }
-    }
-
-    it('manual demotion alone keeps the newest 11th ask in top 10 and caps the demoted low ask across forced syncs', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
-      const tid = 'th-cap-manual';
-      seedElevenNormalAsks(h, tid);
-
-      await h.syncEngine.syncNow(false);
-      const oldest = h.store.listCards('open').find((c) => c.askMessageId === `${tid}-ask-1`)!;
-      expect(oldest).toBeTruthy();
-      h.store.updateCardPriorityAndScore(oldest.id, 'low', 10, [], true);
-
-      await h.syncEngine.syncNow(false);
-      await h.syncEngine.syncT3Fast({ force: true });
-
-      const openIds = h.store
-        .listCards('open')
-        .filter((c) => c.threadId === tid)
-        .map((c) => c.askMessageId);
-      expect(openIds).toHaveLength(10);
-      expect(openIds).toContain(`${tid}-ask-11`);
-      expect(openIds).not.toContain(`${tid}-ask-1`);
-      expect(h.store.getCardById(oldest.id)).toMatchObject({
-        status: 'done',
-        resolutionNote: 'capped_by_per_thread_limit',
-        priority: 'low',
-        manualPriorityOverride: true,
-      });
-    }, 15_000);
-
-    it('keyword rule boost alone retains the boosted urgent 11th ask in top 10 across forced syncs', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
-      const tid = 'th-cap-rule';
-      seedElevenNormalAsks(h, tid);
-
-      h.store.addRule({
-        ruleType: 'boost',
-        matchField: 'keyword',
-        matchValue: 'hypernova',
-        priorityOverride: 'urgent',
-        reason: 'Boost hypernova asks',
-        active: true,
-      });
-
-      await h.syncEngine.syncNow(false);
-      await h.syncEngine.syncT3Fast({ force: true });
-
-      const open = h.store.listCards('open').filter((c) => c.threadId === tid);
-      const openIds = open.map((c) => c.askMessageId);
-      expect(open).toHaveLength(10);
-      expect(openIds).toContain(`${tid}-ask-11`);
-      expect(open.find((c) => c.askMessageId === `${tid}-ask-11`)?.priority).toBe('urgent');
-      expect(openIds).not.toContain(`${tid}-ask-10`);
-    }, 15_000);
-
-    it('combined manual demotion + keyword rule boost retains urgent and omits low across two forced syncs', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
-      const tid = 'th-cap-both';
-      seedElevenNormalAsks(h, tid);
-
-      await h.syncEngine.syncNow(false);
-      const oldest = h.store.listCards('open').find((c) => c.askMessageId === `${tid}-ask-1`)!;
-      h.store.updateCardPriorityAndScore(oldest.id, 'low', 10, [], true);
-      h.store.addRule({
-        ruleType: 'boost',
-        matchField: 'keyword',
-        matchValue: 'hypernova',
-        priorityOverride: 'urgent',
-        reason: 'Urgent hypernova rollout',
-        active: true,
-      });
-      h.syncEngine.reapplyRules();
-
-      await h.syncEngine.syncNow(false);
-      await h.syncEngine.syncT3Fast({ force: true });
-      await h.syncEngine.syncNow(false);
-
-      const open = h.store.listCards('open').filter((c) => c.threadId === tid);
-      const openIds = open.map((c) => c.askMessageId);
-      expect(open).toHaveLength(10);
-      expect(openIds).toContain(`${tid}-ask-11`);
-      expect(open.find((c) => c.askMessageId === `${tid}-ask-11`)?.priority).toBe('urgent');
-      expect(openIds).not.toContain(`${tid}-ask-1`);
-      expect(h.store.getCardById(oldest.id)).toMatchObject({
-        status: 'done',
-        resolutionNote: 'capped_by_per_thread_limit',
-      });
-    }, 15_000);
-  });
-
   describe('R5-5. Peer QA amended-source reconciliation (all 7 cases)', () => {
     it.each(['syncNow', 'syncT3Fast'] as const)(
       'handles all 7 amended-source cases cleanly via %s',
@@ -3545,7 +2887,7 @@ if (args[0] === 'sql') {
           'NEEDS YOU\nNeeds operator: Proceed with build step?\nDefault: Wait.',
           askAt
         );
-        // 6. Deleted row under full coverage (with an independent sibling ask preserved)
+        // 6. Deleted row under full coverage (with an older question preserved that the person opened again)
         h.seedThread('am-delete', 10);
         h.seedMessage(
           'am-delete-m1',
@@ -3571,6 +2913,7 @@ if (args[0] === 'sql') {
           minsAgo(600)
         );
 
+        await sideBySide(h, minsAgo(45));
         await runSync();
         const origEdit = h.store.listCards('open').find((c) => c.threadId === 'am-edit')!;
         const origDone = h.store.listCards('open').find((c) => c.threadId === 'am-done')!;
@@ -3616,7 +2959,7 @@ if (args[0] === 'sql') {
         );
         h.projection
           .prepare('DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?')
-          .run('am-delete-m1');
+          .run('am-delete-m2');
         // Push am-trunc-m0 past the 500-message ceiling
         const truncBaseMs = Date.now() - 550 * 1000;
         for (let i = 1; i <= 510; i++) {
@@ -3671,11 +3014,11 @@ if (args[0] === 'sql') {
         expect(openKind[0]?.kind).toBe('failed_run');
 
         // 6. Deleted row under full coverage -> deleted retired, sibling preserved open
-        expect(h.store.getCardById(origDel1.id)).toMatchObject({
+        expect(h.store.getCardById(origDel2.id)).toMatchObject({
           status: 'done',
           resolutionNote: 'superseded_duplicate',
         });
-        expect(h.store.getCardById(origDel2.id)?.status).toBe('open');
+        expect(h.store.getCardById(origDel1.id)?.status).toBe('open');
 
         // 7a. Truncated window -> older pre-window card PRESERVED open!
         expect(h.store.getCardById(origTrunc.id)?.status).toBe('open');
@@ -3683,141 +3026,19 @@ if (args[0] === 'sql') {
         // 7b. Read error (t3Error) -> ALL remaining open cards PRESERVED open!
         h.projection
           .prepare('DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?')
-          .run('am-delete-m2');
+          .run('am-delete-m1');
         const origBin = h.config.t3HistoryBin;
         h.config.t3HistoryBin = h.file('missing-t3-cli.cjs');
         await runSync();
         h.config.t3HistoryBin = origBin;
-        expect(h.store.getCardById(origDel2.id)?.status).toBe('open');
+        expect(h.store.getCardById(origDel1.id)?.status).toBe('open');
         expect(h.store.getCardById(origTrunc.id)?.status).toBe('open');
       },
       25_000
     );
   });
 
-  describe('R5-6. Opus R5 additions: refill parked capped cards past >500 msgs & past-tense today filter', () => {
-    it('reopens parked capped_by_per_thread_limit cards after >500 newer messages and keeps asksOmitted honest', async () => {
-      const h = createHarness();
-      cleanups.push(h.cleanup);
-      const tid = 'th-parked-refill';
-      h.seedThread(tid, 5);
-
-      const baseMs = Date.now() - 800 * 1000;
-      for (let i = 1; i <= 12; i++) {
-        const createdAt = new Date(baseMs + i * 1000).toISOString();
-        const ask = `Decide milestone item ${i} for alpha?`;
-        const msgId = `${tid}-ask-${i}`;
-        h.seedMessage(msgId, tid, 'assistant', `NEEDS YOU\nNeeds operator: ${ask}\nDefault: Wait.`, createdAt);
-        // Persist all 12 asks (simulating warm upgrade/overflow state where asks 11-12 get parked)
-        h.store.upsertCard({
-          ...makeDecisionCard(
-            [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-            msgId
-          ),
-          id: `card-${tid}-${i}`,
-          fingerprint: fingerprintAsk(tid, 'decision', ask),
-          threadId: tid,
-          sourceRef: `t3:${tid}`,
-          summary: ask,
-          askCreatedAt: createdAt,
-        });
-      }
-
-      // First sync parks asks 11 & 12 as capped_by_per_thread_limit
-      await h.syncEngine.syncNow(false);
-      expect(h.store.listCards('open').filter((c) => c.threadId === tid)).toHaveLength(10);
-      expect(h.store.getCardById(`card-${tid}-11`)).toMatchObject({
-        status: 'done',
-        resolutionNote: 'capped_by_per_thread_limit',
-      });
-      expect(h.store.getCardById(`card-${tid}-12`)).toMatchObject({
-        status: 'done',
-        resolutionNote: 'capped_by_per_thread_limit',
-      });
-
-      // Push all 12 asks past the 500-message ceiling
-      for (let p = 1; p <= 510; p++) {
-        h.seedMessage(
-          `${tid}-pad-${p}`,
-          tid,
-          'assistant',
-          `Background progress ${p}`,
-          new Date(baseMs + (20 + p) * 1000).toISOString()
-        );
-      }
-
-      const snapTrunc = await h.syncEngine.syncNow(false);
-      expect(snapTrunc.t3Coverage?.asksOmitted).toBe(2);
-
-      // Mark 1 open card done -> ask 11 automatically reopens from SQLite, asksOmitted drops to 1
-      h.store.updateCardStatus(`card-${tid}-1`, 'done');
-      const snapOneFree = await h.syncEngine.syncNow(false);
-      expect(h.store.listCards('open').filter((c) => c.threadId === tid)).toHaveLength(10);
-      expect(h.store.getCardById(`card-${tid}-11`)?.status).toBe('open');
-      expect(h.store.getCardById(`card-${tid}-12`)).toMatchObject({
-        status: 'done',
-        resolutionNote: 'capped_by_per_thread_limit',
-      });
-      expect(snapOneFree.t3Coverage?.asksOmitted).toBe(1);
-
-      // Mark all remaining 10 open cards done -> ask 12 reopens and asksOmitted drops to 0
-      for (const openCard of h.store.listCards('open').filter((c) => c.threadId === tid)) {
-        h.store.updateCardStatus(openCard.id, 'done');
-      }
-      await h.syncEngine.syncT3Fast({ force: true });
-      expect(h.store.getCardById(`card-${tid}-12`)?.status).toBe('open');
-      expect(h.syncEngine.buildSnapshot().t3Coverage?.asksOmitted).toBe(0);
-
-      // Guard: if a thread receives DONE while cards are parked past >500 messages, never reopen them
-      const tidDone = 'th-parked-done-guard';
-      h.seedThread(tidDone, 5);
-      for (let i = 1; i <= 11; i++) {
-        const createdAt = new Date(baseMs + i * 1000).toISOString();
-        const ask = `Review step ${i} for beta?`;
-        const msgId = `${tidDone}-ask-${i}`;
-        h.seedMessage(msgId, tidDone, 'assistant', `NEEDS YOU\nNeeds operator: ${ask}\nDefault: Wait.`, createdAt);
-        h.store.upsertCard({
-          ...makeDecisionCard(
-            [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-            msgId
-          ),
-          id: `card-${tidDone}-${i}`,
-          fingerprint: fingerprintAsk(tidDone, 'decision', ask),
-          threadId: tidDone,
-          sourceRef: `t3:${tidDone}`,
-          summary: ask,
-          askCreatedAt: createdAt,
-        });
-      }
-      await h.syncEngine.syncNow(false);
-      expect(h.store.getCardById(`card-${tidDone}-11`)).toMatchObject({
-        status: 'done',
-        resolutionNote: 'capped_by_per_thread_limit',
-      });
-      for (let p = 1; p <= 505; p++) {
-        h.seedMessage(
-          `${tidDone}-pad-${p}`,
-          tidDone,
-          'assistant',
-          `Progress ${p}`,
-          new Date(baseMs + (20 + p) * 1000).toISOString()
-        );
-      }
-      h.seedMessage(
-        `${tidDone}-done`,
-        tidDone,
-        'assistant',
-        'All work complete.\n\nDONE\n',
-        new Date(baseMs + 600 * 1000).toISOString()
-      );
-      await h.syncEngine.syncNow(false);
-      expect(h.store.listCards('open').filter((c) => c.threadId === tidDone)).toHaveLength(0);
-      expect(h.store.getCardById(`card-${tidDone}-11`)).toMatchObject({
-        status: 'done',
-        resolutionNote: 'answered_in_t3',
-      });
-    }, 25_000);
-
+  describe('R5-6. Opus R5 additions: past-tense today filter', () => {
     it('does not invent a 23:59 PKT deadline for past-tense "today" phrases while keeping real today deadlines', () => {
       const anchor = '2026-12-20T05:00:00.000Z';
       setPersonTimeZone('Asia/Karachi');
@@ -3977,7 +3198,6 @@ if (args[0] === 'sql') {
       ];
       const hqEval = evaluateT3ThreadAsks({
         threadId: 'th-hq-rollup-test',
-        threadTitle: 'HQ Rollup Thread',
         messages: hqMessages,
         dispatches: new Map(),
       });
@@ -4006,7 +3226,6 @@ if (args[0] === 'sql') {
       ]) {
         const resDirect = evaluateT3ThreadAsks({
           threadId: 'th-scope-echo',
-          threadTitle: 'Scope Echo',
           messages: [
             mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${firstAsk}\nDefault: Wait.`),
             mkMsg('a2', 2, 'assistant', `NEEDS YOU\nNeeds operator: ${secondAsk}\nDefault: Wait.`),
@@ -4022,7 +3241,6 @@ if (args[0] === 'sql') {
       // 2. Single open Birch ask + unrelated [Re: Which test should I run?] MUST keep Birch open!
       const resSingleMismatch = evaluateT3ThreadAsks({
         threadId: 'th-scope-single-mismatch',
-        threadTitle: 'Scope Single Mismatch',
         messages: [
           mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
           mkMsg('u1', 2, 'user', '[Re: Which test should I run?]\n\nUse the quick smoke test.'),
@@ -4034,7 +3252,6 @@ if (args[0] === 'sql') {
       // 3. Positive controls: matching [Re: Birch...] and unscoped reply both close Birch cleanly
       const resMatching = evaluateT3ThreadAsks({
         threadId: 'th-scope-match',
-        threadTitle: 'Scope Match',
         messages: [
           mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
           mkMsg('u1', 2, 'user', `[Re: ${birchAsk}]\n\nUse Friday for this workspace.`),
@@ -4045,7 +3262,6 @@ if (args[0] === 'sql') {
 
       const resUnscoped = evaluateT3ThreadAsks({
         threadId: 'th-scope-unscoped',
-        threadTitle: 'Scope Unscoped',
         messages: [
           mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
           mkMsg('u1', 2, 'user', 'Use Friday for this workspace.'),
@@ -4092,18 +3308,17 @@ if (args[0] === 'sql') {
         messages.push(mkMsg(`${name}-C`, 30, role, replyText));
         const res = evaluateT3ThreadAsks({
           threadId: `th-profile-${name}`,
-          threadTitle: `Profile ${name}`,
           messages,
           dispatches: new Map(),
+          cardMarks: olderOpenedAgain(`th-profile-${name}`, messages),
         });
         const active = res.unresolvedAsks.map((a) => a.messageId?.slice(-1) ?? '').sort();
         expect(active, `case ${name}`).toEqual(expected);
       }
 
-      // Separate dated grants or different accounts stay independent, while "both grants used" closes open grants
+      // A separate dated grant takes the place of the one before it, and "both grants used" closes open grants
       const distinctDates = evaluateT3ThreadAsks({
         threadId: 'th-distinct-dated-grants',
-        threadTitle: 'Distinct Dated Grants',
         messages: [
           {
             message_id: 'g-dec16',
@@ -4124,35 +3339,36 @@ if (args[0] === 'sql') {
         ],
         dispatches: new Map(),
       });
-      expect(distinctDates.unresolvedAsks.map((a) => a.messageId)).toEqual(['g-dec16', 'g-dec18']);
+      expect(distinctDates.unresolvedAsks.map((a) => a.messageId)).toEqual(['g-dec18']);
 
+      const bothUsed: ThreadEvalMessage[] = [
+        {
+          message_id: 'g-1',
+          role: 'assistant',
+          created_by: 'agent',
+          created_at: '2026-12-16T05:00:00.000Z',
+          text: 'NEEDS YOU\nNeeds operator: File the DeploymentMaintenance grant for today.\nDefault: Wait.',
+        },
+        {
+          message_id: 'g-2',
+          role: 'assistant',
+          created_by: 'agent',
+          created_at: '2026-12-16T05:10:00.000Z',
+          text: 'NEEDS YOU\nNeeds operator: File the ProductionMaintenance grant for today.\nDefault: Wait.',
+        },
+        {
+          message_id: 'g-3',
+          role: 'assistant',
+          created_by: 'agent',
+          created_at: '2026-12-17T02:47:00.000Z',
+          text: 'Both grants were used and checks finished.\n\nRUNNING\nNeeds operator: none\nDefault: none',
+        },
+      ];
       const closedBothUsed = evaluateT3ThreadAsks({
         threadId: 'th-grants-used',
-        threadTitle: 'Grants Used',
-        messages: [
-          {
-            message_id: 'g-1',
-            role: 'assistant',
-            created_by: 'agent',
-            created_at: '2026-12-16T05:00:00.000Z',
-            text: 'NEEDS YOU\nNeeds operator: File the DeploymentMaintenance grant for today.\nDefault: Wait.',
-          },
-          {
-            message_id: 'g-2',
-            role: 'assistant',
-            created_by: 'agent',
-            created_at: '2026-12-16T05:10:00.000Z',
-            text: 'NEEDS YOU\nNeeds operator: File the ProductionMaintenance grant for today.\nDefault: Wait.',
-          },
-          {
-            message_id: 'g-3',
-            role: 'assistant',
-            created_by: 'agent',
-            created_at: '2026-12-17T02:47:00.000Z',
-            text: 'Both grants were used and checks finished.\n\nRUNNING\nNeeds operator: none\nDefault: none',
-          },
-        ],
+        messages: bothUsed,
         dispatches: new Map(),
+        cardMarks: olderOpenedAgain('th-grants-used', bothUsed),
       });
       expect(closedBothUsed.unresolvedAsks).toHaveLength(0);
     });
@@ -4254,7 +3470,6 @@ if (args[0] === 'sql') {
       ]) {
         const res = evaluateT3ThreadAsks({
           threadId: 'th-info-only',
-          threadTitle: 'Info Only',
           messages: [
             {
               message_id: 'info-1',
@@ -4272,7 +3487,6 @@ if (args[0] === 'sql') {
       // Control: sentence 1 says no decision needed, sentence 2 asks a real question -> MUST stay open!
       const realAndStatus = evaluateT3ThreadAsks({
         threadId: 'th-real-and-status',
-        threadTitle: 'Real And Status',
         messages: [
           {
             message_id: 'rs-1',
@@ -4305,28 +3519,28 @@ if (args[0] === 'sql') {
         'File a separate DeploymentMaintenance grant for QA-501 to release the preview tomorrow at 16:00 PKT.'
       );
 
-      const evalCase = (id: string, seq: Array<[string, number]>) =>
-        evaluateT3ThreadAsks({
-          threadId: id,
-          threadTitle: id,
-          messages: seq.map(([text, daysAgo], idx) => ({
-            message_id: `${id}-${idx}`,
-            role: 'assistant' as const,
-            created_by: 'agent',
-            created_at: stamp(daysAgo, idx),
-            text,
-          })),
-          dispatches: new Map(),
-        });
+      const evalCase = (id: string, seq: Array<[string, number]>, openedAgain = false) => {
+        const messages = seq.map(([text, daysAgo], idx) => ({
+          message_id: `${id}-${idx}`,
+          role: 'assistant' as const,
+          created_by: 'agent',
+          created_at: stamp(daysAgo, idx),
+          text,
+        }));
+        const cardMarks = openedAgain ? olderOpenedAgain(id, messages) : [];
+        return evaluateT3ThreadAsks({ threadId: id, messages, dispatches: new Map(), cardMarks });
+      };
 
       expect(evalCase('superseded', [[g1, 4], [g2, 4], [g3, 4], [filedMsg, 4], [noLongerNeeded, 3]]).unresolvedAsks).toHaveLength(0);
       expect(evalCase('different-day', [[g1, 4], [g2, 4], [filedMsg, 4], [noLongerNeeded, 3], [g1, 0]]).unresolvedAsks).toHaveLength(1);
-      const parallelRes = evalCase('parallel', [[g1, 4], [extraGrant, 4], [filedMsg, 4]]);
+      const parallelRes = evalCase('parallel', [[g1, 4], [extraGrant, 4], [filedMsg, 4]], true);
       expect(parallelRes.unresolvedAsks).toHaveLength(1);
       expect(parallelRes.unresolvedAsks[0]?.askText).toContain('DeploymentMaintenance');
       expect(evalCase('new-slot', [[g1, 4], [g2, 4]]).unresolvedAsks).toHaveLength(1);
       expect(evalCase('old-open', [[mkAsk('Choose a layout for the welcome screen.'), 4]]).unresolvedAsks).toHaveLength(1);
-      expect(evalCase('two-roles', [[g1, 0], [extraGrant, 0]]).unresolvedAsks).toHaveLength(2);
+      const twoRoles = evalCase('two-roles', [[g1, 0], [extraGrant, 0]]);
+      expect(twoRoles.unresolvedAsks).toHaveLength(1);
+      expect(twoRoles.unresolvedAsks[0]?.askText).toContain('DeploymentMaintenance');
 
       const referBack = evalCase('refer-back', [[g3, 0]]);
       expect(referBack.unresolvedAsks[0]?.askText).toContain('ProductionMaintenance');
@@ -4525,7 +3739,7 @@ if (args[0] === 'sql') {
       }
     });
 
-    it('restatement-boundary.mjs: preserves distinct account/ticket/role/tomorrow/subject asks, partial/deferred inventories, and FYI/deadline boundaries', () => {
+    it('restatement-boundary.mjs: shows the newest question, sorts words between those opened again, partial/deferred inventories, and FYI/deadline boundaries', () => {
       const mkAsk = (q: string, d = 'Wait for your response.') =>
         `NEEDS YOU\nNeeds operator: ${q}\nDefault: ${d}`;
       const mkGrant = (
@@ -4550,31 +3764,36 @@ if (args[0] === 'sql') {
         `1. Which colour should the heading use?\n   Default: Use blue.\n2. ${info}\n${extra}\n3. Choose the export format.\n   Default: Use CSV.\n\n${mkAsk('Please confirm the two defaults above.', 'Use both defaults.')}`;
 
       type MsgSpec = string | readonly ['user', string];
-      const entries: [string, MsgSpec[], string[]][] = [
-        ['account', [amber, birch], ['A', 'B']],
-        ['job', [amber, mkGrant('Amber', 'QA-149')], ['A', 'B']],
-        ['role', [amber, mkGrant('Amber', 'QA-148', 'ReviewMaintenance')], ['A', 'B']],
-        ['other-time', [amber, mkGrant('Amber', 'QA-148', 'ReleaseMaintenance', 'again tomorrow at 14:00 PKT as a separate request')], ['A', 'B']],
+      type Entry = [string, MsgSpec[], string[]];
+      // Whatever a newer question is about, it takes the place of the one before it.
+      const newer: Entry[] = [
+        ['account', [amber, birch], ['B']],
+        ['job', [amber, mkGrant('Amber', 'QA-149')], ['B']],
+        ['role', [amber, mkGrant('Amber', 'QA-148', 'ReviewMaintenance')], ['B']],
+        ['other-time', [amber, mkGrant('Amber', 'QA-148', 'ReleaseMaintenance', 'again tomorrow at 14:00 PKT as a separate request')], ['B']],
         ['restate', [amber, mkAsk('Instead, file the ReleaseMaintenance grant for the Amber account on QA-148 at 15:00 PKT today.')], ['B']],
+        ['same-label', [repeat('Amber', 'QA-148'), repeat('Birch', 'QA-149')], ['B']],
+        ['same-issue', [repeat('Amber', 'QA-148'), repeat('Birch', 'QA-148')], ['B']],
+        ['fresh', [q1, q2, ask2], ['C']],
+      ];
+      // Here the person opened the older ones again, and what is said next is sorted between them.
+      const openedAgain: Entry[] = [
         ['one-complete', [amber, birch, ['user', 'I have requested the grant for the Amber account only. I still need to do the Birch account.']], ['B']],
         ['one-status', [amber, birch, 'The Amber account ReleaseMaintenance grant for QA-148 is filed. The Birch account grant is still pending.'], ['B']],
         ['one-denied', [amber, birch, ['user', 'I have not requested the grant for the Amber account or the Birch account.']], ['A', 'B']],
         ['later', [amber, ['user', 'I will file the ReleaseMaintenance grant for the Amber account after lunch.']], ['A']],
         ['unrelated', [amber, ['user', 'I requested the training grant for a separate course. The ReleaseMaintenance grant is still pending.']], ['A']],
-        ['same-label', [repeat('Amber', 'QA-148'), repeat('Birch', 'QA-149')], ['A', 'B']],
-        ['same-issue', [repeat('Amber', 'QA-148'), repeat('Birch', 'QA-148')], ['A', 'B']],
         ['check-only', [q1, q2, summary], ['A', 'B']],
         ['ask-only', [q1, q2, check], ['A', 'B']],
         ['check-running', [q1, q2, summary, running], ['A', 'B']],
-        ['partial', [q1, q2, summary, partial], ['A', 'B', 'D']],
+        ['partial', [q1, q2, summary, partial], ['A', 'D']],
         ['explicit', [q1, q2, summary, contrast], ['D']],
         ['deferred', [q1, q2, summary, 'I cannot check the rest until tomorrow. I still need both decisions.'], ['A', 'B']],
-        ['fresh', [q1, q2, ask2], ['A', 'B', 'C']],
         ['transient', [q1, q2, check, 'The service is offline. I cannot tell which reviews are still pending.'], ['A', 'B']],
       ];
 
       const baseMs = Date.parse('2026-12-20T04:00:00.000Z');
-      for (const [name, specs, want] of entries) {
+      for (const [name, specs, want] of [...newer, ...openedAgain]) {
         const messages: ThreadEvalMessage[] = specs.map((spec, idx) => {
           const isUser = Array.isArray(spec);
           return {
@@ -4587,9 +3806,9 @@ if (args[0] === 'sql') {
         });
         const res = evaluateT3ThreadAsks({
           threadId: `th-${name}`,
-          threadTitle: `Boundary ${name}`,
           messages,
           dispatches: new Map(),
+          cardMarks: newer.some(([its]) => its === name) ? [] : olderOpenedAgain(`th-${name}`, messages),
         });
         const actual = res.unresolvedAsks.map((a) => a.messageId?.slice(-1) ?? '').sort();
         expect(actual, `restatement-boundary:${name}`).toEqual(want);
@@ -4876,7 +4095,6 @@ if (args[0] === 'sql') {
         // Sending Amber's scoped reply in T3 resolves ONLY Amber and leaves Birch open!
         const res = evaluateT3ThreadAsks({
           threadId: `th-dist-${key}`,
-          threadTitle: `Distinguish ${key}`,
           messages: [
             {
               message_id: `${key}-Amber`,
@@ -5086,16 +4304,16 @@ if (args[0] === 'sql') {
         metadata: {},
       };
 
+      /** The card as the agent's message asks it. Other questions stand in another text. */
+      const asking = (items: NeedsOperatorItem[]) => ({ ...baseCard, items, body: ['Pick formats', ...items.map((item) => item.ask)].join('\n') });
+
       // Step 1: initial 3 items
-      store.upsertCard(baseCard);
+      store.upsertCard(asking(baseCard.items));
       // Step 2: remove item 2 -> changedItemIndices records index 2
-      store.upsertCard({ ...baseCard, items: baseCard.items.slice(0, 2) });
+      store.upsertCard(asking(baseCard.items.slice(0, 2)));
       expect(store.getCardById('card-r7-h2')?.metadata.changedItemIndices).toContain(2);
       // Step 3: re-add unrelated item at index 2 -> index 2 stays recorded in changedItemIndices
-      store.upsertCard({
-        ...baseCard,
-        items: [baseCard.items[0], baseCard.items[1], baseItem('Q3 unrelated?', 'Immediate')],
-      });
+      store.upsertCard(asking([baseCard.items[0], baseCard.items[1], baseItem('Q3 unrelated?', 'Immediate')]));
       expect(store.getCardById('card-r7-h2')?.metadata.changedItemIndices).toContain(2);
 
       // Step 4 (R7 High #7): answer all 3 -> done, then append 4th question under same askMessageId -> reopens preserving 3 receipts!
@@ -5111,15 +4329,12 @@ if (args[0] === 'sql') {
           revisions: {},
         },
       });
-      store.upsertCard({
-        ...baseCard,
-        items: [
-          baseCard.items[0],
-          baseCard.items[1],
-          baseItem('Q3 unrelated?', 'Immediate'),
-          baseItem('Q4 new appended question?', 'Use blue'),
-        ],
-      });
+      store.upsertCard(asking([
+        baseCard.items[0],
+        baseCard.items[1],
+        baseItem('Q3 unrelated?', 'Immediate'),
+        baseItem('Q4 new appended question?', 'Use blue'),
+      ]));
       const reopened = store.getCardById('card-r7-h2');
       expect(reopened?.status).toBe('open');
       expect(reopened?.items.length).toBe(4);
@@ -5249,7 +4464,7 @@ console.log(JSON.stringify(rows));
       fs.rmSync(tmp, { recursive: true, force: true });
     }, 20_000);
 
-    it('Codex R7 High #9, Medium #1/#4/#5/#6 & Peer QA reference-meaning / grant-phases / same-ticket / overlap-replies / cap-answer / perf', async () => {
+    it('Codex R7 High #9, Medium #1/#4/#5/#6 & Peer QA reference-meaning / grant-phases / same-ticket / overlap-replies / perf', async () => {
       // 1. R7 Medium #4: 1 real question + 1 FYI retains the real question & default
       const fyiMsg = `1. **Choose deployment window for staging?**\n   Default: Tonight 22:00 PKT.\n2. **In-progress live updates (no decision needed yet)**\n\nNEEDS YOU\nNeeds operator: Decide items 1-2 above.\nDefault: Wait.`;
       const parsedFyi = parseClosingBlock(fyiMsg, '2026-12-20T03:00:00.000Z');
@@ -5282,7 +4497,7 @@ console.log(JSON.stringify(rows));
       });
       expect(gp.unresolvedAsks.map((a) => a.messageId)).toEqual(['g2']);
 
-      // Separate same-day grant window must NOT supersede existing same-account grant
+      // A separate grant window on the same day is the newest question
       const sepWindow = evaluateT3ThreadAsks({
         threadId: 'th-sep-win',
         messages: [
@@ -5291,9 +4506,9 @@ console.log(JSON.stringify(rows));
         ],
         dispatches: new Map(),
       });
-      expect(sepWindow.unresolvedAsks.length).toBe(2);
+      expect(sepWindow.unresolvedAsks.map((a) => a.messageId)).toEqual(['w2']);
 
-      // Incomplete inventory response keeps earlier asks open
+      // An incomplete list is the newest question all the same
       const incompleteInv = evaluateT3ThreadAsks({
         threadId: 'th-inc-inv',
         messages: [
@@ -5303,7 +4518,7 @@ console.log(JSON.stringify(rows));
         ],
         dispatches: new Map(),
       });
-      expect(incompleteInv.unresolvedAsks.map((a) => a.messageId)).toEqual(['i1', 'i3']);
+      expect(incompleteInv.unresolvedAsks.map((a) => a.messageId)).toEqual(['i3']);
 
       // 4. Peer QA same-ticket: distinct subjects on same QA-148 stay separate in cardResolutions
       const mkCard = (id: string, summary: string, at: string): InboxCard => ({
@@ -5349,22 +4564,6 @@ console.log(JSON.stringify(rows));
       expect(itemDeadline('Last update was at 09:00 PKT today. Confirm rollout?', null, refIso).deadlineAt).toBeNull();
       expect(itemDeadline('Staging runs until 18:00 PKT today. Please approve by 11:00 PKT today.', null, refIso).deadlineAt).toBe('2026-12-20T06:00:00.000Z');
 
-      // 7. Peer QA cap-answer: partially answered multi-item card drops behind dated sibling #11
-      const partialCard = mkCard('c-partial', 'Q1 + Q2', '2026-12-20T01:00:00Z');
-      partialCard.defaultDeadlinePkt = 'Now';
-      partialCard.items = [
-        { ask: 'Q1 urgent?', defaultAction: 'Yes', hasDefault: true, reversible: true, deadlinePkt: 'Now', deadlineAt: null },
-        { ask: 'Q2 undated?', defaultAction: 'No', hasDefault: true, reversible: true, deadlinePkt: null, deadlineAt: null },
-      ];
-      partialCard.metadata = {
-        answeredDecisions: [{ index: 0, ask: 'Q1 urgent?', choice: 'default', value: 'Yes', answeredAt: '2026-12-20T02:00:00Z' }],
-      };
-      const dated11 = mkCard('c-11', 'Q11 due tomorrow', '2026-12-20T02:00:00Z');
-      dated11.defaultDeadlinePkt = '2026-12-21 21:30 PKT';
-      dated11.items = [
-        { ask: 'Q11 due tomorrow', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: '2026-12-21 21:30 PKT', deadlineAt: '2026-12-21T16:30:00.000Z' },
-      ];
-      expect(compareOpenT3CardsForCap(dated11, partialCard, Date.parse(refIso))).toBeLessThan(0);
     }, 20_000);
 
     it('Codex R8 High #2-#10, Medium #2/#3/#6 & Low #2 regressions', async () => {
@@ -5445,47 +4644,37 @@ console.log(JSON.stringify(rows));
       });
       expect(cancelPrev.unresolvedAsks.map((a) => a.messageId)).toEqual(['q2']);
 
-      // 5. R8 H10: additive "Also file" at 15:00 keeps 09:00 open; confirming 09:00 or 16 Dec closes ONLY matching window/date
-      const twoWindows = evaluateT3ThreadAsks({
-        threadId: 'th-r8-h10-win',
-        messages: [
-          { message_id: 'w1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T03:00:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 09:00 PKT today.\nDefault: Wait.' },
-          { message_id: 'w2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T03:10:00Z', text: 'NEEDS YOU\nNeeds operator: Also file the 2-hour Amber ReleaseMaintenance grant for 15:00 PKT today.\nDefault: Wait.' },
-          { message_id: 'u1', role: 'user', created_by: 'user', created_at: '2026-12-16T03:20:00Z', text: 'I filed the 09:00 PKT Amber ReleaseMaintenance grant.' },
-        ],
-        dispatches: new Map(),
-      });
+      // 5. R8 H10: with 09:00 opened again beside an additive "Also file" at 15:00, confirming 09:00 or 16 Dec closes ONLY matching window/date
+      const besideOlder = (threadId: string, messages: ThreadEvalMessage[]) =>
+        evaluateT3ThreadAsks({ threadId, messages, dispatches: new Map(), cardMarks: olderOpenedAgain(threadId, messages) });
+      const twoWindows = besideOlder('th-r8-h10-win', [
+        { message_id: 'w1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T03:00:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 09:00 PKT today.\nDefault: Wait.' },
+        { message_id: 'w2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T03:10:00Z', text: 'NEEDS YOU\nNeeds operator: Also file the 2-hour Amber ReleaseMaintenance grant for 15:00 PKT today.\nDefault: Wait.' },
+        { message_id: 'u1', role: 'user', created_by: 'user', created_at: '2026-12-16T03:20:00Z', text: 'I filed the 09:00 PKT Amber ReleaseMaintenance grant.' },
+      ]);
       expect(twoWindows.unresolvedAsks.map((a) => a.messageId)).toEqual(['w2']);
 
-      const fourDates = evaluateT3ThreadAsks({
-        threadId: 'th-r8-h10-dates',
-        messages: [
-          { message_id: 'd16', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 16 Dec.\nDefault: Wait.' },
-          { message_id: 'd17', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:05:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 17 Dec.\nDefault: Wait.' },
-          { message_id: 'd18', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:10:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 18 Dec.\nDefault: Wait.' },
-          { message_id: 'd19', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:15:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 19 Dec.\nDefault: Wait.' },
-          { message_id: 'u16', role: 'user', created_by: 'user', created_at: '2026-12-15T02:00:00Z', text: 'I filed the 16 Dec Amber ReleaseMaintenance grant.' },
-        ],
-        dispatches: new Map(),
-      });
-      expect(fourDates.unresolvedAsks.map((a) => a.messageId)).toEqual(['d17', 'd18', 'd19']);
+      const fourDates = besideOlder('th-r8-h10-dates', [
+        { message_id: 'd16', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 16 Dec.\nDefault: Wait.' },
+        { message_id: 'd17', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:05:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 17 Dec.\nDefault: Wait.' },
+        { message_id: 'd18', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:10:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 18 Dec.\nDefault: Wait.' },
+        { message_id: 'd19', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:15:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 19 Dec.\nDefault: Wait.' },
+        { message_id: 'u16', role: 'user', created_by: 'user', created_at: '2026-12-15T02:00:00Z', text: 'I filed the 16 Dec Amber ReleaseMaintenance grant.' },
+      ]);
+      expect(fourDates.unresolvedAsks.map((a) => a.messageId).sort()).toEqual(['d17', 'd18', 'd19']);
 
       // 6. R8 M2: case-sensitive sibling filenames stay distinct and [Re: Approve Reports.csv?] closes only Reports.csv
       expect(fingerprintAsk('th-r8-m2', 'decision', 'Approve Reports.csv?')).not.toBe(
         fingerprintAsk('th-r8-m2', 'decision', 'Approve reports.csv?')
       );
-      const caseSiblings = evaluateT3ThreadAsks({
-        threadId: 'th-r8-m2',
-        messages: [
-          { message_id: 'c1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: Approve Reports.csv?\nDefault: Wait.' },
-          { message_id: 'c2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:01:00Z', text: 'NEEDS YOU\nNeeds operator: Approve reports.csv?\nDefault: Wait.' },
-          { message_id: 'u1', role: 'user', created_by: 'user', created_at: '2026-12-20T01:02:00Z', text: '[Re: Approve Reports.csv?]\n\nApproved.' },
-        ],
-        dispatches: new Map(),
-      });
+      const caseSiblings = besideOlder('th-r8-m2', [
+        { message_id: 'c1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: Approve Reports.csv?\nDefault: Wait.' },
+        { message_id: 'c2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:01:00Z', text: 'NEEDS YOU\nNeeds operator: Approve reports.csv?\nDefault: Wait.' },
+        { message_id: 'u1', role: 'user', created_by: 'user', created_at: '2026-12-20T01:02:00Z', text: '[Re: Approve Reports.csv?]\n\nApproved.' },
+      ]);
       expect(caseSiblings.unresolvedAsks.map((a) => a.messageId)).toEqual(['c2']);
 
-      // 7. R8 M3: "I have only checked Birch so far" preserves outstanding Amber
+      // 7. R8 M3: "I have only checked Birch so far" is the newest question all the same
       const soFarInv = evaluateT3ThreadAsks({
         threadId: 'th-r8-m3',
         messages: [
@@ -5495,7 +4684,7 @@ console.log(JSON.stringify(rows));
         ],
         dispatches: new Map(),
       });
-      expect(soFarInv.unresolvedAsks.map((a) => a.messageId)).toEqual(['a1', 'b1']);
+      expect(soFarInv.unresolvedAsks.map((a) => a.messageId)).toEqual(['b1']);
 
       // 8. R8 M6: cancelled deadline followed by valid comma-separated deadline keeps valid deadline; "deadline of 12:00 PKT was cancelled" drops noon
       const refIso = '2026-12-20T03:00:00.000Z';

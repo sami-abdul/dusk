@@ -1,5 +1,7 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { aboutTask, pullBuild } from '@dusk/shared/types';
-import { resolveWhenPoint } from '@dusk/shared/when-needed';
+import { calendarDayOf, resolveWhenPoint } from '@dusk/shared/when-needed';
+import { cutText } from '../../long-texts.js';
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamNeed, WorkstreamStep, WorkstreamWait } from '../../types.js';
 import { YOUR_TURN } from '../github.js';
 import { DAY, isMe, type Pull, type Task, type WorkFacts } from './facts.js';
@@ -68,13 +70,26 @@ export function* namesIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>): Gene
 /** Whether something needs the person by today. */
 export const isForToday = (need: WorkstreamNeed | null, { now, zone }: Pick<Now, 'now' | 'zone'>): boolean => resolveWhenPoint(need, now, zone).countsToday;
 
+/** How many times to come a row or a group names behind its first. By the next look some of them can have passed. */
+const TIMES_AHEAD = 5;
+const momentOf = ({ now, day, at, is }: WorkstreamNeed) => [now, day, at, is].join();
+
 /**
- * What a row or a group says of these, which have in front what needs the person first: that one, and the first after it that
- * is not overdue. After one that waits now, that is the first with another time: by the clock of the page it can be the first.
+ * What a row or a group says of these, which have in front what needs the person first: that one, and the next few after it
+ * that are not overdue. Of what is for the same time the first is enough, but for a question: one that the person put off has
+ * a line of its own in the panel. A day that is over here can still be today where the page lives, so the last one counts
+ * too. An hour that has passed has passed everywhere.
  */
 export function nextOf(needs: readonly WorkstreamNeed[], { now, zone }: Pick<Now, 'now' | 'zone'>): Pick<FoundWorkstream, 'nextNeeded' | 'thenNeeded'> {
   const [nextNeeded = null, ...rest] = needs;
-  return { nextNeeded, thenNeeded: rest.find((need) => !(need.now && nextNeeded?.now) && resolveWhenPoint(need, now, zone).heading.standing !== 'overdue') ?? null };
+  const yesterday = calendarDayOf(now, zone).ordinal - 1;
+  const isOver = (need: WorkstreamNeed) => {
+    const { heading, item } = resolveWhenPoint(need, now, zone);
+    return heading.standing === 'overdue' && (need.at !== null || (item?.day.ordinal ?? 0) < yesterday);
+  };
+  const said = new Set(nextNeeded ? [momentOf(nextNeeded)] : []);
+  const times = rest.filter((need) => !said.has(momentOf(need)) && !isOver(need) && said.add(momentOf(need))).slice(0, TIMES_AHEAD);
+  return { nextNeeded, thenNeeded: rest.filter((need) => times.includes(need) || (need.card !== null && need.day !== null && !isOver(need))) };
 }
 
 /**
@@ -157,15 +172,11 @@ function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: rea
   return parts.length ? sentence([`${listed(parts)} ${tasks + pullRequests === 1 ? 'is' : 'are'} open`]) : null;
 }
 
-/** What a line of Markdown says: a link by its label, and none of the marks around the words. In code, as in `*.log`, nothing is a mark. */
-export function wordsOf(line: string): string {
-  const code: string[] = [];
-  return line.replace(/`([^`]+)`/gu, (_all, its: string) => `\0${code.push(its) - 1}\0`)
-    .replace(/\[([^[\]]+)\]\((?:[^)\s\]]|\](?!\())+\)/gu, '$1')
-    .replace(/^(?:#+|[-*>])\s+|\*\*|`/gu, '')
-    .replace(/(?<![\p{L}\p{N}*])\*(\S(?:[^*]*\S)?)\*(?![\p{L}\p{N}*])/gu, '$1')
-    .replace(/\0(\d+)\0/gu, (_all, at: string) => code[Number(at)] ?? '');
-}
+/** What a line of Markdown says: a link by its label, and none of the marks around the words. */
+export const wordsOf = (line: string): string => {
+  const words = plainWords(cutText(line, 2_000));
+  return /^[*_`~\s]+$/u.test(words) ? '' : words;
+};
 export const cut = (text: string, most = STEP_CHARS) => {
   const line = wordsOf(text.trim().split('\n')[0]);
   return line.length > most ? `${line.slice(0, most).replace(/\s+\S*$/u, '')}…` : line;

@@ -9,6 +9,7 @@ import { expect, vi } from 'vitest';
 import webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { ReadAnswer } from '../../answers/question.js';
+import type { ReadAskWithPlan } from '../../asks/reader.js';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
 import { THIS_COMPUTER } from '../../own-devices.js';
@@ -42,6 +43,8 @@ export type Said = {
   /** The thread whose agent sent it, on this machine, or on another one. */
   senderThreadId?: string;
   linkedSender?: object;
+  /** T3 wrote it itself, to make a long conversation shorter once the person came back. */
+  idleCompaction?: string;
 };
 export const said = (id: string, role: Said['role'], text: string, minute: number): Said => ({
   id, role, text, createdBy: role === 'user' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute), streaming: false,
@@ -228,7 +231,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     const time = began && began > m.createdAt ? new Date(Date.parse(began) - 24).toISOString() : m.createdAt;
     const item = { threadId, status: 'completed', startedAt: time, completedAt: time, updatedAt: time };
     return [
-      { ...item, id: 'turn-item:message:' + m.id, type: m.role + '_message', messageId: m.id, text: m.text, ...(m.role === 'user' ? { createdBy: m.createdBy } : {}) },
+      { ...item, id: 'turn-item:message:' + m.id, type: m.role + '_message', messageId: m.id, text: m.text,
+        ...(m.role === 'user' ? { createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender, idleCompaction: m.idleCompaction } : {}) },
       ...Array.from({ length: state.work.get(m.id) ?? 0 }, (_, i) => ({ ...item, id: `turn-item:command:${m.id}:${i}`, type: 'command_execution', output: 'ok' })),
     ];
   }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))
@@ -569,7 +573,8 @@ export function ownHistory(id = 'studio') {
       for (const m of messages) {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
           .run(m.id, row.id, m.role, m.createdAt, m.updatedAt,
-            JSON.stringify({ createdBy: m.createdBy, senderThreadId: m.senderThreadId, text: m.text, updatedAt: m.updatedAt, streaming: m.streaming }));
+            JSON.stringify({ createdBy: m.createdBy, scheduledTaskId: m.scheduledTaskId, senderThreadId: m.senderThreadId, linkedSender: m.linkedSender, idleCompaction: m.idleCompaction,
+              text: m.text, updatedAt: m.updatedAt, streaming: m.streaming, runId: m.runId }));
       }
       db.exec('COMMIT');
     },
@@ -617,10 +622,11 @@ export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Ma
 /**
  * Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. `config` says
  * which T3 this computer has: without it, none, and no history reader either. Nothing runs by the clock,
- * except the quick watch of this computer's T3 when `watchMs` says how often. `readAnswer` reads what a person writes, in place
- * of a plan.
+ * except the quick watch of this computer's T3 when `watchMs` says how often. `readers` read what a person writes and what an
+ * agent asks, in place of a plan.
  */
-export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number, readAnswer?: ReadAnswer) {
+export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number,
+  readers: { readAnswer?: ReadAnswer; readAsk?: ReadAskWithPlan } = {}) {
   if (t3) pair(dbPath, { local: t3 });
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {
@@ -628,7 +634,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return { statusCode: 201, body: '', headers: {} };
   });
   const none = path.join(path.dirname(dbPath), 'none');
-  const { app, store, sync, environments, pulls } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, readAnswer, configOverride: {
+  const { app, store, sync, environments, pulls } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, ...readers, configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, ...config,
   } });
@@ -647,7 +653,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return Object.fromEntries(cards.sort((a, b) => waits(a) - waits(b)).map((card) => [card.threadTitle, card]));
   };
   const feed = async () => (await app.inject('/api/environments/feed')).json() as {
-    cards: InboxCard[]; threads: { threadId: string; title: string; status: string }[]; environments: { status: string }[];
+    cards: InboxCard[]; threads: { threadId: string; title: string; status: string; stale: boolean }[]; environments: { status: string }[];
     providers: { instanceId: string }[] };
   const threads = async () => (await feed()).threads.map((t) => t.threadId).sort();
   const cards = async () => (await feed()).cards.map((c) => c.id.split('/')[1]).sort();
@@ -656,8 +662,12 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     'SELECT native_thread_id AS thread, ask_id AS ask, status, resolution_note AS note FROM environment_asks ORDER BY ask_id'
   ).all() as { thread: string; ask: string; status: string; note: string | null }[])
     .map((row) => [row.thread + '/' + row.ask, row.note ?? row.status]));
-  /** Waits until Dusk shows this thread title: everything T3 sent before it has then been applied. */
-  const shows = (title: string) => vi.waitFor(async () => expect((await feed()).threads.map((t) => t.title)).toContain(title), { timeout: 5000 });
+  /**
+   * Waits until Dusk shows this thread title and its machine is connected: everything T3 sent before it has then been
+   * applied, and T3 takes what Dusk asks. The list comes first, and on a slow computer the connection takes a while longer.
+   */
+  const shows = (title: string) => vi.waitFor(async () =>
+    expect((await feed()).threads.filter((t) => !t.stale).map((t) => t.title)).toContain(title), { timeout: 5000 });
   /** Answers the ask a thread's card shows, as the page does. Returns the HTTP status and any refusal. */
   const answer = async (threadId: string, message: string) => {
     const card = (await feed()).cards.find((c) => linkedSource(c)?.threadId === threadId)!;

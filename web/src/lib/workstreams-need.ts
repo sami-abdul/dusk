@@ -1,9 +1,9 @@
 import { plainWords } from '@dusk/shared/markdown';
 import {
-  calendarDayOf, compareNextWhen, compareWhenPoints, formatClock, formatWeekdayDay, resolveWhenPoint, whenWordsInSentence, type CardWhen,
+  calendarDayOf, compareNextWhen, formatClock, formatWeekdayDay, resolveWhenPoint, whenWordsInSentence, type CardWhen,
 } from '@dusk/shared/when-needed';
 import { BRAND } from '@dusk/shared';
-import type { FoundWorkstream, WorkGroup, WorkstreamNeed, WorkstreamsFinding } from './types';
+import type { FoundWorkstream, WorkGroup, WorkstreamNeed, WorkstreamsFinding, WorkstreamWait } from './types';
 
 /**
  * When the person is needed next in their work, and for what. The server names the day, and only the page knows the clock
@@ -12,10 +12,16 @@ import type { FoundWorkstream, WorkGroup, WorkstreamNeed, WorkstreamsFinding } f
 
 export const whenOf = (need: WorkstreamNeed | null, nowMs: number): CardWhen => resolveWhenPoint(need, nowMs);
 
-/** The two needs of a row or a group in the order of this clock. Near midnight a server that knows another zone can have them the other way round. */
+/**
+ * What a row or a group needs the person for, by this clock: the first, and after it what is not overdue. An hour can have
+ * passed since the server looked, and near midnight one that knows another zone has them in another order.
+ */
 export function needsInOrder<T extends Pick<WorkGroup, 'nextNeeded' | 'thenNeeded'>>(one: T, nowMs: number): T {
-  const { nextNeeded: first, thenNeeded: second } = one;
-  return first && second && compareWhenPoints(second, first, nowMs) < 0 ? { ...one, nextNeeded: second, thenNeeded: first } : one;
+  if (!one.nextNeeded || !one.thenNeeded.length) return one;
+  const told = [one.nextNeeded, ...one.thenNeeded];
+  const [first, ...rest] = told.map((need) => ({ need, when: whenOf(need, nowMs) })).sort((a, b) => compareNextWhen(a.when, b.when));
+  const [nextNeeded, ...thenNeeded] = [first, ...rest.filter(({ when }) => when.heading.standing !== 'overdue')].map(({ need }) => need);
+  return thenNeeded.length === one.thenNeeded.length && thenNeeded.every((need, at) => need === one.thenNeeded[at]) ? one : { ...one, nextNeeded, thenNeeded };
 }
 
 /** One that needs the person on a later day alone stands as its work does. "Needs you" is what waits now or today. */
@@ -71,6 +77,18 @@ type Looked = Pick<WorkstreamsFinding, 'unread' | 'state'>;
 /** What stands there instead until the first look since the start is through. Before that nobody has seen the tasks and the reviews. */
 export const noNeedYet = ({ unread, state }: Looked): NeedWords => (!unread ? NO_NEED : { ...NO_NEED, when: state === 'failed' ? 'Not known yet' : 'Still looking' });
 
+/** One thing that needs the person in a workstream or a group and is no question: a review, a late or due task, or what else they are needed for there. */
+export type NeededThere = { need: WorkstreamNeed; wait: null } | { need: null; wait: WorkstreamWait };
+
+/** All of those in the order of the rows: what is overdue, then what waits now, then by its time. A review has no day. */
+export function inTheirOrder(needs: readonly WorkstreamNeed[], waits: readonly WorkstreamWait[], nowMs: number): NeededThere[] {
+  const dayOf = ({ kind, since }: WorkstreamWait) => (kind === 'late' || kind === 'due' ? since?.slice(0, 10) ?? null : null);
+  return [
+    ...needs.map((need) => ({ of: { need, wait: null } as NeededThere, when: whenOf(need, nowMs) })),
+    ...waits.map((wait) => ({ of: { need: null, wait } as NeededThere, when: resolveWhenPoint({ now: false, day: dayOf(wait), at: null, is: 'by' }, nowMs) })),
+  ].sort((a, b) => compareNextWhen(a.when, b.when)).map(({ of }) => of);
+}
+
 /** What every row says of it, always at the same place. */
 export const rowNeed = ({ nextNeeded, apart, finished: [piece] }: Pick<FoundWorkstream, 'nextNeeded' | 'apart' | 'finished'>, nowMs: number, none = NO_NEED): NeedWords =>
   nextNeeded ? needWords(nextNeeded, nowMs)
@@ -98,7 +116,7 @@ export interface NextLine {
 export function nextLineOf({ groups, rows, finding }: { groups: readonly WorkGroup[]; rows: readonly FoundWorkstream[]; finding: Looked }, nowMs: number): NextLine | null {
   const all = [...rows.map((of) => ({ of, kind: 'work' as const })), ...groups.map((of) => ({ of, kind: 'group' as const }))];
   if (all.some(({ of: { nextNeeded } }) => nextNeeded === undefined)) return null;
-  const needs = all.flatMap(({ of, kind }) => [of.nextNeeded, of.thenNeeded].flatMap((need) => (need ? [{ of: { kind, id: of.id, name: of.name }, need, at: whenOf(need, nowMs) }] : [])));
+  const needs = all.flatMap(({ of, kind }) => [of.nextNeeded, ...of.thenNeeded].flatMap((need) => (need ? [{ of: { kind, id: of.id, name: of.name }, need, at: whenOf(need, nowMs) }] : [])));
   const overdue = all.filter(({ of }) => whenOf(of.nextNeeded, nowMs).heading.standing === 'overdue').length;
   const [first] = needs.filter(({ at: { heading } }) => heading.standing === 'today' || heading.standing === 'later').sort((a, b) => compareNextWhen(a.at, b.at));
   const next = first ? { of: first.of, need: first.need, when: whenInWords(first.need, nowMs), what: whatOf(first.need) } : null;

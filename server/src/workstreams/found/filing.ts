@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { listContexts } from '../../contexts/service.js';
 import type { WorkRepository } from '../../t3-host/work-list.js';
 import type { WorkGroup } from '../../types.js';
-import { mayHold, projectPlace, repositoryId, type WorkFacts } from './facts.js';
+import { mayHold, projectPlace, repositoryId, type Place, type WorkFacts } from './facts.js';
 import type { FoundList, Listed } from './look.js';
 import { namedInSettings } from './named.js';
 import { keyWords } from './names.js';
@@ -28,7 +28,8 @@ export interface FiledThread {
 export type FiledPlace =
   | { kind: 'place'; id: string }
   | { kind: 'repository'; key: string }
-  | { kind: 'task'; tracker: 'linear' | 'plane'; key: string }
+  /** `project` is what its tracker calls the project that it is in, for one that came after the last look. */
+  | { kind: 'task'; tracker: 'linear' | 'plane'; key: string; project?: string | null }
   /** `repository` is the one it is in now, as its machine says, for a project that was not looked at since the start. */
   | { kind: 't3_project'; environmentId: string; projectId: string; repository?: WorkRepository | null };
 
@@ -120,6 +121,16 @@ class Filed {
     const words = wordsOf(title);
     const group = this.names.find((one) => one.words.every((word, i) => word === words[i]));
     return group && mayHold(this.list!.work, group.key, place) ? group.id : undefined;
+  }
+
+  /** The group that a whole tracker project stands in, by its name there, or null when that is not exactly one. Plane says of each module which project it is in. */
+  ofProject(tracker: 'linear' | 'plane', name: string): string | null {
+    const matches = (place: Place) => tracker === 'linear'
+      ? place.scope === 'linearProjects' && place.name === name
+      : (place.scope === 'planeProjects' && place.name === name) || (place.scope === 'planeModules' && place.over.has(name));
+    const here = [...this.list?.work.places.values() ?? []].filter((place) => place.kind === tracker && matches(place));
+    const groups = new Set(here.map(({ id }) => this.places.get(id) ?? null));
+    return groups.size === 1 ? [...groups][0] : null;
   }
 
   private fileTheRest({ facts, work, heads }: FoundList, rows: readonly Listed[]) {
@@ -220,7 +231,12 @@ export class Filer {
     const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
     const groupAt = (place: FiledPlace): Maybe<string> => {
       if (place.kind === 'place') return places.get(place.id);
-      if (place.kind === 'task') return tasks.get(`${place.tracker}:${place.key.toUpperCase()}`) ?? notKnown(({ away }) => away.tools.has(place.tracker));
+      if (place.kind === 'task') {
+        const { tracker, key, project } = place;
+        const id = `${tracker}:${key.toUpperCase()}`;
+        const group = project && !tasks.has(id) ? filed.ofProject(tracker, project) : tasks.get(id);
+        return group ?? notKnown(({ away }) => away.tools.has(tracker));
+      }
       if (place.kind === 't3_project') {
         const { environmentId, projectId: id, repository = null } = place;
         return places.get(projects.get(`${environmentId}:${id}`) ?? projectPlace(environmentId, { id, repository }));

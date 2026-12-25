@@ -8,6 +8,8 @@ import {
   groupOpenCards,
   isNeededTodayOrOverdue,
   msUntilNextMidnight,
+  neededTogether,
+  neededWords,
   sortOpenCards,
   whenCardNeeded,
   whenHeadingOf,
@@ -271,6 +273,8 @@ describe('when-needed schedule rules', () => {
       ['undated linked item', { kind: 'linked_item', items: [] }, 'no_date'],
       ['maintenance offer', { kind: 'connector_alert', metadata: { checkId: 'maintenance-plan' }, items: [] }, 'no_date'],
       ['report with needsYou false', { kind: 'decision', askReading: { id: 'r1', title: 'Done', needsYou: false, by: 'p', at: '2026-12-24T08:00:00Z' }, items: [item()] }, 'no_date'],
+      ['ask that a plan read as one that waits for nobody', { kind: 'decision', askMessageId: 'ask-1', metadata: { askRead: { askMessageId: 'ask-1', needsYou: false, needed: {} } }, items: [item()] }, 'no_date'],
+      ['newer ask than the one that a plan read', { kind: 'decision', askMessageId: 'ask-2', metadata: { askRead: { askMessageId: 'ask-1', needsYou: false, needed: {} } }, items: [item()] }, 'today'],
       ['offer-only reading items', {
         kind: 'decision',
         items: [item({
@@ -286,6 +290,21 @@ describe('when-needed schedule rules', () => {
     for (const [label, patch, expected] of cases) {
       expect(whenCardNeeded(card(patch), now, 'UTC').bucket, label).toBe(expected);
     }
+  });
+
+  it('places the card of a tool where its agent needs the person, when that comes first', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const at = (patch: Partial<InboxCard>, ask?: Partial<InboxCard>) => {
+      const { heading, countsToday } = whenCardNeeded(card({
+        items: [], threadId: 't1', request: { words: 'Read it', state: ask ? 'asks' : 'working', ask: ask && card({ threadId: 't1', ...ask }) } as InboxCard['request'], ...patch,
+      }), now, 'UTC');
+      return [heading.label, countsToday];
+    };
+    const later = { items: [item({ deadlineAt: '2026-12-29T10:00:00.000Z' })] };
+    expect(at({ kind: 'linked_item' })).toEqual(['No date', false]);
+    expect(at({ kind: 'linked_item' }, {})).toEqual(['Today', true]);
+    expect(at({ kind: 'linked_item' }, later)).toEqual(['Tue 29 Dec', false]);
+    expect(at({ kind: 'tracker_triage', dueAt: '2026-12-23T12:00:00.000Z' }, later)).toEqual(['Overdue', true]);
   });
 
   it('places a multi-item card under its earliest unanswered item and moves it when that item is answered', () => {
@@ -408,5 +427,24 @@ describe('when-needed schedule rules', () => {
     expect(whenWordsInSentence(tuesdayTimed, now, 'Europe/Istanbul')).toBe('Tue 29 Dec, 08:00');
     expect(whenWordsInSentence(tuesdayDay, now, 'Europe/Istanbul')).toBe('Tue 29 Dec');
     expect(whenWordsInSentence(undated, now, 'Europe/Istanbul')).toBe('');
+  });
+
+  it('says in an alert when a card is needed, and since when for one from before', () => {
+    const now = Date.parse('2026-12-29T09:00:00.000Z');
+    const words = (...days: (Needed | null)[]) => neededWords(card({ items: days.map((day) => item({ needed: day })) }), now, 'Europe/Istanbul');
+    expect(words(needed({ day: '2026-12-29' }))).toBe('Needed today');
+    // The clock of Istanbul is three hours ahead, so for 22:00 UTC of the day before the day is today there.
+    expect(words(needed({ day: '2026-12-29', at: '2026-12-28T22:00:00.000Z' }))).toBe('Needed today, 01:00');
+    expect(words(needed({ day: '2026-12-31' }), needed({ day: '2026-12-29', at: '2026-12-29T17:00:00.000Z', is: 'from' }))).toBe('Needed today, 20:00');
+    expect(words(needed({ day: '2026-12-28' }))).toBe('Needed since Mon 28 Dec');
+    // The evening before an early deadline, which is 07:05 where the person is.
+    expect(words(needed({ day: '2026-12-30', at: '2026-12-30T04:05:00.000Z' }))).toBe('Needed tomorrow by 07:05');
+    // Noon in Istanbul is 09:00 UTC.
+    const [before, today, early, late] = ['2026-12-28T06:00', '2026-12-29T15:00', '2026-12-30T08:59', '2026-12-30T09:00']
+      .map((at) => card({ items: [item({ needed: needed({ day: at.slice(0, 10), at: `${at}:00.000Z` }) })] }));
+    expect([[today, today], [early, early], [early, late], [today, early], [before, today]].map((cards) => neededTogether(cards, now, 'Europe/Istanbul')))
+      .toEqual(['today', 'by tomorrow morning', 'by tomorrow', '', '']);
+    expect(words(needed({ day: '2026-12-28', at: '2026-12-28T11:00:00.000Z', is: 'from' }))).toBe('Needed since Mon 28 Dec, 14:00');
+    expect(words(null)).toBe('');
   });
 });

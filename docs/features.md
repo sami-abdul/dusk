@@ -6,7 +6,9 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. Open cards stand under headings by day on your own clock: **Overdue**, **Today**, **Tomorrow**, each later day that has something, then each month from the third week on, and **No date** last for offers and for reviews that no agent waits for. Today also holds what waits right now without a date. The number at **Needs you** counts Overdue and Today only, and when nothing is left for today a calm line at the top says when the next one comes. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
 
-Open a card and you see the whole question with the conversation it comes from. **Approve default** sends what the agent proposes, at one press when that can be undone. Else you see the words before they go out, as with an answer of your own or **Not now**. When a card asks several things, you answer each on its own, and your answers go back to the agent as one message.
+Open a card and you see the conversation it comes from, and each thing the agent asks in a box of its own: what it is about, until when, and its answers as buttons. On a card with one question a press sends your answer. What reaches other people or cannot be taken back shows you the words once more before it goes out. When a card asks several things, a press only chooses, and your answers go back to the agent as one message. A line in the reply box that begins with the number of a question answers that one.
+
+**Approve default** takes what the agent proposes. **Done** tells it that you did your part. **Not now** asks until when: tomorrow, Monday or a day you pick. The question stays open and waits under that day, and the agent hears when you come back to it.
 
 You can also answer in your own words, such as "yes to the first, take Friday for the second". They go to the agent at once. With a plan for tidying, that plan reads which points they settle. A few seconds later those fold, with your words under them, and the others stay open. The card leaves once nothing is left, and **Undo** brings it back. "Move the third to Tuesday" leaves that one open under its new day, with **Undo** beside it.
 
@@ -16,9 +18,13 @@ An agent can also ask you to sign in somewhere, or for a key or a password. The 
 
 Every other card of an agent has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
-A reply to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the reply goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
+Some cards come from a tool and not from an agent, such as tasks that are due or a review you were asked for on GitHub. A review has a button that opens it where it is. Or type on the card what you want done, such as "close the first one and move the rest to Friday". Dusk then starts an agent with your words and with what the card shows. Above the field you see on which computer and in which project it starts, and below it with which plan and model, and you can change each of them. The plan is the one you picked for tidying, or T3's own where that one cannot start a thread. The agent may do what T3 lets every new thread there do, and no more. For Linear, Plane or GitHub it uses the tools it has in T3, and says so when it has none.
 
-A card from a linked account, such as a review you were asked for on GitHub, has no reply field, because no agent waits for an answer. Its button opens it where it is.
+From then on the card belongs to that agent. It shows what the agent does and asks, and what you write there goes to it. When the agent stops, Dusk reads the tasks again. Those that are done leave the card, and an empty card closes by itself.
+
+A card with somebody's message has no field. Your answer goes to that person, so the card leads to Comms.
+
+A reply to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the reply goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
@@ -48,7 +54,7 @@ Slack can miss a mention in a reply when the first message of that thread is not
 
 What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, when you are needed for it, who it waits on and when it last moved. In each group the work that needs you first stands first, and what has been quiet for a while is folded into one line.
 
-When you are needed next stands at the same place of every line, such as **Needs you today, 14:00** or **Nothing for you**. Only what is overdue is red, and a later day stands there quietly. Press it for the question, the review or the task that it means. A question that you put off counts from the time you gave it. One line at the top says it for all your work: when, where and for what. The tab **Needs you** has your work under the same days as the screen of that name, and its number counts what is overdue or for today.
+When you are needed next stands at the same place of every line, such as **Needs you today, 14:00** or **Nothing for you**. Only what is overdue is red, and a later day stands there quietly. Press it for the question, the review or the task that it means. A question that you put off counts from the time you gave it. One line at the top says it for all your work: how much is overdue, and when you are needed next from now on, where and for what. Press either of them to get there. The tab **Needs you** has your work under the same days as the screen of that name, and its number counts what is overdue or for today.
 
 Press a line, and the panel at the side shows what needs you there. You answer its questions right in the panel. Each is the same card as in **Needs you**, and after an answer the next one opens. Below the list of questions stand the reviews that wait on you and the tasks that are late or due. Press the name of a group for the questions of all its work.
 
@@ -74,6 +80,8 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 You get an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. You also get one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
 
+What you are needed for on a later day says nothing until then. It alerts on that day at 09:00, or at the time from which you are needed. What you have to do before 10:00 alerts at 18:00 on the evening before. Several of one morning are one alert that names them.
+
 They are off in a browser until you choose **Notifications** or **Notifications with sound** there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
 
 While you work in Dusk, a new card shows as a notice at the top right, with **Open**. While Dusk is closed or out of view, your browser or phone shows a notification. With sound, Dusk plays one short sound, once for several cards that come together, and never in your quiet hours. Press **Play it** to hear the sound.
@@ -98,6 +106,6 @@ Browsers let a page record only on the computer Dusk runs on, or where the addre
 
 ## Groups
 
-A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Choose a group on the left, and every screen keeps to it.
+A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Due tasks have one card for each tracker in each group, so what you do with the card of one client leaves the tasks of the others as they are. Choose a group on the left, and every screen keeps to it.
 
 You choose in Settings which groups you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#groups) says how to make your own.

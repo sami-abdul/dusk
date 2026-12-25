@@ -69,20 +69,22 @@ export interface LeftTextNoticeProps {
 export function LeftTextNotice({ left, status, busy = false, onUse, onDrop }: LeftTextNoticeProps) {
   const { kind, item, text, lockedAt, back } = left;
   const inOutlook = item.linkedReply?.connectorId === 'outlook-zoho';
-  const warn = Boolean(lockedAt || back);
-  const why = back ? (back.why ? `Your reply did not go out. ${back.why}` : 'Your reply did not go out.')
+  const isBack = back?.state === 'back';
+  const isUnsure = Boolean(lockedAt || back?.state === 'unsure');
+  const warn = isBack || isUnsure;
+  const why = isBack ? (back.why ? `Your reply did not go out. ${back.why}` : 'Your reply did not go out.')
     : kind === 'draft' ? 'The draft you changed is closed now. Your words are kept here.'
     : kind === 'note' ? 'You began a note about a draft that is closed now.'
-    : lockedAt ? `Your reply may ${inOutlook ? 'be in Outlook' : 'have arrived'} already. Look in ${item.channel} before you use it again.`
+    : isUnsure ? `Your reply may ${inOutlook ? 'be in Outlook' : 'have arrived'} already. Look in ${item.channel} before you use it again.`
     : REPLY[status];
   return (
     <LeftNotice
-      label={back ? 'A reply that did not go out' : LABEL[kind]}
+      label={isBack ? 'A reply that did not go out' : back?.state === 'unsure' ? 'A reply that may have arrived' : LABEL[kind]}
       why={why}
       text={text}
       warn={warn}
       data-left-text={kind}
-      data-left-status={back ? 'back' : lockedAt ? 'unsure' : status}
+      data-left-status={isBack ? 'back' : isUnsure ? 'unsure' : status}
       className="mb-2"
     >
       {onUse && <Button type="button" variant="secondary" data-use-left disabled={busy} onClick={onUse}>Use it below</Button>}

@@ -10,16 +10,17 @@ import { Button, useFingers } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
 import { WorkRowBones } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
-import { useHandSigns, useSteadyClock } from '@/hooks/useDayClock';
 import type { Point } from '@/hooks/useHold';
+import { useHandIn, useSteadyPlaces } from '@/hooks/useSteadyPlaces';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { lastMoveAt } from '@/lib/card-moves';
+import { linkedCard, waitsAs } from '@/lib/card-request';
 import { finishedCardId } from '@/lib/finished-card';
 import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
 import { useArrived } from '@/lib/outgoing';
 import { spring } from '@/lib/springs';
 import type {
-  ContextVisibilityEntry, DismissedWorkstream, FinishedWork, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamNeed, WorkstreamsAnswer,
+  ContextVisibilityEntry, DismissedWorkstream, FinishedWork, FoundWorkstream, InboxCard, WorkGroup, WorkPlace, WorkstreamNeed, WorkstreamsAnswer,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { typedContext } from '@/lib/work-context-typed';
@@ -93,6 +94,8 @@ export function forgetWorkPageForTest(tab: WorkTab = 'all'): void {
   left = { ...START, tab };
 }
 
+/** The rows keep their places by another way, so of the hook for a list of cards this one takes only the clock. */
+const NO_CARDS: readonly InboxCard[] = [];
 const same = (a: Chosen | null, b: Chosen | null) => a?.kind === b?.kind && a?.id === b?.id;
 const LINES = '[data-work-row], [data-work-group-need], [data-work-loose]';
 const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-work-group-found]:hover, [data-work-group-need]:hover, [data-work-loose]:hover, [data-work-foot]:hover';
@@ -153,8 +156,8 @@ export function WorkstreamsPage({
   const wide = layout === 'wide';
   const listRef = useRef<HTMLDivElement>(null);
   /** The time by which every row has its place and its day. It moves nothing under a hand on the list. */
-  const [listMs, onHand] = useSteadyClock(nowMs);
-  const handSigns = useHandSigns(onHand);
+  const { nowMs: listMs, onHand } = useSteadyPlaces(NO_CARDS, nowMs);
+  const hand = useHandIn(onHand);
   /** What the person wrote to is with its agent as soon as T3 has the words, before the server's list says so. */
   const answer = useMemo(() => {
     const told = answered(new Set(arrivals.flatMap(({ piece }) => piece ?? [])))(changes.answer);
@@ -171,7 +174,9 @@ export function WorkstreamsPage({
   const [chosen, setChosen] = useState(left.chosen);
   const [asked, setAsked] = useState(left.part);
   /** What the person pressed "Needs you" for, until the panel has opened it. A question that they had put off shows with the others from then on. */
-  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> & { putOff: PutOff | null } | null>(null);
+  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> & { putOff: PutOff | null; press: number } | null>(null);
+  /** How often they did, so that a second press on the same place counts as one. */
+  const pressed = useRef(0);
   /** The one whose tasks show under its row. */
   const [open, setOpen] = useState(left.open);
   /** Every way to another one goes through here, so that none of them hides what was typed and is not saved. */
@@ -526,7 +531,10 @@ export function WorkstreamsPage({
     }
     if (wentTo.current === wanted) return;
     const there = waiting.some(({ id }) => id === wanted) ? current : null;
-    const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
+    const card = held?.find(({ id }) => id === wanted);
+    const own = card ? waitsAs(card) : [wanted];
+    const isIn = ({ askCards }: Pick<FoundWorkstream, 'askCards'>) => own.some((id) => askCards.includes(id));
+    const holder = there ? undefined : shown.rows.find(isIn);
     const groupHolder = there || holder || !held ? undefined : shown.groups.find((g) => waitingIn(g, answer, held).some(({ id }) => id === wanted));
     if (there || holder || groupHolder) {
       wentTo.current = wanted;
@@ -535,7 +543,7 @@ export function WorkstreamsPage({
       return;
     }
     // Already known to live in a hidden or filtered-out workstream: drop it instead of jumping when the filter clears.
-    if (answer.workstreams.some(({ askCards }) => askCards.includes(wanted))) onWanted?.();
+    if (answer.workstreams.some(isIn)) onWanted?.();
   }, [choose, wanted, onWanted, waiting, current, shown, held, answer, scope, wide, side]);
 
   // ---- By keyboard ----
@@ -764,8 +772,10 @@ export function WorkstreamsPage({
   const chooseNeed = (one: Chosen, asked?: WorkstreamNeed) => {
     const need = asked ?? (one.kind === 'work' ? workOf(one.id) : groupOf(one.id))?.nextNeeded ?? null;
     choose(one, { of: one.id, part: need ? 'needs' : 'done' });
-    const later = need?.card && held?.find(({ id, status }) => id === need.card && status === 'snoozed');
-    setNeeded(need && { ...need, putOff: later ? { id: later.id, until: later.snoozedUntil } : null });
+    const its = need?.card && held ? linkedCard(held, need.card) : undefined;
+    const later = its?.status === 'snoozed' ? its : null;
+    pressed.current += 1;
+    setNeeded(need && { ...need, putOff: later ? { id: later.id, until: later.snoozedUntil } : null, press: pressed.current });
   };
   const openNeed = (one: Chosen, need?: WorkstreamNeed) => {
     chooseNeed(one, need);
@@ -888,8 +898,9 @@ export function WorkstreamsPage({
   const questions = {
     cards: waiting,
     needed: needed?.about,
+    press: needed?.press,
     onPutOff: current ? (need: WorkstreamNeed) => openNeed(current, need) : undefined,
-    asks: asks && { ...asks, ...(needed?.card && { wanted: needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
+    asks: asks && { ...asks, ...(needed?.card && { wanted: linkedCard(waiting, needed.card)?.id ?? needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
     onLeave: backToLine,
   };
   /** They wait where their box was, and the row leads there. Without either of them they stand over the list. */
@@ -910,7 +921,7 @@ export function WorkstreamsPage({
       onPart={(next) => setAsked({ of: group.id, part: next })}
       {...questions}
       more={shown.rows.some(({ groupId: its, standing, asks: open }) => its === group.id && standing === 'needs_you' && open === 0)}
-      nameOf={(card) => answer.workstreams.find(({ askCards }) => askCards.includes(card.id))?.name ?? null}
+      nameOf={(card) => answer.workstreams.find(({ askCards }) => waitsAs(card).some((id) => askCards.includes(id)))?.name ?? null}
       sought={sought?.id === group.id ? sought : null}
     />
   ) : panelRow && (
@@ -992,7 +1003,7 @@ export function WorkstreamsPage({
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
   /** It stays in sight while the list scrolls. A phone has no room for that. */
-  const nextLine = nothing ? null : nextLineOf({ ...shown, finding: answer.finding }, listMs);
+  const nextLine = nothing || shown.groups.length === 0 ? null : nextLineOf({ ...shown, finding: answer.finding }, listMs);
   const nextUp = nextLine && <NextUp line={nextLine} onOverdue={openOverdue} onNext={openNext} />;
   const unsorted = looking || nothing ? 0 : answer.unsorted;
   // Once nothing is listed the field of the search is gone, so what was typed in it holds nothing back
@@ -1046,7 +1057,7 @@ export function WorkstreamsPage({
             role={nothing ? undefined : 'tabpanel'}
             aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
             data-work-list
-            {...handSigns}
+            {...hand}
             onScroll={({ currentTarget: list }) => {
               giveBackRoom(list);
               left = { ...left, scroll: list.scrollTop };

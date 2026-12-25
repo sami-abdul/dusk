@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { askTextHash, offeredWords } from '@dusk/shared';
 import {
+  numbersOf,
   parseStoredDraft,
-  questionsOf,
   readAnswered,
   readRevisions,
   reconcileDecisionDraftAfterConflict,
@@ -12,7 +12,7 @@ import {
   type StoredAnswer,
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
-import type { DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
+import type { AgentStart, DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
@@ -34,6 +34,17 @@ export interface Composed {
   lane: 'min' | 'max' | null;
   attachments: ReplyAttachment[];
   files: File[];
+}
+
+/** What else a message from a card takes along, when the card itself went to an agent or can go to one. */
+export interface OnCard {
+  /** The card on the page. What its agent asks stands in it. */
+  card: InboxCard;
+  /** Where words on it start an agent, and the name of that machine, unless it is this computer. */
+  start?: AgentStart;
+  machine?: string | null;
+  /** The tasks that it shows, for an agent. */
+  tasks?: string[];
 }
 
 /** What the list says of the messages of a card. */
@@ -92,7 +103,7 @@ export function withMessage(current: DecisionDraft, message: Outgoing, card: Inb
     // Choices stay only for the ask they were made for, in its own words.
     previousDraft: { ...parseStoredDraft(draft, expectedAskMessageId), askMessageId: sameAsk ? expectedAskMessageId : '' },
     submittedDecisions: decisions,
-    submittedItems: questionsOf(JSON.parse(draft)),
+    submittedNumbers: numbersOf(JSON.parse(draft)),
     refreshedCard: withReopened(card, changing),
   });
   const next = { ...fitting, reopened: changing.filter((index) => fitting.rows[index]) };
@@ -121,7 +132,7 @@ export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoi
     }
   }
   const askMessageId = card.askMessageId ?? null;
-  return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId, items, revisions: readRevisions(card) } } };
+  return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId, items, revisions: readRevisions(card), held: readRevisions(card, 'held') } } };
 }
 
 export function useAnswersOnTheirWay(card: InboxCard): InboxCard {
@@ -150,17 +161,21 @@ export function useOutboxBadges(): Map<string, CardOutboxBadge> {
 
 /**
  * Lets the reply box of a card send through `outgoing.ts`, and brings a message back into it. It gets the card as
- * the server has it, and `decision` knows of the answers on their way.
+ * the server has it, and `decision` knows of the answers on their way. `on` is the card on the page, when `card` stands
+ * for what the agent of that one asks.
  */
-export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'replaceDraft'>) {
+export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'replaceDraft'>, on: OnCard = { card }) {
   const source = card.metadata?.environment as Source | undefined;
 
   const send = ({ text, outgoingText, decisions, lane, attachments, files }: Composed) => {
     const about = { expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), lane, attachments };
+    const { start, tasks } = on;
+    const askCardId = on.card.request?.ask?.id;
     keepMessage({
       cardId: card.id,
-      title: cardToastRef(card).cardTitle ?? '',
-      machine: source?.environmentName ?? null,
+      ...(askCardId && { askCardId }),
+      title: cardToastRef(on.card).cardTitle ?? '',
+      machine: start ? on.machine ?? null : source?.environmentName ?? null,
       ask: askOf(card),
       text: outgoingText,
       draft: storedDraft(decision.draft, card.items),
@@ -175,6 +190,8 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
               expectedItems: buildExpectedReplyItems(card),
               // The server leaves the card open for a question back, and while several questions wait.
               markDone: card.kind !== 'outbound_draft',
+              ...(start && { start }),
+              ...(tasks && { tasks }),
             },
           },
     }, files);

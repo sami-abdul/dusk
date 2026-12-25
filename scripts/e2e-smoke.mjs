@@ -759,7 +759,7 @@ async function main() {
         ['Approve default', 'Something else', 'Not now'],
         ['Answer', 'Not now'],
       ], 'and says what each does');
-      for (const r of rows) equal(r.notNow, 'Tells the agent to wait. The card stays open.', '"Not now" says what it leads to');
+      for (const r of rows) equal(r.notNow, 'Asks until when. It stays open here, and the agent is told not to act on it yet.', '"Not now" says what it leads to');
       equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'no decisions sent on open');
 
       check((await text('[data-safe-defaults]')).includes('Approve all defaults'), 'safe defaults are offered together');
@@ -1010,13 +1010,13 @@ async function main() {
       check(await js(ONE_LINE_WORK_NAMES), 'each name sits on one line');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-work-title] [data-tab]')).map((tab) => tab.dataset.tab + ' ' + tab.dataset.count)`),
-        ['all 2', 'needs_you 0', 'done 0', 'moving 2', 'waiting 0'],
-        'the tabs count them by how they stand, and a review without a day is nothing for today'
+        ['all 2', 'needs_you 2', 'done 0', 'moving 2', 'waiting 0'],
+        'the tabs count them by how they stand, and a review without a day is nothing for today. The two questions that are in none of them are'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
       for (const words of ['Needs you, no date', 'Review “PAY-42 Show invoice total”']) check(row.includes(words), `a row says "${words}"`);
       check((await text('[data-work-row][aria-label="Accessibility"]')).includes('Nothing for you'), 'and one that needs nothing says so at the same place');
-      equal(await text('[data-work-nextup]'), 'Nothing needs you today.', 'the line over the list says it for all of them');
+      equal((await text('[data-work-nextup]')).trim(), 'Next: now, Alpha: Save the weekly report to the shared folder?', 'the line over the list says it for all of them, and names the question that waits now');
       check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
       equal([await navBadge('workstreams'), await count('[data-nav-dot]')], [0, 0], 'no count on Workstreams, and no dot while nothing is done');
@@ -1060,7 +1060,7 @@ async function main() {
       const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);
       await showWork('needs_you');
       await untilWork('Payments', 'only what needs the person, on whatever day');
-      equal(await js(`[...document.querySelectorAll('[data-work-day]')].map((day) => day.dataset.workDay)`), ['no_date'], 'each day has its heading, and the last one is for what has none');
+      equal(await js(`[...document.querySelectorAll('[data-work-day]')].map((day) => day.dataset.workDay)`), ['today', 'no_date'], 'each day has its heading, and the last one is for what has none');
       await showWork('waiting');
       await untilWork('', 'nothing waits for others');
       await showWork('all');
@@ -1162,8 +1162,10 @@ async function main() {
         const isIt = ({ name }) => name === 'Accessibility' && !over;
         const tomorrow = new Date(Date.now() + 86400000);
         const grant = { what: 'File the grant', now: false, day: tomorrow.toLocaleDateString('sv'), at: tomorrow.toISOString(), is: 'by', card: null, about: null, url: null };
-        const row = (one) => (isIt(one) ? { ...one, standing: 'done', apart: 'done', finished: [piece] } : one.name === 'Payments' ? { ...one, nextNeeded: grant } : one);
-        const all = (list, more) => ({ ...list, workstreams: list.workstreams.map(row), ...more });
+        const row = (one) => (isIt(one) ? { ...one, standing: 'done', apart: 'done', finished: [piece] } : one.name === 'Payments' ? { ...one, nextNeeded: grant, thenNeeded: [] } : one);
+        // Nothing else needs the person, so the line over the list has a later day to name
+        const calm = (group) => ({ ...group, askCards: [], nextNeeded: null, thenNeeded: [] });
+        const all = (list, more) => ({ ...list, groups: list.groups.map(calm), workstreams: list.workstreams.map(row), ...more });
         const inside = (one) => (isIt(one) ? { ...row(one), finished: [{ ...piece, report: 'All 24 buttons are dark on light now.' }] } : one);
         const read = (path) => real(path).then((answer) => answer.json());
         const json = (body) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
@@ -1491,7 +1493,8 @@ async function main() {
       await goTo('workstreams');
       await until(`document.querySelector('[data-work-away="hidden"]')?.dataset.count === '1'`, 'the foot of Workstreams has the way back to the hidden group');
       await untilWork('', 'its own workstream leaves with it, and so does the one that was moved there');
-      check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
+      if (alpha > 0) check((await text('[data-work-group="ws-alpha"]')).includes('Not in a workstream'), 'and only what waits in Alpha itself is listed');
+      else check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
 
       // What a collector stores when the hidden group gets a new ask
       synthetic.store.upsertCard({
@@ -1738,8 +1741,10 @@ async function main() {
       const READING = '[data-answer-reading]';
       const row = (number) => `[data-decision-row][data-index="${number - 1}"]`;
       const reads = [];
+      /** The next Tuesday that is more than a day away. A day counts only when the words name it. */
+      const TUESDAY = [2, 3, 4, 5, 6, 7, 8].map((days) => new Date(Date.now() + days * 86_400_000)).find((day) => day.getUTCDay() === 2).toISOString().slice(0, 10);
       readAnswer = ({ items }) => new Promise((resolve) => {
-        reads.push((settled, words, again, moved) => resolve({
+        reads.push((settled, words, again, moved) => resolve(settled && {
           items: items.map(({ number }) => ({
             number, settled: settled.includes(number) ? 'yes' : again.includes(number) ? 'open_again' : number in moved ? 'moved' : 'no',
             words: settled.includes(number) || number in moved ? words : '', day: moved[number] ?? '',
@@ -1747,7 +1752,7 @@ async function main() {
           asksBack: again.length > 0,
         }));
       });
-      /** The plan's answer to the words that were sent last: the items that they settle, those that they open again, and the day of those that they move. */
+      /** The plan's answer to the words that were sent last: the items that they settle, those that they open again, and the day of those that they move. With null it could not read them. */
       const settle = async (settled, words, again = [], moved = {}) => {
         for (let i = 0; i < 160 && reads.length === 0; i += 1) await sleep(50);
         check(reads.length === 1, `the plan reads "${words}" once`);
@@ -1779,6 +1784,15 @@ async function main() {
         await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, `the card says that "${words}" is read`);
       };
       const hasLeft = `!(${inList}) && !(${isOpen}) && Boolean(document.querySelector('[data-card-detail]'))`;
+      /** Puts an item off, and picks a line of the menu that asks until when. */
+      const notNow = async (number, line) => {
+        await cdp.pointerClick(`${row(number)} [data-choice-button="hold"]`, `Not now for item ${number}`);
+        await cdp.waitFor(`Boolean(document.querySelector('[role="menu"] ${line}'))`, 'it asks until when');
+        const day = await js(`document.querySelector('[role="menu"] ${line}').dataset.notNow`);
+        await cdp.click(`[role="menu"] ${line}`, `until: ${day}`);
+        await cdp.waitFor(`!document.querySelector('[role="menu"]')`, 'and the menu is gone');
+        return day;
+      };
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await browser.navigate(synthetic.baseUrl);
@@ -1817,10 +1831,10 @@ async function main() {
 
       // One of the last two goes to another day, and back.
       const isFolded = (number) => `document.querySelector(${q(row(number))}).dataset.state === 'answered'`;
-      await write('The frame can wait until the fair');
-      await settle([], 'The frame can wait until the fair', [], { 5: new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10) });
+      await write('The frame can wait until Tuesday');
+      await settle([], 'The frame can wait until Tuesday', [], { 5: TUESDAY });
       await until(`Boolean(document.querySelector(${q(`${row(5)} [data-decision-moved]`)}))`, 'an item that the words move to another day says so');
-      check(/^Moved to \w+ \d+ \w+\s+Undo\s+“The frame can wait until the fair”$/.test(await text(`${row(5)} [data-decision-moved]`)), 'with that day, the words and Undo');
+      check(/^Moved to \w+ \d+ \w+\s+Undo\s+“The frame can wait until Tuesday”$/.test(await text(`${row(5)} [data-decision-moved]`)), 'with that day, the words and Undo');
       equal([await text('[data-decision-count]'), await stateOf(5)], ['2 open', ['pending', null]], 'and it is still open');
       await cdp.click(`${row(5)} [data-undo-move]`, 'Undo');
       await until(`!document.querySelector('[data-decision-moved]')`, 'Undo gives it its old day back');
@@ -1909,7 +1923,7 @@ async function main() {
       if (!(await js(isOpen))) await openCard(card.id);
       await openItems(2, 'the same card on a wide window');
       await write('the last two as you said');
-      for (const number of [4, 5]) await cdp.click(`${row(number)} [data-choice-button="hold"]`, `Not now for item ${number}`);
+      for (const number of [4, 5]) await notNow(number, '[data-not-now="none"]');
       await settle([4, 5], 'the last two as you said');
       await openItems(2, 'the items with a choice in them stay open');
       /** How the card is filed, and the numbers of the items that have an answer. */
@@ -1948,7 +1962,7 @@ async function main() {
       await until(`!(${inList}) && !(${isOpen})`, 'an answer to the only open item takes the card away at once');
       await settle([4], 'The shop on the corner');
       equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-banner').map((one) => one.text.split('\n').at(-1)),
-        ['accept on all', 'And the defaults for 2 and 3', 'The frame can wait until the fair', 'the shop is fine', 'Who prints it, again?', 'yes to both', 'yes, both of them', 'both are fine', 'the last two as you said', '5. Not now. Do not act on this yet.',
+        ['accept on all', 'And the defaults for 2 and 3', 'The frame can wait until Tuesday', 'the shop is fine', 'Who prints it, again?', 'yes to both', 'yes, both of them', 'both are fine', 'the last two as you said', '5. Not now. Do not act on this yet.',
           'now yes to both', 'Wait, who prints it?', 'The shop on the corner'], 'the agent got each message once, and nothing else');
 
       // A move to another day, typed beside a button for another item, and then in the field of the item itself.
@@ -1960,7 +1974,6 @@ async function main() {
       const openTasks = (number, label) => until(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(tasks.id)} &&
         document.querySelector('[data-decision-panel]')?.getAttribute('data-open-count') === '${number}'`, label);
       const isMoved = (number) => `Boolean(document.querySelector(${q(`${row(number)} [data-decision-moved]`)}))`;
-      const TUESDAY = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
       await browser.navigate(synthetic.baseUrl);
       await openCard(tasks.id);
       await openTasks(3, 'three things that only the person can do');
@@ -1984,8 +1997,44 @@ async function main() {
       await until(`${isMoved(2)} && ${isMoved(3)}`, 'a move typed there moves it too');
       await openTasks(2, 'and is no answer to it');
       equal([(await stateOf(2))[0], synthetic.store.getCardById(tasks.id).status], ['pending', 'open'], 'so it stays, and its card too');
-      equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-hall').map((one) => one.text.split('\n').filter(Boolean).slice(1)),
-        [['1. Done.', 'Move the others to Tuesday next week.'], ['2. Move to Tuesday next week']], 'the agent got both, word for word');
+      // "Not now" asks until when. A day from there stands on the item like one that words gave it, with Undo.
+      const tomorrow = await notNow(2, '[data-not-now]');
+      await until(`document.querySelector(${q(`${row(2)} [data-choice-button="hold"]`)}).innerText.startsWith('Not now · ')`, 'the day stands on the button until it is sent');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      for (let i = 0; i < 160 && synthetic.store.getCardById(tasks.id).items[1].needed?.day !== tomorrow; i += 1) await sleep(50);
+      await until(`/^Moved to \\w+ \\d+ \\w+\\s+Undo$/.test(document.querySelector(${q(`${row(2)} [data-decision-moved]`)})?.innerText ?? '')`, 'the item stands under that day, with Undo and without words that nobody wrote');
+      equal([(await stateOf(2))[0], synthetic.store.getCardById(tasks.id).status], ['pending', 'open'], 'and stays open');
+      await cdp.click(`${row(2)} [data-undo-move]`, 'Undo');
+      await until(`!(${isMoved(2)})`, 'Undo gives it its old day back here too');
+
+      // The last buttons with words beside them: they move an item that was answered before, and then something that is not on the card.
+      for (const number of [2, 3]) await cdp.click(`${row(number)} [data-choice-button="done"]`, `Done for item ${number}`);
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('Move the first one to Tuesday after all.');
+      await until(`document.querySelector('[data-decision-outcome]')?.innerText === 'Closes the card, unless your words move something'`, 'beside Send stands that such words can keep the card');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      await settle([], 'Move the first one to Tuesday after all.', [], { 1: TUESDAY });
+      await until(isMoved(1), 'the item that was answered before is open again under its new day');
+      await openTasks(1, 'and the buttons answer the other two');
+      // Beside words in the reply box a button of the only open item waits for Send.
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('Move the standup to Tuesday too.');
+      await cdp.click(`${row(1)} [data-choice-button="done"]`, 'Done');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      await settle(null, 'Move the standup to Tuesday too.');
+      const KEPT = '[data-card-detail] [data-kept-open]';
+      await until(`Boolean(document.querySelector(${q(KEPT)}))`, 'words that nobody could read keep the card, and it says so');
+      equal([await text('[data-decision-count]'), (await text(KEPT)).replace(/\s+/g, ' ')],
+        ['All answered', 'Kept open, because you moved something Undo “Move the standup to Tuesday too.”'], 'with these words and Undo');
+      await cdp.click(`${KEPT} [data-undo-move]`, 'Undo');
+      await until(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') !== ${q(tasks.id)}`, 'with Undo the card goes');
+      await waitText('Your answer closed this card', 'and the notice says why');
+      equal(synthetic.store.getCardById(tasks.id).status, 'done', 'it is closed');
+      const said = synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-hall').map((one) => one.text.split('\n').filter((line) => line && !line.startsWith('[Re: ')));
+      check(/^2\. Not now, I come back to this on \w+ \d+ \w+\. Do not act on this yet\.$/.test(said[2]?.join('\n')), `the agent got the day in words: ${said[2]}`);
+      equal(said.toSpliced(2, 1),
+        [['1. Done.', 'Move the others to Tuesday next week.'], ['2. Move to Tuesday next week'], ['2. Done.', '3. Done.', 'Move the first one to Tuesday after all.'],
+          ['1. Done.', 'Move the standup to Tuesday too.']], 'and all of the others, word for word');
     });
 
     // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are, and given right there ──
