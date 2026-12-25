@@ -107,6 +107,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     subscribed: [] as string[], interrupted: [] as string[],
     /** Full reads of single threads, in order, how many of the next ones fail, and what T3 does right after one. */
     reads: [] as string[], failReads: 0, afterRead: (_threadId: string) => {},
+    /** When set, `getThreadProjection` answers wait for this promise before going out. */
+    holdReads: null as Promise<void> | null,
     /** Sends the repository details right after every full list, as T3 does while they are news. */
     detailsAfterList: true,
     /** The first message of a connection, when a test sets it. */
@@ -365,8 +367,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         const answer = fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
           : { _tag: 'Success', value: projection(payload.threadId, whole) };
         if (state.readPieces && !slow) putSlowly({ _tag: 'Exit', requestId: frame.id, exit: answer }, state.readPieces);
-        else exit(answer);
-        return state.afterRead(payload.threadId);
+        else if (state.holdReads) void state.holdReads.then(() => { exit(answer); state.afterRead(payload.threadId); });
+        else { exit(answer); return state.afterRead(payload.threadId); }
+        return;
       }
       if (tag === 'orchestration.getTurnItem') {
         if (state.failEntries > 0) {
