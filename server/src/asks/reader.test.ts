@@ -30,7 +30,7 @@ const askCard = (over: Partial<InboxCard> = {}): never => ({
   snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, ...over,
 }) as never;
 
-const NO_ANSWERS: AskReaderDeps['answers'] = { hasRead: () => false, isPutOff: () => false, keptBy: () => undefined, tookBack: () => false };
+const NO_ANSWERS: AskReaderDeps['answers'] = { hasRead: () => false, isPutOff: () => false, keptBy: () => undefined, readFor: () => [], tookBack: () => false };
 /** The reader over an inbox of its own, with threads that the test writes. */
 function inbox(over: Partial<AskReaderDeps> = {}) {
   const store = new Store(':memory:');

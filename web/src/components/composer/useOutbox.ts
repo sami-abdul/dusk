@@ -54,12 +54,12 @@ export interface CardOutboxBadge {
   count: number;
 }
 
-/** The questions and defaults that a plain reply is for, so the server can tell whether they are still the same. */
+/** The questions and defaults that a plain reply is for, so the server can tell whether they are still the same. What only a plan found is read anew any time. */
 export function buildExpectedReplyItems({ items }: Pick<InboxCard, 'items'>): ExpectedReplyItem[] | undefined {
   const expected = (items ?? [])
-    .filter((item) => typeof item?.ask === 'string')
-    .map(({ ask, context, defaultAction, deadlinePkt }) => ({
-      ask, context: context ?? null, defaultAction: defaultAction ?? '', deadlinePkt: deadlinePkt ?? null,
+    .filter((item) => typeof item?.ask === 'string' && item.after === undefined)
+    .map(({ ask, context, defaultAction, deadlinePkt, mark }) => ({
+      ask, context: context ?? null, defaultAction: defaultAction ?? '', deadlinePkt: deadlinePkt ?? null, ...(mark && { mark }),
     }));
   return expected.length > 0 ? expected : undefined;
 }

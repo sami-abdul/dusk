@@ -51,6 +51,8 @@ export interface ReadAsk extends Pick<AskReading, 'title' | 'needsYou'> {
   askedIn: string[];
   /** For each ask of the rules the places of its items in `items`: several for one that asks for two things, none for one that is gone. */
   ofRules: number[][];
+  /** The marks of these asks. A reading from before a card showed what was read has none, and was made with the items of the rules alone. */
+  marks?: string[];
   gone: GoneAsk[];
   finished: FinishedPiece | null;
   /** The next time that the agent needs the person for something that waits for nothing now. An item has its own `needed`. */

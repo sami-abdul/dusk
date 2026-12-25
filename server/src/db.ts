@@ -28,6 +28,7 @@ import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
+import { allItems, keptReading } from './asks/laid.js';
 import { AskReadings } from './asks/readings.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
@@ -1789,8 +1790,8 @@ export class Store {
     if (!fields) return null;
     const evaluated = evaluateCardWithRules({ ...card, ...fields }, this.listRules());
     return {
-      title: fields.title, summary: fields.summary, due_at: fields.dueAt,
-      default_deadline_pkt: fields.defaultDeadlinePkt, recommended_default: fields.recommendedDefault,
+      ...(fields.summary !== undefined && { title: fields.title, summary: fields.summary, recommended_default: fields.recommendedDefault }),
+      due_at: fields.dueAt, default_deadline_pkt: fields.defaultDeadlinePkt,
       base_priority: fields.basePriority,
       priority: card.manualPriorityOverride ? card.priority : evaluated.priority,
       score: card.manualPriorityOverride ? card.score : evaluated.score,
@@ -1979,6 +1980,10 @@ export class Store {
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
       /** Nothing in the message is new. Only the rules may take other words from it than those of an older version did. */
       const isSameText = sameAskMessageEarly && Boolean(input.askMessageId) && existing.body === input.body;
+      // The answers that this one brings for what only a plan found go by the same reading.
+      const { askReading: _, ...facts } = input.metadata;
+      const askReading = sameAskMessageEarly ? keptReading(existing, input.body) : undefined;
+      input = { ...input, metadata: { ...facts, ...(askReading && { askReading }) } };
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
       const isReadAnew = isSameText && !isDeepStrictEqual(existingItemHashes, nextItemHashes);
@@ -1988,7 +1993,7 @@ export class Store {
           ? extractDecisionProgress({
               askMessageId: input.askMessageId ?? null,
               items: input.items,
-              metadata: existing.metadata,
+              metadata: { ...existing.metadata, askReading },
             }, existing.items, isSameText)
           : null;
       const terminalExternalClosures = new Set([
@@ -2073,8 +2078,8 @@ export class Store {
           nextStatus !== 'done' &&
           nextStatus !== 'hidden' &&
           preserved &&
-          input.items.length > 0 &&
-          input.items.every((_, idx) => Boolean(preserved.items[String(idx)]))
+          allItems(input).length > 0 &&
+          allItems(input).every((_, idx) => Boolean(preserved.items[String(idx)]))
       );
       const finalStatus: CardStatus = allPreservedAnswered ? 'done' : nextStatus;
       const finalResolutionNote = allPreservedAnswered ? 'all_decisions_answered' : nextResolutionNote;
@@ -2614,7 +2619,7 @@ export class Store {
   /** What nobody answered on a card: all of it, what says it is about a draft, and how the drafts of its message stand. */
   private unanswered(card: InboxCard): { left: number; aboutDrafts: number; drafts: number; waiting: number } {
     const { items: answered } = extractDecisionProgress(card);
-    const left = card.items.filter((_, i) => !answered[i]);
+    const left = allItems(card).filter((_, i) => !answered[i]);
     const aboutDrafts = left.filter(({ ask }) =>
       THE_DRAFTS.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask.replace(/\bdrafts\b/gi, 'draft'), false).kind === 'outbound_draft');
     const { drafts, waiting } = this.db.prepare(

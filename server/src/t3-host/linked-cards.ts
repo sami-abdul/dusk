@@ -244,7 +244,7 @@ export class LinkedCards {
     }
     const read = this.read(ask);
     let words = this.words(ask, threadId, card);
-    if (read?.answered) words.metadata.answeredDecisions = read.answered;
+    if (read?.answered) Object.assign(words.metadata, { answeredDecisions: read.answered, ...(read.askReading && { askReading: read.askReading }) });
     if (read?.closed) words.metadata.closedByWords = read.closed;
     // The person had answered all of it before the agent asked, so nobody hears of it.
     const settled = doneByWords(words);
@@ -344,13 +344,13 @@ export class LinkedCards {
   }
 
   /** Whether the card of an open ask does not say yet what the person's words settled of it. It can show fewer items than the ask has. */
-  isBehind(ask: StoredAsk, { answered, closed }: WordsRead): boolean {
+  isBehind(ask: StoredAsk, { answered, closed, askReading }: WordsRead): boolean {
     const card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
     if (card?.status !== 'open' && card?.status !== 'snoozed') return false;
     if (closed || !answered) return closed !== null;
     const { items, revisions, moved } = extractDecisionProgress(card);
     const isNew = (index: string) => !items[index] && !revisions[index];
-    const said = extractDecisionProgress({ ...card, metadata: { answeredDecisions: answered } }, this.asShown(ask).items);
+    const said = extractDecisionProgress({ ...card, metadata: { askReading, answeredDecisions: answered } }, this.asShown(ask).items);
     return Object.keys(said.items).some(isNew) || Object.keys(said.moved ?? {}).some((index) => isNew(index) && !moved?.[index]);
   }
 

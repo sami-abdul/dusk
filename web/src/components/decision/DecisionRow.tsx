@@ -343,7 +343,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           )}
           {row.beside && <p data-decision-beside className={cn('mt-1 whitespace-pre-line', note)}><InlineMarkdown text={row.beside} /></p>}
           {reading?.reworded && (
-            <p data-agent-wrote className={cn('mt-1 line-clamp-3 text-[var(--ink-secondary)]', small)}>
+            <p data-agent-wrote className={cn('mt-1 text-[var(--ink-secondary)]', small)}>
               <span className="text-[var(--ink-tertiary)]">The agent wrote:</span> “{plainWords(reading.quote)}”
             </p>
           )}

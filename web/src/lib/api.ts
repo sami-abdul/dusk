@@ -398,6 +398,7 @@ export interface ExpectedReplyItem {
   context?: string | null;
   defaultAction: string;
   deadlinePkt: string | null;
+  mark?: string;
 }
 
 export interface CardReplyResult {

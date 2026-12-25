@@ -14,6 +14,7 @@ import {
 } from '@dusk/shared/decisions';
 import { dueItems, isPutOff } from '@dusk/shared/sorting';
 import { laterDay } from '../answers/question.js';
+import { allItems } from '../asks/laid.js';
 import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
 import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
 import { endOfPersonDay, personClock, personToday } from '../person-time.js';
@@ -112,8 +113,8 @@ export function showedAll(before: readonly OnCard[], now: readonly OnCard[]): bo
 }
 
 /**
- * What the person did with each question of a card. `previousItems`: the questions it had until now. `isSameText`: the message has the
- * text that they saw on it, and only the rules read it another way.
+ * What the person did with each question of a card, also with those that only a plan found. `previousItems`: the questions it had
+ * until now. `isSameText`: the message has the text that they saw on it, and only the rules read it another way.
  */
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
@@ -130,22 +131,25 @@ export function extractDecisionProgress(
   if ((state?.askMessageId ?? null) !== progress.askMessageId) return progress;
   const entries = state?.items ?? (raw as Record<string, StoredAnsweredDecision>);
 
+  const items = allItems(card);
   const remapping = previousItems !== card.items;
-  const prevHashes = remapping ? previousItems.map((item) => hashDecisionItem(item)) : null;
-  const nextHashes = card.items.map((item) => hashDecisionItem(item));
+  const before = remapping ? allItems({ ...card, items: previousItems }) : items;
+  const prevHashes = remapping ? before.map((item) => hashDecisionItem(item)) : null;
+  const nextHashes = items.map((item) => hashDecisionItem(item));
   const prevHashCounts = new Map<string, number>();
   const nextHashCounts = new Map<string, number>();
   if (remapping && prevHashes) {
     for (const h of prevHashes) prevHashCounts.set(h, (prevHashCounts.get(h) ?? 0) + 1);
     for (const h of nextHashes) nextHashCounts.set(h, (nextHashCounts.get(h) ?? 0) + 1);
   }
-  const places = remapping && isSameText ? placesBefore(previousItems, card.items) : [];
+  const [was, is] = [before, items].map((all) => all.filter(({ after }) => after === undefined));
+  const places = remapping && isSameText ? placesBefore(was, is) : [];
 
-  for (let i = 0; i < card.items.length; i++) {
+  for (let i = 0; i < items.length; i++) {
     const expectedHash = nextHashes[i];
     let srcIdx = i;
     if (remapping && prevHashes) {
-      if (previousItems[i] && prevHashes[i] === expectedHash) {
+      if (before[i] && prevHashes[i] === expectedHash) {
         srcIdx = i;
       } else if (prevHashCounts.get(expectedHash) === 1 && nextHashCounts.get(expectedHash) === 1) {
         // Carry over saved receipts and deferral revisions when parser cleanup removes an
@@ -163,13 +167,13 @@ export function extractDecisionProgress(
     if (moved?.itemHash === storedHash) (progress.moved ??= {})[i] = { ...moved, itemHash: expectedHash };
     const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
-    const legacyHash = legacyHashDecisionItem(previousItems[srcIdx] ?? card.items[i]);
+    const legacyHash = legacyHashDecisionItem(before[srcIdx] ?? items[i]);
     if (stored?.itemHash && stored.itemHash !== storedHash && stored.itemHash !== legacyHash) {
       continue;
     }
     // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
-    const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
-    if (stored?.choice === 'default' && storedHash === expectedHash && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
+    const step = items[i].hasDefault && proposedDefaultAction(items[i].defaultAction);
+    if (stored?.choice === 'default' && storedHash === expectedHash && !step && stored.text !== (ownDefault(items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored && state?.held?.[srcIdx] === revision) (progress.held ??= {})[i] = revision!;
     if (!stored || typeof stored !== 'object') {
@@ -181,7 +185,7 @@ export function extractDecisionProgress(
     progress.items[i] = {
       ...stored,
       itemHash: expectedHash,
-      itemNumber: card.items[i].itemNumber ?? i + 1,
+      itemNumber: shownNumber(items[i], i) ?? i + 1,
     };
   }
   return progress;
@@ -325,14 +329,16 @@ export function remainingDecisionSummary(card: InboxCard) {
   const { items: answered, revisions, moved } = extractDecisionProgress(card);
   // Reopening the last answer must also restore the first ask and full count.
   if (!Object.keys(answered).length && !Object.keys(revisions).length && !moved && card.remainingCount === undefined) return null;
-  const remaining = card.items.filter((_, i) => !answered[String(i)]);
+  // What only a plan found counts too, in the words of the agent like all others.
+  const items = withTheirDays({ ...card, items: allItems(card) });
+  const remaining = items.filter((_, i) => !answered[String(i)]);
   // What the person moved to a later day is not pressing until then, and the card is about the others.
   const waiting = remaining.filter((item) => !isPutOff(item));
   const first = waiting[0] ?? remaining[0];
   const earliest = dueItems(remaining).filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  const classes = ownWords(card.items).flatMap((words, i) =>
-    (waiting.includes(card.items[i]) ? [inferCardKindAndPriority('NEEDS YOU', words, false)] : []));
+  const classes = ownWords(items).flatMap((words, i) =>
+    (waiting.includes(items[i]) ? [inferCardKindAndPriority('NEEDS YOU', words, false)] : []));
   const has = (asked: Priority) => classes.some(({ priority }) => priority === asked);
   const priority = calmPriority(
     card.metadata.closingState as ParsedClosingBlock['state'] | undefined,
@@ -341,13 +347,16 @@ export function remainingDecisionSummary(card: InboxCard) {
   );
   const defaults = remaining.flatMap((item) => {
     const action = item.hasDefault && proposedDefaultAction(item.defaultAction);
-    return action ? [remaining.length === 1 ? action : item.itemNumber + '. ' + action] : [];
+    return action ? [remaining.length === 1 || item.itemNumber === undefined ? action : item.itemNumber + '. ' + action] : [];
   });
   const summary = first?.ask ?? ALL_ANSWERED;
   return {
-    title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
-    summary,
-    recommendedDefault: defaults.join(' | ') || null,
+    // One without items of the rules is known by its own words.
+    ...(card.items.length > 0 && {
+      title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
+      summary,
+      recommendedDefault: defaults.join(' | ') || null,
+    }),
     dueAt: earliest?.deadlineAt ?? null,
     defaultDeadlinePkt: earliest ? earliest.deadlinePkt : first?.deadlinePkt ?? null,
     remainingCount: remaining.length,
@@ -372,6 +381,7 @@ export function mergeDecisionProgress(
   const revisions = { ...current.revisions };
   const moved = { ...current.moved };
   const held = { ...current.held };
+  const all = allItems(card);
   const legacyPending = new Set(current.legacyPending);
   for (const selection of payload.decisions ?? []) {
     const { index } = selection;
@@ -383,7 +393,7 @@ export function mergeDecisionProgress(
       if (selection.until) {
         moved[index] = {
           day: selection.until, at: null, is: 'from', quote: '', messageId: null, saidBy: 'person',
-          movedAt: revisions[index], itemHash: hashDecisionItem(card.items[index]),
+          movedAt: revisions[index], itemHash: hashDecisionItem(all[index]),
         };
       }
     }
@@ -399,7 +409,7 @@ export function mergeDecisionProgress(
   }
   // Validation already requires a note or attachment when there are no items.
   return {
-    allResolved: payload.markDone !== false && !payload.mayMove && card.items.every((_, index) => Boolean(items[index])),
+    allResolved: payload.markDone !== false && !payload.mayMove && all.every((_, index) => Boolean(items[index])),
     nextAnsweredDecisions: {
       askMessageId: card.askMessageId ?? null, items, revisions,
       ...(Object.keys(held).length ? { held } : {}),
