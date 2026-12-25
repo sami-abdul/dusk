@@ -1,7 +1,8 @@
 import { approvalOf } from '@dusk/shared/t3-approvals';
 import type { CardQuestion } from '@dusk/shared/t3-asks';
+import { holdsUnstored, readShared, share, sharedUnder, subscribeShared } from './every-window';
 import { groupByNow, readGroups, resolveFilter } from './groups';
-import { holdsFiles, holdsUnstored } from './outgoing';
+import { holdsFiles } from './outgoing';
 import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
@@ -262,6 +263,8 @@ export interface StagedCardAttachments {
   uploads: Record<string, UploadState>;
   lane: 'min' | 'max' | null;
   missing?: AttachmentReminder[];
+  /** The group the card stood in when these were staged. */
+  group?: string | null;
 }
 
 const STAGED_PREFIX = 'ci.staged.';
@@ -288,6 +291,7 @@ export function getStagedCardAttachments(cardId: string): StagedCardAttachments 
       uploads: {},
       lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
       missing: saved.attachments.filter((item: AttachmentReminder) => typeof item?.name === 'string'),
+      ...(typeof saved.group === 'string' && saved.group ? { group: saved.group } : {}),
     };
     stagedAttachmentsByCard.set(cardId, staged);
     return staged;
@@ -312,7 +316,7 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
     try {
       // File contents, upload paths and error details stay in memory only.
       window.sessionStorage.setItem(key, JSON.stringify({
-        ask: state.ask, lane: state.lane, attachments,
+        ask: state.ask, lane: state.lane, attachments, ...(state.group ? { group: state.group } : {}),
       }));
     } catch {
       // The in-memory record still prevents an automatic reload.
@@ -321,11 +325,12 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
   for (const listener of stagedListeners) listener();
 }
 
-/** The upload of a file that is no longer attached is ignored. */
-export function updateStagedUpload(cardId: string, file: File, upload: UploadState) {
-  const current = stagedAttachmentsByCard.get(cardId);
-  if (!current?.files.includes(file)) return;
-  setStagedCardAttachments(cardId, { ...current, uploads: { ...current.uploads, [fileKey(file)]: upload } });
+/** Its card can be another one by now, which took the place of the one it was attached to. An upload of a file that is no longer attached is ignored. */
+export function updateStagedUpload(file: File, upload: UploadState) {
+  for (const [cardId, current] of stagedAttachmentsByCard) {
+    if (!current.files.includes(file)) continue;
+    setStagedCardAttachments(cardId, { ...current, uploads: { ...current.uploads, [fileKey(file)]: upload } });
+  }
 }
 
 /** Each newly attached file replaces at most one reminder, even for duplicate names. */
@@ -338,65 +343,68 @@ export function remainingReminders(missing: AttachmentReminder[], added: File[])
   return remaining;
 }
 
-const unsavedDrafts = new Map<string, string>();
+const BOX_PREFIX = 'ci.draft.';
+export const draftStorageKey = (cardId: string): string => BOX_PREFIX + cardId;
+export const subscribeCardDrafts = (reader: () => void): (() => void) => subscribeShared(BOX_PREFIX, reader);
 
-export function readCardDraft(key: string): string | null {
-  return unsavedDrafts.get(key) ?? window.sessionStorage.getItem(key);
-}
-
-export function writeCardDraft(key: string, value: string | null): void {
-  if (value === null) unsavedDrafts.delete(key);
-  else unsavedDrafts.set(key, value);
+/** What an earlier version kept for this window alone. It stands in the box as long as there is nothing else for it. */
+function earlierDraft(key: string): string | null {
   try {
-    if (value === null) window.sessionStorage.removeItem(key);
-    else window.sessionStorage.setItem(key, value);
-    unsavedDrafts.delete(key);
+    return window.sessionStorage.getItem(key);
   } catch {
-    // Retain unsaved edits even when session storage is full.
+    return null;
   }
 }
 
-function isDraftKey(key: string): boolean {
-  return key.startsWith(DRAFT_PREFIX) || key.startsWith('ci.draft.') || key.startsWith(STAGED_PREFIX);
+/** What stands in the reply box of a card, in every window. */
+export const readCardDraft = (key: string): string | null => readShared(key) ?? earlierDraft(key);
+
+export function writeCardDraft(key: string, value: string | null): void {
+  // A pre-upgrade per-tab draft in sessionStorage that a shared draft covers was never sent, so it stays hidden until
+  // the shared draft is cleared and then surfaces so nothing typed is lost.
+  if (readShared(key) === null && earlierDraft(key) !== null) {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // ignore storage errors
+    }
+  }
+  share(key, value);
 }
+
+/** The cards with something in their reply box: text in whichever window, files in this one. */
+export const cardsWithInput = (): string[] => [
+  ...sharedUnder(BOX_PREFIX).keys(),
+  ...collectScopedDraftKeys(BOX_PREFIX).map((key) => key.slice(BOX_PREFIX.length)),
+  ...stagedAttachmentsByCard.keys(),
+];
 
 /** The cards whose ID begins like this and that hold something typed, chosen or attached, open or not. */
 export function cardsWithDrafts(prefix: string): string[] {
-  const starts = ['ci.draft.', STAGED_PREFIX];
-  const keys = [...unsavedDrafts.keys(), ...[...stagedAttachmentsByCard.keys()].map((id) => STAGED_PREFIX + id)];
-  try {
-    const { sessionStorage: storage } = window;
-    for (let i = 0; i < storage.length; i += 1) keys.push(storage.key(i) ?? '');
-  } catch {
-    // A browser that blocks its storage keeps nothing in it.
-  }
-  return [...new Set(keys.flatMap((key) => starts.filter((start) => key.startsWith(start + prefix)).map((start) => key.slice(start.length))))];
+  const ids = [
+    ...cardsWithInput(),
+    ...collectScopedDraftKeys(STAGED_PREFIX).map((key) => key.slice(STAGED_PREFIX.length)),
+  ];
+  return [...new Set(ids.filter((id) => id.startsWith(prefix)))];
 }
 
-/** Include cards that are no longer mounted, even after an explicit page reload. */
+/**
+ * Whether a reload of the page would lose something, also for a card that is not on the screen. The text of a reply
+ * box outlasts it.
+ */
 export function hasUnsentComposerInput(): boolean {
-  if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size || holdsUnstored() || holdsFiles()) return true;
+  if (memoryDrafts.size || stagedAttachmentsByCard.size || holdsUnstored() || holdsFiles()) return true;
   if (typeof window === 'undefined') return false;
   try {
     const storage = window.sessionStorage;
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
-      if (key && isDraftKey(key)) return true;
+      if (key?.startsWith(DRAFT_PREFIX) || key?.startsWith(STAGED_PREFIX)) return true;
     }
     return false;
   } catch {
     return true;
   }
-}
-
-const dictatedListeners = new Set<(cardId: string) => void>();
-
-/** Calls `listener` when dictated words joined the stored draft of a card, which may be open again by then. */
-export function subscribeDictatedDrafts(listener: (cardId: string) => void): () => void {
-  dictatedListeners.add(listener);
-  return () => {
-    dictatedListeners.delete(listener);
-  };
 }
 
 /**
@@ -409,9 +417,13 @@ export function appendVoiceTranscriptToStoredCardDraft(
   askMessageId: string | null,
   transcript: string,
   /** On a paired machine's card, the hash of the words it showed when they were spoken. */
-  question?: string | null
+  question?: string | null,
+  /** What the card is called, for the day when it is gone. */
+  title?: string,
+  /** The group the card stood in, for the day when it is gone or hidden. */
+  group?: string | null
 ): void {
-  const key = `ci.draft.${cardId}`;
+  const key = draftStorageKey(cardId);
   const clean = transcript.trim();
   if (!clean) return;
   try {
@@ -423,6 +435,8 @@ export function appendVoiceTranscriptToStoredCardDraft(
       reopened?: number[];
       question?: string;
       askChanged?: string;
+      title?: string;
+      group?: string;
     } = {
       askMessageId: askMessageId ?? null,
       rows: {},
@@ -439,6 +453,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
       : clean;
+    const savedGroup = group || parsed.group;
     writeCardDraft(
       key,
       JSON.stringify({
@@ -448,22 +463,51 @@ export function appendVoiceTranscriptToStoredCardDraft(
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
         ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
+        title: parsed.title ?? title,
+        ...(savedGroup ? { group: savedGroup } : {}),
       })
     );
-    for (const listener of dictatedListeners) listener(cardId);
   } catch {
     // ignore storage errors
+  }
+}
+
+/** Keeps stored draft and staged attachment group metadata in step with the card's current group, without promoting legacy drafts. */
+export function syncCardGroupMetadata(cardId: string, group: string | null): void {
+  const next = group || null;
+  const key = draftStorageKey(cardId);
+  const updateRaw = (raw: string | null, save: (updated: string) => void) => {
+    if (raw === null) return;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      const current = typeof parsed.group === 'string' && parsed.group ? parsed.group : null;
+      if (current === next) return;
+      if (next) parsed.group = next;
+      else delete parsed.group;
+      save(JSON.stringify(parsed));
+    } catch {
+      // ignore malformed draft
+    }
+  };
+  updateRaw(readShared(key), (updated) => share(key, updated));
+  updateRaw(earlierDraft(key), (updated) => {
+    try { window.sessionStorage.setItem(key, updated); } catch { /* ignore storage errors */ }
+  });
+  const staged = getStagedCardAttachments(cardId);
+  if (staged && (staged.group ?? null) !== next) {
+    setStagedCardAttachments(cardId, { ...staged, group: next });
   }
 }
 
 export function clearAllScopedDrafts(): void {
   memoryDrafts.clear();
   stagedAttachmentsByCard.clear();
-  unsavedDrafts.clear();
+  for (const cardId of sharedUnder(BOX_PREFIX).keys()) share(draftStorageKey(cardId), null);
   try {
     for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
       const k = window.sessionStorage.key(i);
-      if (k && isDraftKey(k)) {
+      if (k && [DRAFT_PREFIX, STAGED_PREFIX, BOX_PREFIX].some((prefix) => k.startsWith(prefix))) {
         window.sessionStorage.removeItem(k);
       }
     }

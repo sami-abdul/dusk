@@ -22,7 +22,7 @@ function installStorage() {
     setItem: (key: string, value: string) => entries.set(key, value),
     removeItem: (key: string) => entries.delete(key),
   };
-  vi.stubGlobal('window', { sessionStorage });
+  vi.stubGlobal('window', { sessionStorage, localStorage: sessionStorage });
   return entries;
 }
 
@@ -125,10 +125,16 @@ describe('early boot recovery', () => {
 });
 
 describe('unsent composer work', () => {
-  it.each(['text', 'lane', 'files', 'upload', 'quota'])('blocks both auto-reload paths for another card with %s', (kind) => {
+  it('lets the page reload by itself while the browser keeps the text of another card', () => {
+    installStorage();
+    writeCardDraft('ci.draft.other', JSON.stringify({ note: 'Keep this' }));
+    expect(hasUnsentComposerInput()).toBe(false);
+  });
+
+  it.each(['lane', 'files', 'upload', 'quota'])('blocks both auto-reload paths for another card with %s', (kind) => {
     const storage = installStorage();
-    if (kind === 'text' || kind === 'quota') {
-      if (kind === 'quota') vi.spyOn(window.sessionStorage, 'setItem').mockImplementation(() => { throw new Error('Full'); });
+    if (kind === 'quota') {
+      vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => { throw new Error('Full'); });
       writeCardDraft('ci.draft.other', JSON.stringify({ note: 'Keep this' }));
     } else {
       const file = new File(['example'], 'review.txt');
@@ -207,10 +213,10 @@ describe('unsent composer work', () => {
     const file = new File(['report'], 'report.txt');
     const upload = () => getStagedCardAttachments('one')?.uploads[fileKey(file)];
     setStagedCardAttachments('one', { ask: 'old', files: [file], uploads: { [fileKey(file)]: { status: 'uploading' } }, lane: 'max' });
-    updateStagedUpload('one', file, { status: 'ready', path: 'example' });
+    updateStagedUpload(file, { status: 'ready', path: 'example' });
     expect(upload()?.status).toBe('ready');
     setStagedCardAttachments('one', { ask: 'new', files: [], uploads: {}, lane: 'min' });
-    updateStagedUpload('one', file, { status: 'error', message: 'Lost connection' });
+    updateStagedUpload(file, { status: 'error', message: 'Lost connection' });
     expect(getStagedCardAttachments('one')).toMatchObject({ lane: 'min', uploads: {}, files: [] });
   });
 });

@@ -210,7 +210,7 @@ describe('PR #11 QA hardening helpers', () => {
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
       value: {
-        sessionStorage: {
+        localStorage: {
           getItem: (k: string) => store.get(k) ?? null,
           setItem: (k: string, v: string) => store.set(k, v),
           removeItem: (k: string) => store.delete(k),
