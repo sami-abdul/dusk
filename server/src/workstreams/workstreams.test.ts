@@ -1715,7 +1715,7 @@ describe('Plane module membership and early retries after Codex R10', () => {
       issues: vi.fn(async () => ({
         issues: [{
           id: 'lin-1', key: 'STU-1', title: 'Keep board rows', url: 'https://linear.app/studio/issue/STU-1',
-          stateName: 'In Progress', stateType: 'started', stateColor: null, priority: 'normal' as const,
+          stateName: 'In Progress', stateType: 'started', stateColor: null, priority: 'medium' as const,
           mine: true, assigned: true, assigneeName: 'Dana Reyes', due: null, updatedAt: timestamp,
           labels: [], team: { id: 't1', name: 'Studio', key: 'STU' }, project: { id: 'p1', name: 'Billing' },
           parent: null, milestone: null, createdAt: timestamp, startedAt: null, doneAt: null,
