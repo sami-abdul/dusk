@@ -2,7 +2,8 @@ import { createServer, type AddressInfo } from 'node:net';
 import type { NetworkInterfaceInfo } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as tailscale from '../adapters/tailscale.js';
-import { directTarget, routeKindOf, TAILSCALE_OFF, target, usableTargets, type Target } from '../t3-host/address.js';
+import { directTarget, routeKindOf, socketOptions, TAILSCALE_OFF, target, usableTargets, type Target } from '../t3-host/address.js';
+import { HostError, Unencrypted } from '../t3-host/types.js';
 import { exchange } from '../t3-host/transport.js';
 
 const CONNECT = 'https://prod-0a1b2c3d4e5f6071.t3coderelay.com';
@@ -50,6 +51,33 @@ describe('Which addresses are a route to a machine', () => {
     }
   });
 
+  it('takes plain http with the yes of the person on a home network, and nowhere else', async () => {
+    const without = (url: string, agreed?: true) => {
+      try { return target(url, undefined, false, agreed); } catch (error) { return error; }
+    };
+    for (const url of ['http://192.168.1.20:3773', 'http://10.0.0.7:3773', 'http://172.16.4.2:3773', 'http://studio.local:3773', 'http://studio:3773']) {
+      expect(without(url), url).toBeInstanceOf(Unencrypted);
+      expect(without(url, true), url).toEqual({ origin: url, kind: 'lan', unencrypted: true });
+    }
+    // There is nothing to ask about these, and a yes changes nothing.
+    for (const url of ['http://example.com:3773', 'http://8.8.8.8:3773', 'http://169.254.169.254', 'http://studio.example.com:3773',
+      CONNECT.replace('https', 'http'), 'http://192.168.1.20:3773/threads']) {
+      for (const agreed of [undefined, true] as const) {
+        expect(without(url, agreed), url).toBeInstanceOf(HostError);
+        expect(without(url, agreed), url).not.toBeInstanceOf(Unencrypted);
+      }
+    }
+    expect(without('https://studio.local:3773', true)).toEqual({ origin: 'https://studio.local:3773', kind: 'lan' });
+    // Tailscale still has to carry its own.
+    const overTailscale = target('http://studio.example.ts.net:3773', undefined, false, true);
+    expect(overTailscale).toEqual({ origin: 'http://studio.example.ts.net:3773', kind: 'tailscale' });
+    expect(socketOptions(overTailscale).createConnection).toBeTypeOf('function');
+    // A name is looked up all the same. This one leads to no address of a home network.
+    const { lookup } = socketOptions(target('http://studio.local:3773', undefined, false, true));
+    await expect(new Promise((resolve, reject) => { lookup('localhost', {}, (error, ip) => (error ? reject(error) : resolve(ip))); }))
+      .rejects.toThrow(/^That is not a T3 address/);
+  });
+
   it('keeps the addresses T3 gave that can be used, once each, and none of a machine\'s own loopback', () => {
     const given = ['http://127.0.0.1:3773', CONNECT + '/pair#token=x', 'https://studio.example.ts.net/', 'http://192.168.1.20:3773',
       CONNECT, 'http://studio.example.ts.net:3773', 'http://169.254.169.254', 'nonsense', 'http://localhost:3773'];
@@ -95,6 +123,10 @@ describe('What was pasted cannot be used', () => {
     }
     expect(says({ url: CONNECT, code: 'ABC' })).toBe('That pairing code is not complete. Copy it again from T3 on that machine.');
     expect(says({ link: 'http://192.168.1.20:3773/pair#token=ABCD2345WXYZ' })).toMatch(/^Use an https, Tailscale or T3 Connect address\./);
+    for (const more of [{}, { unencrypted: true as const }]) {
+      expect(says({ link: 'http://192.168.1.20:3773/pair', ...more })).toMatch(/^That is not a T3 pairing link\./);
+      expect(says({ url: 'http://192.168.1.20:3773', code: 'ABC', ...more })).toMatch(/^That pairing code is not complete\./);
+    }
   });
 });
 

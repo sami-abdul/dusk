@@ -734,6 +734,7 @@
 }
 .onb-pair-row { display: flex; align-items: center; gap: 6px; width: 100%; }
 .onb-pair-panel > .onb-input { width: 100%; }
+.onb-pair-asks { display: flex; flex-direction: column; gap: 8px; }
 
 .onb-icon-btn {
   appearance: none;
