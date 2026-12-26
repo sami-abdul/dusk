@@ -189,7 +189,7 @@ export const workModuleSchema = z.object({
 
 export const workBuildsAnswerSchema = z.object({
   builds: z.array(workBuildSchema),
-  older: z.object({ landed: count, before: z.string() }).nullable(),
+  older: z.object({ landed: count, before: z.string(), key: z.string().optional() }).nullable(),
 }) satisfies z.ZodType<WorkBuildsAnswer>;
 
 export const foundWorkstreamDetailSchema = foundWorkstreamSchema.merge(workBuildsAnswerSchema).extend({

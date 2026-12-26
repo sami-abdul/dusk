@@ -426,7 +426,7 @@ export interface WorkBuildsAnswer {
    * How many more have landed, and the date to ask for them with. Null when these are all. When a page ends in a tie, the date
    * includes the last ID so the next page can resume at the same moment.
    */
-  older: { landed: number; before: string } | null;
+  older: { landed: number; before: string; key?: string } | null;
 }
 
 /**

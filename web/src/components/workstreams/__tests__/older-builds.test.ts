@@ -58,3 +58,26 @@ it('keeps one that the panel leaves out for a newer one, and shows none twice', 
   await hook.again(() => useOlderBuilds({ id: 'shop', builds: [newest, first, second, third], older: null }));
   expect(hook.now().builds).toEqual([]);
 });
+
+it('forgets previous and pending pages when the source goes away, even if the panel stays open', async () => {
+  let finish!: () => void;
+  read.mockResolvedValueOnce({ builds: [third], older: older(1, third.landedAt!) })
+    .mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve({ builds: [fourth], older: null }); }));
+  const hook = await mount(() => useOlderBuilds({ id: 'shop', builds: [first], older: older(2, first.landedAt!) }));
+  await act(async () => hook.now().more());
+  await act(async () => void hook.now().more());
+  await hook.again(() => useOlderBuilds({ id: 'shop', builds: [build(6, 'running')], older: null }));
+  expect(hook.now()).toMatchObject({ builds: [], left: 0, state: 'still' });
+  await act(async () => finish());
+  await hook.again(() => useOlderBuilds({ id: 'shop', builds: [], older: older(1, second.landedAt!) }));
+  expect(hook.now()).toMatchObject({ builds: [], left: 1, state: 'still' });
+});
+
+it('drops an earlier page when a different source takes its place with the same count', async () => {
+  read.mockResolvedValueOnce({ builds: [third], older: null });
+  const show = (key: string) => useOlderBuilds({ id: 'shop', builds: [first], older: { ...older(1, first.landedAt!), key } });
+  const hook = await mount(() => show('old'));
+  await act(async () => hook.now().more());
+  await hook.again(() => show('new'));
+  expect(hook.now()).toMatchObject({ builds: [], left: 1 });
+});

@@ -1,6 +1,6 @@
 import { workBuildsAnswerSchema } from '@dusk/shared/schemas';
 import { describe, expect, it } from 'vitest';
-import { ask as question, asked, away, facts, known, machine, many, NOW, project, pull, pullSource, review, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import { apart, ask as question, asked, away, facts, known, machine, many, NOW, project, pull, pullSource, review, reviews, row, thread } from '../../__tests__/made-up-work.js';
 import type { KnownPull } from '../../pulls/types.js';
 import type { MachineWork } from '../../t3-host/work-list.js';
 import type { WorkBuild } from '../../types.js';
@@ -21,11 +21,11 @@ const worker = (id: string, more: Parameters<typeof thread>[2] = {}) => thread('
 
 interface Now { later?: MachineWork[]; pulls?: KnownPull[]; asks?: OpenAsk[] }
 /** The workstream of that thread as it stands now. `later` is what the machines say after the look. */
-function builds(given: Partial<WorkFacts>, { later, pulls = [], asks = [] }: Now = {}) {
+function builds(given: Partial<WorkFacts>, { later, pulls = [], asks = [] }: Now = {}, refOf = 'Studio:lead') {
   const seen = facts(given);
   const list = listOf(atOnce(looking(seen)), { kept: [], groups: [], rows: [], away: away(), asked: true });
   const made = new Builds({ list, machines: later ?? seen.machines, pulls: pullSource(pulls), asks, now: { putOff: new Map(), me: seen.me, people: list.people, now: NOW, today: '2026-12-24' } });
-  const here = list.rows.find(({ share }) => share!.threads.some(({ ref }) => ref === 'Studio:lead'))!;
+  const here = list.rows.find(({ share }) => share!.threads.some(({ ref }) => ref === refOf))!;
   const page = (before?: string) => workBuildsAnswerSchema.parse(made.page(here, before));
   return { ...made.of(here)!, page, called: (title: string): WorkBuild => page().builds.find((one) => one.title === title)! };
 }
@@ -204,7 +204,7 @@ describe('what landed', () => {
     const { page, stages, open } = builds({ machines: [studio(lead({ merged: merged(5) }))] }, { pulls: [landed(1, 2), landed(2, 40), landed(3, 1), landed(4, 50), known(SHOP, 5, 'Given up', { state: 'closed', closedAt: daysAgo(1) })] });
     const first = page();
     expect(first.builds.map(({ title, stage, landedAt }) => [title, stage, landedAt])).toEqual([['Part 3', 'landed', daysAgo(1)], ['Part 1', 'landed', daysAgo(2)]]);
-    expect([stages.landed, open.length, first.older]).toEqual([2, 0, { landed: 2, before: daysAgo(2) }]);
+    expect([stages.landed, open.length, first.older]).toEqual([2, 0, { landed: 2, before: daysAgo(2), key: expect.any(String) }]);
     const next = page(first.older!.before);
     expect([next.builds.map(({ title }) => title), next.older]).toEqual([['Part 2', 'Part 4'], null]);
   });
@@ -213,7 +213,7 @@ describe('what landed', () => {
     const all = Array.from({ length: 90 }, (_, i) => landed(i + 1, i < 38 ? i / 10 : i < 43 ? 5 : 6 + i / 10));
     const { page, stages } = builds({ machines: [studio(lead({ merged: merged(90) }))] }, { pulls: all });
     const [first, seen] = [page(), new Set<string>()];
-    expect([first.builds.length, first.older, stages.landed]).toEqual([40, { landed: 50, before: `${daysAgo(5)}|${first.builds.at(-1)!.id}` }, 90]);
+    expect([first.builds.length, first.older, stages.landed]).toEqual([40, { landed: 50, key: expect.any(String), before: `${daysAgo(5)}|${first.builds.at(-1)!.id}` }, 90]);
     for (let next: ReturnType<typeof page> | null = first; next; next = next.older && page(next.older.before)) for (const { id } of next.builds) {
       expect(seen.has(id)).toBe(false);
       seen.add(id);
@@ -250,4 +250,23 @@ describe('between two looks', () => {
   it('forgets a thread that left the list of its machine, and keeps the pull request', () => {
     expect(inShort(builds({ machines: before }, { later: [studio(lead({ moved: 9 }))] }).open)).toEqual({ Labels: 'idle' });
   });
+});
+
+it('keeps the task and its hold inside the group even for a unique key, a tool link or an attached pull', () => {
+  const given = apart();
+  const repo = 'globex/billing-service';
+  const other = given.board.flatMap(({ issues }) => issues).find(({ issueKey }) => issueKey === 'ABC-1')!;
+  Object.assign(other, { stateName: 'Blocked', assigneeName: 'Ivy Example', pullRequests: [pull(repo, 43, 'Attached')] });
+  const child = { by: 'agent' as const, from: 'Studio:invoices' };
+  given.machines[0].threads.push(
+    thread('bill', 'Tax', { ...child, pulls: [[repo, 42, 'ABC-1 add a tax', 'feat/tax', { source: 'created' }]] }),
+    thread('bill', 'Attach', { ...child, pulls: [[repo, 43, 'Attached', 'feat/attach', { source: 'created' }]] }),
+    thread('bill', 'Send receipts', { ...child, issues: ['ABC-1'], running: true }),
+    thread('bill', 'GLO-1 retry', { ...child, running: true }),
+  );
+  const { called } = builds(given, {}, 'Studio:invoices');
+  expect(called('GLO-1 retry').task).toBe('GLO-1');
+  for (const title of ['ABC-1 add a tax', 'Send receipts', 'Attached']) {
+    expect(called(title), title).toMatchObject({ taskId: null, task: null, holds: [] });
+  }
 });

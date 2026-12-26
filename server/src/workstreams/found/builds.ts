@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NO_BUILDS, threadBuild, WORK_BUILD_STAGES } from '@dusk/shared/types';
 import type { KnownPull, PullPerson, PullSource } from '../../pulls/types.js';
 import { lineOf, webUrl } from '../../pulls/words.js';
@@ -140,9 +141,11 @@ export class Builds {
     const cursor = new Date(last ? landedAt(last) : since).toISOString() + (tie ? `|${last.id}` : '');
     const known = this.scene.pulls.known(page.map(({ id }) => id), { inFull: true });
     const left = rest.length - page.length;
+    // A source can disappear and leave the same number of earlier merges.
+    const key = left && before === null ? createHash('sha256').update(JSON.stringify(rest.slice(page.length).map(({ id }) => id))).digest('hex') : undefined;
     return {
-      builds: [...(before === null ? open : []), ...page.map((pull) => this.ofPull(pull, known.get(pull.id)))],
-      older: left ? { landed: left, before: cursor } : null,
+      builds: [...(before === null ? open : []), ...page.map((pull) => this.ofPull(row.one.group, pull, known.get(pull.id)))],
+      older: left ? { landed: left, before: cursor, key } : null,
     };
   }
 
@@ -157,7 +160,7 @@ export class Builds {
       for (const hand of [hands.get(ref), ...this.cameHands.get(ref) ?? []]) {
         if (!hand) continue;
         if (hand.thread.running) running++;
-        if (this.busy.has(threadBuild(hand.ref)) && !hands.leads(hand)) open.push(this.ofThread(hand));
+        if (this.busy.has(threadBuild(hand.ref)) && !hands.leads(hand)) open.push(this.ofThread(row.one.group, hand));
       }
     }
     // Its address is what opens it.
@@ -170,7 +173,7 @@ export class Builds {
     const states = Map.groupBy([...unique.values()], ({ id }) =>
       !hands.knownOf(id) && work.over.has(id) && !work.pulls.has(id) ? 'closed' : hands.stateOf(id));
     const { open: there = [], merged = [] } = Object.fromEntries(states);
-    for (const pull of there) open.push(this.ofPull(pull));
+    for (const pull of there) open.push(this.ofPull(row.one.group, pull));
     open.sort((a, b) => WORK_BUILD_STAGES.indexOf(a.stage) - WORK_BUILD_STAGES.indexOf(b.stage) || timeOf(b.movedAt) - timeOf(a.movedAt) || a.id.localeCompare(b.id));
     const times = new Map(merged.map((pull) => [pull, timeOf(hands.knownOf(pull.id)?.mergedAt)]));
     const landed = [...merged].sort((a, b) => times.get(b)! - times.get(a)! || a.id.localeCompare(b.id));
@@ -218,10 +221,10 @@ export class Builds {
     };
   }
 
-  private ofThread(hand: Hand): WorkBuild {
+  private ofThread(group: string, hand: Hand): WorkBuild {
     const id = threadBuild(hand.ref);
     const { agents, isRunning, asks } = this.agentsOf(id, hand);
-    const task = this.taskOf([hand.thread.title, hand.thread.branch], hand, hand.place);
+    const task = this.taskOf(group, [hand.thread.title, hand.thread.branch], hand, hand.place);
     return {
       id, title: titleOf(hand.thread.title), stage: isRunning ? 'running' : asks.length ? 'held' : 'idle', holds: [...this.asksIn(asks), ...this.taskIn(task?.task)], pull: null, checks: null,
       reviews: [], reviewers: [], agents, ...taskSaid(task), module: null,
@@ -229,11 +232,11 @@ export class Builds {
     };
   }
 
-  private ofPull({ id, place, shown, tasks, review }: Pull, known = this.hands.knownOf(id)): WorkBuild {
+  private ofPull(group: string, { id, place, shown, tasks, review }: Pull, known = this.hands.knownOf(id)): WorkBuild {
     const { hands, scene: { list: { work } } } = this;
     const own = hands.ownerOf(id);
     const { agents, isRunning, asks } = this.agentsOf(id, own, hands.matesOf(id));
-    const task = this.taskOf([known?.title ?? shown.title, hands.branchOf(id)], own, place, [...tasks].flatMap((one) => work.tasks.get(one) ?? []));
+    const task = this.taskOf(group, [known?.title ?? shown.title, hands.branchOf(id)], own, place, [...tasks].flatMap((one) => work.tasks.get(one) ?? []));
     const author = known?.author ? this.call(known.author) : null;
     const more = {
       ...(known?.decision === 'approved' || (!known?.decision && shown.pills.some(({ kind }) => kind === 'approved')) ? { approved: true } : {}),
@@ -293,13 +296,15 @@ export class Builds {
    * The task that a build is about. What it says itself goes first, then what the tools say, since T3 links a task to a
    * thread and the thread can have five pull requests. Then what its thread says, and the thread above that one.
    */
-  private taskOf(says: readonly [title: string, branch: string | null], own: Hand | null, place: string | null, attached: readonly Task[] = []): FoundOf | null {
+  private taskOf(group: string, says: readonly [title: string, branch: string | null], own: Hand | null, place: string | null, attached: readonly Task[] = []): FoundOf | null {
     const { work } = this.scene.list;
-    const first = (texts: readonly (string | null)[]) => texts.flatMap((text) => (text ? work.namedIn(text, place).slice(0, 1) : []))[0];
-    const linked = [...new Set((own?.thread.issues ?? []).flatMap(({ key }) => work.namedIn(key, place)))];
+    // A unique key or a tool link is evidence of a match, never permission to cross an isolated group.
+    const allowed = (task: Task) => mayHold(work, group, task.place) && mayHold(work, work.places.get(place ?? '')?.setting, task.place);
+    const first = (texts: readonly (string | null)[]) => texts.flatMap((text) => (text ? work.namedIn(text, place).filter(allowed).slice(0, 1) : []))[0];
+    const linked = [...new Set((own?.thread.issues ?? []).flatMap(({ key }) => work.namedIn(key, place).filter(allowed)))];
     const said = first(says);
     if (said) return { task: said, by: linked.includes(said) ? 'tool' : 'name' };
-    for (const all of [attached, linked]) if (all.length === 1) return { task: all[0], by: 'tool' };
+    for (const all of [attached.filter(allowed), linked]) if (all.length === 1) return { task: all[0], by: 'tool' };
     // The branch of a thread with several pull requests is that of one of them.
     const [, isNamed] = says;
     const named = first([own, this.hands.get(own?.over ?? null)].flatMap((hand) => (hand ? [hand.thread.title, isNamed ? null : hand.thread.branch] : [])));
