@@ -756,6 +756,8 @@ const NEW_RULES = {
   reports: 'machine_reports_quiet_before',
   /** The version before left out every question without closing lines. */
   plain: 'plain_questions_quiet_before',
+  /** Even a fresh inbox reads the last three days without ringing. */
+  discovery: 'discovery_start',
 };
 
 /**
@@ -768,7 +770,7 @@ export function oldAsksUntil(store: Pick<Store, 'db' | 'getMeta' | 'setMeta'>, r
   let until = store.getMeta(key);
   if (until === null) {
     const held = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'environment_asks'").get();
-    until = held ? new Date().toISOString() : '';
+    until = held || rule === 'discovery' ? new Date().toISOString() : '';
     store.setMeta(key, until);
   }
   return time(until);
@@ -963,7 +965,7 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark, 
   const writtenAt = message.createdAt ?? message.updatedAt;
   const { length } = message.text.trim();
   const digest = finished && ending ? endingHash(message.text) : undefined;
-  const same = held && held.digest === digest && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
+  const same = held && !held.discovered && held.digest === digest && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
   const read: ReadMessage = same ? held : finished || sent ? asksOf(message, writtenAt) : SAYS_NOTHING;
   const { closing, passing, asksBeside, unread } = read;
   const quote = digest && !closing && !unread ? ending?.(message.id, digest) : undefined;

@@ -3,8 +3,11 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { type ReadEnding } from '../asks/endings.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
+import { endingHash } from '../asks/readings.js';
+import { READER_BOUNDS } from '../adapters/t3-history.js';
+import { readableText } from '../long-texts.js';
 import { askPlan, item } from './fixtures/asks.js';
-import { anotherMachine, at, cleanUp, database, DONE, dusk, later, listed, NEEDS, said, type Machine } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanUp, database, DONE, dusk, later, listed, NEEDS, ownHistory, said, type Machine } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -124,4 +127,27 @@ it('reads a recovered card normally without an open page or a first-start alert'
   plan.says((say) => [item(say(ASK), { ask: 'Lift the lock.', kind: 'do', guesses: [1] })]);
   await wait(async () => expect((await d.board()).lock.askReading).toBeDefined());
   expect(d.alerts).toEqual([]);
+});
+
+it('matches the shortened text from local history without a second card or alert', { timeout: 15_000 }, async ({ onTestFinished }) => {
+  const { askWaitMs } = READER_BOUNDS;
+  Object.assign(READER_BOUNDS, { askWaitMs: 100 });
+  onTestFinished(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
+  const t3 = await anotherMachine();
+  const local = ownHistory();
+  const long = 'A finished row '.repeat(1800) + ASK;
+  hold(t3, 'lock', long);
+  local.hold(t3.rows.get('lock')!, t3.messages.get('lock')!);
+  const d = await dusk(t3, database(), local.config, undefined, { readEnding: async () => answer(ASK) });
+  await d.shows('lock');
+  await wait(async () => expect((await d.board()).lock.summary).toBe(ASK));
+  await d.sync.syncNow(true);
+  expect(d.store.listCards('open').filter((c) => c.askMessageId === 'lock-end')).toHaveLength(1);
+  expect(d.alerts).toEqual([]);
+  expect(readableText(long)).not.toBe(long);
+  expect(d.store.asksRead.inHistory('lock', 'lock-end', endingHash(readableText(long)))).toBe(ASK);
+  expect(d.store.asksRead.ending('lock', 'lock-end', endingHash(long))).toBe(ASK);
+  const edit = long.slice(0, 12_000) + 'X' + long.slice(12_001);
+  expect(readableText(edit)).toBe(readableText(long));
+  expect(d.store.asksRead.ending('lock', 'lock-end', endingHash(edit))).toBeUndefined();
 });

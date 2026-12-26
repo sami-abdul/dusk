@@ -63,6 +63,9 @@ export class AskReadings {
 
   ending = (threadId: string, id: string, digest: string) => this.endings.get(JSON.stringify([threadId, id, digest]));
 
+  inHistory = (threadId: string, id: string, digest: string) =>
+    this.ending(threadId, id, digest) ?? this.ending(threadId, id, 'history:' + digest);
+
   remember(threadId: string, id: string, digest: string, quote: string): void {
     this.db.prepare('INSERT OR REPLACE INTO ask_endings VALUES (?, ?, ?, ?, ?)').run(threadId, id, digest, quote, Date.now());
     this.endings.set(JSON.stringify([threadId, id, digest]), quote);
@@ -99,7 +102,8 @@ export class AskReadings {
   }
 
   clear(): void {
-    this.db.exec('DELETE FROM ask_readings');
+    this.db.exec('DELETE FROM ask_readings; DELETE FROM ask_endings');
+    this.endings.clear();
     this.notes.clear();
   }
 

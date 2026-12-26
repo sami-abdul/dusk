@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../services/automation-llm.js';
+import { endingHash } from './readings.js';
 import { askQuestion, type ThreadMessage } from './question.js';
 import type { AboutAsk } from './reader.js';
 import { hidesSomething } from './words.js';
@@ -14,6 +15,7 @@ export interface Ending {
   workspace: string;
   groupId: string | null;
   current(): boolean;
+  contains(quote: string): boolean;
   conversation(): Promise<ThreadMessage[] | null>;
   found(): void;
 }
@@ -99,8 +101,13 @@ export class Endings {
     const answer = await this.deps.read(question.prompt, { key: 'ending\n' + key, workspace, groupId, signal: this.signal, stillWanted });
     if (!stillWanted() || !('data' in answer)) return false;
     const result = endingValidator.safeParse(answer.data);
-    if (!result.success || !question.accepts(result.data.quote)) return false;
-    this.store.asksRead.remember(threadId, id, digest, result.data.quote);
+    if (!result.success || !question.accepts(result.data.quote) || !one.contains(result.data.quote)) return false;
+    // History sees the shortened text. Only the full digest may skip a new check after an edit.
+    const shown = endingHash(thread.at(-1)!.text);
+    this.store.transaction(() => {
+      this.store.asksRead.remember(threadId, id, digest, result.data.quote);
+      if (shown !== digest) this.store.asksRead.remember(threadId, id, 'history:' + shown, result.data.quote);
+    });
     if (result.data.quote) one.found();
     return true;
   }

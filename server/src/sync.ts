@@ -1112,7 +1112,7 @@ export class SyncEngine {
               laterCards: evalInput.laterCards,
               metadataUnavailable: evalInput.metadataUnavailable,
               answers: evalInput.answers,
-              ending: this.store.asksRead.ending,
+              ending: this.store.asksRead.inHistory,
               workspace: evalInput.workspace,
               waiting: evalInput.waiting,
               rules: evalInput.rules,
@@ -1487,7 +1487,7 @@ export class SyncEngine {
         answeredThreads: this.store.answeredThreads(),
         insists,
         answers: this.answers,
-        ending: this.store.asksRead.ending,
+        ending: this.store.asksRead.inHistory,
       }
     );
     const runtime = await requests;

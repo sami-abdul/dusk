@@ -96,7 +96,7 @@ export interface Filed {
  */
 export class LinkedCards {
   /** Until when an ask is an old one, which never alerts, in milliseconds. A report that says FAILED has its own, and so has a question in plain words. */
-  oldUntil = { asks: -Infinity, reports: -Infinity, plain: -Infinity };
+  oldUntil = { asks: -Infinity, reports: -Infinity, plain: -Infinity, discovery: -Infinity };
   /**
    * What a card says besides its ask: this computer's T3 ID and the contexts decide its thread and its
    * context, and the person's zone when it is due.

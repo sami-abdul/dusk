@@ -1095,7 +1095,6 @@ export class EnvironmentAggregator {
   /** Files again the asks that wait for the history reader. */
   private later?: NodeJS.Timeout;
 
-  private readonly discoveryStart: number;
   private readonly kit: LanesAdapter;
   /** When it was last seen, in milliseconds, once that was asked, and when that was last noted. */
   private kitSeen: number | null = null;
@@ -1110,9 +1109,6 @@ export class EnvironmentAggregator {
     /** Reads what the person writes to their agents. Without it the rules on words decide alone. */
     private readonly answers: AnswerReader | null = null
   ) {
-    const start = store.getMeta('discovery_start');
-    this.discoveryStart = start ? time(start) : Date.now();
-    if (!start) store.setMeta('discovery_start', new Date(this.discoveryStart).toISOString());
     this.kit = createLanesAdapter(config);
     this.cards = new LinkedCards(config, store, asks, (id) => this.hosts.get(id)?.adapter.host, (ask) => {
       const state = this.hosts.get(ask.environmentId)?.threads.get(ask.nativeThreadId);
@@ -1614,7 +1610,7 @@ export class EnvironmentAggregator {
         const reopen = ask.kind === 'request' ? state.again.delete(ask.askId)
           : reopenedPlaceholder || (fresh && !isPlaceholder(ask) && !unreadAfter(ask).length);
         const prior = ask.kind === 'request' && ask.content.signIn === undefined ? this.asks.get(ask.id) : null;
-        if (ask.kind === 'plain' && time(ask.askAt) <= this.discoveryStart &&
+        if (ask.kind === 'plain' && time(ask.askAt) <= this.cards.oldUntil.discovery &&
           state.evidence.marks.some((m) => m.id === ask.askId && m.discovered)) ask.content.quietDiscovery = true;
         this.asks.record(ask, reopen, first(ask.askId));
         if (prior?.cardId && time(ask.askAt) > time(prior.askAt) && !this.store.getCardById(prior.cardId)) {
@@ -2339,6 +2335,7 @@ export class EnvironmentAggregator {
         };
         if (!current()) continue;
         due.push({ threadId, ...place, id: last.id, digest: last.digest, at: last.at, current,
+          contains: (quote) => Boolean(checked?.text.includes(quote)),
           conversation: async () => {
             const live = await host.adapter.read(id);
             const { thread, runs, runtimeRequests } = live;

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { conversation } from '../__tests__/fixtures/asks.js';
 import { endingQuestion, type Ending, type ReadEnding } from './endings.js';
+import { endingHash } from './readings.js';
 import { AskReader } from './reader.js';
 
 let store: Store;
@@ -21,7 +22,7 @@ const yes = { data: { quote }, by: 'Test plan' };
 const found = vi.fn();
 function ending(index: number, threadId = String(index)): Ending {
   return {
-    threadId, id: String(index), digest: 'digest', at: index, workspace: 'work', groupId: null, current: () => true,
+    threadId, id: String(index), digest: endingHash(quote), contains: (part) => quote.includes(part), at: index, workspace: 'work', groupId: null, current: () => true,
     conversation: async () => [{ ...conversation(quote)[0], id: String(index) }], found,
   };
 }
@@ -82,7 +83,7 @@ it('never reads hidden groups or a thread without consent, even when the plan is
   reader.noticed();
   await tick();
   expect(read).toHaveBeenCalledOnce();
-  expect(store.asksRead.ending('0', '0', 'digest')).toBeUndefined();
+  expect(store.asksRead.ending('0', '0', endingHash(quote))).toBeUndefined();
 });
 
 it('retries a refusal, failure and invented quote with the ask backoff, without putting anything on the card', async () => {
@@ -100,7 +101,7 @@ it('retries a refusal, failure and invented quote with the ask backoff, without 
   expect(found).not.toHaveBeenCalled();
   await tick(1);
   expect(found).toHaveBeenCalledOnce();
-  expect(store.asksRead.ending('1', '1', 'digest')).toBe(quote);
+  expect(store.asksRead.ending('1', '1', endingHash(quote))).toBe(quote);
 });
 
 it('shows bounded, redacted data and accepts only text the plan saw in the last message', () => {
@@ -118,4 +119,14 @@ it('shows bounded, redacted data and accepts only text the plan saw in the last 
   expect(q.accepts('An earlier report.')).toBe(false);
   expect(q.accepts('Invented')).toBe(false);
   expect(q.accepts('')).toBe(true);
+});
+
+it('forgets both results when the person withdraws consent', async () => {
+  start([ending(1), ending(2)], vi.fn<ReadEnding>().mockResolvedValueOnce(yes).mockResolvedValueOnce({ ...yes, data: { quote: '' } }));
+  await tick();
+  expect(store.db.prepare('SELECT * FROM ask_endings').all()).toHaveLength(2);
+  reader.forget();
+  expect(store.asksRead.ending('2', '2', endingHash(quote))).toBeUndefined();
+  expect(store.asksRead.ending('1', '1', endingHash(quote))).toBeUndefined();
+  expect(store.db.prepare('SELECT * FROM ask_endings').all()).toEqual([]);
 });
