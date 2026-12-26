@@ -56,6 +56,7 @@ type Dependencies = {
   sync: SyncEngine;
   disableTimer?: boolean;
   listening?: () => boolean;
+  noticeAsks?: () => void;
   /**
    * Whether this install may add this device on its own: an existing install, or one whose setup
    * is completed. A fresh install waits for the operator.
@@ -322,6 +323,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const forCards = event ? aggregate.update(id, event) : null;
     if (forCards && id === config.t3EnvironmentId) sync.environmentChanged(forCards === 'certain');
     if (event?.type !== 'conversation.updated') sync.reconcileBroughtDrafts();
+    if (event?.type !== 'conversation.updated') deps.noticeAsks?.();
     if (deps.listening && !deps.listening()) return;
     const unnamed = event?.type === 'snapshot' || (event?.type === 'conversation.updated' && !threadId);
     if (unnamed || (id === config.t3EnvironmentId && threadId && aggregate.lookup(id, threadId)?.news !== before)) {
@@ -1371,6 +1373,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
     liveThreads: (passes: (thread: { key: string; title: string }) => boolean) => aggregate.liveThreads(passes),
+    endings: () => aggregate.endings(),
     /** When something happened last in threads and whether their agents work now, by the name that a card has for each. */
     activityOf: (names: Iterable<string>) => aggregate.activityOf(names),
     /** Waits up to `ms` while a machine is still connecting or sending its list, such as one paired a moment ago. */

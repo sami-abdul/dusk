@@ -17,6 +17,7 @@ import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './
 import { allItems, laidOn, whatSays } from './asks/laid.js';
 import { isInOnePiece, withReading } from './asks/on-card.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
+import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { PlanAtOnce, type NotAsked } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -847,6 +848,7 @@ export async function createApp(opts?: {
   readMaintenance?: (prompt: string, signal: AbortSignal) => Promise<{ data: Reading } | NotAsked>;
   /** Reads what an agent asks, in place of the picked plan. */
   readAsk?: ReadAskWithPlan;
+  readEnding?: ReadEnding;
 }) {
   const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
@@ -920,6 +922,12 @@ export async function createApp(opts?: {
   sync.answers = answers;
   const asks = new AskReader({
     store,
+    endings: {
+      candidates: () => environments.endings(),
+      canRead: () => Boolean(opts?.readEnding) || (planAtOnce !== null && automation.mayAskAtOnce),
+      mayRead: () => automation.mayRead(),
+      read: opts?.readEnding ?? ((prompt, about) => planAtOnce!.ask({ ...about, prompt, schema: endingSchema, validator: endingValidator, quick: true })),
+    },
     canRead: () => Boolean(opts?.readAsk) || (planAtOnce !== null && automation.mayAskAtOnce),
     mayRead: () => (planAtOnce ? automation.mayRead() : () => false),
     read: (question, about) => (opts?.readAsk ? opts.readAsk(question, about)
@@ -1748,7 +1756,7 @@ export async function createApp(opts?: {
   });
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented, setupOver, answers, pulls: knownPulls, disconnected: (id) => finished.forget(id),
+    autoRegister: t3Consented, setupOver, answers, noticeAsks: () => asks.noticed(), pulls: knownPulls, disconnected: (id) => finished.forget(id),
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {

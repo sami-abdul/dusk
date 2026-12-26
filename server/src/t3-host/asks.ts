@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { endingHash } from '../asks/readings.js';
 import { clipLine } from '@dusk/shared/comms-people';
 import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
@@ -84,6 +85,7 @@ export interface AskContent {
   inAgents?: boolean;
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
   offer?: boolean;
+  quietDiscovery?: boolean;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
   /** For an approval that T3 waits on: which one it is, and which words it has. */
@@ -799,6 +801,8 @@ export interface MessageMark {
   closing: ReturnType<typeof parseClosingBlock>;
   /** What a message without a closing block asks at its end. */
   plain: PlainAsk | null;
+  digest?: string;
+  discovered?: boolean;
   /** Its closing block says DONE and asks nothing, and the text beside it puts a question to the person all the same. That is no ask of its own. */
   asksBeside?: boolean;
   /** A rule failed on it, so nobody knows whether it asks something. It closes no ask, and none before it opens again. */
@@ -827,6 +831,7 @@ export interface MessageMark {
 }
 
 export interface ThreadEvidence {
+  ending?: (id: string, digest: string) => string | undefined;
   /** The thread, by T3's ID, where it is known. */
   threadId?: string;
   /** The messages seen, oldest first. */
@@ -948,7 +953,7 @@ const besideDrafts = ({ text, drafts }: ReturnType<typeof collected>) =>
  * What the ask rules need of a message. `threadId` is the thread it stands in. `held` is what is already known of
  * it: each connection reads every thread again, and a message that says the same is not read for its ask twice.
  */
-export function markOf(message: Message, threadId?: string, held?: MessageMark): MessageMark {
+export function markOf(message: Message, threadId?: string, held?: MessageMark, ending?: ThreadEvidence['ending']): MessageMark {
   const sent = message.role === 'user';
   // T3 says of the prompt of a schedule that the person wrote it who made the schedule.
   const human = sent && message.createdBy !== 'agent' && message.createdBy !== 'system' &&
@@ -957,9 +962,12 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
   const finished = message.role === 'assistant' && !streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
   const { length } = message.text.trim();
-  const same = held && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
+  const digest = finished && ending ? endingHash(message.text) : undefined;
+  const same = held && held.digest === digest && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
   const read: ReadMessage = same ? held : finished || sent ? asksOf(message, writtenAt) : SAYS_NOTHING;
-  const { closing, plain, passing, asksBeside, unread } = read;
+  const { closing, passing, asksBeside, unread } = read;
+  const quote = digest && !closing && !unread ? ending?.(message.id, digest) : undefined;
+  const plain = quote ? { ask: quote, sure: true, offer: false } : read.plain;
   const draft = finished && message.text.includes(DRAFT_START);
   // An agent that goes on after its thread moved names itself as the sender.
   const byAgent = sent && Boolean(message.linkedSender || (message.senderThreadId && message.senderThreadId !== threadId));
@@ -967,7 +975,7 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', sent, byAgent, streaming, length, closing, plain, asksBeside, unread, draft,
+    human, agent: message.role === 'assistant', sent, byAgent, streaming, length, closing, plain, asksBeside, unread, draft, digest, discovered: Boolean(quote),
     text: closing || plain || unread ? message.text : draft || sent ? read.text : null,
     ...(draft && read.drafts ? { drafts: read.drafts } : {}),
     forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
@@ -1044,7 +1052,7 @@ function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
 /** A message seen on its own: an update to one already seen, or a new one, placed by its time. */
 export function noteMessage(evidence: ThreadEvidence, message: Message): void {
   const index = evidence.marks.findIndex((m) => m.id === message.id);
-  const mark = markOf(message, evidence.threadId, evidence.marks[index]);
+  const mark = markOf(message, evidence.threadId, evidence.marks[index], evidence.ending);
   if (index >= 0) {
     // A copy older than the one already held arrived late, and changes nothing.
     if (time(evidence.marks[index].updatedAt) > time(mark.updatedAt)) return;
@@ -1065,7 +1073,7 @@ export function noteMessage(evidence: ThreadEvidence, message: Message): void {
  */
 export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[], limit = MAX_MARKS): MessageMark[] {
   const held = new Map(evidence.marks.map((m) => [m.id, m]));
-  const read = messages.map((message) => markOf(message, evidence.threadId, held.get(message.id)));
+  const read = messages.map((message) => markOf(message, evidence.threadId, held.get(message.id), evidence.ending));
   const marks = [...read];
   let place = 0;
   for (const known of evidence.marks) {
@@ -1273,7 +1281,7 @@ const dealsWithPlain = (closing: ParsedClosingBlock) =>
   closing.state === 'DONE' || (!closing.leavesOpen && (closing.state === 'NEEDS YOU' || closing.items.length > 0));
 
 /** Whether another agent sent the message that the run of this one is about, so that what it asks is for that agent. */
-function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean {
+export function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean {
   // Without the name of its run, the last message before it counts.
   const its = mark.runId ? earlier.filter((m) => m.sent && m.runId === mark.runId) : earlier.filter((m) => m.sent).slice(0, 1);
   return Boolean(its.at(-1)?.byAgent) && !its.some((m) => m.human);
@@ -1291,7 +1299,7 @@ const newestFirst = (marks: readonly MessageMark[]): MessageMark[] =>
  */
 export function plainAsks({ marks, runStatus = () => undefined, plainSince = -Infinity }: ThreadEvidence): ReadonlySet<MessageMark> {
   const asks = new Set<MessageMark>();
-  const mayAsk = (mark: MessageMark) => mark.plain !== null && time(mark.writtenAt) >= plainSince;
+  const mayAsk = (mark: MessageMark) => mark.plain !== null && (mark.discovered || time(mark.writtenAt) >= plainSince);
   if (!marks.some(mayAsk)) return asks;
   /** The runs that wrote something. Without a name, a run is all since the last message sent. */
   const wroteIn = new Set<string>();
@@ -1669,7 +1677,7 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   runs: readonly RunMark[] = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = [], bare = false, stays = false): string | null {
   // A question or an approval of T3's own is answered in T3.
   if (ask.kind === 'request') return NOT_PENDING;
-  const evidence: ThreadEvidence = { ...emptyEvidence(known.threadId), plainSince: known.plainSince, doneRuleFrom: known.doneRuleFrom,
+  const evidence: ThreadEvidence = { ...emptyEvidence(known.threadId), ending: known.ending, plainSince: known.plainSince, doneRuleFrom: known.doneRuleFrom,
     sent: known.sent, runStatus: ({ runId }) => runs.find((run) => run.id === runId)?.status };
   const { marks } = noteRead(evidence, { messages, runs }, Infinity);
   const copies = copiesIn(evidence.marks, evidence.doneRuleFrom);
