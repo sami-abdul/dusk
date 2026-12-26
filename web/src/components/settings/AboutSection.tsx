@@ -15,7 +15,15 @@ const TEXT = 'text-[12.5px] leading-[18px] text-[var(--ink-secondary)]';
 
 export function versionWords({ version }: AboutResponse): string {
   if (!version) return 'This copy does not say which version it is.';
-  return `Version ${version.name}${version.changes ? `, with changes in ${version.changes}` : ''}`;
+  const name = `Version ${version.name}${version.changes ? `, with changes in ${version.changes}` : ''}`;
+  const at = version.installedAt ?? version.versionAt;
+  if (at == null) return name;
+  const date = new Date(at);
+  const day = date.toDateString() === new Date().toDateString()
+    ? 'today'
+    : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return `${name}. ${version.installedAt == null ? 'Version from' : 'Installed'} ${day} at ${time}`;
 }
 
 /** One piece of work by others. The browser opens and closes it, also by keyboard and when a search finds it. */
@@ -70,12 +78,14 @@ export function AboutSection({ serverStart }: { serverStart?: string }) {
             </h3>
             <p className={TEXT}>On the computer that runs {BRAND.name}, open a terminal and run this:</p>
             <CodeBlock data-update-command code={about.updateCommand} language="Shell" size="compact" wrap />
+            <p className={TEXT}>Got the new version as a file? Add its name:</p>
+            <CodeBlock data-update-file code={`${about.updateCommand} ~/Downloads/${BRAND.name.toLowerCase()}.tar.gz`} language="Shell" size="compact" wrap />
             <p className={TEXT}>
               It asks before it changes anything, and keeps your inbox and settings. If the new version does not start, the
               one you have comes back.
             </p>
             <p className={TEXT}>
-              <InlineMarkdown text="To return to the version before the last update, with your inbox as it was then, add `--back` to that line." />
+              <InlineMarkdown text="To return to the version before the last update, with your inbox as it was then, add `--back` to the first command." />
             </p>
           </div>
         )}

@@ -6,6 +6,9 @@ export interface AboutResponse {
     name: string;
     /** The files that are not as they came with it, such as `README.md and 2 more`. Empty when all are. */
     changes: string;
+    /** Times in milliseconds since the epoch. Older servers omit both. */
+    versionAt?: number;
+    installedAt?: number;
   } | null;
   /** What to type in a terminal, in any folder, to update this copy. */
   updateCommand: string;

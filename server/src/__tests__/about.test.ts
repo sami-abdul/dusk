@@ -13,9 +13,21 @@ describe('What "About" says of the copy that runs', () => {
   const stamp = { id: 'a-build', commit: '0123456789abcdef0123456789abcdef01234567', time: 1_798_050_000, changes: '' };
 
   it('names the version in the words of the update command', () => {
-    expect(readVersion(stamp)).toEqual({ name: code.describe(stamp), changes: '' });
+    expect(readVersion(stamp)).toEqual({ name: code.describe(stamp), changes: '', versionAt: stamp.time * 1000 });
     expect(readVersion({ ...stamp, changes: 'README.md' })?.changes).toBe('README.md');
     expect(readVersion({ id: 'a-build' })).toBeNull();
+  });
+
+  it('uses the time the current version was put in place, even after a restart', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'about-version-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const build = path.join(root, '.versions', 'version-one');
+    const link = path.join(root, '.versions', 'current');
+    fs.mkdirSync(build, { recursive: true });
+    fs.symlinkSync('version-one', link);
+    expect(readVersion(stamp, build)?.installedAt).toBe(fs.lstatSync(link).mtimeMs);
+    expect(readVersion(stamp, path.join(root, '.versions', 'version-two'))?.installedAt).toBeUndefined();
+    expect(readVersion(stamp, root)?.installedAt).toBeUndefined();
   });
 
   it('names the commands of the folder a person knows as the scripts do, short in the home folder', () => {

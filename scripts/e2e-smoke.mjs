@@ -1278,6 +1278,8 @@ async function main() {
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
       await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
       check(/\bsh \S*\/scripts\/update\.sh/.test(await text('[data-update-command]')), 'About names the command for an update, with its folder');
+      check((await text('[data-update-file]')).includes(`~/Downloads/${BRAND.name.toLowerCase()}.tar.gz`), 'About gives the file command');
+      equal(await count('[data-update-file] [aria-label="Copy code"]'), 1, 'the file command has its own Copy');
       check((await js(`document.querySelectorAll('[data-notice]').length`)) > 15, 'About lists the work of others');
     });
 
