@@ -148,7 +148,7 @@ describe('Automation API and schedule', () => {
     // may sort is kept beside it, for each profile. What a task waits for is made of all that.
     const tasks = saved.tasks.map((task: { id: string }) =>
       (task.id === 'summarize_comms' ? { ...task, waitsFor: 'This starts once T3 runs on this computer and you pick one of its plans.' } : task));
-    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
+    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false, discovery: false });
   });
 
   it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {

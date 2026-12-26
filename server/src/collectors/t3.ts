@@ -23,6 +23,7 @@ import { closingCard, doneByWords, isSignIn, passingFingerprint, readClosingAsk,
 import {
   asksNothing, asksNothingNew, behindNothing, closingRow, codeInRows, FENCED_CODE, inlineNumbered, isBareNothing, isPlace, needsNothing, readClosingPairs, type ClosingPair, type ClosingPoint,
 } from './closing-lines.js';
+import { endingHash, type AskReadings } from '../asks/readings.js';
 import { readPlainAsk } from './plain-ask.js';
 import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, type Turn } from './reports.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
@@ -4754,6 +4755,7 @@ export interface LaterCard {
 
 /** How the messages of a thread are read, beside what they say. */
 export interface ThreadReadingRules {
+  ending?: AskReadings['ending'];
   /**
    * When this inbox first ran with the rule that a DONE closes only what it answers. A DONE from before
    * closes the whole thread, as it did then, so that no old question comes back.
@@ -4900,6 +4902,7 @@ export interface LocallyClosedCardMeta {
 }
 
 export interface CollectFromT3Options {
+  ending?: AskReadings['ending'];
   reconcileCards?: boolean;
   /** Card fingerprints already closed locally (status IN ('done', 'hidden')). */
   locallyClosedAskKeys?: ReadonlySet<string>;
@@ -6331,7 +6334,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   /** What a message asks in plain words. One that the agent went on after may be said to itself, so it has to be surely for the person. */
   const plainAt = (i: number): ClosingAsk | null => {
     const { role, text, drafts } = messages[i];
-    const plain = role === 'assistant' && text && !parsedByIdx.has(i) ? readPlainAsk(text) : null;
+    if (role !== 'assistant' || !text || parsedByIdx.has(i)) return null;
+    const quote = args.ending?.(threadId, messages[i].message_id, endingHash(text));
+    const plain = quote ? { ask: quote, offer: false, sure: true } : readPlainAsk(text);
     const isLast = messages.slice(i + 1).find((one) => one.role === 'user' || one.role === 'assistant')?.role !== 'assistant';
     return plain && !plain.offer && (plain.sure || isLast) ? readPlainQuestion(threadId, text!, plain, drafts) : null;
   };
@@ -9139,6 +9144,7 @@ async function readT3History(
       laterCards: options?.laterCardsByThread?.get(th.thread_id),
       metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
       answers: options?.answers,
+      ending: options?.ending,
       workspace,
       waiting: wordsThatWait(apart.filter(({ reach }) => reach === 'waits'), dispatchedRepliesByThread.get(th.thread_id)),
       rules: options?.rules,

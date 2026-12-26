@@ -246,11 +246,23 @@ describe('the card of a paired machine', () => {
     expect(askOf(html)[0]).toContain('Draft for Dana Reyes, email Thursday works.');
     expect(html).not.toMatch(/data-draft-editor|data-draft-confirm|data-decision-panel/);
     expect(html).toContain('placeholder="Reply to Studio"');
-    // On this computer it has its own bubble and a bar to send it. No list says the closing lines there, so they stay.
+    // On this computer it has its own bubble and a bar to send it.
     const own = markup({ ...linkedCard({ kind: 'outbound_draft', body }), metadata: draft });
     expect(own).toMatch(/data-draft-editor.*data-draft-confirm/s);
-    expect(askOf(own)[0]).toMatch(/The answer is ready\. .*Needs operator: Send it to Dana Reyes\./);
+    for (const page of [html, own]) {
+      expect(askOf(page)[0]).toMatch(/The answer is ready\. .*Send it to Dana Reyes\./);
+      expect(askOf(page)[0]).not.toMatch(/NEEDS YOU|Needs operator:|Default:|wait/);
+    }
     expect(askOf(own)[0]).not.toContain('Draft for Dana Reyes, email Thursday works.');
+  });
+
+  it('keeps every request as an item beside the draft, including one absent from the decision list', () => {
+    const body = 'Here is the note.\n\n**Draft for Sam, email**\nThursday works.\n\n**NEEDS YOU**\n**Needs operator:** Check the address.\nDefault: leave it\nNeeds operator: Pick a day.\nDefault: Friday\n\nI checked the figures.';
+    const html = markup({ ...linkedCard({ kind: 'outbound_draft', body }), metadata: { draftBody: 'Thursday works.' } });
+    const ask = askOf(html)[0];
+    expect(ask).toMatch(/Here is the note\. .*Check the address\. .*Pick a day\. .*I checked the figures\./);
+    expect(ask).not.toMatch(/NEEDS YOU|Needs operator|Default|Friday|leave it/);
+    expect(html).toMatch(/<li\b[^>]*>[^<]*Check the address\./);
   });
 
   it('shows the closing lines of its agent whenever its list does not say all of them', () => {
@@ -364,7 +376,8 @@ describe('the card of a paired machine', () => {
       expect(fields(html)).toEqual([first.fullText]);
       for (const part of ['For Dana Reyes · WhatsApp', 'data-copy-draft', 'data-ask-changes', 'data-confirm-slider',
         'placeholder="Ask the agent to revise the draft"']) expect(html).toContain(part);
-      expect(askOf(html)[0]).toContain('I wrote to Dana. NEEDS YOU Needs operator: Shall I send it?');
+      expect(askOf(html)[0]).toContain('I wrote to Dana. Shall I send it?');
+      expect(askOf(html)[0]).not.toMatch(/NEEDS YOU|Needs operator:/);
       // Confirmed in another window, the draft of another card, or a card that is dealt with. The agent's words stay.
       for (const [shown, comms] of [[card, [{ ...first, state: 'approved' }]], [card, [{ ...first, id: 'other-draft' }]], [{ ...card, status: 'done' }, [first]]]) {
         const without = page(shown as InboxCard, comms as CommsItem[]);

@@ -77,6 +77,7 @@ export interface AutomationSettingsPatch {
   profile?: string;
   /** The page also said what sorting the work sends to that plan. */
   sorting?: true;
+  discovery?: true;
   provider?: string;
   model?: string;
   effort?: string | null;

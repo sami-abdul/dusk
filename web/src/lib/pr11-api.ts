@@ -381,6 +381,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
     suggestedPlan: suggestedPlanFrom(src.suggestedPlan),
     profile: typeof src.profile === 'string' ? src.profile : '',
     sorting: src.sorting === true,
+    discovery: src.discovery === true,
     tasks,
     recentRuns,
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,

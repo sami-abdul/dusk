@@ -320,6 +320,16 @@ describe('row models', () => {
     expect(labels(rowOf('Sign in to the registry and send me the code it shows', { sensitive: true }))).toEqual(['Answer', 'Not now']);
   });
 
+  it.each([
+    'Unless you object within 2 hours, I will archive the work and delete the local copies.',
+    'I will approve the change unless you object first.',
+    'Unless you stop me, we’ll publish the report.',
+    "I'll leave it as it is unless you tell me otherwise.",
+  ])('leaves the answer to the person when the agent will act: %s', (ask) => {
+    const [row] = buildRowModels(card([item(ask, { defaultAction: '', hasDefault: false })]));
+    expect(labels(row)).toEqual(['Answer', 'Not now']);
+  });
+
   it('offers Done on every row that asks the person to do something, also beside a default, and hides it on plain questions', () => {
     const bare = { defaultAction: '', hasDefault: false, reversible: false };
     // Three requests on one sign-in card where only the third row mentions a login.

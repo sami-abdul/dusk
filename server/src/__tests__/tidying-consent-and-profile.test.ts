@@ -7,6 +7,7 @@ import { TIDYING_DISCLOSURE } from '@dusk/shared';
 import { loadConfig, t3ProfileOnDisk, T3_PROFILE_MISMATCH, T3_PROFILE_UNREADABLE } from '../config.js';
 import { Store } from '../db.js';
 import * as llm from '../services/automation-llm.js';
+import { PlanAtOnce } from '../services/ask-at-once.js';
 import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID } from '../services/automation.js';
 import { MaintenancePlanner } from '../services/maintenance-plans.js';
 import { resolveProviderHomePath, type ProviderCatalogEntry } from '../services/provider-catalog.js';
@@ -77,6 +78,25 @@ describe('tidying waits for the person to pick a plan', () => {
     const automation = new AutomationService(store, config(), () => ({}) as never, planner);
     return { store, automation };
   }
+
+  it('leaves plan alerts alone when a finished run check finds no room', async () => {
+    const store = new Store(':memory:');
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
+      t3Limits: async () => [limits('claude-main', 100)], listSubscriptions: () => [], problem: () => null, t3TtlMs: 0,
+    });
+    const automation = new AutomationService(store, config(), () => {}, planner);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()), discovery: true });
+    const run = vi.fn();
+    const plan = new PlanAtOnce({ config: config(), store, automation, run });
+    const ask = { key: 'ending', prompt: 'Checking.', workspace: 'general', schema: {}, validator: z.string(), quiet: true };
+    expect(await plan.ask(ask)).toMatchObject({ none: 'no-room' });
+    expect(run).not.toHaveBeenCalled();
+    expect(store.getCardById(PLAN_CARD_ID)).toBeFalsy();
+    await automation.choosePlan();
+    expect(store.getCardById(PLAN_CARD_ID)?.status).toBe('open');
+    store.close();
+  });
 
   it('saves nothing, asks no model, and raises one card naming the roomiest plan', async () => {
     const { store, automation } = setup();

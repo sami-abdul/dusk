@@ -155,7 +155,7 @@ describe('flow state', () => {
 
 /** Choices that agree to a plan, as pressing the tidying step's button records them. */
 const agreeing = (plan: MaintenanceModelConfig, profile = 'env-A'): OnboardingPreferences =>
-  ({ ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true } });
+  ({ ...defaultOnboardingPreferences(), maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true, discovery: true } });
 const ready = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch) });
 const noPlans = (notes: string[] = []) => ready({ maintenance: { candidates: [], inUse: null, profile: 'env-A', notes } });
 const failed: ScanState = { status: 'error', result: null, stale: true };
@@ -201,8 +201,8 @@ describe('the tidying step', () => {
     expect(tidyingAnswer({ scan: ready(), pick: { ...codexPick, model: 'retired-model' }, prefs })).toBeNull();
     expect(tidyingAnswer({ scan: idleScan, pick: codexPick, prefs })).toBeNull();
     expect(tidyingAnswer({ scan: ready(), pick: codexPick, prefs })).toEqual({
-      kind: 'agree', key: JSON.stringify({ plan: codexPick, profile: 'env-A', sorting: true }), plan: candidates[0],
-      consent: { plan: codexPick, profile: 'env-A', sorting: true },
+      kind: 'agree', key: JSON.stringify({ plan: codexPick, profile: 'env-A', sorting: true, discovery: true }), plan: candidates[0],
+      consent: { plan: codexPick, profile: 'env-A', sorting: true, discovery: true },
     });
   });
 

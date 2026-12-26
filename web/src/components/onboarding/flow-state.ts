@@ -176,7 +176,7 @@ export function canOpen(state: FlowState, step: number): boolean {
   if (state.elsewhere !== null || !samePlan(agreedPlan(state.prefs), state.pick)) return false;
   if (answer?.kind === 'agree') {
     const agreed = state.prefs.maintenanceConsent;
-    return answer.consent.profile === agreed?.profile && answer.consent.sorting === agreed.sorting;
+    return answer.consent.profile === agreed?.profile && answer.consent.sorting === agreed.sorting && answer.consent.discovery === agreed.discovery;
   }
   return answer?.kind === 'keep' || tidyingOffer(state.scan).kind === 'reading';
 }

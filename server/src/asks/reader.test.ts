@@ -1183,3 +1183,23 @@ describe('what the page shows of it', () => {
     expect([box.asks.waitsSince(card), box.changed.mock.calls.length]).toEqual([undefined, 1]);
   });
 });
+
+it('counts an ordinary reading against the same thread after a restart with discovery on', async () => {
+  const box = inbox();
+  await shop(box);
+  expect(box.asked).toHaveLength(1);
+  await box.says({ none: 'no-room', why: 'full' });
+  box.asks.close();
+  const read = vi.fn(async () => ({ data: { quote: '' }, by: 'Test plan' }));
+  const next = new AskReader({ ...box.deps, canRead: () => false, endings: {
+    canRead: () => true, mayRead: () => () => true, read,
+    candidates: () => Array.from({ length: 6 }, (_, i) => ({
+      threadId: 'shop', id: String(i), digest: String(i), at: i, workspace: 'general', groupId: null,
+      current: () => true, contains: () => true, found: vi.fn(),
+      conversation: async () => [{ ...conversation('Finished.')[0], id: String(i) }],
+    })).filter(({ id }) => box.store.asksRead.ending('shop', id, id) === undefined),
+  } });
+  open.push(next);
+  await box.look(next);
+  expect(read).toHaveBeenCalledTimes(5);
+});

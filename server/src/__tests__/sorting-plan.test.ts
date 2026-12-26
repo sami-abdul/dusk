@@ -345,3 +345,28 @@ describe('the list of workstreams', () => {
     expect(heard).toEqual([null, null]);
   });
 });
+
+describe('agreement to check finished runs', () => {
+  const allowed = () => new AutomationService(store, config, () => {}).mayDiscover;
+  it('keeps earlier picks working and checks endings only once the person agrees under that profile', async () => {
+    await pickInSettings(studio, { sorting: true });
+    expect(mayPlanSort()).toEqual({ plan: studio, profile: 'A' });
+    expect(allowed()).toBe(false);
+    expect(await pickInSettings(studio, { discovery: true })).toMatchObject({ discovery: true, sorting: true });
+    expect(allowed()).toBe(true);
+    t3Names('B');
+    await pickInSettings(studio, { profile: 'B' });
+    expect(allowed()).toBe(false);
+    t3Names('A');
+    expect(allowed()).toBe(true);
+    await pickInSettings(dana);
+    expect(allowed()).toBe(false);
+  });
+
+  it('uses the same press as the new setup agreement', async () => {
+    const pick = agreed(studio);
+    await setup({ ...pick, maintenanceConsent: { ...pick.maintenanceConsent, discovery: true }, currentStep: 5 });
+    await finish();
+    expect(allowed()).toBe(true);
+  });
+});
