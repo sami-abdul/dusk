@@ -1,6 +1,6 @@
 import type { WorkMatter, WorkMessage, WorkMessagesAnswer } from '@dusk/shared/types';
 import type { Entry } from './log.js';
-import type { Matter, Matters, Waiting } from './matters.js';
+import { WHOLE, type Matter, type Matters, type Waiting } from './matters.js';
 
 /** One mail can come over two accounts, a moment apart. */
 const SAME_MOMENT_MS = 120_000;
@@ -34,7 +34,7 @@ export function answerOf(workstream: string, entries: Iterable<Entry>, matters: 
   const headOf = (part: Matter) => {
     const matter = over(part);
     const head = heads.get(matter.about) ?? { matter, abouts: new Set(), waits: new Map() };
-    head.abouts.add(part.about);
+    head.abouts.add(aboutOf(part.about));
     return heads.set(matter.about, head).get(matter.about)!;
   };
   for (const { about } of messages) headOf(matters.get(about)!);
@@ -45,8 +45,8 @@ export function answerOf(workstream: string, entries: Iterable<Entry>, matters: 
   }
   return {
     messages: messages.map((entry): WorkMessage => ({
-      id: entry.id, about: entry.about, channel: entry.channel, direction: entry.out ? 'out' : 'in', person: entry.who || null, text: entry.text, at: entry.at,
-      conversation: where(entry)?.id ?? null, url: null, link: entry.said === 'confirmed' ? 'confirmed' : entry.link, why: entry.why,
+      id: entry.id, about: aboutOf(entry.about), channel: entry.channel, direction: entry.out ? 'out' : 'in', person: entry.who || null, text: entry.text, at: entry.at,
+      conversation: where(entry)?.id ?? null, url: null, link: entry.said === 'confirmed' ? 'confirmed' : entry.link ?? 'confirmed', why: entry.why,
     })),
     matters: [...heads.values()].map(({ matter: { title, ref, url }, abouts, waits }): WorkMatter => ({
       abouts: [...abouts], title: title || ref || '', ref, url: pageUrl(url),
@@ -54,6 +54,8 @@ export function answerOf(workstream: string, entries: Iterable<Entry>, matters: 
     })),
   };
 }
+
+const aboutOf = (about: string) => (about.startsWith(WHOLE) ? 'workstream' : about);
 
 /** Each message once, the newest first. What the person said of one copy holds for both. */
 function withoutCopies(entries: readonly Entry[], headOf: (entry: Entry) => string): Entry[] {

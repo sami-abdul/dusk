@@ -69,6 +69,7 @@ const AS_WRITTEN = { call: (name: string) => name } as People;
 /** The page of a tracker itself is the address of no task. */
 const isWhole = (address: string) => address.includes('/');
 const only = <T>([one, another]: Iterable<T>): T | null => (another === undefined ? one ?? null : null);
+export const WHOLE = 'workstream:';
 const NO_TOOL = { ref: null, url: null, pull: null, tasks: [] } satisfies Partial<Matter>;
 
 export class Matters {
@@ -96,7 +97,9 @@ export class Matters {
     const [byId, end] = [new Map(kept.map((one) => [one.id, one])), endsOf(kept)];
     this.endOf = (id) => { const one = byId.get(id); return one ? end(one).id : id; };
     this.groups = new Map(rows.map(({ one }) => [one.id, one.group]));
-    for (const { one: { id }, share } of rows) {
+    for (const { one: { id, name, group }, share } of rows) {
+      const about = `${WHOLE}${id}`;
+      this.all.set(about, { ...NO_TOOL, about, title: name, group, places: [id] });
       for (const { issue } of share?.tasks ?? []) push(this.holders, aboutTask(issue), id);
       for (const { shown } of share?.pulls ?? []) push(this.holders, pullBuild(shown.url), id);
       for (const { ref } of share?.threads ?? []) push(this.holders, threadBuild(ref), id);

@@ -53,6 +53,14 @@ describe('what stands over the messages', () => {
     expect(second.waits).toEqual([{ on: 'Theo', kind: 'review', text: birthday.title, ref: '#230', since: null, url: birthday.url, about: `pull:${birthday.url}` }]);
   });
 
+  it('is the workstream for what is about all of it', async () => {
+    talks = await Talks.start();
+    talks.chat(THEO, [[THEO, 'ENG-15 is good']]);
+    await talks.messages.caughtUp();
+    talks.messages.change(talks.shown('Gift cards')[0].id, { about: 'workstream' });
+    expect(await talks.heads('Gift cards')).toEqual(['Gift cards |  | workstream']);
+  });
+
   it('is a thread as long as that has neither, and links to no address but one of the web', async () => {
     const { machines: [one], board } = clients();
     const cards = row('linear:linearProjects', 'Gift cards', 'Acme', [['ENG-15', 'Size table']]);

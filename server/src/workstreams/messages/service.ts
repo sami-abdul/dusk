@@ -8,10 +8,10 @@ import { each, inTurns, type Slices } from '../found/slices.js';
 import { answerOf, timeOf, visible, type Whereabouts } from './answer.js';
 import { Contacts } from './contacts.js';
 import { MessageLog, type Entry } from './log.js';
-import { Matters } from './matters.js';
+import { Matters, WHOLE } from './matters.js';
 import { Notes } from './notes.js';
 import { reminderFor } from './remind.js';
-import { holding, proposing, type Known, type News } from './round.js';
+import { entryOf, holding, proposing, type Known, type News } from './round.js';
 import { signsIn } from './signs.js';
 import { talkOf, type Talk } from './talks.js';
 
@@ -115,7 +115,14 @@ export class WorkMessages {
     this.letGo();
     const entry = this.log.entries.get(id);
     if (!entry || !visible(entry, this.matters(), this.whereabouts(), this.deps.hiddenGroups())) throw new NotListedError('This message is no longer here. Reload to see what is.');
-    this.log.save({ put: [{ ...entry, said: 'link' in change ? change.link : null }] });
+    if ('about' in change) this.put(entry, change.about);
+    else if ('link' in change) this.log.save({ put: [{ ...entry, said: change.link }] });
+    else if (entry.link) this.log.save({ put: [{ ...entry, said: null }] });
+    else {
+      // Only the person put it here. It stands again where it was before.
+      const others = this.log.of(entry.message).filter((one) => one !== entry && one.said === 'not_about_it');
+      this.log.save({ drop: [id], put: others.map((one) => ({ ...one, said: null })) });
+    }
     // What the person wrote in answer to it stands where it does.
     this.hear(entry.item);
     this.deps.changed();
@@ -144,6 +151,23 @@ export class WorkMessages {
     });
     this.deps.wrote();
     return { conversation: draft.id };
+  }
+
+  private put(entry: Entry, to: string): void {
+    const matters = this.matters();
+    const origin = matters.get(entry.about)!;
+    if (to === 'workstream' && origin.places.length !== 1) throw new RefusedError('Pick a task or build in one workstream.');
+    const matter = matters.get(to === 'workstream' ? `${WHOLE}${origin.places[0]}` : to);
+    if (!matter) throw new NotListedError('That task or pull request is no longer in the list. Reload to see where it went.');
+    const group = this.whereabouts()(entry)?.group ?? entry.group;
+    if (!matters.mayCross(origin.group, matter.group) || !matters.mayCross(group, matter.group)
+      || !matter.places.some((id) => matters.visibleIn(matter, id, this.deps.hiddenGroups()))) throw new RefusedError('Pick a task in the same group.');
+    if (matter.about === entry.about) return this.log.save({ put: [{ ...entry, said: 'confirmed' }] });
+    const there = this.log.of(entry.message).find(({ about }) => about === matter.about);
+    const { item, chat, channel, out, who, text, at, draft } = entry;
+    const talk = { id: item, chat, group, channel, subject: null, said: [], draft: null };
+    const moved = there ?? entryOf({ key: entry.message, out, who, text, at }, talk, { about: matter.about, link: null, why: 'You put it here', words: null }, draft);
+    this.log.save({ put: [{ ...entry, said: 'not_about_it' }, { ...moved, said: 'confirmed' }], matters: [matter] });
   }
 
   /** The conversation that holds a message now, which can be a newer copy of the one that it was found in. */

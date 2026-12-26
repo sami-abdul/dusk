@@ -203,6 +203,9 @@ it('takes nothing over the border of a group that is kept apart, on either side'
     // The same in a chat of Acme's own.
     talks.chat(THEO, lines, { id: 'a', group: 'Acme' });
     expect(await talks.said('Returns')).toHaveLength(3);
+    const [message] = talks.shown('Returns');
+    expect(() => talks.messages.change(message.id, { about: 'task:NW-131' })).toThrow('same group');
+    expect(talks.shown('Invoices')).toEqual([]);
   }
 });
 
@@ -277,6 +280,22 @@ describe('the log', () => {
     talks.hidden.add(talks.group('Acme'));
     expect(talks.messages.answer(id)).toEqual({ messages: [], matters: [] });
     expect(() => talks.messages.change(before.messages[0].id, { link: 'confirmed' })).toThrow('no longer here');
+  });
+
+  it('puts a message where the person says, and back', async () => {
+    talks.chat(THEO, [[THEO, `${PULL} is good`, 1]]);
+    await talks.messages.caughtUp();
+    const [message] = talks.shown('Returns');
+    talks.messages.change(message.id, { about: 'task:ENG-15' });
+    expect([await says(), await talks.said('Gift cards')]).toEqual([[], [`task:ENG-15 | Theo Nakamura: ${PULL} is good | confirmed: You put it here`]]);
+    talks.messages.change(talks.shown('Gift cards')[0].id, { asFound: true });
+    expect([talks.shown('Returns'), talks.shown('Gift cards')]).toEqual([[message], []]);
+    talks.messages.change(message.id, { about: 'workstream' });
+    expect(talks.shown('Returns')).toMatchObject([{ about: 'workstream', link: 'confirmed' }]);
+    await talks.look();
+    expect(talks.shown('Returns')).toMatchObject([{ about: 'workstream', link: 'confirmed' }]);
+    expect(() => talks.messages.change(message.id, { about: 'task:nothing' })).toThrow('no longer in the list');
+    expect(() => talks.messages.change('nothing', { link: 'confirmed' })).toThrow('no longer here');
   });
 
   it('has a mail once that two accounts bring, and what the person says of it holds for both', async () => {

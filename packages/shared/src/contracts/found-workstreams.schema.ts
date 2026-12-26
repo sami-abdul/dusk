@@ -22,7 +22,7 @@ const longId = z.string().min(1).max(1_400);
 const oneLine = z.string().regex(/^[^\r\n\v\f\u0085\u2028\u2029]*$/u, 'This stands on one line.');
 const threadLink = z.string().startsWith('t3-thread://v2/');
 /** What a message or a reminder is about, as `WorkMessage.about` names it. A bare key could be a task of two accounts. */
-const aboutId = longId.regex(/^(?:(?:task|thread):[^\s]|pull:https?:\/\/[^\s])/, 'Say which task or build this is about by its ID.');
+const aboutId = longId.regex(/^(?:workstream$|(?:task|thread):[^\s]|pull:https?:\/\/[^\s])/, 'Say which task or build this is about by its ID.');
 
 export const workstreamNeedSchema = z.object({
   what: oneLine.min(1),
@@ -339,6 +339,7 @@ export const workBuildChangeSchema = z.union([
 ]) satisfies z.ZodType<WorkBuildChange>;
 
 export const workMessageChangeSchema = z.union([
+  z.object({ about: aboutId }).strict(),
   z.object({ link: z.enum(['confirmed', 'not_about_it']) }).strict(),
   z.object({ asFound: z.literal(true) }).strict(),
 ]) satisfies z.ZodType<WorkMessageChange>;

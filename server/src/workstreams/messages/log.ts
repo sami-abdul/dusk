@@ -8,7 +8,7 @@ export interface Entry {
   message: string;
   about: string;
   /** What the message itself tells us. */
-  link: Link;
+  link: Link | null;
   /** What the person said. It goes before that, and is never asked again. */
   said: 'confirmed' | 'not_about_it' | null;
   why: string;
