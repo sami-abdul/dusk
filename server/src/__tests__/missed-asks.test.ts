@@ -191,3 +191,19 @@ it.each([true, false])('lets the plan decide only the questions the kit hides, k
   expect(readEnding.mock.calls.some(([prompt]) => prompt.includes(words))).toBe(kit);
   expect((await d.board()).colour.summary).toBe(words);
 });
+
+it('keeps a bare reply private on both discovery and the ordinary read of the new card', async () => {
+  const t3 = await anotherMachine();
+  hold(t3, 'lock');
+  const hidden = 'lemons';
+  t3.messages.set('lock', [said('word', 'user', hidden, 0), said('lock-end', 'assistant', ASK, 1)]);
+  const plan = askPlan();
+  const readEnding = vi.fn<ReadEnding>(async () => answer(ASK));
+  await dusk(t3, database(), {}, undefined, { readEnding, readAsk: plan.readAsk });
+  await wait(() => expect(plan.asked).toHaveLength(1));
+  plan.says((say) => [item(say(ASK), { ask: 'Lift the lock.', kind: 'do', guesses: [1] })]);
+  for (const prompt of [readEnding.mock.calls[0][0], plan.asked[0].question.prompt]) {
+    expect(prompt).toContain(ASK);
+    expect(prompt).not.toContain(hidden);
+  }
+});

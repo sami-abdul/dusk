@@ -196,7 +196,10 @@ export function askQuestion(
   let left = MOST.characters;
   const keep = (index: number, limit: number) => {
     const { [index]: message } = thread;
-    const text = message.by === 'agent' ? message.text : withoutSecrets(message.text, isPasswordAsked[index]);
+    // Tools can push a password request out of T3's history. Keep earlier bare replies out of both
+    // the check of the ending and the reading of its card. Answers after the question still count.
+    const text = message.by === 'agent' ? message.text : index < place && !/\s/u.test(message.text.trim())
+      ? '[redacted]' : withoutSecrets(message.text, index < place || isPasswordAsked[index]);
     const sent = new SentText(text, links, limit);
     left -= sent.text.length;
     kept.set(index, { ...message, text, sent });

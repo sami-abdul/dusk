@@ -182,3 +182,14 @@ it('gives an invalid answer one more try, even with a failure in between, then r
   expect(read).toHaveBeenCalledTimes(3);
   expect(found).not.toHaveBeenCalled();
 });
+
+it('cannot turn a literal link label into a URL from an earlier message and an omitted passage', () => {
+  const link = 'https://example.org/in';
+  const label = 'Approve [link 1]';
+  const text = label + ' tail'.repeat(1200) + ' Approve ' + link + ' tail'.repeat(900);
+  const thread = conversation('See ' + link, text);
+  const question = endingQuestion(thread, thread.at(-1)!.id)!;
+  expect(question.verified(label)).toBe(label);
+  const secret = conversation('Check ' + 'x'.repeat(48));
+  expect(endingQuestion(secret, secret[0].id)!.verified('Check [red')).toBeNull();
+});
