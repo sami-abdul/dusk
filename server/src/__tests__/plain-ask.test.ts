@@ -168,6 +168,41 @@ describe('What an agent asks in plain words', () => {
     expect([10, 100, 1_000].map((times) => readPlainAsk(told.repeat(times) + 'Should I go on?')?.ask.endsWith('Should I go on?'))).toEqual([true, true, true]);
   });
 
+  it.each([
+    'if I hear nothing',
+    'unless I hear back',
+    'unless I hear otherwise',
+    "if I don't hear back",
+    'if we do not hear otherwise',
+    'if no answer',
+    'if no reply',
+    'if I get no answer',
+    'if we receive no reply',
+    'if there is no answer',
+    "if there's no reply",
+  ])('checks who is expected to reply in “%s”', (condition) => {
+    for (const source of ['', ' from you']) {
+      expect(readPlainAsk(`I will merge it ${condition}${source} by 18:00.`)).toMatchObject({ replyInWords: 'objection', sure: true });
+    }
+    for (const source of ['the vendor', 'Sam', 'the build', 'them', 'your team']) {
+      expect(readPlainAsk(`I will merge it ${condition} from ${source} by 18:00.`)).toBeNull();
+      expect(readPlainAsk(`${condition} from ${source} by 18:00, I will merge it.`)).toBeNull();
+    }
+  });
+
+  it('only treats the person or an unspecified respondent as able to object', () => {
+    for (const condition of ['If I hear nothing by 18:00', 'Unless you object', 'If nobody objects', 'If no one objects',
+      'Unless somebody objects', 'Unless anyone objects']) {
+      expect(readPlainAsk(`${condition}, I'll merge it.`)).toMatchObject({ replyInWords: 'objection', sure: true });
+    }
+    expect(readPlainAsk('If I hear nothing by 18:00 from the vendor, I will escalate.')).toBeNull();
+    expect(readPlainAsk('Unless I hear otherwise from you, I will merge from staging.')).toMatchObject({ replyInWords: 'objection' });
+    expect(readPlainAsk('If you agree, I will merge if I hear nothing from the vendor.')).toMatchObject({ offer: false });
+    for (const who of ['the bank', 'Sam', 'the team', 'the program']) {
+      expect(readPlainAsk(`I will merge it unless ${who} objects.`)).toBeNull();
+    }
+  });
+
   it('finds an agent that will act unless the person objects, leaving no default to approve', () => {
     const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
     const archive = readPlainAsk(`I found 14 log files older than 30 days. ${archiveSentence}`);

@@ -138,6 +138,21 @@ describe('A question an agent asks in plain words', () => {
     expect(await byThread(d, 'New start page')).toMatchObject({ id: card.id, status: 'done', resolutionNote: 'Publish it now.' });
   });
 
+  it('keeps the backup question open when the agent is waiting for a vendor', () => {
+    const { list, row, read, asks, store } = byHand();
+    const question = 'Which region should I use for the backup?';
+    const update = 'I will escalate the ticket if I hear nothing from the vendor in 30 minutes.';
+    const first = ran('backup', 'Backup', { says: [question] });
+    list(first[0]);
+    read(first);
+    expect(asks()).toEqual({ 'backup/backup-1-1': 'open' });
+    const next = ran('backup', 'Backup', { says: [question, update] });
+    row(next[0]);
+    read(next);
+    expect(asks()).toEqual({ 'backup/backup-1-1': 'open' });
+    expect(store.listCards('open')).toMatchObject([{ summary: question }]);
+  });
+
   it('never sends a numbered approval for a mixed message from a linked machine', async () => {
     const t3 = await anotherMachine();
     const text = 'Which region? 1. Should I publish the report? 2. I will archive the logs in 30 minutes unless you object.';

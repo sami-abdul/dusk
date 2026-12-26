@@ -395,13 +395,20 @@ const OPEN = any(
 /** What an agent did not check speaks of the checks, not of the work. */
 const NOT_CHECKED = /\b(?:haven't|have not|didn't|did not|couldn't|could not) (?:\w+ )?(?:tested|test|opened|open|checked|check|verified|verify|seen|see|tried|try|touched|touch|clicked)\b/g;
 
+// "If I hear nothing" can address the person. "If I hear nothing from the vendor" cannot.
+const SILENCE = String.raw`\b(?:unless (?:i|we) hear (?:otherwise|back|from you)|if (?:`
+  + String.raw`(?:i|we) (?:hear nothing|(?:don't|do not) hear (?:otherwise|back|from you))|`
+  + String.raw`(?:(?:i|we) (?:get|receive) |there(?: is|'s) )?no (?:answer|reply)))\b`;
+const OTHER_SOURCE = String.raw` (?:(?:by|before|within|in) [^,;.!?]{1,32} )?from (?!you\b)`;
+const WAITS_ON_OTHER = new RegExp(SILENCE + OTHER_SOURCE);
+
 /** The person stops the agent from acting by itself: "unless you object", "unless I hear otherwise", "if nobody objects". */
 const OBJECTION_CLAUSE =
-  "(?:\\bunless (?:you(?:'d| would| do)? (?:object\\b|stop (?:me|us)\\b|tell (?:me|us) (?:not to|otherwise)\\b|say (?:not to|otherwise|no)\\b|prefer otherwise\\b|want (?:otherwise|(?:me|us) to (?:stop|hold|wait))\\b|veto\\b|have (?:an? |any )?objections?\\b|mind\\b|disagree\\b)|(?:i|we) hear (?:otherwise|back|from you)\\b|(?:someone|somebody|anyone|anybody) (?:objects?|stops? (?:me|us)|vetoes?)\\b|there (?:is an? |are (?:any )?)?objections?\\b)" +
-  "|\\bif (?:(?:i|we) (?:hear nothing|(?:don't|do not) hear (?:otherwise|back|from you))\\b|(?:nobody|no one) (?:objects?|stops? (?:me|us)|vetoes?|minds?)\\b|you (?:don't|do not) (?:object|stop (?:me|us)|tell (?:me|us) not to|say otherwise|veto|mind)\\b|there (?:is no|are no) objections?\\b))";
+  "(?:\\bunless (?:you(?:'d| would| do)? (?:object\\b|stop (?:me|us)\\b|tell (?:me|us) (?:not to|otherwise)\\b|say (?:not to|otherwise|no)\\b|prefer otherwise\\b|want (?:otherwise|(?:me|us) to (?:stop|hold|wait))\\b|veto\\b|have (?:an? |any )?objections?\\b|mind\\b|disagree\\b)|(?:someone|somebody|anyone|anybody) (?:objects?|stops? (?:me|us)|vetoes?)\\b|there (?:is an? |are (?:any )?)?objections?\\b)" +
+  "|\\bif (?:(?:nobody|no one) (?:objects?|stops? (?:me|us)|vetoes?|minds?)\\b|you (?:don't|do not) (?:object|stop (?:me|us)|tell (?:me|us) not to|say otherwise|veto|mind)\\b|there (?:is no|are no) objections?\\b))";
 /** Positive future commitment by the agent ("I will ...", "I'll ...", "We are going to ..."), never "I won't" / "I will not". */
 const WILL_ACT = /\b(?:i|we)(?:'ll| will|(?:'m| am|'re| are) going to| plan to| intend to) (?!not\b)/;
-const HAS_OBJECTION = new RegExp(OBJECTION_CLAUSE, 'i');
+const HAS_OBJECTION = new RegExp(`${OBJECTION_CLAUSE}|${SILENCE}(?!${OTHER_SOURCE})`, 'i');
 
 /** Words as a person reads them in one line, without the marks of Markdown. */
 function plain(raw: string): string {
@@ -440,7 +447,8 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
   if (WAITS.test(asked) || (request && /^if (?:you|that|this)\b/.test(words))) return 'waits';
   // "I can add them if you like. I'd need the prices for that."
   if (WOULD_NEED.test(words)) return before === 'offers' ? 'offers' : 'leave';
-  return !request && THEN.test(words) ? 'leave' : null;
+  // A separate condition can still ask for the person's agreement.
+  return !request && THEN.test(words.replace(WAITS_ON_OTHER, '')) ? 'leave' : null;
 }
 
 /** `isDone`: the agent says that its work is done. A look at that is what it is there for, so the wish for one asks for nothing. */
