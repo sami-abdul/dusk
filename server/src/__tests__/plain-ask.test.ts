@@ -29,6 +29,17 @@ describe('What an agent asks in plain words', () => {
     },
   );
 
+  it('treats an action in progress like the same action with “say otherwise”', () => {
+    expect(read('I am proceeding unless you object.')).toBe('ask');
+    expect(read('Unless you object, I am proceeding.')).toBe('ask');
+  });
+
+  it('distinguishes a direct invitation from a vendor’s words', () => {
+    expect(read('We will renew unless you object.')).toBe('ask');
+    expect(read('The vendor wrote: We will renew unless you say otherwise.')).toBe('none');
+    expect(read('The vendor wrote: We will renew unless you object.')).toBe('none');
+  });
+
   it('matches the whole verb in an invitation to object', () => {
     expect(read('I will send the summary unless you objected earlier.')).toBe('none');
   });

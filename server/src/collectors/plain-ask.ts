@@ -250,9 +250,13 @@ const WAITS = any(
   `\\bnothing (?:will|gets|has)\\b.{0,60}\\b(?:until|without|unless|before) (?:you(?:'ve| have)? ${SETTLE}|your ${YOURS})`,
   `\\b(?:once|after|when|as soon as) you(?:'ve| have)? ${SETTLE}\\b.*\\b${GOES_ON}\\b`,
   `\\bi(?:'ll|'d|'m| will| would| am)\\b.*\\b(?:once|after|when|as soon as|until|unless) you(?:'ve| have)? ${SETTLE}`,
-  // It goes ahead by itself, and only a no of the person stops it: "Unless you object within 2 hours, I will …"
-  `\\b(?:i|we)(?:'ll| will|'m going to| am going to|'re going to| are going to)\\b.*\\bunless you ${OBJECT}\\b`,
-  `^(?:(?:and|so|but|then) )*unless you ${OBJECT}\\b.*\\b(?:i|we)(?:'ll| will|'m going to| am going to|'re going to| are going to)\\b`,
+);
+
+/** The agent will act unless the person objects. */
+const INTENT = "(?:i(?:'ll|'d|'m| will| would| am)|we(?:'ll| will|'re going to| are going to))";
+const OBJECTION = any(
+  `\\b${INTENT}\\b.*\\bunless you ${OBJECT}\\b`,
+  `^(?:(?:and|so|but|then) )*unless you ${OBJECT}\\b.*\\b${INTENT}\\b`,
 );
 
 /** A request without a question mark. */
@@ -431,7 +435,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
   if (WISH.test(words)) return LEAVE.test(words) && STEP.test(words) ? 'leave' : 'offers';
   const request = REQUEST.test(words);
   if (request && !ON_CONDITION.test(words)) return 'asks';
-  if (WAITS.test(asked) || (request && /^if (?:you|that|this)\b/.test(words))) return 'waits';
+  if (WAITS.test(asked) || (OBJECTION.test(asked) && !REPORTED.test(words)) || (request && /^if (?:you|that|this)\b/.test(words))) return 'waits';
   // "I can add them if you like. I'd need the prices for that."
   if (WOULD_NEED.test(words)) return before === 'offers' ? 'offers' : 'leave';
   return !request && THEN.test(words) ? 'leave' : null;
