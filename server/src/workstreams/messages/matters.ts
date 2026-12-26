@@ -271,7 +271,7 @@ export class Matters {
   private findWaits(): Waiting[] {
     const { list: { work, people }, from: { now } } = this;
     const at = { ...now, people: AS_WRITTEN };
-    const of = (about: string, waits: readonly WorkstreamWait[]) => waits.filter(({ on }) => on !== 'you')
+    const of = (about: string, waits: readonly WorkstreamWait[]) => waits.filter(({ on }) => on !== 'you' && on !== 'a team' && !/^the .+ team$/u.test(on))
       .map(({ on, kind, since }) => ({ matter: this.all.get(about)!, on, called: people.call(on), kind, since }));
     return [
       ...[...work.pulls.values()].flatMap((pull) => of(pullBuild(pull.shown.url), waitsIn({ tasks: [], pulls: [pull] }, at))),

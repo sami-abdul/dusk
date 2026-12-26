@@ -395,8 +395,8 @@ export interface WorkBuild {
   /** The `issueKey` of its task, to show, and the `id`, to find it by. The task itself is not always in `tasks`. */
   task: string | null;
   taskId: string | null;
-  /** How that is known: the tool says so, its key stands in a name, or the person said it. */
-  taskBy: 'tool' | 'name' | 'person' | null;
+  /** The source of the link. A plan suggestion only affects where this line appears. */
+  taskBy: 'tool' | 'name' | 'person' | 'plan' | null;
   /** The ID of the `WorkModule` it is in. */
   module: string | null;
   startedAt: string | null;

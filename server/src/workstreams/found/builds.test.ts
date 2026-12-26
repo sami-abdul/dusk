@@ -190,6 +190,13 @@ describe('the task of a build', () => {
     expect(builds({ machines: [studio(lead(), one)], board }).called(title)).toMatchObject({ task, taskBy });
   });
 
+  it('uses the unique tracker link even if the pull title names another task', () => {
+    const title = 'NW-90 old name';
+    const track = row('linear:linearProjects', 'Lantern', null, [['NW-90', 'Old'], ['NW-91', 'New', { pulls: [pull(SHOP, 1, title)] }]]);
+    const one = worker('a', { pulls: [[SHOP, 1, title, 'feat/nw-90', { source: 'created' }]] });
+    expect(builds({ machines: [studio(lead(), one)], board: [track] }).called(title)).toMatchObject({ task: 'NW-91', taskBy: 'tool' });
+  });
+
   it('is the one that the thread above names, when nothing else does', () => {
     const over = { ...lead(), title: 'Lantern: NW-90 clean-up' };
     expect(builds({ machines: [studio(over, worker('a', { pulls: [[SHOP, 1, 'Sweep', 'feat/sweep', { source: 'created' }]] }))], board }).called('Sweep')).toMatchObject({ task: 'NW-90', taskBy: 'name' });

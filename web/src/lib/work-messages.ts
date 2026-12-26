@@ -17,8 +17,8 @@ export function headingsOf({ messages, matters }: WorkMessagesAnswer): Heading[]
 }
 
 /** About groups all pulls for a task. Under one build, leave out its siblings. */
-export function forBuild(headings: Heading[], { id, taskId }: Pick<WorkBuild, 'id' | 'taskId'>): Heading[] {
-  const task = taskId && aboutTask({ id: taskId });
+export function forBuild(headings: Heading[], { id, taskId, taskBy }: Pick<WorkBuild, 'id' | 'taskId'> & Partial<Pick<WorkBuild, 'taskBy'>>): Heading[] {
+  const task = taskBy !== 'plan' && taskId ? aboutTask({ id: taskId }) : null;
   const matches = (about: string | null) => about === id || (about !== null && about === task);
   return headings.flatMap(({ matter, said }) => {
     const abouts = matter.abouts.filter(matches);

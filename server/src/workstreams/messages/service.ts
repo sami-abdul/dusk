@@ -53,9 +53,9 @@ export class WorkMessages {
   private news: Set<string> | 'all' = 'all';
   /** Conversations that are gone, until the log has let go of them. */
   private readonly gone = new Set<string>();
-  private last: { list: unknown; kept: unknown; matters: Matters } | null = null;
+  private last: { list: unknown; kept: unknown; reviews: number; matters: Matters } | null = null;
   /** The list that everything was held against. */
-  private heldTo: { list: unknown; kept: unknown } | null = null;
+  private heldTo: { list: unknown; kept: unknown; reviews: number } | null = null;
   private round: Promise<void> | null = null;
   private timer?: NodeJS.Timeout;
   private nextAt = 0;
@@ -201,17 +201,17 @@ export class WorkMessages {
   }
 
   private matters(): Matters {
-    const { list, kept, now } = this.deps.found.work();
-    if (!this.last || this.last.list !== list || this.last.kept !== kept) {
-      this.last = { list, kept, matters: new Matters({ list, kept, now: now(), known: this.log.matters, groupOfPlace: (place) => this.deps.found.filing().groupOfPlace(place) }) };
+    const { list, kept, reviews, now } = this.deps.found.work();
+    if (!this.last || this.last.list !== list || this.last.kept !== kept || this.last.reviews !== reviews) {
+      this.last = { list, kept, reviews, matters: new Matters({ list, kept, now: now(), known: this.log.matters, groupOfPlace: (place) => this.deps.found.filing().groupOfPlace(place) }) };
     }
     return this.last.matters;
   }
 
   private hasNews(): boolean {
-    const { list, kept } = this.deps.found.work();
+    const { list, kept, reviews } = this.deps.found.work();
     if (this.isStopped || !list) return false;
-    return this.news === 'all' || this.news.size > 0 || this.heldTo?.list !== list || this.heldTo.kept !== kept;
+    return this.news === 'all' || this.news.size > 0 || this.heldTo?.list !== list || this.heldTo.kept !== kept || this.heldTo.reviews !== reviews;
   }
 
   /** One round at a time. */
@@ -243,7 +243,7 @@ export class WorkMessages {
 
   private *takeIn(): Slices<void> {
     const { store, found, people, device, hiddenGroups } = this.deps;
-    const { list, kept } = found.work();
+    const { list, kept, reviews } = found.work();
     if (!list) return;
     this.letGo();
     const [matters, { news }] = [this.matters(), this];
@@ -256,7 +256,7 @@ export class WorkMessages {
     };
     yield* each(ids, (id) => this.notes.take(id, read(id), signsIn, (message) => this.log.of(message).length > 0), 5);
     const known: Known = { log: this.log, notes: this.notes, matters, read, threadOf: ({ thread, link }) => threadAt(thread!, link, device()).join(':') };
-    const isOther = this.heldTo?.list !== list || this.heldTo.kept !== kept;
+    const isOther = this.heldTo?.list !== list || this.heldTo.kept !== kept || this.heldTo.reviews !== reviews;
     const near = new Map<string, Talk>();
     const nearby = (id: string) => {
       const talk = near.get(id) ?? (isNews(id) ? undefined : this.near.get(id)) ?? read(id);
@@ -273,7 +273,7 @@ export class WorkMessages {
       this.write(matters, next, isOther);
       break;
     }
-    [this.near, this.heldTo] = [near, { list, kept }];
+    [this.near, this.heldTo] = [near, { list, kept, reviews }];
   }
 
   private write(matters: Matters, { put, drop }: News, isOther: boolean): void {

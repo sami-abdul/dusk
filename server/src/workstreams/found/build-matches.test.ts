@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clients, Talks } from '../../__tests__/made-up-talk.js';
+import { NOW, row, thread } from '../../__tests__/made-up-work.js';
+import { BuildMatches, buildQuestion, readBuildAnswer, type BuildNames } from './build-matches.js';
+import { DAY } from './facts.js';
+import type { Sorter } from './planning.js';
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: NOW }); });
+afterEach(() => { vi.useRealTimers(); });
+
+function names(): BuildNames {
+  return {
+    tasks: [{ id: 'secret-task', title: 'ENG-15 Birthday cards', module: 'secret-module' }],
+    modules: [{ id: 'secret-module' }],
+    builds: [{ id: 'secret-build', title: 'Send birthday cards', thread: 'Cards https://example.com', open: true }],
+  };
+}
+
+function picked(questions: string[]): Sorter {
+  return {
+    picked: () => 'chosen', refusal: () => null, isPicked: () => true, byItself: () => true,
+    asking: ({ isCurrent, onAsk, retry }) => async (question, _schema, validator) => {
+      expect(retry).toBe(false);
+      expect(isCurrent()).toBe(true);
+      questions.push(question);
+      onAsk('chosen');
+      const { builds, tasks } = JSON.parse(question.split('\n').at(-1)!);
+      const target = tasks.find(([, title]: string[]) => title.includes('birthday'))?.[0] ?? 'T1';
+      return { ok: true, plan: 'chosen', data: validator.parse({ matches: builds.map(([build]: string[]) => ({ build, target })) }) };
+    },
+  };
+}
+
+it('asks with local references and accepts only one answer for each build in the question', () => {
+  const q = buildQuestion(names());
+  expect(q.question).not.toMatch(/secret|ENG-15|example.com/);
+  expect(q.question).toContain('Birthday cards');
+  const entry = { build: 'B1', target: 'T1' };
+  for (const [target, got] of [['T1', { task: 'secret-task' }], ['M1', { module: 'secret-module' }], ['', null]] as const)
+    expect(readBuildAnswer(q, { matches: [{ ...entry, target }] })?.get('secret-build')).toEqual(got);
+  for (const matches of [[], [entry, entry], [{ build: 'B2', target: '' }], [{ ...entry, target: 'T2' }], [null]])
+    expect(readBuildAnswer(q, { matches })).toBeNull();
+});
+
+function rig(count = 1) {
+  const questions: string[] = [];
+  const sorter = picked(questions);
+  const stored = new Map<string, string>();
+  const store = { getMeta: (k: string) => stored.get(k) ?? null, setMeta: (k: string, v: string) => stored.set(k, v) };
+  const panels = Array.from({ length: count }, (_, i) => {
+    const data = names();
+    data.builds[0].title += ' ' + i;
+    return { id: String(i), group: 'shop', names: () => data };
+  });
+  const start = () => new BuildMatches(store, sorter, () => panels, vi.fn(), vi.fn());
+  return { start, questions, sorter, first: panels[0].names() };
+}
+
+it('respects off, remembers a question across restart and asks again only for a rename or new work after a day', async () => {
+  const { start, first, questions, sorter } = rig();
+  sorter.byItself = () => false;
+  await start().run();
+  expect(questions).toHaveLength(0);
+  sorter.byItself = () => true;
+  await start().run();
+  first.tasks.push({ id: 'next', title: 'Christmas cards', module: null });
+  await start().run();
+  expect(questions).toHaveLength(1);
+  vi.setSystemTime(NOW + DAY);
+  await start().run();
+  expect(questions).toHaveLength(2);
+  first.builds[0].open = false;
+  first.tasks.push({ id: 'last', title: 'Shipping', module: null });
+  vi.setSystemTime(NOW + 2 * DAY);
+  await start().run();
+  expect(questions).toHaveLength(2);
+  first.builds[0].title = 'New name';
+  await start().run();
+  expect(questions).toHaveLength(3);
+});
+
+it('limits all panels together to twelve questions an hour and sixty a day across restarts', async () => {
+  const { start, questions } = rig(61);
+  for (let hour = 0; hour < 6; hour++) {
+    vi.setSystemTime(NOW + hour * DAY / 24);
+    await start().run();
+    expect(questions).toHaveLength(Math.min(60, (hour + 1) * 12));
+  }
+  vi.setSystemTime(NOW + DAY);
+  await start().run();
+  expect(questions).toHaveLength(61);
+});
+
+it('keeps suggestions on the panel, with no effect on holds or counts, and honours a correction and a hidden group', async () => {
+  const work = clients();
+  work.machines[0].threads = work.machines[0].threads.map((one) => one.id !== 'cards' ? one :
+    thread('shop', 'Acme: Gift cards', { id: 'cards', pulls: [
+      ['acme/shop', 230, 'Send birthday cards', 'feat/birthday', { source: 'created' }],
+      ['acme/shop', 231, 'New sizes', 'feat/eng-15-sizing', { source: 'created' }],
+    ] }));
+  const closed = row('linear:linearProjects', 'Gift cards', 'Acme', [
+    ['ENG-55', 'Recent receipt', { state: 'completed' }], ['ENG-56', 'Old design', { state: 'completed' }],
+  ]).issues;
+  closed[0].doneAt = new Date(NOW - DAY).toISOString();
+  closed[1].doneAt = new Date(NOW - DAY * 31).toISOString();
+  const all = [...work.board[0].issues, ...closed];
+  const talks = await Talks.start(work, { whole: () => new Map([['linear:linearProjects:gift-cards', all]]) });
+  try {
+    const { found, store } = talks;
+    const id = talks.workstream('Gift cards');
+    const before = found.detail(id);
+    const build = before.builds.find((one) => one.pull?.number === 230)!;
+    expect(build.taskBy).toBeNull();
+    const questions: string[] = [];
+    const matches = new BuildMatches(store, picked(questions), () => found['matchPanels'](), vi.fn(), vi.fn());
+    Object.assign(found, { matches, made: null });
+    await matches.run();
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toContain('Send birthday cards');
+    expect(questions[0]).toContain('Recent receipt');
+    expect(questions[0]).not.toMatch(/Old design|New sizes|Invoices|Shift table|feat\//);
+    const after = found.detail(id);
+    expect(after.builds.find((one) => one.id === build.id)).toMatchObject({ taskBy: 'plan', task: 'ENG-14', holds: build.holds });
+    expect(before.progress?.all).toBe(5);
+    expect(after.progress).toEqual(before.progress);
+    expect(after.stages).toEqual(before.stages);
+    found.moveBuild(build.id, { task: 'ENG-12' }, id);
+    expect(found.detail(id).builds.find((one) => one.id === build.id)).toMatchObject({ taskBy: 'person', task: 'ENG-12' });
+    const panels = found['matchPanels']();
+    found['saved'].hideGroup(before.groupId, true);
+    expect(panels.find((one) => one.id === id)?.names()).toBeNull();
+    matches.stop();
+  } finally { talks.stop(); }
+});

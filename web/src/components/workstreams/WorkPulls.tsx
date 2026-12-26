@@ -12,7 +12,8 @@ import { fullMoment, whenWords } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
 import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { FoundWorkstreamDetail, WorkAgent, WorkBuild, WorkBuildChange } from '@/lib/types';
-import { agentWords, buildsInOrder, buildWords, modelWords, modulesOf, repositoryNames, seenWords, turnOf } from '@/lib/workstreams-builds';
+import { agentWords, buildsInOrder, buildWords, finishedModule, modelWords, modulesOf, type ModuleLine, repositoryNames, seenWords, turnOf } from '@/lib/workstreams-builds';
+import { TaskItem } from './WorkItems';
 import { Fold } from './Fold';
 import { WorkBar } from './WorkBar';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
@@ -42,7 +43,7 @@ function AgentLine({ agent, nowMs }: { agent: WorkAgent; nowMs: number }) {
 }
 
 /** One pull request, or a thread at work that has none yet: how it stands, who looked at it and who builds it. */
-function PullLine({ build, of, nowMs, beside, detailTitle, menu }: { menu?: ReactNode; build: WorkBuild; detailTitle?: string; of?: string; nowMs: number; beside?: readonly string[] }) {
+function PullLine({ build, of, nowMs, beside, detailTitle, moduleName, menu }: { moduleName?: string; menu?: ReactNode; build: WorkBuild; detailTitle?: string; of?: string; nowMs: number; beside?: readonly string[] }) {
   const openInT3 = useOpenInT3();
   const { pull, title, task, holds, landedAt, movedAt } = build;
   // A thread without a pull request goes by its own name, and the line leads to it
@@ -51,6 +52,7 @@ function PullLine({ build, of, nowMs, beside, detailTitle, menu }: { menu?: Reac
   const link = href ? { href, ...tab } : own && openInT3(own.link).link;
   const turn = turnOf(build);
   const seen = seenWords(build, nowMs);
+  const target = task ?? (build.taskBy === 'plan' ? moduleName : null);
   const label = detailTitle && plainWords(detailTitle) === title ? <InlineMarkdown plainLinks text={detailTitle} /> : title;
   return (
     <li className="work-pull" data-work-build={build.id} data-work-pull={pull?.number} data-turn={turn}>
@@ -68,9 +70,9 @@ function PullLine({ build, of, nowMs, beside, detailTitle, menu }: { menu?: Reac
           {menu}
         </div>
         <p className="work-line-says">
-          <b data-bad={turn === 'stuck' ? '' : undefined} title={fullMoment(holds[0]?.since ?? landedAt ?? movedAt) || undefined}>{`${buildWords(build, nowMs)}${seen || task ? '.' : ''}`}</b>
-          {seen && ` ${seen}${task ? '.' : ''}`}
-          {task && <> <span>For {task}</span></>}
+          <b data-bad={turn === 'stuck' ? '' : undefined} title={fullMoment(holds.length ? holds[0].since : landedAt ?? movedAt) || undefined}>{`${buildWords(build, nowMs)}${seen || target ? '.' : ''}`}</b>
+          {seen && ` ${seen}${target ? '.' : ''}`}
+          {target && <> <span>{build.taskBy === 'plan' ? 'Probably for' : 'For'} {target}</span></>}
         </p>
         {pull && (pull.author || build.startedAt) && (
           <p className="work-line-says" title={fullMoment(build.startedAt) || undefined}>
@@ -167,32 +169,71 @@ function PullList({ onMoveBuild, detail, nowMs, beside }: { onMoveBuild?: MoveBu
   const all = [...detail.builds, ...before];
   const names = repositoryNames(all);
   const titles = new Map(detail.pullRequests.map(({ repository, number, title }) => [`${repository}#${number}`, title]));
-  const lines = (builds: readonly WorkBuild[]) => (
-    <ul>{builds.map((build) => <PullLine key={build.id} build={build} menu={onMoveBuild && <BuildMenu build={build} detail={detail} move={onMoveBuild} />} detailTitle={build.pull ? titles.get(`${build.pull.repository}#${build.pull.number}`) : undefined} of={build.pull ? names.get(build.pull.repository) : undefined} nowMs={nowMs} beside={beside} />)}</ul>
+  const lines = (builds: readonly WorkBuild[]) => builds.length > 0 && (
+    <ul>{builds.map((build) => <PullLine key={build.id} moduleName={detail.modules.find(({ id }) => id === build.module)?.name} build={build} menu={onMoveBuild && <BuildMenu build={build} detail={detail} move={onMoveBuild} />} detailTitle={build.pull ? titles.get(`${build.pull.repository}#${build.pull.number}`) : undefined} of={build.pull ? names.get(build.pull.repository) : undefined} nowMs={nowMs} beside={beside} />)}</ul>
   );
   const parts = modulesOf({ ...detail, builds: all });
   const inOrder = buildsInOrder(detail.builds);
   const [going, merged] = [inOrder.filter(({ stage }) => stage !== 'landed'), inOrder.filter(({ stage }) => stage === 'landed')];
+  const named = parts.filter(({ id }) => id !== 'other-tasks' && id !== 'no-task');
+  const rest = parts.filter((part) => !named.includes(part));
+  const finished = named.filter(finishedModule);
+  const flat = named.length === 1 && !rest.some(({ id }) => id === 'other-tasks') && named[0].tasks.length > 0;
+  const toggle = (id: string, open: boolean) => setTurned((was) => new Map(was).set(id, !open));
+  const section = ({ id, name, progress, builds, tasks }: ModuleLine, plain = false) => {
+    const live = builds.filter(({ stage }) => stage !== 'landed');
+    const landed = builds.filter(({ stage }) => stage === 'landed');
+    const open = plain || (turned.get(id) ?? live.length > 0);
+    const linked = new Set(tasks.map((task) => task.id));
+    const byTask = new Map<string, WorkBuild[]>();
+    for (const build of builds) if (build.taskId) {
+      const group = byTask.get(build.taskId) ?? [];
+      group.push(build);
+      byTask.set(build.taskId, group);
+    }
+    const completed = progress?.done ?? 0;
+    const done = landed.filter((one) => !one.taskId || !linked.has(one.taskId));
+    const earlier = `done:${id}`;
+    const expanded = turned.get(earlier) ?? false;
+    return (
+      <section key={id} className="work-part" data-work-module={id} data-work-open={open ? '' : undefined}>
+        {!plain && <h3 className="work-part-line">
+          <ChevronRight className="work-part-arrow" strokeWidth={1.8} aria-hidden />
+          <button type="button" className="work-line-name" aria-expanded={open} {...whenCut(name)} onClick={() => toggle(id, open)}>{name}</button>
+          <span className="work-part-far">
+            {progress && progress.all > 0
+              ? <><WorkBar progress={progress} /><span>{progress.done} of {progress.all}<span className="sr-only"> done</span></span></>
+              : <span>{live.length || tasks.length ? `${tasks.length || live.length} open` : `${landed.length} merged`}</span>}
+          </span>
+        </h3>}
+        <Fold open={open}>
+          {tasks.map((task) => <div key={task.id} className="mx-2" data-task-group={task.id}>
+            <ul><TaskItem task={task} nowMs={nowMs} extended /></ul>
+            {byTask.has(task.id) && <div className="ml-4">{lines(byTask.get(task.id)!)}</div>}
+          </div>)}
+          {lines(live.filter((one) => !one.taskId || !linked.has(one.taskId)))}
+          {done.length > 0 ? <>
+            <button type="button" data-work-merged="" aria-expanded={expanded} onClick={() => toggle(earlier, expanded)} className="px-2 py-2 text-[12px] text-[var(--ink-secondary)] hover:underline">
+              {expanded ? 'Hide' : 'Show'} {done.length} merged{completed > 0 && ` · ${completed} tasks done`}
+            </button>
+            {expanded && lines(done)}
+          </> : completed > 0 && <p className="px-2 py-1 text-[12px] text-[var(--ink-tertiary)]">{completed} {completed === 1 ? 'task' : 'tasks'} done</p>}
+        </Fold>
+      </section>
+    );
+  };
+  const showFinished = turned.get('finished') ?? false;
   return (
     <div className="pt-1.5">
-      {parts.map(({ id, name, progress, builds }) => {
-        const open = builds.filter(({ stage }) => stage !== 'landed').length;
-        const unfolded = turned.get(id) ?? open > 0;
-        return (
-          <section key={id} className="work-part" data-work-module={id} data-work-open={unfolded ? '' : undefined}>
-            <h3 className="work-part-line">
-              <ChevronRight className="work-part-arrow" strokeWidth={1.8} aria-hidden />
-              <button type="button" className="work-line-name" aria-expanded={unfolded} {...whenCut(name)} onClick={() => setTurned((was) => new Map(was).set(id, !unfolded))}>{name}</button>
-              <span className="work-part-far">
-                {progress && progress.all > 0
-                  ? <><WorkBar progress={progress} /><span>{progress.done} of {progress.all}<span className="sr-only"> done</span></span></>
-                  : <span>{open > 0 ? `${open} open` : `${builds.length} merged`}</span>}
-              </span>
-            </h3>
-            <Fold open={unfolded}>{lines(builds)}</Fold>
-          </section>
-        );
-      })}
+      {named.filter((one) => flat || !finishedModule(one)).map((one) => section(one, flat))}
+      {!flat && finished.length > 0 && <>
+        <button type="button" aria-expanded={showFinished} data-finished-modules="" onClick={() => toggle('finished', showFinished)} className="flex items-center gap-2 px-2 py-2 text-[12px] text-[var(--ink-secondary)]">
+          <ChevronRight className={showFinished ? 'size-4 rotate-90' : 'size-4'} aria-hidden />
+          {finished.length} finished {finished.length === 1 ? 'module' : 'modules'}
+        </button>
+        {showFinished && finished.map((one) => section(one))}
+      </>}
+      {rest.map((one) => section(one, !named.length && one.id === 'other-tasks' && rest.length === 1))}
       {parts.length === 0 && (
         <>
           {going.length > 0 ? lines(going) : <p className="px-2 pt-2 text-[13px] leading-[19px] text-[var(--ink-tertiary)]">No pull request is open.</p>}

@@ -493,7 +493,7 @@ export const pullLines = ({ counts, stages, hasLanded }: Pick<FoundWorkstream, '
 export const PANEL_PARTS = ['needs', 'done', 'pulls', 'about'] as const;
 export type PanelPart = (typeof PANEL_PARTS)[number];
 
-type Waiting = Pick<FoundWorkstreamDetail, 'waits'>;
+type Waiting = Pick<FoundWorkstreamDetail, 'waits'> & Partial<Pick<FoundWorkstreamDetail, 'modules'>>;
 const waitsForThem = (detail: Waiting | undefined) => (detail?.waits ?? []).filter(({ on }) => on === 'you');
 
 /** Which of these needs stand in no review or task there, such as a day that an agent named. Those that a question says are not asked for here. */
@@ -510,9 +510,10 @@ interface Needing {
 export const needsIn = ({ asks, beside }: Needing, detail: Waiting | undefined) => asks + waitsForThem(detail).length + needsAlone(beside, detail).length;
 
 /** The parts that have something in them. Until it is read, the row knows whether something needs the person. What is finished comes before what needs them on a later day. */
-export function partsOf(row: Needing & Pick<FoundWorkstream, 'standing' | 'counts' | 'stages' | 'finished'>, detail: Waiting | undefined): PanelPart[] {
+export function partsOf(row: Needing & Partial<Pick<FoundWorkstream, 'progress'>> & Pick<FoundWorkstream, 'standing' | 'counts' | 'stages' | 'finished'>, detail: Waiting | undefined): PanelPart[] {
   const has: Record<PanelPart, boolean> = {
-    needs: needsIn(row, detail) > 0 || (!detail && (row.standing === 'needs_you' || row.beside.length > 0)), done: row.finished.length > 0, pulls: pullLines(row) > 0, about: true,
+    needs: needsIn(row, detail) > 0 || (!detail && (row.standing === 'needs_you' || row.beside.length > 0)), done: row.finished.length > 0,
+    pulls: pullLines(row) > 0 || row.counts.tasks > 0 || !!row.progress?.all || !!detail?.modules?.length, about: true,
   };
   const parts = PANEL_PARTS.filter((part) => has[part]);
   return row.standing === 'done' ? parts.sort((a, b) => Number(b === 'done') - Number(a === 'done')) : parts;

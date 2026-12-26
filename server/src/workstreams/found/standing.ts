@@ -3,7 +3,8 @@ import { aboutTask, pullBuild } from '@dusk/shared/types';
 import { calendarDayOf, resolveWhenPoint } from '@dusk/shared/when-needed';
 import { cutText } from '../../long-texts.js';
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamNeed, WorkstreamStep, WorkstreamWait } from '../../types.js';
-import { YOUR_TURN } from '../github.js';
+import type { PullAsked } from '../../pulls/types.js';
+import { teamName, YOUR_TURN } from '../github.js';
 import { DAY, isMe, type Pull, type Task, type WorkFacts } from './facts.js';
 import type { ThreadNeed } from './needs.js';
 import type { People } from './people.js';
@@ -22,6 +23,7 @@ export interface OpenAsk extends ThreadNeed {
 
 /** Who and when it is, for all of the list. */
 export interface Now {
+  requested?: (id: string) => readonly PullAsked[] | null | undefined;
   me: WorkFacts['me'];
   people: People;
   now: number;
@@ -98,11 +100,19 @@ export function nextOf(needs: readonly WorkstreamNeed[], { now, zone }: Pick<Now
  * What waits there and on whom, the person's own first and then what is late. A task of theirs that others review waits for
  * those, however late it is, and one that they put off waits for nobody until its time comes.
  */
-export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, today, now, putOff }: Now): WorkstreamWait[] {
+export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, today, now, putOff, requested }: Now): WorkstreamWait[] {
   const waits: WorkstreamWait[] = [];
   const waiting = inReview(share, me);
-  for (const { shown, review, movedAt } of share.pulls) {
-    const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url, about: pullBuild(shown.url) };
+  for (const { id, shown, review } of share.pulls) {
+    const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: null, url: shown.url, about: pullBuild(shown.url) };
+    const requests = requested?.(id);
+    if (requests) {
+      for (const { kind, name, login, since } of requests) {
+        const on = kind === 'team' ? teamName(name) : [login, name].some((one) => one && isMe(one, me)) ? 'you' : people.call(name ?? login ?? 'a team');
+        waits.push({ ...about, on, since });
+      }
+      continue;
+    }
     if (review) waits.push({ on: 'you', ...about });
     for (const on of new Set(reviewersOf(shown, me).map((name) => people.call(name)))) waits.push({ on, ...about });
   }

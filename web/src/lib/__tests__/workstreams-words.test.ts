@@ -130,11 +130,11 @@ describe('the words of a task and a pull request', () => {
       const one: WorkstreamWait = { ...wait, on: 'you', kind: 'review', since: ago(2), ...more };
       return [waitLineWords(one, NOW), briefWaitWords(one, NOW)];
     };
-    expect(both({})).toEqual(['Waiting on your review, last moved 2 hours ago', 'Your review, moved 2 hours ago']);
+    expect(both({})).toEqual(['Waiting on your review since 10:00', 'Your review since 10:00']);
     expect(both({ kind: 'answer', since: null })).toEqual(['Waiting on you', 'Your answer']);
     expect(both({ kind: 'late', since: '2026-12-22' })).toEqual(['Was due on Tuesday', 'Was due on Tuesday']);
     expect(both({ kind: 'due', since: '2026-12-24' })).toEqual(['Due today', 'Due today']);
-    expect(both({ on: 'Theo' })[0]).toBe("Waiting on Theo's review, last moved 2 hours ago");
+    expect(both({ on: 'Theo' })[0]).toBe("Waiting on Theo's review since 10:00");
     expect(both({ on: 'Dana', kind: 'answer' })[0]).toBe('Waiting on Dana, last moved 2 hours ago');
   });
 
@@ -147,7 +147,7 @@ describe('the words of a task and a pull request', () => {
 
   it('says what waits, on whom, and since when it stands still', () => {
     const wait = { text: 'Gift cards', ref: '#209', url: null, about: null };
-    expect(waitWords({ ...wait, on: 'you', kind: 'review', since: ago(2) }, NOW)).toEqual({ title: 'Review: Gift cards', meta: '#209 · last moved 2 hours ago', late: false });
+    expect(waitWords({ ...wait, on: 'you', kind: 'review', since: ago(2) }, NOW)).toEqual({ title: 'Review: Gift cards', meta: '#209 · since 10:00', late: false });
     expect(waitWords({ ...wait, on: 'Theo', kind: 'review', since: null }, NOW)).toEqual({ title: 'Theo reviews: Gift cards', meta: '#209', late: false });
     expect(waitWords({ ...wait, on: 'you', kind: 'late', ref: null, since: '2026-12-22' }, NOW)).toEqual({ title: 'Gift cards', meta: 'Was due on Tuesday', late: true });
     expect(waitWords({ ...wait, on: 'Dana', kind: 'answer', since: ago(72) }, NOW).title).toBe('Dana: Gift cards');

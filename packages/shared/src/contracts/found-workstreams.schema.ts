@@ -168,7 +168,7 @@ export const workBuildSchema = z.object({
   agents: z.array(workAgentSchema),
   task: z.string().nullable(),
   taskId: z.string().nullable(),
-  taskBy: z.enum(['tool', 'name', 'person']).nullable(),
+  taskBy: z.enum(['tool', 'name', 'person', 'plan']).nullable(),
   module: z.string().nullable(),
   startedAt: z.string().nullable(),
   movedAt: z.string().nullable(),

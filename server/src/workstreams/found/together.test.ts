@@ -652,6 +652,11 @@ describe('two clients who call their things alike', () => {
     const { length } = plan.questions;
     await pass(5 * HOUR);
     expect([plan.questions.length, picture()]).toEqual([length, now]);
+    // A separate question about pull requests goes out once. No match is an answer, too.
+    expect(plan.buildQuestions).toHaveLength(1);
+    await restart();
+    await pass(HOUR);
+    expect(plan.buildQuestions).toHaveLength(1);
   });
 
   it('come apart with the update where an earlier answer made one of them, and a plan is asked once more', async () => {

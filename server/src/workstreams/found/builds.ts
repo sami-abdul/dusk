@@ -8,9 +8,11 @@ import { DAY, isMe, mayHold, newPull, repositoryId, shownFrom, type Pull, type T
 import { Hands, handsOf, isSubagent, type Hand } from './hands.js';
 import { endsOf } from './lay.js';
 import type { FoundList, Listed } from './look.js';
+import type { BuildMatches, BuildNames } from './build-matches.js';
 import { modulesOf, moveKey } from './modules.js';
 import { progressOf, type Projects } from './progress.js';
 import type { Share } from './shares.js';
+import { teamName } from '../github.js';
 import { cut, isHeldUp, reviewersOf, type Now, type OpenAsk } from './standing.js';
 
 /*
@@ -30,6 +32,7 @@ const AGENTS_MAX = 12;
 export interface Scene {
   list: FoundList;
   projects?: Projects;
+  matches?: BuildMatches;
   moves?: ReadonlyMap<string, WorkBuildChange>;
   history?: Map<string, string>;
   remember?: (id: string, row: string) => void;
@@ -127,8 +130,64 @@ export class Builds {
     return known;
   }
 
+  requested(id: string) {
+    return this.hands.knownOf(id)?.asked;
+  }
+
   parts(row: Listed, builds: WorkBuild[]) {
-    return modulesOf(row, this.scene.projects?.get(row.one), this.scene.moves ?? new Map(), builds);
+    const tasks = this.scene.projects?.get(row.one) ?? row.share?.tasks ?? [];
+    const parts = modulesOf(row, this.scene.projects?.get(row.one), this.scene.moves ?? new Map(), builds);
+    // Apply guesses only after all progress and holds have been calculated.
+    const matches = builds.length && this.scene.matches?.forPanel(row.one.id, row.one.group);
+    if (matches) for (const build of parts.builds) {
+      const match = matches(build);
+      if (!match) continue;
+      if ('task' in match) {
+        const task = tasks.find(({ issue }) => issue.id === match.task);
+        if (!task) continue;
+        build.task = task.issue.issueKey;
+        build.taskId = task.issue.id;
+        build.module = parts.byTask.get(build.taskId) ?? null;
+      } else {
+        if (!parts.modules.some(({ id }) => id === match.module)) continue;
+        build.module = match.module;
+      }
+      build.taskBy = 'plan';
+    }
+    return parts;
+  }
+
+  /** Read names already held locally. Never fetch the history of a merged pull just for the plan. */
+  names(row: Listed, allowed: (place: string) => boolean): BuildNames | null {
+    const { list, projects, now } = this.scene;
+    const { group } = row.one;
+    const here = (place: string) => {
+      const setting = list.work.places.get(place)?.setting;
+      const home = list.homes.get(place);
+      return allowed(place) && (!setting || (list.ids.get(setting) ?? setting) === group)
+        && (!home || home === list.rest || home === group);
+    };
+    const tasks = (projects?.get(row.one) ?? row.share?.tasks ?? []).filter(({ place, issue, open }) =>
+      here(place) && (open || (issue.stateGroup === 'completed' && timeOf(issue.doneAt) >= now.now - LANDED_MS)));
+    if (!tasks.length) return null;
+    const { modules, byTask } = modulesOf(row, projects?.get(row.one), new Map(), []);
+    const ids = new Set(tasks.map(({ issue }) => byTask.get(issue.id)));
+    const live = this.of(row);
+    if (!live) return null;
+    const pulls = [...live.share.pulls, ...live.landed];
+    const builds = pulls.flatMap((pull) => {
+      if (!here(pull.place)) return [];
+      const build = this.moved(row, this.ofPull(group, pull));
+      if (build.taskBy) return [];
+      const agent = list.work.threads.get(build.agents[0]?.ref);
+      const thread = agent && !agent.group && agent.place && here(agent.place) && row.share?.threads.includes(agent) ? agent.title : '';
+      return [{ id: build.id, title: build.title, thread, open: build.stage !== 'landed' }];
+    });
+    return {
+      modules: modules.filter(({ id }) => ids.has(id)),
+      tasks: tasks.map(({ issue }) => ({ id: issue.id, title: issue.title, module: byTask.get(issue.id) ?? null })),
+      builds,
+    };
   }
 
   /** A choice replaces the inferred task and its hold before progress is counted. */
@@ -250,11 +309,11 @@ export class Builds {
     };
   }
 
-  private ofPull(group: string, { id, place, shown, tasks, review }: Pull, known = this.hands.knownOf(id)): WorkBuild {
+  private ofPull(group: string, { id, place, shown, tasks, linkedTasks, review }: Pull, known = this.hands.knownOf(id)): WorkBuild {
     const { hands, scene: { list: { work } } } = this;
     const own = hands.ownerOf(id);
     const { agents, isRunning, asks } = this.agentsOf(id, own, hands.matesOf(id));
-    const task = this.taskOf(group, [known?.title ?? shown.title, hands.branchOf(id)], own, place, [...tasks].flatMap((one) => work.tasks.get(one) ?? []));
+    const task = this.taskOf(group, [known?.title ?? shown.title, hands.branchOf(id)], own, place, [...linkedTasks ?? tasks].flatMap((one) => work.tasks.get(one) ?? []), Boolean(linkedTasks));
     const author = known?.author ? this.call(known.author) : null;
     const more = {
       ...(known?.decision === 'approved' || (!known?.decision && shown.pills.some(({ kind }) => kind === 'approved')) ? { approved: true } : {}),
@@ -286,7 +345,8 @@ export class Builds {
   }
 
   /** `you`, or somebody as the person speaks of them. */
-  private call({ login, name }: PullPerson): string {
+  private call({ login, name, kind }: PullPerson): string {
+    if (kind === 'team') return teamName(name);
     const { me, people } = this.scene.now;
     return [login, name].some((one) => one && isMe(one, me)) ? 'you' : people.call(name ?? login ?? 'a team');
   }
@@ -311,18 +371,21 @@ export class Builds {
   }
 
   /**
-   * The task that a build is about. What it says itself goes first, then what the tools say, since T3 links a task to a
-   * thread and the thread can have five pull requests. Then what its thread says, and the thread above that one.
+   * The task that a build is about. A unique tracker link identifies this pull. A key on the pull comes
+   * before evidence from its thread because one thread can have several pull requests.
    */
-  private taskOf(group: string, says: readonly [title: string, branch: string | null], own: Hand | null, place: string | null, attached: readonly Task[] = []): FoundOf | null {
+  private taskOf(group: string, says: readonly [title: string, branch: string | null], own: Hand | null, place: string | null, attached: readonly Task[] = [], hasLink = false): FoundOf | null {
     const { work } = this.scene.list;
     // A unique key or a tool link is evidence of a match, never permission to cross an isolated group.
     const allowed = (task: Task) => mayHold(work, group, task.place) && mayHold(work, work.places.get(place ?? '')?.setting, task.place);
     const first = (texts: readonly (string | null)[]) => texts.flatMap((text) => (text ? work.namedIn(text, place).filter(allowed).slice(0, 1) : []))[0];
     const linked = [...new Set((own?.thread.issues ?? []).flatMap(({ key }) => work.namedIn(key, place).filter(allowed)))];
+    const direct = attached.filter(allowed);
+    if (hasLink && direct.length === 1) return { task: direct[0], by: 'tool' };
     const said = first(says);
     if (said) return { task: said, by: linked.includes(said) ? 'tool' : 'name' };
-    for (const all of [attached.filter(allowed), linked]) if (all.length === 1) return { task: all[0], by: 'tool' };
+    if (direct.length === 1) return { task: direct[0], by: 'tool' };
+    if (linked.length === 1) return { task: linked[0], by: 'tool' };
     // The branch of a thread with several pull requests is that of one of them.
     const [, isNamed] = says;
     const named = first([own, this.hands.get(own?.over ?? null)].flatMap((hand) => (hand ? [hand.thread.title, isNamed ? null : hand.thread.branch] : [])));

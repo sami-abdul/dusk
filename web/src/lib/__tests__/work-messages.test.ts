@@ -36,5 +36,7 @@ it('keeps a sibling pull and its reviewer out of a build that has the same task'
   const [one] = forBuild([heading], { id: 'pull:214', taskId: 'nw-1' });
   expect(one.said.map(({ about }) => about)).toEqual(abouts.slice(0, 2));
   expect(one.matter.waits.map(({ on }) => on)).toEqual(['Mira']);
+  const [guess] = forBuild([heading], { id: 'pull:214', taskId: 'nw-1', taskBy: 'plan' });
+  expect(guess.said.map(({ about }) => about)).toEqual(['pull:214']);
   expect(forBuild([heading], { id: 'pull:999', taskId: null })).toEqual([]);
 });

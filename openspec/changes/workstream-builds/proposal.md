@@ -27,3 +27,5 @@ The list of workstreams gets the bar and nothing else. All the rest is in the pa
 - `server/src/workstreams/found/`: the answer. It fills in empty values until each part is there, so the page and setup look as before.
 - `web/src/components/workstreams/`: the bar in the list, and the builds, modules and messages in the panel.
 - A table for what T3 and GitHub said of each pull request, and one for the messages about a matter, which stay after it is settled.
+- The panel shows the tracker hierarchy even where there is no build. The sorting plan may suggest a link within that workstream. Only the person can confirm it.
+- Review waits use the request date and distinguish teams from individual reviewers.

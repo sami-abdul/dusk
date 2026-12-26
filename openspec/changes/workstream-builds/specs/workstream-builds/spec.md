@@ -52,14 +52,14 @@ Progress SHALL count the tasks of a tracker and nothing else, and never a cancel
 - **THEN** the workstream has no progress, and its builds stand as they are
 
 ### Requirement: Modules
-The module of a task SHALL be its topmost parent in the same workstream, else its milestone in Linear or its module in Plane, unless that is the workstream itself. In a workstream without a tracker, the modules SHALL be the person's own threads that lead at least two others. In one with a tracker, a build whose task nobody knows SHALL stand under "No task named" until the person moves it.
+The module of a task SHALL be its topmost parent in the same workstream, else its milestone in Linear or its module in Plane, unless that is the workstream itself. In a workstream without a tracker, the modules SHALL be the person's own threads that lead at least two others. In one with a tracker, a build whose task nobody knows SHALL stand under "No task named" unless the person places it or the sorting plan suggests a module or task.
 
 #### Scenario: A step of a step
 - **WHEN** the task NW-131 is a step of NW-120, which is a step of NW-100, and all three are in one workstream
 - **THEN** the module of NW-131 is NW-100, and its number counts NW-131 and not NW-120 or NW-100
 
 ### Requirement: The Task Of A Build
-The task of a build SHALL be the first of these: the one whose key stands in the title or the branch of the pull request; the one that T3 links to its thread, when that is the only one; the one whose key stands in the title or the branch of its thread; and the same of the thread above. T3 links a task to a thread and never to a pull request, so a link SHALL NOT win over what the pull request says itself. Only a key that the tracker knows SHALL count. Two accounts can use the same key, so a key SHALL count for the account that the build belongs to, and for none when nobody can tell which that is. What the person says SHALL win over all of these, SHALL hold at every later look, also when the task gets another key, and SHALL be taken back with Undo. A build SHALL say how its task is known: by the tool when T3 links it too, by its name, or by the person.
+A choice by the person SHALL take precedence, followed by a unique tracker link, a key on the pull request, thread evidence and finally a labelled suggestion from the sorting plan. A link to a thread with several builds applies only when it identifies the build. Only a key that the tracker knows SHALL count. Two accounts can use the same key, so a key SHALL count for the account that the build belongs to, and for none when nobody can tell which that is. What the person says SHALL win over all of these, SHALL hold at every later look, also when the task gets another key, and SHALL be taken back with Undo. A build SHALL say how its task is known: by the tool when T3 links it too, by its name, by the person or as a suggestion.
 
 #### Scenario: Two keys
 - **WHEN** a pull request is called "NW-131: Return policy" and its thread is called "NW-90 clean-up"
@@ -104,3 +104,24 @@ A title, a name or a message out of a tool SHALL be shown on one line, without m
 #### Scenario: A link that runs something
 - **WHEN** a tool gives `javascript:alert(1)` as the address of a review
 - **THEN** the review has no link
+
+### Requirement: Modules without builds
+The panel SHALL show open tasks under their modules even without builds, with completed work folded and no heading that merely repeats the entire project. The row SHALL give its name priority over wait labels.
+
+#### Scenario: No pull requests
+- **WHEN** a project has tasks in two modules and no builds
+- **THEN** both modules and their progress are available in the panel
+
+### Requirement: Suggested links
+The sorting plan SHALL see only eligible names from one visible group and workstream at a time. It SHALL receive at most twelve questions per rolling hour and sixty per day. The server SHALL remember answers including no match across restarts. Only a title change or new tasks for an open pull after a day can prompt another look. Suggestions SHALL affect neither counts, holds, messages nor outbound actions.
+
+#### Scenario: A correction
+- **WHEN** a person removes a suggested link
+- **THEN** the build stays unlinked until they change their choice
+
+### Requirement: Review requests
+Review waits SHALL use the time of the request wherever shown. A team SHALL be identified as a team and cannot receive a reminder.
+
+#### Scenario: A later commit
+- **WHEN** a commit follows a review request
+- **THEN** the date of the wait and of any draft stays the date of the request

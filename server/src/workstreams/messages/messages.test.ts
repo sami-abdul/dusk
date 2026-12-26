@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { at, clients, Talks, waitsOn } from '../../__tests__/made-up-talk.js';
-import { away, machine, NOW, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import { asked, away, known, machine, NOW, project, pull, pullSource, reviews, row, thread } from '../../__tests__/made-up-work.js';
 
 let talks: Talks;
 const open = async (...given: Parameters<typeof Talks.start>) => {
@@ -185,7 +185,9 @@ describe('what is proposed', () => {
   });
 
   it('is nothing from before it waited', async () => {
-    await open(work({ threads: [thread('shop', 'Acme: Returns', { id: 'returns', moved: 1, pulls: [['acme/shop', 214, 'Return policy page']] })] }));
+    await open(work({ threads: [thread('shop', 'Acme: Returns', { id: 'returns', moved: 0, pulls: [['acme/shop', 214, 'Return policy page']] })] }), {
+      pulls: pullSource([known('acme/shop', 214, 'Return policy page', { asked: [asked('Theo Nakamura', at(-24 * 60))] })]),
+    });
     talks.chat(THEO, [[THEO, SAYS, -2 * 24 * 60], [THEO, SAYS, -60]]);
     expect(talks.found.detail(talks.workstream('Returns')).waits).toMatchObject([{ on: 'Theo', since: at(-24 * 60) }]);
     expect((await talks.said('Returns')).length).toBe(1);

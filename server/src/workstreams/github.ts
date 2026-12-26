@@ -83,6 +83,7 @@ function aliases(user: Reviewer) {
 const GENERIC_OPERATOR = /^(me|you|operator)$/i;
 /** A team that the connected account may not name. */
 const SOME_TEAM = 'a team';
+export const teamName = (name?: string | null) => !name || name === SOME_TEAM ? SOME_TEAM : `the ${name} team`;
 
 export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullRequest {
   const pills: ReviewPill[] = [];
@@ -139,7 +140,7 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
     if (pr.waitsFor === 'review' || requested.some(isMe)) add('review_by_you', 'Review by you');
     // A team without a name is most likely the person's own.
     const others = requested.filter(r => !isMe(r) && !(pr.waitsFor === 'review' && r.teamName === SOME_TEAM))
-      .map(r => r.name?.trim() || r.teamName || r.login || r.slug);
+      .map(r => r.teamName || r.slug ? teamName(r.teamName || r.slug) : r.name?.trim() || r.login);
     if (others.length) add('blocked_on_reviewer', 'Code review blocked on ' + [...new Set(others)].join(', '));
     if (!requested.length && decision === 'REVIEW_REQUIRED') add('review_required', 'Review required');
     if (changes) add('changes_requested', 'Changes requested');

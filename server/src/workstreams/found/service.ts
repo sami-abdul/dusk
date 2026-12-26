@@ -12,6 +12,7 @@ import { personTimeZone, personToday } from '../../person-time.js';
 import type { Finished } from '../finished/finished.js';
 import type { SourceSnapshot } from '../service.js';
 import { projectsOf } from './progress.js';
+import { BuildMatches } from './build-matches.js';
 import { Builds, type Scene } from './builds.js';
 import { unasked } from './seen.js';
 import { brought, broughtThread, dismissed, restored, say, sayOf } from './changes.js';
@@ -562,6 +563,7 @@ export class FoundWorkstreams {
   /** How often T3 or GitHub said something new of a pull request. */
   private pullNews = 0;
   private readonly history: Map<string, string>;
+  private readonly matches?: BuildMatches;
   private moves?: Map<string, WorkBuildChange>;
 
   constructor(private readonly deps: FoundDependencies) {
@@ -577,6 +579,7 @@ export class FoundWorkstreams {
       // Finished work is kept with what the person did about it, and not with the row.
       shown: () => new Map(this.workstreams([]).map((row) => [row.id, row])), groups: () => this.groups().map(({ id }) => id),
     });
+    if (deps.sorter) this.matches = new BuildMatches(deps.store, deps.sorter, () => this.matchPanels(), () => this.tell(true), (err) => deps.warn?.(err));
     this.filer = new Filer(() => deps.config, deps.source.threadNow);
     this.file();
   }
@@ -592,9 +595,9 @@ export class FoundWorkstreams {
     return this.filer.filing;
   }
 
-  work(): { list: FoundList | null; kept: readonly KeptWorkstream[]; now: () => Now } {
+  work(): { list: FoundList | null; kept: readonly KeptWorkstream[]; reviews: number; now: () => Now } {
     const { list, kept } = this.finder.now;
-    return { list, kept, now: () => this.now() };
+    return { list, kept, reviews: this.pullNews, now: () => this.now() };
   }
 
   answer(): WorkstreamsAnswer {
@@ -1227,6 +1230,7 @@ export class FoundWorkstreams {
   stop(): void {
     this.isStopped = true;
     clearTimeout(this.midnight);
+    this.matches?.stop();
     this.finder.stop();
     this.deps.finished?.stop();
   }
@@ -1362,6 +1366,7 @@ export class FoundWorkstreams {
   }
 
   private tell(always = false): void {
+    this.matches?.noticed();
     this.deps.workChanged?.();
     if (!this.isStopped) this.asked = this.askedNow();
     const answer = this.answer();
@@ -1384,6 +1389,7 @@ export class FoundWorkstreams {
   private now(): Now {
     const { list } = this.finder.now;
     return {
+      requested: (id) => this.made?.builds.requested(id),
       me: list?.facts.me ?? { names: [], logins: [] }, people: list?.people ?? nobody, now: Date.now(), today: personToday(), zone: personTimeZone() ?? undefined,
       putOff: this.deps.source.tasksPutOff(),
     };
@@ -1445,6 +1451,34 @@ export class FoundWorkstreams {
     return this.inGroups(showRows(rows, list, asked, now, finished, this.builds(now, asked.open)));
   }
 
+  private matchPanels() {
+    const { list, rows } = this.finder.now;
+    const builds = this.builds();
+    if (!list || !builds) return [];
+    const version = this.pullNews;
+    const hidden = this.saved.hiddenGroups();
+    const shared = new Set<string>();
+    const owner = new Map<string, string>();
+    for (const { one } of rows) for (const { id } of one.places) {
+      if (owner.has(id) && owner.get(id) !== one.group) shared.add(id);
+      owner.set(id, one.group);
+    }
+    const byId = new Map(rows.map((row) => [row.one.id, row]));
+    return [...this.answer().workstreams].sort((a, b) => (b.movedAt ?? '').localeCompare(a.movedAt ?? '')).map(({ id, groupId: group }) => {
+      const row = byId.get(id);
+      let known: ReturnType<Builds['names']> | undefined;
+      return { id, group, names: () => {
+        if (!row || row.one.group !== group || this.finder.now.list !== list || version !== this.pullNews || hidden.has(group)) return null;
+        if (!isDeepStrictEqual(hidden, this.saved.hiddenGroups())) return null;
+        return known ??= builds.names(row, (place) => {
+          if (shared.has(place) || hidden.has(list.homes.get(place) ?? '')) return false;
+          const filed = this.filing().groupOfPlace({ kind: 'place', id: place });
+          return !filed || filed === group;
+        });
+      } };
+    });
+  }
+
   private builds(now = this.now(), asks = this.deps.source.asks()): Builds | null {
     const { list } = this.finder.now;
     if (!list) return null;
@@ -1453,7 +1487,7 @@ export class FoundWorkstreams {
     const projects = projectsOf(list, source.whole);
     const of = [list, lists, projects, this.pullNews, now.today, Math.floor(now.now / HOUR), JSON.stringify(asks)];
     if (!this.made || this.made.of.some((one, i) => one !== of[i])) this.made = { of, builds: new Builds({
-      list, projects, moves: this.moves ??= this.saved.moves(), machines: this.everywhere(lists), pulls: source.pulls, asks, now,
+      list, projects, matches: this.matches, moves: this.moves ??= this.saved.moves(), machines: this.everywhere(lists), pulls: source.pulls, asks, now,
       history: this.history, remember: (id, row) => this.saved.remember(id, row),
     }) };
     return this.made.builds;

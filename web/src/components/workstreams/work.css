@@ -199,6 +199,7 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
 .work-item-key { flex: none; min-width: 54px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; }
 .work-item-title { min-width: 0; overflow: hidden; color: var(--ink); font-size: 13px; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
 .work-item-state { flex: none; margin-left: auto; color: var(--ink-tertiary); font-size: 12px; white-space: nowrap; }
+[data-task-group] .work-item-state { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 .work-item-state[data-tone="late"] { color: var(--u-urgent-ink); }
 .work-item-state[data-tone="soon"] { color: var(--u-high-ink); }
 .work-item-face { position: relative; flex: none; width: 20px; height: 20px; }
@@ -405,7 +406,11 @@ span.work-agent { z-index: auto; }
 /* The sign says how most of them stand. What is done, and what waits for somebody, says it beside the name too */
 @container work-list (max-width: 999.9px) {
   .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  :is([data-standing="done"], [data-standing="waiting"]) > .work-row .work-word { flex: none; }
+  .work-who > div { flex: 0 0 auto; max-width: 100%; }
+  .work-word { min-width: 0; }
+  .work-on { max-width: 100%; }
+  .work-on-words { overflow: hidden; text-overflow: ellipsis; }
+  .work-faces { flex: none; }
   :is([data-standing="done"], [data-standing="waiting"]) > .work-row .work-standing-line:has(.work-on, .work-standing) { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 }
 
