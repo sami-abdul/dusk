@@ -16,6 +16,8 @@ export const UPDATE_LIMIT_MS = 3 * 60_000;
 /** Stands in front of the command, in place of the hint, where the page knows it. */
 export const START_WITH = 'To start it, run this in a terminal:';
 
+export const REMOVED = `If you removed ${BRAND.name}, close this page.`;
+
 export interface AwayWords {
   title: string;
   hint: string;
