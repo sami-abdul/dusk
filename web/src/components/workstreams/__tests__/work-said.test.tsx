@@ -25,3 +25,15 @@ it('asks both ways about a proposed link and leaves an unsafe address out', () =
   for (const word of ['Yes, about this', 'Not about this', 'Mentions tax']) expect(html).toContain(word);
   expect(html).not.toContain('javascript:');
 });
+
+it('shows a message naming two sibling pulls once in About, with both reminder targets', () => {
+  const abouts = ['pull:230', 'pull:231'];
+  const shared = {
+    matter: matter(about, 'Checkout', { abouts, waits: abouts.map((id) => wait('Theo', id, { ref: '#' + id.slice(5) })) }),
+    said: abouts.map((id) => message(id, id, 'Check both pulls', { why: 'Names #' + id.slice(5) })),
+  };
+  const html = renderToStaticMarkup(<Conversation heading={shared} log={log} label />);
+  expect(html.match(/Check both pulls/g)).toHaveLength(1);
+  expect(html.match(/data-work-remind=/g)).toHaveLength(2);
+  for (const ref of ['#230', '#231']) expect(html).toContain(ref);
+});

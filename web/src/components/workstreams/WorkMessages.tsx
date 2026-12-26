@@ -94,8 +94,22 @@ function Message({ message, log }: { message: WorkMessage; log: Log }) {
   );
 }
 
+// About collects sibling pulls under one task. Show a message naming several of them once.
+// Each proposed link still needs its own answer.
+function historyOf(messages: WorkMessage[]) {
+  const seen = new Set<string>();
+  return messages.filter(({ link, conversation, channel, person, direction, at, text }) => {
+    if (link !== 'certain') return true;
+    const key = JSON.stringify([conversation, channel, person, direction, at, text]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function Conversation({ log, heading, label }: { log: Log; heading: Heading; label?: boolean }) {
-  const { matter, said } = heading;
+  const { matter } = heading;
+  const said = label ? historyOf(heading.said) : heading.said;
   const [all, setAll] = useState(false);
   const href = safeHttpUrl(matter.url);
   const name = [matter.ref, matter.title].filter(Boolean).join(' · ');
@@ -105,8 +119,8 @@ export function Conversation({ log, heading, label }: { log: Log; heading: Headi
       {!all && said.length > 3 && <button type="button" className="py-1 text-[var(--ink-muted)] hover:underline" onClick={() => setAll(true)}>Show {said.length - 3} earlier</button>}
       <ul>{(all ? said : said.slice(-3)).map((message) => <Message key={message.id} log={log} message={message} />)}</ul>
       {matter.waits.map((wait) => (
-        <div key={wait.on} className="flex flex-wrap items-center justify-between gap-1 text-[var(--ink-secondary)]">
-          <span>{waitsOnWords(wait, log.nowMs)}</span>
+        <div key={`${wait.about}:${wait.on}`} className="flex flex-wrap items-center justify-between gap-1 text-[var(--ink-secondary)]">
+          <span>{label && matter.waits.length > 1 && wait.ref && `${wait.ref} · `}{waitsOnWords(wait, log.nowMs)}</span>
           <RemindButton workstream={log.workstream} wait={wait} onOpen={log.onOpen} />
         </div>
       ))}

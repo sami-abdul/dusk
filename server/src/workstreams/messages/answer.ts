@@ -28,7 +28,7 @@ export function answerOf(workstream: string, entries: Iterable<Entry>, matters: 
   });
   // The channel brings most messages that were sent as a draft by itself.
   const brought = new Set(its.flatMap(({ draft, message }) => (draft && message !== `draft:${draft}` ? [`draft:${draft}`] : [])));
-  const messages = withoutCopies(its.filter((entry) => !brought.has(entry.message)), (entry) => over(matters.get(entry.about)!).about).filter(({ said }) => said !== 'not_about_it');
+  const messages = withoutCopies(its.filter((entry) => !brought.has(entry.message))).filter(({ said }) => said !== 'not_about_it');
 
   const heads = new Map<string, { matter: Matter; abouts: Set<string>; waits: Map<string, Waiting> }>();
   const headOf = (part: Matter) => {
@@ -41,7 +41,8 @@ export function answerOf(workstream: string, entries: Iterable<Entry>, matters: 
   const waits = matters.waits.filter(({ matter }) => matters.visibleIn(matter, workstream, hidden)).sort((a, b) => timeOf(a.since) - timeOf(b.since));
   for (const waiting of waits) {
     const its = headOf(waiting.matter).waits;
-    if (!its.has(waiting.called)) its.set(waiting.called, waiting);
+    const key = JSON.stringify([waiting.matter.about, waiting.on]);
+    if (!its.has(key)) its.set(key, waiting);
   }
   return {
     messages: messages.map((entry): WorkMessage => ({
@@ -58,11 +59,11 @@ export function answerOf(workstream: string, entries: Iterable<Entry>, matters: 
 const aboutOf = (about: string) => (about.startsWith(WHOLE) ? 'workstream' : about);
 
 /** Each message once, the newest first. What the person said of one copy holds for both. */
-function withoutCopies(entries: readonly Entry[], headOf: (entry: Entry) => string): Entry[] {
+function withoutCopies(entries: readonly Entry[]): Entry[] {
   const once: Entry[] = [];
   const last = new Map<string, number>();
   for (const entry of entries.toSorted(newestFirst)) {
-    const key = JSON.stringify([headOf(entry), entry.out, entry.who, entry.text]);
+    const key = JSON.stringify([entry.about, entry.out, entry.who, entry.text]);
     const at = last.get(key);
     if (at === undefined || timeOf(once[at].at) - timeOf(entry.at) >= SAME_MOMENT_MS) last.set(key, once.push(entry) - 1);
     else if (entry.said && !once[at].said) once[at] = entry;

@@ -46,6 +46,39 @@ describe('a reminder', () => {
     expect(write(PULL, 'Theo')).toMatchObject({ channel: 'Other', state: 'pending_review' });
   });
 
+  it('preserves edits over a restart but never reuses a reminder for a new assignee with the same first name', async () => {
+    talks.chat('Omar Haddad', [['You', 'Thanks!', 1]], { group: 'Northwind' });
+    const remind = () => write('task:NW-131', 'Omar', 'Invoices');
+    const first = remind();
+    expect(first.contact).toBe('Omar Haddad');
+    talks.store.db.prepare("UPDATE comms_items SET full_text = 'Edited reminder' WHERE id = ?").run(first.id);
+    talks.stop();
+    talks.open();
+    await talks.look();
+    expect(remind()).toMatchObject({ id: first.id, fullText: 'Edited reminder' });
+    const life = clients();
+    life.board[1].issues[0].assigneeName = 'Omar Smith';
+    await talks.look(life);
+    const next = remind();
+    expect(next.id).not.toBe(first.id);
+    expect(next).toMatchObject({ contact: 'Omar Smith', state: 'pending_review' });
+    expect(talks.store.getCommsById(first.id)?.fullText).toBe('Edited reminder');
+  });
+
+  it.each(['hidden', 'apart'])('leaves an open draft alone when its group is now %s', (rule) => {
+    talks.chat('Omar Haddad', [['You', 'Thanks!', 1]], { group: 'Acme' });
+    const remind = () => write('task:NW-131', 'Omar', 'Invoices');
+    const first = remind();
+    const group = talks.group('Acme');
+    expect(first.groupId).toBe(group);
+    if (rule === 'hidden') talks.hidden.add(group);
+    else Object.assign(talks.found.work().list!.work, { apart: new Set([group]) });
+    const next = remind();
+    expect(next.id).not.toBe(first.id);
+    expect(next).toMatchObject({ groupId: talks.group('Northwind'), channel: 'Other', state: 'pending_review' });
+    expect(remind().id).toBe(next.id);
+  });
+
   it('is written once, until it is sent or put away', () => {
     const first = write(PULL, 'Theo');
     expect(write(PULL, 'Theo').id).toBe(first.id);

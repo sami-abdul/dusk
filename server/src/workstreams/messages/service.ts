@@ -132,22 +132,30 @@ export class WorkMessages {
   remind(workstream: string, { about, to }: WorkReminderMake): WorkReminderMade {
     const { store, found, people, hiddenGroups, workspaceOf } = this.deps;
     const matters = this.matters();
+    const hidden = hiddenGroups();
     const matter = matters.get(about);
-    if (!matter || !matters.visibleIn(matter, workstream, hiddenGroups())) throw new NotListedError('That task or pull request is no longer in this workstream. Reload to see where it went.');
+    if (!matter || !matters.visibleIn(matter, workstream, hidden)) throw new NotListedError('That task or pull request is no longer in this workstream. Reload to see where it went.');
     // A pull request can wait on whoever has its task.
-    const its = matters.waits.filter((one) => one.called === to && matters.visibleIn(one.matter, workstream, hiddenGroups()));
+    const its = matters.waits.filter((one) => one.called === to && matters.visibleIn(one.matter, workstream, hidden));
     const waiting = its.find((one) => one.matter.about === about) ?? its.find((one) => matters.belongTogether(about, one.matter.about));
     if (!waiting) throw new RefusedError(`This does not wait on ${to} any more.`);
-    const open = [...this.log.reminders].find(([id, one]) => one.about === about && one.person === to && store.getCommsById(id)?.state === 'pending_review');
-    if (open) return { conversation: open[0] };
-    const chats = new Contacts(found.work().list!, matters, people, hiddenGroups()).chatsWith(waiting.on, matter.group);
+    // The label on the button can stay the same when the assignee changes.
+    for (const [id, one] of this.log.reminders) {
+      if (one.about !== about || one.person !== waiting.on) continue;
+      const draft = store.getCommsById(id);
+      if (draft?.state !== 'pending_review' || draft.direction !== 'outbound_draft') continue;
+      const group = draft.groupId ?? null;
+      if (group && hidden.has(group)) continue;
+      if (matters.mayCross(group, matter.group) && matters.mayCross(group, waiting.matter.group)) return { conversation: id };
+    }
+    const chats = new Contacts(found.work().list!, matters, people, hidden).chatsWith(waiting.on, matter.group);
     const [chat] = chats.filter(({ yoursAt }) => yoursAt).sort((a, b) => timeOf(b.yoursAt) - timeOf(a.yoursAt) || b.lastContact - a.lastContact);
     const draft = reminderFor(waiting, chat ? store.getCommsById(chat.row.itemId) : null, workspaceOf(matter.group));
     store.transaction(() => {
       store.upsertCommsItem(draft);
       const group = chat?.groupId ?? matter.group;
       if (group) store.db.prepare('UPDATE comms_items SET group_id = ? WHERE id = ?').run(group, draft.id);
-      this.log.remind(draft.id, { about, person: to });
+      this.log.remind(draft.id, { about, person: waiting.on });
     });
     this.deps.wrote();
     return { conversation: draft.id };
