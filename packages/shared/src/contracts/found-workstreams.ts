@@ -430,7 +430,7 @@ export interface WorkBuildsAnswer {
 }
 
 /**
- * `PATCH /api/workstreams/builds/:id`: the `id` of the task or the module it belongs to, or none. It holds at every later
+ * `PATCH /api/workstreams/builds/:id?workstream=<id>`: the `id` of the task or the module it belongs to, or none. It holds at every later
  * look, until `asFound` leaves it to Dusk again.
  */
 export type WorkBuildChange = { task: string | null } | { module: string | null } | { asFound: true };

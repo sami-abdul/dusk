@@ -6,7 +6,7 @@ import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
 import type {
   DismissedWorkstream, FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkGroupDetail,
-  WorkBuildsAnswer, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
+  WorkBuildChange, WorkBuildsAnswer, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
 import { personTimeZone, personToday } from '../../person-time.js';
 import type { Finished } from '../finished/finished.js';
@@ -20,6 +20,7 @@ import { Finder, type Stand } from './finder.js';
 import { claimsHiddenWork } from './hidden.js';
 import { joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
 import { endsOf, type Laid } from './lay.js';
+import { moveKey } from './modules.js';
 import { plainKey } from './names.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
@@ -514,6 +515,7 @@ interface Change {
   wrote?: boolean;
   /** The finished work that looks good to them. */
   seen?: string;
+  movedBuild?: { id: string; was?: WorkBuildChange };
 }
 
 /** The last change of the person's, with how all stood before it. */
@@ -529,6 +531,7 @@ interface Last {
   /** The workstream that it made, or the finished work that looked good. */
   made?: string;
   seen?: string;
+  movedBuild?: { id: string; was?: WorkBuildChange };
 }
 
 /** A group without what needs the person there. */
@@ -557,6 +560,7 @@ export class FoundWorkstreams {
   /** How often T3 or GitHub said something new of a pull request. */
   private pullNews = 0;
   private readonly history: Map<string, string>;
+  private moves?: Map<string, WorkBuildChange>;
 
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
@@ -608,12 +612,44 @@ export class FoundWorkstreams {
     const listed = this.finder.now.rows.find(({ one }) => one.id === id)!;
     const finished = this.deps.finished?.detail(refsOf(listed)) ?? { finished: [], finishedBefore: [] };
     const builds = this.builds();
-    return { ...row, ...finished, ...detailOf(builds?.of(listed)?.share ?? listed.share, this.now()), modules: [], ...(builds?.page(listed) ?? { builds: [], older: null }) };
+    const detail = detailOf(builds?.of(listed)?.share ?? listed.share, this.now());
+    const page = builds?.page(listed);
+    const parts = builds?.parts(listed, page?.builds ?? []);
+    for (const task of detail.tasks) task.module = parts?.byTask.get(task.id) ?? null;
+    return { ...row, ...finished, ...detail, modules: parts?.modules ?? [], builds: parts?.builds ?? [], older: page?.older ?? null };
   }
 
   landed(id: string, before: string): WorkBuildsAnswer {
     this.require(id);
-    return this.builds()?.page(this.finder.now.rows.find(({ one }) => one.id === id)!, before) ?? { builds: [], older: null };
+    const row = this.finder.now.rows.find(({ one }) => one.id === id)!;
+    const builds = this.builds();
+    if (!builds) return { builds: [], older: null };
+    const page = builds.page(row, before);
+    return { ...page, builds: builds.parts(row, page.builds).builds };
+  }
+
+  moveBuild(id: string, change: WorkBuildChange, workstream?: string): WorkstreamsChanged {
+    return this.apply(['moveBuild', workstream, id, change], () => {
+      const builds = this.builds();
+      const visible = new Set(this.workstreams().map((one) => one.id));
+      const [row, other] = this.finder.now.rows.filter((row) => {
+        if ((workstream && row.one.id !== workstream) || !visible.has(row.one.id)) return false;
+        const here = builds?.of(row);
+        return here?.open.some((one) => one.id === id) || here?.landed.some((one) => one.id === id);
+      });
+      if (other) throw new RefusedError('Pick the workstream to move this build in.', 400);
+      if (!row || !builds) throw new NotListedError('This build is no longer in the list.');
+      if ('task' in change && change.task && !row.share?.tasks.some(({ issue }) => issue.id === change.task))
+        throw new RefusedError('Pick a task in this workstream.', 400);
+      if ('module' in change && change.module && !builds.parts(row, []).modules.some((one) => one.id === change.module))
+        throw new RefusedError('Pick a module in this workstream.', 400);
+      const key = moveKey(row.one.id, id);
+      const was = this.saved.moves().get(key);
+      this.saved.putMove(key, change);
+      this.moves = undefined;
+      this.made = null;
+      return { movedBuild: { id: key, was } };
+    });
   }
 
   /** The threads of the workstreams that one of these tasks is in, as `machine:thread`. One that works on two of them is there twice. */
@@ -1105,6 +1141,11 @@ export class FoundWorkstreams {
     const beforeUndo = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
     this.wholly(() => {
       this.saved.putBack(last.groups, last.hidden);
+      if (last.movedBuild) {
+        this.saved.putMove(last.movedBuild.id, last.movedBuild.was);
+        this.moves = undefined;
+        this.made = null;
+      }
       if (last.seen) this.deps.finished?.unsee(last.seen);
       this.finder.back(last.stand, [...last.stand.kept, ...this.finder.now.kept.filter(({ id }) => !known.has(id) && id !== last.made)]);
       const afterUndo = { kept: this.finder.now.kept, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
@@ -1189,7 +1230,7 @@ export class FoundWorkstreams {
     // The answer got lost on its way, so the page sent the same once more.
     if (this.last?.call === call && this.last.said === was) return { ...this.answer(), ...this.last.answer };
     const before = { stand: this.finder.now, groups: this.saved.groups(), hidden: this.saved.hiddenGroups() };
-    const { made, madeGroup, wrote, seen, said } = this.wholly(() => {
+    const { made, madeGroup, wrote, seen, movedBuild, said } = this.wholly(() => {
       const { kept = before.stand.kept, ...more } = change();
       this.finder.change(kept);
       const nextSaid = this.said();
@@ -1222,7 +1263,7 @@ export class FoundWorkstreams {
     const flipped = [...new Set([...before.hidden, ...hidden])].filter((one) => before.hidden.has(one) !== hidden.has(one));
     const id = made ?? madeGroup;
     const answer = { ...(id ? { made: id } : {}), undo: randomUUID() };
-    this.last = { call, said, answer, ...before, hidden: new Map(flipped.map((one) => [one, before.hidden.has(one)])), made, seen };
+    this.last = { call, said, answer, ...before, hidden: new Map(flipped.map((one) => [one, before.hidden.has(one)])), made, seen, movedBuild };
     this.follow(before.hidden);
     if (wrote) this.finder.wrote();
     return { ...this.changed(), ...answer };
@@ -1239,7 +1280,7 @@ export class FoundWorkstreams {
   private said(): string {
     const kept = this.finder.now.kept.flatMap(({ id, given }) => (given ? [[id, given] as const] : [])).sort(([a], [b]) => a.localeCompare(b));
     const groups = this.saved.groups().flatMap(({ id, givenName, context }) => (givenName ?? context) !== null ? [[id, givenName, context]] : []);
-    return JSON.stringify([kept, groups, [...this.saved.hiddenGroups()].sort(), this.deps.finished?.seen()]);
+    return JSON.stringify([kept, groups, [...this.saved.moves()], [...this.saved.hiddenGroups()].sort(), this.deps.finished?.seen()]);
   }
 
   /** Does all of a change or nothing of it. What could not be written down is not on the screen either. */
@@ -1249,6 +1290,8 @@ export class FoundWorkstreams {
       return this.deps.store.transaction(change);
     } catch (err) {
       this.finder.now = now;
+      this.moves = undefined;
+      this.made = null;
       throw err;
     }
   }
@@ -1402,7 +1445,7 @@ export class FoundWorkstreams {
     const projects = projectsOf(list, source.whole);
     const of = [list, lists, projects, this.pullNews, now.today, Math.floor(now.now / HOUR), JSON.stringify(asks)];
     if (!this.made || this.made.of.some((one, i) => one !== of[i])) this.made = { of, builds: new Builds({
-      list, projects, machines: this.everywhere(lists), pulls: source.pulls, asks, now,
+      list, projects, moves: this.moves ??= this.saved.moves(), machines: this.everywhere(lists), pulls: source.pulls, asks, now,
       history: this.history, remember: (id, row) => this.saved.remember(id, row),
     }) };
     return this.made.builds;

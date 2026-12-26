@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ContextStore } from '../../contexts/store.js';
 import type { Store } from '../../db.js';
-import type { WorkGroup, WorkstreamsFinding } from '../../types.js';
+import type { WorkBuildChange, WorkGroup, WorkstreamsFinding } from '../../types.js';
 import type { KeptWorkstream } from './kept.js';
 import type { LastList } from './last.js';
 import type { WhyNot } from './plan.js';
@@ -59,6 +59,7 @@ export class FoundStore {
   constructor(private readonly store: Store) {
     this.flags = new ContextStore(store);
     store.db.exec(`
+      CREATE TABLE IF NOT EXISTS work_build_moves (id TEXT PRIMARY KEY, choice TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS work_landed (id TEXT PRIMARY KEY, workstream TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS work_groups (
         id TEXT PRIMARY KEY,
@@ -96,6 +97,16 @@ export class FoundStore {
     for (const added of ['context', 'found_key']) {
       if (!columns.some(({ name }) => name === added)) store.db.exec(`ALTER TABLE work_groups ADD COLUMN ${added} TEXT`);
     }
+  }
+
+  moves(): Map<string, WorkBuildChange> {
+    const rows = this.store.db.prepare('SELECT id, choice FROM work_build_moves ORDER BY id').all() as { id: string; choice: string }[];
+    return new Map(rows.map(({ id, choice }) => [id, JSON.parse(choice)]));
+  }
+
+  putMove(id: string, choice?: WorkBuildChange): void {
+    if (!choice || 'asFound' in choice) this.store.db.prepare('DELETE FROM work_build_moves WHERE id=?').run(id);
+    else this.store.db.prepare('INSERT OR REPLACE INTO work_build_moves VALUES (?, ?)').run(id, JSON.stringify(choice));
   }
 
   /** Only membership lives here. The pull cache owns the facts and forgets them with their source. */

@@ -16,6 +16,7 @@ import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { lastMoveAt } from '@/lib/card-moves';
 import { linkedCard, waitsAs } from '@/lib/card-request';
 import { finishedCardId } from '@/lib/finished-card';
+import { moveBuild } from '@/lib/found-workstreams-api';
 import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
 import { useArrived } from '@/lib/outgoing';
 import { closeChat, openChat, showsNow, useMaintenanceChat } from '@/lib/maintenance-chat';
@@ -940,6 +941,11 @@ export function WorkstreamsPage({
   ) : panelRow && (
     <WorkPanel
       key={`work:${panelRow.id}`}
+      onMoveBuild={(id, to) => void changes.make({
+        send: () => moveBuild(panelRow.id, id, to),
+        said: { title: 'asFound' in to ? `Using the link ${BRAND.name} found` : 'Build moved' },
+        refused: 'Could not move this build',
+      })}
       row={panelRow}
       title={!phone && title}
       context={contextFor({ kind: 'work', id: panelRow.id }, panelRow, panelRow.about)}

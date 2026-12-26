@@ -25,13 +25,13 @@
 ## 5. The page
 
 - [x] 5.1 The bar in the list, and the builds in the panel, on a phone too
-- [ ] 5.2 The modules, open down to a thread
+- [x] 5.2 The modules, open down to a thread
 - [x] 5.3 A merge shows the progress and the stages of both workstreams before the server has answered
 
 ## 6. Modules
 
-- [ ] 6.1 The module of each task and build, and "No task named" for the rest
-- [ ] 6.2 Moving a build to a task or a module by hand, with Undo
+- [x] 6.1 The module of each task and build, and "No task named" for the rest
+- [x] 6.2 Moving a build to a task or a module by hand, with Undo
 
 ## 7. What was said about a matter
 

@@ -1254,3 +1254,104 @@ it('keeps older merges when the thread leaves T3, only while the source still kn
   again.pullsMoved();
   expect(again.landed(id, before).builds).toEqual([]);
 });
+
+describe('modules in the panel', () => {
+  it.each(['linear:linearProjects', 'plane:planeProjects'] as const)('groups nested steps, keeps the numbers and respects a move in %s', async (at) => {
+    const board = row(at, 'Lantern', null, [
+      ['NW-1', 'Lights'], ['NW-2', 'Glass'], ['NW-3', 'Lamp', { pulls: [pull('northwind/shop', 77, 'NW-3 change lamp', true)] }],
+      ['NW-4', 'Switch', { state: 'completed' }], ['NW-5', 'Wire', { called: 'Blocked', by: 'Riley' }], ['NW-6', 'Box'],
+    ]);
+    const [root, glass, lamp, done, wire, box] = board.issues;
+    glass.parent = root.id;
+    lamp.parent = done.parent = glass.id;
+    lamp.milestone = wire.milestone = { id: 'release', name: 'First release' };
+    box.parent = 'outside';
+    box.milestone = { id: 'whole', name: 'Lantern' };
+    const from = source({ board: [board] }, { whole: () => new Map([[`${at}:lantern`, board.issues]]) });
+    const found = start(from);
+    const { workstreams: [one] } = await look(found);
+    const panel = () => foundWorkstreamDetailSchema.parse(found.detail(one.id));
+    const module = (at.startsWith('linear') ? 'milestone' : 'module') + ':release';
+    const { builds: [build], modules, tasks, progress } = panel();
+    expect(progress).toMatchObject({ all: 4, done: 1, review: 1 });
+    expect(modules).toHaveLength(2);
+    expect(modules).toContainEqual(expect.objectContaining({ id: 'task:NW-1', progress: { all: 2, review: 1, moving: 0, done: 1 } }));
+    expect(tasks.find(({ id }) => id === lamp.id)?.module).toBe('task:NW-1');
+    expect(tasks.find(({ id }) => id === box.id)?.module).toBeNull();
+    expect(build).toMatchObject({ taskId: lamp.id, module: 'task:NW-1' });
+    expect(() => found.moveBuild(build.id, { task: 'outside' })).toThrow(/task/);
+    expect(() => found.moveBuild(build.id, { module: 'outside' })).toThrow(/module/);
+    const moved = found.moveBuild(build.id, { task: wire.id });
+    expect(moved.undo).toBeTruthy();
+    expect(panel().builds[0]).toMatchObject({ taskBy: 'person', task: 'NW-5', module });
+    expect(panel().builds[0].holds.some(({ kind }) => kind === 'task')).toBe(true);
+    expect(panel().modules.find(({ id }) => id === module)?.progress?.review).toBe(1);
+    found.undo(moved.undo!);
+    expect(panel().builds[0]).toEqual(build);
+    const byModule = found.moveBuild(build.id, { module });
+    expect(panel().builds[0]).toMatchObject({ taskBy: 'person', taskId: null, module });
+    expect(found.moveBuild(build.id, { module }).undo).toBe(byModule.undo);
+    found.stop();
+    const again = start(from);
+    await look(again);
+    expect(again.detail(one.id).builds[0]).toMatchObject({ taskId: null, module });
+    again.moveBuild(build.id, { asFound: true });
+    expect(again.detail(one.id).builds[0]).toMatchObject({ taskId: lamp.id, module: 'task:NW-1' });
+  });
+
+  it('uses the lead thread of two workers without a tracker', async () => {
+    const machines = [machine('Studio', [project('s', 'shop', 'northwind/shop')], [
+      thread('s', 'Northwind: Invoices', { id: 'lead', made: 30 }),
+      ...['Tax', 'Price'].map((title) => thread('s', title, { from: 'Studio:lead', by: 'agent', running: true })),
+    ])];
+    const found = start(source({ machines }));
+    const { workstreams: [one] } = await look(found);
+    const { modules, builds } = found.detail(one.id);
+    expect(modules).toMatchObject([{ kind: 'thread', progress: null, stages: { running: 2 } }]);
+    expect(builds.map(({ module }) => module)).toEqual(['thread:Studio:lead', 'thread:Studio:lead']);
+  });
+});
+
+it('keeps independent choices in two panels that share a pull, also after restart and on earlier pages', async () => {
+  const repo = 'northwind/shop';
+  const shared = pull(repo, 77, 'Shop update', true);
+  const board = ['Billing', 'Reports'].map((name, i) => {
+    const project = row('linear:linearProjects', name, 'Northwind', [
+      [`NW-${2 * i + 1}`, 'Check', { pulls: [shared] }], [`NW-${2 * i + 2}`, 'Finish'],
+    ]);
+    project.issues[1].milestone = { id: name, name: 'Release' };
+    return project;
+  });
+  const pulls = new Map<string, ReturnType<typeof known>>();
+  const from = source({ board }, { pulls: { known: () => pulls } });
+  const found = start(from);
+  await look(found);
+  const [billing, reports] = ['Billing', 'Reports'].map((name) => called(found, name).id);
+  const { id } = found.detail(reports).builds[0];
+  expect(found.detail(billing).builds[0].id).toBe(id);
+  found.moveBuild(id, { task: 'NW-4' }, reports);
+  expect(found.detail(reports).builds[0]).toMatchObject({ task: 'NW-4', taskBy: 'person' });
+  expect(found.detail(billing).builds[0].taskBy).not.toBe('person');
+  expect(() => found.moveBuild(id, { task: 'NW-4' }, billing)).toThrow(/task/);
+  expect(() => found.moveBuild(id, { module: 'milestone:Billing' }, reports)).toThrow(/module/);
+  expect(() => found.moveBuild(id, { module: null })).toThrow(/workstream/);
+  found.moveBuild(id, { module: 'milestone:Billing' }, billing);
+  const unlink = found.moveBuild(id, { task: null }, reports);
+  expect(found.detail(reports).builds[0].task).toBeNull();
+  expect(found.detail(billing).builds[0].module).toBe('milestone:Billing');
+  found.undo(unlink.undo!);
+  expect(found.detail(reports).builds[0].task).toBe('NW-4');
+  found.stop();
+  const again = start(from);
+  await look(again);
+  expect(again.detail(reports).builds[0].task).toBe('NW-4');
+  expect(again.detail(billing).builds[0].module).toBe('milestone:Billing');
+  pulls.set(id, known(repo, 77, 'Shop update', { state: 'merged', mergedAt: new Date(Date.now() - 50 * 86_400_000).toISOString() }));
+  again.pullsMoved();
+  const earlier = (row: string) => again.landed(row, again.detail(row).older!.before).builds[0];
+  expect(earlier(reports).task).toBe('NW-4');
+  expect(earlier(billing).module).toBe('milestone:Billing');
+  again.moveBuild(id, { asFound: true }, billing);
+  expect(earlier(billing).taskBy).not.toBe('person');
+  expect(earlier(reports).task).toBe('NW-4');
+});

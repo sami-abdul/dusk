@@ -1,5 +1,5 @@
 import { capital, sinceWords, whenWords } from './comms-words';
-import type { FoundWorkstream, WorkAgent, WorkBuild, WorkHold, WorkProgress, WorkReview } from './types';
+import type { FoundWorkstream, FoundWorkstreamDetail, WorkAgent, WorkBuild, WorkHold, WorkProgress, WorkReview } from './types';
 import { openIn } from './workstreams-list';
 import { counted, namesInShort, TOOL_NAMES } from './workstreams-words';
 
@@ -135,3 +135,30 @@ export const modelWords = ({ model, machine }: WorkAgent) => `${model ? `${model
 /** The same, and since when: "Opus 5.6 on Studio Mac, at work since 18:05". */
 export const agentWords = (agent: WorkAgent, nowMs: number) =>
   [modelWords(agent), agent.running ? `at work ${sinceWords(agent.ranAt, nowMs)}`.trim() : agent.ranAt && `last at work ${whenWords(agent.ranAt, nowMs)}`].filter(Boolean).join(', ');
+
+// ---- Modules ----
+
+export interface ModuleLine {
+  id: string;
+  name: string;
+  progress: WorkProgress | null;
+  builds: WorkBuild[];
+}
+
+/** The modules with what is built in each, and what is in none of them, the one with something to do first. What names no task at all stands at the end. */
+export function modulesOf({ modules, builds, progress, places }: Pick<FoundWorkstreamDetail, 'modules' | 'builds' | 'progress' | 'places'>): ModuleLine[] {
+  if (!modules.length && !(builds.some(({ taskId }) => !taskId) && places?.some(({ kind }) => kind === 'linear' || kind === 'plane'))) return [];
+  const known = new Set<string | null>(modules.map(({ id }) => id));
+  const loose = buildsInOrder(builds.filter(({ module }) => !known.has(module)));
+  /** What is left of the bar of the whole, so that the bars of the parts add up to it. */
+  const rest = progress && modules.reduce<WorkProgress>((left, { progress: far }) => ({
+    all: left.all - (far?.all ?? 0), done: left.done - (far?.done ?? 0), review: left.review - (far?.review ?? 0), moving: left.moving - (far?.moving ?? 0),
+  }), progress);
+  const lines: ModuleLine[] = [
+    ...modules.map(({ id, name, progress: far }) => ({ id, name, progress: far, builds: buildsInOrder(builds.filter(({ module }) => module === id)) })),
+    { id: 'other-tasks', name: 'Other tasks', progress: rest, builds: loose.filter(({ taskId }) => taskId !== null) },
+  ].filter(({ builds: own }) => own.length > 0);
+  lines.sort((one, other) => BUILD_TURNS.indexOf(turnOf(one.builds[0])) - BUILD_TURNS.indexOf(turnOf(other.builds[0])));
+  const unnamed = loose.filter(({ taskId }) => taskId === null);
+  return unnamed.length > 0 ? [...lines, { id: 'no-task', name: 'No task named', progress: null, builds: unnamed }] : lines;
+}

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NO_BUILDS } from '@dusk/shared';
 import {
-  NOW, agent, ago, answer, build, detailOf, fromApp, group, hold, need, piece, pill, place, pull, question, review, row, stands, task, waitsOn,
+  NOW, agent, ago, answer, build, detailOf, fromApp, group, hold, module, need, piece, pill, place, pull, question, review, row, stands, task, waitsOn,
 } from '@/lib/__tests__/work-builders';
 import { T3State } from '@/lib/open-in-t3';
 import type { FoundWorkstream, FoundWorkstreamDetail, T3Health, WorkstreamsAnswer } from '@/lib/types';
@@ -441,6 +441,15 @@ describe('the panel', () => {
       expect(html).toMatch(/Gift cards.*\|Merged in the last 30 days\|2\|Sums\|#205\|Merged on Monday\.\|Approved by Theo on Monday\|Taxes\|#203\|Merged on Monday\|Show 14 merged earlier\|/);
       expect(text(show({ builds: [sums] }))).toContain('|No pull request is open.|Merged in the last 30 days|1|Sums|');
       expect(text(show({ builds: [cards] }))).not.toMatch(/Merged|earlier/);
+    });
+
+    it('stand under the parts of the workstream, one folded where nothing in it is open', () => {
+      const progress = { all: 9, done: 5, review: 1, moving: 0 };
+      const of = { ...busy, progress };
+      const html = show({ builds: [{ ...cards, module: 'pay' }, { ...sums, module: 'mail' }, tools], modules: [module('mail', 4, 4), module('pay', 5, 1)], progress }, { row: of });
+      expect([...html.matchAll(/data-work-module="([\w-]+)"( data-work-open="")?/g)].map(([, id, unfolded]) => [id, Boolean(unfolded)])).toEqual([['pay', true], ['mail', false], ['no-task', true]]);
+      expect(text(html)).toMatch(/\|pay\|1 of 5\|done\|Th\|Gift cards\|.*\|mail\|4 of 4\|done\|No task named\|1 open\|Newer library\|/);
+      expect(text(html)).not.toContain('|Sums|');
     });
 
     it('have as many bones as there will be lines, up to a screen of them', () => {

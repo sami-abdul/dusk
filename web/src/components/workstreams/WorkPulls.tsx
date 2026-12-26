@@ -1,15 +1,20 @@
+import { BRAND } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
-import { type ReactNode } from 'react';
-import { ArrowUpRight, SquareTerminal } from 'lucide-react';
-import { Button } from '@/components/comms/controls';
+import { useState, type ReactNode } from 'react';
+import { ArrowUpRight, ChevronRight, Ellipsis, SquareTerminal } from 'lucide-react';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
+import { Button, Menu, MenuItem } from '@/components/comms/controls';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment, whenWords } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
 import { useOpenInT3 } from '@/lib/open-in-t3';
-import type { FoundWorkstreamDetail, WorkAgent, WorkBuild } from '@/lib/types';
-import { agentWords, buildsInOrder, buildWords, modelWords, repositoryNames, seenWords, turnOf } from '@/lib/workstreams-builds';
+import type { FoundWorkstreamDetail, WorkAgent, WorkBuild, WorkBuildChange } from '@/lib/types';
+import { agentWords, buildsInOrder, buildWords, modelWords, modulesOf, repositoryNames, seenWords, turnOf } from '@/lib/workstreams-builds';
+import { Fold } from './Fold';
+import { WorkBar } from './WorkBar';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { useOlderBuilds } from './useOlderBuilds';
 import { BuildMark } from './WorkMarks';
@@ -36,7 +41,7 @@ function AgentLine({ agent, nowMs }: { agent: WorkAgent; nowMs: number }) {
 }
 
 /** One pull request, or a thread at work that has none yet: how it stands, who looked at it and who builds it. */
-function PullLine({ build, of, nowMs, beside, detailTitle }: { build: WorkBuild; detailTitle?: string; of?: string; nowMs: number; beside?: readonly string[] }) {
+function PullLine({ build, of, nowMs, beside, detailTitle, menu }: { menu?: ReactNode; build: WorkBuild; detailTitle?: string; of?: string; nowMs: number; beside?: readonly string[] }) {
   const openInT3 = useOpenInT3();
   const { pull, title, task, holds, landedAt, movedAt } = build;
   // A thread without a pull request goes by its own name, and the line leads to it
@@ -59,6 +64,7 @@ function PullLine({ build, of, nowMs, beside, detailTitle }: { build: WorkBuild;
               {link && <ArrowUpRight strokeWidth={1.8} aria-hidden />}
             </span>
           )}
+          {menu}
         </div>
         <p className="work-line-says">
           <b data-bad={turn === 'stuck' ? '' : undefined} title={fullMoment(holds[0]?.since ?? landedAt ?? movedAt) || undefined}>{`${buildWords(build, nowMs)}${seen || task ? '.' : ''}`}</b>
@@ -90,7 +96,35 @@ function Section({ title, count, children }: { title: string; count: number; chi
   );
 }
 
+type MoveBuild = (id: string, to: WorkBuildChange) => void;
+
+/** A task fixes both the task and its module. Choosing a module alone removes the inferred task. */
+function BuildMenu({ build, detail, move }: { build: WorkBuild; detail: FoundWorkstreamDetail; move: MoveBuild }) {
+  const [open, setOpen] = useState(false);
+  const { modules, tasks } = detail;
+  if (!modules.length && !tasks.length && build.taskBy !== 'person') return null;
+  const pick = (to: WorkBuildChange) => move(build.id, to);
+  let index = 0;
+  return (
+    <Menu open={open} onOpenChange={setOpen}>
+      <DropdownTrigger render={<button type="button" data-move-build="" aria-label={`Move ${build.title}`} className="relative ml-auto -my-1 flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--hover)]">
+        <Ellipsis className="size-4" aria-hidden />
+      </button>} />
+      {open && <MenuContent align="end" collisionPadding={12} className="w-[300px] max-w-[calc(100vw-24px)]">
+        {modules.length > 0 && <DropdownLabel>Move to a module</DropdownLabel>}
+        {modules.map(({ id, name }) => <MenuItem key={id} index={index++} label={name} data-pick-module={id} onSelect={() => pick({ module: id })} />)}
+        {tasks.length > 0 && <DropdownLabel>Link to a task</DropdownLabel>}
+        {tasks.map(({ id, title, issueKey }) => <MenuItem key={id} index={index++} label={`${issueKey} · ${plainWords(title)}`} data-pick-task={id} onSelect={() => pick({ task: id })} />)}
+        <DropdownSeparator />
+        <MenuItem index={index++} label={tasks.length ? 'No task named' : 'No module'} onSelect={() => pick({ task: null })} />
+        {build.taskBy === 'person' && <MenuItem index={index} label={`Use what ${BRAND.name} found`} onSelect={() => pick({ asFound: true })} />}
+      </MenuContent>}
+    </Menu>
+  );
+}
+
 export interface WorkPullsProps {
+  onMoveBuild?: MoveBuild;
   detail: FoundWorkstreamDetail | undefined;
   /** How many there will be. */
   count: number;
@@ -101,11 +135,11 @@ export interface WorkPullsProps {
 }
 
 /** Every pull request of a workstream: the open ones, what needs something first, and then the merged ones. */
-export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: WorkPullsProps) {
+export function WorkPulls({ onMoveBuild, detail, count, failed, onRetry, nowMs, beside }: WorkPullsProps) {
   if (detail) {
     return (
       <>
-        <PullList key={detail.id} detail={detail} nowMs={nowMs} beside={beside} />
+        <PullList onMoveBuild={onMoveBuild} key={detail.id} detail={detail} nowMs={nowMs} beside={beside} />
         {failed && <PanelFailed onRetry={onRetry}>This is from before. It could not be read again.</PanelFailed>}
       </>
     );
@@ -122,22 +156,48 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
   );
 }
 
-function PullList({ detail, nowMs, beside }: { detail: FoundWorkstreamDetail; nowMs: number; beside?: readonly string[] }) {
+/** Where the workstream has parts, they are the headings, each with how far it is. */
+function PullList({ onMoveBuild, detail, nowMs, beside }: { onMoveBuild?: MoveBuild; detail: FoundWorkstreamDetail; nowMs: number; beside?: readonly string[] }) {
+  /** The parts that a press opened or folded. One where something is open begins unfolded. */
+  const [turned, setTurned] = useState<ReadonlyMap<string, boolean>>(new Map());
   const earlier = useOlderBuilds(detail);
   const before = earlier.builds;
   const all = [...detail.builds, ...before];
   const names = repositoryNames(all);
   const titles = new Map(detail.pullRequests.map(({ repository, number, title }) => [`${repository}#${number}`, title]));
   const lines = (builds: readonly WorkBuild[]) => (
-    <ul>{builds.map((build) => <PullLine key={build.id} build={build} detailTitle={build.pull ? titles.get(`${build.pull.repository}#${build.pull.number}`) : undefined} of={build.pull ? names.get(build.pull.repository) : undefined} nowMs={nowMs} beside={beside} />)}</ul>
+    <ul>{builds.map((build) => <PullLine key={build.id} build={build} menu={onMoveBuild && <BuildMenu build={build} detail={detail} move={onMoveBuild} />} detailTitle={build.pull ? titles.get(`${build.pull.repository}#${build.pull.number}`) : undefined} of={build.pull ? names.get(build.pull.repository) : undefined} nowMs={nowMs} beside={beside} />)}</ul>
   );
+  const parts = modulesOf({ ...detail, builds: all });
   const inOrder = buildsInOrder(detail.builds);
   const [going, merged] = [inOrder.filter(({ stage }) => stage !== 'landed'), inOrder.filter(({ stage }) => stage === 'landed')];
   return (
     <div className="pt-1.5">
-      {going.length > 0 ? lines(going) : <p className="px-2 pt-2 text-[13px] leading-[19px] text-[var(--ink-tertiary)]">No pull request is open.</p>}
-      {merged.length > 0 && <Section title="Merged in the last 30 days" count={Math.max(merged.length, detail.stages.landed)}>{lines(merged)}</Section>}
-      {before.length > 0 && <Section title="Merged earlier" count={before.length}>{lines(before)}</Section>}
+      {parts.map(({ id, name, progress, builds }) => {
+        const open = builds.filter(({ stage }) => stage !== 'landed').length;
+        const unfolded = turned.get(id) ?? open > 0;
+        return (
+          <section key={id} className="work-part" data-work-module={id} data-work-open={unfolded ? '' : undefined}>
+            <h3 className="work-part-line">
+              <ChevronRight className="work-part-arrow" strokeWidth={1.8} aria-hidden />
+              <button type="button" className="work-line-name" aria-expanded={unfolded} {...whenCut(name)} onClick={() => setTurned((was) => new Map(was).set(id, !unfolded))}>{name}</button>
+              <span className="work-part-far">
+                {progress && progress.all > 0
+                  ? <><WorkBar progress={progress} /><span>{progress.done} of {progress.all}<span className="sr-only"> done</span></span></>
+                  : <span>{open > 0 ? `${open} open` : `${builds.length} merged`}</span>}
+              </span>
+            </h3>
+            <Fold open={unfolded}>{lines(builds)}</Fold>
+          </section>
+        );
+      })}
+      {parts.length === 0 && (
+        <>
+          {going.length > 0 ? lines(going) : <p className="px-2 pt-2 text-[13px] leading-[19px] text-[var(--ink-tertiary)]">No pull request is open.</p>}
+          {merged.length > 0 && <Section title="Merged in the last 30 days" count={Math.max(merged.length, detail.stages.landed)}>{lines(merged)}</Section>}
+          {before.length > 0 && <Section title="Merged earlier" count={before.length}>{lines(before)}</Section>}
+        </>
+      )}
       {earlier.state === 'failed' ? <PanelFailed onRetry={earlier.more}>The earlier ones could not be read.</PanelFailed> : earlier.left > 0 && (
         <Button type="button" variant="ghost" data-work-older={earlier.left} disabled={earlier.state === 'reading'} className={`mt-1 ${MORE_IN_PANEL}`} onClick={earlier.more}>
           {`Show ${earlier.left} merged earlier`}
