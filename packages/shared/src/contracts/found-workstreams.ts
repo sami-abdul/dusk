@@ -471,13 +471,32 @@ export interface WorkMessage {
   why: string;
 }
 
-/** `GET /api/workstreams/:id/messages`, the newest first. */
-export interface WorkMessagesAnswer {
-  messages: WorkMessage[];
+/** What stands over messages: a task with its pull requests, or a pull request or a thread that has no task. */
+export interface WorkMatter {
+  /** Its parts that have messages here or wait on somebody, as `WorkMessage.about` names them. */
+  abouts: string[];
+  /** Of the task, or else of the pull request or the thread. */
+  title: string;
+  /** What the tool calls it, such as "NW-131" or "#214". Null for a thread. */
+  ref: string | null;
+  url: string | null;
+  /** What of it waits on somebody else, each person once. Every one of them can get a reminder. */
+  waits: WorkstreamWait[];
 }
 
-/** `PATCH /api/workstreams/messages/:id`. What the person says here is never asked again. */
-export type WorkMessageChange = { about: string } | { link: 'confirmed' | 'not_about_it' };
+/** `GET /api/workstreams/:id/messages` */
+export interface WorkMessagesAnswer {
+  /** The newest first. */
+  messages: WorkMessage[];
+  /** What they are about, the one with the newest message first, and then what waits on somebody without a message yet. */
+  matters: WorkMatter[];
+}
+
+/**
+ * `PATCH /api/workstreams/messages/:id`. What the person says here is never asked again. `asFound` takes it back, and
+ * the message stands where Dusk found it, also one that they took off a matter.
+ */
+export type WorkMessageChange = { about: string } | { link: 'confirmed' | 'not_about_it' } | { asFound: true };
 
 /** `POST /api/workstreams/:id/reminders`: writes a draft to one of those that a matter waits on. */
 export interface WorkReminderMake {

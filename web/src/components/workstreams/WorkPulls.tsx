@@ -17,6 +17,7 @@ import { Fold } from './Fold';
 import { WorkBar } from './WorkBar';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { useOlderBuilds } from './useOlderBuilds';
+import { MessagesFor } from './WorkMessages';
 import { BuildMark } from './WorkMarks';
 
 const tab = { target: '_blank', rel: 'noopener noreferrer' } as const;
@@ -78,6 +79,7 @@ function PullLine({ build, of, nowMs, beside, detailTitle, menu }: { menu?: Reac
         )}
         {own && <span className="work-agent" title={agentWords(own, nowMs)}><SquareTerminal className="size-3.5" strokeWidth={1.8} aria-hidden /><span className="truncate">{modelWords(own)}</span></span>}
         {others.slice(0, FEW_AGENTS).map((agent) => <AgentLine key={agent.ref} agent={agent} nowMs={nowMs} />)}
+        <MessagesFor build={build} />
       </div>
     </li>
   );

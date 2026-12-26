@@ -26,6 +26,7 @@ import { WorkBar } from './WorkBar';
 import { WorkDone } from './WorkDone';
 import { WorkDoneFoot } from './WorkDoneFoot';
 import { WorkLine } from './WorkLine';
+import { MessageHistory, WorkLog } from './WorkMessages';
 import { WorkPulls, type WorkPullsProps } from './WorkPulls';
 import { FirstFew, WorkItems } from './WorkItems';
 import type { MenuPage } from './WorkMenu';
@@ -291,6 +292,7 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
             <WorkItems titled inside={detail} counts={row.counts} failed={failed} onRetry={onRetry} nowMs={nowMs} />
           </div>
         )}
+        <MessageHistory />
         {places.length > 0 && (
           <SideSection title="Where it lives">
             {(everyPlace ? placesInOrder(places) : few).map((place) => (
@@ -385,6 +387,7 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: asked
   const stands = useRef({ id: piece?.id, since: -Infinity });
   if (piece && stands.current.id !== piece.id) stands.current = { id: piece.id, since: stands.current.id ? performance.now() : -Infinity };
   return (
+    <WorkLog key={row.id} workstream={row.id} nowMs={nowMs} onOpen={asks?.onOpenComms}>
     <PanelParts
       of={row}
       title={title}
@@ -436,5 +439,6 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: asked
       {shown === 'pulls' && <WorkPulls onMoveBuild={about.onMoveBuild} detail={detail} count={pullLines(row)} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
       {shown === 'about' && <AboutPart {...about} page={page} />}
     </PanelParts>
+    </WorkLog>
   );
 }

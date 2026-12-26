@@ -1,6 +1,6 @@
 import { NO_BUILDS, pullBuild } from '@dusk/shared';
 import type {
-  DashboardSnapshot, FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, InboxCard, ReviewPill, WorkAgent, WorkBuild, WorkGroup, WorkHold, WorkModule,
+  WorkMatter, WorkMessage, WorkstreamWait, DashboardSnapshot, FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, InboxCard, ReviewPill, WorkAgent, WorkBuild, WorkGroup, WorkHold, WorkModule,
   WorkPlace, WorkReview, WorkstreamNeed, WorkstreamsAnswer, WorkstreamStanding,
 } from '@/lib/types';
 
@@ -81,3 +81,13 @@ export const snapshotOf = (cards: readonly InboxCard[]) => ({
 }) as unknown as DashboardSnapshot;
 /** What a card in the panel takes from the app. */
 export const fromApp = (cards: readonly InboxCard[]) => ({ snapshot: snapshotOf(cards), onSnapshot() {}, onOpenHealth() {}, keysEnabled: true });
+
+export const wait = (on: string, about: string | null, more: Partial<WorkstreamWait> = {}): WorkstreamWait => ({
+  on, kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(48), url: null, about, ...more,
+});
+export const matter = (about: string, title: string, more: Partial<WorkMatter> = {}): WorkMatter => ({
+  abouts: [about], title, ref: '#214', url: `https://example.com/${about}`, waits: [], ...more,
+});
+export const message = (id: string, about: string, text: string, more: Partial<WorkMessage> = {}): WorkMessage => ({
+  id, about, channel: 'Slack', direction: 'in', person: 'Theo', text, at: ago(3), conversation: 'talk-theo', url: null, link: 'certain', why: 'Names #214 in northwind/shop-web', ...more,
+});

@@ -23,6 +23,7 @@ export interface FiledThread {
 
 /** Something that has no thread: a repository such as `github.com/northwind/web`, a task such as `NW-131`, or a T3 project. */
 export type FiledPlace =
+  | { kind: 'place'; id: string }
   | { kind: 'repository'; key: string }
   /** `project` is what its tracker calls the project that it is in, for one that came after the last look. */
   | { kind: 'task'; tracker: 'linear' | 'plane'; key: string; project?: string | null }
@@ -226,6 +227,7 @@ export class Filer {
     /** Of what the list does not know: nobody can say as long as one of those that could know it sent nothing. */
     const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
     const groupAt = (place: FiledPlace): Maybe<string> => {
+      if (place.kind === 'place') return places.get(place.id);
       if (place.kind === 'task') {
         const { tracker, key, project } = place;
         const id = `${tracker}:${key.toUpperCase()}`;

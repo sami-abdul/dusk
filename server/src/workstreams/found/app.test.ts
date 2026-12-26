@@ -1,10 +1,8 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { planFolder } from '../../__tests__/fixtures/plan-folder.js';
 import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { afterEach, expect, it, vi } from 'vitest';
 import { personToday } from '../../person-time.js';
-import { anotherMachine, cleanup, cleanUp, DONE, dusk, listed, NEEDS, said } from '../../__tests__/fixtures/linked-machine.js';
+import { anotherMachine, cleanUp, DONE, dusk, listed, NEEDS, said } from '../../__tests__/fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -65,29 +63,11 @@ it('says when the person is needed next, also after they put the question off, a
   expect(await next()).toEqual(['needs_you', 1, { ...need, now: true, day: null, at: null, is: 'by' }]);
 }, 20_000);
 
-/** The folder of the T3 on this computer, with one plan. Its program puts all that it is asked about into one workstream, and keeps the questions. */
-function t3Folder(profile: string) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-sorter-'));
-  cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
-  const [binaryPath, log] = [path.join(root, 'plan.cjs'), path.join(root, 'questions')];
-  fs.mkdirSync(path.join(root, 'home'));
-  fs.mkdirSync(log);
-  fs.writeFileSync(path.join(root, 'environment-id'), profile);
-  fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ providerInstances: { studio: { driver: 'claudeAgent', displayName: 'Studio Max', config: { homePath: path.join(root, 'home'), binaryPath } } } }));
-  fs.writeFileSync(binaryPath, `#!${process.execPath}
-    const fs = require('node:fs');
-    const question = fs.readFileSync(0, 'utf8');
-    fs.writeFileSync(${JSON.stringify(log)} + '/' + fs.readdirSync(${JSON.stringify(log)}).length, question);
-    const { list } = JSON.parse(question.slice(question.lastIndexOf('\\n') + 1));
-    process.stdout.write(JSON.stringify({ structured_output: { groups: [], workstreams: [{ name: 'Online shop', group: list[0].group, has: list.map(({ id }) => id) }] } }));`, { mode: 0o700 });
-  return { root, questions: () => fs.readdirSync(log).map((name) => fs.readFileSync(path.join(log, name), 'utf8')) };
-}
-
 it('sorts with the plan that the person picked as soon as they agree, and holds that over a restart without asking again', async () => {
   const t3 = await anotherMachine();
   t3.hold(listed('checkout', 'Northwind: Checkout'), [said('u1', 'user', 'Take the blue button', 0)]);
   t3.hold(listed('returns', 'Northwind: Returns'), [said('u2', 'user', 'Check them', 0)]);
-  const { root, questions } = t3Folder(t3.id);
+  const { root, questions } = planFolder(t3.id);
   const inbox = await dusk(t3, undefined, { t3DataDir: root });
   await vi.waitFor(async () => expect(await inbox.threads()).toEqual(['checkout', 'returns']), { timeout: 5000 });
   const list = async (of = inbox) => workstreamsAnswerSchema.strict().parse((await of.call('GET', '/workstreams')).body);
