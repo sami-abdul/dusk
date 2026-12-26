@@ -66,3 +66,4 @@
 - [x] 9.5 Read the day of "Not now" on another computer when the person added thanks.
 - [x] 9.6 Give no exact count of open questions while numbered lines still need reading.
 - [x] 9.7 Ask again when "No" to deferring a live action lets it go ahead.
+- [x] 9.8 Check the whole default for actions that need confirmation, including a deletion after another step. Test each word and its endings.
