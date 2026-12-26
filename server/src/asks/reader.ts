@@ -8,6 +8,7 @@ import type { AnswerReader } from '../answers/reader.js';
 import { BACK_AT, type Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
+import { Endings, type EndingDeps } from './endings.js';
 import { allItems, asksOf } from './laid.js';
 import { lay } from './on-card.js';
 import { outcomeOf, type CardOutcome } from './outcome.js';
@@ -31,6 +32,7 @@ export type ReadAskWithPlan = (question: AskQuestion, about: AboutAsk) => Promis
 export interface ThreadActivity { at: string; isRunning: boolean }
 
 export interface AskReaderDeps {
+  endings?: EndingDeps;
   store: Store;
   /** Whether a plan may be asked at all. While none may, the cards stay as the rules made them. */
   canRead: () => boolean;
@@ -106,6 +108,7 @@ const readOf = ({ metadata, askMessageId }: InboxCard): AskRead | undefined => {
  */
 export class AskReader {
   private readonly readings: AskReadings;
+  private readonly endings?: Endings;
   private readonly waiting = new Map<string, Due>();
   private readonly going = new Set<string>();
   /** When an ask that could not be read is tried again, and how often that was so. */
@@ -117,7 +120,7 @@ export class AskReader {
   /** With which cards of its thread the reading of a card was looked at last. A newer one can hold what this one still waits for. */
   private readonly beside = new Map<string, string>();
   /** When a plan was asked about each thread in the last hour. */
-  private readonly askedAt = new Map<string, number[]>();
+  private readonly askedAt: Map<string, number[]>;
   private readonly stop = new AbortController();
   private timer: NodeJS.Timeout | undefined;
   /** Whether a plan could be asked when that was last looked up, and until when that holds. */
@@ -125,6 +128,8 @@ export class AskReader {
 
   constructor(private readonly deps: AskReaderDeps) {
     this.readings = deps.store.asksRead;
+    this.askedAt = new Map(JSON.parse(deps.store.getMeta('plan_ask_turns') ?? '[]'));
+    if (deps.endings) this.endings = new Endings(deps.store, deps.endings, (id) => this.takeTurn(id), this.stop.signal);
     // The person can have looked at these before.
     for (const card of deps.store.listCards('open')) if (isReadable(card)) this.since.set(nameOf(card), 0);
   }
@@ -142,6 +147,7 @@ export class AskReader {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.look();
+      this.endings?.look();
     }, this.deps.lookMs ?? LOOK_MS);
     this.timer.unref();
   }
@@ -281,13 +287,20 @@ export class AskReader {
       (now.groupId ?? null) === (card.groupId ?? null) && !this.deps.isBusy(now) && this.deps.mayRead()(now);
   }
 
+  private takeTurn(threadId: string): boolean {
+    const key = createHash('sha256').update(threadId).digest('hex');
+    const lately = (this.askedAt.get(key) ?? []).filter((at) => Date.now() - at < 60 * MINUTE_MS);
+    if (lately.length >= MOST_IN_HOUR) return false;
+    this.askedAt.set(key, [...lately, Date.now()]);
+    this.deps.store.setMeta('plan_ask_turns', JSON.stringify([...this.askedAt]));
+    return true;
+  }
+
   private async read({ card: { id }, activity }: Due): Promise<Ended> {
     const card = this.deps.store.getCardById(id);
     if (!card || !isReadable(card)) return 'done';
     if (!this.isWanted(card)) return 'soon';
     const { threadId, askMessageId } = card;
-    const lately = (this.askedAt.get(threadId) ?? []).filter((at) => Date.now() - at < 60 * MINUTE_MS);
-    if (lately.length >= MOST_IN_HOUR) return 'later';
     // What the agent asks from now on is news, also when it uses the same words.
     const readAt = new Date().toISOString();
     // A machine can be away, and T3 busy.
@@ -322,7 +335,7 @@ export class AskReader {
     const isAccess = givesAccess(card);
     const question = askQuestion(thread.messages, askMessageId, found, { isAccess });
     if (!question) return 'later';
-    this.askedAt.set(threadId, [...lately, Date.now()]);
+    if (!this.takeTurn(threadId)) return 'later';
     const { workspace, groupId = null } = card;
     const answer = await this.deps.read(question, { key: `ask\n${nameOf(card)}`, workspace, groupId, signal: this.stop.signal, stillWanted: () => this.isWanted(card) });
     if (this.stop.signal.aborted || ('none' in answer && answer.none === 'stopped')) return 'soon';

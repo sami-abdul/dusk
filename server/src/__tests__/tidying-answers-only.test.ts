@@ -439,3 +439,11 @@ describe('What the person\'s Codex settings say about where a request goes', () 
     expect(codexRouting('model = "made-up" # cli_auth_credentials_store = "file"')).toEqual([]);
   });
 });
+
+it('distinguishes a malformed Codex answer from a program that gave no answer', async () => {
+  profile('codex');
+  fs.writeFileSync(at('program.cjs'), PROGRAM.replace('{"ids":[]}', '{bad'));
+  expect(await run()).toMatchObject({ ok: false, sent: true, unusable: true });
+  fs.writeFileSync(at('program.cjs'), PROGRAM.replace('{"ids":[]}', ''));
+  expect(await run()).not.toHaveProperty('unusable');
+});

@@ -95,6 +95,20 @@ export class SentText {
     }
   }
 
+  /** Keep one visible passage. Only a whole mark at its actual position can restore a link. */
+  exactQuote(quote: string): string | null {
+    if (!quote) return '';
+    const at = this.text.indexOf(quote);
+    if (at < 0) return null;
+    const [piece] = quote.split(/\[redacted\]|\[\.\.\.\]/).map((part) => part.trim()).sort((a, b) => b.length - a.length);
+    if (!piece) return null;
+    const start = at + quote.indexOf(piece);
+    const end = start + piece.length;
+    if (this.from[start] === this.from[start - 1] || this.to[end - 1] === this.to[end]) return null;
+    const words = this.original.slice(this.from[start], this.to[end - 1]);
+    return hidesSomething(words) ? null : words;
+  }
+
   /** Where each sentence of the message stands. A line of a quotation or of code stays whole. */
   get sentences(): Span[] {
     return this.lines.flat().map(({ start, end }) => ({ start: this.from[start], end: this.to[end - 1] }));

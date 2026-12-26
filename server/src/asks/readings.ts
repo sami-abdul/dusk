@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReadAsk } from './reading.js';
 
@@ -16,6 +17,8 @@ export interface ReadingNote {
   by: string;
 }
 
+export const endingHash = (text: string) => createHash('sha256').update(text).digest('hex');
+
 type Row = { thread_id: string; ask_message_id: string; asks: string; up_to: string; activity: string | null; read_at: string; by_plan: string; lost: number };
 /** A reading from before a card showed what was read has no marks. It left out the day of the plan where the rules had found an earlier time. */
 const LOST_A_DAY = `(json_extract(reading_json, '$.marks') IS NULL AND EXISTS (SELECT 1 FROM json_each(reading_json, '$.items') AS item
@@ -27,7 +30,20 @@ export class AskReadings {
   /** All but the readings themselves, since every look at the inbox asks this of every open card. */
   private readonly notes = new Map<string, ReadingNote>();
 
+  /** An empty quote means the plan found nothing. Keep only the quote, never the conversation. */
+  private readonly endings = new Map<string, string>();
+
   constructor(private readonly db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS ask_endings (
+      thread_id TEXT NOT NULL, message_id TEXT NOT NULL, digest TEXT NOT NULL, quote TEXT NOT NULL, read_at INTEGER NOT NULL,
+      PRIMARY KEY (thread_id, message_id, digest)
+    )`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('ask_endings') WHERE name = 'invalid'").get()) {
+      db.exec('ALTER TABLE ask_endings ADD COLUMN invalid INTEGER NOT NULL DEFAULT 0');
+    }
+    for (const row of db.prepare('SELECT * FROM ask_endings WHERE invalid = 0').all()) {
+      this.endings.set(JSON.stringify([row.thread_id, row.message_id, row.digest]), String(row.quote));
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS ask_readings (
       thread_id TEXT NOT NULL,
       ask_message_id TEXT NOT NULL,
@@ -45,6 +61,24 @@ export class AskReadings {
         // It shows until its ask is read once more, which nobody would do while the thread stands still.
         ...(row.lost ? { upTo: '', activity: row.activity && '' } : { upTo: row.up_to, activity: row.activity }),
       });
+    }
+  }
+
+  ending = (threadId: string, id: string, digest: string) => this.endings.get(JSON.stringify([threadId, id, digest]));
+
+  /** An invalid quote earns one retry, even if the server restarts before then. */
+  firstInvalid(threadId: string, id: string, digest: string): boolean {
+    return this.db.prepare("INSERT OR IGNORE INTO ask_endings VALUES (?, ?, ?, '', ?, 1)").run(threadId, id, digest, Date.now()).changes === 1;
+  }
+
+  remember(threadId: string, id: string, digest: string, quote: string): void {
+    this.db.prepare('INSERT OR REPLACE INTO ask_endings VALUES (?, ?, ?, ?, ?, 0)').run(threadId, id, digest, quote, Date.now());
+    this.endings.set(JSON.stringify([threadId, id, digest]), quote);
+  }
+
+  private forgetEndings(where: string, ...args: (string | number)[]): void {
+    for (const row of this.db.prepare(`DELETE FROM ask_endings WHERE ${where} RETURNING thread_id, message_id, digest`).all(...args)) {
+      this.endings.delete(JSON.stringify([row.thread_id, row.message_id, row.digest]));
     }
   }
 
@@ -73,18 +107,22 @@ export class AskReadings {
   }
 
   clear(): void {
-    this.db.exec('DELETE FROM ask_readings');
+    this.db.exec('DELETE FROM ask_readings; DELETE FROM ask_endings');
+    this.endings.clear();
     this.notes.clear();
   }
 
   /** Forgets every thread whose name begins with this, as all threads of a machine do. */
   forgetThreads(prefix: string): void {
+    this.forgetEndings('substr(thread_id, 1, length(?)) = ?', prefix, prefix);
     this.db.prepare('DELETE FROM ask_readings WHERE substr(thread_id, 1, length(?)) = ?').run(prefix, prefix);
     for (const [name, { threadId }] of this.notes) if (threadId.startsWith(prefix)) this.notes.delete(name);
   }
 
   /** Forgets what is long past, together with its card. While that still waits, the reading stays. */
   prune(days = 30): void {
+    this.forgetEndings(`read_at < ? AND NOT EXISTS (SELECT 1 FROM cards WHERE cards.thread_id = ask_endings.thread_id
+      AND cards.ask_message_id = ask_endings.message_id AND cards.status IN ('open', 'snoozed'))`, Date.now() - days * 86_400_000);
     const gone = this.db.prepare(`DELETE FROM ask_readings WHERE read_at < ? AND NOT EXISTS (SELECT 1 FROM cards
       WHERE cards.thread_id = ask_readings.thread_id AND cards.ask_message_id = ask_readings.ask_message_id AND cards.status IN ('open', 'snoozed'))
       RETURNING thread_id, ask_message_id`)

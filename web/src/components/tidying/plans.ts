@@ -92,7 +92,7 @@ export function planOnScreen(
   const plan = pick && plans?.candidates.find((c) => c.providerInstanceId === pick.providerInstanceId);
   if (!plans || !plan || !samePlan(fitPick(plan, pick), pick)) return null;
   // Every page that offers a plan has the sentence on what sorting sends beside the button.
-  return { plan, consent: { plan: pick, profile: plans.profile, sorting: true } };
+  return { plan, consent: { plan: pick, profile: plans.profile, sorting: true, discovery: true } };
 }
 
 /** The plan these choices agree to, or null while none is agreed to. */

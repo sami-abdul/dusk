@@ -644,6 +644,7 @@ export interface AutomationSettingsState {
   profile: string;
   /** The person agreed that the plan in use also sorts their work: see `MaintenanceConsent.sorting`. */
   sorting: boolean;
+  discovery?: boolean;
 }
 
 export interface AutomationSuggestedPlan {

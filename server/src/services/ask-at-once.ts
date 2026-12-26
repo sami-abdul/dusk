@@ -21,6 +21,8 @@ export interface AtOnceAsk<T> {
   first?: boolean;
   /** Easy enough for the picked model at its level `low`, which answers sooner. */
   quick?: boolean;
+  /** A background check must not open or clear plan alerts. */
+  quiet?: boolean;
   signal?: AbortSignal;
   /** Asked right before the send. False once nobody needs the answer any more. */
   stillWanted?: () => boolean;
@@ -108,11 +110,11 @@ export class PlanAtOnce {
     }
   }
 
-  private async put<T>({ workspace, groupId, prompt, schema, validator, quick, signal, stillWanted }: AtOnceAsk<T>, kind: Kind): Promise<AtOnceAnswer<T>> {
+  private async put<T>({ workspace, groupId, prompt, schema, validator, quick, quiet, signal, stillWanted }: AtOnceAsk<T>, kind: Kind): Promise<AtOnceAnswer<T>> {
     const unwanted = () => signal?.aborted === true || stillWanted?.() === false;
     if (unwanted()) return NOT_WANTED;
     if (this.isEnough(kind)) return ENOUGH;
-    const chosen = await this.deps.automation.planAtOnce(workspace === null ? null : { workspace, groupId }, signal, quick);
+    const chosen = await this.deps.automation.planAtOnce(workspace === null ? null : { workspace, groupId }, signal, quick, quiet);
     if ('none' in chosen) return chosen;
     if (unwanted()) return NOT_WANTED;
     const allow = () => chosen.allow() ?? (unwanted() ? NOT_WANTED.why : null);

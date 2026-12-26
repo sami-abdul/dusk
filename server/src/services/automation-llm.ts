@@ -593,7 +593,7 @@ export async function runStructuredLlm<T>(
     }
     const envelope = { claude: claudeEnd, codex: readJson, antigravity: antigravityAnswer }[start.agent](run.stdout);
     if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
-    const isRead = start.agent === 'codex' ? envelope !== run.stdout : envelope !== null && typeof envelope === 'object';
+    const isRead = start.agent === 'codex' ? run.stdout.trim().length > 0 : envelope !== null && typeof envelope === 'object';
     const value = envelope?.structured_output ?? envelope?.result ?? envelope;
     return accepted(typeof value === 'string' ? readJson(value) : value) ??
       { ok: false, error: UNREADABLE, sent: true, ...(isRead ? { unusable: true } : {}) };

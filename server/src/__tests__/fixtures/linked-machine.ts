@@ -753,7 +753,7 @@ export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Ma
  * maintenance agent, and what an agent asks, in place of a plan.
  */
 export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number,
-  readers: Pick<NonNullable<Parameters<typeof createApp>[0]>, 'readAnswer' | 'readAsk' | 'readMaintenance'> = {}) {
+  readers: Pick<NonNullable<Parameters<typeof createApp>[0]>, 'readAnswer' | 'readAsk' | 'readEnding' | 'readMaintenance'> = {}) {
   if (t3) pair(dbPath, { local: t3 });
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {

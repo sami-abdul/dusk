@@ -96,7 +96,7 @@ export interface Filed {
  */
 export class LinkedCards {
   /** Until when an ask is an old one, which never alerts, in milliseconds. A report that says FAILED has its own, and so has a question in plain words. */
-  oldUntil = { asks: -Infinity, reports: -Infinity, plain: -Infinity };
+  oldUntil = { asks: -Infinity, reports: -Infinity, plain: -Infinity, discovery: -Infinity };
   /**
    * What a card says besides its ask: this computer's T3 ID and the contexts decide its thread and its
    * context, and the person's zone when it is due.
@@ -336,7 +336,7 @@ export class LinkedCards {
     // An ask that alerted before, also under another name, or from before this inbox kept every ask, is no news.
     const until = ask.kind === 'plain' ? this.oldUntil.plain
       : ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
-    const isFromBefore = time(ask.askAt) <= until;
+    const isFromBefore = ask.content.quietDiscovery || time(ask.askAt) <= until;
     const old = isFromBefore || this.store.hasPushBeenSent(byAsk);
     if (isFromBefore) this.store.markPushSent(pushKey(filed.card), filed.card.id);
     else this.store.carryPush(alertedAs, pushKey(filed.card), filed.card.id);

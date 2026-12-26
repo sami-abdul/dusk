@@ -1,4 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { Ending } from '../asks/endings.js';
+import { MOST } from '../asks/question.js';
+import { endingHash } from '../asks/readings.js';
+import { readableText } from '../long-texts.js';
 import { ASKED_AGAIN } from '../activity.js';
 import { createLanesAdapter } from '../adapters/lanes.js';
 import { localHistoryState } from '../adapters/t3-history.js';
@@ -7,7 +11,7 @@ import { hasItems, itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
 import { asksForSomething, theirAsk, type AskedAt } from '../collectors/t3.js';
 import { cleanMaskedCard, cleanMaskedText, eligibleThread, hasMaskedLink } from '../collectors/t3-sign-in-links.js';
-import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
+import { classifyWorkspace, isExcludedThreadTitle, isOperatorRootThread } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
@@ -25,7 +29,7 @@ import { questionsText } from '@dusk/shared/t3-asks';
 import { signInLine, signInOf, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, copiesIn, emptyEvidence, failedRunOf, finishedInTurn, holdsDraft, isHeld, isInPassing, isPlaceholder,
+  anchorOf, closedIn, closureOf, copiesIn, emptyEvidence, failedRunOf, finishedInTurn, holdsDraft, inOrder, isForAgent, isHeld, isTakenBack, isInPassing, isPlaceholder,
   lastSaid, latestClosing, laterHuman, newestAsking, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, onOneRun, onRun, openClosingAsks,
   openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, saysNothingNew, stands, stopped, takenBackBy, tellsOfFailure, time,
   wasAnswered, withAsides, withoutCopies, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED, UNDONE,
@@ -42,7 +46,7 @@ import type { T3ProviderLimits } from './provider-limits.js';
 import { headline, howItEnded, keep, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from './questions.js';
 import { askOfReply } from './reply-ids.js';
 import {
-  says, type ActionItem, type ApprovalItem, type Failure, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider,
+  says, type ActionItem, type ApprovalItem, type Failure, type ForCards, type Message, type NewThreadSettings, type Project, type Projection, type Provider,
   type QuestionItem, type Run, type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
 import type { MachineWork, WorkList, WorkThread } from './work-list.js';
@@ -232,6 +236,7 @@ function waitingOn(thread: Workstream, cards: readonly InboxCard[]): Workstream 
     status: open.some((c) => c.kind === 'failed_run') ? 'failed' : open.length ? 'needs_you' : quiet };
 }
 type Host = {
+  ending: (threadId: string) => ThreadEvidence['ending'];
   adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[];
   /** What a new thread there goes by, as T3 last sent it: its projects, its plans and its settings. */
   projects: Map<string, Project>; plans: readonly T3ProviderLimits[]; settings: NewThreadSettings | null;
@@ -406,7 +411,7 @@ function failureOf({ row, why }: Thread): RunFailure | undefined {
  * A thread as a row of T3's list leaves it. `sequence` is T3's number of a single row. A full list, which
  * starts every connection, comes without one and is the newest word on everything.
  */
-function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Thread {
+function thread(listed: ShellThread, existing: Thread | undefined, ending: ThreadEvidence['ending'], sequence = Infinity): Thread {
   const said = sequence < Infinity && existing ? existing.said : { run: -Infinity, requests: -Infinity };
   const late = existing && sequence < said.run;
   const row = late ? { ...listed, ...runOf(existing.row) } : listed;
@@ -429,7 +434,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     requests.set(pending.id, pending);
   }
   if (pending && existing?.finished.delete(pending.id)) existing.again.add(pending.id);
-  const evidence = existing?.evidence ?? emptyEvidence(row.id);
+  const evidence = existing?.evidence ?? { ...emptyEvidence(row.id), ending };
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   const wroteBefore = evidence.humanAt;
   noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
@@ -671,12 +676,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       known?.readSignIns.clear();
     }
     host.threads = new Map([...kept, ...event.threads.map((row) =>
-      [row.id, { ...thread(row, host.threads.get(row.id)), read: false }] as const)]);
+      [row.id, { ...thread(row, host.threads.get(row.id), host.ending(row.id)), read: false }] as const)]);
     return touched(event.threads.map((row) => row.id));
   }
   if (event.type === 'thread.removed') { host.threads.delete(event.threadId); return touched([event.threadId]); }
   if (event.type === 'thread.updated') {
-    host.threads.set(event.thread.id, thread(event.thread, host.threads.get(event.thread.id), event.sequence));
+    host.threads.set(event.thread.id, thread(event.thread, host.threads.get(event.thread.id), host.ending(event.thread.id), event.sequence));
     return touched([event.thread.id]);
   }
   if (!event.threadId) {
@@ -1144,7 +1149,9 @@ export class EnvironmentAggregator {
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter && adapter.work && prior.adapter.work) adapter.work.goOnFrom(prior.adapter.work);
     if (adapter.work) adapter.work.onPulls = (sights) => this.pulls?.hear(adapter.host.id, sights);
-    this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
+    this.hosts.set(adapter.host.id, { adapter,
+      ending: (id) => (message, digest) => this.store.asksRead.ending(this.keyOf(adapter.host.id, id), message, digest),
+      threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
     if (adapter.host.enabled) this.drafts.comeBack(adapter.host.id);
@@ -1603,6 +1610,8 @@ export class EnvironmentAggregator {
         const reopen = ask.kind === 'request' ? state.again.delete(ask.askId)
           : reopenedPlaceholder || (fresh && !isPlaceholder(ask) && !unreadAfter(ask).length);
         const prior = ask.kind === 'request' && ask.content.signIn === undefined ? this.asks.get(ask.id) : null;
+        if (ask.kind === 'plain' && time(ask.askAt) <= this.cards.oldUntil.discovery &&
+          state.evidence.marks.some((m) => m.id === ask.askId && m.discovered)) ask.content.quietDiscovery = true;
         this.asks.record(ask, reopen, first(ask.askId));
         if (prior?.cardId && time(ask.askAt) > time(prior.askAt) && !this.store.getCardById(prior.cardId)) {
           this.store.releasePush([askAlias(ask.environmentId, ask.nativeThreadId, ask.askId)], prior.cardId);
@@ -2132,7 +2141,7 @@ export class EnvironmentAggregator {
    */
   private wordsNow(ask: StoredAsk, messages: Projection['messages'], runs: Projection['runs']): Pick<Weighed, 'asides'> & { stays?: boolean } {
     const held = this.lookup(ask.environmentId, ask.nativeThreadId);
-    const talk: Talk = { evidence: emptyEvidence(ask.nativeThreadId), unseen: null, runStarts: new Map(held?.runStarts),
+    const talk: Talk = { evidence: { ...emptyEvidence(ask.nativeThreadId), ending: held?.evidence.ending }, unseen: null, runStarts: new Map(held?.runStarts),
       runStates: new Map(held?.runStates), unbegun: new Map(held?.unbegun) };
     noteRead(talk.evidence, { messages, runs }, Infinity);
     for (const run of runs) {
@@ -2294,6 +2303,68 @@ export class EnvironmentAggregator {
   /** What a thread is called and the project that it is in, as its machine says now. */
   threadNow(environmentId: string, thread: string): ReturnType<WorkList['threadNow']> {
     return this.hosts.get(environmentId)?.adapter.work.threadNow(thread) ?? null;
+  }
+
+  /** The stream already excludes other people's threads. Check again before sending any words to a plan. */
+  endings(): Ending[] {
+    const groupOf = this.groups();
+    const due: Ending[] = [];
+    for (const [machine, host] of this.hosts) {
+      if (!host.adapter.host.enabled || host.adapter.status !== 'online') continue;
+      for (const [id, state] of host.threads) {
+        const last = state.evidence.marks.at(-1);
+        if (!last?.digest || !Number.isFinite(last.at) || !last.length || last.closing || last.unread ||
+          (last.plain && !last.plain.offer && time(last.writtenAt) >= (state.evidence.plainSince ?? -Infinity)) ||
+          last.at < Date.now() - PLAIN_MS || state.evidence.ending?.(last.id, last.digest) !== undefined) continue;
+        const threadId = this.keyOf(machine, id);
+        const place = this.place(machine, state, groupOf);
+        const runId = state.row.latestRunId;
+        let checked: Message | undefined;
+        const current = () => {
+          const now = this.hosts.get(machine)?.threads.get(id);
+          if (!now || this.hosts.get(machine) !== host || host.adapter.status !== 'online' || !host.adapter.host.enabled) return false;
+          const { row, evidence, requests } = now;
+          const message = evidence.marks.at(-1);
+          return message?.id === last.id && message.digest === last.digest && !row.isAgents && !lasts(row.snoozedUntil)
+            && !row.archivedAt && !row.settledAt && !row.deletedAt && row.latestRunId === runId
+            && (row.status === 'completed' || (row.status === 'idle' && !!row.latestRunCompletedAt))
+            && !row.activeRunId && !atWork(now) && !now.behind.size
+            && now.requestsKnown && !requests.size && !row.pendingRuntimeRequest && !now.unnamedSignIns.size && !now.signIns.size
+            && evidence.humanAt <= last.at && evidence.formAt <= last.at && !isTakenBack(now, message)
+            && onRun(message, latestRun(now)) && !isForAgent(message, evidence.marks.slice(0, -1).reverse())
+            && isOperatorRootThread(this.config, row) && isDeepStrictEqual(place, this.place(machine, now));
+        };
+        if (!current()) continue;
+        due.push({ threadId, ...place, id: last.id, digest: last.digest, at: last.at, current,
+          contains: (quote) => Boolean(checked?.text.includes(quote)),
+          conversation: async () => {
+            const live = await host.adapter.read(id);
+            const { thread, runs, runtimeRequests } = live;
+            const messages = inOrder(live);
+            const end = messages.at(-1);
+            if (!thread || thread.id !== id || thread.title !== state.row.title || thread.archivedAt || thread.settledAt || thread.deletedAt ||
+              !isOperatorRootThread(this.config, { ...state.row, ...thread }) || runtimeRequests.some((r) => r.status === 'pending') ||
+              runs.some((r) => active.has(r.status) || r.status === 'queued' || (r.id === runId && r.status !== 'completed') ||
+                (r.id !== runId && time(r.startedAt) > last.at)) || end?.id !== last.id || end.role !== 'assistant' ||
+              end.streaming || endingHash(end.text) !== last.digest || (end.runId && end.runId !== runId)) return null;
+            const sender = messages.findLast((m) => m.role === 'user' && (!end.runId || !m.runId || m.runId === end.runId));
+            if (sender && (sender.linkedSender || (sender.senderThreadId && sender.senderThreadId !== id) ||
+              (sender.createdBy === 'agent' && sender.senderThreadId !== id))) return null;
+            checked = end;
+            return messages.filter((m) => m.role !== 'system').slice(-MOST.messages).map((m) => ({
+              id: m.id, by: m.role === 'assistant' ? 'agent' : m.createdBy === 'user' && !m.scheduledTaskId ? 'person' : 'other',
+              text: readableText(m.text), at: m.createdAt ?? m.updatedAt,
+            }));
+          },
+          found: () => {
+            const now = host.threads.get(id)!;
+            if (checked) noteMessage(now.evidence, checked);
+            this.heard(threadId);
+          },
+        });
+      }
+    }
+    return due;
   }
 
   /** When something happened last in each of these threads and whether its agent works now, by the name that a card has for it. */

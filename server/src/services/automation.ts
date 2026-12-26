@@ -39,7 +39,8 @@ const SETTINGS_KEY = 'automation_settings';
 const CHOSEN_KEY = 'automation_plan_chosen';
 /** The plan picked under each T3 profile. A pick counts only on the profile it was made under, bound or not. */
 const PICKS_KEY = 'automation_plan_picks';
-/** The plan the person let sort their work, by T3 profile. It is a record of its own, since an earlier build rewrites the picks. */
+/** The plans allowed to sort work and check finished runs, by profile. Earlier builds rewrite the picks. */
+const DISCOVERY_KEY = 'automation_plan_discovery';
 const SORTING_KEY = 'automation_plan_sorting';
 
 const profileOnDisk = t3ProfileOnDisk;
@@ -226,6 +227,7 @@ interface Picks {
   byProfile: Map<string, Plan>;
   /** The ID of the plan that may sort the work, by profile. It counts only while it is the plan picked there. */
   sorting: Map<string, string>;
+  discovery: Map<string, string>;
   /** The profile of the newest pick, or null when that pick was cleared. */
   newest: string | null;
 }
@@ -296,6 +298,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   const picks: Picks = {
     byProfile: storedPicks(store),
     sorting: storedConsentMap(store, SORTING_KEY),
+    discovery: storedConsentMap(store, DISCOVERY_KEY),
     newest: null,
   };
   if (typeof chosen.profile === 'string') {
@@ -310,8 +313,8 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     }
   }
   // An earlier build changes a pick and knows nothing of its marks, which end with the pick all the same.
-  for (const [profile, p] of picks.sorting) {
-    if (picks.byProfile.get(profile)?.provider !== p) picks.sorting.delete(profile);
+  for (const marks of [picks.sorting, picks.discovery]) for (const [profile, p] of marks) {
+    if (picks.byProfile.get(profile)?.provider !== p) marks.delete(profile);
   }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
@@ -397,7 +400,7 @@ export class AutomationService {
     else if (saved !== this.stored()) this.save();
     // A mark that ended while an earlier build ran goes from the disk too, or it would count again as
     // soon as that build picks the first plan once more.
-    this.saveSorting();
+    this.saveAgreements();
   }
 
   /** When something of it last changed. Open pages compare it with what they have. */
@@ -417,7 +420,8 @@ export class AutomationService {
     this.store.setMeta(SETTINGS_KEY, this.stored());
   }
 
-  private saveSorting() {
+  private saveAgreements() {
+    this.store.setMeta(DISCOVERY_KEY, JSON.stringify(Object.fromEntries(this.picks.discovery)));
     this.store.setMeta(SORTING_KEY, JSON.stringify(Object.fromEntries(this.picks.sorting)));
   }
 
@@ -428,7 +432,7 @@ export class AutomationService {
     // Together, because a record that does not match the settings loads as no pick.
     this.store.transaction(() => {
       this.store.setMeta(PICKS_KEY, JSON.stringify(Object.fromEntries(byProfile)));
-      this.saveSorting();
+      this.saveAgreements();
       if (plan) this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider: plan.provider, model: plan.model, profile: newest }));
       else this.store.deleteMeta(CHOSEN_KEY);
       this.save();
@@ -443,6 +447,7 @@ export class AutomationService {
     // A pick made under another T3 profile does not count here, so Settings shows this one's or none.
     const pick = this.currentPick();
     Object.assign(settings, pick ?? NO_PLAN);
+    settings.discovery = pick !== null && this.picks.discovery.get(settings.profile) === pick.provider;
     settings.sorting = pick !== null && this.picks.sorting.get(settings.profile) === pick.provider;
     // The note that tidying waits for a pick was written under a profile that had none.
     if (pick && settings.providerNote === WAITING_NOTE) settings.providerNote = null;
@@ -473,6 +478,12 @@ export class AutomationService {
     this.atOnce = new AbortController();
   }
 
+  get mayDiscover(): boolean {
+    if (!this.mayAskAtOnce) return false;
+    const pick = this.currentPick();
+    return pick !== null && this.picks.discovery.get(profileOnDisk(this.config)) === pick.provider;
+  }
+
   /** Whether a plan may be asked outside of a run, as far as that is known without a word from T3. */
   get mayAskAtOnce(): boolean {
     return this.state.enabled && !this.stopping && t3ProfileProblem(this.config) === null && this.currentPick() !== null;
@@ -483,11 +494,11 @@ export class AutomationService {
    * as little as it can. `allow` says why nothing may go out any more, or null, and is asked right before the send. While none
    * can serve, the card that asks for one is up by the time this answers.
    */
-  async planAtOnce(about: Row | null, signal?: AbortSignal, quick = false): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
+  async planAtOnce(about: Row | null, signal?: AbortSignal, quick = false, quiet = false): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
     if (this.stopping) return { none: 'stopped', why: STOPPED_SHORT };
     if (!this.state.enabled) return { none: 'no-plan', why: 'Tidying is off.' };
     const { signal: changed } = this.atOnce;
-    const chosen = await this.choosePlan().catch(() => null);
+    const chosen = await this.choosePlan(quiet).catch(() => null);
     // Read after the wait, as a run reads it: a pick made while T3 answered counts.
     const pick = this.currentPick();
     if (!pick) return { none: 'no-plan', why: NO_PICK };
@@ -524,7 +535,7 @@ export class AutomationService {
    */
   update(
     patch: z.infer<typeof automationSettingsPatch>,
-    opts: { profile?: string; sorting?: boolean } = {}
+    opts: { profile?: string; sorting?: boolean; discovery?: boolean } = {}
   ) {
     const { tasks: enabled, provider, model, effort, ...options } = patch;
     let plan: Plan | null = null;
@@ -551,6 +562,8 @@ export class AutomationService {
       this.picks.byProfile.set(opts.profile!, plan);
       this.picks.newest = opts.profile!;
       // A plan that takes another one's place on a page without those words may not sort the work.
+      if (opts.discovery) this.picks.discovery.set(opts.profile!, plan.provider);
+      else if (this.picks.discovery.get(opts.profile!) !== plan.provider) this.picks.discovery.delete(opts.profile!);
       if (opts.sorting) this.picks.sorting.set(opts.profile!, plan.provider);
       else if (this.picks.sorting.get(opts.profile!) !== plan.provider) this.picks.sorting.delete(opts.profile!);
       if (provider !== undefined || model !== undefined) {
@@ -562,6 +575,7 @@ export class AutomationService {
     } else if (plan) {
       // Cleared, or only half a plan, which is none.
       this.picks.byProfile.delete(opts.profile!);
+      this.picks.discovery.delete(opts.profile!);
       this.picks.sorting.delete(opts.profile!);
       if (this.picks.newest === opts.profile) this.picks.newest = null;
     }
@@ -579,7 +593,7 @@ export class AutomationService {
 
   /** The person's current pick: the plan they picked under the T3 profile on disk now. */
   private currentPick(): Plan | null {
-    const { byProfile, sorting, newest } = this.picks;
+    const { byProfile, sorting, discovery, newest } = this.picks;
     const disk = profileOnDisk(this.config);
     // A pick made before T3 first named its profile, such as at the end of a first setup while T3
     // was still starting, belongs to the first profile the folder names, unless this inbox is
@@ -589,11 +603,12 @@ export class AutomationService {
     if (unnamed && disk !== 'local' && (!bound || bound === disk)) {
       byProfile.delete('local');
       byProfile.set(disk, unnamed);
-      // The sorting mark moves along, and so does its absence: the pick that was here before is gone.
-      const mark = sorting.get('local');
-      sorting.delete('local');
-      if (mark) sorting.set(disk, mark);
-      else sorting.delete(disk);
+      for (const marks of [sorting, discovery]) {
+        const mark = marks.get('local');
+        marks.delete('local');
+        if (mark) marks.set(disk, mark);
+        else marks.delete(disk);
+      }
       if (newest === 'local') this.picks.newest = disk;
       this.savePicks();
     }
@@ -638,17 +653,18 @@ export class AutomationService {
    * can serve. A plan T3 has by itself stays in use while T3 is not there to name it. While the T3
    * folder is another profile than this inbox's, tidying is paused.
    */
-  async choosePlan(): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {
+  async choosePlan(quiet = false): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {
     const rulesOnly = { ...NO_PLAN };
     const refused = t3ProfileProblem(this.config);
     if (refused) {
+      if (quiet) return rulesOnly;
       // Nothing is offered while paused: the plan offered before came from the bound profile's T3.
       this.suggest(null);
       this.closeCard(PICK_CARD_ID);
       this.note(PAUSED + refused);
       return rulesOnly;
     }
-    if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
+    if (!quiet && this.state.providerNote?.startsWith(PAUSED)) this.note(null);
     if (!this.planner) return this.currentPick() ?? rulesOnly;
     const asked = profileOnDisk(this.config);
     const { candidates, leftOut, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
@@ -660,6 +676,7 @@ export class AutomationService {
     }
     // Plans read under a profile the folder no longer names are not offered or acted on here.
     if (profileOnDisk(this.config) !== asked) {
+      if (quiet) return rulesOnly;
       // An offer and its Needs You card from a profile the folder no longer names are withdrawn.
       if (this.state.suggestedPlan && this.state.suggestedPlan.profile !== profileOnDisk(this.config)) {
         this.suggest(null);
@@ -670,6 +687,7 @@ export class AutomationService {
     const ranked = rankPlans(candidates);
     const best = ranked.find((c) => c.quota.healthy);
     if (!saved.provider || !saved.model) {
+      if (quiet) return rulesOnly;
       if (best) {
         const pick = candidateChoice(best);
         this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
@@ -688,9 +706,11 @@ export class AutomationService {
       }
       return rulesOnly;
     }
-    this.suggest(null);
-    this.closeCard(PICK_CARD_ID);
-    if (this.state.providerNote === WAITING_NOTE) this.note(null);
+    if (!quiet) {
+      this.suggest(null);
+      this.closeCard(PICK_CARD_ID);
+      if (this.state.providerNote === WAITING_NOTE) this.note(null);
+    }
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy. The
     // same goes for a list T3 did not send itself, when it lacks the saved plan and its program could
@@ -699,20 +719,21 @@ export class AutomationService {
     const row = leftOut.find((p) => p.providerInstanceId === saved.provider);
     const unlisted = !live && !savedProvider && !row;
     const problem = unlisted ? this.planner.problem(saved.provider) : null;
-    if (unlisted && !problem) return this.back(saved);
+    if (unlisted && !problem) return quiet ? saved : this.back(saved);
     if (!row && candidates.length === 0) return saved;
     const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
+      if (quiet) return rulesOnly;
       this.raisePlanCard(ranked, saved.provider, left);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
-    this.closeCard(PLAN_CARD_ID);
-    if (current?.quota.healthy) return this.back(saved);
+    if (current?.quota.healthy) return quiet ? saved : this.back(saved);
+    if (!quiet) this.closeCard(PLAN_CARD_ID);
     const why = current ? planProblem(current, saved.provider)
       : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
-    this.note(joined(
+    if (!quiet) this.note(joined(
       `${(savedProvider ?? left)?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`,
       row ? null : left?.reason ?? null,
     ));
