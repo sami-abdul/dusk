@@ -113,7 +113,7 @@ The panel SHALL show open tasks under their modules even without builds, with co
 - **THEN** both modules and their progress are available in the panel
 
 ### Requirement: Suggested links
-The sorting plan SHALL see only eligible names from one visible group and workstream at a time. It SHALL receive at most twelve questions per rolling hour and sixty per day. The server SHALL remember answers including no match across restarts. Only a title change or new tasks for an open pull after a day can prompt another look. Suggestions SHALL affect neither counts, holds, messages nor outbound actions.
+The sorting plan SHALL see only eligible names from one visible group and workstream at a time. It SHALL receive at most twelve questions per rolling hour and sixty per day. The server SHALL remember answers including no match across restarts. Only a title change or new tasks for an open pull after a day can prompt another look after a valid answer. Failed, unreadable and interrupted questions SHALL count towards both limits and retry after an hour, doubling the delay up to one day. Suggestions SHALL affect neither counts, holds, messages nor outbound actions.
 
 #### Scenario: A correction
 - **WHEN** a person removes a suggested link

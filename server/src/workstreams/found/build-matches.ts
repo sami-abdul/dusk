@@ -53,7 +53,7 @@ export function readBuildAnswer(q: ReturnType<typeof buildQuestion>, raw: unknow
   return result.size === q.builds.size ? result : null;
 }
 
-type Saved = { title: string; at: number; tasks: string[]; target: Target | null };
+type Saved = { title: string; at: number } & ({ tasks: string[]; target: Target | null } | { retry: number });
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 const HOUR = DAY / 24;
 const BUDGET = 'work_build_questions';
@@ -63,7 +63,7 @@ export class BuildMatches {
   private readonly stopSignal = new AbortController();
   private timer?: NodeJS.Timeout;
   private busy = false;
-  private again = false;
+  private next = Infinity;
   private readonly times: number[];
   private readonly cache = new Map<string, Map<string, Saved>>();
 
@@ -85,7 +85,7 @@ export class BuildMatches {
     return (build: WorkBuild) => {
       if (!build.pull || build.taskBy) return null;
       const match = rows.get(build.id);
-      return match?.title === digest(build.title) ? match.target : null;
+      return match && 'target' in match && match.title === digest(build.title) ? match.target : null;
     };
   }
 
@@ -95,18 +95,19 @@ export class BuildMatches {
   }
 
   noticed(delay = 2500) {
-    if (this.timer || this.stopSignal.signal.aborted) return;
-    if (this.busy) {
-      this.again = true;
-      return;
-    }
+    const at = Date.now() + delay;
+    if (this.stopSignal.signal.aborted || this.next <= at) return;
+    this.next = at;
+    if (this.busy) return;
+    clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      this.timer = undefined;
+      this.next = Infinity;
       this.busy = true;
-      this.again = false;
       void this.run().catch(this.warn).finally(() => {
         this.busy = false;
-        if (this.again) this.noticed();
+        const next = this.next;
+        this.next = Infinity;
+        if (Number.isFinite(next)) this.noticed(Math.max(0, next - Date.now()));
       });
     }, delay).unref();
   }
@@ -120,10 +121,7 @@ export class BuildMatches {
       while (this.times.length && this.times[0] <= now - DAY) this.times.shift();
       const resume = Math.max((this.times.at(-12) ?? -HOUR) + HOUR, (this.times.at(-60) ?? -DAY) + DAY);
       if (resume > now) {
-        if (this.busy) {
-          this.busy = false;
-          this.noticed(resume - now + 1);
-        }
+        if (this.busy) this.noticed(resume - now);
         return;
       }
       const names = panel.names();
@@ -132,7 +130,13 @@ export class BuildMatches {
       const tasks = names.tasks.map(({ id }) => id);
       const builds = names.builds.filter(({ id, title, open }) => {
         const last = rows.get(id);
-        return !last || last.title !== digest(title) || (open && last.at <= now - DAY && tasks.some((id) => !last.tasks.includes(id)));
+        if (!last || last.title !== digest(title)) return true;
+        if ('retry' in last) {
+          const left = last.at + last.retry - now;
+          if (this.busy && left > 0) this.noticed(left);
+          return left <= 0;
+        }
+        return open && last.at <= now - DAY && tasks.some((id) => !last.tasks.includes(id));
       }).slice(0, 100);
       if (!builds.length) continue;
       const q = buildQuestion({ ...names, builds });
@@ -142,8 +146,14 @@ export class BuildMatches {
         const at = Date.now();
         this.times.push(at);
         this.store.setMeta(BUDGET, JSON.stringify(this.times));
-        // An unreadable answer still spent a question. Do not send these titles again at the next look.
-        for (const { id, title } of builds) rows.set(id, { at, title: digest(title), tasks, target: null });
+        // Save the pause before sending. A restart here leaves an attempt, never a verdict.
+        for (const { id, title } of builds) {
+          const last = rows.get(id);
+          const hash = digest(title);
+          const retry = last && 'retry' in last && last.title === hash ? Math.min(DAY, last.retry * 2) : HOUR;
+          rows.set(id, { at, title: hash, retry });
+          if (this.busy) this.noticed(retry);
+        }
         this.store.setMeta(key, JSON.stringify([...rows]));
       } });
       const got = await ask(q.question, matchSchema, answer, signal);
@@ -151,7 +161,7 @@ export class BuildMatches {
       if (!allowed() || !got.ok) return;
       const matches = readBuildAnswer(q, got.data);
       if (!matches) continue;
-      for (const [id, target] of matches) rows.get(id)!.target = target;
+      for (const { id, title } of builds) rows.set(id, { at: Date.now(), title: digest(title), tasks, target: matches.get(id)! });
       this.store.setMeta(key, JSON.stringify([...rows]));
       this.changed();
     }
