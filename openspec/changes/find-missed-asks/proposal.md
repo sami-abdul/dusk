@@ -1,6 +1,6 @@
 ## Why
 
-A person can miss a question when an agent stops without closing lines and the rules find only a report or an offer.
+A person can miss a question when an agent stops without closing lines and the rules find only a report or an offer. The session kit can also hide a direct question.
 
 ## What Changes
 

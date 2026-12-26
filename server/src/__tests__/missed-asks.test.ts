@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { type ReadEnding } from '../asks/endings.js';
@@ -35,7 +35,6 @@ it('checks only eligible endings, newest first, and keeps both answers after a r
   hold(t3, 'snoozed', ASK, 4, { snoozedUntil: at(500) });
   hold(t3, 'done', DONE);
   hold(t3, 'closing', NEEDS('Choose a colour'));
-  hold(t3, 'rules', 'Should I use green or blue?');
   hold(t3, 'child', ASK, 4, { parentThreadId: 'other' });
   t3.asks(listed('form', 'form'), [], {}, [said('form-end', 'assistant', ASK, 4)]);
   t3.hold(listed('after', 'after', { latestUserAuthoredMessageAt: at(4) }), [said('a', 'assistant', ASK, 1), said('b', 'user', 'Wait.', 4)]);
@@ -175,23 +174,20 @@ it('checks a sender visible only in the fresh conversation', async () => {
   expect(await one.conversation()).toBeNull();
 });
 
-it('records only the ID, duration and outcome during a trial and leaves the Inbox alone', async ({ onTestFinished }) => {
-  const db = database();
-  const file = path.join(path.dirname(db), 'trial.jsonl');
-  vi.stubEnv('DUSK_ENDING_TRIAL', file);
-  onTestFinished(() => { vi.unstubAllEnvs(); });
+it.each([true, false])('lets the plan decide only the questions the kit hides, kit installed %s', async (kit) => {
   const t3 = await anotherMachine();
-  hold(t3, 'lock', ASK, 125);
+  const words = 'Should I use green or blue?';
+  const other = 'Should I use red or yellow?';
+  hold(t3, 'colour', words);
+  hold(t3, 'other', other);
   hold(t3, 'report', REPORT);
-  const readEnding = vi.fn<ReadEnding>(async (prompt) => answer(prompt.includes(ASK) ? ASK : ''));
-  const d = await dusk(t3, db, {}, undefined, { readEnding });
-  await wait(() => expect(readEnding).toHaveBeenCalledTimes(2));
-  await later();
-  expect(readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line))).toEqual([
-    { id: 'lock-end', ms: expect.any(Number), result: 'ask' }, { id: 'report-end', ms: expect.any(Number), result: 'none' },
-  ]);
-  expect(d.store.db.prepare('SELECT * FROM ask_endings').all()).toHaveLength(0);
-  expect(await d.cards()).toEqual([]);
-  expect(d.alerts).toEqual([]);
-  expect(t3.state.answers).toEqual([]);
+  const db = database();
+  const wattsonDir = path.join(path.dirname(db), 'kit');
+  if (kit) mkdirSync(wattsonDir);
+  const readEnding = vi.fn<ReadEnding>(async (prompt) => answer(prompt.includes(words) ? words : ''));
+  const d = await dusk(t3, db, { wattsonDir }, undefined, { readEnding });
+  await wait(() => expect(readEnding).toHaveBeenCalledTimes(kit ? 3 : 1));
+  await wait(async () => expect(await d.cards()).toEqual(kit ? ['colour'] : ['colour', 'other']));
+  expect(readEnding.mock.calls.some(([prompt]) => prompt.includes(words))).toBe(kit);
+  expect((await d.board()).colour.summary).toBe(words);
 });

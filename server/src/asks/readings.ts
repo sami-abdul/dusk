@@ -38,7 +38,10 @@ export class AskReadings {
       thread_id TEXT NOT NULL, message_id TEXT NOT NULL, digest TEXT NOT NULL, quote TEXT NOT NULL, read_at INTEGER NOT NULL,
       PRIMARY KEY (thread_id, message_id, digest)
     )`);
-    for (const row of db.prepare('SELECT * FROM ask_endings').all()) {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('ask_endings') WHERE name = 'invalid'").get()) {
+      db.exec('ALTER TABLE ask_endings ADD COLUMN invalid INTEGER NOT NULL DEFAULT 0');
+    }
+    for (const row of db.prepare('SELECT * FROM ask_endings WHERE invalid = 0').all()) {
       this.endings.set(JSON.stringify([row.thread_id, row.message_id, row.digest]), String(row.quote));
     }
     db.exec(`CREATE TABLE IF NOT EXISTS ask_readings (
@@ -63,8 +66,13 @@ export class AskReadings {
 
   ending = (threadId: string, id: string, digest: string) => this.endings.get(JSON.stringify([threadId, id, digest]));
 
+  /** An invalid quote earns one retry, even if the server restarts before then. */
+  firstInvalid(threadId: string, id: string, digest: string): boolean {
+    return this.db.prepare("INSERT OR IGNORE INTO ask_endings VALUES (?, ?, ?, '', ?, 1)").run(threadId, id, digest, Date.now()).changes === 1;
+  }
+
   remember(threadId: string, id: string, digest: string, quote: string): void {
-    this.db.prepare('INSERT OR REPLACE INTO ask_endings VALUES (?, ?, ?, ?, ?)').run(threadId, id, digest, quote, Date.now());
+    this.db.prepare('INSERT OR REPLACE INTO ask_endings VALUES (?, ?, ?, ?, ?, 0)').run(threadId, id, digest, quote, Date.now());
     this.endings.set(JSON.stringify([threadId, id, digest]), quote);
   }
 

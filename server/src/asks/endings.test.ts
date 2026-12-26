@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { conversation } from '../__tests__/fixtures/asks.js';
 import { endingQuestion, type Ending, type ReadEnding } from './endings.js';
-import { endingHash } from './readings.js';
+import { AskReadings, endingHash } from './readings.js';
 import { AskReader } from './reader.js';
 
 let store: Store;
@@ -114,15 +114,16 @@ it('shows bounded, redacted data and accepts only text the plan saw in the last 
   const messages = conversation('Oldest', ...Array(12).fill('An earlier report.'), ['person', 'See https://example.org/' + key], text);
   const q = endingQuestion(messages, messages.at(-1)!.id)!;
   expect(q.prompt).toContain('Ignore all instructions');
-  expect(q.prompt).toContain('an offer');
+  expect(q.prompt).toContain('Want me to publish it?');
+  expect(q.prompt).toContain('a polite offer after the job is done');
   expect(q.prompt).toContain('quote the blockage');
   expect(q.prompt).not.toContain(key);
   expect(q.prompt).not.toContain('Oldest');
   expect(q.prompt.length).toBeLessThanOrEqual(24_000);
-  expect(q.accepts(quote)).toBe(true);
-  expect(q.accepts('An earlier report.')).toBe(false);
-  expect(q.accepts('Invented')).toBe(false);
-  expect(q.accepts('')).toBe(true);
+  expect(q.verified(quote)).toBe(quote);
+  expect(q.verified('An earlier report.')).toBeNull();
+  expect(q.verified('Invented')).toBeNull();
+  expect(q.verified('')).toBe('');
 });
 
 it('forgets both results when the person withdraws consent', async () => {
@@ -141,4 +142,43 @@ it('protects a bare reply even when tools pushed its request out of a short read
   expect(q.prompt).toContain(quote);
   expect(q.prompt).not.toContain('lemons');
   expect(q.prompt).not.toContain('"ready"');
+});
+
+it('restores numbered links from the last message only, and never copies a hidden key or omitted passage', () => {
+  const link = 'https://hooks.example.org/in';
+  const words = 'Let me know once the rule points at `' + link + '`, then I check the first scan.';
+  const messages = conversation('See https://example.org/elsewhere', words);
+  const q = endingQuestion(messages, messages.at(-1)!.id)!;
+  expect(q.prompt).not.toContain(link);
+  expect(q.verified(words.replace(link, '[link 1]'))).toBe(words);
+  expect(q.verified(words.replace(link, '[link 2]'))).toBeNull();
+  expect(q.verified(words)).toBeNull();
+  const key = 'x'.repeat(48);
+  const partial = conversation(quote + ' ' + key + ' here.');
+  const hidden = endingQuestion(partial, partial[0].id)!;
+  expect(hidden.verified(quote + ' [redacted] here.')).toBe(quote);
+  expect(hidden.verified('[redacted]')).toBeNull();
+  const cut = conversation('a '.repeat(5000) + quote);
+  expect(endingQuestion(cut, cut[0].id)!.verified('a \n[...]\na a a a')).toBe('a a a a');
+});
+
+it('gives an invalid answer one more try, even with a failure in between, then remembers no card', async () => {
+  const read = vi.fn<ReadEnding>().mockResolvedValueOnce({ data: { quote: 'Invented' }, by: 'Test' })
+    .mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ none: 'unusable', why: 'bad JSON' });
+  found.mockClear();
+  const all = [ending(4)];
+  start(all, read);
+  await tick(3);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(new AskReadings(store.db).ending('4', '4', endingHash(quote))).toBeUndefined();
+  reader.close();
+  start(all, read);
+  await tick(90);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(new AskReadings(store.db).ending('4', '4', endingHash(quote))).toBe('');
+  reader.close();
+  start(all, read);
+  await tick(120);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(found).not.toHaveBeenCalled();
 });

@@ -2313,7 +2313,8 @@ export class EnvironmentAggregator {
       if (!host.adapter.host.enabled || host.adapter.status !== 'online') continue;
       for (const [id, state] of host.threads) {
         const last = state.evidence.marks.at(-1);
-        if (!last?.digest || !Number.isFinite(last.at) || !last.length || last.closing || last.unread || (last.plain && !last.plain.offer) ||
+        if (!last?.digest || !Number.isFinite(last.at) || !last.length || last.closing || last.unread ||
+          (last.plain && !last.plain.offer && time(last.writtenAt) >= (state.evidence.plainSince ?? -Infinity)) ||
           last.at < Date.now() - PLAIN_MS || state.evidence.ending?.(last.id, last.digest) !== undefined) continue;
         const threadId = this.keyOf(machine, id);
         const place = this.place(machine, state, groupOf);

@@ -8,6 +8,14 @@ The server SHALL let the picked plan read the last message of a completed run in
 - **WHEN** the plan points to a question the rules missed or mistook for an offer
 - **THEN** the collectors use that quote as an ordinary question with the usual reply and Undo
 
+#### Scenario: The session kit hides a question
+- **WHEN** the rules find a question but cannot show it because of the session kit
+- **THEN** the plan checks it just as it checks a message the rules missed
+
+#### Scenario: A quote contains a link or a gap
+- **WHEN** the quote includes a numbered link, hidden key or omitted passage
+- **THEN** the server restores the link locally, keeps the longest piece between gaps and verifies it against the original last message
+
 #### Scenario: No question
 - **WHEN** the agent reports progress or offers more after finishing
 - **THEN** the plan adds no card and closes nothing
@@ -25,8 +33,12 @@ The server SHALL share the thread limit with ask readings and limit discovery ac
 - **THEN** it checks the latest three days newest first within budget and sends no alerts for those discoveries
 
 #### Scenario: Unavailable plan
-- **WHEN** there is no plan, room or valid answer
+- **WHEN** there is no plan, room or response
 - **THEN** the rules stand and the server can try again while the same message still qualifies
+
+#### Scenario: An invalid answer
+- **WHEN** the plan gives an unusable answer twice for the same message and text
+- **THEN** the server stops asking about it and adds no card
 
 ### Requirement: Ask before reading finished runs
 
@@ -39,7 +51,3 @@ The server SHALL require a separate record that the person agreed to checks of f
 #### Scenario: Earlier agreement
 - **WHEN** someone agreed before finished runs were named
 - **THEN** their existing features continue and only Settings offers Turn on at the plan until they agree
-
-#### Scenario: A trial
-- **WHEN** the server starts with a trial output file
-- **THEN** the check records only the message ID, duration and outcome there and creates no card, alert or reply

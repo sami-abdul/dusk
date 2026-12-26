@@ -79,7 +79,7 @@ describe('tidying waits for the person to pick a plan', () => {
     return { store, automation };
   }
 
-  it('leaves plan alerts alone when a check finds no room, including in a trial', async () => {
+  it('leaves plan alerts alone when a finished run check finds no room', async () => {
     const store = new Store(':memory:');
     const planner = new MaintenancePlanner({
       getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
