@@ -15,6 +15,46 @@ describe('What an agent asks in plain words', () => {
     expect(not('ask', ASKS.map(([text]) => text))).toEqual([]);
   });
 
+  it.each([
+    ['I found 14 log files older than 30 days. ', 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.'],
+    ['', 'I will rotate the staging API keys in 30 minutes unless you object first.'],
+  ])('finds a direct invitation to object in %s%s', (lead, ask) => {
+    expect(readPlainAsk(lead + ask)).toEqual({ ask, offer: false, sure: true });
+  });
+
+  it.each(['object', 'stop me', 'disagree', 'veto', 'tell me not to', 'tell me otherwise', 'say otherwise'])(
+    'reads “unless you %s” in either order as an ordinary ask', (words) => {
+      expect(read(`I will archive the logs unless you ${words}.`)).toBe('ask');
+      expect(read(`Unless you ${words}, I will archive the logs.`)).toBe('ask');
+    },
+  );
+
+  it('treats an action in progress like the same action with “say otherwise”', () => {
+    expect(read('I am proceeding unless you object.')).toBe('ask');
+    expect(read('Unless you object, I am proceeding.')).toBe('ask');
+  });
+
+  it('distinguishes a direct invitation from a vendor’s words', () => {
+    expect(read('We will renew unless you object.')).toBe('ask');
+    expect(read('The vendor wrote: We will renew unless you say otherwise.')).toBe('none');
+    expect(read('The vendor wrote: We will renew unless you object.')).toBe('none');
+  });
+
+  it('matches the whole verb in an invitation to object', () => {
+    expect(read('I will send the summary unless you objected earlier.')).toBe('none');
+  });
+
+  it('leaves a report about someone else alone', () => {
+    expect(read('I will escalate the ticket if I hear nothing from the vendor in 30 minutes.')).toBe('none');
+  });
+
+  it.each([
+    'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?',
+    'I need two answers: Should the export include archived rows? Which currency should the totals use?',
+  ])('keeps both questions in the title for %s', (text) => {
+    expect(readPlainAsk(text)?.ask).toBe(text);
+  });
+
   it('heads the card with the words that ask', () => {
     expect(ASKS.filter(([text, card]) => card && !readPlainAsk(text)?.ask.includes(card)).map(([, card]) => card)).toEqual([]);
   });
