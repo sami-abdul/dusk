@@ -181,7 +181,7 @@ export function EnvironmentsMapView() {
         <div className="flex flex-wrap gap-x-5 gap-y-2">
           {machines.tailscale && <button type="button" className="env-link" disabled={scanning} onClick={machines.scan}>
             {scanning ? 'Looking through Tailscale…' : 'Look for more through Tailscale'}</button>}
-          <button type="button" className="env-link" onClick={() => setModal({ several: true })}>Add several links…</button>
+          <button type="button" className="env-link" onClick={() => setModal({ several: true })}>Add several pairing links…</button>
         </div>
       </div>
     </>}

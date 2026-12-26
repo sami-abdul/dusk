@@ -393,7 +393,7 @@ describe('Done with text in the box', () => {
     await open(asked('ask-a'));
     await act(async () => composer().setNote('And tell Dana.'));
     await act(async () => (byAttr(view, 'data-action', 'done').onClick as () => void)());
-    expect(toast.toasts()[0]).toMatchObject({ title: 'Marked done', description: 'What you wrote is kept under “Not sent”.' });
+    expect(toast.toasts()[0]).toMatchObject({ title: 'Closed', description: 'What you wrote is kept under “Not sent”.' });
   });
 });
 

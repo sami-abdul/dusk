@@ -440,8 +440,8 @@ describe('an approval that takes no answer from here', () => {
   it.each<[ApprovalNow['kept'], string]>([
     ['over', 'T3 no longer waits for this.'],
     ['gone', "The agent's session has ended, so it takes no answer any more. Start it again in T3. Open in T3"],
-    ['read_only', 'Studio can be read, but not answered from here. Allow answers in Connections , or answer it in T3. Open in T3'],
-    ['not_connected', 'Connect Studio in Connections to answer it here, or answer it in T3. Open in T3'],
+    ['read_only', 'Studio can be read, but not answered from here. Allow answers in Machines , or answer it in T3. Open in T3'],
+    ['not_connected', 'Connect Studio in Machines to answer it here, or answer it in T3. Open in T3'],
     ['away', 'T3 cannot be reached right now. You can answer this once it is back. Try again'],
   ])('shows the words, and why: %s', async (why, line) => {
     now = [says({}, { kept: why })];

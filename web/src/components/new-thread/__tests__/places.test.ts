@@ -52,9 +52,9 @@ describe('where a thread can start', () => {
   });
 
   it.each<[string, Partial<MachineHealth>, string, string]>([
-    ['can only be read', { state: 'read_only' }, 'Read only', 'Dusk can read Studio, but not start threads there. Allow replies for it in Settings, Connections.'],
-    ['is turned off', { state: 'off' }, 'Turned off', 'Studio is turned off. Turn it on in Settings, Connections.'],
-    ['ended the connection', { state: 'refused' }, 'Connect again', 'Connect Studio again in Settings, Connections.'],
+    ['can only be read', { state: 'read_only' }, 'Read only', 'Dusk can read Studio, but not start threads there. Allow replies for it in Settings, Machines.'],
+    ['is turned off', { state: 'off' }, 'Turned off', 'Studio is turned off. Turn it on in Settings, Machines.'],
+    ['ended the connection', { state: 'refused' }, 'Connect again', 'Connect Studio again in Settings, Machines.'],
     ['was just lost', { state: 'asleep' }, 'Connecting', 'Dusk is connecting to Studio.'],
     ['is away', { state: 'asleep', silent: true, lastSuccessAt: null }, 'Offline', 'Studio is offline. Your text stays here until it is back.'],
     ['has no project', {}, 'No project yet', 'T3 on Studio has no project yet. Add one there, and it shows here.'],

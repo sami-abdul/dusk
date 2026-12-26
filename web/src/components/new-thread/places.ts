@@ -38,10 +38,10 @@ function closedWords(machine: MachineHealth, projects: readonly T3Project[], oth
     return { state: 'No project yet', line: `T3 on ${name} has no project yet. Add one there, and it shows here.` };
   }
   const line = () => {
-    if (state === 'read_only') return `${BRAND.name} can read ${name}, but not start threads there. Allow replies for it in Settings, Connections.`;
-    if (state === 'off') return `${name} is turned off. Turn it on in Settings, Connections.`;
+    if (state === 'read_only') return `${BRAND.name} can read ${name}, but not start threads there. Allow replies for it in Settings, Machines.`;
+    if (state === 'off') return `${name} is turned off. Turn it on in Settings, Machines.`;
     if (thisDevice && otherProfile) return `${BRAND.name} was set up with another T3. Open that one again to start threads on ${name}.`;
-    if (state === 'refused' && (silent || !thisDevice)) return `Connect ${name} again in Settings, Connections.`;
+    if (state === 'refused' && (silent || !thisDevice)) return `Connect ${name} again in Settings, Machines.`;
     if (!silent) return `${BRAND.name} is connecting to ${name}.`;
     if (thisDevice) return state === 'history' && reason ? reason : `T3 does not answer on ${name}. Open it there.`;
     return `${name} is offline. Your text stays here until it is back.`;

@@ -140,7 +140,7 @@ export function RememberedSection() {
         <h2 id="remembered-title" className="text-[14px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
           What your plan knows about your work
         </h2>
-        <p className="mt-0.5">What you tell the maintenance agent about your work in general stands here, word for word. Your plan reads it each time it tidies or sorts.</p>
+        <p className="mt-0.5">What you tell the maintenance agent, in the chat beside Tidy now, stands here word for word. Your plan reads it each time it tidies or sorts.</p>
         {!sentences && !lost && <SkeletonBone className="mt-3 h-3.5 w-3/5" />}
         {!sentences && lost && (
           <div role="alert" className="mt-2 flex flex-wrap items-center gap-2">

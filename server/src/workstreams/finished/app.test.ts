@@ -61,7 +61,7 @@ describe('finished work on a linked machine', () => {
     expect(t3.state.reads).not.toContain('labels');
 
     const { undo } = (await inbox.call('POST', `/workstreams/finished/${id}/seen`)).body;
-    expect([(await row()).standing, await count()]).toEqual(['moving', 0]);
+    expect([(await row()).standing, await count()]).toEqual(['quiet', 0]);
     await inbox.call('POST', '/workstreams/undo', { undo });
     expect([(await row()).standing, await count()]).toEqual(['done', 1]);
     await inbox.call('POST', `/workstreams/finished/${id}/seen`);
@@ -69,7 +69,7 @@ describe('finished work on a linked machine', () => {
     expect(t3.state.commands).toEqual([]);
     await inbox.close();
     const again = await dusk(null, inbox.dbPath);
-    expect(await row('Shop', again)).toMatchObject({ standing: 'moving', finished: [] });
+    expect(await row('Shop', again)).toMatchObject({ standing: 'quiet', finished: [] });
   }, 30_000);
 
   it('shows as soon as the agent says so, and gives way as soon as the person writes there', async () => {
@@ -81,7 +81,7 @@ describe('finished work on a linked machine', () => {
     t3.hold(listed('shop', 'Northwind: Shop', { status: 'running', activeRunId: 'run-2', latestRunId: 'run-2', latestUserMessageAt: at(6), latestUserAuthoredMessageAt: at(6), updatedAt: at(6) }), [...piece(1, 0, FASTER), next]);
     t3.state.runs.set('shop', [run(1, 0), { id: 'run-2', status: 'running', startedAt: at(6), userMessageId: 'order-2' }]);
     t3.send(t3.updated(t3.rows.get('shop')!));
-    await vi.waitFor(async () => expect(await row()).toMatchObject({ standing: 'moving', finished: [] }), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await row()).toMatchObject({ standing: 'quiet', finished: [] }), { timeout: 5000 });
   }, 30_000);
 });
 

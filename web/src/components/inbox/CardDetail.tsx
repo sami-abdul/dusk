@@ -232,6 +232,8 @@ export interface CardDetailProps {
   /** Opens the choice of a plan for tidying. */
   onOpenTidyingPlan?: () => void;
   onBusyChange?: (busy: boolean) => void;
+  /** Fires when the person interacts with or edits this card, so live arrivals keep it open. */
+  onInteract?: () => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
   /** Set when nobody opened this card, and it took the place of the one before it. */
@@ -270,6 +272,7 @@ export function CardDetail({
   onOpenHealth,
   onOpenTidyingPlan,
   onBusyChange,
+  onInteract,
   onBack,
   came = null,
   providerCatalog = [],
@@ -896,6 +899,11 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
+  const interacted = busy || decision.dirty || reply.hasNote || onItsWay || snoozeOpen || priorityOpen || moreOpen;
+  useEffect(() => {
+    if (interacted) onInteract?.();
+  }, [interacted, onInteract]);
+
   const reading = useReading(asked);
   // What the person wrote can close the card some seconds later. Not while they write more, or have something open, and not
   // before all of it is read: a question back opens it again.
@@ -929,7 +937,7 @@ export function CardDetail({
   /** A reply gives a run that stopped a new start. While the limit that stopped it holds, that one would stop too. */
   const startsAgain = asked.kind === 'failed_run' && face.agent && !(Date.parse(failure?.limitEndsAt ?? '') > nowMs);
   const headerDoneBusy = actions.isBusy('header:done');
-  const doneTip = face.agent ? 'Closes the card here. Tells the agent nothing.' : 'Closes the card here.';
+  const doneTip = face.agent ? 'Close this card. The agent is not told.' : 'Close this card.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
   const headerHideBusy = actions.isBusy('header:hide');
@@ -1151,14 +1159,14 @@ export function CardDetail({
                 {open && (
                   <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
                     <GlassButtonGroupItem
-                      aria-label="Mark done"
+                      aria-label="Close card"
                       title={doneTip}
                       data-action="done"
                       disabled={anyHeaderBusy}
                       onClick={() => void markDone()}
                     >
                       {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
-                      <span className="ml-1.5 hidden text-[12.5px] xl:inline">Done</span>
+                      <span className="ml-1.5 hidden text-[12.5px] xl:inline">Close</span>
                     </GlassButtonGroupItem>
                     <Menu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
                       <DropdownTrigger
@@ -1218,38 +1226,44 @@ export function CardDetail({
       </div>
 
       {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
-      {away && (timeline.error || open) ? (
-        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />
-      ) : timeline.error && (
-        <div
-          role="alert"
-          data-thread-state="error"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
-        >
-          <span>
-            {timeline.error === 'tooLong'
-              ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
-              : timeline.error === 'earlier'
-                ? 'Could not load earlier messages.'
-                : timeline.error === 'refresh'
-                  ? 'Could not refresh this thread.'
-                  : 'Could not load thread history.'}
-            {timeline.error === 'refresh' && ' Showing saved messages.'}
-            {timeline.error === 'initial' && ' The current ask is still here.'}
-          </span>
-          {timeline.error !== 'tooLong' && (
-            <Button
-              type="button"
-              size="compact"
-              variant="secondary"
-              loading={timeline.retrying}
-              onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.retry()}
-            >
-              Retry
-            </Button>
-          )}
-        </div>
-      )}
+      {(() => {
+        const showAway = Boolean(away && (timeline.error || open) && (away.missed || away.refused || away.machine?.state === 'off'));
+        const showTimelineError = Boolean(timeline.error) && !showAway && !(away && open && timeline.error !== 'tooLong');
+        if (showAway && away) {
+          return <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />;
+        }
+        if (!showTimelineError) return null;
+        return (
+          <div
+            role="alert"
+            data-thread-state="error"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
+          >
+            <span>
+              {timeline.error === 'tooLong'
+                ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
+                : timeline.error === 'earlier'
+                  ? 'Could not load earlier messages.'
+                  : timeline.error === 'refresh'
+                    ? 'Could not refresh this thread.'
+                    : 'Could not load thread history.'}
+              {timeline.error === 'refresh' && ' Showing saved messages.'}
+              {timeline.error === 'initial' && ' The current ask is still here.'}
+            </span>
+            {timeline.error !== 'tooLong' && (
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                loading={timeline.retrying}
+                onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.retry()}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Rows 2 + 3: scrollable together on short landscape & narrow compact viewports so chat and Decisions never collapse or trap scroll */}
       <div

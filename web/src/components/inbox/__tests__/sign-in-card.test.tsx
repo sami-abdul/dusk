@@ -155,7 +155,7 @@ it('does the same while the T3 on this computer is away, whose card the history 
 describe('a sign-in that T3 takes no answer to from here', () => {
   it('says that its machine may only be read', async () => {
     const html = await page(signInCard('link', { ...ASKED, kept: 'read_only' }));
-    expect(words(dock(html))).toContain('Studio can be read, but not answered from here. Allow answers in Connections , or answer it in T3. Open in T3');
+    expect(words(dock(html))).toContain('Studio can be read, but not answered from here. Allow answers in Machines , or answer it in T3. Open in T3');
     expect(dock(html)).toContain('href="?view=settings&amp;tab=connections"');
     expect(words(bubble(html))).toContain('T3 asks for Email');
     expect(html).not.toMatch(/<input|data-sign-in-form/);
@@ -163,9 +163,9 @@ describe('a sign-in that T3 takes no answer to from here', () => {
 
   it('says that this computer is not connected, or may only be read', async () => {
     expect(words(dock(await page(signInCard('reader', { ...ASKED, kept: 'not_connected' })))))
-      .toContain(`Connect the computer that runs ${BRAND.name} in Connections to answer it here, or answer it in T3. Open in T3`);
+      .toContain(`Connect the computer that runs ${BRAND.name} in Machines to answer it here, or answer it in T3. Open in T3`);
     expect(words(dock(await page(signInCard('reader', { ...ASKED, kept: 'read_only' })))))
-      .toContain(`T3 on the computer that runs ${BRAND.name} can be read, but not answered from here. Allow answers in Connections , or answer it in T3.`);
+      .toContain(`T3 on the computer that runs ${BRAND.name} can be read, but not answered from here. Allow answers in Machines , or answer it in T3.`);
   });
 });
 

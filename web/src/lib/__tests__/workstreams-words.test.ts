@@ -4,7 +4,8 @@ import {
   briefWaitWords, dismissedWords, faceLetters, leftWords, lookWords, lookingWords, looseLine, movedWords, namesInShort, partWords, pullWords, statusLine, taskState, waitLineWords,
   waitWords,
 } from '@/lib/workstreams-words';
-import { NOW, ago, piece, pill, place, pull, row, task, waitsOn } from './work-builders';
+import { onTheirClock } from '@/lib/workstreams-need';
+import { NOW, ago, need, piece, pill, place, pull, row, task, waitsOn } from './work-builders';
 
 const bare = { places: [], status: null, counts: { threads: 700, tasks: 0, pullRequests: 0 } };
 
@@ -15,6 +16,31 @@ describe('the words of a workstream', () => {
     expect(statusLine(row('shop', 'north', { status: null, counts: { threads: 1, tasks: 0, pullRequests: 1 } }), NOW)).toBe('One pull request is open.');
     expect(statusLine(row('shop', 'north', { status: null, counts: { threads: 1, tasks: 14, pullRequests: 2 } }), NOW)).toBe('14 tasks and two pull requests are open.');
     expect(statusLine(row('shop', 'north', { status: null }), NOW)).toBe('Nothing is open.');
+    const tomorrow = { what: 'Free space', now: false, day: '2026-12-25', at: '2026-12-25T09:00:00.000Z', is: 'by' as const, card: 'c1', about: null, url: null };
+    expect(statusLine(row('docs', 'north', { status: null, asks: 1, askCards: ['c1'], nextNeeded: tomorrow }), NOW)).toBe('Nothing is open for today.');
+    // Once the viewer's clock crosses midnight into that day, never contradict "Needs you today" with "Nothing is open for today.".
+    const nextMorning = Date.parse('2026-12-25T02:00:00.000Z');
+    expect(statusLine(row('docs', 'north', { status: null, asks: 1, askCards: ['c1'], nextNeeded: tomorrow }), nextMorning)).toBe('One question waits for you.');
+    expect(statusLine(row('docs', 'north', { status: 'Nothing is open for today.', asks: 1, askCards: ['c1'], nextNeeded: tomorrow }), nextMorning)).toBe('One question waits for you.');
+  });
+
+  it('counts each open card once, only when it is due by the viewer’s day', () => {
+    const friday = need('Which region?', { card: 'first', day: '2026-12-25' });
+    const saturday = need('Which colour?', { card: 'second', day: '2026-12-26' });
+    const work = row('docs', 'north', {
+      status: null, asks: 2, askCards: ['first', 'second'], nextNeeded: friday, thenNeeded: [saturday],
+    });
+    const line = (day: number, from = work) => {
+      const midnight = new Date(2026, 11, day).getTime();
+      return statusLine(onTheirClock(from, midnight), midnight);
+    };
+    expect(line(24)).toBe('Nothing is open for today.');
+    expect(line(25)).toBe('One question waits for you.');
+    expect(line(26)).toBe('Two questions wait for you.');
+    // A second need on the same card and a card put off until this morning add no open cards.
+    expect(line(25, { ...work, thenNeeded: [
+      { ...friday, what: 'Which currency?' }, { ...friday, card: 'put-off', is: 'from' }, saturday,
+    ] })).toBe('One question waits for you.');
   });
 
   it('says what is finished in place of the status, unless a question comes first', () => {

@@ -52,7 +52,7 @@ export function T3Question({ card, askId = card.id, question, online, onSnapshot
   return <QuestionForm question={question} draftKey={answerDraftKey({ ...card, id: askId }, question.requestId)}
     waits={!source?.readOnly} onSend={send}
     blocked={source?.readOnly ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
-      <a className="text-brand-ink" href={CONNECTIONS}>Allow answers in Connections</a></p>
+      <a className="text-brand-ink" href={CONNECTIONS}>Allow answers in Machines</a></p>
       : away ? `${away} cannot be reached right now. What you choose is kept, and you can send it once it is back.` : null} />;
 }
 
@@ -69,8 +69,8 @@ export function AnswerInT3({ why, act = 'Answer it', kept, machine = null, threa
   const here = onDuskComputer() ? 'this computer' : `the computer that runs ${BRAND.name}`;
   return <div data-answer-in-t3 className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-sm text-ink">
     {kept === 'read_only' ? <p data-read-only>{machine ?? `T3 on ${here}`} can be read, but not answered from here.{' '}
-      <a className="text-brand-ink" href={CONNECTIONS}>Allow answers in Connections</a>, or {there}</p>
-      : kept ? <p><a className="text-brand-ink" href={CONNECTIONS}>Connect {machine ?? here} in Connections</a> to answer it here, or {there}</p>
+      <a className="text-brand-ink" href={CONNECTIONS}>Allow answers in Machines</a>, or {there}</p>
+      : kept ? <p><a className="text-brand-ink" href={CONNECTIONS}>Connect {machine ?? here} in Machines</a> to answer it here, or {there}</p>
       : <p>{why ? `${why} ${act} in ${place ?? 'T3'}.` : `Answer this one in ${place ?? 'T3'}.`}</p>}
     {link && <Button asChild variant="secondary" trailingIcon={ExternalLink}>
       <a {...link}>{threadWords(inBrowser)}</a>

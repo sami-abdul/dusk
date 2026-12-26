@@ -34,7 +34,7 @@ const REASONS: Record<string, string> = {
   no_longer_linked: 'T3 no longer links to it',
   archived_or_deleted: 'its thread left the list in T3',
   settled_in_t3: 'its thread left the list in T3',
-  machine_removed: 'its machine was taken out of Connections',
+  machine_removed: 'its machine was taken out of Machines',
   suppressed_by_rule: 'one of your rules hides it',
   operator_confirmed: 'you said that it is done',
   confirmed_sent_in_comms: 'you said that it was sent',

@@ -11,6 +11,7 @@ import {
   getActionableHealthSummary,
   isActionableHealthCheck,
   isSnapshotStale,
+  needsYouBadgeTip,
 } from '../badges';
 import { groupCommsPeople, isPendingDraft, isWaitingOnOperator, normalizeChannelGroup } from '../comms';
 import { countTabs, listPeople, readDirectory } from '../comms-people';
@@ -478,8 +479,11 @@ describe('live workspace and queue rendering', () => {
     expect(list({ silent: true })).toContain(' 2 questions Studio is out of reach ');
     expect(list({ silent: false })).toContain(' 2 questions ');
     expect(list({ silent: false })).not.toContain('out of reach');
-    // Its T3 answers, and takes no connection before the person connects it again.
+    // Its T3 answers, and takes no connection before the person connects it again — remote refusal shows right away.
     expect(list({ silent: true, state: 'refused' })).toContain(' 2 questions Connect Studio again ');
+    expect(list({ silent: false, state: 'refused', thisDevice: false })).toContain(' 2 questions Connect Studio again ');
+    expect(list({ silent: false, state: 'refused', thisDevice: false }, { metadata: { environment: { thisDevice: false } } })).toContain(' 2 questions Connect again ');
+    expect(list({ silent: false, state: 'history', refused: true, thisDevice: true })).not.toContain('Connect');
     expect(list({ silent: true, state: 'refused' }, { metadata: { environment: { thisDevice: false } } })).toContain(' 2 questions Connect again ');
     // Nobody waits for an answer to a closed card.
     expect(list({ silent: true }, { status: 'done' })).not.toContain('out of reach');
@@ -969,5 +973,11 @@ describe('Comms badge counts only people waiting on a reply', () => {
     expect(normalizeChannelGroup('Calls')).toBe('Calls');
     expect(normalizeChannelGroup('Fathom')).toBe('Calls');
     expect(normalizeChannelGroup('Signal')).toBe('Other');
+  });
+
+  it('explains the Needs you badge count on hover', () => {
+    expect(needsYouBadgeTip(0)).toBeUndefined();
+    expect(needsYouBadgeTip(1)).toBe('1 needs you by today');
+    expect(needsYouBadgeTip(5)).toBe('5 need you by today');
   });
 });

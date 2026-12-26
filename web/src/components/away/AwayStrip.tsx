@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { formatLocalTime } from '@/lib/api';
 import { lastAlive, useAwayToTell } from '@/lib/away';
-import { awayWords, START_WITH, type Away } from '@/lib/away-words';
+import { awayWords, REMOVED, START_WITH, type Away } from '@/lib/away-words';
 import { duskAbout } from '@/lib/dusk-about';
 import { onDuskComputer } from '@/lib/dusk-computer';
 import './away.css';
@@ -78,10 +78,13 @@ function Line({ away, hasState }: { away: Away; hasState: boolean }) {
         <strong>{title}.</strong> {start ? START_WITH : hint}
       </p>
       {start && (
-        <span className="away-start">
-          <code>{start}</code>
-          <CopyAction label="Copy" getText={() => start} />
-        </span>
+        <div className="min-w-0">
+          <span className="away-start">
+            <code>{start}</code>
+            <CopyAction label="Copy" getText={() => start} />
+          </span>
+          <p>{REMOVED}</p>
+        </div>
       )}
       <p>
         {hasState && `What you see is from ${when(lastAlive())}. `}

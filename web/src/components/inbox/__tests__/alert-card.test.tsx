@@ -189,7 +189,7 @@ describe('the card that asks for a plan for tidying', () => {
     expect(sent).toEqual([{ url: '/api/cards/auto-health:pick-tidying-plan/status', body: {
       status: 'done', note: 'marked_done_in_inbox', expectedStatus: 'open', expectedUpdatedAt: WEDNESDAY, expectedAskMessageId: null } }]);
     expect(onSnapshot).toHaveBeenCalledWith(after);
-    expect(notice).toHaveBeenCalledExactlyOnceWith('Marked done', expect.objectContaining({
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Closed', expect.objectContaining({
       data: { cardId: 'auto-health:pick-tidying-plan', cardTitle: 'Pick a plan for tidying' },
       action: expect.objectContaining({ label: 'Undo' }),
     }));
@@ -284,7 +284,7 @@ describe('the card of a machine that can be connected', () => {
 
   it('says why it closed, and has nothing left to press', async () => {
     for (const [resolutionNote, why] of [['machine_connected', 'it is connected now'], ['no_longer_linked', 'T3 no longer links to it'],
-      ['machine_removed', 'its machine was taken out of Connections']]) {
+      ['machine_removed', 'its machine was taken out of Machines']]) {
       const html = (await show(canConnect({ status: 'done', resolutionNote }))).markup();
       expect(html).toContain(`>Done · ${why}</span>`);
       expect(html).not.toMatch(/data-action|data-alert-fix|Reopen/);

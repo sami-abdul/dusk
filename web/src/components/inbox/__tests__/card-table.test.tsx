@@ -147,7 +147,7 @@ describe('what a card is and what it has to offer', () => {
       ],
     });
     for (const html of [page(tasks, false), page(tasks, true), page(tasks, false, true)]) {
-      expect(html).toContain('title="Closes the card here. Tells the agent nothing."');
+      expect(html).toContain('title="Close this card. The agent is not told."');
       expect(html).toContain('title="Tells the agent this is done."');
       const doneRow = html.match(/<button[^>]*data-choice-button="done"[^>]*>.*?<\/button>/s)?.[0];
       expect(doneRow && text(doneRow)).toBe('Done');
@@ -155,7 +155,7 @@ describe('what a card is and what it has to offer', () => {
       // One row asks for a task and the other one only for an answer.
       expect(html.match(/data-choice-button="done"/g)).toHaveLength(1);
     }
-    expect(page(linked('GitHub', PULL), false)).toContain('title="Closes the card here."');
+    expect(page(linked('GitHub', PULL), false)).toContain('title="Close this card."');
     expect(page(tasks, false, true)).toContain('data-card-title-block');
   });
 });

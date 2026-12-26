@@ -35,7 +35,7 @@ const WHY: Record<ClosedReason, string> = {
   no_access: 'This computer does not let Dusk read them.',
 };
 const REASONS = Object.keys(WHY) as ClosedReason[];
-const PRESSED = 'Dusk cannot open your saved keys and sign-ins, so nothing was done. Open Settings, Connectors to put it right.';
+const PRESSED = 'Dusk cannot open your saved keys and sign-ins, so nothing was done. Open Settings, Tools to put it right.';
 
 /** Shuts the file one way, and starts Dusk again as after a move or an update. */
 async function shut(reason: ClosedReason) {
@@ -145,7 +145,7 @@ describe('saved keys and sign-ins that cannot be opened', () => {
     for (let round = 0; round < 2; round++) await bench.tick();
     expect(await bench.until(() => repair().length === 1)).toBe(true);
     expect(bench.health('linked:collection')).toMatchObject({
-      state: 'broken', repairHint: 'Open Settings, Connectors.',
+      state: 'broken', repairHint: 'Open Settings, Tools.',
       summary: `Dusk cannot open your saved keys and sign-ins. ${WHY.damaged} Linear, GitLab and Slack are not read until that is put right.`,
     });
     // Nobody has to sign in again for this, so no card asks for it.

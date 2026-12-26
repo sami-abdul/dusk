@@ -130,7 +130,7 @@ function quotaFor(windows: readonly T3UsageWindow[], ...[entry, t3, t3Connected,
   else if (headroomPct === null && !exhausted) {
     if (t3?.limits?.needsUsageAccess) note = 'T3 needs usage access';
     else if (t3?.limits?.unavailable === 'probeFailed') note = 'T3 could not check usage';
-    else if (t3?.limits?.unavailable === 'unsupported' || (t3 && !t3.limits && USAGE_NOT_ASKED.has(entry.driver))) note = 'T3 has no usage for it';
+    else if (t3?.limits?.unavailable === 'unsupported' || (t3 && !t3.limits && USAGE_NOT_ASKED.has(entry.driver))) note = 'T3 does not say how much is left.';
     else if (!t3Connected) note = 'Connect T3 to see room';
     else note = 'No usage reading yet';
   }

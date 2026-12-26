@@ -148,7 +148,7 @@ function readAccount(
 }
 
 export function refusedSummary(connectorId: string): string {
-  return `${connectorName(connectorId)} no longer accepts this sign-in. Sign in again in Settings, Connectors.`;
+  return `${connectorName(connectorId)} no longer accepts this sign-in. Sign in again in Settings, Tools.`;
 }
 
 export interface LinkedCollectOptions {

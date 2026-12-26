@@ -72,8 +72,8 @@ const press = async (page: Page) => {
   await act(async () => void box(page).reply.submit());
   await settle();
 };
-const markup = (card: InboxCard, extra = {}) =>
-  renderToStaticMarkup(<T3State.Provider value={t3State()}><FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider></T3State.Provider>);
+const markup = (card: InboxCard, extra = {}, t3 = t3State()) =>
+  renderToStaticMarkup(<T3State.Provider value={t3}><FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider></T3State.Provider>);
 const words = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(/<select.*?<\/select>/gs, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 /** Each bubble of the conversation: its look, its side and its words. */
 const bubbles = (page: Page | string) => (typeof page === 'string' ? page : page.markup()).split('data-composer-dock')[0].split('data-chat-row').slice(1)
@@ -381,11 +381,14 @@ describe('The card of an agent', () => {
       expect(words(markup(card))).toContain(`${says} · `);
     }
     expect(list(dueCard())).not.toContain('data-queue-agent');
-    // Nobody knows how it stands while its machine is away. The card and the list say that as they do of any machine.
+    // Nobody knows how it stands while its machine is away. The card and the list say that once it has been silent for a minute.
     const away = cardAtWork({ state: 'away' }, { environmentId: 'laptop', environmentName: 'Laptop', stale: true } as object);
+    const t3 = t3State();
+    const silentLaptop = { ...t3, machines: t3.machines.map((m) => (m.id === 'laptop' ? { ...m, silent: true } : m)) };
     expect(list(away)).not.toContain('data-queue-agent');
     expect(words(list(away))).toContain('Laptop is out of reach');
-    expect(words(markup(away))).toContain('Laptop cannot be reached right now.');
+    expect(words(markup(away))).not.toContain('Laptop cannot be reached right now.');
+    expect(words(markup(away, {}, silentLaptop))).toContain('Laptop cannot be reached right now.');
     // A closed card is dealt with, whatever became of its agent.
     expect(list(cardAtWork({ state: 'failed' }, { status: 'done' }))).not.toContain('data-queue-agent');
   });

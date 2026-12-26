@@ -133,7 +133,8 @@ describe('Keeping Dusk running', () => {
       'systemctl --user enable command-inbox.service',
       'systemctl --user restart command-inbox.service',
     ]);
-    expect(installed.out).toContain(`${BRAND.name} now runs as the systemd user service command-inbox`);
+    expect(installed.out).toContain(`${BRAND.name} runs now, and starts by itself whenever you log in.`);
+    expect(installed.out).toContain('Service: systemd user service command-inbox');
     expect(installed.out).toContain('loginctl enable-linger');
 
     s.run('Linux', 'status');
@@ -162,7 +163,7 @@ describe('Keeping Dusk running', () => {
   it.each([['Linux', '.config/systemd/user'], ['Darwin', 'Library/LaunchAgents']] as const)('stops until it is started again on %s', (os, folder) => {
     const s = scratch();
     const services = () => readdirSync(path.join(s.home, folder));
-    expect(s.run(os, 'start')).toMatchObject({ code: 0, out: expect.stringContaining(' and starts when you log in.') });
+    expect(s.run(os, 'start')).toMatchObject({ code: 0, out: expect.stringContaining(`${BRAND.name} runs now, and starts by itself whenever you log in.`) });
     expect(services()).toHaveLength(1);
     expect(s.run(os, 'stop')).toEqual({
       code: 0,
@@ -291,7 +292,8 @@ describe('Keeping Dusk running', () => {
     expect(existsSync(s.loaded)).toBe(false);
     writeFileSync(s.notReady, '1');
     const installed = s.run('Darwin', 'install');
-    expect(installed.out).toContain('now runs as the launchd agent command-inbox');
+    expect(installed.out).toContain(`${BRAND.name} runs now, and starts by itself whenever you log in.`);
+    expect(installed.out).toContain('Service: launchd agent command-inbox');
     expect(installed.code).toBe(0);
     expect(s.calls().filter((c) => c.startsWith('launchctl bootstrap'))).toHaveLength(3);
     expect(existsSync(s.loaded)).toBe(true);
@@ -325,9 +327,9 @@ describe('Keeping Dusk running', () => {
       expect(waits.code).toBe(0);
       expect(waits.out).toContain(`The ${service} command-inbox starts ${BRAND.name} when you log in.`);
       expect(waits.out).toContain(`${BRAND.name} still runs in a terminal now. Press Ctrl+C there`);
-      expect(waits.out).not.toContain('now runs as');
+      expect(waits.out).not.toContain('runs now, and starts by itself');
 
-      const runs = `${BRAND.name} now runs as the ${service} command-inbox`;
+      const runs = `${BRAND.name} runs now, and starts by itself whenever you log in.\nService: ${service} command-inbox`;
       // The service's own copy has no terminal, and a note stays behind when the power goes.
       expect(install(process.pid, null).out).toContain(runs);
       const gone = spawnSync('true').pid;
@@ -390,7 +392,7 @@ describe('Keeping Dusk running', () => {
     expect(installed.code).toBe(1);
     expect(installed.out).toContain('Bootstrap failed: 5: Input/output error');
     expect(installed.out).toContain('/scripts/keep-running.sh" install --name dusk-test');
-    expect(installed.out).not.toContain('now runs as');
+    expect(installed.out).not.toContain('runs now, and starts by itself');
   });
 
   it('keeps the plist when the job does not end in time', () => {
@@ -445,7 +447,8 @@ describe('Keeping Dusk running', () => {
     const brand = path.join(s.checkout, 'packages', 'shared', 'src', 'brand.ts');
     writeFileSync(brand, readFileSync(brand, 'utf8').replace(`name: '${BRAND.name}'`, "name: 'Lantern'"));
     const installed = s.run('Linux', 'install');
-    expect(installed.out).toContain('Lantern now runs as the systemd user service');
+    expect(installed.out).toContain('Lantern runs now, and starts by itself whenever you log in.');
+    expect(installed.out).toContain('Service: systemd user service command-inbox');
     const body = readFileSync(path.join(s.home, '.config', 'systemd', 'user', 'command-inbox.service'), 'utf8');
     expect(body).toContain('Description=Lantern for T3 Code (command-inbox)');
     expect(body).toMatch(/^Environment="PATH=[^$\n]*"$/m);

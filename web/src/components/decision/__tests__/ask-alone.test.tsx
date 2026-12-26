@@ -168,6 +168,16 @@ describe('the only question', () => {
     const phone = await questions(asked([REVIEW]), { phone: true });
     expect(phone.panel.markup()).not.toContain('<header');
   });
+
+  it('omits the redundant Answer button when there is one question, and keeps it when there are several', async () => {
+    const plain = (ask: string) => ({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null });
+    const single = await questions(asked([plain('Please send this message to Sam Patel: "Your invoice is ready."')]));
+    expect(hasAttr((await single.row(0)).view(), 'data-choice-button', 'override')).toBe(false);
+    await unmountAll();
+    const multi = await questions(asked([plain('Which colour?'), plain('Which size?')]));
+    expect(hasAttr((await multi.row(0)).view(), 'data-choice-button', 'override')).toBe(true);
+    expect(hasAttr((await multi.row(1)).view(), 'data-choice-button', 'override')).toBe(true);
+  });
 });
 
 describe('"Not now"', () => {

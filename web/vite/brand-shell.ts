@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { Plugin } from 'vite';
 import { BRAND, buildWebManifest, renderLogoSvg, scenicGradient } from '@dusk/shared/brand';
-import { awayWords, OPENING, START_WITH, type Away } from '../src/lib/away-words';
+import { awayWords, OPENING, REMOVED, START_WITH, type Away } from '../src/lib/away-words';
 
 /**
  * Fills the files a browser loads before React with the product's name, colours and logo, so that a
@@ -68,7 +68,7 @@ export function awayPage(): string {
   const words = (computer: string | null) =>
     Object.fromEntries((['updating', 'stopped', 'silent', 'offline'] satisfies Away[]).map((away) => [away, awayWords(away, computer)]));
   const all = JSON.stringify({
-    here: words(null), named: words('{name}'), nameless: words(''), opening: OPENING, startWith: START_WITH,
+    here: words(null), named: words('{name}'), nameless: words(''), opening: OPENING, startWith: START_WITH, removed: REMOVED,
   });
   return fillHtml(inShell('away.html'))
     // A name with `</script>` in it must not end the script.

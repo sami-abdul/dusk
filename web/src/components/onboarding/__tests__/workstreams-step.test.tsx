@@ -130,7 +130,7 @@ describe('what the workstreams step shows', () => {
     const screen = await openStep(foundWork({ groups: [group('g1', 'Northwind', { loose: { tasks: 1, pullRequests: 0 } }), group('g2', 'Studio')] }));
     expect(view(screen)).toBe('list');
     expect(words(screen)).toEqual([
-      "Here's what you're working on", 'Press a name to change it. The cross takes out what is old, doubled or wrong. The dots have the rest: move, merge, add context.',
+      "Here's what you're working on", `Press a name to change it. The cross dismisses a workstream, and you can bring it back any time. The dots let you move it, merge it or tell ${BRAND.name} more about it.`,
     ]);
     expect(rows(screen)).toEqual([
       ['Northwind', 'Online store 12 threads · 4 pull requests · 6 tasks', 'Billing 1 thread · 1 pull request', '1 task without a workstream'],

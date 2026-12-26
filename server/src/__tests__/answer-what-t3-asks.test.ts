@@ -776,7 +776,7 @@ describe('A question on this computer', () => {
     const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
     const words = (label: string) => [{ ...COLOUR, options: [{ label, description: '' }, { label: 'Use none', description: '' }] }];
     const { d, t3, found } = await asked(words('Use [masked:api-key]'), words(`Use ${SECRET}`));
-    const refused = { status: 403, error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Connections.', mayHaveArrived: undefined };
+    const refused = { status: 403, error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Machines.', mayHaveArrived: undefined };
     t3.tool.instead = { [step]: DENIED };
     expect(await press(d, found, { colour: picks(0) })).toEqual(refused);
     expect(await card(d)).toMatchObject({ status: 'open' });
@@ -795,7 +795,7 @@ describe('A question on this computer', () => {
 
   it.each([
     ['is off or slow', SILENT, 'T3 does not answer right now, so nothing was sent. Try again in a moment, or answer in T3.'],
-    ['lets this device in no more', SIGNED_OUT, 'T3 did not let this device in, so nothing was sent. Connect it in Connections, or answer in T3.'],
+    ['lets this device in no more', SIGNED_OUT, 'T3 did not let this device in, so nothing was sent. Connect it in Machines, or answer in T3.'],
     ['is not where its settings say', { ok: false, unavailable: true, unreachable: true, error: 'There is no T3 in that folder.' }, 'There is no T3 in that folder.'],
   ])('says so when T3 %s, and not that T3 takes no answer from here', async (_how, read, error) => {
     const { d, t3, found } = await asked();
@@ -945,7 +945,7 @@ describe('A question on this computer', () => {
     const { t3, local, d, found } = await connected({ scopes: ['orchestration:read'] });
     local.tool.instead = { read: DENIED };
     expect(await press(d, found, { colour: picks(1) })).toEqual({ status: 403, mayHaveArrived: undefined,
-      error: 'T3 takes no answer to this from here. Answer it in T3, or allow answers in Connections.' });
+      error: 'T3 takes no answer to this from here. Answer it in T3, or allow answers in Machines.' });
     expect(t3.state.responds).toEqual([]);
   });
 });

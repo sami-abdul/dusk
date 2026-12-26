@@ -69,7 +69,7 @@ export function wordsFor(view: WorkView, live: boolean, sorting: string | null, 
         title: "Here's what you're working on",
         copy: !live ? 'This is a preview, so nothing changes here.'
           : sorting ? `${sorting} is still sorting, so names and groups can change in a moment. You can go on.`
-            : 'Press a name to change it. The cross takes out what is old, doubled or wrong. The dots have the rest: move, merge, add context.',
+            : `Press a name to change it. The cross dismisses a workstream, and you can bring it back any time. The dots let you move it, merge it or tell ${BRAND.name} more about it.`,
       };
   }
 }

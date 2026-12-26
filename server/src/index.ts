@@ -714,11 +714,11 @@ const replySentAt = (at: string, item: CommsItem) =>
  * `onlyReads`: this device is connected, but not to answer.
  */
 const onlyInT3 = (onlyReads: boolean) =>
-  `T3 takes no answer to this from here. Answer it in T3, or ${onlyReads ? 'allow answers' : 'connect this device'} in Connections.`;
+  `T3 takes no answer to this from here. Answer it in T3, or ${onlyReads ? 'allow answers' : 'connect this device'} in Machines.`;
 /** What a person reads when T3 on this computer is off or slow, before anything went out. */
 const T3_SILENT = 'T3 does not answer right now, so nothing was sent. Try again in a moment, or answer in T3.';
 /** What a person reads when T3 on this computer does not accept the sign-in that its own command gave. */
-const T3_REFUSES = 'T3 did not let this device in, so nothing was sent. Connect it in Connections, or answer in T3.';
+const T3_REFUSES = 'T3 did not let this device in, so nothing was sent. Connect it in Machines, or answer in T3.';
 
 const uncertainConfirm = {
   error:
@@ -2619,7 +2619,7 @@ export async function createApp(opts?: {
   // Health probe
   const build = readBuildId();
   // Read once, because a new build writes over the file while this one still runs.
-  const version = readVersion();
+  const version = readVersion(undefined, REPO_ROOT);
   app.get('/api/health', async (req): Promise<HealthResponse> => {
     // For the page of somebody who is not let in. It names nobody but the visitor, and only one whom
     // Tailscale does not let in: a phone of the owner's that was signed out needs a code.
@@ -4653,7 +4653,7 @@ export async function createApp(opts?: {
     const { environment } = z.object({ environment: environmentIdSchema.optional() }).parse(query);
     if (!environment) return null;
     const machine = environments.machinePlans(environment);
-    if (!machine) throw Object.assign(new Error('That machine is no longer in Connections.'), { statusCode: 404 });
+    if (!machine) throw Object.assign(new Error('That machine is no longer in Machines.'), { statusCode: 404 });
     return { ...machine, environment };
   }
 

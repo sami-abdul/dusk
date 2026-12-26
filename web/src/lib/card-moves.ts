@@ -66,7 +66,7 @@ const KEPT = 20;
 const STAYS_MS = 8_000;
 const OURS = 'card-move-';
 
-const MOVED: Record<CardStatus, string> = { open: 'reopened', snoozed: 'snoozed', done: 'marked done', hidden: 'hidden' };
+const MOVED: Record<CardStatus, string> = { open: 'reopened', snoozed: 'snoozed', done: 'closed', hidden: 'hidden' };
 const PLACE: Record<CardStatus, string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 const NOTES: Partial<Record<CardStatus, string>> = { done: 'marked_done_in_inbox', hidden: 'hidden_by_operator' };
 

@@ -71,7 +71,7 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
     async read(config, signal) {
       const reason = unsortable(config, tracker);
       if (reason) return { items: [], error: reason, repair: useKeyWords(tracker), why: `${reason}. ${useKeyWords(tracker)}` };
-      const repair = `${BRAND.name} tries again by itself. If this stays, connect ${NAMES[tracker]} again or with a key in Settings, Connectors.`;
+      const repair = `${BRAND.name} tries again by itself. If this stays, connect ${NAMES[tracker]} again or with a key in Settings, Tools.`;
       let found: SignedInIssues;
       try {
         found = await untilStopped(issues(), signal);

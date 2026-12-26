@@ -228,7 +228,7 @@ const onlyReads = (name: string) => ({
 /** No key anywhere: a tracker the person disconnected, one that waits for a new sign-in, or one nobody set up. */
 function noKey(config: RuntimeConfig, tracker: 'linear' | 'plane', error: string, linked?: LinkedTrackerAccess | null): TrackerReadResult {
   return trackerDisconnected(config, tracker) && !linked?.waiting
-    ? { items: [], error: `${error}: disconnected in Connectors`, disconnected: true }
+    ? { items: [], error: `${error}: disconnected in Tools`, disconnected: true }
     : { items: [], error };
 }
 

@@ -198,7 +198,7 @@ export const SAMPLE_COPY: Record<SampleView, { title: string; copy: string }> = 
   },
   approve: {
     title: 'You make the call',
-    copy: 'Approve every safe default at one press, or answer in your own words.',
+    copy: 'Approve every safe default at one press. On your own cards you can also answer in your own words.',
   },
   voice: {
     title: "Speak, don't type",

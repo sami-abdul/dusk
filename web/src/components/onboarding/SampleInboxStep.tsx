@@ -20,6 +20,8 @@ export function SampleInboxStep({
   const { state, dispatch } = demo;
   const copy = SAMPLE_COPY[state.view];
   const allDone = completedCount(state) === 3;
+  // Return moves on to setup only when the demo card itself does not take Return first.
+  const enterContinues = (state.view === 'list' && allDone) || (state.view === 'teach' && state.always);
   return (
     <StepLayout
       step={1}
@@ -35,10 +37,10 @@ export function SampleInboxStep({
             data-size="xs"
             data-variant={allDone ? 'glow' : undefined}
             data-onb-continue
-            aria-keyshortcuts={allDone ? 'Enter' : undefined}
+            aria-keyshortcuts={enterContinues ? 'Enter' : undefined}
             onClick={onContinue}
           >
-            Set up mine {allDone && !touch ? <kbd className="onb-cap" aria-hidden="true">↵</kbd> : <ArrowRight aria-hidden="true" />}
+            Set up mine {enterContinues && !touch ? <kbd className="onb-cap" aria-hidden="true">↵</kbd> : <ArrowRight aria-hidden="true" />}
           </button>
         </>
       }

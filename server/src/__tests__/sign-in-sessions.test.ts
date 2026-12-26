@@ -261,7 +261,7 @@ describe('when a session cannot be renewed', () => {
     expect(await check()).toMatchObject({ ok: false, status: 'error', summary: 'GitLab sent an answer that could not be read.' });
     dusk.companies.gitlab.odd = {};
     dusk.companies.gitlab.endSessions();
-    expect(await check()).toMatchObject({ ok: false, status: 'expired', needsReconnect: true, summary: 'GitLab no longer accepts this sign-in. Sign in again in Settings, Connectors.' });
+    expect(await check()).toMatchObject({ ok: false, status: 'expired', needsReconnect: true, summary: 'GitLab no longer accepts this sign-in. Sign in again in Settings, Tools.' });
   });
 });
 

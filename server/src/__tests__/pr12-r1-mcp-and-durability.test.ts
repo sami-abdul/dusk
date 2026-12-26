@@ -157,7 +157,7 @@ describe('pending request validation across MCP representations', () => {
     const denied = await post();
     expect(denied.statusCode).toBe(403);
     expect(denied.json()).toEqual({
-      error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Connections.',
+      error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Machines.',
       requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one', dispatchFailedBeforeDelivery: true,
     });
     expect(state()).toBe('open');

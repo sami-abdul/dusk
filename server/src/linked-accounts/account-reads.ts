@@ -516,7 +516,7 @@ export class AccountReads {
     const row: HealthCheck = {
       id: COLLECTION_CHECK, category: 'connector', name: 'Saved keys and sign-ins', state: 'broken',
       summary: `${BRAND.name} cannot open your saved keys and sign-ins. ${CLOSED_WHY[closed.error.reason]} ${waiting}`,
-      detail: waiting, repairHint: 'Open Settings, Connectors.', lastCheckedAt: nowIso, lastSuccessAt: null,
+      detail: waiting, repairHint: 'Open Settings, Tools.', lastCheckedAt: nowIso, lastSuccessAt: null,
     };
     store.putHealthChecks([COLLECTION_CHECK], [row]);
     if (this.deps.healthAlertsOn()) this.fileCards([alertCard(config, row)]);

@@ -425,7 +425,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
 <head><meta charset="utf-8"><title>${safeName} connected · ${safeBrand}</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:440px;margin:64px auto;padding:0 16px;color:#12182A">
   <h1 style="font-size:18px;margin-bottom:8px">${safeName} connected</h1>
-  <p style="font-size:13px;color:#4A5266;line-height:1.5">Your OAuth session was stored in ${safeBrand}&apos;s encrypted local vault. You can close this window and return to Settings &rarr; Connectors.</p>
+  <p style="font-size:13px;color:#4A5266;line-height:1.5">Your OAuth session was stored in ${safeBrand}&apos;s encrypted local vault. You can close this window and return to Settings &rarr; Tools.</p>
   <script>
     (function () {
       var message = ${scriptJson(message)};

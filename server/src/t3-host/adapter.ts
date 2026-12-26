@@ -161,7 +161,7 @@ const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
 
 /** Why an answer to a machine that was paired for reading alone does not go out. */
 export const cannotAnswer = (name: string) =>
-  new HostError(`${name} can be read, but not answered. Open Settings, Connections to allow replies.`, 403);
+  new HostError(`${name} can be read, but not answered. Open Settings, Machines to allow replies.`, 403);
 
 /** Who gave an address of a machine: this device's T3 in its link, or the machine's own T3. */
 export type AddressSource = 'link' | 'machine' | 'connect';
@@ -1007,9 +1007,9 @@ export class T3HostAdapter {
    */
   async startThread(asked: NewThread, ids: StartIds, project: Project, offers: (plans: readonly T3ProviderLimits[]) => boolean): Promise<string> {
     const { name } = this.host;
-    if (!this.host.enabled) throw new HostError(`${name} is turned off in Connections. Turn it on there first.`, 409);
-    if (this.status === 'sign_in') throw new HostError(`Pair ${name} again in Connections first.`, 409);
-    if (!this.canReply) throw new HostError(`${name} can be read, but no thread can start there. Open Settings, Connections to allow it.`, 403);
+    if (!this.host.enabled) throw new HostError(`${name} is turned off in Machines. Turn it on there first.`, 409);
+    if (this.status === 'sign_in') throw new HostError(`Pair ${name} again in Machines first.`, 409);
+    if (!this.canReply) throw new HostError(`${name} can be read, but no thread can start there. Open Settings, Machines to allow it.`, 403);
     const client = this.client;
     if (!client?.ready || !this.connected) throw offline();
     // A T3 that refuses to say so has said nothing of the start, which an earlier try may have made. So it counts as not known.

@@ -20,9 +20,19 @@ export function readBuildId(): string | null {
 }
 
 /** The version this build was made from, in the words of the update command. */
-export function readVersion({ commit, time, changes = '' } = readStamp()): AboutResponse['version'] {
+export function readVersion({ commit, time, changes = '' } = readStamp(), code?: string): AboutResponse['version'] {
   if (typeof commit !== 'string' || typeof time !== 'number') return null;
-  return { name: `${new Date(time * 1000).toISOString().slice(0, 10)} (${commit.slice(0, 7)})`, changes };
+  const version = { name: `${new Date(time * 1000).toISOString().slice(0, 10)} (${commit.slice(0, 7)})`, changes, versionAt: time * 1000 };
+  // pointTo replaces the link when a version takes over. A restart leaves it alone.
+  if (code && path.basename(path.dirname(code)) === '.versions') {
+    const current = path.join(path.dirname(code), 'current');
+    try {
+      if (fs.readlinkSync(current) === path.basename(code)) return { ...version, installedAt: fs.lstatSync(current).mtimeMs };
+    } catch {
+      // A build without a current link still has the time of the version.
+    }
+  }
+  return version;
 }
 
 /** The folder a person knows. An update puts each version in `.versions/<name>` below it, and runs it from there. */

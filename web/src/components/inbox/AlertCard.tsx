@@ -141,9 +141,9 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
             // The glass is white unless it is given a colour: the raised surface keeps it in the theme.
             <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
               {canClose && (
-                <GlassButtonGroupItem data-action="done" disabled={moving !== null} onClick={done}>
+                <GlassButtonGroupItem title="Close this card." data-action="done" disabled={moving !== null} onClick={done}>
                   {moving === 'done' ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" aria-hidden />}
-                  <span className="ml-1.5 text-[12.5px]">Done</span>
+                  <span className="ml-1.5 text-[12.5px]">Close</span>
                 </GlassButtonGroupItem>
               )}
               {canSnooze && (

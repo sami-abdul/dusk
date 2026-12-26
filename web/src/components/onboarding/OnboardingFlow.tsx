@@ -87,10 +87,10 @@ const CHANGED_ELSEWHERE = 'Setup was changed in another window. Check your choic
 
 /** What every screen after the connect screen says while this device is not connected. */
 export const UNPAIRED_NOTE =
-  'This device is not connected, so replies cannot reach its T3. Connect it on step 2, or later in Settings, Connections.';
+  'This device is not connected, so replies cannot reach its T3. Connect it on step 2, or later in Settings, Machines.';
 /** The same while its T3 lets this app read alone. */
 export const READ_ONLY_NOTE =
-  'T3 on this device can be read, but not answered. Allow replies on step 2, or later in Settings, Connections.';
+  'T3 on this device can be read, but not answered. Allow replies on step 2, or later in Settings, Machines.';
 
 /** A card that is picked already has nothing left to do on Enter, so there the key is the step's own. */
 function onPickedCard(target: EventTarget | null): boolean {
