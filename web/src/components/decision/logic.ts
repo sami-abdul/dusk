@@ -15,6 +15,7 @@ import {
   numberedAnswer,
   offeredPress,
   offeredWords,
+  OBJECTION,
   ownDefault,
   proposedDefaultAction,
   putOffWords,
@@ -370,8 +371,11 @@ function describeItem(
   const humanAction = card.kind === 'outbound_draft' || (card.kind === 'auth_grant' && !reading);
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const pointsBack = isImplicitReferenceApproval(item.ask);
-  const yesNo = !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
-  const canDo = !pointsBack && !isPlainQuestion(item.ask) && (!sensitive || !stepAsksForWords(item.ask));
+  // An invitation to object describes the agent's step. Only the person can say how to proceed.
+  const objection = !hasDefault && !reading && item.ask.split(/(?<=[.!?;])\s+/).some((sentence) =>
+    OBJECTION.test(sentence.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase()));
+  const yesNo = !objection && !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
+  const canDo = !objection && !pointsBack && !isPlainQuestion(item.ask) && (!sensitive || !stepAsksForWords(item.ask));
   const wantsWords = !yesNo && !canDo;
   const undoable = ((reversible && !item.onceMore) || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
   const moved = item.needed?.saidBy === 'person' ? item.needed : null;

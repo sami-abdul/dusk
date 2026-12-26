@@ -15,6 +15,7 @@ import {
 } from '../csv';
 import {
   askWords,
+  draftWords,
   buildPreviewDocument,
   classifyLocalPath,
   exceedsLineBudget,
@@ -155,6 +156,20 @@ describe('RFC 4180 delimited parser', () => {
 describe('agent message text helpers', () => {
   /** A question as the server reads it. */
   const item = (ask: string, defaultAction = '', more: { context?: string; defaultNote?: string } = {}) => ({ ask, defaultAction, ...more });
+
+  it.each(['NEEDS YOU', 'RUNNING', 'DONE', 'FAILED'])('keeps the draft questions but no %s fields', (word) => {
+    const intro = 'An example:\n```text\nDONE\nNeeds operator: none\nDefault: none\n```';
+    const tasks = '1. Review the draft.\n2. Choose a day.';
+    const body = `${intro}\n\n${word}\nNeeds operator:\n${tasks}\nDefault:\n\n1. Wait\n2. Tuesday\n\nI checked the dates.`;
+    expect(draftWords(body)).toBe(`${intro}\n\n${tasks}\n\nI checked the dates.`);
+    expect(draftWords(`${intro}\n\n${word}\nNeeds operator: none\nDefault: none`)).toBe(intro);
+    expect(draftWords(intro)).toBe(intro);
+  });
+
+  it('keeps the next numbered request after the previous item’s own default', () => {
+    const body = 'Ready.\n\nNEEDS YOU\nNeeds operator:\n1. Check the date.\n   Default: wait\n2. Review the figures.\n   Default: wait';
+    expect(draftWords(body)).toBe('Ready.\n\n1. Check the date.\n2. Review the figures.');
+  });
 
   it('leaves out the closing lines that the list of decisions says', () => {
     const above = ['Both options are ready.', '', '| Option | Cost |', '| --- | ---: |', '| A | 10 |'].join('\n');

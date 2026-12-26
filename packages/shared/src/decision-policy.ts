@@ -398,6 +398,15 @@ export function doneReplyWord(ask: string): string | null {
   return found;
 }
 
+/** How a person stops what the agent would do by itself. */
+const OBJECT = '(?:object|stop me|disagree|veto|say otherwise|tell me (?:not to|otherwise))';
+/** The agent will act unless the person objects. */
+const INTENT = "(?:i(?:'ll|'d|'m| will| would| am)|we(?:'ll| will|'re going to| are going to))";
+export const OBJECTION = new RegExp([
+  `\\b${INTENT}\\b.*\\bunless you ${OBJECT}\\b`,
+  `^(?:(?:and|so|but|then) )*unless you ${OBJECT}\\b.*\\b${INTENT}\\b`,
+].join('|'), 'u');
+
 /** What "Done" sends to the agent for this ask, with `prefix` (`"1. "` on a card with several items, `""` on one). */
 export function doneAnswerText(ask: string, prefix: string): string {
   const word = doneReplyWord(ask);

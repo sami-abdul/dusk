@@ -50,7 +50,7 @@ import { withCard, withOwnWords } from '@/components/request/request-chat';
 import { useAgentStart } from '@/components/request/useAgentStart';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { FilesOn } from '@/components/rich/RichContent';
-import { askWords, stripDraftBlocks } from '@/components/rich/text';
+import { askWords, draftWords, stripDraftBlocks } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
@@ -144,6 +144,7 @@ export function buildCardChat(
   const askText = (raw: string) => {
     const shown = opts.shownDrafts ?? [];
     const text = stripDraftBlocks(askWords(raw, opts.listed ?? []), shown);
+    if (card.kind === 'outbound_draft' || shown.length) return draftWords(text) || card.summary.trim();
     // An ask that is nothing but its closing lines keeps them, so the bubble is never empty.
     return text.trim() ? text : stripDraftBlocks(raw.trim() || card.summary.trim(), shown);
   };

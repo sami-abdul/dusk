@@ -1,3 +1,5 @@
+import { OBJECTION } from '@dusk/shared';
+
 /**
  * What an agent asks of the person in plain words, for agents that do not write the closing lines
  * `parseClosingBlock` reads. This looks at one message and knows nothing of its thread.
@@ -180,8 +182,6 @@ const inOthers = (kind: keyof (typeof OTHERS)[number]) => `(?<!\\p{Script=Latin}
 const YOURS = '(?:decision|answer|choice|input|approval|confirmation|permission|go-ahead|sign-off|ok|okay|yes)';
 /** What a person does to settle something. */
 const SETTLE = '(?:confirm|approve|decide|answer|choose|pick|select|agree|reply|say|tell|give|share|send|provide|sign|log)';
-/** How a person stops what the agent would do by itself. */
-const OBJECT = '(?:object|stop me|disagree|veto|say otherwise|tell me (?:not to|otherwise))';
 /** The agent speaks of what it does next. A report on an app says "When you pick a month, the list updates", without it. */
 const GOES_ON = "(?:i|we)(?:'ll| will)";
 
@@ -250,13 +250,6 @@ const WAITS = any(
   `\\bnothing (?:will|gets|has)\\b.{0,60}\\b(?:until|without|unless|before) (?:you(?:'ve| have)? ${SETTLE}|your ${YOURS})`,
   `\\b(?:once|after|when|as soon as) you(?:'ve| have)? ${SETTLE}\\b.*\\b${GOES_ON}\\b`,
   `\\bi(?:'ll|'d|'m| will| would| am)\\b.*\\b(?:once|after|when|as soon as|until|unless) you(?:'ve| have)? ${SETTLE}`,
-);
-
-/** The agent will act unless the person objects. */
-const INTENT = "(?:i(?:'ll|'d|'m| will| would| am)|we(?:'ll| will|'re going to| are going to))";
-const OBJECTION = any(
-  `\\b${INTENT}\\b.*\\bunless you ${OBJECT}\\b`,
-  `^(?:(?:and|so|but|then) )*unless you ${OBJECT}\\b.*\\b${INTENT}\\b`,
 );
 
 /** A request without a question mark. */

@@ -69,6 +69,37 @@ export function askWords(body: string, decisions: readonly Pick<NeedsOperatorIte
   return above && below ? `${above}\n\n${below}` : above || below;
 }
 
+/** Draft controls take the place of the decision list. Keep the requests themselves as list items. */
+export function draftWords(body: string): string {
+  const lines = linesOf(body.replace(/\r\n/g, '\n'));
+  const at = lines.findLastIndex(({ line, fenced }) => !fenced && CLOSING_WORD.test(line.trim()));
+  if (at < 0) return body;
+  const rest = lines.slice(at + 1);
+  if (rest.some(({ line }) => line.trim()) && !rest.some(({ line, fenced }) => !fenced && CLOSING_LABEL.test(line))) return body;
+  const kept = lines.slice(0, at).map(({ line }) => line);
+  let skipping: 'start' | 'list' | 'default' | null = null;
+  const point = /^\s*(?:[-*+•]|\(?\d{1,2}[.)])\s+/;
+  for (const { line, fenced } of rest) {
+    const label = !fenced && line.match(CLOSING_LABEL);
+    if (label) {
+      const words = line.slice(label[0].length).replace(/^\*\*/, '').trim();
+      if (label[1].toLowerCase() === 'default') {
+        skipping = !words ? 'start' : point.test(words) ? 'list' : 'default';
+        continue;
+      }
+      skipping = null;
+      if (words && !/^none\.?$/i.test(words)) kept.push(point.test(words) ? words : `- ${words}`);
+    } else {
+      // A list can start after a blank line below a bare Default heading.
+      if (skipping === 'start' && line.trim()) skipping = point.test(line) ? 'list' : 'default';
+      if (skipping === 'default' && point.test(line)) skipping = null;
+      if (skipping !== 'start' && !line.trim()) skipping = null;
+      if (!skipping) kept.push(line);
+    }
+  }
+  return kept.join('\n').trim();
+}
+
 /** What stands right below a draft without being a part of it. */
 const CLOSES_DRAFT = /^(?:\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED|Needs operator)\b/;
 
