@@ -21,6 +21,7 @@ import { claimsHiddenWork } from './hidden.js';
 import { joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
 import { endsOf, type Laid } from './lay.js';
 import { moveKey } from './modules.js';
+import type { FoundList } from './look.js';
 import { plainKey } from './names.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
@@ -56,6 +57,7 @@ export interface FoundDependencies {
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
   listening?: () => boolean;
+  workChanged?: () => void;
   /** `done` is another number from now on. */
   counted?: () => void;
   /** A group was hidden or shown, which changes what every other screen shows. */
@@ -483,7 +485,7 @@ function checkPostUndoHidden(
 }
 
 /** What the person asked for cannot be done as things are. Nothing of it is kept. */
-class RefusedError extends Error {
+export class RefusedError extends Error {
   constructor(message: string, readonly statusCode: 400 | 409 = 409) {
     super(message);
   }
@@ -588,6 +590,11 @@ export class FoundWorkstreams {
   /** The group of each thread, repository and task, for the Inbox and every other place that shows one. */
   filing(): Filing {
     return this.filer.filing;
+  }
+
+  work(): { list: FoundList | null; kept: readonly KeptWorkstream[]; now: () => Now } {
+    const { list, kept } = this.finder.now;
+    return { list, kept, now: () => this.now() };
   }
 
   answer(): WorkstreamsAnswer {
@@ -1355,6 +1362,7 @@ export class FoundWorkstreams {
   }
 
   private tell(always = false): void {
+    this.deps.workChanged?.();
     if (!this.isStopped) this.asked = this.askedNow();
     const answer = this.answer();
     // An answer or review may have changed without changing a stage count.

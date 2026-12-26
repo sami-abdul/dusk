@@ -35,10 +35,10 @@
 
 ## 7. What was said about a matter
 
-- [ ] 7.1 Which messages are about it, for sure or proposed, kept after it is settled
-- [ ] 7.2 "Yes, about this" and "Not about this", each asked once
-- [ ] 7.3 The draft of a reminder in the channel where that person was last written to
-- [ ] 7.4 The messages on the page, under a build and a task
+- [x] 7.1 Which messages are about it, for sure or proposed, kept after it is settled
+- [x] 7.2 "Yes, about this" and "Not about this", each asked once
+- [x] 7.3 The draft of a reminder in the channel where that person was last written to
+- [x] 7.4 The messages on the page, under a build and a task
 
 ## 8. Before it is done
 

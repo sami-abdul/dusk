@@ -126,6 +126,8 @@ import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, 
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { pickedSorter } from './workstreams/found/ask-plan.js';
 import { Finished } from './workstreams/finished/finished.js';
+import { registerWorkMessagesRoutes } from './workstreams/messages/routes.js';
+import { WorkMessages } from './workstreams/messages/service.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
 import { workSource } from './workstreams/found/source.js';
@@ -233,7 +235,7 @@ import { CommsTurns } from './comms/turns.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
-import { cardsForView, ContextService, isHidden } from './contexts/service.js';
+import { cardsForView, ContextService, isHidden, listContexts } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -2677,6 +2679,7 @@ export async function createApp(opts?: {
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
     announce: (event) => pages.send('workstreams_found', event),
+    workChanged: () => workMessages.noticed(),
     listening: () => pages.size > 0,
     refiled: () => sync.announce(),
     counted: () => sync.announce(),
@@ -2684,6 +2687,14 @@ export async function createApp(opts?: {
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
+  const workMessages = new WorkMessages({
+    store, found: foundWorkstreams, people: sync.people, device: () => config.t3EnvironmentId, hiddenGroups: () => contexts.hiddenGroups(),
+    workspaceOf: (group) => listContexts(config.workspaces).find(({ id }) => id === group)?.workspaceIds[0] ?? fallbackWorkspaceId(config),
+    changed: () => foundWorkstreams.announce(),
+    wrote: () => sync.emitSnapshot(),
+    warn: (err) => app.log.warn({ err }, 'The messages about the workstreams could not be read'),
+  });
+  registerWorkMessagesRoutes(app, workMessages);
   sync.subscribe(() => foundWorkstreams.noticed());
   knownPulls.onNews = () => foundWorkstreams.pullsMoved();
   environments.onWork(() => { if (pages.size > 0) foundWorkstreams.noticed(); });
@@ -6977,6 +6988,7 @@ export async function createApp(opts?: {
     asks.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
+    workMessages.stop();
     foundWorkstreams.stop();
     cardRequests.stop();
     maintenance.close();

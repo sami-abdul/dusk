@@ -7,7 +7,7 @@ import {
   type DismissedWorkstream, type FinishedReport, type FinishedWork, type FoundPullRequest, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail,
   type WorkAgent, type WorkBuild, type WorkBuildChange, type WorkBuildCounts, type WorkBuildsAnswer, type WorkGroup, type WorkGroupChange, type WorkGroupDetail,
   type WorkGroupMake, type WorkHold,
-  type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
+  type WorkMatter, type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
   type WorkReminderMade, type WorkReminderMake, type WorkReview, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge, type WorkstreamNeed,
   type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo, type WorkstreamWait,
 } from './found-workstreams.js';
@@ -22,7 +22,7 @@ const longId = z.string().min(1).max(1_400);
 const oneLine = z.string().regex(/^[^\r\n\v\f\u0085\u2028\u2029]*$/u, 'This stands on one line.');
 const threadLink = z.string().startsWith('t3-thread://v2/');
 /** What a message or a reminder is about, as `WorkMessage.about` names it. A bare key could be a task of two accounts. */
-const aboutId = longId.regex(/^(?:workstream$|(?:task|thread):[^\s]|pull:https?:\/\/[^\s])/, 'Say which task or build this is about by its ID.');
+const aboutId = longId.regex(/^(?:(?:task|thread):[^\s]|pull:https?:\/\/[^\s])/, 'Say which task or build this is about by its ID.');
 
 export const workstreamNeedSchema = z.object({
   what: oneLine.min(1),
@@ -215,7 +215,15 @@ export const workMessageSchema = z.object({
   why: z.string(),
 }) satisfies z.ZodType<WorkMessage>;
 
-export const workMessagesAnswerSchema = z.object({ messages: z.array(workMessageSchema) }) satisfies z.ZodType<WorkMessagesAnswer>;
+export const workMatterSchema = z.object({
+  abouts: z.array(z.string()).min(1),
+  title: z.string(),
+  ref: z.string().nullable(),
+  url: webUrl.nullable(),
+  waits: z.array(workstreamWaitSchema),
+}) satisfies z.ZodType<WorkMatter>;
+
+export const workMessagesAnswerSchema = z.object({ messages: z.array(workMessageSchema), matters: z.array(workMatterSchema) }) satisfies z.ZodType<WorkMessagesAnswer>;
 
 export const workReminderMadeSchema = z.object({ conversation: z.string() }) satisfies z.ZodType<WorkReminderMade>;
 
@@ -331,8 +339,8 @@ export const workBuildChangeSchema = z.union([
 ]) satisfies z.ZodType<WorkBuildChange>;
 
 export const workMessageChangeSchema = z.union([
-  z.object({ about: aboutId }).strict(),
   z.object({ link: z.enum(['confirmed', 'not_about_it']) }).strict(),
+  z.object({ asFound: z.literal(true) }).strict(),
 ]) satisfies z.ZodType<WorkMessageChange>;
 
 export const workReminderMakeSchema = z.object({ about: aboutId, to: id }).strict() satisfies z.ZodType<WorkReminderMake>;
