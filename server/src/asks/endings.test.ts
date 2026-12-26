@@ -134,3 +134,11 @@ it('forgets both results when the person withdraws consent', async () => {
   expect(store.asksRead.ending('1', '1', endingHash(quote))).toBeUndefined();
   expect(store.db.prepare('SELECT * FROM ask_endings').all()).toEqual([]);
 });
+
+it('protects a bare reply even when tools pushed its request out of a short read', () => {
+  const messages = conversation(['person', 'lemons'], 'Checking.', ['person', 'ready'], quote);
+  const q = endingQuestion(messages, messages.at(-1)!.id)!;
+  expect(q.prompt).toContain(quote);
+  expect(q.prompt).not.toContain('lemons');
+  expect(q.prompt).not.toContain('"ready"');
+});

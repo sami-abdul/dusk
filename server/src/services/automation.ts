@@ -494,11 +494,11 @@ export class AutomationService {
    * as little as it can. `allow` says why nothing may go out any more, or null, and is asked right before the send. While none
    * can serve, the card that asks for one is up by the time this answers.
    */
-  async planAtOnce(about: Row | null, signal?: AbortSignal, quick = false): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
+  async planAtOnce(about: Row | null, signal?: AbortSignal, quick = false, quiet = false): Promise<NotAsked | { plan: Plan; name: string; signal: AbortSignal; allow: SendCheck }> {
     if (this.stopping) return { none: 'stopped', why: STOPPED_SHORT };
     if (!this.state.enabled) return { none: 'no-plan', why: 'Tidying is off.' };
     const { signal: changed } = this.atOnce;
-    const chosen = await this.choosePlan().catch(() => null);
+    const chosen = await this.choosePlan(quiet).catch(() => null);
     // Read after the wait, as a run reads it: a pick made while T3 answered counts.
     const pick = this.currentPick();
     if (!pick) return { none: 'no-plan', why: NO_PICK };
@@ -653,17 +653,18 @@ export class AutomationService {
    * can serve. A plan T3 has by itself stays in use while T3 is not there to name it. While the T3
    * folder is another profile than this inbox's, tidying is paused.
    */
-  async choosePlan(): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {
+  async choosePlan(quiet = false): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {
     const rulesOnly = { ...NO_PLAN };
     const refused = t3ProfileProblem(this.config);
     if (refused) {
+      if (quiet) return rulesOnly;
       // Nothing is offered while paused: the plan offered before came from the bound profile's T3.
       this.suggest(null);
       this.closeCard(PICK_CARD_ID);
       this.note(PAUSED + refused);
       return rulesOnly;
     }
-    if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
+    if (!quiet && this.state.providerNote?.startsWith(PAUSED)) this.note(null);
     if (!this.planner) return this.currentPick() ?? rulesOnly;
     const asked = profileOnDisk(this.config);
     const { candidates, leftOut, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
@@ -675,6 +676,7 @@ export class AutomationService {
     }
     // Plans read under a profile the folder no longer names are not offered or acted on here.
     if (profileOnDisk(this.config) !== asked) {
+      if (quiet) return rulesOnly;
       // An offer and its Needs You card from a profile the folder no longer names are withdrawn.
       if (this.state.suggestedPlan && this.state.suggestedPlan.profile !== profileOnDisk(this.config)) {
         this.suggest(null);
@@ -685,6 +687,7 @@ export class AutomationService {
     const ranked = rankPlans(candidates);
     const best = ranked.find((c) => c.quota.healthy);
     if (!saved.provider || !saved.model) {
+      if (quiet) return rulesOnly;
       if (best) {
         const pick = candidateChoice(best);
         this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName, profile: asked });
@@ -703,9 +706,11 @@ export class AutomationService {
       }
       return rulesOnly;
     }
-    this.suggest(null);
-    this.closeCard(PICK_CARD_ID);
-    if (this.state.providerNote === WAITING_NOTE) this.note(null);
+    if (!quiet) {
+      this.suggest(null);
+      this.closeCard(PICK_CARD_ID);
+      if (this.state.providerNote === WAITING_NOTE) this.note(null);
+    }
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy. The
     // same goes for a list T3 did not send itself, when it lacks the saved plan and its program could
@@ -714,20 +719,21 @@ export class AutomationService {
     const row = leftOut.find((p) => p.providerInstanceId === saved.provider);
     const unlisted = !live && !savedProvider && !row;
     const problem = unlisted ? this.planner.problem(saved.provider) : null;
-    if (unlisted && !problem) return this.back(saved);
+    if (unlisted && !problem) return quiet ? saved : this.back(saved);
     if (!row && candidates.length === 0) return saved;
     const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
+      if (quiet) return rulesOnly;
       this.raisePlanCard(ranked, saved.provider, left);
       this.note(NONE_NOTE);
       return rulesOnly;
     }
-    this.closeCard(PLAN_CARD_ID);
-    if (current?.quota.healthy) return this.back(saved);
+    if (current?.quota.healthy) return quiet ? saved : this.back(saved);
+    if (!quiet) this.closeCard(PLAN_CARD_ID);
     const why = current ? planProblem(current, saved.provider)
       : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
-    this.note(joined(
+    if (!quiet) this.note(joined(
       `${(savedProvider ?? left)?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`,
       row ? null : left?.reason ?? null,
     ));

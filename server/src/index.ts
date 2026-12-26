@@ -926,7 +926,7 @@ export async function createApp(opts?: {
       candidates: () => environments.endings(),
       canRead: () => Boolean(opts?.readEnding) || (planAtOnce !== null && automation.mayDiscover),
       mayRead: () => automation.mayRead(),
-      read: opts?.readEnding ?? ((prompt, about) => planAtOnce!.ask({ ...about, prompt, schema: endingSchema, validator: endingValidator, quick: true })),
+      read: opts?.readEnding ?? ((prompt, about) => planAtOnce!.ask({ ...about, prompt, schema: endingSchema, validator: endingValidator, quick: true, quiet: true })),
     },
     canRead: () => Boolean(opts?.readAsk) || (planAtOnce !== null && automation.mayAskAtOnce),
     mayRead: () => (planAtOnce ? automation.mayRead() : () => false),
