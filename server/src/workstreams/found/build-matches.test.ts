@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clients, Talks } from '../../__tests__/made-up-talk.js';
-import { NOW, row, thread } from '../../__tests__/made-up-work.js';
+import { apart, NOW, row, thread } from '../../__tests__/made-up-work.js';
 import { BuildMatches, buildQuestion, readBuildAnswer, type BuildNames } from './build-matches.js';
 import { DAY } from './facts.js';
 import type { Sorter } from './planning.js';
@@ -186,5 +186,29 @@ it('keeps suggestions on the panel, with no effect on holds or counts, and honou
     found['saved'].hideGroup(before.groupId, true);
     expect(panels.find((one) => one.id === id)?.names()).toBeNull();
     matches.stop();
+  } finally { talks.stop(); }
+});
+
+it.each(['abc', 'Studio projects'])('keeps the isolated group %s out of build questions', async (group) => {
+  const work = apart();
+  if (group !== 'abc') {
+    work.workspaces[0].context = group;
+    for (const row of work.board) if (row.workspaceId === 'abc') row.contextId = group;
+  }
+  work.machines[0].threads.push(thread('rec', 'ABC: Recorder', {
+    id: 'rec2', pulls: [['abc-laboratories/recorder', 230, 'Record the wind', 'feat/birthday', { source: 'created' }]],
+  }));
+  const talks = await Talks.start(work);
+  try {
+    const { found, store } = talks;
+    expect(found.work().list!.work.apart.has(group)).toBe(true);
+    expect(found.answer().workstreams.find(({ name }) => name === 'Recorder')?.groupId).toBe(group);
+    const questions: string[] = [];
+    const matches = new BuildMatches(store, picked(questions), () => found['matchPanels'](), vi.fn(), vi.fn());
+    await matches.run();
+    matches.stop();
+    expect(questions.join(' ')).toContain('Name the release');
+    expect(questions.join(' ')).toContain('Add a flag');
+    expect(questions.join(' ')).not.toMatch(/Longer recordings|Record the wind|ABC: Recorder/);
   } finally { talks.stop(); }
 });
