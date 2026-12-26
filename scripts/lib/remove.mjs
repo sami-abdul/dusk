@@ -135,9 +135,11 @@ async function remove(p, given) {
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
   const older = namesIn(p.backups).filter(isCopy).sort();
   const inbox = fs.existsSync(p.inbox) && 'your inbox';
-  const mine = [inbox, settingsFiles().length && 'your settings', code.changed.length && 'the files you changed',
-    older.length && 'the copies in backups/'].filter(Boolean);
+  const personal = [inbox, settingsFiles().length && 'your settings'].filter(Boolean);
+  const extra = [code.changed.length && 'the files you changed', older.length && 'the copies in backups/'].filter(Boolean);
+  const mine = [...personal, ...extra];
   const copy = !given['keep-nothing'] && mine.length ? path.join(HOME, `${APP.toLowerCase()}-copy-${stamp()}`) : null;
+  const kept = [...personal, (personal.length || older.length) && 'the sign-ins of your connected tools', ...extra].filter(Boolean);
   const otherDisk = fs.statSync(p.root).dev !== fs.statSync(HOME).dev;
   const full = copy && roomProblem(HOME, sizeOf(p.data) + (otherDisk ? sizeOf(p.backups) : 0));
   if (full) throw new Stop(`${full}\nTo remove it without a copy of your inbox, run:${again('--keep-nothing')}`);
@@ -145,7 +147,7 @@ async function remove(p, given) {
   const here = code.stays ? `${inWords([inbox, 'what was built'].filter(Boolean))} in ${p.root}` : p.root;
   say('', `This takes ${APP} off this computer. It deletes`, ...[here, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`), '',
     code.stays ? `The code in that folder stays, because ${code.stays}.` : 'Files in that folder that did not come with it stay.',
-    copy ? `First it copies ${inWords(mine)} to\n  ${copy}` : mine.length ? `It keeps no copy of ${inWords(mine)}. What it deletes is gone for good.` : 'There is no inbox here to keep.', '');
+    copy ? `First it copies ${inWords(kept)} to\n  ${copy}` : mine.length ? `It keeps no copy of ${inWords(mine)}. What it deletes is gone for good.` : 'There is no inbox here to keep.', '');
   if (!(await agree(`Remove ${APP}?`, given.yes, 'no'))) return say('Nothing was changed.');
 
   // A folder that is gone cannot be the one this works in.
@@ -204,6 +206,7 @@ async function remove(p, given) {
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),
     ...fetched,
+    '', `Close the pages of ${APP} that are still open in your browser.`,
     ...(fs.existsSync(p.root) ? [] : ['', 'If this terminal is still in the folder that is gone, run: cd']));
 }
 

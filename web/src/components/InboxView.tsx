@@ -530,14 +530,19 @@ export function InboxView({
   useEffect(() => {
     lastShown.workspace = workspaceFilter;
   }, [workspaceFilter]);
+  /** False until the person picks a card, searches, types in one, or returns with a saved choice: the first card stays open while the list fills up. */
+  const chosenRef = useRef(Boolean(selectedCardId || reloadedCardId || jumpRequest || listPlaces.has(placeKey)));
+  const lastPlaceRef = useRef<{ key: string; place: { ids: readonly string[]; open: InboxCard } } | null>(null);
+  if (jumpRequest || detailBusy) chosenRef.current = true;
   /** The card on the screen, how it came there, and whether it stays there although it is closed. */
   const openRef = useRef<{ id: string; list: string; came: CameAs | null; stays: boolean } | null>(null);
   const before = openRef.current?.list === placeKey ? openRef.current : null;
   const here = cardShown && chosenCard && before?.id === chosenCard.id ? chosenCard : null;
+  const speaks = useAwaitsWords(here?.id ?? '');
+  if (here && (speaks || hasEditedDraft(here) || unsentOn(here.id) !== null)) chosenRef.current = true;
   // One whose thread went to another group has left the list. It stays open until the person goes on.
   const movedCard = here && tabOf(here) === statusTab && !inGroup(here, workspaceFilter) ? here : null;
   // So does one that closed under the person's hands. What they wrote is on it, unless it goes along to the next ask.
-  const speaks = useAwaitsWords(here?.id ?? '');
   const staysClosed = (card: InboxCard, stayed: boolean) => {
     const theirs = isPutAway(card);
     if (!theirs && (speaks || hasEditedDraft(card))) return true;
@@ -546,19 +551,31 @@ export function InboxView({
   const closedCard = here && before && statusTab === 'open' && here.status !== 'open' && staysClosed(here, before.stays) ? here : null;
   const activeCard = missingJumpCardId
     ? null
-    : movedCard ?? closedCard ?? openCardFor({
-        listed: filteredCards,
-        tab: statusScopedCards,
-        chosenId: backInGroup ? null : (chosenCard?.id ?? reloadedCardId),
-        place: listPlaces.get(placeKey),
-        // The agent's report on a failed run takes the place of the card the run had before it.
-        replacementFor: (gone, place) => {
-          const now = snapshot.cards.find(({ id }) => id === gone.id);
-          const next = now ? nextAskOf(now, snapshot.cards) : null;
-          return (next && filteredCards.find(({ id }) => id === next.id)) ??
-            linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids));
-        },
-      });
+    : !chosenRef.current
+      ? (filteredCards[0] ?? null)
+      : movedCard ?? closedCard ?? openCardFor({
+          listed: filteredCards,
+          tab: statusScopedCards,
+          chosenId: backInGroup ? null : (chosenCard?.id ?? reloadedCardId),
+          place: listPlaces.get(placeKey) ?? (lastPlaceRef.current?.key === placeKey ? lastPlaceRef.current.place : undefined),
+          // The agent's report on a failed run takes the place of the card the run had before it.
+          replacementFor: (gone, place) => {
+            const now = snapshot.cards.find(({ id }) => id === gone.id);
+            const next = now ? nextAskOf(now, snapshot.cards) : null;
+            return (next && filteredCards.find(({ id }) => id === next.id)) ??
+              linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids));
+          },
+        });
+  const placeSnapRef = useRef({ placeKey, statusScopedCards, activeCard, movedCard, closedCard });
+  placeSnapRef.current = { placeKey, statusScopedCards, activeCard, movedCard, closedCard };
+  const markChosen = useCallback(() => {
+    if (chosenRef.current) return;
+    chosenRef.current = true;
+    const snap = placeSnapRef.current;
+    if (snap.activeCard && !snap.movedCard && !snap.closedCard) {
+      listPlaces.set(snap.placeKey, { ids: snap.statusScopedCards.map((c) => c.id), open: snap.activeCard });
+    }
+  }, []);
   /** Set when nobody opened this card: the one before it closed, and not by the person's own doing. */
   const came = ((): CameAs | null => {
     if (!before || !activeCard) return null;
@@ -571,7 +588,11 @@ export function InboxView({
   useEffect(() => {
     openRef.current = activeCard && { id: activeCard.id, list: placeKey, came, stays: activeCard === closedCard };
     // Where the one that has left the list stood says which card comes after it.
-    if (activeCard && !movedCard && !closedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
+    if (activeCard && !movedCard && !closedCard) {
+      const place = { ids: statusScopedCards.map((c) => c.id), open: activeCard };
+      lastPlaceRef.current = { key: placeKey, place };
+      if (chosenRef.current) listPlaces.set(placeKey, place);
+    }
   }, [placeKey, statusScopedCards, activeCard, movedCard, closedCard, came]);
 
   const went = useFollowAsks(snapshot.cards, Date.parse(snapshot.syncedAt) || nowMs, groupScope);
@@ -674,6 +695,7 @@ export function InboxView({
         selectMode,
         container: rootRef.current,
         onSelectCard: (nextId) => {
+          chosenRef.current = true;
           setMissingJumpCardId(null);
           onSelectCard(nextId);
         },
@@ -717,7 +739,13 @@ export function InboxView({
           onSelectCard(null);
         }}
         query={queueQuery}
-        onQuery={setQueueQuery}
+        onQuery={(nextQuery) => {
+          if (nextQuery && activeCard) {
+            chosenRef.current = true;
+            if (!movedCard && !closedCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
+          }
+          setQueueQuery(nextQuery);
+        }}
         threadFilter={threadFilter}
         onClearThreadFilter={() => setThreadFilter(null)}
         cards={filteredCards}
@@ -742,6 +770,7 @@ export function InboxView({
         onSelectAll={(all) => setSelectedIds(all ? new Set(filteredCards.map((c) => c.id)) : new Set())}
         onBatch={(to, snoozedUntil) => void handleBatch(to, snoozedUntil)}
         onOpenCard={(id) => {
+          chosenRef.current = true;
           setMissingJumpCardId(null);
           onSelectCard(id);
           setMobileDetailOpen(true);
@@ -754,6 +783,7 @@ export function InboxView({
             shows={showsUnsent}
             covered={cardShown && !isLargeViewport}
             onOpen={(id) => {
+              chosenRef.current = true;
               setMissingJumpCardId(null);
               // It opens in this list, where it stands.
               openRef.current = { id, list: placeKey, came: null, stays: true };
@@ -769,6 +799,12 @@ export function InboxView({
         aria-label="Card"
         tabIndex={covering ? -1 : undefined}
         data-covers-phone={covering || undefined}
+        onInputCapture={markChosen}
+        onClickCapture={(event) => {
+          if ((event.target as Element | null)?.closest?.('button, a, input, textarea, select, [role="button"], [role="option"], [role="menuitem"], [contenteditable="true"]')) {
+            markChosen();
+          }
+        }}
         style={covering && area ? { top: area.top, height: area.height } : undefined}
         className={cn(
           mobileDetailOpen ? 'flex' : 'hidden lg:flex',
@@ -842,6 +878,7 @@ export function InboxView({
                 onOpenHealth={onOpenHealth}
                 onOpenTidyingPlan={onOpenTidyingPlan}
                 onBusyChange={setDetailBusy}
+                onInteract={markChosen}
                 onBack={() => setMobileDetailOpen(false)}
                 came={came}
                 providerCatalog={providerCatalog}

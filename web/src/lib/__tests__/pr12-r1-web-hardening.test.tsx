@@ -921,11 +921,11 @@ describe('PR #12 Round 1 — Fix 6: Responsive CardDetail header & short-viewpor
     expect(html).toContain('data-card-context');
 
     // Toolbar labels collapse to icon-only below xl (1280px) so 768/1024/1040/1100/390/360/320 have ample room
-    expect(html).toContain('xl:inline">Done<');
+    expect(html).toContain('xl:inline">Close<');
     expect(html).toContain('xl:inline">Snooze<');
     expect(html).toContain('xl:inline">Priority<');
     expect(html).toContain('xl:inline">Hide<');
-    expect(html).not.toContain('md:inline">Done<');
+    expect(html).not.toContain('md:inline">Close<');
 
     // Short-viewport landscape layout prevents chat from collapsing to 28px or overlapping Decisions heading
     expect(html).toMatch(/data-card-body[^>]*\[@media\(max-height:500px\)\]:overflow-y-auto/);

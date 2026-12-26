@@ -868,7 +868,7 @@ describe('What T3 writes down of an answer', () => {
 
 describe('An approval on this computer', () => {
   type History = ReturnType<typeof ownHistory>;
-  const LEFT = { status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Connections.', mayHaveArrived: undefined };
+  const LEFT = { status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or connect this device in Machines.', mayHaveArrived: undefined };
   /** Nothing here sends anything. */
   function silent() {
     const tool = vi.spyOn(T3McpClient.prototype, 'callTool').mockResolvedValue({ ok: false, unavailable: true, error: 'T3 MCP connection failed' } as never);
@@ -1101,7 +1101,7 @@ describe('An approval on this computer', () => {
   it.each([
     ['', undefined, 'away', { status: 503, error: 'Studio cannot be reached right now.' }],
     [', and may only read there', ['orchestration:read'], 'read_only',
-      { status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or allow answers in Connections.' }],
+      { status: 409, error: 'T3 takes no answer to this from here. Answer it in T3, or allow answers in Machines.' }],
   ] as const)('shows what the history says while its own T3 is away, and that nothing can be answered until then%s', async (_how, scopes, kept, refusal) => {
     const { t3, d, found } = await connected(scopes && [...scopes]);
     const { mark } = (await read(d, found)).approval!;
@@ -1121,7 +1121,7 @@ describe('An approval on this computer', () => {
     const { t3, d, found } = await connected(['orchestration:read']);
     const now = await read(d, found);
     expect(now).toMatchObject({ approval: { words: COMMAND }, kept: 'read_only' });
-    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toMatchObject({ status: expect.any(Number), error: expect.stringContaining('Connections') });
+    expect(await press(d, found, { decision: 'accept' }, now.approval!.mark)).toMatchObject({ status: expect.any(Number), error: expect.stringContaining('Machines') });
     expect(t3.state.responds).toEqual([]);
   });
 

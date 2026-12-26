@@ -18,10 +18,10 @@ Press `?` in the app for the same list. There it leaves out what does nothing on
 |---|---|
 | `J` `↓` | Next card |
 | `K` `↑` | Previous card |
-| `E` | Mark the card done |
+| `E` | Close the card |
 | `P` | Set its priority |
 | `X` | Hide it |
-| `Z` | Undo Done, Snooze, Hide or Reopen |
+| `Z` | Undo Close, Snooze, Hide or Reopen |
 
 ## Workstreams
 

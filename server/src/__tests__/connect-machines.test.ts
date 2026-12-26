@@ -717,7 +717,7 @@ describe('Where a code goes', () => {
       expect([d.laptop.state.codesTried.length, d.laptop.state.codesTried.includes(link.split('=')[1])]).toEqual([1, false]);
       expect((await dusk.stands('laptop'))?.state).toBe('connected');
       await dusk.call('PATCH', '/laptop', { enabled: false });
-      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own: Turned off in Connections.`]);
+      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own: Turned off in Machines.`]);
     });
 
     it('goes nowhere while one press gives this device what it lacks', async () => {
@@ -839,7 +839,7 @@ describe('A machine that cannot be connected says why', () => {
       const asked = vi.spyOn(t3Links, 'listT3Links');
       const dusk = await d.open();
       await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
-      const once = says('Turn on Tailscale once to connect Studio. After that, T3 Connect works too, if it is on there.');
+      const once = says('Turn on Tailscale once to connect Studio. After that, T3 Connect works too, if it is turned on there.');
       expect(await dusk.stands('studio')).toEqual(once);
       await dusk.press('studio');
       await vi.waitFor(async () => expect((await dusk.stands('studio'))?.state).not.toBe('connecting'), PATIENT);
@@ -869,7 +869,7 @@ describe('A machine that cannot be connected says why', () => {
       const dusk = await d.open();
       await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
       expect(await dusk.stands('studio')).toEqual(says(
-        'To connect Studio, install Tailscale from tailscale.com and sign in with the same account as on Studio. After that, T3 Connect works too, if it is on there.'));
+        'To connect Studio, install Tailscale from tailscale.com and sign in with the same account as on Studio. After that, T3 Connect works too, if it is turned on there.'));
     });
 
     it.each([
@@ -1012,7 +1012,7 @@ describe('A machine that cannot be connected says why', () => {
         const { d, dusk } = await pressed();
         d.onTailscale.mockReturnValue(new Set());
         await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(
-          says('Turn on Tailscale once to connect Studio. After that, T3 Connect works too, if it is on there.')), PATIENT);
+          says('Turn on Tailscale once to connect Studio. After that, T3 Connect works too, if it is turned on there.')), PATIENT);
       });
 
       it('is asked for no more when Dusk closes meanwhile', async () => {
@@ -1310,7 +1310,7 @@ describe('A machine that was paired before', () => {
     await dusk.until('studio', 'read_only');
     expect(await dusk.stands('studio')).toEqual({ state: 'read_only', route: 'tailscale', reason: 'It can be read, but not answered.', fix: 'press' });
     expect(await dusk.reply('studio')).toMatchObject({ status: 403,
-      body: { error: 'My studio can be read, but not answered. Open Settings, Connections to allow replies.' } });
+      body: { error: 'My studio can be read, but not answered. Open Settings, Machines to allow replies.' } });
     expect(studio.state.sent).toEqual([]);
 
     await dusk.press('studio');
@@ -2920,7 +2920,7 @@ describe('A machine that T3 links to and that was left out', () => {
     const pressed = async () => { const { status, body } = await again.press('studio'); return [status, body.error]; };
     expect(await pressed()).toEqual([404, 'T3 has not listed its machines yet. Open it if it is closed, then try again.']);
     await again.call('PATCH', '/laptop', { enabled: false });
-    expect(await pressed()).toEqual([404, 'This device is turned off in Connections. Turn it on there, then try again.']);
+    expect(await pressed()).toEqual([404, 'This device is turned off in Machines. Turn it on there, then try again.']);
     await again.call('PATCH', '/laptop', { enabled: true });
     await again.environments.checkLocal();
     expect(offers(again)).toEqual([['open', null]]);

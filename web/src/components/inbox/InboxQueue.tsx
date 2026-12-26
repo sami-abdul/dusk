@@ -94,7 +94,7 @@ function QueueRow({
   const alert = isHostAlert(card);
   const { environmentName } = card as Partial<Source>;
   const away = useMachineAway(card);
-  const missed = open && away?.missed;
+  const missed = open && Boolean(away && (away.missed || away.refused));
   // Only a card that came over a link has a source. What this computer read by itself names no machine, and neither does its own link.
   const source = card.metadata?.environment as Source | undefined;
   const machine = !alert && source && !source.thisDevice ? environmentName : undefined;
@@ -230,7 +230,7 @@ function QueueRow({
               </ToneBadge>
             )}
             {remainingDecisions > 1 && (reading ? <ReadingBadge count={decisions} /> : <ToneBadge tone="brand" numeric>{decisions}</ToneBadge>)}
-            {missed && (
+            {missed && away && (
               <ToneBadge tone="neutral" data-queue-away className="max-w-full truncate">{awayLabel(away, machine !== undefined)}</ToneBadge>
             )}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
@@ -661,7 +661,7 @@ export function InboxQueue({
                       disabled={noneSelected}
                       onClick={() => onBatch('done')}
                     >
-                      Mark done
+                      Close
                     </Button>
                     <Button
                       type="button"
@@ -716,7 +716,7 @@ export function InboxQueue({
                         disabled={noneSelected}
                         onClick={() => onBatch('done')}
                       >
-                        Mark done
+                        Close
                       </Button>
                     )}
                   </>

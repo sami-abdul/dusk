@@ -133,7 +133,7 @@ export function useAgentStart(card: InboxCard, snapshot: DashboardSnapshot, { ty
   const isHere = t3?.machines.find(({ id }) => id === place?.id)?.thisDevice ?? false;
   const open = places.filter(({ closed }) => !closed);
   const problem: SendProblem | null = open.length === 0
-    ? { title: 'No computer can start an agent now', description: places.length === 1 ? places[0].closed!.line : 'Connect one in Settings, Connections. What you typed is kept.' }
+    ? { title: 'No computer can start an agent now', description: places.length === 1 ? places[0].closed!.line : 'Connect one in Settings, Machines. What you typed is kept.' }
     : place?.closed ? { title: 'No agent can start there now', description: place.closed.line }
     : !project ? { title: 'Pick a project first', description: 'The agent starts in it. What you typed is kept.' }
     : files && !isHere ? { title: 'Files stay on this computer', description: `Remove them, or let the agent start on this computer and not on ${place!.name}.` }

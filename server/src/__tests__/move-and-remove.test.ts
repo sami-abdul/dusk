@@ -231,6 +231,17 @@ describe('Moving', () => {
 });
 
 describe('Removing', () => {
+  it('warns before keeping sign-ins even with settings alone', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    const settings = path.join(product.home, '.config/command-inbox');
+    fs.mkdirSync(settings, { recursive: true });
+    fs.writeFileSync(path.join(settings, 'linear.env'), 'LINEAR_API_KEY=made-up\n');
+    const preview = await product.run(folder, 'remove');
+    expect(preview.out).toContain('First it copies your settings and the sign-ins of your connected tools to');
+    expect(preview.out).not.toContain('your inbox');
+  });
+
   it('leaves nothing but the copy and what is not its own, and that copy can be used again', async (t) => {
     const product = await begin(t, 'Linux');
     const folder = product.get('archive');
@@ -250,7 +261,9 @@ describe('Removing', () => {
     fs.mkdirSync(store, { recursive: true });
     fs.writeFileSync(path.join(folder, '.versions/current/node_modules/.modules.yaml'), JSON.stringify({ storeDir: store }, null, 2));
 
-    expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining(`Nothing was changed. To go on without this question, run:\n  ${line(folder, 'remove.sh --yes')}\n`) });
+    const preview = await product.run(folder, 'remove');
+    expect(preview.out).toMatch(/First it copies your inbox, your settings, the sign-ins of your connected tools[^]*small-copy-[^]*Nothing was changed/);
+    expect(preview).toMatchObject({ code: 2, out: expect.stringContaining(`Nothing was changed. To go on without this question, run:\n  ${line(folder, 'remove.sh --yes')}\n`) });
     // Two folders of other programs in which it looks, and that another user owns.
     const closed = ['.npm/_npx', '.cache/huggingface/hub'].map((name) => path.join(product.home, name));
     for (const at of closed) fs.mkdirSync(at, { recursive: true });
@@ -258,6 +271,7 @@ describe('Removing', () => {
     const { code, out: said } = await product.run(folder, 'remove', '--yes');
     for (const at of closed) fs.chmodSync(at, 0o700);
     expect(code, said).toBe(0);
+    expect(said).toContain('Close the pages of Small that are still open in your browser.');
     expect(said).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
     // This person has a pnpm of their own, so most of what is in there can be theirs.
     expect(said).toContain(`\n  The folders with the packages it fetched: ${store}\n    Small cannot tell whether other projects here use them too.\n`);

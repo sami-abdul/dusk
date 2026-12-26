@@ -236,6 +236,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const shut = disabled || busy || line !== undefined;
   const answers = row.presses.filter(({ offered }) => offered !== 'missing');
   const asksForMissing = row.presses.find(({ offered }) => offered === 'missing');
+  const overrideLabel = choiceLabel('override', row);
+  // With one question on a card the reply box right below it is the answer, so a bare "Answer" button is redundant.
+  const showOverride = multi || overrideLabel !== 'Answer' || draft.choice === 'override';
   const message = sent && reading?.brings.find(({ what }) => what === 'message');
   const editing = Boolean(message) && !reads && opened && asksUntil === null;
   const text = draft.changed ?? message?.text ?? '';
@@ -437,32 +440,34 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   </RowButton>
                 </Fragment>
               ) : button(press, press.label)))}
-              <span className={cn('inline-flex max-w-full flex-wrap items-center gap-0.5', roomy && answers.length > 0 && '-ml-1.5')}>
-                {button('override', choiceLabel('override', row), answers.length > 0)}
-                {mayWait && (
-                  <NotNowMenu
-                    until={draft.choice === 'hold' ? draft.until ?? null : undefined}
-                    open={asksUntil === 'menu'}
-                    onOpenChange={(open) => onAsksUntil?.(open ? 'menu' : 'shut')}
-                    buttonRef={takesFocus('hold')}
-                    roomy={roomy}
-                    loading={going === 'hold'}
-                    disabled={shut}
-                    onPick={(until) => onAnswer({ choice: 'hold', until })}
-                    onOtherDay={() => {
-                      wantsDay();
-                      onAsksUntil?.('day');
-                    }}
-                    onTakeBack={() => onTakeBack?.()}
-                    onFocus={onButtonFocus}
-                  />
-                )}
-                {row.answered && staleReason === null && !waiting && (
-                  <RowButton roomy={roomy} variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
-                    {byAgent ? 'Leave it settled' : 'Keep my answer'}
-                  </RowButton>
-                )}
-              </span>
+              {(showOverride || mayWait || (row.answered && staleReason === null && !waiting)) && (
+                <span className={cn('inline-flex max-w-full flex-wrap items-center gap-0.5', roomy && answers.length > 0 && '-ml-1.5')}>
+                  {showOverride && button('override', overrideLabel, answers.length > 0)}
+                  {mayWait && (
+                    <NotNowMenu
+                      until={draft.choice === 'hold' ? draft.until ?? null : undefined}
+                      open={asksUntil === 'menu'}
+                      onOpenChange={(open) => onAsksUntil?.(open ? 'menu' : 'shut')}
+                      buttonRef={takesFocus('hold')}
+                      roomy={roomy}
+                      loading={going === 'hold'}
+                      disabled={shut}
+                      onPick={(until) => onAnswer({ choice: 'hold', until })}
+                      onOtherDay={() => {
+                        wantsDay();
+                        onAsksUntil?.('day');
+                      }}
+                      onTakeBack={() => onTakeBack?.()}
+                      onFocus={onButtonFocus}
+                    />
+                  )}
+                  {row.answered && staleReason === null && !waiting && (
+                    <RowButton roomy={roomy} variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
+                      {byAgent ? 'Leave it settled' : 'Keep my answer'}
+                    </RowButton>
+                  )}
+                </span>
+              )}
               {standing}
               {sent && message && <span className={cn('px-1.5', note)}>“{sent.label}” tells the agent which text went out.</span>}
             </div>

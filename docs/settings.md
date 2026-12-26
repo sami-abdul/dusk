@@ -45,7 +45,7 @@ A card or a draft stands in the group of its thread's workstream, and follows wh
 
 ## Linear, Jira, Plane and GitLab
 
-Press **Connect** in setup, or in **Settings** under **Connectors**, and sign in on the company's own page. You make no key and register no app. The first time, Dusk registers itself with the company. It only reads, and it renews the sign-in by itself.
+Press **Connect** in setup, or in **Settings** under **Tools**, and sign in on the company's own page. You make no key and register no app. The first time, Dusk registers itself with the company. It only reads, and it renews the sign-in by itself.
 
 When you open Dusk from a phone or another computer, the sign-in to Jira and Plane ends on a page that does not open there. The panel says so before you press, and takes the address of that page.
 
@@ -53,7 +53,7 @@ A key still works, behind **Use a key instead**. You need one for Plane or GitLa
 
 ## Workstreams
 
-Connect Linear and Plane in **Settings** under **Connectors**, and their issues stand under the work they belong to. Until you connect one there, Dusk uses the key in its key file.
+Connect Linear and Plane in **Settings** under **Tools**, and their issues stand under the work they belong to. Until you connect one there, Dusk uses the key in its key file.
 
 A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the workstream their repository belongs to. When several workstreams use that repository, they stand in one line at the end of the group. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
 

@@ -52,7 +52,7 @@ export function leftoverWords(id: SignInServiceId, earlier = false): string {
 }
 
 /** The person has to sign in again. */
-export const signedOutWords = (id: SignInServiceId) => `${toolName(id)} no longer accepts this sign-in. Sign in again in Settings, Connectors.`;
+export const signedOutWords = (id: SignInServiceId) => `${toolName(id)} no longer accepts this sign-in. Sign in again in Settings, Tools.`;
 
 /** A service that asks for a pause, as the rest of a sentence that starts with the tool's name, and with what Dusk does about it. */
 export const LESS_OFTEN = 'asks to be read less often for a while';

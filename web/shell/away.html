@@ -38,6 +38,7 @@
         <code id="command"></code>
         <button id="copy" type="button">Copy</button>
       </div>
+      <p id="removed" hidden></p>
       <p id="foot">This page opens %BRAND_NAME% by itself as soon as it answers.</p>
     </main>
     <script>
@@ -75,6 +76,8 @@
           say('hint', command ? WORDS.startWith : hint);
           say('command', command || '');
           $('start').hidden = !command;
+          say('removed', command ? WORDS.removed : '');
+          $('removed').hidden = !command;
         };
         $('copy').onclick = async () => {
           try {

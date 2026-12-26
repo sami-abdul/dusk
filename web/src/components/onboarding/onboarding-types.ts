@@ -36,7 +36,7 @@ const STEP_CRUMBS: Record<OnboardingStepId, string> = {
   sample: 'Sample inbox',
   connect: 'Connect T3',
   tidying: 'Tidying plan',
-  connectors: 'Connectors',
+  connectors: 'Tools',
   workstreams: 'Workstreams',
   alerts: 'Alerts and phone',
 };

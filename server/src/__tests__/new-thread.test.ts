@@ -313,13 +313,13 @@ describe('The projects a thread can start in', () => {
     const reading = await dusk([studio], { scopes: ['orchestration:read'] });
     expect(reading.projects()).toEqual([]);
     expect(await reading.start({})).toMatchObject({ status: 403, dispatchFailedBeforeDelivery: true,
-      error: 'Studio can be read, but no thread can start there. Open Settings, Connections to allow it.' });
+      error: 'Studio can be read, but no thread can start there. Open Settings, Machines to allow it.' });
     await reading.close();
     const inbox = await dusk([studio]);
     expect(inbox.projects()).toHaveLength(1);
     await inbox.ask('PATCH', '/api/environments/studio', { enabled: false });
     expect(inbox.projects()).toEqual([]);
-    expect(await inbox.start({})).toMatchObject({ status: 409, error: 'Studio is turned off in Connections. Turn it on there first.', dispatchFailedBeforeDelivery: true });
+    expect(await inbox.start({})).toMatchObject({ status: 409, error: 'Studio is turned off in Machines. Turn it on there first.', dispatchFailedBeforeDelivery: true });
     expect(launches(studio)).toBe(0);
   });
 

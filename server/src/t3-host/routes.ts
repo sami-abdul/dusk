@@ -667,8 +667,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /** Why nothing can be sent to a machine, as far as this inbox knows, or null. It passes by itself only with a 503. */
   function shutOff(adapter: T3HostAdapter): HostError | null {
     const { name, enabled } = adapter.host;
-    if (!enabled) return new HostError(`${name} is turned off in Connections. Turn it on there, then send again.`, 409);
-    if (adapter.status === 'sign_in') return new HostError(`Pair ${name} again in Connections, then send again.`, 409);
+    if (!enabled) return new HostError(`${name} is turned off in Machines. Turn it on there, then send again.`, 409);
+    if (adapter.status === 'sign_in') return new HostError(`Pair ${name} again in Machines, then send again.`, 409);
     if (!adapter.canReply) return cannotAnswer(name);
     return adapter.status === 'online' ? null : unreachable(name);
   }
@@ -736,7 +736,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /** The same as `shutOff` for a machine that may be gone from Connections. */
   function noWay(id: string, name: string): HostError | null {
     const adapter = hosts.get(id);
-    return adapter ? shutOff(adapter) : new HostError(`${name} is no longer in Connections.`, 409);
+    return adapter ? shutOff(adapter) : new HostError(`${name} is no longer in Machines.`, 409);
   }
 
   /** Takes the placeholder out of Connections, and returns it. */
@@ -1269,7 +1269,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (id === config.t3EnvironmentId || hosts.has(id) || seen.has(id)) continue;
         // A card in the inbox can name one before T3 did in this run.
         throw new HostError(listsLinks() ? 'Machine not found.'
-          : localAdapter()?.host.enabled === false ? 'This device is turned off in Connections. Turn it on there, then try again.'
+          : localAdapter()?.host.enabled === false ? 'This device is turned off in Machines. Turn it on there, then try again.'
             : 'T3 has not listed its machines yet. Open it if it is closed, then try again.', 404);
       }
       for (const id of ids) {
@@ -1445,7 +1445,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      */
     async read(key: string, { toSend = false } = {}): Promise<ThreadRead> {
       const { adapter, id } = machineOf(key);
-      if (!adapter) throw new HostError('This machine is no longer in Connections.', 409);
+      if (!adapter) throw new HostError('This machine is no longer in Machines.', 409);
       const refused = toSend ? shutOff(adapter) : null;
       // The `t3` command still writes to this device when its connection may only read.
       if (refused && !(refused.status === 403 && adapter === localAdapter())) throw refused;
@@ -1522,7 +1522,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      */
     async startThread(environmentId: string, asked: NewThread, ids: StartIds, offers: (plans: readonly T3ProviderLimits[]) => boolean) {
       const adapter = hosts.get(environmentId);
-      if (!adapter) throw new HostError('That machine is no longer in Connections.', 409);
+      if (!adapter) throw new HostError('That machine is no longer in Machines.', 409);
       const { name } = adapter.host;
       const project = aggregate.project(environmentId, asked.projectId);
       // Before its list is here, nothing is known of the project.

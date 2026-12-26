@@ -1164,7 +1164,7 @@ describe('the plans tidying can run on', () => {
     expect(busy.quota).toMatchObject({ source: 't3', headroomPct: 60, fiveHourUsedPct: 12, sevenDayUsedPct: 40, healthy: true, note: null });
     expect(roomy.quota).toMatchObject({ source: null, headroomPct: null, healthy: true, note: 'T3 needs usage access' });
     expect(empty.quota).toMatchObject({ healthy: false, note: 'T3 reports an error' });
-    expect(gone.quota).toMatchObject({ healthy: true, note: 'T3 has no usage for it' });
+    expect(gone.quota).toMatchObject({ healthy: true, note: 'T3 does not say how much is left.' });
     // The kit fills in only where T3 has no windows.
     expect(build(t3)[1].quota).toMatchObject({ source: 'kit', headroomPct: 70 });
     // A window at 100% is out of room, and T3's signed-out state stops a plan.

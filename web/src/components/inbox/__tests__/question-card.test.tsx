@@ -163,7 +163,7 @@ describe('the end of a question', () => {
       ['t3_request_cancelled', 'the agent was stopped before it got an answer'],
       ['t3_request_expired', "the agent's session ended before it got an answer"],
       ['t3_request_completed', 'no longer asked in T3'],
-      ['machine_removed', 'its machine was taken out of Connections'],
+      ['machine_removed', 'its machine was taken out of Machines'],
     ] as const) {
       const html = await closed(note);
       expect(words(html)).toContain(`Status: Closed · ${why}`);
@@ -211,7 +211,7 @@ describe('an answer from the card', () => {
   it('stays here while it cannot leave, and says why', () => {
     const line = (props: QuestionFormProps) => words(renderToStaticMarkup(<FluidProvider>{props.blocked}</FluidProvider>));
     const readOnly = form(askCard('link', {}, { source: { readOnly: true } }));
-    expect(line(readOnly)).toContain('Studio can be read, but not answered from here. Allow answers in Connections');
+    expect(line(readOnly)).toContain('Studio can be read, but not answered from here. Allow answers in Machines');
     // Nothing there will ever leave, so there is nothing to choose either.
     expect(readOnly.waits).toBe(false);
     const asleep = form(askCard('link', { stale: true } as Partial<InboxCard>, { source: { stale: true } }));

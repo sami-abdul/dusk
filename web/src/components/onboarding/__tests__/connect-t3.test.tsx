@@ -135,7 +135,7 @@ describe('how a machine stands, in words', () => {
       const m = { ...withState(studio, connection), paired };
       return [machineText(m), machineButton(m)];
     };
-    expect(say(ready)).toEqual(['Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Connect']);
+    expect(say(ready)).toEqual(['Connects over Tailscale. After that, T3 Connect works too, if it is turned on there.', 'Connect']);
     expect(say(working)).toEqual(['Connecting…', null]);
     expect(say(joined, true)).toEqual(['Connected over Tailscale', null]);
     expect(say({ ...joined, route: 't3_connect' }, true)).toEqual(['Connected over T3 Connect', null]);
@@ -154,7 +154,7 @@ describe('how a machine stands, in words', () => {
 
   it('says before a press which way it goes, and what T3 Connect does afterwards', () => {
     const way = (...kinds: RouteKind[]) => machineText({ ...studio, routes: kinds.map((kind) => ({ kind, origin: null })) });
-    const after = 'After that, T3 Connect works too, if it is on there.';
+    const after = 'After that, T3 Connect works too, if it is turned on there.';
     expect(way('tailscale')).toBe(`Connects over Tailscale. ${after}`);
     expect(way('lan', 'tailscale')).toBe(`Connects over Tailscale or LAN. ${after}`);
     // T3 has its T3 Connect address already, so the first connection needs nothing else.

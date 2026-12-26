@@ -114,7 +114,7 @@ describe('An answer to another machine is one message in its T3', () => {
     await answer(t3, inbox, 'Use blue', requestId);
     expect((await inbox.turn(false)).statusCode).toBe(200);
     const left = await answer(t3, inbox, 'Use blue', requestId);
-    expect(left).toMatchObject({ status: 409, mayHaveArrived: true, error: 'Studio is turned off in Connections. Turn it on there, then send again.' });
+    expect(left).toMatchObject({ status: 409, mayHaveArrived: true, error: 'Studio is turned off in Machines. Turn it on there, then send again.' });
     expect(left.repeat).toBeUndefined();
     await inbox.turn(true);
     await inbox.online();

@@ -267,7 +267,7 @@ describe('the chat with the maintenance agent', () => {
 
   it('shows card titles in done lines without raw Markdown marks, and undoes more than 25 at once', async () => {
     const thirty = Array.from({ length: 30 }, (_, index) => ({
-      id: `ch-${index + 1}`, text: 'Marked done', until: null, name: index === 0 ? 'Approve `prod-db-cutover`' : `Task ${index + 1}`,
+      id: `ch-${index + 1}`, text: 'Closed', until: null, name: index === 0 ? 'Approve `prod-db-cutover`' : `Task ${index + 1}`,
       to: { kind: 'card' as const, id: `c-${index + 1}` }, state: 'done' as const, why: null,
     }));
     gives(chat([mine('w1', 'Close all 30'), answer('w1', { done: thirty })]));

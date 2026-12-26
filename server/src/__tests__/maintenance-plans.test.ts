@@ -648,7 +648,7 @@ describe('the plans Health shows', () => {
       });
       return (await planner.plans()).plans[0].quota.note;
     };
-    expect(await note('acpRegistry')).toBe('T3 has no usage for it');
+    expect(await note('acpRegistry')).toBe('T3 does not say how much is left.');
     // T3 reads this one's shortly after it starts.
     expect(await note('codex')).toBe('No usage reading yet');
   });

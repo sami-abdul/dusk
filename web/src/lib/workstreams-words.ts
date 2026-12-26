@@ -8,6 +8,7 @@ import type {
   WorkstreamWait,
 } from './types';
 import { doneIn, isLate, pillsInOrder, reviewersOf } from './workstreams-list';
+import { whenOf } from './workstreams-need';
 
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
@@ -68,9 +69,20 @@ export function statusLine(row: FoundWorkstream, nowMs: number): string {
   const { status, counts, places, movedAt } = row;
   const done = doneIn(row);
   if (done) return done.what;
-  if (status) return status;
+  const countsToday = Boolean(row.nextNeeded && whenOf(row.nextNeeded, nowMs).countsToday);
+  if (status && !(countsToday && status === 'Nothing is open for today.')) return status;
   const open = [counts.tasks && spelled(counts.tasks, 'task'), counts.pullRequests && spelled(counts.pullRequests, 'pull request')].filter(Boolean);
   if (open.length > 0) return `${capital(open.join(' and '))} ${counts.tasks + counts.pullRequests === 1 ? 'is' : 'are'} open.`;
+  if (countsToday && row.asks > 0) {
+    // A card can have several dates. The list of needs also includes cards that were put off.
+    const openCards = new Set(row.askCards);
+    const due = new Set<string>();
+    for (const need of [row.nextNeeded, ...row.thenNeeded]) {
+      if (need?.card && openCards.has(need.card) && whenOf(need, nowMs).countsToday) due.add(need.card);
+    }
+    if (due.size) return `${capital(spelled(due.size, 'question'))} ${due.size === 1 ? 'waits' : 'wait'} for you.`;
+  }
+  if (row.nextNeeded && !countsToday) return 'Nothing is open for today.';
   // Nothing says what is in it, so the only thing known is when somebody worked on it
   if (places.length === 0 && movedAt) return `Last moved ${whenWords(movedAt, nowMs)}.`;
   return 'Nothing is open.';

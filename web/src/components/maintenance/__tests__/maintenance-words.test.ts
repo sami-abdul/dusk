@@ -14,7 +14,7 @@ it('says until when in the time of the reader, and names the card after that', (
   // "Until today at 18:00" is no way to say it
   expect(changeWords(change({ until: at(24, 18), name }))).toBe('Put off until 18:00: Review the checkout');
   expect(changeWords(change({ text: 'Moved Agents to Security' }))).toBe('Moved Agents to Security');
-  expect(changeWords(change({ text: 'Marked done', name }))).toBe('Marked done: Review the checkout');
+  expect(changeWords(change({ text: 'Closed', name }))).toBe('Closed: Review the checkout');
 });
 
 it('says why nothing can be answered now and what helps, in the words of the server where it has some', () => {

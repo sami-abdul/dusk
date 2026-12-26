@@ -56,7 +56,7 @@ export function MachineAway({ away: { name, machine, refused }, answers, draft =
             <a className="text-[var(--brand-ink)]" href="?view=settings&tab=connections">Connect it again</a>
           </>
         ) : machine?.state === 'off' ? (
-          `${name} is turned off in Connections.`
+          `${name} is turned off in Machines.`
         ) : (
           <>
             {since ? `${name} has been out of reach ${since}.` : `${name} cannot be reached right now.`}

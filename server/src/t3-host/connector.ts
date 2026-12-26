@@ -28,7 +28,7 @@ export const SAY = {
   readOnly: 'It can be read, but not answered.',
   standard: 'It can be read, but not answered. In its T3, create a pairing link with Standard permissions.',
   ended: 'Its T3 ended this connection.',
-  off: 'Turned off in Connections.',
+  off: 'Turned off in Machines.',
   history: 'Its threads show, but cannot be answered yet. Open T3, then try again.',
   narrow: 'T3 links to it with limited access. In T3, link it again with full access, or pair it with a link.',
   address: `T3 has no address for it that ${BRAND.name} can use. Turn on T3 Connect there and link it again in T3, or turn on Tailscale on both machines and pair it with a link.`,
@@ -93,7 +93,7 @@ function withoutTailscale(name: string, paired: boolean): string {
   const first = missing ? `To connect ${name}, install Tailscale from tailscale.com and sign in with the same account as on ${name}.`
     : `Turn on Tailscale once to connect ${name}.`;
   // T3 here does not know whether it is on there. The machine says so itself once it is connected.
-  return `${first} After that, T3 Connect works too, if it is on there.`;
+  return `${first} After that, T3 Connect works too, if it is turned on there.`;
 }
 
 type Failure = Pick<MachineConnection, 'state' | 'reason' | 'fix'>;

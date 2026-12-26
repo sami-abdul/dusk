@@ -19,6 +19,16 @@
 @container work-asks (max-height: 340px) {
   .work-ask-list { display: none; }
 }
+/* Only the conversation moves beneath the card heading. Keep its first line clear at the top. */
+@supports (animation-timeline: scroll()) {
+  .work-ask-card [role="region"][aria-label="Conversation"] {
+    mask-image: linear-gradient(to bottom, rgb(0 0 0 / var(--sf-start)), black 20px);
+    animation: sf-reveal-start linear both;
+    animation-timeline: scroll(self);
+    animation-range: 0px 20px;
+  }
+}
+
 /* Whose keys count now. A ring around all of the conversation would be too much */
 .work-ask-card:focus-visible [data-card-header] { outline: 2px solid var(--brand); outline-offset: -3px; border-radius: 10px; }
 

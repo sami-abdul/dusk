@@ -12,7 +12,7 @@ import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
 /** What a row says in a replay of setup, where nothing is connected or disconnected. */
-export const PREVIEW_TEXT = 'This is a preview, so nothing changes here. Connect and disconnect tools in Settings, Connectors.';
+export const PREVIEW_TEXT = 'This is a preview, so nothing changes here. Connect and disconnect tools in Settings, Tools.';
 
 /**
  * The tools. On the left, what the scan of this computer found. On the right, one list where

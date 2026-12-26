@@ -124,7 +124,7 @@ describe('the room left in each plan', () => {
 
   it('goes by the last check where T3 does not know it, or where it could not be read', async () => {
     const unread = [
-      () => say({ claude_work: { headroomPct: null, note: 'No usage reading yet' }, codex: { headroomPct: null, note: 'T3 has no usage for it' } }),
+      () => say({ claude_work: { headroomPct: null, note: 'No usage reading yet' }, codex: { headroomPct: null, note: 'T3 does not say how much is left.' } }),
       () => http.mockRejectedValueOnce(new TypeError('Failed to fetch')),
       () => http.mockResolvedValueOnce(Response.json({ rooms: { claude_work: { headroomPct: 'much' } } })),
       () => http.mockResolvedValueOnce(Response.json({ error: 'Not Found' }, { status: 404 })),

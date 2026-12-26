@@ -235,7 +235,8 @@ say_installed() {
     echo "The $2 $NAME starts $APP when you log in."
     echo "$APP still runs in a terminal now. Press Ctrl+C there, and the service takes over within a few seconds."
   else
-    echo "$APP now runs as the $2 $NAME and starts when you log in."
+    echo "$APP runs now, and starts by itself whenever you log in."
+    echo "Service: $2 $NAME"
   fi
 }
 

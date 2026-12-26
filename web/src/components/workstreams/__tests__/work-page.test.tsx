@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -352,6 +353,9 @@ describe('the panel', () => {
     expect(html).toContain('data-work-ask-card="card-1"');
     expect(html).toMatch(/data-card-detail[^>]*data-card-id="card-1"/);
     expect(html).not.toContain('data-work-ask-list');
+    expect(html).toMatch(/class="work-ask-card [^]*role="region" aria-label="Conversation"/);
+    const askStyles = readFileSync(new URL('../asks.css', import.meta.url), 'utf8');
+    expect(askStyles).toMatch(/\.work-ask-card \[role="region"\]\[aria-label="Conversation"\][^{]*\{[^}]*mask-image:[^}]*animation-timeline: scroll\(self\)/);
     const both = panelOf({ row: busy, cards, asks: fromApp(cards) });
     expect(both.match(/data-work-ask="/g)).toHaveLength(2);
     expect(both.match(/data-card-detail/g)).toHaveLength(1);

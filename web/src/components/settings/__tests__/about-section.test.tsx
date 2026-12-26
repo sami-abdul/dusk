@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AboutResponse } from '@dusk/shared';
+import * as aboutHook from '@/hooks/useAbout';
 import { useAbout } from '@/hooks/useAbout';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { NOTICES, readNotices } from '@/lib/notices';
@@ -49,6 +50,31 @@ describe('the version that runs', () => {
     expect(words({ name: '2026-12-24 (0123456)', changes: '' })).toBe('Version 2026-12-24 (0123456)');
     // As after `update.sh --back`, while the page is still the newer one.
     expect(words({ name: '2026-12-23 (89abcde)', changed: false })).toBe('Version 2026-12-23 (89abcde)');
+  });
+
+  it('distinguishes two versions on one day and falls back to the version time', () => {
+    const versionAt = new Date(2026, 11, 24, 12, 40).getTime();
+    const installedAt = new Date(2026, 11, 24, 23, 13).getTime();
+    const version = { name: '2026-12-24 (0123456)', changes: '', versionAt };
+    expect(versionWords({ version, updateCommand: '' })).toContain('12:40');
+    const installed = versionWords({ version: { ...version, installedAt }, updateCommand: '' });
+    expect(installed).toMatch(/Installed .*23:13/);
+    expect(installed).not.toContain('12:40');
+  });
+
+  it('gives the file command its own Copy and keeps the path of this installation', () => {
+    const command = 'sh ~/other/scripts/update.sh';
+    const about = vi.spyOn(aboutHook, 'useAbout').mockReturnValue({
+      about: { updateCommand: command, version: null }, failed: false, tryAgain: vi.fn(),
+    });
+    try {
+      const html = renderToStaticMarkup(<FluidProvider><AboutSection /></FluidProvider>).split('id="about-notices"')[0];
+      expect(html).toContain('Got the new version as a file? Add its name:');
+      expect(html).toContain(`>${command} ~/Downloads/dusk.tar.gz</code>`);
+      expect(html.match(/aria-label="Copy code"/g)).toHaveLength(2);
+    } finally {
+      about.mockRestore();
+    }
   });
 
   it('is asked for again when the server has started anew, and shows only what the server that runs has said', async () => {

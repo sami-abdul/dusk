@@ -749,7 +749,7 @@ describe('the line on top', () => {
     store.set(ABOUT_KEY, JSON.stringify({ name: 'Studio', command: COMMAND }));
     await goAway(HERE, nothing);
     expect(line()).toBe(
-      `${BRAND.name} is not running. ${START_WITH} ${COMMAND.replaceAll('&', '&amp;')} Copy What you see is from 14:32. This page carries on by itself.`
+      `${BRAND.name} is not running. ${START_WITH} ${COMMAND.replaceAll('&', '&amp;')} Copy If you removed ${BRAND.name}, close this page. What you see is from 14:32. This page carries on by itself.`
     );
     expect(line(false)).not.toContain('What you see');
   });
@@ -899,7 +899,7 @@ describe('opening Dusk while it is stopped', () => {
       setInterval, setTimeout, AbortSignal, TypeError, Date,
     });
     const text = (id: string) => (parts.get(id)?.hidden === false || id !== 'start' ? parts.get(id)?.textContent ?? '' : '');
-    return { title: () => text('title'), hint: () => text('hint'), command: () => text('command'), reload };
+    return { title: () => text('title'), hint: () => text('hint'), command: () => text('command'), removed: () => text('removed'), reload };
   }
 
   it('has the words of the open page in every case', () => {
@@ -940,6 +940,8 @@ describe('opening Dusk while it is stopped', () => {
     http.mockImplementation(nothing);
     const seen = visit(HERE);
     expect([seen.title(), seen.hint(), seen.command()]).toEqual([awayWords('stopped', null).title, START_WITH, COMMAND]);
+    expect(seen.removed()).toBe(`If you removed ${BRAND.name}, close this page.`);
+    expect(visit(THERE).removed()).toBe('');
     await pass(10_000);
     expect(seen.reload).not.toHaveBeenCalled();
     http.mockImplementation(status(200));

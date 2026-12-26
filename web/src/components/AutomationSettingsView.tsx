@@ -665,8 +665,8 @@ export function AutomationSettingsView({
             className="flex-wrap"
           >
             <TabsItem index={0} label={SETTINGS_AUTOMATION_TAB} icon={narrow ? undefined : SlidersHorizontal} data-settings-tab="general" />
-            <TabsItem index={1} label="Connections" icon={narrow ? undefined : Network} data-settings-tab="connections" />
-            <TabsItem index={2} label="Connectors" icon={narrow ? undefined : Plug} data-settings-tab="connectors" />
+            <TabsItem index={1} label="Machines" icon={narrow ? undefined : Network} data-settings-tab="connections" />
+            <TabsItem index={2} label="Tools" icon={narrow ? undefined : Plug} data-settings-tab="connectors" />
             <TabsItem index={3} label="About" icon={narrow ? undefined : Info} data-settings-tab="about" />
           </Tabs>
         </div>

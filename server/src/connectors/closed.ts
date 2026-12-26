@@ -18,7 +18,7 @@ export class SignInsClosedError extends Error {
   readonly statusCode = 409;
 
   constructor(readonly reason: ClosedReason, cause?: unknown) {
-    super(`${BRAND.name} cannot open your saved keys and sign-ins, so nothing was done. Open Settings, Connectors to put it right.`, { cause });
+    super(`${BRAND.name} cannot open your saved keys and sign-ins, so nothing was done. Open Settings, Tools to put it right.`, { cause });
     this.name = 'SignInsClosedError';
   }
 }

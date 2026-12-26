@@ -141,7 +141,7 @@ describe('moving a card and taking it back', () => {
     await moveCards([card('a')], 'done', { show });
     expect(dusk.asked).toEqual([{ path: '/api/cards/a/status', status: 'done', note: 'marked_done_in_inbox',
       expectedStatus: 'open', expectedUpdatedAt: '2026-12-20T02:00:00.000Z', expectedAskMessageId: 'ask-a' }]);
-    expect(notices()).toEqual(['Marked done | Pick a colour for a | Undo']);
+    expect(notices()).toEqual(['Closed | Pick a colour for a | Undo']);
 
     await press();
     expect(dusk.card('a')).toMatchObject({ status: 'open', resolutionNote: null });
@@ -157,9 +157,9 @@ describe('moving a card and taking it back', () => {
     const dusk = serve(card('a'));
     dusk.trouble.push('down');
     await moveCards([card('a')], 'done', { show, also: 'Something is left.' });
-    expect(notices()).toEqual(['Not marked done | Pick a colour for a | Dusk does not answer. | Try again']);
+    expect(notices()).toEqual(['Not closed | Pick a colour for a | Dusk does not answer. | Try again']);
     await press();
-    expect(notices()).toEqual(['Marked done | Pick a colour for a | Something is left. | Undo']);
+    expect(notices()).toEqual(['Closed | Pick a colour for a | Something is left. | Undo']);
     await press();
     expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
   });
@@ -172,7 +172,7 @@ describe('moving a card and taking it back', () => {
 
     await moveCards([later], 'done', { show });
     await moveCards([closed], 'open', { show });
-    expect(notices()).toEqual(['Reopened | Pick a colour for closed | Undo', 'Marked done | Pick a colour for later | Undo']);
+    expect(notices()).toEqual(['Reopened | Pick a colour for closed | Undo', 'Closed | Pick a colour for later | Undo']);
     await press(0);
     await press(1);
     expect(notices()).toEqual(['Back in Closed | Pick a colour for closed', 'Back in Later | Pick a colour for later']);
@@ -226,7 +226,7 @@ describe('moving a card and taking it back', () => {
     });
     const undone = press();
     await vi.advanceTimersByTimeAsync(400);
-    expect(notices()).toEqual(['Marked done | Pick a colour for a | Undo']);
+    expect(notices()).toEqual(['Closed | Pick a colour for a | Undo']);
     await vi.advanceTimersByTimeAsync(200);
     expect(notices()).toEqual(['Taking it back… | Pick a colour for a']);
     await vi.advanceTimersByTimeAsync(4_000);
@@ -382,11 +382,11 @@ describe('a move that does not go through', () => {
     vi.stubGlobal('navigator', { onLine: false });
     dusk.trouble.push('down');
     await moveCards([card('a')], 'done', { show, onMoved });
-    expect(notices()).toEqual(['Not marked done | Pick a colour for a | This device is offline. | Try again']);
+    expect(notices()).toEqual(['Not closed | Pick a colour for a | This device is offline. | Try again']);
     expect([toast.toasts()[0].type, onMoved.mock.calls.length, await pressZ()]).toEqual(['error', 0, true]);
     expect(notices()[0]).toBe('Nothing to undo');
     await press(1);
-    expect(notices()[1]).toBe('Marked done | Pick a colour for a | Undo');
+    expect(notices()[1]).toBe('Closed | Pick a colour for a | Undo');
     expect(onMoved).toHaveBeenCalledExactlyOnceWith(['a']);
   });
 
@@ -394,9 +394,9 @@ describe('a move that does not go through', () => {
     const dusk = serve(card('a'));
     dusk.trouble.push('lost');
     await moveCards([card('a')], 'done', { show });
-    expect(notices()).toEqual(['Not marked done | Pick a colour for a | Dusk does not answer. | Try again']);
+    expect(notices()).toEqual(['Not closed | Pick a colour for a | Dusk does not answer. | Try again']);
     await press();
-    expect(notices()).toEqual(['Marked done | Pick a colour for a | Undo']);
+    expect(notices()).toEqual(['Closed | Pick a colour for a | Undo']);
     await press();
     expect(dusk.card('a').status).toBe('open');
   });
@@ -405,9 +405,9 @@ describe('a move that does not go through', () => {
     const dusk = serve(card('a'));
     dusk.trouble.push('cut');
     await moveCards([card('a')], 'done', { show });
-    expect(notices()).toEqual(['Not marked done | Pick a colour for a | The answer of Dusk did not arrive in full. | Try again']);
+    expect(notices()).toEqual(['Not closed | Pick a colour for a | The answer of Dusk did not arrive in full. | Try again']);
     await press();
-    expect(notices()).toEqual(['Marked done | Pick a colour for a | Undo']);
+    expect(notices()).toEqual(['Closed | Pick a colour for a | Undo']);
     dusk.trouble.push('cut');
     await press();
     expect(notices()).toEqual(['Not taken back | Pick a colour for a | The answer of Dusk did not arrive in full. | Try again']);
@@ -432,7 +432,7 @@ describe('a move that does not go through', () => {
     dusk.change('a', { askMessageId: 'newer-ask' });
     dusk.trouble.push(null, 'down');
     await moveCards([card('a')], 'done', { show });
-    expect(notices()).toEqual(['Not marked done | Pick a colour for a | Dusk does not answer. | Try again']);
+    expect(notices()).toEqual(['Not closed | Pick a colour for a | Dusk does not answer. | Try again']);
     await press();
     expect(notices()).toEqual(['This card has just changed | Pick a colour for a | You see it as it is now.']);
   });
@@ -443,7 +443,7 @@ describe('a move that does not go through', () => {
     await moveCards([card('a')], 'done', { show });
     await moveCards([card('a')], 'hidden', { show });
     expect(notices()).toEqual(['Not hidden | Pick a colour for a | The database did not take the change. | Try again',
-      'Not marked done | Pick a colour for a | Sign in to close this card.']);
+      'Not closed | Pick a colour for a | Sign in to close this card.']);
   });
 });
 
@@ -453,7 +453,7 @@ describe('several cards', () => {
     const dusk = serve(...cards);
     await moveCards(cards, 'done', { show });
     expect(dusk.asked).toMatchObject([{ path: '/api/cards/batch-status', ids: ['a', 'b'], status: 'done', note: 'batch_done_in_inbox' }]);
-    expect(notices()).toEqual(['2 cards marked done | Undo']);
+    expect(notices()).toEqual(['2 cards closed | Undo']);
     await press();
     expect(['a', 'b'].map((id) => dusk.card(id)).map(({ status, snoozedUntil }) => [status, snoozedUntil]))
       .toEqual([['open', null], ['snoozed', '2026-12-26T04:00:00.000Z']]);
@@ -465,7 +465,7 @@ describe('several cards', () => {
     const onMoved = vi.fn();
     dusk.trouble.push(null, 'down');
     await moveCards(many(220), 'done', { show, onMoved });
-    expect(notices()).toEqual(['200 of 220 cards marked done | Dusk does not answer. | Undo']);
+    expect(notices()).toEqual(['200 of 220 cards closed | Dusk does not answer. | Undo']);
     expect(onMoved.mock.calls[0][0]).toHaveLength(200);
   });
 
@@ -486,9 +486,9 @@ describe('several cards', () => {
     const dusk = serve(...many(80));
     dusk.trouble.push('lost');
     await moveCards(many(80), 'done', { show });
-    expect(notices()).toEqual(['80 cards not marked done | Dusk does not answer. | Try again']);
+    expect(notices()).toEqual(['80 cards not closed | Dusk does not answer. | Try again']);
     await press();
-    expect(notices()).toEqual(['80 cards marked done | Undo']);
+    expect(notices()).toEqual(['80 cards closed | Undo']);
     dusk.change('c3', { resolutionNote: 'answered_in_t3' });
     await press();
     expect(notices()).toEqual(['79 of 80 cards back in Open | The others have changed since, so they stay as they are.']);
@@ -727,7 +727,7 @@ describe('the key Z', () => {
     void moveCards([dusk.card('b')], 'done', { show });
     await pressZ();
     expect(dusk.card('a').status).toBe('done');
-    expect(notices()[0]).toBe('Not marked done | Pick a colour for b | Dusk does not answer. | Try again');
+    expect(notices()[0]).toBe('Not closed | Pick a colour for b | Dusk does not answer. | Try again');
   });
 
   it('passes over a move the server refuses to take back', async () => {
@@ -768,7 +768,7 @@ describe('the key Z', () => {
 describe('the notices', () => {
   it('are as many as have room, so no old one comes back when the newer ones leave', async () => {
     serve(...many(4));
-    const done = (...cards: number[]) => cards.map((n) => `Marked done | Pick a colour for c${n} | Undo`);
+    const done = (...cards: number[]) => cards.map((n) => `Closed | Pick a colour for c${n} | Undo`);
     for (const one of many(4)) await moveCards([one], 'done', { show });
     expect(notices()).toEqual(done(3, 2, 1));
     // The window got lower.
@@ -827,7 +827,7 @@ describe('what a person does right after a new priority', () => {
     void prioritizeCard(card('a'), 'low', show);
     await moveCards([card('a')], 'done', { show });
     expect(dusk.card('a')).toMatchObject({ priority: 'low', status: 'done' });
-    expect(notices()).toEqual(['Marked done | Pick a colour for a | Undo',
+    expect(notices()).toEqual(['Closed | Pick a colour for a | Undo',
       ...['low', 'high'].map((priority) => `Priority is now ${priority} | Pick a colour for a | Remembered for this thread.`)]);
     await press();
     expect(dusk.card('a')).toMatchObject({ priority: 'low', status: 'open' });
@@ -839,7 +839,7 @@ describe('what a person does right after a new priority', () => {
     void prioritizeCard(card('a'), 'high', show);
     await moveCards([card('a'), card('b')], 'done', { show });
     expect(['a', 'b'].map((id) => dusk.card(id).status)).toEqual(['done', 'done']);
-    expect(notices()).toEqual(['2 cards marked done | Undo', 'Priority not changed | Pick a colour for a | Dusk does not answer. | Try again']);
+    expect(notices()).toEqual(['2 cards closed | Undo', 'Priority not changed | Pick a colour for a | Dusk does not answer. | Try again']);
   });
 });
 
