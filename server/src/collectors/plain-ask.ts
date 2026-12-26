@@ -18,6 +18,8 @@ export interface PlainAsk {
    */
   sure: boolean;
   replyInWords?: 'objection' | 'questions';
+  /** An invitation to object alone never displaces a question that still waits. */
+  objectionOnly?: boolean;
   /** The clock uses the message before the title is shortened. */
   deadlineText?: string;
 }
@@ -399,7 +401,7 @@ const NOT_CHECKED = /\b(?:haven't|have not|didn't|did not|couldn't|could not) (?
 const SILENCE = String.raw`\b(?:unless (?:i|we) hear (?:otherwise|back|from you)|if (?:`
   + String.raw`(?:i|we) (?:hear nothing|(?:don't|do not) hear (?:otherwise|back|from you))|`
   + String.raw`(?:(?:i|we) (?:get|receive) |there(?: is|'s) )?no (?:answer|reply)))\b`;
-const OTHER_SOURCE = String.raw` (?:(?:by|before|within|in) [^,;.!?]{1,32} )?from (?!you\b)`;
+const OTHER_SOURCE = String.raw`[^,;.!?]*?\bfrom (?!you\b)`;
 const WAITS_ON_OTHER = new RegExp(SILENCE + OTHER_SOURCE);
 
 /** The person stops the agent from acting by itself: "unless you object", "unless I hear otherwise", "if nobody objects". */
@@ -517,6 +519,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     const asking = sentences.filter((s) => objection(s) || s.act !== null || (s.question && !isReported(s.part)));
     return {
       ask: inOneLine(asking.map((s) => s.raw)), offer: false, sure: true, replyInWords: 'objection',
+      objectionOnly: !sentences.some((s) => !objection(s) && rank(s) > 0),
       deadlineText: parts.filter((_, i) => !isReported(i)).map((part) => part.seen).join('\n'),
     };
   }

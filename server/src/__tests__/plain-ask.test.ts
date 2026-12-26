@@ -195,6 +195,8 @@ describe('What an agent asks in plain words', () => {
       'Unless somebody objects', 'Unless anyone objects']) {
       expect(readPlainAsk(`${condition}, I'll merge it.`)).toMatchObject({ replyInWords: 'objection', sure: true });
     }
+    expect(readPlainAsk('I will escalate the ticket if I hear nothing further from the vendor in 30 minutes.')).toBeNull();
+    expect(readPlainAsk('If I hear nothing further from you, I will merge from staging.')).toMatchObject({ replyInWords: 'objection' });
     expect(readPlainAsk('If I hear nothing by 18:00 from the vendor, I will escalate.')).toBeNull();
     expect(readPlainAsk('Unless I hear otherwise from you, I will merge from staging.')).toMatchObject({ replyInWords: 'objection' });
     expect(readPlainAsk('If you agree, I will merge if I hear nothing from the vendor.')).toMatchObject({ offer: false });

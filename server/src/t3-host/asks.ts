@@ -1320,26 +1320,32 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
  * only with what its own run asked, as `settles` says. A question that the person asked back is no answer, and what the
  * agent replies to it is none either.
  */
-function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: MessageMark | null } {
+function searchPlain(evidence: ThreadEvidence, allowObjection = false): { ask: MessageMark | null; end: MessageMark | null } {
   const { marks, doneRuleFrom = Infinity } = evidence;
   const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
   const asks = plainAsks(evidence);
   /** Where the DONE next after a message stands. */
   let done = -1;
   let offer: MessageMark | null = null;
+  let objection: MessageMark | null = null;
   for (const mark of newestFirst(marks)) {
     const { closing } = mark;
-    if (mark.human) return { ask: offer, end: mark };
+    if (mark.human) return { ask: offer ?? objection, end: mark };
     if (wrote > mark.at) break;
     if (closing && dealsWithPlain(closing)) {
-      if (asksForSomething(closing) || closing.state === 'RUNNING' || !(mark.at >= doneRuleFrom)) return { ask: offer, end: mark };
+      if (asksForSomething(closing) || closing.state === 'RUNNING' || !(mark.at >= doneRuleFrom)) return { ask: offer ?? objection, end: mark };
       done = marks.indexOf(mark);
     }
     if (!asks.has(mark) || (done >= 0 && settles(evidence, { askId: mark.id }, done))) continue;
+    // Only a thread with no outstanding ask can take an invitation to object.
+    if (mark.plain!.objectionOnly) {
+      if (allowObjection) objection = mark;
+      continue;
+    }
     if (!mark.plain!.offer) return { ask: mark, end: null };
     offer ??= mark;
   }
-  return { ask: offer, end: null };
+  return { ask: offer ?? objection, end: null };
 }
 
 /**
@@ -1348,7 +1354,7 @@ function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: 
  */
 export function openPlainAsk(evidence: ThreadEvidence): MessageMark | null {
   const unheard = evidence.marks.some((m) => m.human && m.runId && GOES_ON.has(evidence.runStatus?.(m)));
-  return unheard ? null : searchPlain(evidence).ask;
+  return unheard ? null : searchPlain(evidence, true).ask;
 }
 
 /** The latest finished closing block, whatever it says. */

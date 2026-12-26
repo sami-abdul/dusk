@@ -2,9 +2,13 @@
 
 ### Requirement: Time to object without approval
 
-When the rules recognise that an agent will act unless the person objects, Dusk SHALL show one ask for the person. The card SHALL say “The agent goes ahead by itself unless you object.” It SHALL allow written answers, Not now and closing without telling the agent. It SHALL offer no approval, Done or default. Bulk approval SHALL skip it. A plan reading SHALL keep its usual choices and checks.
+When no other ask waits in the thread and the rules recognise that an agent will act unless the person objects, Dusk SHALL show one ask for the person. The card SHALL say “The agent goes ahead by itself unless you object.” It SHALL allow written answers, Not now and closing without telling the agent. It SHALL offer no approval, Done or default. Bulk approval SHALL skip it. A plan reading SHALL keep its usual choices and checks.
 
 Dusk SHALL count relative times from message completion and alert for the earliest deadline. An objection SHALL close under the same rules as an ordinary plain ask.
+
+#### Scenario: A question still waits
+- **WHEN** an agent asks which region to use for a backup and later says it will archive logs unless the person objects
+- **THEN** the backup question stays open unchanged and receives the reply
 
 #### Scenario: Objection before the action
 - **WHEN** the agent finishes “Unless you object within 2 hours, I will archive the logs.” at 10:00

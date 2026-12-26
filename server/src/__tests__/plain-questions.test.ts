@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import webpush from 'web-push';
+import { evaluateT3ThreadAsks } from '../collectors/t3.js';
 import { Store } from '../db.js';
 import { askAlias, askPushAlias, pushKey } from '../services/push.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
@@ -12,6 +13,7 @@ import { linkedSource } from '../t3-host/linked-source.js';
 import { questionOf } from '../t3-host/questions.js';
 import type { Message, Projection, ShellThread } from '../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
+import { thread } from './fixtures/evaluated-thread.js';
 import {
   anotherMachine, at, cleanup, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, said, type Listed, type Machine, type Said,
 } from './fixtures/linked-machine.js';
@@ -138,10 +140,16 @@ describe('A question an agent asks in plain words', () => {
     expect(await byThread(d, 'New start page')).toMatchObject({ id: card.id, status: 'done', resolutionNote: 'Publish it now.' });
   });
 
-  it('keeps the backup question open when the agent is waiting for a vendor', () => {
+  const question = 'Which region should I use for the backup?';
+  const objection = 'Unless you object within 2 hours, I will archive the logs.';
+  const updates = [
+    'I will escalate the ticket if I hear nothing from the vendor in 30 minutes.',
+    'I will escalate the ticket if I hear nothing further from the vendor in 30 minutes.',
+    objection,
+  ];
+
+  it.each(updates)('keeps the backup question open after “%s”', (update) => {
     const { list, row, read, asks, store } = byHand();
-    const question = 'Which region should I use for the backup?';
-    const update = 'I will escalate the ticket if I hear nothing from the vendor in 30 minutes.';
     const first = ran('backup', 'Backup', { says: [question] });
     list(first[0]);
     read(first);
@@ -149,6 +157,40 @@ describe('A question an agent asks in plain words', () => {
     const next = ran('backup', 'Backup', { says: [question, update] });
     row(next[0]);
     read(next);
+    expect(asks()).toEqual({ 'backup/backup-1-1': 'open' });
+    expect(store.listCards('open')).toMatchObject([{ summary: question }]);
+  });
+
+  it.each(updates)('leaves a local backup question open and its reply with it after “%s”', (update) => {
+    const local = thread();
+    local.asks(question);
+    local.progress(update);
+    expect(local.open()).toEqual([question]);
+    const reply = 'Use the London region.';
+    local.types(reply);
+    const replies: string[] = [];
+    evaluateT3ThreadAsks({
+      threadId: 'backup', messages: local.messages, dispatches: local.dispatches,
+      answers: {
+        from: 0, isGone: () => false, isMissed: () => false, isPutOff: () => false,
+        look: (ask, words) => {
+          for (const word of words) if (word.text === reply) replies.push((word.after ?? ask).summary);
+          return { words: new Map(), answered: null, closed: null, keepsOpen: false };
+        },
+      },
+    });
+    expect(new Set(replies)).toEqual(new Set([question]));
+    expect(local.open()).toEqual([]);
+  });
+
+  it('keeps the backup question open when only the objection arrives in a later read', () => {
+    const { list, row, read, asks, store } = byHand();
+    const first = ran('backup', 'Backup', { says: [question] });
+    list(first[0]);
+    read(first);
+    const [next, messages, runs] = ran('backup', 'Backup', { says: [question, objection] });
+    row(next);
+    read([next, messages.slice(-1), runs]);
     expect(asks()).toEqual({ 'backup/backup-1-1': 'open' });
     expect(store.listCards('open')).toMatchObject([{ summary: question }]);
   });

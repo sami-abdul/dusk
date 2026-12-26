@@ -994,7 +994,7 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
   const connectedAt = time(adapter.host.firstAddedAt ?? adapter.host.addedAt);
   const since = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, connectedAt) };
   const question = openPlainAsk(since);
-  if (question?.plain) {
+  if (question?.plain && !(question.plain.objectionOnly && asks.length)) {
     const { ask: summary, offer } = question.plain;
     asks.push(make('plain', question.id, question.finishedAt, {
       cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', runId: question.runId, ...wrote(question),
@@ -1483,6 +1483,9 @@ export class EnvironmentAggregator {
         return own ? this.notFor(own) : [];
       };
       const found = liveAsks(host.adapter, host.providers, state, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+        // The older ask may still wait here after T3 stops sending its message.
+        if (ask.kind === 'plain' && state.evidence.marks.find((m) => m.id === ask.askId)?.plain?.objectionOnly &&
+          stored.some((other) => other.id !== ask.id && !closures.get(other))) return [];
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1914,7 +1917,7 @@ export class EnvironmentAggregator {
   private withTheirAsk({ evidence: { marks } }: Talk, ask: AskInput): (words: MessageMark) => PersonsWords {
     const { environmentId, nativeThreadId, askId } = ask;
     // "Nothing new" is a question of its own only where it has a card.
-    const shown = marks.filter(isAsking).map((mark) => ({ mark, one: askIn(mark, ask) }))
+    const shown = marks.filter((m) => isAsking(m) && !m.plain?.objectionOnly).map((mark) => ({ mark, one: askIn(mark, ask) }))
       .filter(({ mark, one }) => !saysNothingNew(mark.closing) || this.asks.get(one.id)).map(({ one }) => one);
     // T3 no longer sends the message of one that has waited for its day for long.
     const stored = this.asks.standing(environmentId, nativeThreadId)
@@ -1970,7 +1973,7 @@ export class EnvironmentAggregator {
     const open = itemsOf(shown).filter(({ index }) => !settled[index]);
     return !marks.some((later) => {
       // What the agent asks in passing comes with every report, so it takes the place of nothing that waits for a day.
-      if (later.id === askId || !isAsking(later) || later.passing !== null || time(later.writtenAt) <= began) return false;
+      if (later.id === askId || later.plain?.objectionOnly || !isAsking(later) || later.passing !== null || time(later.writtenAt) <= began) return false;
       const asked = new Set(itemsOf(this.cards.asShown(askIn(later, ask))).map(({ mark }) => mark));
       return open.every(({ mark }) => asked.has(mark));
     });
