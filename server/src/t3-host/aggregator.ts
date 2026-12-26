@@ -993,6 +993,14 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
   const { doneRuleFrom = Infinity } = state.evidence;
   const connectedAt = time(adapter.host.firstAddedAt ?? adapter.host.addedAt);
   const since = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, connectedAt) };
+  const question = openPlainAsk(since);
+  if (question?.plain) {
+    const { ask: summary, offer, objectionOnly } = question.plain;
+    asks.push(make('plain', question.id, question.finishedAt, {
+      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', runId: question.runId, ...wrote(question),
+      ...(offer ? { offer } : {}), ...(objectionOnly ? { objectionOnly } : {}),
+    }));
+  }
   // These wait beside whatever the agent stopped for. Which card shows a question that two of them ask, the cards say.
   const inPassing = (mark: MessageMark): AskInput => {
     const { items } = mark.closing!;
@@ -1000,25 +1008,22 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
       priority: mark.passing === 'report' ? 'normal' : 'low', ...wrote(mark) });
   };
   const passing = openInPassing(since, (mark) => weigh(inPassing(mark)));
-  const candidate = openPlainAsk(since);
-  const question = candidate?.plain?.objectionOnly && (asks.length || passing.length) ? null : candidate;
-  if (question?.plain) {
-    const { ask: summary, offer } = question.plain;
-    asks.push(make('plain', question.id, question.finishedAt, {
-      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', runId: question.runId, ...wrote(question),
-      ...(offer ? { offer } : {}),
-    }));
-  }
-  const waitsBefore = closing && saysNothingNew(closing.closing) && [question, ...passing].some((mark) => mark && mark.at < closing.at);
+  const waitsBefore = closing && saysNothingNew(closing.closing) && [question, ...passing].some((mark) => mark && !mark.plain?.objectionOnly && mark.at < closing.at);
   return [...asks.filter(({ askId }) => !waitsBefore || askId !== closing.id), ...passing.map(inPassing)];
 }
 
 /** How old a question in plain words may be when Dusk first reads its machine. Older ones have waited too long to be news. */
 const PLAIN_MS = 3 * 86_400_000;
-/** Of two such questions in a thread, the one it waits on first: the newer one, and an offer only while nothing is asked. */
-const firstPlain = (a: Pick<AskInput, 'askAt' | 'content'>, b: Pick<AskInput, 'askAt' | 'content'>) =>
-  Number(Boolean(a.content.offer)) - Number(Boolean(b.content.offer))
-  || time(b.content.writtenAt ?? b.askAt) - time(a.content.writtenAt ?? a.askAt);
+/**
+ * Compare the stored and incoming asks together. A partial read may have filed an invitation to object
+ * before the question arrived. Only compare times after setting those invitations aside.
+ */
+function firstPlain(asks: AskInput[], hasReopened: boolean): AskInput | undefined {
+  const waiting = hasReopened || asks.some((ask) => !ask.content.objectionOnly);
+  return asks.filter((ask) => ask.kind === 'plain' && !(waiting && ask.content.objectionOnly))
+    .sort((a, b) => Number(Boolean(a.content.offer)) - Number(Boolean(b.content.offer))
+      || time(b.content.writtenAt ?? b.askAt) - time(a.content.writtenAt ?? a.askAt))[0];
+}
 
 /** When the kit was last seen on this computer, by the name it is kept under, and how often that is noted. */
 const KIT_SEEN = 'plain_questions_kit_seen';
@@ -1484,9 +1489,6 @@ export class EnvironmentAggregator {
         return own ? this.notFor(own) : [];
       };
       const found = liveAsks(host.adapter, host.providers, state, isInFront, onWords, isKept, extraAsides).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
-        // The older ask may still wait here after T3 stops sending its message.
-        if (ask.kind === 'plain' && state.evidence.marks.find((m) => m.id === ask.askId)?.plain?.objectionOnly &&
-          stored.some((other) => other.id !== ask.id && !closures.get(other))) return [];
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1577,7 +1579,7 @@ export class EnvironmentAggregator {
       const open = stored.filter((ask) => !ask.reopenedAt && !closures.get(ask) && !found.some(({ id }) => id === ask.id));
       // Of a thread's questions in plain words one is on the list. A stored one counts as long as nothing dealt with
       // it, also when T3 does not send its message any more.
-      const [question] = [...found, ...open].filter((ask) => ask.kind === 'plain').sort(firstPlain);
+      const question = firstPlain([...found, ...open], stored.some((ask) => ask.reopenedAt && !closures.get(ask)));
       // Closing lines that closed with their thread open again below, with a full read that shows the thread is back.
       const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
         ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && !this.asks.isReplaced(ask))))];

@@ -12,6 +12,10 @@ Dusk SHALL count relative times from message completion and alert for the earlie
 - **WHEN** an agent asks which region to use for a backup and later says it will archive logs unless the person objects
 - **THEN** the backup question stays open unchanged and receives the reply
 
+#### Scenario: A partial history arrives first
+- **WHEN** a linked machine sends only an invitation to object and then sends an earlier unanswered question
+- **THEN** the question takes the card and keeps it through further reads in either order
+
 #### Scenario: Objection before the action
 - **WHEN** the agent finishes “Unless you object within 2 hours, I will archive the logs.” at 10:00
 - **THEN** the card is due at 12:00 and offers no approval

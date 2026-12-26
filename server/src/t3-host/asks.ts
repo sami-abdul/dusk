@@ -85,6 +85,8 @@ export interface AskContent {
   inAgents?: boolean;
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
   offer?: boolean;
+  /** A fallback that gives way when a later read brings an ordinary question. */
+  objectionOnly?: true;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
   /** For an approval that T3 waits on: which one it is, and which words it has. */
@@ -629,7 +631,9 @@ export class EnvironmentAskStore {
    * agent stopped for, a report on a failure from after that, a question in plain words, and what it asked in passing.
    */
   newestAsks(environmentId: string, nativeThreadId: string): StoredAsk[] {
-    const asks = [A_QUESTION, STOPPED, "kind = 'plain'", `kind IN ${IN_PASSING}`]
+    // Revisiting an answer needs the last ordinary question even when an invitation arrived after it.
+    const plain = "kind = 'plain' AND json_extract(content_json, '$.objectionOnly')";
+    const asks = [A_QUESTION, STOPPED, `${plain} IS NOT 1`, `${plain} IS 1`, `kind IN ${IN_PASSING}`]
       .flatMap((kind) => this.newest(environmentId, nativeThreadId, kind) ?? []);
     return asks.filter(({ id }, at) => asks.findIndex((ask) => ask.id === id) === at);
   }

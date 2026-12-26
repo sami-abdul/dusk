@@ -197,6 +197,29 @@ describe('A question an agent asks in plain words', () => {
     expect(local.open()).toEqual([]);
   });
 
+  it.each([
+    ['quoted', 'The client wrote:\n\nUnless you object, I will archive the logs.'],
+    ['direct', objection],
+  ])('gives the question priority when a %s invitation arrives before the full history', (kind, update) => {
+    const { list, read, asks, store, askStore } = byHand();
+    const full = ran('backup', 'Backup', { says: [question, update] });
+    const [row, messages, runs] = full;
+    const latest: ReturnType<typeof ran> = [row, messages.slice(-1), runs];
+    list(row);
+    read(latest);
+    if (kind === 'quoted') expect(asks()).toEqual({});
+    else {
+      expect(asks()).toEqual({ 'backup/backup-1-2': 'open' });
+      expect(askStore.standing('studio', 'backup')[0].content).toMatchObject({ objectionOnly: true });
+    }
+    for (const projection of [full, latest, full]) {
+      read(projection);
+      expect(store.listCards('open')).toMatchObject([{ summary: question, askMessageId: 'backup-1-1' }]);
+    }
+    // If a plan later revisits a reply, it must still be able to find the question.
+    expect(askStore.newestAsks('studio', 'backup').map((ask) => ask.askId)).toContain('backup-1-1');
+  });
+
   it('keeps the backup question open when only the objection arrives in a later read', () => {
     const { list, row, read, asks, store } = byHand();
     const first = ran('backup', 'Backup', { says: [question] });

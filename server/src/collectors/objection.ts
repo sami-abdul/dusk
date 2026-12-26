@@ -28,7 +28,7 @@ export function readObjection(text: string): PlainAsk | null {
         if (HAS_OBJECTION.test(words) && WILL_ACT.test(words) && !REPORTED.test(words)) invitations.push(raw);
       }
     }
-    if (part.kind !== 'item') reported = REPORTED.test(sentences.at(-1)?.words ?? '');
+    if (part.kind !== 'item') reported = REPORTED.test(`${sentences.at(-1)?.words ?? ''} `);
   }
   return invitations.length
     ? { ask: plain(invitations.join(' ')), offer: false, sure: true, objectionOnly: true, deadlineText: clock.join('\n') }
