@@ -403,7 +403,9 @@ function describeItem(
     ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
   if (reading) return row;
-  if (item.objectionOnly) return { ...row, proposal: 'objection', requiresAnswer: true, safe: false };
+  if (item.replyInWords) return {
+    ...row, proposal: item.replyInWords === 'objection' ? 'objection' : 'none', requiresAnswer: true, safe: false,
+  };
   const press = (choice: 'default' | 'approve' | 'done', unsure: boolean, unread = false) => {
     const says = choiceWords(row, { choice, awaitOperator: choice === 'approve' && sensitive });
     row.presses.push({ choice, label: choiceLabel(choice, row), says, ...(unsure ? { once: 'unsure' as const } : unread && { unread }) });

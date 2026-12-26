@@ -133,30 +133,24 @@ export function readClosingAsk(
   return { state: block.state, kind, priority, summary, askText, fingerprint, items, drafts };
 }
 
-/** The closing lines that a question in plain words stands for. */
-export function plainLines(plain: string | Pick<PlainAsk, 'ask' | 'items'>, anchorIso?: string): ParsedClosingBlock {
-  const title = typeof plain === 'string' ? plain : plain.ask;
-  const rawItems = typeof plain !== 'string' && plain.items?.length ? plain.items : [{ ask: title }];
-  const items = rawItems.map((entry, idx): NeedsOperatorItem => ({
-    itemNumber: entry.itemNumber ?? idx + 1,
-    ask: entry.ask,
-    ...(entry.objectionOnly && { objectionOnly: true }),
-    ...(entry.context && { context: entry.context }),
-    defaultAction: '', hasDefault: false, reversible: false,
-    ...(entry.objectionOnly ? objectionDeadline(entry.deadlineText ?? entry.ask, anchorIso) : { deadlinePkt: null, deadlineAt: null }),
-  }));
-  return { state: 'NEEDS YOU', hadExplicitAskLine: true, items };
-}
+/** The closing lines that a question in plain words stands for: that one ask, without a default. */
+export const plainLines = (ask: string): ParsedClosingBlock => ({
+  state: 'NEEDS YOU', hadExplicitAskLine: true,
+  items: [{ itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null }],
+});
 
 /** The same for a question in plain words. An offer of more work gets the priority that never alerts. */
-export function readPlainQuestion(threadId: string, text: string, plain: Pick<PlainAsk, 'ask' | 'offer' | 'items'>,
+export function readPlainQuestion(threadId: string, text: string, { ask, offer, replyInWords, deadlineText }: Omit<PlainAsk, 'sure'>,
   drafts?: readonly DraftBlock[], anchorIso?: string): ClosingAsk {
-  const said = readClosingAsk(threadId, text, plainLines(plain, anchorIso), drafts);
+  const block = plainLines(ask);
+  if (replyInWords) block.items[0].replyInWords = replyInWords;
+  if (replyInWords === 'objection') Object.assign(block.items[0], objectionDeadline(deadlineText ?? text, anchorIso));
+  const said = readClosingAsk(threadId, text, block, drafts);
   return {
     ...said,
     // It speaks of a message to somebody, and hands over no draft that could be sent from the card.
     kind: said.kind === 'outbound_draft' && !said.drafts.length ? 'decision' : said.kind,
-    priority: plain.offer ? 'low' : said.priority,
+    priority: offer ? 'low' : said.priority,
   };
 }
 

@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { inlineNumbered } from '../collectors/closing-lines.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
 import { ASKS, OFFERS, REPORTS } from './fixtures/plain-messages.js';
 
@@ -172,25 +171,7 @@ describe('What an agent asks in plain words', () => {
   it('finds an agent that will act unless the person objects, leaving no default to approve', () => {
     const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
     const archive = readPlainAsk(`I found 14 log files older than 30 days. ${archiveSentence}`);
-    expect(archive).toEqual({
-      ask: archiveSentence,
-      offer: false,
-      sure: true,
-      items: [{
-        itemNumber: 1,
-        ask: archiveSentence,
-        deadlineText: `I found 14 log files older than 30 days. ${archiveSentence}`,
-        objectionOnly: true,
-      }],
-    });
-
-    const rotateSentence = 'I will rotate the staging API keys in 30 minutes unless you object first.';
-    expect(readPlainAsk(rotateSentence)).toEqual({
-      ask: rotateSentence,
-      offer: false,
-      sure: true,
-      items: [{ itemNumber: 1, ask: rotateSentence, objectionOnly: true }],
-    });
+    expect(archive).toMatchObject({ ask: archiveSentence, offer: false, sure: true, replyInWords: 'objection' });
 
     for (const text of [
       "I'll keep three retries at 13:00 unless you say otherwise.",
@@ -222,71 +203,11 @@ describe('What an agent asks in plain words', () => {
       'I will delete the local copies unless you object within 2 hours, otherwise I will keep them.',
       'I will delete the local copies unless you object within 2 hours and I will keep the remote archive.',
     ]) {
-      expect(readPlainAsk(text), text).toEqual({
-        ask: text,
-        offer: false,
-        sure: true,
-        items: [{ itemNumber: 1, ask: text, objectionOnly: true }],
-      });
+      expect(readPlainAsk(text), text).toMatchObject({ ask: text, offer: false, sure: true, replyInWords: 'objection' });
     }
 
-    expect(not('none', [
-      'The deploy fails unless you set the token.',
-      'It retries by itself unless you turn that off.',
-      "I won't touch it unless you ask.",
-      "I won't touch it unless you ask me to.",
-    ])).toEqual([]);
-  });
-
-  it('keeps all questions when several stand in one paragraph, numbered or not', () => {
-    const numbered = readPlainAsk(
-      'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?'
-    );
-    expect(numbered).toEqual({
-      ask: 'Should backups run at 02:00 or 04:00? How many daily copies should I keep, 7 or 14?',
-      offer: false,
-      sure: true,
-      items: [
-        { itemNumber: 1, ask: 'Should backups run at 02:00 or 04:00?', context: 'Before I finish the backup job, I need two answers:' },
-        { itemNumber: 2, ask: 'How many daily copies should I keep, 7 or 14?', context: 'Before I finish the backup job, I need two answers:' },
-      ],
-    });
-
-    const unnumbered = readPlainAsk(
-      'I need two answers: Should the export include archived rows? Which currency should the totals use?'
-    );
-    expect(unnumbered).toEqual({
-      ask: 'Should the export include archived rows? Which currency should the totals use?',
-      offer: false,
-      sure: true,
-      items: [
-        { itemNumber: 1, ask: 'Should the export include archived rows?' },
-        { itemNumber: 2, ask: 'Which currency should the totals use?' },
-      ],
-    });
-
-    const mixedNumbered = readPlainAsk(
-      'Before I finish the backup job, I need two answers: 1. Target backup time (02:00 or 04:00). 2. How many daily copies should I keep, 7 or 14?'
-    );
-    expect(mixedNumbered?.items).toEqual([
-      { itemNumber: 1, ask: 'Target backup time (02:00 or 04:00).', context: 'Before I finish the backup job, I need two answers:' },
-      { itemNumber: 2, ask: 'How many daily copies should I keep, 7 or 14?', context: 'Before I finish the backup job, I need two answers:' },
-    ]);
-
-    // Single-choice questions with inline numbered options must stay one item, not shatter into two.
-    for (const singleChoice of [
-      'Which approach should I take: (1) keep the current cache, (2) disable caching?',
-      'Which deployment slot do you prefer: 1. Staging; 2. Production?',
-      'Should I pick 1. rollback or 2. forward fix?',
-      'Which deployment slot do you prefer: 1. Staging. 2. Production?',
-      'Should I use one of these: 1. Rollback. 2. Forward fix?',
-      'Which deployment slot do you prefer: 1. Staging. 2. Production. 3. Canary?',
-    ]) {
-      const parsed = readPlainAsk(singleChoice);
-      expect(parsed, singleChoice).not.toBeNull();
-      expect(parsed?.ask, singleChoice).toBe(singleChoice);
-      expect(parsed?.items, singleChoice).toBeUndefined();
+    for (const text of ['The deploy fails unless you set the token.', 'It retries by itself unless you turn that off.', "I won't touch it unless you ask."]) {
+      expect(readPlainAsk(text)?.replyInWords).not.toBe('objection');
     }
-    expect(inlineNumbered('Pick 1. rollback or 2. forward fix.')).toBeNull();
   });
 });

@@ -32,8 +32,8 @@ function askOf({ closing, text, drafts }: ClosingMark): ClosingAsk {
 
 /** A question in plain words as if closing lines had held it. */
 const asLines = new WeakMap<PlainAsk, ParsedClosingBlock>();
-function linesOf(plain: PlainAsk, finishedAt: string): ParsedClosingBlock {
-  const lines = asLines.get(plain) ?? plainLines(plain, finishedAt);
+function linesOf(plain: PlainAsk): ParsedClosingBlock {
+  const lines = asLines.get(plain) ?? plainLines(plain.ask);
   asLines.set(plain, lines);
   return lines;
 }
@@ -159,7 +159,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
       if (isStored && reopenedAt === null) open.push(held(-Infinity, true));
       if (plain.has(mark)) {
         stopped = [];
-        stopsFor({ ...mark, closing: linesOf(mark.plain!, mark.finishedAt) });
+        stopsFor({ ...mark, closing: linesOf(mark.plain!) });
       }
       continue;
     }

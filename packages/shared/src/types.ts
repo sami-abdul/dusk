@@ -79,8 +79,8 @@ export interface NeedsOperatorItem {
   beside?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
-  /** The agent goes ahead unless the person objects. Without a plan reading, only their own words can answer. */
-  objectionOnly?: true;
+  /** One approval cannot answer several questions or an invitation to object. */
+  replyInWords?: 'objection' | 'questions';
   /** The agent's default line when it proposes no step, such as "wait". */
   defaultNote?: string | null;
   reversible: boolean;

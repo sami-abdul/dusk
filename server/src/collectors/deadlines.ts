@@ -653,8 +653,8 @@ export function objectionDeadline(sentence: string, anchorIso?: string) {
   for (const match of text.matchAll(RELATIVE_TOKEN)) {
     const prefix = wordsBefore(text, match.index);
     const clause = prefix.split(/[,;:?!\u2014]|\.\s/).at(-1)!;
-    // “I will run the cleanup” describes a future start. “The cleanup runs” describes its duration.
-    if (RELATIVE_ELAPSED_CLAUSE.test(clause.replace(/\b(?:i|we)(?: will|['’]ll) run\b/gi, ''))) continue;
+    // “I will delete the failed builds” is a future action despite the past participle.
+    if (!/\b(?:i|we)(?: will|['’]ll)\b/i.test(clause) && RELATIVE_ELAPSED_CLAUSE.test(clause)) continue;
     const amount = parseRelativeAmount(match[2]);
     if (amount === null) continue;
     const unit = match[3].toLowerCase();

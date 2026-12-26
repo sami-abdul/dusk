@@ -3772,10 +3772,10 @@ export async function createApp(opts?: {
       if (late) return reply.code(409).send(late);
       // A page from before this says nothing of its age, and its press wins over nothing.
       const known = body.waitedMs === undefined ? null : pressMs;
-      // A stale page can still offer a shortcut for an action the agent takes by itself.
+      // A stale page can still offer a shortcut for a question that needs a written reply.
       if (!arrived && body.decisions.some(({ index, choice }) => {
         const item = shown.items[index];
-        return item?.objectionOnly && !item.reading && choice !== 'override' && choice !== 'hold';
+        return item?.replyInWords && !item.reading && choice !== 'override' && choice !== 'hold';
       })) return reply.code(400).send({ error: 'Write an answer in words, or choose Not now.' });
       const composed = validateAndComposeDecisions(shown, body, uploadsDir, known);
       if (!composed.ok) {

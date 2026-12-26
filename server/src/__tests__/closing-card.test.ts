@@ -167,8 +167,8 @@ describe('The card of an agent\'s closing lines', () => {
     const dueAt = minutes === null ? null : new Date(Date.parse(AT) + minutes * 60_000).toISOString();
     expect(made).toMatchObject({ body: text, recommendedDefault: null, reversibleDefault: false, dueAt });
     expect(made.items).toMatchObject([{
-      ask: sentence,
-      objectionOnly: true, hasDefault: false, defaultAction: '', reversible: false, deadlineAt: dueAt,
+      ask: expect.any(String),
+      replyInWords: 'objection', hasDefault: false, defaultAction: '', reversible: false, deadlineAt: dueAt,
     }]);
     expect(made.items[0].context).toBeUndefined();
   });
@@ -178,6 +178,7 @@ describe('The card of an agent\'s closing lines', () => {
     ['Should I publish the report? Unless you object within 2 hours, I will archive the logs.', 120],
     ['1. I will publish in 30 minutes unless you object; 2. Which region?', 30],
     ['What city? I will publish in 30 minutes unless you object. 1. Which region? 2. Which currency?', 30],
+    ['I will delete the failed builds in 30 minutes unless you object.', 30],
     ['I will 1. test and 2. publish the patch in 30 minutes unless you object. Should I proceed?', 30],
     ['I will review ' + 'each draft page and '.repeat(12) + 'ship in 30 minutes unless you object. Which region?', 30],
     ['I will (1) test and (2) publish the patch in 30 minutes unless you object. Should I proceed?', 30],
@@ -192,11 +193,11 @@ describe('The card of an agent\'s closing lines', () => {
     setPersonTimeZone('Asia/Karachi');
     const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
     expect(items).toMatchObject([{
-      ask: text, objectionOnly: true, hasDefault: false, defaultAction: '', reversible: false,
+      replyInWords: 'objection', hasDefault: false, defaultAction: '', reversible: false,
       deadlineAt: new Date(Date.parse(AT) + minutes * 60_000).toISOString(),
     }]);
     expect(items[0].context).toBeUndefined();
-    if (text.includes('?')) expect(isOver({ items }, Date.parse(AT) + 86_400_000)).toBe(false);
+    expect(isOver({ items }, Date.parse(AT) + 86_400_000)).toBe(false);
   });
 
   it('takes the earliest deadline even when it stands outside the question', () => {
@@ -204,19 +205,21 @@ describe('The card of an agent\'s closing lines', () => {
     const ask = 'Unless you object within 2 hours, I will archive the logs.';
     const text = 'The deadline is 15:15 PKT. ' + ask;
     const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
-    expect(items).toMatchObject([{ ask, objectionOnly: true, deadlineAt: '2026-12-21T10:15:00.000Z' }]);
+    expect(items).toMatchObject([{ ask, replyInWords: 'objection', deadlineAt: '2026-12-21T10:15:00.000Z' }]);
   });
 
-  it('keeps the entire sentence past the usual line limit', () => {
-    const text = 'Unless you object within 2 hours, I will archive ' + 'logs '.repeat(500) + 'and keep the originals. Which region?';
-    expect(readPlainAsk(text)?.items).toEqual([{ itemNumber: 1, ask: text, objectionOnly: true }]);
-  });
-
-  it('keeps two closing-line instructions and their own defaults under an options heading', () => {
-    const made = card('NEEDS YOU\nNeeds operator: For the export options: 1. Confirm the format; 2. Choose the retention period\nDefault: 1. Use CSV; 2. Keep 7 days');
-    expect(made.items.map(({ ask, defaultAction }) => [ask, defaultAction])).toEqual([
-      ['Confirm the format', 'Use CSV'], ['Choose the retention period', 'Keep 7 days'],
-    ]);
+  it.each([
+    'Please confirm the billing address.',
+    'I need two things from you:\n1. The target region\n2. The billing currency',
+  ])('leaves a request open after the deadline: %s', (request) => {
+    const text = 'I will archive the logs in 30 minutes unless you object. ' + request;
+    const made = closingCard(readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT), {
+      threadId: 'thread-1', threadTitle: 'Work', threadLink: null, workspace: 'studio', text,
+      messageId: 'message-1', createdAt: AT, buriedTurns: 0,
+    });
+    expect(made.body).toBe(text);
+    expect(made.items).toMatchObject([{ replyInWords: 'objection', hasDefault: false, deadlineAt: '2026-12-21T10:30:00.000Z' }]);
+    expect(isOver(made, Date.parse(AT) + 86_400_000)).toBe(false);
   });
 
   it('alerts for an objection today and waits for a later day', () => {
@@ -235,28 +238,19 @@ describe('The card of an agent\'s closing lines', () => {
     }
   });
 
-  it('builds one item per question when a plain paragraph asks several questions', () => {
-    for (const [text, expectedAsks] of [
-      ['Which region? Which currency?', ['Which region?', 'Which currency?']],
-      [
-        'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?',
-        ['Should backups run at 02:00 or 04:00?', 'How many daily copies should I keep, 7 or 14?'],
-      ],
-      [
-        'I need two answers: Should the export include archived rows? Which currency should the totals use?',
-        ['Should the export include archived rows?', 'Which currency should the totals use?'],
-      ],
-    ] as const) {
-      const plain = readPlainAsk(text)!;
-      const made = closingCard(readPlainQuestion('thread-1', text, plain, undefined, AT), {
-        threadId: 'thread-1', threadTitle: 'Backups', threadLink: null, workspace: 'studio', text,
-        messageId: 'message-1', createdAt: AT, buriedTurns: 0,
-      });
-      expect(made.items.map((item) => [item.itemNumber, item.ask])).toEqual([
-        [1, expectedAsks[0]],
-        [2, expectedAsks[1]],
-      ]);
-      expect(made.dueAt).toBeNull();
-    }
+  it.each([
+    'Which region? Which currency?',
+    'Which region? 1. Should I publish the report? 2. Should I archive the logs?',
+    'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?',
+    'I need two answers: Should the export include archived rows? Which currency should the totals use?',
+  ])('keeps the questions in one title with one written answer: %s', (text) => {
+    const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
+    expect(items).toMatchObject([{ ask: text, replyInWords: 'questions', hasDefault: false, deadlineAt: null }]);
+  });
+
+  it('never sends a numbered approval after skipping a status line', () => {
+    const text = '1. Backup complete.\n2. Should I delete the archive?\n3. Should I run the checks?';
+    const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
+    expect(items).toMatchObject([{ ask: 'Should I delete the archive? Should I run the checks?', replyInWords: 'questions' }]);
   });
 });

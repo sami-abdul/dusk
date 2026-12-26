@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { clipLine } from '@dusk/shared/comms-people';
 import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
-import { plainLines } from '../collectors/closing-card.js';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { asksAllOf } from '../collectors/reports.js';
 import {
@@ -1196,17 +1195,15 @@ export const newestAsking = ({ marks }: ThreadEvidence): MessageMark | null =>
 
 /**
  * Whether the DONE at this place settles an ask that nobody answered: the agent wrote both in one go, or went on by
- * itself after the ask's default was due.
+ * itself after the ask's default was due, which a question in plain words does not have.
  */
 export function isDoneWith(marks: readonly MessageMark[], ask: Pick<Closable, 'askId' | 'content'>, at: number): boolean {
   const done = marks[at];
   const index = marks.findIndex((m) => m.id === ask.askId);
   if (index >= 0 && inOneRun(marks[index], done) && !marks.slice(index + 1, at).some((m) => !m.agent && inOneRun(m, done))) return true;
-  const mark = index >= 0 ? marks[index] : undefined;
-  const own = mark?.closing;
-  const items = own?.items ?? (mark?.plain ? plainLines(mark.plain, mark.finishedAt).items : ask.content?.items);
+  const own = marks[index]?.closing;
   const failed = own ? own.state === 'FAILED' : ask.content?.cardKind === 'failed_run';
-  return isOver({ kind: failed ? 'failed_run' : 'decision', items }, done.at) &&
+  return isOver({ kind: failed ? 'failed_run' : 'decision', items: own?.items ?? ask.content?.items }, done.at) &&
     !ledTo(marks, at).some((m) => m.words !== null);
 }
 
@@ -1228,9 +1225,8 @@ function settledBy({ marks, doneRuleFrom = Infinity }: ThreadEvidence, ask: Pick
   if (bringsItsDraft(marks[at], ask, own)) return REPLACED;
   // What the agent asks while it goes on takes the place of a question in plain words, and leaves one that it stopped for.
   if (closing!.state === 'RUNNING') return own?.plain && closing!.items.length ? OVER : null;
-  // A DONE that asks it again leaves a closing-block ask open; a plain ask in the same run yields to that DONE card.
-  const ownItems = own?.closing?.items ?? (own?.plain ? [] : ask.content?.items) ?? [];
-  return !asksAllOf(closing!.items, ownItems) && isDoneWith(marks, ask, at) ? OVER : null;
+  // A DONE that asks it again leaves it open.
+  return !asksAllOf(closing!.items, own?.closing?.items ?? ask.content?.items ?? []) && isDoneWith(marks, ask, at) ? OVER : null;
 }
 
 /** Whether a later closing block deals with an ask that nobody answered. */
@@ -1328,8 +1324,8 @@ function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: 
   const { marks, doneRuleFrom = Infinity } = evidence;
   const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
   const asks = plainAsks(evidence);
-  /** Where every DONE newer than the current message stands. */
-  const dones: number[] = [];
+  /** Where the DONE next after a message stands. */
+  let done = -1;
   let offer: MessageMark | null = null;
   for (const mark of newestFirst(marks)) {
     const { closing } = mark;
@@ -1337,9 +1333,9 @@ function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: 
     if (wrote > mark.at) break;
     if (closing && dealsWithPlain(closing)) {
       if (asksForSomething(closing) || closing.state === 'RUNNING' || !(mark.at >= doneRuleFrom)) return { ask: offer, end: mark };
-      dones.push(marks.indexOf(mark));
+      done = marks.indexOf(mark);
     }
-    if (!asks.has(mark) || dones.some((done) => settles(evidence, { askId: mark.id }, done))) continue;
+    if (!asks.has(mark) || (done >= 0 && settles(evidence, { askId: mark.id }, done))) continue;
     if (!mark.plain!.offer) return { ask: mark, end: null };
     offer ??= mark;
   }

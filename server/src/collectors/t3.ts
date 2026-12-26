@@ -5697,12 +5697,11 @@ function completedStepNumbers(words: string): number[] {
 const isEachDone = (steps: readonly NeedsOperatorItem[] = [], done: ReadonlySet<number>): boolean =>
   steps.length > 1 && steps.every((step, i) => done.has(step.itemNumber ?? i + 1));
 
-/** Whether an ask no longer waits for the person: each default or objection window was due by then, or it failed and asked for nothing. */
+/** Whether an ask no longer waits for the person: each default was due by then, or it failed and asked for nothing. */
 export function isOver({ kind, items = [] }: Partial<Pick<EvaluatedThreadAsk, 'kind' | 'items'>>, atMs: number): boolean {
   if (items.length === 0) return kind === 'failed_run';
   return items.every((item) =>
-    // A later DONE cannot settle a question beside the objection just because its clock ran out.
-    (item.hasDefault || (item.objectionOnly && !/[?？؟]/.test(item.ask))) && (item.deadlinePkt === 'Now' || Date.parse(item.deadlineAt ?? '') <= atMs));
+    item.hasDefault && (item.deadlinePkt === 'Now' || Date.parse(item.deadlineAt ?? '') <= atMs));
 }
 
 /** Whether T3's scheduler sent this prompt. T3 names the person who made the schedule as its author. */

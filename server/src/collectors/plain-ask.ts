@@ -1,5 +1,3 @@
-import { inlineNumbered, worthKeeping } from './closing-lines.js';
-
 /**
  * What an agent asks of the person in plain words, for agents that do not write the closing lines
  * `parseClosingBlock` reads. This looks at one message and knows nothing of its thread.
@@ -8,15 +6,6 @@ import { inlineNumbered, worthKeeping } from './closing-lines.js';
  * An offer of more work is put in the same words: "Tell me and I'll add tests". What separates the two is whether
  * the asked work is done, and a message says that first: "I haven't changed anything yet", or "Fixed."
  */
-export interface PlainAskItem {
-  ask: string;
-  itemNumber?: number;
-  context?: string | null;
-  objectionOnly?: true;
-  /** A deadline can be in a separate sentence. Only the collector reads this. */
-  deadlineText?: string;
-}
-
 export interface PlainAsk {
   /** What is asked, in one line, which heads the card. */
   ask: string;
@@ -28,12 +17,13 @@ export interface PlainAsk {
    * agent went on after in the same run.
    */
   sure: boolean;
-  /** Separate points asked in the message, when there are several or when the person can object. */
-  items?: PlainAskItem[];
+  replyInWords?: 'objection' | 'questions';
+  /** The clock uses the message before the title is shortened. */
+  deadlineText?: string;
 }
 
 /** A heading, a paragraph or one item of a list. `seen` is as long as `raw`, with fillers for what is not the agent's own words. */
-interface Part { kind: 'heading' | 'text' | 'item'; raw: string; seen: string; marker: string }
+interface Part { kind: 'heading' | 'text' | 'item'; raw: string; seen: string }
 
 /**
  * What a sentence wants of the person.
@@ -44,7 +34,7 @@ interface Part { kind: 'heading' | 'text' | 'item'; raw: string; seen: string; m
  * `offers`: more work, if the person likes.
  */
 type Act = 'asks' | 'leave' | 'needs' | 'waits' | 'offers';
-interface Sentence { raw: string; words: string; question: boolean; part: number; act: Act | null; objectionOnly: boolean }
+interface Sentence { raw: string; words: string; question: boolean; part: number; act: Act | null }
 
 /** Longer lines and sentences are data, not words. Reading only this much of them keeps every pattern here fast. */
 const OPENING = 4_000;
@@ -76,15 +66,12 @@ function own(line: string): string {
 /** The headings, paragraphs and list items of a message, without its code, quotes and tables. */
 function partsOf(text: string): Part[] {
   const parts: Part[] = [];
-  // A reply to an objection must keep the whole question, including long lines and numbered lists.
-  const keepWhole = HAS_OBJECTION.test(text);
   let fence: string | null = null;
   let apart = true;
   let read = 0;
-  const limit = keepWhole ? Infinity : LONGEST_PART;
   for (const whole of text.replace(/\r\n?/g, '\n').split('\n')) {
     // Its beginning says what kind of line it is, and what it asks comes last.
-    const line = keepWhole || whole.length <= LONGEST_LINE ? whole : `${whole.slice(0, LONGEST_LINE / 2)}. ${whole.slice(-LONGEST_LINE / 2)}`;
+    const line = whole.length <= LONGEST_LINE ? whole : `${whole.slice(0, LONGEST_LINE / 2)}. ${whole.slice(-LONGEST_LINE / 2)}`;
     read += whole.length + 1;
     // With more backticks behind the first ones, all of the code is in this line.
     const mark = /^\s*(`{3,}(?!.*`)|~{3,})/.exec(line)?.[1] ?? null;
@@ -94,7 +81,7 @@ function partsOf(text: string): Part[] {
     }
     if (mark) fence = mark;
     // Of a very long message its beginning and its end are read.
-    const between = !keepWhole && read > OPENING && read < text.length - ENDING;
+    const between = read > OPENING && read < text.length - ENDING;
     if (mark || between || !line.trim() || HIDDEN_LINE.test(line) || RULE_LINE.test(line)) {
       apart = true;
       continue;
@@ -108,10 +95,10 @@ function partsOf(text: string): Part[] {
     const goesOn = kind === 'text' && last && (last.kind === 'item' ? /^(?: {2,}|\t)/.test(line) : last.kind === 'text' && !apart);
     if (goesOn) {
       // What is asked comes last.
-      last.raw = `${last.raw} ${raw}`.slice(-limit);
-      last.seen = `${last.seen} ${own(raw)}`.slice(-limit);
+      last.raw = `${last.raw} ${raw}`.slice(-LONGEST_PART);
+      last.seen = `${last.seen} ${own(raw)}`.slice(-LONGEST_PART);
     } else {
-      parts.push({ kind, raw, seen: own(raw), marker });
+      parts.push({ kind, raw, seen: own(raw) });
     }
     apart = false;
   }
@@ -125,8 +112,6 @@ const END = new RegExp(`[.!?؟…।]+${BEHIND}(?=\\s|$)|[。！？]+[”’」�
 /** The marks of a question. A Japanese sentence may ask with its last syllable and end with a full stop. */
 const QUESTION = new RegExp(`(?:[?？؟][.!?]*|(?:です|ます|ません|でしょう)か。)[」』）]*${BEHIND}[.]?$`);
 
-const normalise = (text: string) => text.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
-
 function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
   const sentences: Sentence[] = [];
   let from = 0;
@@ -134,11 +119,9 @@ function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
     const all = seen.slice(from, to).trim();
     if (/[\p{L}\p{N}]/u.test(all)) {
       const text = all.length <= LONGEST_SENTENCE ? all : `${all.slice(0, LONGEST_SENTENCE / 2)} ${all.slice(-LONGEST_SENTENCE / 2)}`;
-      const words = normalise(text);
-      const full = text === all ? words : normalise(all);
       sentences.push({
-        raw: raw.slice(from, to).trim(), question: QUESTION.test(text), part, act: null, words,
-        objectionOnly: HAS_OBJECTION.test(full) && WILL_ACT.test(full),
+        raw: raw.slice(from, to).trim(), question: QUESTION.test(text), part, act: null,
+        words: text.replace(/[*_~()[\]]/g, '').replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase(),
       });
     }
     from = to;
@@ -256,7 +239,7 @@ const NOTHING = new RegExp(`^(?!${BUT_ONE})${NONE}`);
 const WAITS = any(
   `\\b(?:i|we)(?:'ll| will|'m| am|'ve| have)? (?:\\w+ )?(?:wait|waiting|hold|holding|held|paused|stopped)\\b.{0,60}\\b(?:you|your|${YOURS})\\b`,
   `\\b(?:pending|awaiting|waiting (?:on|for)|blocked (?:on|by|until)) (?:you(?= to\\b|:|\\W*$)|(?:your |an? )?${YOURS}\\b)`,
-  "\\b(?:i|we) (?:can't|cannot|can not|won't|will not)\\b.{0,60}\\b(?:until|without|unless(?! you ask(?: me to)?[.!]*$)|before) your?\\b",
+  "\\b(?:i|we) (?:can't|cannot|can not|won't|will not)\\b.{0,60}\\b(?:until|without|unless|before) your?\\b",
   // "I didn't notice it before you told me" tells what happened, and "I didn't send it before you confirm" waits.
   `\\b(?:i|we) (?:couldn't|could not|didn't|did not|haven't|have not)\\b.{0,60}\\b(?:(?:until|without|unless|before) (?:you(?: ${SETTLE}\\b|(?:'ve| have) \\w+)|your (?:\\w+ )?${YOURS}\\b)|(?:without|before) asking(?: you| first|\\W*$))`,
   "\\b(?:i|we) (?:couldn't|could not)(?! have\\b)\\b.{0,60}\\bwithout your?\\b",
@@ -420,22 +403,10 @@ const OBJECTION_CLAUSE =
 const WILL_ACT = /\b(?:i|we)(?:'ll| will|(?:'m| am|'re| are) going to| plan to| intend to) (?!not\b)/;
 const HAS_OBJECTION = new RegExp(OBJECTION_CLAUSE, 'i');
 
-/** A colon separating a lead-in from the first question of several ("I need two answers: Should ...?"), never a clock or URL. */
-const COLON_LEAD = /^((?:[^:?؟:]|:(?=\d|\/))+?)\s*[:：]\s+(\S.*)$/;
-const LEADS_QUESTIONS = new RegExp(
-  `${NEEDS.source}|\\b(?:questions?|answers?|decisions?|choices?|things?|details?|points?|items?|before i)\\b`,
-  'iu'
-);
-
-/** Words without the marks of Markdown, kept whole before splitting or clipping. */
-function unmark(raw: string): string {
-  return raw.slice(0, 2 * LONGEST_SENTENCE).replace(/!?\[([^\][]*)\]\([^()]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '')
-    .replace(/(^|[\s("'])[*_](?=\S)|(?<=\S)[*_](?=$|[\s)"'.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
-}
-
 /** Words as a person reads them in one line, without the marks of Markdown. */
 function plain(raw: string): string {
-  const text = unmark(raw);
+  const text = raw.slice(0, 2 * LONGEST_SENTENCE).replace(/!?\[([^\][]*)\]\([^()]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '')
+    .replace(/(^|[\s("'])[*_](?=\S)|(?<=\S)[*_](?=$|[\s)"'.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
   return text.length <= LONGEST_TITLE ? text : text.slice(0, LONGEST_TITLE).replace(/\s+\S*$/, '') + ' …';
 }
 
@@ -459,8 +430,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
     // A choice such as "Should I keep it, or start anew?" is no plain yes.
     if (LEAVE.test(words) && !ASKS_WHAT.test(words) && !/\bor\b/.test(words)) return EXTRA.test(words) ? 'offers' : 'leave';
     // A question that ends the message is for its reader. Any other may be one that the report answers itself.
-    return !next || isForPerson || isUnknown || !ASKS_WHAT.test(words)
-      || (/^which\b/.test(words) && QUESTION.test(next)) ? 'asks' : null;
+    return !next || isForPerson || isUnknown || !ASKS_WHAT.test(words) ? 'asks' : null;
   }
   if (GO.test(words)) return 'leave';
   if (WHICH.test(words)) return 'asks';
@@ -501,23 +471,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     const order = look && MORE_THAN_LOOK.test(sentence.words);
     sentence.act = reported || (look && !order) ? null
       : actOf(sentence, after(at), parts[sentence.part].kind === 'heading', sentences[at - 1]?.act ?? null) ?? (order ? 'asks' : null);
-    if (reported || REPORTED.test(sentence.words)) sentence.objectionOnly = false;
   });
-
-  // Keep the agent's own numbering. Splitting here could turn a reply to a question
-  // into an approval of the action next to it.
-  if (sentences.some((sentence) => sentence.objectionOnly)) {
-    const asking = sentences.filter((s) => s.objectionOnly || s.act !== null ||
-      (s.question && !isReported(s.part) && !REPORTED.test(s.words) && !COURTESY.test(s.words)));
-    const ask = asking.map(({ part, raw }, i) => {
-      if (asking[i - 1]?.part === part) return ' ' + raw;
-      return (i ? '\n' : '') + parts[part].marker + raw;
-    }).join('');
-    const deadlineText = parts.filter((_, i) => !isReported(i)).map((part) => part.seen).join('\n');
-    return { ask, offer: false, sure: true, items: [{
-      itemNumber: 1, ask, objectionOnly: true, ...(deadlineText !== ask && { deadlineText }),
-    }] };
-  }
 
   const leadsList = (sentence: Sentence) => parts[sentence.part].kind !== 'item' && parts[sentence.part + 1]?.kind === 'item'
     && sentence === lastOf.get(sentence.part);
@@ -548,80 +502,51 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
   const inOneLine = (said: readonly string[]) => plain(said.map(plain).filter(Boolean)
     .map((words, i, all) => (i === all.length - 1 || /[.,;:!?…。！？]$/.test(words) ? words : `${words},`)).join(' '));
 
-  const pointsOf = (sentence: Sentence): { ask: string; items?: PlainAskItem[] } => {
+  // Keep the questions beside the objection. A single yes cannot answer this message.
+  const objection = (s: Sentence) => HAS_OBJECTION.test(s.words) && WILL_ACT.test(s.words)
+    && !isReported(s.part) && !REPORTED.test(s.words);
+  if (sentences.some(objection)) {
+    const asking = sentences.filter((s) => objection(s) || s.act !== null || (s.question && !isReported(s.part)));
+    return {
+      ask: inOneLine(asking.map((s) => s.raw)), offer: false, sure: true, replyInWords: 'objection',
+      deadlineText: parts.filter((_, i) => !isReported(i)).map((part) => part.seen).join('\n'),
+    };
+  }
+
+  let multiple = false;
+  const title = (sentence: Sentence): string => {
     // Questions that stand together, or in one list, are asked together.
-    const isQuestion = (other: Sentence | undefined) => Boolean(
-      other?.question && (other.act === 'asks' || other.act === 'leave' || other.act === 'needs')
-        && !COURTESY.test(other.words) && !REPORTED.test(other.words)
-    );
+    const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave' || other.act === 'needs'));
     const inItem = (other: Sentence) => parts[other.part].kind === 'item';
     let from = sentences.indexOf(sentence);
-    let to = from;
     let said = [sentence];
     if (sentence.question && inItem(sentence)) {
       const list = sentences.filter((other) => inItem(other) && blocks[other.part] === blocks[sentence.part]);
       // "Questions for you:" makes one of every item.
       const all = sentences[sentences.indexOf(list[0]) - 1]?.act === 'needs';
       said = list.filter((other, i) => (all ? other.part !== list[i - 1]?.part : isQuestion(other)));
-      if (said.length > 1) {
-        return {
-          ask: inOneLine(said.map(({ raw }) => raw)),
-          items: said.map((other, idx) => ({ itemNumber: idx + 1, ask: plain(other.raw) })),
-        };
-      }
     } else if (sentence.question) {
-      while (isQuestion(sentences[from - 1]) && sentences[from - 1].part === sentence.part) said.unshift(sentences[--from]);
-      while (isQuestion(sentences[to + 1]) && sentences[to + 1].part === sentence.part) said.push(sentences[++to]);
-      let expandedNumbered = false;
-      const startNum = Number(/^(?:\((\d{1,2})\)|(\d{1,2})[.)])\s+/.exec(unmark(said[0].raw))?.slice(1).find(Boolean) ?? 0);
-      if (startNum >= 2) {
-        const before: Sentence[] = [];
-        for (let expected = startNum - 1, cursor = from; expected >= 1; expected -= 1, cursor -= 1) {
-          const prev = sentences[cursor - 1];
-          const pattern = expected === 1 ? /(?:^|[:;\s])(?:\(1\)|1[.)])\s+/ : new RegExp(`^(?:\\(${expected}\\)|${expected}[.)])\\s+`);
-          if (!prev || prev.part !== sentence.part || !pattern.test(unmark(prev.raw))) break;
-          before.unshift(prev);
-        }
-        if (before.length === startNum - 1) { said.unshift(...before); from -= before.length; expandedNumbered = true; }
-      }
-      if (/(?:^|[:;\s])(?:\(1\)|1[.)])\s+/.test(unmark(said[0].raw))) {
-        while (sentences[to + 1]?.part === sentence.part && new RegExp(`^(?:\\(${said.length + 1}\\)|${said.length + 1}[.)])\\s+`).test(unmark(sentences[to + 1].raw))) {
-          said.push(sentences[++to]); expandedNumbered = true;
-        }
-      }
-      const inline = !leadsList(sentence) ? inlineNumbered(said.map(({ raw }) => unmark(raw)).join(' '), 'plain') : null;
-      if (inline) {
-        return {
-          ask: inOneLine(inline.parts),
-          items: inline.parts.map((part, idx) => ({ itemNumber: idx + 1, ask: plain(part), ...(inline.lead ? { context: inline.lead } : {}) })),
-        };
-      }
-      if (said.length > 1 && !expandedNumbered && said.every(isQuestion)) {
-        const leadMatch = COLON_LEAD.exec(unmark(said[0].raw));
-        const hasLead = Boolean(leadMatch && QUESTION.test(leadMatch[2]) && !COLON_LEAD.test(unmark(said[1].raw))
-          && (said[0].act === 'needs' || LEADS_QUESTIONS.test(leadMatch[1].toLowerCase())));
-        const context = hasLead ? worthKeeping(leadMatch![1].trim()) : null;
-        const texts = [plain(hasLead ? leadMatch![2] : said[0].raw), ...said.slice(1).map(({ raw }) => plain(raw))];
-        return { ask: inOneLine(texts), items: texts.map((itemText, idx) => ({ itemNumber: idx + 1, ask: itemText, ...(context ? { context } : {}) })) };
-      }
+      const adjacent = (other: Sentence | undefined) => other?.part === sentence.part && other.question &&
+        (isQuestion(other) || (!COURTESY.test(other.words) && !REPORTED.test(other.words)));
+      let to = from;
+      while (adjacent(sentences[from - 1])) said.unshift(sentences[--from]);
+      while (adjacent(sentences[to + 1])) said.push(sentences[++to]);
     }
+    if (said.filter((s) => s.question).length > 1) multiple = true;
     const ask = inOneLine(said.map(({ raw }) => raw));
     // "I need two things from you:" says little without them.
     if (leadsList(sentence) && (sentence.act === 'needs' || /[:：]$/.test(ask))) {
       const items = parts.slice(sentence.part + 1);
       const length = items.findIndex(({ kind }) => kind !== 'item');
       const heads = items.slice(0, length < 0 ? undefined : length).map((item) => sentencesOf(item, 0)[0]?.raw ?? '');
-      return { ask: plain(`${ask.replace(/[.:：]?$/, ':')} ${inOneLine(heads)}`) };
+      return plain(`${ask.replace(/[.:：]?$/, ':')} ${inOneLine(heads)}`);
     }
     // So does "Please confirm.", unless the sentence before it is long. Below a list of choices that is the one that leads the list.
     const above = sentences.slice(0, from).findLast((other) => other.part === sentence.part || !inItem(other));
-    let headline = ask;
-    if (ask.length < 30 && said.length <= 1 && above) {
-      const lead = plain(above.raw).replace(/[\s:：,;]+$/, '');
-      const both = `${lead}${/[.!?…。！？؟]["'”’»)\]]*$/.test(lead) ? '' : '.'} ${ask}`;
-      if (both.length <= 120) headline = both;
-    }
-    return { ask: headline };
+    if (ask.length >= 30 || said.length > 1 || !above) return ask;
+    const lead = plain(above.raw).replace(/[\s:：,;]+$/, '');
+    const both = `${lead}${/[.!?…。！？؟]["'”’»)\]]*$/.test(lead) ? '' : '.'} ${ask}`;
+    return both.length <= 120 ? both : ask;
   };
 
   let best: Sentence | null = null;
@@ -638,8 +563,8 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
     return TO_PERSON.test(sentence.words) ? !next || !BY_ITSELF.test(next.words) : !next && !TO_ITSELF.test(sentence.words);
   };
   const result = (sentence: Sentence, offer: boolean): PlainAsk => {
-    const { ask, items } = pointsOf(sentence);
-    return { ask, offer, sure: !offer && isSure(sentence), ...(items ? { items } : {}) };
+    const ask = title(sentence);
+    return { ask, offer, sure: !offer && isSure(sentence), ...(multiple && { replyInWords: 'questions' }) };
   };
   if (best) return result(best, false);
 

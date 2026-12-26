@@ -100,7 +100,7 @@ export function closingRow(line: string): ClosingRow {
 }
 
 /** The questions a line holds after "1.", "2." and so on, and the words before the first when they say more than "two things". */
-export function inlineNumbered(text: string, source: 'closing' | 'plain' = 'closing'): { lead: string | null; parts: string[] } | null {
+export function inlineNumbered(text: string): { lead: string | null; parts: string[] } | null {
   const trimmed = text.trim();
   // Never split a single-choice question like "Pick (1) rollback or (2) forward fix"
   if (
@@ -129,15 +129,7 @@ export function inlineNumbered(text: string, source: 'closing' | 'plain' = 'clos
   if (parts.slice(0, -1).some((p) => /\b(?:or|vs\.?)$/i.test(p))) {
     return null;
   }
-  const rawLead = trimmed.slice(0, matches[0].index).trim();
-  if (
-    source === 'plain' && rawLead &&
-    (OFFERS_CHOICE.test(rawLead) || /\bprefer\b/i.test(rawLead)) &&
-    !parts.every((part) => /[?？؟]["'”’»)\]*_~`]*$/.test(part))
-  ) {
-    return null;
-  }
-  return parts.length >= 2 ? { lead: worthKeeping(rawLead), parts } : null;
+  return parts.length >= 2 ? { lead: worthKeeping(trimmed.slice(0, matches[0].index).trim()), parts } : null;
 }
 
 // ---- What says that nothing is needed ----
@@ -323,7 +315,7 @@ const SAYS_NO_MORE = new RegExp(
 /** "Two things are yours." announces a list. */
 const announces = (text: string) => text.endsWith(':') || (text.length <= 120 && !/[?\uff1f]/.test(text) && COUNTS_POINTS.test(text));
 /** "Two things:" says nothing about the points, "For the March letter:" does. */
-export const worthKeeping = (text: string | null) => (text && /[\p{L}\p{N}]/u.test(text.replace(SAYS_NO_MORE, ' ')) && !saysNothing(text) ? text : null);
+const worthKeeping = (text: string | null) => (text && /[\p{L}\p{N}]/u.test(text.replace(SAYS_NO_MORE, ' ')) && !saysNothing(text) ? text : null);
 /** "Pick one of these:" and "Which one fits:" ask one question, and the list has what one can choose. */
 const OFFERS_CHOICE =
   /\b(?:which|either|options?|one\s+of|between|choices?)\b|\b(?:pick|choose|select|take)\s+(?:an?|one|the|your|our)\b(?!\s+(?:following|[\w-]*[^\Ws]s)\b)/i;
