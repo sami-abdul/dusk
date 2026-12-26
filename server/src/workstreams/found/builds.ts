@@ -3,11 +3,12 @@ import { NO_BUILDS, threadBuild, WORK_BUILD_STAGES } from '@dusk/shared/types';
 import type { KnownPull, PullPerson, PullSource } from '../../pulls/types.js';
 import { lineOf, webUrl } from '../../pulls/words.js';
 import type { MachineWork } from '../../t3-host/work-list.js';
-import type { WorkAgent, WorkBuild, WorkBuildCounts, WorkBuildsAnswer, WorkHold, WorkReview } from '../../types.js';
+import type { WorkAgent, WorkBuild, WorkBuildChange, WorkBuildCounts, WorkBuildsAnswer, WorkHold, WorkReview } from '../../types.js';
 import { DAY, isMe, mayHold, newPull, repositoryId, shownFrom, type Pull, type Task } from './facts.js';
 import { Hands, handsOf, isSubagent, type Hand } from './hands.js';
 import { endsOf } from './lay.js';
 import type { FoundList, Listed } from './look.js';
+import { modulesOf } from './modules.js';
 import { progressOf, type Projects } from './progress.js';
 import type { Share } from './shares.js';
 import { cut, isHeldUp, reviewersOf, type Now, type OpenAsk } from './standing.js';
@@ -29,6 +30,7 @@ const AGENTS_MAX = 12;
 export interface Scene {
   list: FoundList;
   projects?: Projects;
+  moves?: ReadonlyMap<string, WorkBuildChange>;
   history?: Map<string, string>;
   remember?: (id: string, row: string) => void;
   /** The machines as they are now. */
@@ -125,6 +127,22 @@ export class Builds {
     return known;
   }
 
+  parts(row: Listed, builds: WorkBuild[]) {
+    return modulesOf(row, this.scene.projects?.get(row.one), this.scene.moves ?? new Map(), builds);
+  }
+
+  /** A choice replaces the inferred task and its hold before progress is counted. */
+  private moved(row: Listed, build: WorkBuild): WorkBuild {
+    const move = this.scene.moves?.get(build.id);
+    if (!move || 'asFound' in move) return build;
+    const tasks = this.scene.projects?.get(row.one) ?? row.share?.tasks;
+    const task = 'task' in move && move.task ? tasks?.find(({ issue }) => issue.id === move.task) : undefined;
+    return {
+      ...build, taskBy: 'person', taskId: task?.issue.id ?? null, task: task?.issue.issueKey ?? null,
+      holds: [...build.holds.filter(({ kind }) => kind !== 'task'), ...this.taskIn(task)],
+    };
+  }
+
   /** The open builds of one and those that landed lately, or the ones that landed before a day. */
   page(row: Listed, before: string | null = null): WorkBuildsAnswer {
     const { open = [], landed = [] } = this.of(row) ?? {};
@@ -142,9 +160,9 @@ export class Builds {
     const known = this.scene.pulls.known(page.map(({ id }) => id), { inFull: true });
     const left = rest.length - page.length;
     // A source can disappear and leave the same number of earlier merges.
-    const key = left && before === null ? createHash('sha256').update(JSON.stringify(rest.slice(page.length).map(({ id }) => id))).digest('hex') : undefined;
+    const key = left && before === null ? createHash('sha256').update(JSON.stringify(rest.slice(page.length).map(({ id }) => [id, this.scene.moves?.get(id)]))).digest('hex') : undefined;
     return {
-      builds: [...(before === null ? open : []), ...page.map((pull) => this.ofPull(row.one.group, pull, known.get(pull.id)))],
+      builds: [...(before === null ? open : []), ...page.map((pull) => this.moved(row, this.ofPull(row.one.group, pull, known.get(pull.id))))],
       older: left ? { landed: left, before: cursor, key } : null,
     };
   }
@@ -160,7 +178,7 @@ export class Builds {
       for (const hand of [hands.get(ref), ...this.cameHands.get(ref) ?? []]) {
         if (!hand) continue;
         if (hand.thread.running) running++;
-        if (this.busy.has(threadBuild(hand.ref)) && !hands.leads(hand)) open.push(this.ofThread(row.one.group, hand));
+        if (this.busy.has(threadBuild(hand.ref)) && !hands.leads(hand)) open.push(this.moved(row, this.ofThread(row.one.group, hand)));
       }
     }
     // Its address is what opens it.
@@ -173,7 +191,7 @@ export class Builds {
     const states = Map.groupBy([...unique.values()], ({ id }) =>
       !hands.knownOf(id) && work.over.has(id) && !work.pulls.has(id) ? 'closed' : hands.stateOf(id));
     const { open: there = [], merged = [] } = Object.fromEntries(states);
-    for (const pull of there) open.push(this.ofPull(row.one.group, pull));
+    for (const pull of there) open.push(this.moved(row, this.ofPull(row.one.group, pull)));
     open.sort((a, b) => WORK_BUILD_STAGES.indexOf(a.stage) - WORK_BUILD_STAGES.indexOf(b.stage) || timeOf(b.movedAt) - timeOf(a.movedAt) || a.id.localeCompare(b.id));
     const times = new Map(merged.map((pull) => [pull, timeOf(hands.knownOf(pull.id)?.mergedAt)]));
     const landed = [...merged].sort((a, b) => times.get(b)! - times.get(a)! || a.id.localeCompare(b.id));

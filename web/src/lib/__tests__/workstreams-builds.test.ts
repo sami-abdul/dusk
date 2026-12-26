@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { NO_BUILDS } from '@dusk/shared';
 import type { WorkBuild } from '@/lib/types';
 import {
-  agentWords, buildsInOrder, buildWords, heldSince, noBarWords, progressWords, repositoryNames, seenWords, turnOf,
+  agentWords, buildsInOrder, buildWords, heldSince, modulesOf, noBarWords, progressWords, repositoryNames, seenWords, turnOf,
 } from '@/lib/workstreams-builds';
-import { ago, agent, build, hold, NOW, place, review, row } from './work-builders';
+import { ago, agent, build, detailOf, hold, module, NOW, place, review, row } from './work-builders';
 
 const numbers = (builds: readonly WorkBuild[]) => builds.map(({ pull }) => pull!.number);
 
@@ -131,5 +131,38 @@ describe('the repositories of one list', () => {
     expect(repositoryNames([shop, build(9, 'landed'), build(4, 'running', { pull: null })]).size).toBe(0);
     expect([...repositoryNames([shop, api]).values()]).toEqual(['shop-web', 'shop-api']);
     expect([...repositoryNames([shop, api, alike]).values()]).toEqual(['northwind/shop-web', 'shop-api', 'harbor/shop-web']);
+  });
+});
+
+describe('the modules', () => {
+  const names = (lines: ReturnType<typeof modulesOf>) => lines.map(({ name, builds }) => `${name}: ${numbers(builds).join(' ')}`);
+
+  it('hold their pull requests in order, the one with something to do first, and leave out one without any', () => {
+    const detail = detailOf(row('shop', 'north', { progress: { all: 9, done: 4, review: 0, moving: 0 } }), {
+      modules: [module('mail', 2, 1), module('pay', 5, 2), module('photos', 2, 1)],
+      builds: [build(1, 'landed', { module: 'pay' }), build(3, 'idle', { module: 'mail' }), build(2, 'running', { module: 'pay' })],
+    });
+    expect(names(modulesOf(detail))).toEqual(['pay: 2 1', 'mail: 3']);
+  });
+
+  it('add up: what is in none of them has the rest of the bar, and what names no task stands at the end', () => {
+    const detail = detailOf(row('shop', 'north', { progress: { all: 9, done: 4, review: 1, moving: 1 } }), {
+      modules: [module('pay', 5, 3), module('mail', 2, 1)],
+      builds: [build(2, 'held', { holds: [hold('review', 'you')] }), build(1, 'review', { taskId: 'nw-1' }), build(5, 'idle', { taskId: 'nw-5', module: 'gone' }), build(4, 'landed', { module: 'pay' })],
+    });
+    const lines = modulesOf(detail);
+    expect(names(lines)).toEqual(['Other tasks: 1 5', 'pay: 4', 'No task named: 2']);
+    expect(lines.map(({ progress }) => progress)).toEqual([{ all: 2, done: 0, review: 1, moving: 1 }, { all: 5, done: 3, review: 0, moving: 0 }, null]);
+  });
+
+  it('keeps unnamed builds separate in a partial project even without any modules', () => {
+    const detail = detailOf(row('shop', 'north', { places: [place('abc', 'App', { kind: 'linear' })] }), {
+      builds: [build(7, 'held'), build(4, 'running', { taskId: 'abc-1' })],
+    });
+    expect(names(modulesOf(detail))).toEqual(['Other tasks: 4', 'No task named: 7']);
+  });
+
+  it('are none where the workstream has none', () => {
+    expect(modulesOf(detailOf(row('shop', 'north'), { builds: [build(1, 'running')] }))).toEqual([]);
   });
 });

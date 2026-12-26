@@ -26,7 +26,7 @@ import { WorkBar } from './WorkBar';
 import { WorkDone } from './WorkDone';
 import { WorkDoneFoot } from './WorkDoneFoot';
 import { WorkLine } from './WorkLine';
-import { WorkPulls } from './WorkPulls';
+import { WorkPulls, type WorkPullsProps } from './WorkPulls';
 import { FirstFew, WorkItems } from './WorkItems';
 import type { MenuPage } from './WorkMenu';
 import { PlaceMark, WorkFace } from './WorkMarks';
@@ -325,6 +325,7 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
 }
 
 export interface WorkPanelProps {
+  onMoveBuild?: WorkPullsProps['onMoveBuild'];
   row: FoundWorkstream;
   /** Its name and its group, where the page has no title of its own for them. */
   title?: ReactNode;
@@ -432,7 +433,7 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: asked
           heading={heading}
         />
       )}
-      {shown === 'pulls' && <WorkPulls detail={detail} count={pullLines(row)} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
+      {shown === 'pulls' && <WorkPulls onMoveBuild={about.onMoveBuild} detail={detail} count={pullLines(row)} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
       {shown === 'about' && <AboutPart {...about} page={page} />}
     </PanelParts>
   );

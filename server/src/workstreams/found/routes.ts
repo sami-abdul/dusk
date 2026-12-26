@@ -1,5 +1,5 @@
 import {
-  workGroupChangeSchema, workGroupMakeSchema, workPlaceMoveSchema, workstreamChangeSchema, workstreamDismissSchema,
+  workBuildChangeSchema, workGroupChangeSchema, workGroupMakeSchema, workPlaceMoveSchema, workstreamChangeSchema, workstreamDismissSchema,
   workstreamMergeSchema, workstreamsUndoSchema,
 } from '@dusk/shared/schemas';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -42,6 +42,7 @@ export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: Foun
   app.post(`${url}/:id/dismiss`, async (req) => found.dismiss(idOf(req), workstreamDismissSchema.parse(req.body)));
   app.post(`${url}/:id/restore`, async (req) => found.restore(idOf(req)));
   app.post(`${url}/:id/merge`, async (req) => found.merge(idOf(req), workstreamMergeSchema.parse(req.body).into));
+  app.patch(`${url}/builds/:id`, async (req) => found.moveBuild(idOf(req), workBuildChangeSchema.parse(req.body)));
   app.patch(`${url}/places/:id`, async (req) => found.move(idOf(req), workPlaceMoveSchema.parse(req.body)));
   app.post(`${url}/finished/:id/seen`, async (req) => found.looksGood(idOf(req)));
   app.post(`${url}/undo`, async (req) => found.undo(workstreamsUndoSchema.parse(req.body).undo));

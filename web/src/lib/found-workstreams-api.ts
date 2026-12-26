@@ -1,6 +1,6 @@
 import { apiFetch, type CardReplyResult, type ReplyAttachment } from './api';
 import type {
-  FoundWorkstreamDetail, WorkBuildsAnswer, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamMerge,
+  FoundWorkstreamDetail, WorkBuildChange, WorkBuildsAnswer, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamMerge,
   WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
 } from './types';
 
@@ -51,6 +51,7 @@ export const dismissWorkstream = (id: string, why: WorkstreamDismiss) => send('P
 /** Brings a dismissed one back, a duplicate too, with the ID it had. */
 export const restoreWorkstream = (id: string) => send('POST', at(id, 'restore'));
 export const mergeWorkstream = (id: string, into: string) => send('POST', at(id, 'merge'), { into } satisfies WorkstreamMerge);
+export const moveBuild = (id: string, change: WorkBuildChange) => send('PATCH', at('builds', id), change);
 export const movePlace = (placeId: string, to: WorkPlaceMove) => send('PATCH', at('places', placeId), to);
 export const makeWorkGroup = (name: string) => send('POST', at('groups'), { name } satisfies WorkGroupMake);
 export const changeWorkGroup = (id: string, change: WorkGroupChange) => send('PATCH', at('groups', id), change);

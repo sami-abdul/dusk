@@ -1254,3 +1254,60 @@ it('keeps older merges when the thread leaves T3, only while the source still kn
   again.pullsMoved();
   expect(again.landed(id, before).builds).toEqual([]);
 });
+
+describe('modules in the panel', () => {
+  it.each(['linear:linearProjects', 'plane:planeProjects'] as const)('groups nested steps, keeps the numbers and respects a move in %s', async (at) => {
+    const board = row(at, 'Lantern', null, [
+      ['NW-1', 'Lights'], ['NW-2', 'Glass'], ['NW-3', 'Lamp', { pulls: [pull('northwind/shop', 77, 'NW-3 change lamp', true)] }],
+      ['NW-4', 'Switch', { state: 'completed' }], ['NW-5', 'Wire', { called: 'Blocked', by: 'Riley' }], ['NW-6', 'Box'],
+    ]);
+    const [root, glass, lamp, done, wire, box] = board.issues;
+    glass.parent = root.id;
+    lamp.parent = done.parent = glass.id;
+    lamp.milestone = wire.milestone = { id: 'release', name: 'First release' };
+    box.parent = 'outside';
+    box.milestone = { id: 'whole', name: 'Lantern' };
+    const from = source({ board: [board] }, { whole: () => new Map([[`${at}:lantern`, board.issues]]) });
+    const found = start(from);
+    const { workstreams: [one] } = await look(found);
+    const panel = () => foundWorkstreamDetailSchema.parse(found.detail(one.id));
+    const module = (at.startsWith('linear') ? 'milestone' : 'module') + ':release';
+    const { builds: [build], modules, tasks, progress } = panel();
+    expect(progress).toMatchObject({ all: 4, done: 1, review: 1 });
+    expect(modules).toHaveLength(2);
+    expect(modules).toContainEqual(expect.objectContaining({ id: 'task:NW-1', progress: { all: 2, review: 1, moving: 0, done: 1 } }));
+    expect(tasks.find(({ id }) => id === lamp.id)?.module).toBe('task:NW-1');
+    expect(tasks.find(({ id }) => id === box.id)?.module).toBeNull();
+    expect(build).toMatchObject({ taskId: lamp.id, module: 'task:NW-1' });
+    expect(() => found.moveBuild(build.id, { task: 'outside' })).toThrow(/task/);
+    expect(() => found.moveBuild(build.id, { module: 'outside' })).toThrow(/module/);
+    const moved = found.moveBuild(build.id, { task: wire.id });
+    expect(moved.undo).toBeTruthy();
+    expect(panel().builds[0]).toMatchObject({ taskBy: 'person', task: 'NW-5', module });
+    expect(panel().builds[0].holds.some(({ kind }) => kind === 'task')).toBe(true);
+    expect(panel().modules.find(({ id }) => id === module)?.progress?.review).toBe(1);
+    found.undo(moved.undo!);
+    expect(panel().builds[0]).toEqual(build);
+    const byModule = found.moveBuild(build.id, { module });
+    expect(panel().builds[0]).toMatchObject({ taskBy: 'person', taskId: null, module });
+    expect(found.moveBuild(build.id, { module }).undo).toBe(byModule.undo);
+    found.stop();
+    const again = start(from);
+    await look(again);
+    expect(again.detail(one.id).builds[0]).toMatchObject({ taskId: null, module });
+    again.moveBuild(build.id, { asFound: true });
+    expect(again.detail(one.id).builds[0]).toMatchObject({ taskId: lamp.id, module: 'task:NW-1' });
+  });
+
+  it('uses the lead thread of two workers without a tracker', async () => {
+    const machines = [machine('Studio', [project('s', 'shop', 'northwind/shop')], [
+      thread('s', 'Northwind: Invoices', { id: 'lead', made: 30 }),
+      ...['Tax', 'Price'].map((title) => thread('s', title, { from: 'Studio:lead', by: 'agent', running: true })),
+    ])];
+    const found = start(source({ machines }));
+    const { workstreams: [one] } = await look(found);
+    const { modules, builds } = found.detail(one.id);
+    expect(modules).toMatchObject([{ kind: 'thread', progress: null, stages: { running: 2 } }]);
+    expect(builds.map(({ module }) => module)).toEqual(['thread:Studio:lead', 'thread:Studio:lead']);
+  });
+});
