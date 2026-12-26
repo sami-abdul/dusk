@@ -1,3 +1,4 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { type ReactNode } from 'react';
 import { ArrowUpRight, SquareTerminal } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
@@ -35,7 +36,7 @@ function AgentLine({ agent, nowMs }: { agent: WorkAgent; nowMs: number }) {
 }
 
 /** One pull request, or a thread at work that has none yet: how it stands, who looked at it and who builds it. */
-function PullLine({ build, of, nowMs, beside }: { build: WorkBuild; of?: string; nowMs: number; beside?: readonly string[] }) {
+function PullLine({ build, of, nowMs, beside, detailTitle }: { build: WorkBuild; detailTitle?: string; of?: string; nowMs: number; beside?: readonly string[] }) {
   const openInT3 = useOpenInT3();
   const { pull, title, task, holds, landedAt, movedAt } = build;
   // A thread without a pull request goes by its own name, and the line leads to it
@@ -44,12 +45,13 @@ function PullLine({ build, of, nowMs, beside }: { build: WorkBuild; of?: string;
   const link = href ? { href, ...tab } : own && openInT3(own.link).link;
   const turn = turnOf(build);
   const seen = seenWords(build, nowMs);
+  const label = detailTitle && plainWords(detailTitle) === title ? <InlineMarkdown plainLinks text={detailTitle} /> : title;
   return (
     <li className="work-pull" data-work-build={build.id} data-work-pull={pull?.number} data-turn={turn}>
       <span className="work-line-mark"><BuildMark build={build} beside={beside} /></span>
       <div>
         <div className="work-pull-top">
-          {link ? <a className="work-line-name" {...link} {...whenCut(title)}>{title}</a> : <span className="work-line-name" {...whenCut(title)}>{title}</span>}
+          {link ? <a className="work-line-name" {...link} {...whenCut(title)}>{label}</a> : <span className="work-line-name" {...whenCut(title)}>{label}</span>}
           {(pull || link) && (
             <span className="work-line-out">
               {of && <span className="work-pull-of">{of}</span>}
@@ -125,8 +127,9 @@ function PullList({ detail, nowMs, beside }: { detail: FoundWorkstreamDetail; no
   const before = earlier.builds;
   const all = [...detail.builds, ...before];
   const names = repositoryNames(all);
+  const titles = new Map(detail.pullRequests.map(({ repository, number, title }) => [`${repository}#${number}`, title]));
   const lines = (builds: readonly WorkBuild[]) => (
-    <ul>{builds.map((build) => <PullLine key={build.id} build={build} of={build.pull ? names.get(build.pull.repository) : undefined} nowMs={nowMs} beside={beside} />)}</ul>
+    <ul>{builds.map((build) => <PullLine key={build.id} build={build} detailTitle={build.pull ? titles.get(`${build.pull.repository}#${build.pull.number}`) : undefined} of={build.pull ? names.get(build.pull.repository) : undefined} nowMs={nowMs} beside={beside} />)}</ul>
   );
   const inOrder = buildsInOrder(detail.builds);
   const [going, merged] = [inOrder.filter(({ stage }) => stage !== 'landed'), inOrder.filter(({ stage }) => stage === 'landed')];

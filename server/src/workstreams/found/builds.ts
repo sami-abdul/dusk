@@ -9,7 +9,7 @@ import { endsOf } from './lay.js';
 import type { FoundList, Listed } from './look.js';
 import { progressOf, type Projects } from './progress.js';
 import type { Share } from './shares.js';
-import { cut, isHeldUp, type Now, type OpenAsk } from './standing.js';
+import { cut, isHeldUp, reviewersOf, type Now, type OpenAsk } from './standing.js';
 
 /*
  * The builds of each workstream as they stand at this moment: what the last look found, with what the machines, GitHub
@@ -229,13 +229,14 @@ export class Builds {
     };
   }
 
-  private ofPull({ id, place, shown, tasks }: Pull, known = this.hands.knownOf(id)): WorkBuild {
+  private ofPull({ id, place, shown, tasks, review }: Pull, known = this.hands.knownOf(id)): WorkBuild {
     const { hands, scene: { list: { work } } } = this;
     const own = hands.ownerOf(id);
     const { agents, isRunning, asks } = this.agentsOf(id, own, hands.matesOf(id));
     const task = this.taskOf([known?.title ?? shown.title, hands.branchOf(id)], own, place, [...tasks].flatMap((one) => work.tasks.get(one) ?? []));
     const author = known?.author ? this.call(known.author) : null;
     const more = {
+      ...(known?.decision === 'approved' || (!known?.decision && shown.pills.some(({ kind }) => kind === 'approved')) ? { approved: true } : {}),
       id, title: titleOf(known?.title ?? shown.title), pull: { repository: shown.repository, number: shown.number, url: shown.url, draft: known?.draft ?? false, author },
       checks: !known || known.checks === 'none' ? null : known.checks, reviews: this.reviewsOf(known, shown.url), agents, ...taskSaid(task), module: null, startedAt: known?.openedAt ?? null,
       movedAt: latest([known?.movedAt, known?.mergedAt, ...agents.map(({ ranAt }) => ranAt)]), landedAt: known?.mergedAt ?? null,
@@ -250,7 +251,10 @@ export class Builds {
       ...(known?.conflict ? [{ kind: 'conflict' as const, on, since: null, url: shown.url, card: null }] : []),
       ...(known?.checks === 'failing' ? [{ kind: 'checks' as const, on, since: null, url: shown.url, card: null }] : []),
     ];
-    const asked = (known?.asked ?? []).map(({ since, ...who }) => ({ on: this.call(who), since })).sort((a, b) => Number(b.on === 'you') - Number(a.on === 'you'));
+    // The board already names reviewers while the detailed GitHub read is pending. An empty reply supersedes it.
+    const asked = known?.asked
+      ? known.asked.map(({ since, ...who }) => ({ on: this.call(who), since })).sort((a, b) => Number(b.on === 'you') - Number(a.on === 'you'))
+      : [...new Set([...(review ? ['you'] : []), ...reviewersOf(shown, this.scene.now.me).map((name) => this.scene.now.people.call(name))])].map((on) => ({ on, since: null }));
     // A draft is not up for a review yet, unless somebody was asked all the same.
     const waits = asked.length || known?.decision !== 'required' || known.draft ? asked : [{ on: null, since: known.readyAt }];
     const isReady = known && !known.draft && (known.decision === 'approved' || known.decision === 'none') && (known.checks === 'passing' || known.checks === 'none');

@@ -163,6 +163,7 @@ export const workBuildSchema = z.object({
   pull: z.object({ repository: z.string(), number: z.number().int().positive(), url: webUrl, draft: z.boolean(), author: z.string().nullable() }).nullable(),
   checks: z.enum(['passing', 'failing', 'running']).nullable(),
   reviews: z.array(workReviewSchema),
+  approved: z.boolean().optional(),
   reviewers: z.array(z.string()),
   agents: z.array(workAgentSchema),
   task: z.string().nullable(),

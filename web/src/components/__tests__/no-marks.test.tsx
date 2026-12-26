@@ -1,6 +1,7 @@
 import { Children, isValidElement, type ComponentProps, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { groupCommsPeople, questionsMark, readQuestions } from '@dusk/shared';
+import { build } from '@/lib/__tests__/work-builders';
+import { NO_BUILDS, groupCommsPeople, questionsMark, readQuestions } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
 import { describe, expect, it } from 'vitest';
 import { ActivityDrawer } from '@/components/ActivityDrawer';
@@ -161,12 +162,12 @@ const PLACES: Record<string, () => string> = {
     } as unknown as FoundTask;
     const workRow = {
       id: 'w1', groupId: 'g1', name: 'Shop', about: '', context: null, pinned: false, standing: 'needs_you', apart: 'moving',
-      nextNeeded: null, thenNeeded: [], finished: [],
+      nextNeeded: null, thenNeeded: [], finished: [], progress: null, stages: { ...NO_BUILDS, review: 1 },
       status: 'One task waits for you.', next: { text: plainWords(LINE), url: null }, waitsOn: ['Omar'], asks: 0, askCards: [],
       counts: { threads: 0, tasks: 1, pullRequests: 1 }, movedAt: NOW, places: [],
     } as unknown as FoundWorkstream;
     const wait: WorkstreamWait = { on: 'Omar', kind: 'review', text: LINE, ref: '#42', since: NOW, url: pull.url, about: 'pr:42' };
-    const detail = { ...workRow, tasks: [task], pullRequests: [pull], waits: [wait, { ...wait, on: 'you', text: CUT }] } as unknown as FoundWorkstreamDetail;
+    const detail = { ...workRow, modules: [], older: null, builds: [build(42, 'review', { title: plainWords(LINE) }, 'northwind/shop')], tasks: [task], pullRequests: [pull], waits: [wait, { ...wait, on: 'you', text: CUT }] } as unknown as FoundWorkstreamDetail;
     const group: WorkGroup = { id: 'g1', name: 'Northwind', context: null, hidden: false, loose: { tasks: 1, pullRequests: 1 }, askCards: [], nextNeeded: null, thenNeeded: [] };
     return draw(<div>
       <WorkRow hit={{ row: workRow, found: { kind: 'task', ref: 'SHOP-1', text: LINE } }} index={0} chosen={false} open pulls={false} groupName={null} held={false} naming={false}
@@ -265,7 +266,7 @@ describe('no mark shows', () => {
 
   it('keeps code-span underscores intact in pull request titles', () => {
     const detail = {
-      tasks: [], waits: [],
+      tasks: [], waits: [], modules: [], older: null, builds: [build(12, 'idle', { title: 'Rename _draft_ to final' }, 'northwind/shop')],
       pullRequests: [{ repository: 'northwind/shop', number: 12, title: 'Rename `_draft_` to `final`', url: 'https://github.com/northwind/shop/pull/12', reviewers: [], pills: [], movedAt: NOW }],
     } as unknown as FoundWorkstreamDetail;
     const html = draw(<WorkPulls detail={detail} count={1} failed={false} onRetry={none} nowMs={Date.parse(NOW)} />);

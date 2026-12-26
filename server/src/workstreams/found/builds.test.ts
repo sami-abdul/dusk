@@ -128,6 +128,17 @@ describe('where a build stands', () => {
     expect(stand(more).stage).toBe(stage);
   });
 
+  it('keeps the board reviews until GitHub says who is still asked', () => {
+    const other = pull(SHOP, 2, 'Photos');
+    other.pills = [{ kind: 'blocked_on_reviewer', label: 'PR open · Code review blocked on Morgan' }];
+    const given = { machines: [studio(lead())], board: [reviews([pull(SHOP, 1, 'Labels', true), other])] };
+    const pending = builds(given, { pulls: [known(SHOP, 1, 'Labels', { decision: 'required' })] });
+    expect(pending.called('Labels')).toMatchObject({ stage: 'review', reviewers: ['you'] });
+    expect(pending.called('Photos')).toMatchObject({ stage: 'review', reviewers: ['Morgan'] });
+    const read = builds(given, { pulls: [known(SHOP, 1, 'Labels', { decision: 'approved', asked: [] })] });
+    expect(read.called('Labels')).toMatchObject({ approved: true, reviewers: [] });
+  });
+
   it('is held while its agent waits for an answer, and runs again when the agent does', () => {
     expect(stand({}, { asks: [ask] })).toMatchObject({ stage: 'held', holds: [{ kind: 'ask', on: 'you', since: daysAgo(0.1), card: 'card-1', url: null }] });
     expect(stand({ checks: 'failing' }, { running: true })).toMatchObject({ stage: 'running', holds: [{ kind: 'checks', on: null }] });

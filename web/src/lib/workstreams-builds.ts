@@ -112,7 +112,7 @@ export function buildWords(build: WorkBuild, nowMs: number): string {
 const CHECK_WORDS: Record<NonNullable<WorkBuild['checks']>, string> = { passing: 'tests pass', failing: 'tests fail', running: 'tests are running' };
 
 /** Who looked at it and when: "Approved by Dana on Monday, tests pass, reviewed by an agent in 3 rounds". Null while nobody did. */
-export function seenWords({ checks, reviews, holds, stage }: WorkBuild, nowMs: number): string | null {
+export function seenWords({ checks, reviews, holds, stage, approved: accepted }: WorkBuild, nowMs: number): string | null {
   const holdsIt = (kind: WorkHold['kind']) => holds.some((one) => one.kind === kind);
   const when = (at: string | null) => (at ? ` ${whenWords(at, nowMs)}` : '');
   const [approved, asked] = [saidBy(reviews, 'approved'), saidBy(reviews, 'changes')];
@@ -122,6 +122,7 @@ export function seenWords({ checks, reviews, holds, stage }: WorkBuild, nowMs: n
     // Merged ones had their tests and their changes, and what holds it back stands before these words
     stage !== 'landed' && asked.who && !holdsIt('changes') && `${asked.who} asked for changes${when(asked.at)}`,
     comments.who && `${comments.who} commented${when(comments.at)}`,
+    accepted && !approved.who && 'approved',
     approved.who && `approved by ${approved.who}${when(approved.at)}`,
     stage !== 'landed' && checks && !holdsIt('checks') && CHECK_WORDS[checks],
     rounds && `reviewed by an agent in ${counted(rounds.count, 'round')}`,

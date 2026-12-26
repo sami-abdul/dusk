@@ -59,7 +59,7 @@ export const isoOf = (at: number) => (at > 0 ? new Date(at).toISOString() : null
 const timeOf = (at: string | null) => (at ? Date.parse(at) || 0 : 0);
 
 /** The others whose review a pull request waits for, by the name that GitHub or the settings file has. */
-const reviewersOf = ({ pills }: TrackerPullRequest, me: Now['me']) =>
+export const reviewersOf = ({ pills }: TrackerPullRequest, me: Now['me']) =>
   pills.filter(({ kind }) => kind === 'blocked_on_reviewer').flatMap(({ label }) => label.split(' blocked on ').at(-1)!.split(', ')).filter((name) => name && !isMe(name, me));
 const has = ({ pills }: TrackerPullRequest, ...kinds: TrackerPullRequest['pills'][number]['kind'][]) => pills.some(({ kind }) => kinds.includes(kind));
 

@@ -386,6 +386,8 @@ export interface WorkBuild {
   checks: 'passing' | 'failing' | 'running' | null;
   /** The newest first. */
   reviews: WorkReview[];
+  /** GitHub can report approval before it names the reviewer. */
+  approved?: boolean;
   /** Who was asked and has not answered yet. */
   reviewers: string[];
   /** Its own thread first. */
@@ -421,8 +423,8 @@ export interface WorkBuildsAnswer {
   /** In the detail: every open one, and those that landed in the last 30 days, 40 of these at most. */
   builds: WorkBuild[];
   /**
-   * How many more have landed, and the date to ask for them with. Null when these are all. Those that landed at the same
-   * moment come together, or the next answer would leave some of them out.
+   * How many more have landed, and the date to ask for them with. Null when these are all. When a page ends in a tie, the date
+   * includes the last ID so the next page can resume at the same moment.
    */
   older: { landed: number; before: string } | null;
 }
