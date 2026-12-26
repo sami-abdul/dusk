@@ -220,6 +220,27 @@ describe('A question an agent asks in plain words', () => {
     expect(askStore.newestAsks('studio', 'backup').map((ask) => ask.askId)).toContain('backup-1-1');
   });
 
+  it.each([
+    'Which database should I use?',
+    NEEDS('Which database should I use?'),
+  ])('shows a question edited into a superseded invitation before the next full read: %s', (text) => {
+    const { list, read, machines, store, asks } = byHand();
+    const full = ran('backup', 'Backup', { says: [question, 'Unless you object, I will archive the logs.'] });
+    const [row, messages, runs] = full;
+    const invitation = messages.at(-1)!;
+    list(row);
+    read([row, [invitation], runs]);
+    read(full);
+    expect(asks()).toEqual({ 'backup/backup-1-1': 'open', 'backup/backup-1-2': 'superseded_in_t3' });
+    const update = (message: Said) => machines.update('studio', { type: 'message.updated', threadId: 'backup', message: message as Message });
+    const edited = { ...invitation, text, updatedAt: at(6) };
+    update(edited);
+    expect(store.listCards('open')).toMatchObject([{ askMessageId: invitation.id, body: text }]);
+    update(invitation);
+    read(full);
+    expect(store.listCards('open')).toMatchObject([{ askMessageId: invitation.id, body: text }]);
+  });
+
   it('keeps the backup question open when only the objection arrives in a later read', () => {
     const { list, row, read, asks, store } = byHand();
     const first = ran('backup', 'Backup', { says: [question] });

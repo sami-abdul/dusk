@@ -383,8 +383,13 @@ export class EnvironmentAskStore {
     const existing = this.get(ask.id);
     const now = new Date().toISOString();
     const content = JSON.stringify(ask.content);
+    // A finished edit can turn an invitation into a question under the same message ID.
+    // Superseding the invitation said nothing about the question that now takes its place.
+    const replacesInvitation = existing?.content.objectionOnly && !ask.content.objectionOnly && !ask.content.offer &&
+      (ask.kind === 'plain' || ask.content.items.length > 0) && existing.resolutionNote === PASSED && !existing.closure?.answered;
     // Each sign-in has an ID of its own, and T3's list can give it another time than its entry does.
-    const isAnew = existing !== null && ask.kind === 'request' && ask.content.signIn === undefined && time(ask.askAt) > time(existing.askAt);
+    const isNewRequest = existing !== null && ask.kind === 'request' && ask.content.signIn === undefined && time(ask.askAt) > time(existing.askAt);
+    const isAnew = replacesInvitation || isNewRequest;
     if (!existing) {
       this.db.prepare(
         `INSERT INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at, content_json,
