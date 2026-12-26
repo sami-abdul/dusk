@@ -20,6 +20,7 @@ import { Finder, type Stand } from './finder.js';
 import { claimsHiddenWork } from './hidden.js';
 import { joinPlaces, newId, placeKey, type Given, type KeptWorkstream } from './kept.js';
 import { endsOf, type Laid } from './lay.js';
+import { moveKey } from './modules.js';
 import { plainKey } from './names.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { People } from './people.js';
@@ -627,25 +628,27 @@ export class FoundWorkstreams {
     return { ...page, builds: builds.parts(row, page.builds).builds };
   }
 
-  moveBuild(id: string, change: WorkBuildChange): WorkstreamsChanged {
-    return this.apply(['moveBuild', id, change], () => {
+  moveBuild(id: string, change: WorkBuildChange, workstream?: string): WorkstreamsChanged {
+    return this.apply(['moveBuild', workstream, id, change], () => {
       const builds = this.builds();
       const visible = new Set(this.workstreams().map((one) => one.id));
-      const row = this.finder.now.rows.find((row) => {
-        if (!visible.has(row.one.id)) return false;
+      const [row, other] = this.finder.now.rows.filter((row) => {
+        if ((workstream && row.one.id !== workstream) || !visible.has(row.one.id)) return false;
         const here = builds?.of(row);
         return here?.open.some((one) => one.id === id) || here?.landed.some((one) => one.id === id);
       });
+      if (other) throw new RefusedError('Pick the workstream to move this build in.', 400);
       if (!row || !builds) throw new NotListedError('This build is no longer in the list.');
       if ('task' in change && change.task && !row.share?.tasks.some(({ issue }) => issue.id === change.task))
         throw new RefusedError('Pick a task in this workstream.', 400);
       if ('module' in change && change.module && !builds.parts(row, []).modules.some((one) => one.id === change.module))
         throw new RefusedError('Pick a module in this workstream.', 400);
-      const was = this.saved.moves().get(id);
-      this.saved.putMove(id, change);
+      const key = moveKey(row.one.id, id);
+      const was = this.saved.moves().get(key);
+      this.saved.putMove(key, change);
       this.moves = undefined;
       this.made = null;
-      return { movedBuild: { id, was } };
+      return { movedBuild: { id: key, was } };
     });
   }
 

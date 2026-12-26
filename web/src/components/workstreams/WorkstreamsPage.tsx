@@ -942,7 +942,7 @@ export function WorkstreamsPage({
     <WorkPanel
       key={`work:${panelRow.id}`}
       onMoveBuild={(id, to) => void changes.make({
-        send: () => moveBuild(id, to),
+        send: () => moveBuild(panelRow.id, id, to),
         said: { title: 'asFound' in to ? `Using the link ${BRAND.name} found` : 'Build moved' },
         refused: 'Could not move this build',
       })}

@@ -7,6 +7,9 @@ import { plainKey } from './names.js';
 import { progressOf } from './progress.js';
 import { cut } from './standing.js';
 
+// One pull request can be part of two workstreams, with a different task in each.
+export const moveKey = (workstream: string, build: string) => JSON.stringify([workstream, build]);
+
 /** Group the panel only. The list has already counted these tasks. */
 export function modulesOf({ one, share }: Listed, whole: Task[] | undefined, moves: ReadonlyMap<string, WorkBuildChange>, builds: WorkBuild[]) {
   const modules = new Map<string, WorkModule>();
@@ -51,7 +54,7 @@ export function modulesOf({ one, share }: Listed, whole: Task[] | undefined, mov
     for (const { ref, leader } of share?.threads ?? []) if (leader && byThread.has(leader)) byThread.set(ref, byThread.get(leader)!);
   }
   const grouped = builds.map((build) => {
-    const pick = moves.get(build.id);
+    const pick = moves.get(moveKey(one.id, build.id));
     const id = pick && 'module' in pick ? pick.module
       : build.taskId ? byTask.get(build.taskId) : pick ? null : byThread.get(build.agents[0]?.ref);
     const part = id ? modules.get(id) : null;

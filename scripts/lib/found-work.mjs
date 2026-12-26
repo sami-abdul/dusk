@@ -407,9 +407,9 @@ export function standInForFinding(Finding, work = foundWork()) {
         return id;
       });
     },
-    moveBuild(id, to) {
+    moveBuild(id, to, workstream) {
       return change(this, () => {
-        const row = now.workstreams.find((one) => one.builds?.some((build) => build.id === id));
+        const row = one(workstream);
         const build = row.builds.find((one) => one.id === id);
         const task = row.tasks.find((one) => one.id === to.task);
         Object.assign(build, to.asFound ? work.workstreams.find((one) => one.id === row.id).builds.find((one) => one.id === id)

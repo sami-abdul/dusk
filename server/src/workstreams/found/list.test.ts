@@ -1311,3 +1311,47 @@ describe('modules in the panel', () => {
     expect(builds.map(({ module }) => module)).toEqual(['thread:Studio:lead', 'thread:Studio:lead']);
   });
 });
+
+it('keeps independent choices in two panels that share a pull, also after restart and on earlier pages', async () => {
+  const repo = 'northwind/shop';
+  const shared = pull(repo, 77, 'Shop update', true);
+  const board = ['Billing', 'Reports'].map((name, i) => {
+    const project = row('linear:linearProjects', name, 'Northwind', [
+      [`NW-${2 * i + 1}`, 'Check', { pulls: [shared] }], [`NW-${2 * i + 2}`, 'Finish'],
+    ]);
+    project.issues[1].milestone = { id: name, name: 'Release' };
+    return project;
+  });
+  const pulls = new Map<string, ReturnType<typeof known>>();
+  const from = source({ board }, { pulls: { known: () => pulls } });
+  const found = start(from);
+  await look(found);
+  const [billing, reports] = ['Billing', 'Reports'].map((name) => called(found, name).id);
+  const { id } = found.detail(reports).builds[0];
+  expect(found.detail(billing).builds[0].id).toBe(id);
+  found.moveBuild(id, { task: 'NW-4' }, reports);
+  expect(found.detail(reports).builds[0]).toMatchObject({ task: 'NW-4', taskBy: 'person' });
+  expect(found.detail(billing).builds[0].taskBy).not.toBe('person');
+  expect(() => found.moveBuild(id, { task: 'NW-4' }, billing)).toThrow(/task/);
+  expect(() => found.moveBuild(id, { module: 'milestone:Billing' }, reports)).toThrow(/module/);
+  expect(() => found.moveBuild(id, { module: null })).toThrow(/workstream/);
+  found.moveBuild(id, { module: 'milestone:Billing' }, billing);
+  const unlink = found.moveBuild(id, { task: null }, reports);
+  expect(found.detail(reports).builds[0].task).toBeNull();
+  expect(found.detail(billing).builds[0].module).toBe('milestone:Billing');
+  found.undo(unlink.undo!);
+  expect(found.detail(reports).builds[0].task).toBe('NW-4');
+  found.stop();
+  const again = start(from);
+  await look(again);
+  expect(again.detail(reports).builds[0].task).toBe('NW-4');
+  expect(again.detail(billing).builds[0].module).toBe('milestone:Billing');
+  pulls.set(id, known(repo, 77, 'Shop update', { state: 'merged', mergedAt: new Date(Date.now() - 50 * 86_400_000).toISOString() }));
+  again.pullsMoved();
+  const earlier = (row: string) => again.landed(row, again.detail(row).older!.before).builds[0];
+  expect(earlier(reports).task).toBe('NW-4');
+  expect(earlier(billing).module).toBe('milestone:Billing');
+  again.moveBuild(id, { asFound: true }, billing);
+  expect(earlier(billing).taskBy).not.toBe('person');
+  expect(earlier(reports).task).toBe('NW-4');
+});

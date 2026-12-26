@@ -8,7 +8,7 @@ import { DAY, isMe, mayHold, newPull, repositoryId, shownFrom, type Pull, type T
 import { Hands, handsOf, isSubagent, type Hand } from './hands.js';
 import { endsOf } from './lay.js';
 import type { FoundList, Listed } from './look.js';
-import { modulesOf } from './modules.js';
+import { modulesOf, moveKey } from './modules.js';
 import { progressOf, type Projects } from './progress.js';
 import type { Share } from './shares.js';
 import { cut, isHeldUp, reviewersOf, type Now, type OpenAsk } from './standing.js';
@@ -133,7 +133,7 @@ export class Builds {
 
   /** A choice replaces the inferred task and its hold before progress is counted. */
   private moved(row: Listed, build: WorkBuild): WorkBuild {
-    const move = this.scene.moves?.get(build.id);
+    const move = this.scene.moves?.get(moveKey(row.one.id, build.id));
     if (!move || 'asFound' in move) return build;
     const tasks = this.scene.projects?.get(row.one) ?? row.share?.tasks;
     const task = 'task' in move && move.task ? tasks?.find(({ issue }) => issue.id === move.task) : undefined;
@@ -160,7 +160,7 @@ export class Builds {
     const known = this.scene.pulls.known(page.map(({ id }) => id), { inFull: true });
     const left = rest.length - page.length;
     // A source can disappear and leave the same number of earlier merges.
-    const key = left && before === null ? createHash('sha256').update(JSON.stringify(rest.slice(page.length).map(({ id }) => [id, this.scene.moves?.get(id)]))).digest('hex') : undefined;
+    const key = left && before === null ? createHash('sha256').update(JSON.stringify(rest.slice(page.length).map(({ id }) => [id, this.scene.moves?.get(moveKey(row.one.id, id))]))).digest('hex') : undefined;
     return {
       builds: [...(before === null ? open : []), ...page.map((pull) => this.moved(row, this.ofPull(row.one.group, pull, known.get(pull.id))))],
       older: left ? { landed: left, before: cursor, key } : null,

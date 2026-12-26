@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { FoundWorkstreams } from './service.js';
 
 const url = '/api/workstreams';
+const moveAt = z.object({ workstream: z.string().min(1).optional() });
 const landedAsk = z.object({ before: z.string().max(2100).refine((value) => {
   const [date, id, extra] = value.split('|');
   return z.string().datetime({ offset: true }).safeParse(date).success && extra === undefined && (id === undefined || id.startsWith('pull:'));
@@ -42,7 +43,7 @@ export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: Foun
   app.post(`${url}/:id/dismiss`, async (req) => found.dismiss(idOf(req), workstreamDismissSchema.parse(req.body)));
   app.post(`${url}/:id/restore`, async (req) => found.restore(idOf(req)));
   app.post(`${url}/:id/merge`, async (req) => found.merge(idOf(req), workstreamMergeSchema.parse(req.body).into));
-  app.patch(`${url}/builds/:id`, async (req) => found.moveBuild(idOf(req), workBuildChangeSchema.parse(req.body)));
+  app.patch(`${url}/builds/:id`, async (req) => found.moveBuild(idOf(req), workBuildChangeSchema.parse(req.body), moveAt.parse(req.query).workstream));
   app.patch(`${url}/places/:id`, async (req) => found.move(idOf(req), workPlaceMoveSchema.parse(req.body)));
   app.post(`${url}/finished/:id/seen`, async (req) => found.looksGood(idOf(req)));
   app.post(`${url}/undo`, async (req) => found.undo(workstreamsUndoSchema.parse(req.body).undo));
