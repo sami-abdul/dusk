@@ -1457,8 +1457,6 @@ export class FoundWorkstreams {
     if (!list || !builds) return [];
     const version = this.pullNews;
     const hidden = this.saved.hiddenGroups();
-    // Both sets use configured context IDs, including when several workspaces share one.
-    const excluded = new Set([...hidden, ...list.work.apart]);
     const shared = new Set<string>();
     const owner = new Map<string, string>();
     for (const { one } of rows) for (const { id } of one.places) {
@@ -1470,10 +1468,10 @@ export class FoundWorkstreams {
       const row = byId.get(id);
       let known: ReturnType<Builds['names']> | undefined;
       return { id, group, names: () => {
-        if (!row || row.one.group !== group || this.finder.now.list !== list || version !== this.pullNews || excluded.has(group)) return null;
+        if (!row || row.one.group !== group || this.finder.now.list !== list || version !== this.pullNews || hidden.has(group)) return null;
         if (!isDeepStrictEqual(hidden, this.saved.hiddenGroups())) return null;
         return known ??= builds.names(row, (place) => {
-          if (shared.has(place) || excluded.has(list.homes.get(place) ?? '')) return false;
+          if (shared.has(place) || hidden.has(list.homes.get(place) ?? '')) return false;
           const filed = this.filing().groupOfPlace({ kind: 'place', id: place });
           return !filed || filed === group;
         });

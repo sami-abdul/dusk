@@ -113,11 +113,11 @@ The panel SHALL show open tasks under their modules even without builds, with co
 - **THEN** both modules and their progress are available in the panel
 
 ### Requirement: Suggested links
-For build suggestions the sorting plan SHALL see only eligible names from one visible workstream at a time. Hidden groups and groups that the person keeps apart SHALL contribute no names, even when the entire question would concern that group. It SHALL receive at most twelve questions per rolling hour and sixty per day. The server SHALL remember answers including no match across restarts. Only a title change or new tasks for an open pull after a day can prompt another look after a valid answer. Failed, unreadable and interrupted questions SHALL count towards both limits and retry after an hour, doubling the delay up to one day. Suggestions SHALL affect neither counts, holds, messages nor outbound actions.
+For build suggestions the sorting plan SHALL see only eligible names from one visible group and workstream at a time. A group kept apart SHALL get its own questions. Hidden groups SHALL contribute no names. It SHALL receive at most twelve questions per rolling hour and sixty per day. The server SHALL remember answers including no match across restarts. Only a title change or new tasks for an open pull after a day can prompt another look after a valid answer. Failed, unreadable and interrupted questions SHALL count towards both limits and retry after an hour, doubling the delay up to one day. Suggestions SHALL affect neither counts, holds, messages nor outbound actions.
 
 #### Scenario: A group kept apart
 - **WHEN** two groups have unlinked pull requests and the person keeps one group apart
-- **THEN** only the other group can supply titles for a build question
+- **THEN** each group gets a separate question and neither includes titles from the other, even when they share a place or the person has moved one
 
 #### Scenario: A correction
 - **WHEN** a person removes a suggested link

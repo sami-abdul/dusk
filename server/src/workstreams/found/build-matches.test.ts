@@ -189,25 +189,62 @@ it('keeps suggestions on the panel, with no effect on holds or counts, and honou
   } finally { talks.stop(); }
 });
 
-it.each(['abc', 'Studio projects'])('keeps the isolated group %s out of build questions', async (group) => {
+async function recorder(group = 'abc') {
   const work = apart();
   if (group !== 'abc') {
     work.workspaces[0].context = group;
     for (const row of work.board) if (row.workspaceId === 'abc') row.contextId = group;
   }
-  work.machines[0].threads.push(thread('rec', 'ABC: Recorder', {
+  work.machines[0].threads.push(thread('rec', `${group === 'abc' ? 'ABC' : group}: Recorder`, {
     id: 'rec2', pulls: [['abc-laboratories/recorder', 230, 'Record the wind', 'feat/birthday', { source: 'created' }]],
   }));
-  const talks = await Talks.start(work);
+  return Talks.start(work);
+}
+
+async function questionsFor({ found, store }: Talks) {
+  const questions: string[] = [];
+  const matches = new BuildMatches(store, picked(questions), () => found['matchPanels'](), vi.fn(), vi.fn());
   try {
-    const { found, store } = talks;
+    await matches.run();
+    return questions;
+  } finally { matches.stop(); }
+}
+
+it.each(['abc', 'Studio projects'])('asks separately about the group kept apart as %s', async (group) => {
+  const talks = await recorder(group);
+  try {
+    const { found } = talks;
     expect(found.work().list!.work.apart.has(group)).toBe(true);
     expect(found.answer().workstreams.find(({ name }) => name === 'Recorder')?.groupId).toBe(group);
-    const questions: string[] = [];
-    const matches = new BuildMatches(store, picked(questions), () => found['matchPanels'](), vi.fn(), vi.fn());
-    await matches.run();
-    matches.stop();
-    expect(questions.join(' ')).toContain('Name the release');
+    const questions = await questionsFor(talks);
+    expect(questions).toHaveLength(2);
+    const abc = questions.find((q) => q.includes('Longer recordings'));
+    const globex = questions.find((q) => q.includes('Name the release'));
+    expect(abc).toContain('Record the wind');
+    expect(abc).toContain(`${group === 'abc' ? 'ABC' : group}: Recorder`);
+    expect(abc).not.toMatch(/Name the release|Add a flag|Correct a page/);
+    expect(globex).toContain('Add a flag');
+    expect(globex).not.toMatch(/Longer recordings|Record the wind|Recorder/);
+  } finally { talks.stop(); }
+});
+
+it.each(['hidden', 'shared', 'refiled'])('keeps titles out of other questions when the source is %s', async (kind) => {
+  const talks = await recorder();
+  try {
+    const { found } = talks;
+    if (kind === 'hidden') found.changeGroup('abc', { hidden: true });
+    if (kind === 'shared') {
+      found.moveTasks(['plane:REC-1'], { workstreamId: talks.workstream('Invoices') });
+      const holders = found.answer().workstreams.filter(({ places }) => places.some(({ id }) => id.startsWith('plane:planeProjects:recorder')));
+      expect(new Set(holders.map(({ groupId }) => groupId))).toEqual(new Set(['abc', 'globex']));
+    }
+    if (kind === 'refiled') {
+      const place = 'repository:github.com/abc-laboratories/recorder';
+      const invoices = talks.workstream('Invoices');
+      found.move(place, { workstreamId: invoices });
+      expect(found.detail(invoices).places.some(({ id }) => id === place)).toBe(true);
+    }
+    const questions = await questionsFor(talks);
     expect(questions.join(' ')).toContain('Add a flag');
     expect(questions.join(' ')).not.toMatch(/Longer recordings|Record the wind|ABC: Recorder/);
   } finally { talks.stop(); }
