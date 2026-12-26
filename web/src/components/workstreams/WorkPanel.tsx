@@ -12,8 +12,9 @@ import { finishedCardId } from '@/lib/finished-card';
 import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { FinishedWork, FoundWorkstream, FoundWorkstreamDetail, InboxCard, WorkstreamNeed, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { heldSince, noBarWords, progressWords } from '@/lib/workstreams-builds';
 import { placeName } from '@/lib/workstreams-changes';
-import { needsAlone, needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
+import { needsAlone, needsIn, partShown, partsOf, placesInOrder, pullLines, type PanelPart } from '@/lib/workstreams-list';
 import { inTheirOrder, needWords, whatOf } from '@/lib/workstreams-need';
 import { PLACE_TOOLS, briefWaitWords, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
 import { needsBeside } from './asks';
@@ -21,6 +22,7 @@ import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
 import { NoneLeft, PanelParts, useNeeded } from './PanelParts';
 import { WorkAsks, type AsksFromApp, type WorkAsksProps } from './WorkAsks';
+import { WorkBar } from './WorkBar';
 import { WorkDone } from './WorkDone';
 import { WorkDoneFoot } from './WorkDoneFoot';
 import { WorkLine } from './WorkLine';
@@ -98,8 +100,11 @@ export function PanelTitle({ name, under, onMenu, moves = false, renaming = null
 const othersIn = (detail: FoundWorkstreamDetail | undefined) => [...new Set((detail?.waits ?? []).filter(({ on }) => on !== 'you').map(({ on }) => on))];
 
 /** One thing that waits in a workstream and is no question, such as a review or a late task. What waits on the person stands in one line each. */
-function WaitLine({ wait, beside, asked = false, index, register, nowMs }: {
-  wait: WorkstreamWait; beside?: readonly string[];
+function WaitLine({ wait, held, beside, asked = false, index, register, nowMs }: {
+  wait: WorkstreamWait;
+  /** Since when a change waits for the person, where that is known. */
+  held?: string | null;
+  beside?: readonly string[];
   /** The person came here for this one. */
   asked?: boolean;
   index: number; register: RegisterLine; nowMs: number;
@@ -113,7 +118,7 @@ function WaitLine({ wait, beside, asked = false, index, register, nowMs }: {
       data-work-asked={asked ? '' : undefined}
       mark={mine ? <Icon className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden /> : <WorkFace name={wait.on} beside={beside} small />}
       title={wait.text}
-      says={mine ? briefWaitWords(wait, nowMs) : waitLineWords(wait, nowMs)}
+      says={mine ? briefWaitWords(wait, nowMs, held) : waitLineWords(wait, nowMs)}
       bad={wait.kind === 'late'}
       out={{ label: wait.ref ?? '', href: safeHttpUrl(wait.url) ?? null }}
       index={index}
@@ -153,7 +158,7 @@ export interface NeedsPartProps extends Pick<WorkAsksProps, 'of' | 'cards' | 'na
   /** What a card takes from the app. Null where none can be answered. */
   asks: AsksFromApp | null;
   /** Undefined until it is read. */
-  detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined;
+  detail: Pick<FoundWorkstreamDetail, 'waits'> & Partial<Pick<FoundWorkstreamDetail, 'builds'>> | undefined;
   /** What the person is needed for next and no question here says, such as one that they put off. */
   beside: readonly WorkstreamNeed[];
   /** The review or the task that the person asked for, marked among the others. */
@@ -198,7 +203,7 @@ export function NeedsPart({ asks, detail, beside, needed = null, press = 0, onPu
         <FirstFew of={all} few={few.current} className={MORE_IN_PANEL}>
           {(shown) => shown.map(({ need, wait }, at) => (need
             ? <NeedLine key={`need:${need.about ?? need.card}:${at}`} need={need} asked={at === asked} onOpen={asks && need.card && onPutOff ? () => onPutOff(need) : undefined} index={at} register={hover.registerItem} nowMs={nowMs} />
-            : <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} asked={at === asked} index={at} register={hover.registerItem} nowMs={nowMs} />
+            : <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} held={heldSince(detail?.builds ?? [], wait.url)} asked={at === asked} index={at} register={hover.registerItem} nowMs={nowMs} />
           ))}
         </FirstFew>
       </div>
@@ -221,7 +226,7 @@ export function NeedsPart({ asks, detail, beside, needed = null, press = 0, onPu
 
 type AboutProps = Pick<WorkPanelProps, 'row' | 'context' | 'detail' | 'failed' | 'onRetry' | 'nowMs' | 'onPlaceMenu' | 'heldPlace' | 'drags' | 'page'>;
 
-/** What it is about, where it stands, who it waits on, what comes next and where it lives. */
+/** What it is about, where it stands and how far it is, who it waits on, what comes next and where it lives. */
 function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, heldPlace = null, drags = false, page = false }: AboutProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
@@ -236,6 +241,8 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
   const status = statusLine(row, nowMs);
   const moved = movedWords(row.movedAt, nowMs);
   const few = placesInOrder(places, PLACES_EACH);
+  const noBar = row.progress ? null : noBarWords(row);
+  const quietInk = standing === 'needs_you' ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink-tertiary)]';
   let index = 0;
   return (
     <>
@@ -248,9 +255,14 @@ function AboutPart({ row, context, detail, failed, onRetry, nowMs, onPlaceMenu, 
         )}
       >
         <p>{status}</p>
-        {moved && status !== `${moved}.` && (
-          <p title={fullMoment(row.movedAt)} className={cn('text-[11.5px] leading-[16px]', standing === 'needs_you' ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink-tertiary)]')}>{moved}</p>
+        {row.progress && row.progress.all > 0 && (
+          <div data-work-progress className="pt-2 pb-1">
+            <WorkBar progress={row.progress} className="h-2" />
+            <p className="pt-1.5 text-[12.5px] leading-[17px] tabular-nums text-[var(--ink)]">{progressWords(row.progress)}</p>
+          </div>
         )}
+        {noBar && <p data-work-no-bar className={cn('pt-0.5 text-[12px] leading-[17px]', quietInk)}>{noBar.long}</p>}
+        {moved && status !== `${moved}.` && <p title={fullMoment(row.movedAt)} className={cn('text-[11.5px] leading-[16px]', quietInk)}>{moved}</p>}
       </div>
 
       <div ref={listRef} {...hover.handlers} className="relative">
@@ -420,7 +432,7 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: asked
           heading={heading}
         />
       )}
-      {shown === 'pulls' && <WorkPulls detail={detail} count={pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
+      {shown === 'pulls' && <WorkPulls detail={detail} count={pullLines(row)} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
       {shown === 'about' && <AboutPart {...about} page={page} />}
     </PanelParts>
   );

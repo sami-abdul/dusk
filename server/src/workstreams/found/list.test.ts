@@ -2,7 +2,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { foundWorkstreamDetailSchema, workGroupDetailSchema, workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { NO_BUILDS } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ask, away, busy, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
+import { ask, away, busy, known, machine, many, project, pull, reviews, row, scattered, source, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
 import { setPersonTimeZone } from '../../person-time.js';
@@ -194,8 +194,7 @@ describe('the list', () => {
     expect(earlier.length).toBeLessThan(list.length);
     store.db.prepare('UPDATE work_list SET list = ?').run(earlier);
     const again = start(source({}, { isRead: () => false }));
-    expect(workstreamsAnswerSchema.parse(again.answer()).workstreams).toEqual(workstreams);
-    expect(again.answer().workstreams[0]).toMatchObject({ progress: null, stages: NO_BUILDS });
+    expect(workstreamsAnswerSchema.parse(again.answer()).workstreams).toEqual(workstreams.map((one) => ({ ...one, progress: null, stages: NO_BUILDS })));
     for (const { id } of workstreams) foundWorkstreamDetailSchema.strict().parse(again.detail(id));
   });
 
@@ -1178,4 +1177,80 @@ describe('when it looks', () => {
     await pass(21_000);
     expect([facts.mock.calls.length, found.answer().finding.state]).toEqual([2, 'done']);
   });
+});
+
+describe('what an open workstream shows between looks', () => {
+  it.each(['linear:linearProjects', 'plane:planeProjects'] as const)('counts only the steps of a whole project from %s', async (at) => {
+    const board = row(at, 'Lantern', null, [['NW-1', 'Lights'], ['NW-2', 'Glass'], ['NW-3', 'Lamp', { called: 'In review' }]]);
+    const rest = row(at, 'Lantern', null, [['NW-4', 'Switch', { state: 'completed' }], ['NW-5', 'Wire', { state: 'cancelled' }]]);
+    const all = [...board.issues, ...rest.issues];
+    all[1].parent = all[3].parent = all[0].id;
+    const projects = new Map<string, typeof all>();
+    const from = source({ board: [board] }, { whole: () => new Map(projects) });
+    const found = start(from);
+    const { workstreams } = await look(found);
+    expect(workstreams).toHaveLength(1);
+    expect(workstreams[0].progress).toBeNull();
+    projects.set(`${at}:lantern`, all);
+    expect(found.answer().workstreams[0].progress).toEqual({ all: 3, done: 1, moving: 1, review: 1 });
+    projects.clear();
+    expect(found.answer().workstreams[0].progress).toBeNull();
+  });
+
+  it('updates a run, an ask and a merge without another look at all the work', async () => {
+    const pulls = new Map<string, ReturnType<typeof known>>();
+    const questions: OpenAsk[] = [];
+    const given = busy();
+    const owner = given.machines[0].threads.find((t) => t.id === 'billing')!;
+    owner.pulls[0].source = 'created';
+    const from = source(given, { pulls: { known: () => pulls }, asks: () => questions });
+    const news = vi.fn();
+    const found = start(from, { announce: news });
+    const { workstreams, finding } = await look(found);
+    const id = workstreams.find((one) => one.name === 'Billing')!.id;
+    const first = found.detail(id).builds.find((one) => one.pull?.number === 88)!;
+    expect(first).toBeDefined();
+    vi.useFakeTimers();
+    const list = from.facts().machines;
+    const change = (running: boolean) => from.now({ machines: list.map((one) => ({ ...one, threads: one.threads.map((t) => t.id === 'billing' ? { ...t, running } : t) })) });
+    change(true);
+    news.mockClear();
+    found.noticed();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(news).toHaveBeenCalled();
+    const stage = () => found.detail(id).builds.find((one) => one.id === first.id)?.stage;
+    expect(stage()).toBe('running');
+    change(false);
+    questions.push(ask('colour', 'Studio:billing', 'Which colour?'));
+    found.noticed();
+    expect(stage()).toBe('held');
+    pulls.set(first.id, known('northwind/platform', 88, 'Colour', { state: 'merged', mergedAt: new Date().toISOString() }));
+    found.pullsMoved();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(stage()).toBe('landed');
+    expect(found.answer().finding.foundAt).toBe(finding.foundAt);
+  });
+});
+
+it('keeps older merges when the thread leaves T3, only while the source still knows them', async () => {
+  const old = new Date(Date.now() - 50 * 86_400_000).toISOString();
+  const pull = known('northwind/platform', 88, 'A past change', { state: 'merged', mergedAt: old });
+  const pulls = new Map([[pull.id, pull]]);
+  const from = source(busy(), { pulls: { known: () => pulls, last: (id) => pulls.get(id) ?? null } });
+  const found = start(from);
+  await look(found);
+  const id = called(found, 'Billing').id;
+  expect(found.detail(id)).toMatchObject({ hasLanded: true, older: { landed: 1 } });
+  found.stop();
+  const current = busy();
+  const machines = current.machines.map((one) => ({ ...one, threads: one.threads.map((t) => ({ ...t, pulls: [] })) }));
+  const board = current.board.map((one) => ({ ...one, unmatchedPrs: [], issues: one.issues.map((issue) => ({ ...issue, pullRequests: [] })) }));
+  from.now({ board, machines });
+  const again = start(from);
+  await look(again);
+  const before = again.detail(id).older!.before;
+  expect(again.landed(id, before).builds.map(({ id }) => id)).toEqual([pull.id]);
+  pulls.clear();
+  again.pullsMoved();
+  expect(again.landed(id, before).builds).toEqual([]);
 });

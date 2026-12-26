@@ -102,6 +102,7 @@ export const foundWorkstreamSchema = z.object({
   counts: z.object({ threads: count, tasks: count, pullRequests: count }),
   progress: workProgressSchema.nullable(),
   stages: workBuildCountsSchema,
+  hasLanded: z.boolean().optional(),
   places: z.array(workPlaceSchema),
   movedAt: z.string().nullable(),
 }) satisfies z.ZodType<FoundWorkstream>;
@@ -162,6 +163,7 @@ export const workBuildSchema = z.object({
   pull: z.object({ repository: z.string(), number: z.number().int().positive(), url: webUrl, draft: z.boolean(), author: z.string().nullable() }).nullable(),
   checks: z.enum(['passing', 'failing', 'running']).nullable(),
   reviews: z.array(workReviewSchema),
+  approved: z.boolean().optional(),
   reviewers: z.array(z.string()),
   agents: z.array(workAgentSchema),
   task: z.string().nullable(),
@@ -187,7 +189,7 @@ export const workModuleSchema = z.object({
 
 export const workBuildsAnswerSchema = z.object({
   builds: z.array(workBuildSchema),
-  older: z.object({ landed: count, before: z.string() }).nullable(),
+  older: z.object({ landed: count, before: z.string(), key: z.string().optional() }).nullable(),
 }) satisfies z.ZodType<WorkBuildsAnswer>;
 
 export const foundWorkstreamDetailSchema = foundWorkstreamSchema.merge(workBuildsAnswerSchema).extend({

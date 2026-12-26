@@ -81,7 +81,7 @@ describe('finished work on a linked machine', () => {
     t3.hold(listed('shop', 'Northwind: Shop', { status: 'running', activeRunId: 'run-2', latestRunId: 'run-2', latestUserMessageAt: at(6), latestUserAuthoredMessageAt: at(6), updatedAt: at(6) }), [...piece(1, 0, FASTER), next]);
     t3.state.runs.set('shop', [run(1, 0), { id: 'run-2', status: 'running', startedAt: at(6), userMessageId: 'order-2' }]);
     t3.send(t3.updated(t3.rows.get('shop')!));
-    await vi.waitFor(async () => expect(await row()).toMatchObject({ standing: 'quiet', finished: [] }), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await row()).toMatchObject({ standing: 'moving', stages: { running: 1 }, finished: [] }), { timeout: 5000 });
   }, 30_000);
 });
 

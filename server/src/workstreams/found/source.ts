@@ -5,6 +5,8 @@ import type { ContextService } from '../../contexts/service.js';
 import type { Store } from '../../db.js';
 import { personTimeZone } from '../../person-time.js';
 import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
+import type { PullSource } from '../../pulls/types.js';
+import type { MachineWork } from '../../t3-host/work-list.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
 import type { SourceIssue } from '../sources.js';
@@ -25,6 +27,9 @@ export interface Away {
 
 /** All that the finding reads, from what the server holds anyway. Nothing here asks a machine or a tool. */
 export interface WorkSource {
+  machines: () => readonly MachineWork[];
+  pulls: PullSource;
+  whole: Dependencies['tools']['whole'];
   /** What is known of the person's work now. */
   facts: () => Omit<WorkFacts, 'hidden'>;
   /** Another text as soon as the facts are others. */
@@ -45,6 +50,7 @@ export interface WorkSource {
 }
 
 interface Dependencies {
+  pulls?: PullSource;
   config: RuntimeConfig;
   store: Pick<Store, 'listTrackerItems' | 'listDueCards'>;
   contexts: Pick<ContextService, 'placeWorkstreams'>;
@@ -67,10 +73,11 @@ const taskId = (item: string) => `${item.split(':')[0]}:${item.split(':').at(-1)
 /** What the settings file calls the person when it does not know their name. */
 const ANYBODY = /^(?:me|you|operator)$/i;
 
-export function workSource({ config, store, contexts, tools, machines }: Dependencies): WorkSource {
+export function workSource({ config, store, contexts, pulls, tools, machines }: Dependencies): WorkSource {
   const own = () => store.listTrackerItems().filter(({ ownerBucket }) => ownerBucket === 'me');
   const placed = ({ workstreams }: SourceSnapshot) => contexts.placeWorkstreams(workstreams);
   let last: { rows: SourceSnapshot['workstreams']; says: string } | undefined;
+  let now: { stamp: string; machines: readonly MachineWork[] } | undefined;
   /** A short text for what the last read of the tools brought. One that brought the same again has the same. */
   const says = ({ workstreams: rows }: SourceSnapshot) => {
     if (last?.rows !== rows) last = { rows, says: createHash('sha1').update(JSON.stringify(rows)).digest('hex') };
@@ -83,6 +90,8 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
   const shown = (one: ThreadAsk): ThreadAsk => ({ ...one, card: withReading(one.card) });
   /** The machines that went away after they sent their threads. */
   const lost = () => new Set(machines.threadLists().filter(({ state, arrived }) => arrived && (state === 'offline' || state === 'signed_out')).map(({ environmentId }) => environmentId));
+  /** Whether an agent is still at work on one that went away is not known. */
+  const listsNow = (gone: ReadonlySet<string>) => machines.workLists().map((one) => (gone.has(one.environmentId) ? unasked(one) : one));
   return {
     facts() {
       const gone = lost();
@@ -95,7 +104,7 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
           names: [...new Set([...names.filter((name) => !name.startsWith('@')), ...assigned])],
           logins: [...new Set([...names.filter((name) => name.startsWith('@')).map((name) => name.slice(1)), ...tools.logins()])],
         },
-        machines: machines.workLists().map((one) => (gone.has(one.environmentId) ? unasked(one) : one)), board: placed(tools.held()), mine: new Set(items.map(({ issueKey }) => issueKey)),
+        machines: listsNow(gone), board: placed(tools.held()), mine: new Set(items.map(({ issueKey }) => issueKey)),
         started: (thread) => isOperatorRootThread(config, thread),
         leftOut: (title) => isMetaThreadTitle(config, title) || isExcludedThreadTitle(config, title),
         now: Date.now(),
@@ -123,7 +132,7 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && tools.held().configured.every((tool) => asked.has(tool));
     },
     isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
-    asks: () => machines.openAsks().map(shown).map((one) => ({ card: one.card.id, ...from(one), more: moreOfCard(one.card, Date.now(), zone()) })),
+    asks: () => machines.openAsks().map(shown).map((one) => ({ card: one.card.id, since: one.card.askCreatedAt, ...from(one), more: moreOfCard(one.card, Date.now(), zone()) })),
     asksPutOff: () => machines.putOffAsks().map(shown).flatMap((one) => {
       const until = Date.parse(one.card.snoozedUntil ?? '');
       const { need, ...ask } = from(one);
@@ -131,6 +140,17 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
     }),
     tasksPutOff: () => new Map(store.listDueCards('snoozed').flatMap(({ snoozedUntil, taskIds }) =>
       (snoozedUntil ? taskIds.map((id) => [taskId(id), Date.parse(snoozedUntil)] as const) : []))),
+    machines() {
+      const gone = lost();
+      const stamp = JSON.stringify([machines.workStamp(), [...gone]]);
+      if (now?.stamp !== stamp) {
+        const heard = new Set(machines.threadLists().filter(({ arrived }) => arrived).map(({ environmentId }) => environmentId));
+        now = { stamp, machines: listsNow(gone).filter(({ environmentId }) => heard.has(environmentId)) };
+      }
+      return now.machines;
+    },
+    pulls: pulls ?? { known: () => new Map() },
+    whole: (places) => tools.whole(places),
     threadNow(environmentId, threadId) {
       const now = machines.threadNow(environmentId, threadId);
       return now && { title: now.title, place: now.project && projectPlace(environmentId, now.project) };

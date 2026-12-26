@@ -2669,7 +2669,7 @@ export async function createApp(opts?: {
     store, config, finished,
     machines: () => environments.threadLists(),
     tools: trackerWorkstreams,
-    source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
+    source: workSource({ config, store, contexts, pulls: knownPulls, tools: trackerWorkstreams, machines: environments }),
     settled: (ms) => environments.settled(ms),
     // The plans and the settings of tidying are up further down. Nothing asks before that.
     sorter: pickedSorter({
@@ -2677,6 +2677,7 @@ export async function createApp(opts?: {
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
     announce: (event) => pages.send('workstreams_found', event),
+    listening: () => pages.size > 0,
     refiled: () => sync.announce(),
     counted: () => sync.announce(),
     visibilityChanged: () => sync.emitSnapshot(),
@@ -2684,6 +2685,8 @@ export async function createApp(opts?: {
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
+  knownPulls.onNews = () => foundWorkstreams.pullsMoved();
+  environments.onWork(() => { if (pages.size > 0) foundWorkstreams.noticed(); });
   sync.workDone = () => foundWorkstreams.done;
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.

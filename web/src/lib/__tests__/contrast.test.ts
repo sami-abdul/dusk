@@ -193,6 +193,19 @@ describe('WCAG AA contrast for every text, button and pill pair', () => {
     expect(failures).toEqual([]);
   });
 
+  it('tells what is done from what is not in the bar of a workstream (3:1), whatever lies under its row', () => {
+    // On the green of finished work the bar has a stronger ink and a weaker ground
+    const bars = [
+      ['--ink-tertiary', '--surface', '--hairline-strong'], ['--ink-tertiary', '--surface', '--hover', '--hairline-strong'], ['--ink-tertiary', '--selected', '--hairline-strong'],
+      ['--ink-secondary', '--surface', '--done-soft', '--hairline'], ['--ink-secondary', '--surface', '--done-soft', '--done-soft', '--hairline'],
+    ];
+    const failures = (['light', 'dark'] as const).flatMap((theme) => bars.flatMap(([ink, ...under]) => {
+      const ratio = contrast(theme, ink, under);
+      return ratio < 3 ? `${theme} ${ink} on ${under.join(' + ')} is ${ratio.toFixed(2)}:1` : [];
+    }));
+    expect(failures).toEqual([]);
+  });
+
   it('exposes the exact Soft Light and Soft Velvet Charcoal foundations', () => {
     expect(resolve('light', '--canvas')).toBe('#F7F5F0');
     expect(resolve('light', '--rail')).toBe('#F6F5F2');

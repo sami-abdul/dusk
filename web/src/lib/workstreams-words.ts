@@ -133,9 +133,11 @@ export function waitLineWords({ on, kind, since }: WorkstreamWait, nowMs: number
   const whose = on === 'you' ? 'you' : on;
   return `Waiting on ${kind === 'review' ? (on === 'you' ? 'your review' : `${on}'s review`) : whose}${since ? `, last moved ${whenWords(since, nowMs)}` : ''}`;
 }
-/** The same in few words beside its title, for what waits on the person. */
-export const briefWaitWords = (wait: WorkstreamWait, nowMs: number): string =>
-  wait.kind === 'late' || wait.kind === 'due' ? waitLineWords(wait, nowMs) : `Your ${wait.kind === 'review' ? 'review' : 'answer'}${wait.since ? `, moved ${whenWords(wait.since, nowMs)}` : ''}`;
+/** The same in few words beside its title, for what waits on the person. `held` is since when it does, where that is known. */
+export function briefWaitWords(wait: WorkstreamWait, nowMs: number, held: string | null = null): string {
+  if (wait.kind === 'late' || wait.kind === 'due') return waitLineWords(wait, nowMs);
+  return `Your ${wait.kind === 'review' ? 'review' : 'answer'}${held ? ` ${sinceWords(held, nowMs)}` : wait.since ? `, moved ${whenWords(wait.since, nowMs)}` : ''}`;
+}
 
 /** What moving a place does to the others that hold it, said before the press. */
 export const SHARED_PLACE = 'Other workstreams use it too. Once you move it, it belongs to one alone.';

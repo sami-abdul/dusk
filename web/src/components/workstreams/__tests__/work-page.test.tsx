@@ -2,8 +2,12 @@ import { readFileSync } from 'node:fs';
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOW, ago, answer, detailOf, fromApp, group, need, piece, pill, place, pull, question, row, stands, task, waitsOn } from '@/lib/__tests__/work-builders';
-import type { WorkstreamsAnswer } from '@/lib/types';
+import { NO_BUILDS } from '@dusk/shared';
+import {
+  NOW, agent, ago, answer, build, detailOf, fromApp, group, hold, need, piece, pill, place, pull, question, review, row, stands, task, waitsOn,
+} from '@/lib/__tests__/work-builders';
+import { T3State } from '@/lib/open-in-t3';
+import type { FoundWorkstream, FoundWorkstreamDetail, T3Health, WorkstreamsAnswer } from '@/lib/types';
 import { GroupPanel } from '../GroupPanel';
 import { WorkItems } from '../WorkItems';
 import { isGreen } from '../WorkMarks';
@@ -60,8 +64,8 @@ describe('the list', () => {
 
   it('has an arrow for the tasks and a button for the pull requests, each only where there are some', () => {
     const [act, held] = [{ onOpen: nothing, onFold: nothing, onPulls: nothing, onNeed: nothing, onNear: nothing, onMenu: nothing, onNamed: nothing, registerItem: nothing }, { held: false, naming: false, drags: false }];
-    const line = (counts: { tasks: number; pullRequests: number }, open: boolean | null = false, pulls = false) =>
-      renderToStaticMarkup(<WorkRow hit={{ row: { ...shop, counts: { threads: 1, ...counts } }, found: null }} index={0} chosen={pulls} open={open} pulls={pulls} groupName={null} nowMs={NOW} {...held} {...act} />);
+    const line = (counts: { tasks: number; pullRequests: number }, open: boolean | null = false, pulls = false, more: Partial<FoundWorkstream> = {}) =>
+      renderToStaticMarkup(<WorkRow hit={{ row: { ...shop, ...more, counts: { threads: 1, ...counts } }, found: null }} index={0} chosen={pulls} open={open} pulls={pulls} groupName={null} nowMs={NOW} {...held} {...act} />);
     const both = line({ tasks: 7, pullRequests: 1 });
     expect(both).toMatch(/class="work-arrow" aria-expanded="false" aria-label="7 tasks of Online shop"/);
     expect(both).toMatch(/data-work-pulls="1" aria-pressed="false" aria-label="1 pull request of Online shop"/);
@@ -69,8 +73,20 @@ describe('the list', () => {
     // On a phone nothing unfolds
     expect(line({ tasks: 7, pullRequests: 1 }, null)).not.toContain('work-arrow');
     expect(line({ tasks: 0, pullRequests: 0 })).not.toMatch(/work-arrow|data-work-pulls/);
+    // Merged ones and a thread at work can be seen there too, and the button has no number then
+    const lately = (stages: Partial<FoundWorkstream['stages']>) => line({ tasks: 0, pullRequests: 0 }, false, false, { stages: { ...NO_BUILDS, ...stages } });
+    expect(lately({ landed: 3 })).toMatch(/data-work-pulls="0" aria-pressed="false" aria-label="Pull requests of Online shop" title="Show what was merged"/);
+    expect(lately({ running: 1, landed: 3 })).toContain('title="Show what is at work"');
     // Once the last task is done, an open row can still be folded
     expect(line({ tasks: 0, pullRequests: 0 }, true)).toMatch(/class="work-arrow" aria-expanded="true" aria-label="Tasks of Online shop"/);
+  });
+
+  it('says how far one is, or what is known in the place of that', () => {
+    const progress = { all: 22, done: 14, review: 3, moving: 1 };
+    const html = page(answer(groups, [{ ...shop, progress }, row('menu', 'north', { counts: { threads: 1, tasks: 0, pullRequests: 2 }, stages: { ...NO_BUILDS, review: 2, landed: 5 } })]));
+    expect(rowOf(html, 'shop')).toContain('|14 of 22|done|, 3 in review|, 1 in progress|');
+    expect(html).toContain('title="14 of 22 done, 3 in review, 1 in progress"');
+    expect(rowOf(html, 'menu')).toContain('|2 open, 5 merged|');
   });
 
   it('folds the quiet ones behind one line, and holds many loose things in another', () => {
@@ -388,25 +404,63 @@ describe('the panel', () => {
     }
   });
 
-  it('lists every pull request, what needs something first, with who reviews it and the task it is for', () => {
-    const [cards, tools] = [{ ...pull(209, 'Gift cards', [waitsOn('theolindqvist')]), movedAt: ago(72) }, { ...pull(88, 'Newer library', [pill('checks_failing')]), movedAt: ago(2) }];
-    const texts = pull(58, 'New texts', [pill('ready_to_merge')]);
-    const detail = detailOf(busy, {
-      waits: [{ on: 'Theo', kind: 'review', text: cards.title, ref: '#209', since: ago(72), url: cards.url, about: null }],
-      tasks: [task('NW-138', 'Gift cards', { pullRequests: [cards] })], pullRequests: [texts, cards, tools, { ...pull(7, 'No page'), url: 'javascript:alert(1)' }],
+  describe('its pull requests', () => {
+    const agents = [agent('Checkout: gift cards'), agent('Checkout: texts', { model: null }), agent('Checkout: tests')];
+    const cards = build(209, 'review', { title: 'Gift cards', holds: [hold('review', 'Theo')], task: 'NW-138', taskId: 'nw-138', agents });
+    const tools = build(88, 'held', { title: 'Newer library', holds: [hold('checks', null, { since: ago(2) })], checks: 'failing' });
+    const texts = build(58, 'ready', { title: 'New texts', checks: 'passing', reviews: [review('Dana', 'approved')] });
+    const speed = build(0, 'running', { title: 'Shop: speed', pull: null, agents: [agent('Shop: speed', { running: true, ranAt: ago(1) })] });
+    const odd = build(7, 'idle', { title: 'No page' });
+    const [sums, taxes] = [build(205, 'landed', { title: 'Sums', reviews: [review('Theo', 'approved', { at: ago(70) })] }), build(203, 'landed', { title: 'Taxes' })];
+    const open = [texts, cards, speed, tools, { ...odd, pull: { ...odd.pull!, url: 'javascript:alert(1)' } }];
+    const t3 = { status: 'connected', openIn: { here: 'studio', app: true, machines: { studio: { linked: false, pages: [] } } }, machines: [] } as unknown as T3Health;
+    const show = (more: Partial<FoundWorkstreamDetail>, props: Partial<ComponentProps<typeof WorkPanel>> = {}) => renderToStaticMarkup(
+      <T3State.Provider value={t3}><WorkPanel row={busy} detail={detailOf(busy, more)} failed={false} onRetry={nothing} nowMs={NOW} part="pulls" onPart={nothing} {...props} /></T3State.Provider>);
+
+    it('stand in the order of who has to do something, with who reviews it, the task it is for and the thread that builds it', () => {
+      const html = show({ builds: open });
+      expect([...html.matchAll(/data-turn="(\w+)"/g)].map(([, turn]) => turn)).toEqual(['stuck', 'others', 'running', 'ready', 'idle']);
+      expect(text(html)).toContain("|Newer library|#88|Tests failing since 10:00|Th|Gift cards|#209|Waiting on Theo's review since Monday.|For NW-138|Checkout: gift cards|, Opus 5.6|Checkout: texts|Shop: speed|T3|At work since 11:00|Opus 5.6 on Studio Mac|");
+      expect(text(html)).toContain('|New texts|#58|Ready to merge, last moved on Monday.|Approved by Dana on Monday, tests pass|No page|#7|Nobody on it since Monday|');
+      // Three pages of pull requests, two threads of one of them, and the thread without one. An address that runs something opens nothing
+      const leads = (of: string) => [...of.matchAll(/<a [^>]*href="([^"]+)"/g)].map(([, to]) => (to.includes('/pull/') ? 'pull' : to.includes('/threads/') ? 'thread' : to));
+      expect(leads(html)).toEqual(['pull', 'pull', 'thread', 'thread', 'thread', 'pull']);
+      expect(html).toContain('title="Open it in T3. Opus 5.6 on Studio Mac, last at work on Monday"');
+      expect(leads(panelOf({ row: busy, detail: detailOf(busy, { builds: open }), part: 'pulls' }))).toEqual(['pull', 'pull', 'pull']);
     });
-    const html = panelOf({ row: busy, detail, part: 'pulls' });
-    expect([...html.matchAll(/data-work-pull="(\d+)" data-turn="(\w+)"/g)].map(([, number, turn]) => `${number} ${turn}`)).toEqual(['88 stuck', '209 others', '58 ready', '7 open']);
-    expect(text(html)).toContain("|Newer library|#88|Tests failing, last moved 2 hours ago|Th|Gift cards|#209|Waiting on Theo's review, last moved on Monday.|For NW-138|New texts|#58|Ready to merge|");
-    expect(html.match(/<a [^>]*href=/g)).toHaveLength(3);
-    // Only where the numbers of two repositories stand beside each other does each say which one it is of
-    const of = (...repositories: string[]) => text(panelOf({ row: busy, detail: { ...detail, pullRequests: [cards, ...repositories.map((name, at) => pull(12 + at, `Sums ${at}`, [pill('open')], name))] }, part: 'pulls' }));
-    expect(of('northwind/shop-api')).toMatch(/\|Gift cards\|shop-web\|#209\|.*\|Sums 0\|shop-api\|#12\|/);
-    // And two owners can each have one of the same name
-    expect(of('northwind/shop-api', 'lumen/shop-web')).toMatch(/\|Gift cards\|northwind\/shop-web\|#209\|.*\|Sums 0\|shop-api\|#12\|.*\|Sums 1\|lumen\/shop-web\|#13\|/);
-    // As many bones as there will be lines, up to a screen of them
-    expect(panelOf({ row: busy, detail: undefined, part: 'pulls' }).match(/data-skeleton-bone/g)).toHaveLength(12);
-    expect(text(panelOf({ row: busy, detail: undefined, failed: true, part: 'pulls' }))).toContain('|The pull requests could not be read.|Try again|');
+
+    it('name their repository only where the numbers of two stand beside each other, and its owner where two are called alike', () => {
+      const of = (...repositories: string[]) => text(show({ builds: [cards, ...repositories.map((name, at) => build(12 + at, 'idle', { title: `Sums ${at}` }, name))] }));
+      expect(of()).toContain('|Gift cards|#209|');
+      expect(of('northwind/shop-api')).toMatch(/\|Gift cards\|shop-web\|#209\|.*\|Sums 0\|shop-api\|#12\|/);
+      expect(of('northwind/shop-api', 'lumen/shop-web')).toMatch(/\|Gift cards\|northwind\/shop-web\|#209\|.*\|Sums 0\|shop-api\|#12\|.*\|Sums 1\|lumen\/shop-web\|#13\|/);
+    });
+
+    it('have the merged ones behind the open ones, and a way to those of before', () => {
+      const html = text(show({ builds: [sums, taxes, cards], stages: { ...NO_BUILDS, review: 1, landed: 2 }, older: { landed: 14, before: ago(720) } }));
+      expect(html).toMatch(/Gift cards.*\|Merged in the last 30 days\|2\|Sums\|#205\|Merged on Monday\.\|Approved by Theo on Monday\|Taxes\|#203\|Merged on Monday\|Show 14 merged earlier\|/);
+      expect(text(show({ builds: [sums] }))).toContain('|No pull request is open.|Merged in the last 30 days|1|Sums|');
+      expect(text(show({ builds: [cards] }))).not.toMatch(/Merged|earlier/);
+    });
+
+    it('have as many bones as there will be lines, up to a screen of them', () => {
+      const bones = (of: Partial<FoundWorkstream>) => panelOf({ row: { ...busy, ...of }, detail: undefined, part: 'pulls' }).match(/data-skeleton-bone/g);
+      expect(bones({})).toHaveLength(12);
+      expect(bones({ counts: { ...busy.counts, pullRequests: 0 }, stages: { ...NO_BUILDS, running: 1, landed: 2 } })).toHaveLength(6);
+      expect(bones({ stages: { ...NO_BUILDS, landed: 30 } })).toHaveLength(16);
+      expect(text(panelOf({ row: busy, detail: undefined, failed: true, part: 'pulls' }))).toContain('|The pull requests could not be read.|Try again|');
+    });
+  });
+
+  it('says how far it is, or why nobody can', () => {
+    const progress = { all: 22, done: 14, review: 3, moving: 0 };
+    const about = (of: Partial<FoundWorkstream>) => panelOf({ row: { ...busy, ...of }, part: 'about' });
+    expect(text(about({ progress }))).toContain('|14 of 22 done, 3 in review|');
+    expect(about({ progress })).toMatch(/data-work-bar="14\/22".*data-part="done".*data-part="review"/);
+    expect(about({ progress })).not.toContain('data-part="moving"');
+    expect(text(about({}))).toContain('|2 tasks are open. Not every task of it is known, so nobody can say how far it is.|');
+    // One that has a tracker without a task in it yet
+    expect(about({ progress: { all: 0, done: 0, review: 0, moving: 0 }, counts: { threads: 1, tasks: 0, pullRequests: 0 } })).not.toMatch(/data-work-bar|data-work-no-bar/);
   });
 
   it('has the tasks under About where no row unfolds them: on a phone, and once all are done', () => {
