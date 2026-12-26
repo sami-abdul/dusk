@@ -924,7 +924,7 @@ export async function createApp(opts?: {
     store,
     endings: {
       candidates: () => environments.endings(),
-      canRead: () => Boolean(opts?.readEnding) || (planAtOnce !== null && automation.mayAskAtOnce),
+      canRead: () => Boolean(opts?.readEnding) || (planAtOnce !== null && automation.mayDiscover),
       mayRead: () => automation.mayRead(),
       read: opts?.readEnding ?? ((prompt, about) => planAtOnce!.ask({ ...about, prompt, schema: endingSchema, validator: endingValidator, quick: true })),
     },
@@ -2795,20 +2795,21 @@ export async function createApp(opts?: {
   app.patch('/api/automation/settings', async (req, reply) => {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
     // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
-    const { profile, sorting, ...patch } = automationSettingsPatch
+    const { profile, sorting, discovery, ...patch } = automationSettingsPatch
       .extend({
         profile: z.string().min(1).max(200).optional(),
         sorting: z.literal(true).optional(),
+        discovery: z.literal(true).optional(),
       }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
     try {
-      const settings = automation.update(patch, { profile, sorting });
+      const settings = automation.update(patch, { profile, sorting, discovery });
       if (!settings.enabled || !automation.planInUse()) asks.forget();
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
-        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }) });
+        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }), ...(settings.discovery && { discovery: true }) });
         if (plan) commsTurns.look();
       }
       configureAutomationTimer();
@@ -2868,7 +2869,7 @@ export async function createApp(opts?: {
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         // Recorded under the profile just checked, not one read from disk a moment later.
-        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
+        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting, discovery: consent!.discovery });
         configureAutomationTimer();
         commsTurns.look();
       } else {

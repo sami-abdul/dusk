@@ -123,7 +123,7 @@ describe('the setup flow', () => {
     await settle();
     return sent('POST /api/onboarding/complete')[0] as { preferences: Record<string, unknown> };
   }
-  const agreedTo = (plan = codexPick, profile = 'env-A') => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true as const } });
+  const agreedTo = (plan = codexPick, profile = 'env-A') => ({ maintenanceModel: plan, maintenanceConsent: { plan, profile, sorting: true as const, discovery: true as const } });
   const agreedState = (currentStep: number, plan = codexPick) =>
     stateDto({ status: 'in_progress', currentStep, preferences: { ...defaultOnboardingPreferences(), ...agreedTo(plan) } });
 

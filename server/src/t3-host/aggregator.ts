@@ -2346,6 +2346,9 @@ export class EnvironmentAggregator {
               runs.some((r) => active.has(r.status) || r.status === 'queued' || (r.id === runId && r.status !== 'completed') ||
                 (r.id !== runId && time(r.startedAt) > last.at)) || end?.id !== last.id || end.role !== 'assistant' ||
               end.streaming || endingHash(end.text) !== last.digest || (end.runId && end.runId !== runId)) return null;
+            const sender = messages.findLast((m) => m.role === 'user' && (!end.runId || !m.runId || m.runId === end.runId));
+            if (sender && (sender.linkedSender || (sender.senderThreadId && sender.senderThreadId !== id) ||
+              (sender.createdBy === 'agent' && sender.senderThreadId !== id))) return null;
             checked = end;
             return messages.filter((m) => m.role !== 'system').slice(-MOST.messages).map((m) => ({
               id: m.id, by: m.role === 'assistant' ? 'agent' : m.createdBy === 'user' && !m.scheduledTaskId ? 'person' : 'other',

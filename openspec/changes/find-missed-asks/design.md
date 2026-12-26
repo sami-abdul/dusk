@@ -13,3 +13,5 @@ Keep a verified quote or a negative result by thread, message and text hash. Use
 ## Risks / Trade-offs
 
 A busy day can leave messages unread. Retry while they remain current. A stale reading must never produce a card. A separate first-start time keeps older discoveries silent.
+
+Only a plan whose agreement names finished runs can check them. Keep that mark alongside the sorting agreement. A trial records outcomes to a private file instead of saving results or filing new cards. Match local history only when the full text is available. Skip a quote when a shortened message cannot establish its identity.

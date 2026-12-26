@@ -27,3 +27,19 @@ The server SHALL share the thread limit with ask readings and limit discovery ac
 #### Scenario: Unavailable plan
 - **WHEN** there is no plan, room or valid answer
 - **THEN** the rules stand and the server can try again while the same message still qualifies
+
+### Requirement: Ask before reading finished runs
+
+The server SHALL require a separate record that the person agreed to checks of finished runs for this plan and profile. It SHALL check the sender again in the latest conversation, protect password replies even when older messages fall outside the prompt, and count the shared thread limit across restarts.
+
+#### Scenario: First plan pick
+- **WHEN** someone picks a plan after seeing what finished runs it reads
+- **THEN** setup saves that agreement in the same press
+
+#### Scenario: Earlier agreement
+- **WHEN** someone agreed before finished runs were named
+- **THEN** their existing features continue and only Settings offers Turn on at the plan until they agree
+
+#### Scenario: A trial
+- **WHEN** the server starts with a trial output file
+- **THEN** the check records only the message ID, duration and outcome there and creates no card, alert or reply

@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { type ReadEnding } from '../asks/endings.js';
@@ -129,7 +129,7 @@ it('reads a recovered card normally without an open page or a first-start alert'
   expect(d.alerts).toEqual([]);
 });
 
-it('matches the shortened text from local history without a second card or alert', { timeout: 15_000 }, async ({ onTestFinished }) => {
+it('uses only full text for local history without a second card or alert', { timeout: 15_000 }, async ({ onTestFinished }) => {
   const { askWaitMs } = READER_BOUNDS;
   Object.assign(READER_BOUNDS, { askWaitMs: 100 });
   onTestFinished(() => { Object.assign(READER_BOUNDS, { askWaitMs }); });
@@ -145,9 +145,53 @@ it('matches the shortened text from local history without a second card or alert
   expect(d.store.listCards('open').filter((c) => c.askMessageId === 'lock-end')).toHaveLength(1);
   expect(d.alerts).toEqual([]);
   expect(readableText(long)).not.toBe(long);
-  expect(d.store.asksRead.inHistory('lock', 'lock-end', endingHash(readableText(long)))).toBe(ASK);
   expect(d.store.asksRead.ending('lock', 'lock-end', endingHash(long))).toBe(ASK);
   const edit = long.slice(0, 12_000) + 'X' + long.slice(12_001);
   expect(readableText(edit)).toBe(readableText(long));
+  expect(d.store.asksRead.ending('lock', 'lock-end', endingHash(readableText(edit)))).toBeUndefined();
   expect(d.store.asksRead.ending('lock', 'lock-end', endingHash(edit))).toBeUndefined();
+});
+
+it('redacts a password when the request falls just before the context window', async () => {
+  const t3 = await anotherMachine();
+  const secret = 'lemons';
+  hold(t3, 'lock', ASK, 13);
+  t3.messages.set('lock', [said('prompt', 'assistant', 'Enter the password.', 1), said('word', 'user', secret, 2),
+    ...Array.from({ length: 10 }, (_, i) => said('step' + i, 'assistant', 'Checking.', i + 3)), said('lock-end', 'assistant', ASK, 13)]);
+  const readEnding = vi.fn<ReadEnding>(async () => answer(''));
+  await dusk(t3, database(), {}, undefined, { readEnding });
+  await wait(() => expect(readEnding).toHaveBeenCalledOnce());
+  expect(readEnding.mock.calls[0][0]).not.toContain(secret);
+});
+
+it('checks a sender visible only in the fresh conversation', async () => {
+  const t3 = await anotherMachine();
+  hold(t3, 'lock');
+  const d = await dusk(t3, database());
+  await d.shows('lock');
+  await wait(() => expect(d.environments.endings()).toHaveLength(1));
+  const one = d.environments.endings()[0];
+  Object.assign(t3.messages.get('lock')![0], { createdBy: 'agent', senderThreadId: 'other' });
+  expect(await one.conversation()).toBeNull();
+});
+
+it('records only the ID, duration and outcome during a trial and leaves the Inbox alone', async ({ onTestFinished }) => {
+  const db = database();
+  const file = path.join(path.dirname(db), 'trial.jsonl');
+  vi.stubEnv('DUSK_ENDING_TRIAL', file);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const t3 = await anotherMachine();
+  hold(t3, 'lock', ASK, 125);
+  hold(t3, 'report', REPORT);
+  const readEnding = vi.fn<ReadEnding>(async (prompt) => answer(prompt.includes(ASK) ? ASK : ''));
+  const d = await dusk(t3, db, {}, undefined, { readEnding });
+  await wait(() => expect(readEnding).toHaveBeenCalledTimes(2));
+  await later();
+  expect(readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+    { id: 'lock-end', ms: expect.any(Number), result: 'ask' }, { id: 'report-end', ms: expect.any(Number), result: 'none' },
+  ]);
+  expect(d.store.db.prepare('SELECT * FROM ask_endings').all()).toHaveLength(0);
+  expect(await d.cards()).toEqual([]);
+  expect(d.alerts).toEqual([]);
+  expect(t3.state.answers).toEqual([]);
 });

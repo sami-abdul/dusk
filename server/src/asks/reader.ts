@@ -120,7 +120,7 @@ export class AskReader {
   /** With which cards of its thread the reading of a card was looked at last. A newer one can hold what this one still waits for. */
   private readonly beside = new Map<string, string>();
   /** When a plan was asked about each thread in the last hour. */
-  private readonly askedAt = new Map<string, number[]>();
+  private readonly askedAt: Map<string, number[]>;
   private readonly stop = new AbortController();
   private timer: NodeJS.Timeout | undefined;
   /** Whether a plan could be asked when that was last looked up, and until when that holds. */
@@ -128,6 +128,7 @@ export class AskReader {
 
   constructor(private readonly deps: AskReaderDeps) {
     this.readings = deps.store.asksRead;
+    this.askedAt = new Map(JSON.parse(deps.store.getMeta('plan_ask_turns') ?? '[]'));
     if (deps.endings) this.endings = new Endings(deps.store, deps.endings, (id) => this.takeTurn(id), this.stop.signal);
     // The person can have looked at these before.
     for (const card of deps.store.listCards('open')) if (isReadable(card)) this.since.set(nameOf(card), 0);
@@ -287,9 +288,11 @@ export class AskReader {
   }
 
   private takeTurn(threadId: string): boolean {
-    const lately = (this.askedAt.get(threadId) ?? []).filter((at) => Date.now() - at < 60 * MINUTE_MS);
+    const key = createHash('sha256').update(threadId).digest('hex');
+    const lately = (this.askedAt.get(key) ?? []).filter((at) => Date.now() - at < 60 * MINUTE_MS);
     if (lately.length >= MOST_IN_HOUR) return false;
-    this.askedAt.set(threadId, [...lately, Date.now()]);
+    this.askedAt.set(key, [...lately, Date.now()]);
+    this.deps.store.setMeta('plan_ask_turns', JSON.stringify([...this.askedAt]));
     return true;
   }
 

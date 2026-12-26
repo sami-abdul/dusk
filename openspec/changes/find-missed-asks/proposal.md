@@ -14,4 +14,4 @@ Let the picked plan check the final message. A quote from that message can becom
 
 ## Impact
 
-The server uses the paired connection, its own SQLite store and the existing plan. No new settings or actions.
+The server uses the paired connection, its own SQLite store and the existing plan. Setup names the extra reading. Settings offers Turn on to people who picked a plan before that change.

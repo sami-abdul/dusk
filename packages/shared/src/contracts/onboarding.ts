@@ -114,6 +114,8 @@ export interface MaintenanceConsent {
    * asked for, so nothing goes out for sorting on that one.
    */
   sorting?: true;
+  /** The person agreed to look for missed questions in finished runs. */
+  discovery?: true;
 }
 
 export interface OnboardingPreferences {
@@ -360,6 +362,7 @@ export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that n
  */
 export const TIDYING_DISCLOSURE =
   'The plan you pick gets what your agents ask and what you answer them, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
+  'It also reads the last message of each finished run, to find questions that would be missed. It gets a few earlier messages for context. ' +
   "When it can't run, another of your plans gets them. " +
   'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add.';
 

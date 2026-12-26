@@ -43,6 +43,10 @@ it('shares six readings an hour in a thread and retries when there is room', asy
   start(Array.from({ length: 7 }, (_, i) => ending(i, 'same')), read);
   await tick();
   expect(read).toHaveBeenCalledTimes(6);
+  reader.close();
+  start([ending(0, 'same')], read);
+  await tick();
+  expect(read).toHaveBeenCalledTimes(6);
   await tick(105);
   expect(read).toHaveBeenCalledTimes(7);
 });
