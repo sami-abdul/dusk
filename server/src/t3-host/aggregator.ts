@@ -1085,6 +1085,7 @@ export class EnvironmentAggregator {
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
   /** Hears how the T3 of each machine sees the pull requests on its threads. */
+  onWork?: () => void;
   pulls?: Pick<KnownPulls, 'hear' | 'forget'>;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
   onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null, askAt: string) => void;
@@ -1148,6 +1149,7 @@ export class EnvironmentAggregator {
     const prior = this.hosts.get(adapter.host.id);
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter && adapter.work && prior.adapter.work) adapter.work.goOnFrom(prior.adapter.work);
+    adapter.onWork = () => this.onWork?.();
     if (adapter.work) adapter.work.onPulls = (sights) => this.pulls?.hear(adapter.host.id, sights);
     this.hosts.set(adapter.host.id, { adapter,
       ending: (id) => (message, digest) => this.store.asksRead.ending(this.keyOf(adapter.host.id, id), message, digest),

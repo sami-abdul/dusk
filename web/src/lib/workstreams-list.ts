@@ -3,7 +3,7 @@ import { plainWords } from '@dusk/shared/markdown';
 import { compareNextWhen, whenBucketRank, type CardWhen, type WhenHeading } from '@dusk/shared/when-needed';
 import { whenOf } from './workstreams-need';
 import type {
-  FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkBuildCounts, WorkGroup, WorkPlace,
   WorkstreamNeed, WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
 } from './types';
 
@@ -484,6 +484,11 @@ export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, o
   };
 }
 
+/** Everything that is being built: open pull requests, and threads at work that have none yet. */
+export const openIn = ({ landed, ...open }: WorkBuildCounts) => Object.values(open).reduce((sum, n) => sum + n, 0);
+/** How many lines its pull requests have in the panel: the open ones, the threads at work without one, and those that were merged a short while ago. */
+export const pullLines = ({ counts, stages, hasLanded }: Pick<FoundWorkstream, 'counts' | 'stages' | 'hasLanded'>) => Math.max(counts.pullRequests, openIn(stages)) + (stages.landed || Number(Boolean(hasLanded)));
+
 /** What the panel shows of a workstream, in the order of its switch. */
 export const PANEL_PARTS = ['needs', 'done', 'pulls', 'about'] as const;
 export type PanelPart = (typeof PANEL_PARTS)[number];
@@ -505,9 +510,9 @@ interface Needing {
 export const needsIn = ({ asks, beside }: Needing, detail: Waiting | undefined) => asks + waitsForThem(detail).length + needsAlone(beside, detail).length;
 
 /** The parts that have something in them. Until it is read, the row knows whether something needs the person. What is finished comes before what needs them on a later day. */
-export function partsOf(row: Needing & Pick<FoundWorkstream, 'standing' | 'counts' | 'finished'>, detail: Waiting | undefined): PanelPart[] {
+export function partsOf(row: Needing & Pick<FoundWorkstream, 'standing' | 'counts' | 'stages' | 'finished'>, detail: Waiting | undefined): PanelPart[] {
   const has: Record<PanelPart, boolean> = {
-    needs: needsIn(row, detail) > 0 || (!detail && (row.standing === 'needs_you' || row.beside.length > 0)), done: row.finished.length > 0, pulls: row.counts.pullRequests > 0, about: true,
+    needs: needsIn(row, detail) > 0 || (!detail && (row.standing === 'needs_you' || row.beside.length > 0)), done: row.finished.length > 0, pulls: pullLines(row) > 0, about: true,
   };
   const parts = PANEL_PARTS.filter((part) => has[part]);
   return row.standing === 'done' ? parts.sort((a, b) => Number(b === 'done') - Number(a === 'done')) : parts;

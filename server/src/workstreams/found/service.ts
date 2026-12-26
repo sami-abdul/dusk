@@ -6,11 +6,14 @@ import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
 import type {
   DismissedWorkstream, FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkGroupDetail,
-  WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
+  WorkBuildsAnswer, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
 import { personTimeZone, personToday } from '../../person-time.js';
 import type { Finished } from '../finished/finished.js';
 import type { SourceSnapshot } from '../service.js';
+import { projectsOf } from './progress.js';
+import { Builds, type Scene } from './builds.js';
+import { unasked } from './seen.js';
 import { brought, broughtThread, dismissed, restored, say, sayOf } from './changes.js';
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
@@ -51,6 +54,7 @@ export interface FoundDependencies {
   sorter?: Sorter;
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
+  listening?: () => boolean;
   /** `done` is another number from now on. */
   counted?: () => void;
   /** A group was hidden or shown, which changes what every other screen shows. */
@@ -492,6 +496,7 @@ function checkContext(stored: string | null, { context, contextWas }: Pick<WorkG
 /** Two names that a person reads as one. */
 const isSame = (one: string, other: string) => plainKey(one) === plainKey(other);
 const nobody = new People([]);
+const HOUR = 3_600_000;
 
 /** How many workstreams stand as done, as the tab says it. What is in a hidden group waits for nobody. */
 function doneIn({ groups, workstreams }: WorkstreamsAnswer): number {
@@ -547,9 +552,15 @@ export class FoundWorkstreams {
   /** How many workstreams have finished work, as they heard it. */
   done = 0;
   private last: Last | null = null;
+  /** The builds as they were last asked for, and what they were made of. */
+  private made: { of: readonly unknown[]; builds: Builds } | null = null;
+  /** How often T3 or GitHub said something new of a pull request. */
+  private pullNews = 0;
+  private readonly history: Map<string, string>;
 
   constructor(private readonly deps: FoundDependencies) {
     this.saved = new FoundStore(deps.store);
+    this.history = this.saved.landed();
     this.finder = new Finder({
       source: deps.source, saved: this.saved, read: () => deps.tools.read(), settled: deps.settled, sorter: deps.sorter, warn: deps.warn,
       changed: () => this.announce(),
@@ -596,7 +607,13 @@ export class FoundWorkstreams {
     const row = this.require(id);
     const listed = this.finder.now.rows.find(({ one }) => one.id === id)!;
     const finished = this.deps.finished?.detail(refsOf(listed)) ?? { finished: [], finishedBefore: [] };
-    return { ...row, ...finished, ...detailOf(listed.share, this.now()), modules: [], builds: [], older: null };
+    const builds = this.builds();
+    return { ...row, ...finished, ...detailOf(builds?.of(listed)?.share ?? listed.share, this.now()), modules: [], ...(builds?.page(listed) ?? { builds: [], older: null }) };
+  }
+
+  landed(id: string, before: string): WorkBuildsAnswer {
+    this.require(id);
+    return this.builds()?.page(this.finder.now.rows.find(({ one }) => one.id === id)!, before) ?? { builds: [], older: null };
   }
 
   /** The threads of the workstreams that one of these tasks is in, as `machine:thread`. One that works on two of them is there twice. */
@@ -1152,6 +1169,12 @@ export class FoundWorkstreams {
     this.tell();
   }
 
+  /** To call when T3 or GitHub said something new of a pull request. */
+  pullsMoved(): void {
+    this.pullNews++;
+    this.finder.noticed();
+  }
+
   /** To call before the store closes. A read of the tools may still end after it. */
   stop(): void {
     this.isStopped = true;
@@ -1291,10 +1314,11 @@ export class FoundWorkstreams {
   private tell(always = false): void {
     if (!this.isStopped) this.asked = this.askedNow();
     const answer = this.answer();
-    const said = JSON.stringify(answer);
+    // An answer or review may have changed without changing a stage count.
+    const said = JSON.stringify([answer, this.pullNews, this.deps.source.stamp()]);
     if (said === this.told && !always) return;
     this.told = said;
-    this.deps.announce?.({ state: answer.finding.state });
+    if (this.deps.listening?.() !== false) this.deps.announce?.({ state: answer.finding.state });
     const done = doneIn(answer);
     if (done === this.done) return;
     this.done = done;
@@ -1367,7 +1391,27 @@ export class FoundWorkstreams {
 
   private workstreams(finished = this.deps.finished?.standing(), now = this.now(), asked = this.askedOf(now)): FoundWorkstream[] {
     const { rows, list } = this.finder.now;
-    return this.inGroups(showRows(rows, list, asked, now, finished));
+    return this.inGroups(showRows(rows, list, asked, now, finished, this.builds(now, asked.open)));
+  }
+
+  private builds(now = this.now(), asks = this.deps.source.asks()): Builds | null {
+    const { list } = this.finder.now;
+    if (!list) return null;
+    const { source } = this.deps;
+    const lists = source.machines();
+    const projects = projectsOf(list, source.whole);
+    const of = [list, lists, projects, this.pullNews, now.today, Math.floor(now.now / HOUR), JSON.stringify(asks)];
+    if (!this.made || this.made.of.some((one, i) => one !== of[i])) this.made = { of, builds: new Builds({
+      list, projects, machines: this.everywhere(lists), pulls: source.pulls, asks, now,
+      history: this.history, remember: (id, row) => this.saved.remember(id, row),
+    }) };
+    return this.made.builds;
+  }
+
+  /** All machines: one that sent nothing since the start is as it was last known. */
+  private everywhere(lists: Scene['machines']): Scene['machines'] {
+    const there = new Set(lists.map(({ environmentId }) => environmentId));
+    return [...lists, ...this.finder.now.list!.facts.machines.filter(({ environmentId }) => !there.has(environmentId)).map(unasked)];
   }
 
   private dismissed(): DismissedWorkstream[] {

@@ -38,6 +38,15 @@ export const intoNewGroup = (id: string, name: string): WorkEdit => (answer) => 
 const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
 const later = (a: string | null, b: string | null) => (a === null || (b !== null && b > a) ? b : a);
 
+const sumOf = <T extends object>(a: T, b: T) => Object.fromEntries(Object.entries(a).map(([part, n]) => [part, n + (b as Record<string, number>)[part]])) as T;
+
+/** How far both are together. One without a tracker has nothing to add. Where a tracker was read in part, nobody can say it for the two of them. */
+function farOf(one: FoundWorkstream, other: FoundWorkstream): FoundWorkstream['progress'] {
+  if (one.progress && other.progress) return sumOf(one.progress, other.progress);
+  const [known, rest] = one.progress ? [one.progress, other] : [other.progress, one];
+  return rest.counts.tasks > 0 || rest.places.some(({ kind }) => kind === 'linear' || kind === 'plane') ? null : known;
+}
+
 /** One workstream with everything of the other. The more pressing of the two says where it stands. */
 function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
   const { standing, status, next } = rank(gone.standing) < rank(row.standing) ? gone : row;
@@ -56,6 +65,9 @@ function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
       tasks: row.counts.tasks + gone.counts.tasks,
       pullRequests: row.counts.pullRequests + gone.counts.pullRequests,
     },
+    progress: farOf(row, gone),
+    ...(gone.hasLanded ? { hasLanded: true } : {}),
+    stages: sumOf(row.stages, gone.stages),
     places: [...row.places, ...gone.places.filter(({ id }) => !row.places.some((one) => one.id === id))],
     movedAt: later(row.movedAt, gone.movedAt),
   };

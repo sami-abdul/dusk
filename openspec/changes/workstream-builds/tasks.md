@@ -12,21 +12,21 @@
 
 ## 3. What Linear and Plane say of a task
 
-- [ ] 3.1 Parent, milestone or module, and the days it was created, begun and done
-- [ ] 3.2 All tasks of a project, the done ones too, or a word that they did not come whole
+- [x] 3.1 Parent, milestone or module, and the days it was created, begun and done
+- [x] 3.2 All tasks of a project, the done ones too, or a word that they did not come whole
 
 ## 4. The answer
 
-- [ ] 4.1 Builds with their threads, stage, holds, reviews and task
-- [ ] 4.2 Progress that adds up, and none where a number would be wrong
-- [ ] 4.3 What changes is on an open panel within five seconds
-- [ ] 4.4 What landed: the last 30 days at once, and older ones when asked for
+- [x] 4.1 Builds with their threads, stage, holds, reviews and task
+- [x] 4.2 Progress that adds up, and none where a number would be wrong
+- [x] 4.3 What changes is on an open panel within five seconds
+- [x] 4.4 What landed: the last 30 days at once, and older ones when asked for
 
 ## 5. The page
 
-- [ ] 5.1 The bar in the list, and the builds in the panel, on a phone too
+- [x] 5.1 The bar in the list, and the builds in the panel, on a phone too
 - [ ] 5.2 The modules, open down to a thread
-- [ ] 5.3 A merge shows the progress and the stages of both workstreams before the server has answered
+- [x] 5.3 A merge shows the progress and the stages of both workstreams before the server has answered
 
 ## 6. Modules
 

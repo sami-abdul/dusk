@@ -213,6 +213,8 @@ export interface FoundWorkstream {
   /** Null without a tracker, and when one was read only in part: then no number would be right. */
   progress: WorkProgress | null;
   stages: WorkBuildCounts;
+  /** Also when all merges were more than 30 days ago. */
+  hasLanded?: boolean;
   places: WorkPlace[];
   /** When anything last moved in it. */
   movedAt: string | null;

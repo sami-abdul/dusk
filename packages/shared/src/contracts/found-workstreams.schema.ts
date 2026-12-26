@@ -102,6 +102,7 @@ export const foundWorkstreamSchema = z.object({
   counts: z.object({ threads: count, tasks: count, pullRequests: count }),
   progress: workProgressSchema.nullable(),
   stages: workBuildCountsSchema,
+  hasLanded: z.boolean().optional(),
   places: z.array(workPlaceSchema),
   movedAt: z.string().nullable(),
 }) satisfies z.ZodType<FoundWorkstream>;

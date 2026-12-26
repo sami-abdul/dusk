@@ -1,16 +1,17 @@
 import type { ReactNode } from 'react';
-import { Folder, GitMerge, GitPullRequest, UserRound } from 'lucide-react';
+import { Folder, GitMerge, UserRound } from 'lucide-react';
 import { PersonAvatar } from '@/components/comms/PersonAvatar';
 import { Logo } from '@/components/logos/Logo';
 import type { IconComponent, IconComponentProps } from '@/lib/icon-context';
-import type { FoundTask, WorkPlace, WorkstreamStanding } from '@/lib/types';
+import type { FoundTask, WorkBuild, WorkPlace, WorkstreamStanding } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import type { PullTurn } from '@/lib/workstreams-list';
+import { turnOf } from '@/lib/workstreams-builds';
 import { faceLetters } from '@/lib/workstreams-words';
 
 /** The small signs of the page. Each stands beside the words for it, so none of them is read out. */
 
 const HALF = 'M8 4.2a3.8 3.8 0 0 1 0 7.6z';
+const CHECK = 'm5.4 8.2 1.8 1.8 3.4-3.8';
 
 function Ring({ color, dashed = false, children }: { color: string; dashed?: boolean; children?: ReactNode }) {
   return (
@@ -55,7 +56,7 @@ export function TaskMark({ stateGroup, stateColor }: Pick<FoundTask, 'stateGroup
   return (
     <Ring color={color} dashed={stateGroup === 'backlog'}>
       {stateGroup === 'started' && <path d={HALF} fill={color} stroke="none" />}
-      {stateGroup === 'completed' && <path d="m5.4 8.2 1.8 1.8 3.4-3.8" strokeLinecap="round" strokeLinejoin="round" />}
+      {stateGroup === 'completed' && <path d={CHECK} strokeLinecap="round" strokeLinejoin="round" />}
       {stateGroup === 'cancelled' && <path d="m5.9 5.9 4.2 4.2m0-4.2-4.2 4.2" strokeLinecap="round" />}
     </Ring>
   );
@@ -92,12 +93,14 @@ export const OwnFace = ({ className }: { className?: string }) => (
   </span>
 );
 
-/** Where a pull request stands: the face of whoever has to do something, or else a shape of its own. */
-export function PullMark({ turn, name, beside }: { turn: PullTurn; name?: string; beside?: readonly string[] }) {
+/** Where a pull request or a thread at work stands: the face of whoever has to do something, or else a shape of its own. */
+export function BuildMark({ build, beside }: { build: Pick<WorkBuild, 'stage' | 'holds'>; beside?: readonly string[] }) {
+  const turn = turnOf(build);
   if (turn === 'you') return <OwnFace className="size-[18px]" />;
-  if (turn === 'others' && name) return <WorkFace name={name} beside={beside} small />;
+  if (turn === 'others') return <WorkFace name={build.holds[0].on!} beside={beside} small />;
+  if (turn === 'running') return <Ring color="var(--ink-tertiary)"><circle className="work-live" cx="8" cy="8" r="3.1" fill="var(--ink-tertiary)" stroke="none" /></Ring>;
   if (turn === 'stuck') return <Ring color="var(--u-urgent-strong)"><path d="M5.2 8h5.6" strokeLinecap="round" /></Ring>;
   if (turn === 'ready') return <GitMerge className="size-[15px] text-[var(--ink-secondary)]" strokeWidth={2} aria-hidden />;
-  if (turn === 'idle') return <Ring color="var(--ink-muted)" dashed />;
-  return <GitPullRequest className="size-[15px] text-[var(--ink-tertiary)]" strokeWidth={1.9} aria-hidden />;
+  if (turn === 'landed') return <Ring color="var(--ink-tertiary)"><path d={CHECK} strokeLinecap="round" strokeLinejoin="round" /></Ring>;
+  return <Ring color="var(--ink-muted)" dashed />;
 }

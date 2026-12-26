@@ -77,6 +77,8 @@ export interface KnownPull extends PullStanding {
 
 /** Who answers for pull requests. The server has `KnownPulls`, and a test can hand in its own. */
 export interface PullSource {
+  /** For a thread that left T3, only use evidence still held by a connected source. */
+  last?(id: string): KnownPull | null;
   /**
    * What is known of these now, by their IDs. One that nobody spoke of is not in the answer. It never waits: GitHub is asked
    * meanwhile about open ones that it has not told of since they last moved, and `KnownPulls.onNews` says when that is there.

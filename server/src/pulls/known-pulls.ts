@@ -144,6 +144,13 @@ export class KnownPulls implements PullSource {
     this.logins = [...new Set(this.viewers.values())];
   }
 
+  last(id: string): KnownPull | null {
+    const one = this.entries.get(id);
+    if (!one) return null;
+    this.renew(one, this.now());
+    return one.known;
+  }
+
   known(ids: Iterable<string>, { inFull = false } = {}): ReadonlyMap<string, KnownPull> {
     const now = this.now();
     const answer = new Map<string, KnownPull>();

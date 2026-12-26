@@ -8,7 +8,7 @@
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template: "mark who lines need pulls end" auto / 16px minmax(130px, 200px) minmax(0, 1fr) 200px 46px minmax(34px, auto);
+  grid-template: "mark who far lines need pulls end" auto / 16px minmax(130px, 200px) 112px minmax(0, 1fr) 200px 46px minmax(34px, auto);
   column-gap: 12px;
   align-items: start;
   padding: 8px 8px 8px 12px;
@@ -56,11 +56,25 @@
 .work-name-field { position: relative; z-index: 1; width: calc(100% + 7px); height: 22px; margin: -1px 0 -1px -7px; padding: 0 6px; font-size: 13.5px; line-height: 20px; font-variation-settings: "wght" 530; }
 .work-word { display: block; overflow: hidden; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 
+/* How far it is. What is done is solid and what waits for a review is striped, so it reads without its colour too. Green is for "Done" alone */
+.work-far { grid-area: far; min-width: 0; padding-right: 4px; }
+.work-far:empty { display: none; }
+.work-bar { display: flex; gap: 1.5px; width: 100%; height: 6px; overflow: hidden; border-radius: 99px; background: var(--hairline-strong); }
+.work-bar > span { flex: none; min-width: 4px; height: 100%; }
+.work-bar > [data-part="done"] { background: var(--ink-tertiary); }
+.work-bar > [data-part="review"] { background: repeating-linear-gradient(-45deg, var(--ink-tertiary) 0 2px, transparent 2px 4.5px); }
+.work-bar > [data-part="moving"] { background: color-mix(in srgb, var(--ink-tertiary) 45%, transparent); }
+.work-far > .work-bar { margin-block: 7px; }
+.work-far-words { display: block; overflow: hidden; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.work-far-words[data-work-no-bar] { line-height: 20px; }
+.work-far-more { display: none; }
+
 /* Green says only "Done" on this page. Its row is seen among forty others: a filled sign, a filled word and a pale ground */
 [data-standing="done"] > .work-row { --ink-tertiary: var(--ink-secondary); background: var(--done-soft); }
 [data-standing="done"]:is([data-work-chosen], [data-work-held]) > .work-row { --twice: linear-gradient(var(--done-soft), var(--done-soft)); background: var(--twice), var(--twice), var(--surface); }
 [data-standing="done"][data-work-chosen] > .work-row { box-shadow: inset 0 0 0 1px var(--done-edge); }
 [data-standing="done"] > .work-row .work-name { font-variation-settings: "wght" 620; }
+[data-standing="done"] > .work-row .work-bar { background: var(--hairline); }
 [data-standing="done"] > .work-row .work-standing { display: inline-block; padding: 0 7px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 16px; font-variation-settings: "wght" 640; }
 /* The number of what is done, in its tab */
 [role="tab"][data-done]::before { content: attr(data-done); order: 1; min-width: 17px; margin-left: 2px; padding: 0 5px; border-radius: 999px; background: var(--done); color: var(--on-done); font-size: 11px; line-height: 17px; font-variation-settings: "wght" 640; text-align: center; }
@@ -234,17 +248,28 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
   .work-line[data-brief] > .work-line-out > span:not(:last-child) { display: none; }
 }
 
-/* A pull request. The whole of it leads to its page */
+/* A pull request, or a thread at work without one. The whole of it leads to its page, and the threads that build it lie above that */
 .work-pull { position: relative; display: grid; grid-template: "mark body" auto / 18px minmax(0, 1fr); gap: 8px; padding: 8px; border-radius: 9px; }
-.work-pull > div { grid-area: body; }
+.work-pull > div { grid-area: body; min-width: 0; }
 @media (hover: hover) { .work-pull:has(> div > .work-pull-top > a):hover { background: var(--hover); } }
 .work-pull-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .work-pull-top > .work-line-name { font-variation-settings: "wght" 500; }
 .work-pull-top > .work-line-out { max-width: 50%; }
 .work-pull-of { overflow: hidden; margin-right: 4px; text-overflow: ellipsis; white-space: nowrap; }
-.work-pull .work-line-says > b { color: var(--ink-secondary); font-weight: 400; }
+.work-pull[data-turn="landed"] .work-line-name { color: var(--ink-secondary); font-variation-settings: "wght" 440; }
+.work-pull .work-line-says > b { font-weight: 400; }
+.work-pull:not([data-turn="landed"]) .work-line-says > b { color: var(--ink-secondary); }
 .work-pull .work-line-says > b[data-bad] { color: var(--u-urgent-ink); }
 .work-pull .work-line-says > span { white-space: nowrap; }
+.work-agent { position: relative; z-index: 1; display: flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; margin: 1px -4px 0; padding: 1px 4px; border-radius: 6px; color: var(--ink-tertiary); font-size: 12px; line-height: 18px; outline: none; }
+/* Words alone lead where the whole line does */
+span.work-agent { z-index: auto; }
+.work-agent > svg { flex: none; }
+.work-agent b { color: var(--ink-secondary); font-weight: 400; }
+.work-agent-out { color: var(--ink-muted); }
+.work-agent:focus-visible { outline: 2px solid var(--brand); }
+@media (hover: hover) { a.work-agent:hover { background: var(--active); color: var(--ink); } a.work-agent:hover b { color: var(--ink); } }
+.work-live { transform-box: fill-box; transform-origin: center; animation: ci-breathe 2.1s ease-in-out infinite; }
 
 /* The one that the person came for */
 .work-line[data-work-asked] { background: var(--selected); }
@@ -305,9 +330,15 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
 .work-fold b { color: var(--ink-secondary); font-variation-settings: "wght" 500; font-weight: 400; }
 
 /* A list with less room, beside a panel that can be written in: where it stands has a line of its own, and what comes next is left to the panel */
-@container work-list (min-width: 600px) and (max-width: 879.9px) {
-  .work-row { grid-template: "mark who need pulls end" auto ". lines need . ." 1fr / 16px minmax(0, 1fr) clamp(150px, 26cqw, 200px) 46px minmax(34px, auto); row-gap: 1px; }
+@container work-list (min-width: 600px) and (max-width: 999.9px) {
+  .work-row { grid-template: "mark who far need pulls end" auto ". lines lines need . ." 1fr / 16px minmax(0, 1fr) 128px clamp(150px, 26cqw, 200px) 46px minmax(34px, auto); row-gap: 1px; }
   .work-who { display: flex; align-items: baseline; gap: 8px; }
+  /* Nothing to say about how far it is: the name has the room */
+  .work-row:not(:has(.work-far > *)) > .work-who { grid-column-end: 4; }
+  .work-far { display: flex; align-items: center; gap: 8px; height: 20px; padding: 0; }
+  .work-far > .work-bar { flex: none; width: 56px; margin: 0; }
+  .work-far-words { line-height: 20px; }
+  .work-far-done { display: none; }
   .work-next:not([data-work-found], [data-work-told], [data-work-how]) { display: none; }
   .work-status { color: var(--ink-secondary); }
   [data-standing="needs_you"] > .work-row .work-status, [data-standing="done"] > .work-row .work-status { color: var(--ink); }
@@ -315,14 +346,26 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
   .work-fold-need > .work-fold { padding-right: calc(clamp(150px, 26cqw, 200px) + 130px); }
 }
 
-/* A narrow list: the words of a row stand under its name, and when it needs the person is the last of them */
+/* Still less: the bar stands without its number, which the panel has */
+@container work-list (min-width: 600px) and (max-width: 719.9px) {
+  .work-row { grid-template-columns: 16px minmax(0, 1fr) auto clamp(150px, 26cqw, 200px) 46px minmax(34px, auto); }
+  .work-bar + .work-far-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+/* A narrow list: the words of a row stand under its name, then when it needs the person, and how far it is comes last */
 @container work-list (max-width: 599.9px) {
-  .work-row { grid-template: "mark who pulls end" auto ". lines lines lines" auto ". need need need" auto / 16px minmax(0, 1fr) auto auto; gap: 1px 10px; padding: 10px; }
+  .work-row { grid-template: "mark who pulls end" auto ". lines lines lines" auto ". need need need" auto ". far far far" auto / 16px minmax(0, 1fr) auto auto; gap: 1px 10px; padding: 10px; }
   .work-arrow { top: 10px; }
   /* The way to the pull requests is higher than a line of words, so the first line makes room for it */
   .work-mark, .work-pulls, .work-end { height: 25px; }
   .work-who { display: flex; align-items: center; gap: 8px; }
   .work-name { font-size: 14.5px; line-height: 25px; }
+  .work-far { display: flex; align-items: center; gap: 10px; }
+  .work-far > .work-bar { flex: none; width: 96px; margin-block: 0; }
+  .work-far-words, .work-far-words[data-work-no-bar] { font-size: 12.5px; line-height: 20px; }
+  /* What has no room goes to a second line, which nobody sees, so no word is cut in the middle */
+  .work-far-words { display: flex; flex-wrap: wrap; height: 20px; }
+  .work-far-more { display: block; }
   .work-status { display: -webkit-box; color: var(--ink-secondary); font-size: 13.5px; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   [data-standing="needs_you"] > .work-row .work-status, [data-standing="done"] > .work-row .work-status { color: var(--ink); }
   .work-next { font-size: 13px; line-height: 19px; }
@@ -350,7 +393,7 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
 }
 
 /* The sign says how most of them stand. What is done, and what waits for somebody, says it beside the name too */
-@container work-list (max-width: 879.9px) {
+@container work-list (max-width: 999.9px) {
   .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   :is([data-standing="done"], [data-standing="waiting"]) > .work-row .work-word { flex: none; }
   :is([data-standing="done"], [data-standing="waiting"]) > .work-row .work-standing-line:has(.work-on, .work-standing) { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
@@ -368,6 +411,9 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
 /* Where a finger works it, each line is at least 44px high */
 @media (max-width: 767px), (pointer: coarse) {
   .work-line, .work-pull { min-height: 44px; }
+  .work-pull { padding-bottom: 10px; }
+  a.work-agent { min-height: 32px; }
+  a.work-agent::after { content: ""; position: absolute; inset: -3px -8px -9px; }
   .work-also { height: 44px; }
   .work-pulls > button::after { inset: -9px -8px; }
   button.work-need::after { content: ""; position: absolute; inset: -13px 0 -12px; }
@@ -389,4 +435,5 @@ button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset
 
 @media (prefers-reduced-motion: reduce) {
   .work-more, .work-arrow > svg, .work-fold > svg { transition: none; }
+  .work-live { animation: none; }
 }

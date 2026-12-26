@@ -59,6 +59,7 @@ export class FoundStore {
   constructor(private readonly store: Store) {
     this.flags = new ContextStore(store);
     store.db.exec(`
+      CREATE TABLE IF NOT EXISTS work_landed (id TEXT PRIMARY KEY, workstream TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS work_groups (
         id TEXT PRIMARY KEY,
         configured INTEGER NOT NULL DEFAULT 0,
@@ -95,6 +96,16 @@ export class FoundStore {
     for (const added of ['context', 'found_key']) {
       if (!columns.some(({ name }) => name === added)) store.db.exec(`ALTER TABLE work_groups ADD COLUMN ${added} TEXT`);
     }
+  }
+
+  /** Only membership lives here. The pull cache owns the facts and forgets them with their source. */
+  landed(): Map<string, string> {
+    const rows = this.store.db.prepare('SELECT id, workstream FROM work_landed').all() as { id: string; workstream: string }[];
+    return new Map(rows.map(({ id, workstream }) => [id, workstream]));
+  }
+
+  remember(id: string, row: string): void {
+    this.store.db.prepare('INSERT OR IGNORE INTO work_landed (id, workstream) VALUES (?, ?)').run(id, row);
   }
 
   /** Current version token of one touched workstream, group, or item key. */

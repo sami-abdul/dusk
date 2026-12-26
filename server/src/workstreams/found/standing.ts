@@ -16,6 +16,7 @@ import type { Share } from './shares.js';
 
 /** An ask in the Inbox, with the thread it came from and when it needs the person. */
 export interface OpenAsk extends ThreadNeed {
+  since?: string;
   card: string;
 }
 
@@ -40,6 +41,7 @@ const MOVING_MS = 7 * DAY;
 const ON_IT_MS = 2 * DAY;
 /** The states in which a task waits for somebody, whatever a team calls them. */
 const HELD_UP = /block|wait|hold|pending|feedback|clarif|question|stuck/iu;
+export const isHeldUp = ({ open, issue }: Pick<Task, 'open' | 'issue'>) => open && HELD_UP.test(issue.stateName);
 const URGENT = ['urgent', 'high', 'normal', 'medium', 'low'];
 const STEP_CHARS = 120;
 export const TITLE_CHARS = 60;
@@ -111,7 +113,7 @@ export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, tod
     if (!open || (mine ? waiting.has(task) || (putOff.get(task.id) ?? 0) > now : !who)) continue;
     const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url, about: aboutTask(issue) };
     if (issue.dueDate && (issue.dueDate < today || (mine && issue.dueDate === today))) waits.push({ ...about, kind: issue.dueDate < today ? 'late' : 'due', since: issue.dueDate });
-    else if (!mine && HELD_UP.test(issue.stateName)) waits.push({ ...about, kind: 'answer', since: issue.updatedAt });
+    else if (!mine && isHeldUp(task)) waits.push({ ...about, kind: 'answer', since: issue.updatedAt });
   }
   const order = ({ on, kind }: WorkstreamWait) => (on === 'you' ? 0 : 10) + ['late', 'review', 'due', 'answer'].indexOf(kind);
   return waits.sort((a, b) => order(a) - order(b) || (a.since ?? '9').localeCompare(b.since ?? '9'));
@@ -202,10 +204,9 @@ function stepOf({ tasks, pulls }: Share, waiting: ReadonlySet<Pull | Task>): Wor
 }
 
 /** All that can be said of what is in a workstream. `asks` and `needs` have in front what needs the person first. */
-export function standingOf(share: Share, asks: readonly OpenAsk[], needs: readonly WorkstreamNeed[], at: Now): Standing {
+export function standingOf(share: Share, asks: readonly OpenAsk[], needs: readonly WorkstreamNeed[], at: Now, running = share.threads.filter((thread) => thread.running).length): Standing {
   const { threads, tasks, pulls } = share;
   const [waits, waiting] = [waitsIn(share, at), inReview(share, at.me)];
-  const running = threads.filter((thread) => thread.running).length;
   const { nextNeeded, thenNeeded } = nextOf(needs, at);
   const isNeeded = isForToday(nextNeeded, at);
   const step = stepOf(share, waiting);

@@ -31,6 +31,8 @@ export interface Share {
   threads: Thread[];
   tasks: Task[];
   pulls: Pull[];
+  /** Those that were merged or closed. */
+  over: Pull[];
 }
 
 export interface Shares<H, G> {
@@ -42,7 +44,7 @@ export interface Shares<H, G> {
 /** Whether something in this place can be in one, by its group or by one that the person took something of it from. */
 const isWithin = (work: Work, { group, foundIn = [] }: Holder, place: string | null) => [group, ...foundIn].some((one) => mayHold(work, one, place));
 
-const none = (): Share => ({ threads: [], tasks: [], pulls: [] });
+export const nothing = (): Share => ({ threads: [], tasks: [], pulls: [], over: [] });
 const push = <K, V>(all: Map<K, V[]>, key: K, one: V) => {
   const held = all.get(key);
   if (held) held.push(one);
@@ -98,7 +100,7 @@ export function* holdTasks<H extends Holder>(work: Work, holders: readonly H[], 
 
 /** Says for each workstream which threads, tasks and pull requests are in it now. `homes` has the group of each place. */
 export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[], homes: ReadonlyMap<string, G>): Slices<Shares<H, G>> {
-  const of = new Map(holders.map((holder) => [holder, none()]));
+  const of = new Map(holders.map((holder) => [holder, nothing()]));
   const loose = new Map<G, Share>();
   const at = residents(work, holders);
   const byTask = yield* holdTasks(work, holders, at);
@@ -115,21 +117,23 @@ export function* sharing<H extends Holder, G>(work: Work, holders: readonly H[],
   yield;
   const put = <K extends 'tasks' | 'pulls'>(kind: K, one: Share[K][number], to: readonly H[], place: string) => {
     const home = homes.get(place);
-    if (!to.length && home !== undefined && !loose.has(home)) loose.set(home, none());
+    if (!to.length && home !== undefined && !loose.has(home)) loose.set(home, nothing());
     const shares = to.length ? to.map((holder) => of.get(holder)!) : home === undefined ? [] : [loose.get(home)!];
     for (const share of shares) (share[kind] as typeof one[]).push(one);
   };
   for (const task of work.tasks.values()) put('tasks', task, byTask.get(task.id)!, task.place);
-  yield* each(work.pulls.values(), (pull) => {
+  /** Several can share a repository. What a pull request is about decides, then who opened it, and the repository only when it is one's own. */
+  const holdersOf = (pull: Pull): H[] => {
     const here = at.get(pull.place) ?? [];
-    // Several can share a repository. What it is about decides, then who opened it, and the repository only when it is one's own.
     const main = here.filter(({ place }) => place.main).map(({ holder }) => holder);
     const [first = new Set(main.map((holder) => holder.laid ?? holder)).size === 1 ? main : []] = [
       here.filter(({ place }) => place.given).map(({ holder }) => holder), [...pull.tasks].flatMap((id) => byTask.get(id) ?? []), here.filter(({ place }) => pull.start && place.starts?.includes(pull.start)).map(({ holder }) => holder),
       [...pull.threads].flatMap((ref) => byThread.get(ref) ?? []),
     ].map((all) => all.filter((holder) => isWithin(work, holder, pull.place))).filter(({ length }) => length);
-    put('pulls', pull, [...new Set(first)], pull.place);
-  });
+    return [...new Set(first)];
+  };
+  yield* each(work.pulls.values(), (pull) => put('pulls', pull, holdersOf(pull), pull.place));
+  yield* each(work.over.values(), (pull) => { for (const holder of holdersOf(pull)) of.get(holder)!.over.push(pull); });
   return { of, loose };
 }
 export const shareOut = <H extends Holder, G>(work: Work, holders: readonly H[], homes: ReadonlyMap<string, G>): Shares<H, G> => atOnce(sharing(work, holders, homes));
