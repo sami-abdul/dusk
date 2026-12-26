@@ -300,6 +300,9 @@ function isFinal(does: string, asked: string, beside = asked): boolean {
   return [asked, ...whatItAsksFor(asked).map((what) => `${what} ${asked}`)].some((about) => !classifyDefaultAction(said(does), said(about)).reversible);
 }
 
+// A later step can be final too, as in "archive the logs and, after verification, delete them".
+const FINAL_STEP = /\b(?:(?:delet|remov|eras|wip|purg|revok|overwrit|charg)(?:e[sd]?|ing)|drop(?:s|ped|ping)?|(?:destroy|discard|deploy|refund)(?:s|ed|ing)?|publish(?:es|ed|ing)?)\b/i;
+
 /**
  * Whether the default of an item, or else a yes to it, may reach somebody, cost money or go live, or cannot be taken back, as far
  * as its words tell. Where no plan has read the item, only the page asks once more for it.
@@ -307,6 +310,7 @@ function isFinal(does: string, asked: string, beside = asked): boolean {
 export const wordsAskOnceMore = (
   { ask, context, beside, defaultAction, hasDefault }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'beside' | 'defaultAction' | 'hasDefault'>
 ): boolean =>
+  (hasDefault && FINAL_STEP.test(defaultAction)) ||
   isFinal((hasDefault && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, [ask, context, headingOfDefault({ beside })].filter(Boolean).join(' '));
 
 // Done reports the person's own step. Only what the agent does afterwards can need confirmation.
