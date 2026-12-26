@@ -180,6 +180,8 @@ const inOthers = (kind: keyof (typeof OTHERS)[number]) => `(?<!\\p{Script=Latin}
 const YOURS = '(?:decision|answer|choice|input|approval|confirmation|permission|go-ahead|sign-off|ok|okay|yes)';
 /** What a person does to settle something. */
 const SETTLE = '(?:confirm|approve|decide|answer|choose|pick|select|agree|reply|say|tell|give|share|send|provide|sign|log)';
+/** How a person stops what the agent would do by itself. */
+const OBJECT = '(?:object|stop me|disagree|veto|say otherwise|tell me (?:not to|otherwise))';
 /** The agent speaks of what it does next. A report on an app says "When you pick a month, the list updates", without it. */
 const GOES_ON = "(?:i|we)(?:'ll| will)";
 
@@ -248,6 +250,13 @@ const WAITS = any(
   `\\bnothing (?:will|gets|has)\\b.{0,60}\\b(?:until|without|unless|before) (?:you(?:'ve| have)? ${SETTLE}|your ${YOURS})`,
   `\\b(?:once|after|when|as soon as) you(?:'ve| have)? ${SETTLE}\\b.*\\b${GOES_ON}\\b`,
   `\\bi(?:'ll|'d|'m| will| would| am)\\b.*\\b(?:once|after|when|as soon as|until|unless) you(?:'ve| have)? ${SETTLE}`,
+);
+
+/** The agent will act unless the person objects. */
+const INTENT = "(?:i(?:'ll|'d|'m| will| would| am)|we(?:'ll| will|'re going to| are going to))";
+const OBJECTION = any(
+  `\\b${INTENT}\\b.*\\bunless you ${OBJECT}\\b`,
+  `^(?:(?:and|so|but|then) )*unless you ${OBJECT}\\b.*\\b${INTENT}\\b`,
 );
 
 /** A request without a question mark. */
@@ -426,7 +435,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
   if (WISH.test(words)) return LEAVE.test(words) && STEP.test(words) ? 'leave' : 'offers';
   const request = REQUEST.test(words);
   if (request && !ON_CONDITION.test(words)) return 'asks';
-  if (WAITS.test(asked) || (request && /^if (?:you|that|this)\b/.test(words))) return 'waits';
+  if (WAITS.test(asked) || (OBJECTION.test(asked) && !REPORTED.test(words)) || (request && /^if (?:you|that|this)\b/.test(words))) return 'waits';
   // "I can add them if you like. I'd need the prices for that."
   if (WOULD_NEED.test(words)) return before === 'offers' ? 'offers' : 'leave';
   return !request && THEN.test(words) ? 'leave' : null;
@@ -493,7 +502,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
 
   const title = (sentence: Sentence): string => {
     // Questions that stand together, or in one list, are asked together.
-    const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave'));
+    const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave' || other.act === 'needs'));
     const inItem = (other: Sentence) => parts[other.part].kind === 'item';
     let from = sentences.indexOf(sentence);
     let said = [sentence];
