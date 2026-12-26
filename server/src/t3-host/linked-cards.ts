@@ -2,7 +2,7 @@ import { ASKED_AGAIN } from '../activity.js';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import type { WordsRead } from '../answers/reader.js';
 import { closingCard, doneByWords, passingFingerprint, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
-import { readPlainAsk } from '../collectors/plain-ask.js';
+import { readWithObjection } from '../collectors/objection.js';
 import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, planAsk, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { collected, draftFacts, draftNames } from '../collectors/thread-drafts.js';
@@ -624,7 +624,7 @@ export class LinkedCards {
     if (text !== all) environment.textHash = textHash(all);
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId && ask.kind !== 'plain' ? parseClosingBlock(text, writtenAt) : null;
-    const plain = ask.kind === 'plain' && text ? readPlainAsk(besideDrafts({ text, drafts })) : null;
+    const plain = ask.kind === 'plain' && text ? readWithObjection(besideDrafts({ text, drafts })) : null;
     const said = block && (block.state === 'NEEDS YOU' || block.state === 'FAILED' || isInPassing(ask))
       ? readClosingAsk(threadId, text, block, drafts)
       : ask.kind === 'plain'

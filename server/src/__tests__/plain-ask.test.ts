@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { readObjection, readWithObjection } from '../collectors/objection.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
 import { ASKS, OFFERS, REPORTS } from './fixtures/plain-messages.js';
 
@@ -168,6 +169,26 @@ describe('What an agent asks in plain words', () => {
     expect([10, 100, 1_000].map((times) => readPlainAsk(told.repeat(times) + 'Should I go on?')?.ask.endsWith('Should I go on?'))).toEqual([true, true, true]);
   });
 
+  it('keeps every ordinary ask intact when the objection fallback is available', () => {
+    const endings = JSON.parse(readFileSync(new URL('./fixtures/plain-endings.json', import.meta.url), 'utf8')) as { text: string }[];
+    const backup = 'Which region should I use for the backup?';
+    const pairs = [
+      [backup, 'I will escalate the ticket if I hear nothing from the vendor in 30 minutes.'],
+      [backup, 'I will escalate the ticket if I hear nothing further from the vendor in 30 minutes.'],
+      [backup, 'Unless you object within 2 hours, I will archive the logs.'],
+      ['Which database should I use?', 'I will archive the logs unless you object, but which region do you prefer for the backup?'],
+      [backup, 'Is the build green? Unless you object, I will archive the logs.', 'The build is green.'],
+      ['I will archive the logs in 30 minutes unless you object. Please confirm the billing address.', 'DONE\nNeeds operator: none'],
+      ['Should I publish the report? Unless you object within 2 hours, I will archive the logs.', 'DONE\nNeeds operator: none'],
+    ];
+    for (const text of [...endings.map((e) => e.text), ...pairs.flat()]) {
+      const ordinary = readPlainAsk(text);
+      const combined = readWithObjection(text);
+      if (ordinary && !ordinary.offer) expect(combined, text).toEqual(ordinary);
+      else expect(combined, text).toEqual(readObjection(text) ?? ordinary);
+    }
+  });
+
   it.each([
     'if I hear nothing',
     'unless I hear back',
@@ -182,33 +203,33 @@ describe('What an agent asks in plain words', () => {
     "if there's no reply",
   ])('checks who is expected to reply in “%s”', (condition) => {
     for (const source of ['', ' from you']) {
-      expect(readPlainAsk(`I will merge it ${condition}${source} by 18:00.`)).toMatchObject({ replyInWords: 'objection', sure: true });
+      expect(readObjection(`I will merge it ${condition}${source} by 18:00.`)).toMatchObject({ objectionOnly: true, sure: true });
     }
     for (const source of ['the vendor', 'Sam', 'the build', 'them', 'your team']) {
-      expect(readPlainAsk(`I will merge it ${condition} from ${source} by 18:00.`)).toBeNull();
-      expect(readPlainAsk(`${condition} from ${source} by 18:00, I will merge it.`)).toBeNull();
+      expect(readObjection(`I will merge it ${condition} from ${source} by 18:00.`)).toBeNull();
+      expect(readObjection(`${condition} from ${source} by 18:00, I will merge it.`)).toBeNull();
     }
   });
 
   it('only treats the person or an unspecified respondent as able to object', () => {
     for (const condition of ['If I hear nothing by 18:00', 'Unless you object', 'If nobody objects', 'If no one objects',
       'Unless somebody objects', 'Unless anyone objects']) {
-      expect(readPlainAsk(`${condition}, I'll merge it.`)).toMatchObject({ replyInWords: 'objection', sure: true });
+      expect(readObjection(`${condition}, I'll merge it.`)).toMatchObject({ objectionOnly: true, sure: true });
     }
-    expect(readPlainAsk('I will escalate the ticket if I hear nothing further from the vendor in 30 minutes.')).toBeNull();
-    expect(readPlainAsk('If I hear nothing further from you, I will merge from staging.')).toMatchObject({ replyInWords: 'objection' });
-    expect(readPlainAsk('If I hear nothing by 18:00 from the vendor, I will escalate.')).toBeNull();
-    expect(readPlainAsk('Unless I hear otherwise from you, I will merge from staging.')).toMatchObject({ replyInWords: 'objection' });
-    expect(readPlainAsk('If you agree, I will merge if I hear nothing from the vendor.')).toMatchObject({ offer: false });
+    expect(readObjection('I will escalate the ticket if I hear nothing further from the vendor in 30 minutes.')).toBeNull();
+    expect(readObjection('If I hear nothing further from you, I will merge from staging.')).toMatchObject({ objectionOnly: true });
+    expect(readObjection('If I hear nothing by 18:00 from the vendor, I will escalate.')).toBeNull();
+    expect(readObjection('Unless I hear otherwise from you, I will merge from staging.')).toMatchObject({ objectionOnly: true });
+    expect(readWithObjection('If you agree, I will merge if I hear nothing from the vendor.')).toMatchObject({ offer: false });
     for (const who of ['the bank', 'Sam', 'the team', 'the program']) {
-      expect(readPlainAsk(`I will merge it unless ${who} objects.`)).toBeNull();
+      expect(readObjection(`I will merge it unless ${who} objects.`)).toBeNull();
     }
   });
 
   it('finds an agent that will act unless the person objects, leaving no default to approve', () => {
     const archiveSentence = 'Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.';
-    const archive = readPlainAsk(`I found 14 log files older than 30 days. ${archiveSentence}`);
-    expect(archive).toMatchObject({ ask: archiveSentence, offer: false, sure: true, replyInWords: 'objection' });
+    const archive = readObjection(`I found 14 log files older than 30 days. ${archiveSentence}`);
+    expect(archive).toMatchObject({ ask: archiveSentence, offer: false, sure: true, objectionOnly: true });
 
     for (const text of [
       "I'll keep three retries at 13:00 unless you say otherwise.",
@@ -240,11 +261,11 @@ describe('What an agent asks in plain words', () => {
       'I will delete the local copies unless you object within 2 hours, otherwise I will keep them.',
       'I will delete the local copies unless you object within 2 hours and I will keep the remote archive.',
     ]) {
-      expect(readPlainAsk(text), text).toMatchObject({ ask: text, offer: false, sure: true, replyInWords: 'objection' });
+      expect(readObjection(text), text).toMatchObject({ ask: text, offer: false, sure: true, objectionOnly: true });
     }
 
     for (const text of ['The deploy fails unless you set the token.', 'It retries by itself unless you turn that off.', "I won't touch it unless you ask."]) {
-      expect(readPlainAsk(text)?.replyInWords).not.toBe('objection');
+      expect(readObjection(text)?.objectionOnly).not.toBe(true);
     }
   });
 });

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { clipLine } from '@dusk/shared/comms-people';
 import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
+import { readWithObjection } from '../collectors/objection.js';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { asksAllOf } from '../collectors/reports.js';
 import {
@@ -924,7 +925,7 @@ function asksOf({ id, role, text }: Message, writtenAt: string): ReadMessage {
     const closing = role === 'assistant' ? parseClosingBlock(read.text, writtenAt) : null;
     // The closing lines decide alone where a message has them. Whether its work is done is another matter.
     return {
-      ...read, closing, plain: closing || role !== 'assistant' ? null : readPlainAsk(besideDrafts(read)), passing: passingIn(closing, text),
+      ...read, closing, plain: closing || role !== 'assistant' ? null : readWithObjection(besideDrafts(read)), passing: passingIn(closing, text),
       // A question that ends the message is for the person, whatever it asks.
       asksBeside: isDone(closing) && besideClosing(besideDrafts(read)).some((part, below) => {
         const ask = readPlainAsk(part, { isDone: true });

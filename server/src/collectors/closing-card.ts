@@ -140,11 +140,15 @@ export const plainLines = (ask: string): ParsedClosingBlock => ({
 });
 
 /** The same for a question in plain words. An offer of more work gets the priority that never alerts. */
-export function readPlainQuestion(threadId: string, text: string, { ask, offer, replyInWords, deadlineText }: Omit<PlainAsk, 'sure'>,
+export function readPlainQuestion(threadId: string, text: string, { ask, offer, objectionOnly, deadlineText }: Omit<PlainAsk, 'sure'>,
   drafts?: readonly DraftBlock[], anchorIso?: string): ClosingAsk {
   const block = plainLines(ask);
-  if (replyInWords) block.items[0].replyInWords = replyInWords;
-  if (replyInWords === 'objection') Object.assign(block.items[0], objectionDeadline(deadlineText ?? text, anchorIso));
+  if (objectionOnly) {
+    block.items[0].replyInWords = 'objection';
+    Object.assign(block.items[0], objectionDeadline(deadlineText ?? text, anchorIso));
+  } else if (/[?？؟][^?？؟]*[\p{L}\p{N}][^?？؟]*[?？؟]/u.test(ask)) {
+    block.items[0].replyInWords = 'questions';
+  }
   const said = readClosingAsk(threadId, text, block, drafts);
   return {
     ...said,

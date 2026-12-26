@@ -993,14 +993,6 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
   const { doneRuleFrom = Infinity } = state.evidence;
   const connectedAt = time(adapter.host.firstAddedAt ?? adapter.host.addedAt);
   const since = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, connectedAt) };
-  const question = openPlainAsk(since);
-  if (question?.plain && !(question.plain.objectionOnly && asks.length)) {
-    const { ask: summary, offer } = question.plain;
-    asks.push(make('plain', question.id, question.finishedAt, {
-      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', runId: question.runId, ...wrote(question),
-      ...(offer ? { offer } : {}),
-    }));
-  }
   // These wait beside whatever the agent stopped for. Which card shows a question that two of them ask, the cards say.
   const inPassing = (mark: MessageMark): AskInput => {
     const { items } = mark.closing!;
@@ -1008,6 +1000,15 @@ function liveAsks(adapter: T3HostAdapter, providers: readonly Provider[], state:
       priority: mark.passing === 'report' ? 'normal' : 'low', ...wrote(mark) });
   };
   const passing = openInPassing(since, (mark) => weigh(inPassing(mark)));
+  const candidate = openPlainAsk(since);
+  const question = candidate?.plain?.objectionOnly && (asks.length || passing.length) ? null : candidate;
+  if (question?.plain) {
+    const { ask: summary, offer } = question.plain;
+    asks.push(make('plain', question.id, question.finishedAt, {
+      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', runId: question.runId, ...wrote(question),
+      ...(offer ? { offer } : {}),
+    }));
+  }
   const waitsBefore = closing && saysNothingNew(closing.closing) && [question, ...passing].some((mark) => mark && mark.at < closing.at);
   return [...asks.filter(({ askId }) => !waitsBefore || askId !== closing.id), ...passing.map(inPassing)];
 }

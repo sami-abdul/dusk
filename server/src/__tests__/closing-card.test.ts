@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { closingCard, readClosingAsk, readPlainQuestion } from '../collectors/closing-card.js';
+import { readObjection, readWithObjection } from '../collectors/objection.js';
 import { readPlainAsk } from '../collectors/plain-ask.js';
 import { isOver, parseClosingBlock } from '../collectors/t3.js';
 import { setPersonTimeZone } from '../person-time.js';
@@ -159,7 +160,7 @@ describe('The card of an agent\'s closing lines', () => {
   ] as const)('keeps the time but offers no agreement for %s', (sentence, minutes, before = '') => {
     setPersonTimeZone('Asia/Karachi');
     const text = (before + ' ' + sentence).trim();
-    const plain = readPlainAsk(text)!;
+    const plain = readObjection(text)!;
     const made = closingCard(readPlainQuestion('thread-1', text, plain, undefined, AT), {
       threadId: 'thread-1', threadTitle: 'Work', threadLink: null, workspace: 'studio', text,
       messageId: 'message-1', createdAt: AT, buriedTurns: 0,
@@ -174,24 +175,37 @@ describe('The card of an agent\'s closing lines', () => {
   });
 
   it.each([
-    ['Two updates: 1. Release plan: I will publish the patch in 30 minutes unless you object. 2. Which region should host the backup?', 30],
-    ['Should I publish the report? Unless you object within 2 hours, I will archive the logs.', 120],
-    ['1. I will publish in 30 minutes unless you object; 2. Which region?', 30],
-    ['What city? I will publish in 30 minutes unless you object. 1. Which region? 2. Which currency?', 30],
+    'Two updates: 1. Release plan: I will publish the patch in 30 minutes unless you object. 2. Which region should host the backup?',
+    'Should I publish the report? Unless you object within 2 hours, I will archive the logs.',
+    '1. I will publish in 30 minutes unless you object; 2. Which region?',
+    'What city? I will publish in 30 minutes unless you object. 1. Which region? 2. Which currency?',
+    'I will 1. test and 2. publish the patch in 30 minutes unless you object. Should I proceed?',
+    'I will review ' + 'each draft page and '.repeat(12) + 'ship in 30 minutes unless you object. Which region?',
+    'I will (1) test and (2) publish the patch in 30 minutes unless you object. Should I proceed?',
+    'Which region? 1. Should I publish the report? 2. I will archive the logs in 30 minutes unless you object.',
+    'I will archive the logs in 30 minutes unless you object. 1. What city? 2. Which currency?',
+    '1. Should I publish the report?\n2. I will archive the logs in 30 minutes unless you object.',
+    'Unless you object within 2 hours, I will archive the logs. Can you reply within 10 minutes?',
+    'Can you reply by 15:10? I will archive the logs in 30 minutes unless you object.',
+    'I will archive the logs in 30 minutes unless you object. Please confirm the billing address.',
+    'I will archive the logs in 30 minutes unless you object. I need two things from you:\n1. The target region\n2. The billing currency',
+  ])('keeps the ordinary question and its clock when the same message mentions an objection: %s', (text) => {
+    const ordinary = readPlainAsk(text);
+    expect(ordinary).toMatchObject({ offer: false });
+    const combined = readWithObjection(text)!;
+    expect(combined).toEqual(ordinary);
+    const made = readPlainQuestion('thread-1', text, combined, undefined, AT);
+    expect(made).toEqual(readPlainQuestion('thread-1', text, ordinary!, undefined, AT));
+    expect(isOver(made, Date.parse(AT) + 86_400_000)).toBe(false);
+  });
+
+  it.each([
     ['I will delete the failed builds in 30 minutes unless you object.', 30],
-    ['I will 1. test and 2. publish the patch in 30 minutes unless you object. Should I proceed?', 30],
-    ['I will review ' + 'each draft page and '.repeat(12) + 'ship in 30 minutes unless you object. Which region?', 30],
-    ['I will (1) test and (2) publish the patch in 30 minutes unless you object. Should I proceed?', 30],
-    ['Which region? 1. Should I publish the report? 2. I will archive the logs in 30 minutes unless you object.', 30],
-    ['I will archive the logs in 30 minutes unless you object. 1. What city? 2. Which currency?', 30],
-    ['1. Should I publish the report?\n2. I will archive the logs in 30 minutes unless you object.', 30],
-    ['Unless you object within 2 hours, I will archive the logs. Can you reply within 10 minutes?', 10],
-    ['Can you reply by 15:10? I will archive the logs in 30 minutes unless you object.', 10],
     ['I will archive the logs at 18:00 unless you object. I will release at 16:00 unless you object.', 60],
     ['Unless you object within 2 days, I will archive the logs. I will publish in 30 minutes unless you object.', 30],
   ] as const)('keeps one answer in the person’s words for %s', (text, minutes) => {
     setPersonTimeZone('Asia/Karachi');
-    const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
+    const { items } = readPlainQuestion('thread-1', text, readWithObjection(text)!, undefined, AT);
     expect(items).toMatchObject([{
       replyInWords: 'objection', hasDefault: false, defaultAction: '', reversible: false,
       deadlineAt: new Date(Date.parse(AT) + minutes * 60_000).toISOString(),
@@ -204,22 +218,8 @@ describe('The card of an agent\'s closing lines', () => {
     setPersonTimeZone('Asia/Karachi');
     const ask = 'Unless you object within 2 hours, I will archive the logs.';
     const text = 'The deadline is 15:15 PKT. ' + ask;
-    const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
+    const { items } = readPlainQuestion('thread-1', text, readWithObjection(text)!, undefined, AT);
     expect(items).toMatchObject([{ ask, replyInWords: 'objection', deadlineAt: '2026-12-21T10:15:00.000Z' }]);
-  });
-
-  it.each([
-    'Please confirm the billing address.',
-    'I need two things from you:\n1. The target region\n2. The billing currency',
-  ])('leaves a request open after the deadline: %s', (request) => {
-    const text = 'I will archive the logs in 30 minutes unless you object. ' + request;
-    const made = closingCard(readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT), {
-      threadId: 'thread-1', threadTitle: 'Work', threadLink: null, workspace: 'studio', text,
-      messageId: 'message-1', createdAt: AT, buriedTurns: 0,
-    });
-    expect(made.body).toBe(text);
-    expect(made.items).toMatchObject([{ replyInWords: 'objection', hasDefault: false, deadlineAt: '2026-12-21T10:30:00.000Z' }]);
-    expect(isOver(made, Date.parse(AT) + 86_400_000)).toBe(false);
   });
 
   it('alerts for an objection today and waits for a later day', () => {
@@ -227,7 +227,7 @@ describe('The card of an agent\'s closing lines', () => {
     const noQuiet = { enabled: false, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' };
     for (const [when, later] of [['2 hours', false], ['3 days', true]] as const) {
       const text = `Unless you object within ${when}, I will archive the old reports.`;
-      const made = closingCard(readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT), {
+      const made = closingCard(readPlainQuestion('thread-1', text, readWithObjection(text)!, undefined, AT), {
         threadId: 'thread-1', threadTitle: 'Work', threadLink: null, workspace: 'studio', text,
         messageId: 'message-1', createdAt: AT, buriedTurns: 0,
       });
@@ -240,17 +240,16 @@ describe('The card of an agent\'s closing lines', () => {
 
   it.each([
     'Which region? Which currency?',
-    'Which region? 1. Should I publish the report? 2. Should I archive the logs?',
     'Before I finish the backup job, I need two answers: 1. Should backups run at 02:00 or 04:00? 2. How many daily copies should I keep, 7 or 14?',
     'I need two answers: Should the export include archived rows? Which currency should the totals use?',
   ])('keeps the questions in one title with one written answer: %s', (text) => {
-    const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
+    const { items } = readPlainQuestion('thread-1', text, readWithObjection(text)!, undefined, AT);
     expect(items).toMatchObject([{ ask: text, replyInWords: 'questions', hasDefault: false, deadlineAt: null }]);
   });
 
   it('never sends a numbered approval after skipping a status line', () => {
     const text = '1. Backup complete.\n2. Should I delete the archive?\n3. Should I run the checks?';
-    const { items } = readPlainQuestion('thread-1', text, readPlainAsk(text)!, undefined, AT);
+    const { items } = readPlainQuestion('thread-1', text, readWithObjection(text)!, undefined, AT);
     expect(items).toMatchObject([{ ask: 'Should I delete the archive? Should I run the checks?', replyInWords: 'questions' }]);
   });
 });

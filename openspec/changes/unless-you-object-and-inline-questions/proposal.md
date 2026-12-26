@@ -4,7 +4,7 @@ An agent may go ahead unless the person objects. The person needs to know when t
 
 ## What Changes
 
-- Show an objection as one ask with the earliest deadline. Count relative times from the end of the message.
+- Keep the ordinary question first. When the message has no question and the thread has no open ask, show an invitation to object with the earliest deadline. Count relative times from the end of the message.
 - Keep questions together in the title, including a first question that starts with “I need two answers”.
 - Let the person reply in their own words, choose Not now or close the card. A plan reading keeps its usual choices and checks.
 

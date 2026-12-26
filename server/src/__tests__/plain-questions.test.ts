@@ -148,6 +148,20 @@ describe('A question an agent asks in plain words', () => {
     objection,
   ];
 
+  it.each([
+    [['Which database should I use?', 'I will archive the logs unless you object, but which region do you prefer for the backup?'], 1],
+    [[question, 'Is the build green? Unless you object, I will archive the logs.', 'The build is green.'], 0],
+  ] as const)('keeps the original question and certainty across %j', (messages, winner) => {
+    const { list, row, read, store } = byHand();
+    const first = ran('backup', 'Backup', { says: [messages[0]] });
+    list(first[0]);
+    read(first);
+    const next = ran('backup', 'Backup', { says: [...messages] });
+    row(next[0]);
+    read(next);
+    expect(store.listCards('open')).toMatchObject([{ summary: messages[winner], askMessageId: 'backup-1-' + (winner + 1) }]);
+  });
+
   it.each(updates)('keeps the backup question open after “%s”', (update) => {
     const { list, row, read, asks, store } = byHand();
     const first = ran('backup', 'Backup', { says: [question] });
@@ -195,21 +209,16 @@ describe('A question an agent asks in plain words', () => {
     expect(store.listCards('open')).toMatchObject([{ summary: question }]);
   });
 
-  it('never sends a numbered approval for a mixed message from a linked machine', async () => {
+  it('keeps the same publication question on a linked machine', async () => {
     const t3 = await anotherMachine();
     const text = 'Which region? 1. Should I publish the report? 2. I will archive the logs in 30 minutes unless you object.';
     t3.hold(...stopped('mixed', 'Publication', text));
     const d = await dusk(t3);
     await open(d, 'mixed');
     const mixed = await byThread(d, 'Publication');
-    expect(mixed.items).toMatchObject([{ ask: text, replyInWords: 'objection', hasDefault: false }]);
-    const result = await d.call('POST', `/cards/${encodeURIComponent(mixed.id)}/decide`, {
-      decisions: [{ index: 0, choice: 'approve', confirmed: true }], expectedAskMessageId: mixed.askMessageId,
-    });
-    expect(result.status).toBe(400);
-    expect(t3.state.answers).toEqual([]);
-    expect(await d.answer('mixed', 'Hold both actions.')).toEqual([200, undefined]);
-    expect(t3.state.answers).toEqual(['mixed: Hold both actions.']);
+    expect(mixed.items).toMatchObject([{ ask: '1. Should I publish the report?', hasDefault: false }]);
+    expect(mixed.items[0].replyInWords).toBeUndefined();
+    expect(mixed.body).toBe(text);
   });
 
   it('shows an unless-you-object ask with no approval, a deadline from finish time and one alert', async () => {

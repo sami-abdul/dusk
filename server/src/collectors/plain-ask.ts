@@ -17,10 +17,8 @@ export interface PlainAsk {
    * agent went on after in the same run.
    */
   sure: boolean;
-  replyInWords?: 'objection' | 'questions';
-  /** An invitation to object alone never displaces a question that still waits. */
-  objectionOnly?: boolean;
-  /** The clock uses the message before the title is shortened. */
+  /** Only an invitation to object has a separate clock and cannot replace an open question. */
+  objectionOnly?: true;
   deadlineText?: string;
 }
 
@@ -66,7 +64,7 @@ function own(line: string): string {
 }
 
 /** The headings, paragraphs and list items of a message, without its code, quotes and tables. */
-function partsOf(text: string): Part[] {
+export function partsOf(text: string): Part[] {
   const parts: Part[] = [];
   let fence: string | null = null;
   let apart = true;
@@ -114,7 +112,7 @@ const END = new RegExp(`[.!?؟…।]+${BEHIND}(?=\\s|$)|[。！？]+[”’」�
 /** The marks of a question. A Japanese sentence may ask with its last syllable and end with a full stop. */
 const QUESTION = new RegExp(`(?:[?？؟][.!?]*|(?:です|ます|ません|でしょう)か。)[」』）]*${BEHIND}[.]?$`);
 
-function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
+export function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
   const sentences: Sentence[] = [];
   let from = 0;
   const push = (to: number) => {
@@ -397,23 +395,8 @@ const OPEN = any(
 /** What an agent did not check speaks of the checks, not of the work. */
 const NOT_CHECKED = /\b(?:haven't|have not|didn't|did not|couldn't|could not) (?:\w+ )?(?:tested|test|opened|open|checked|check|verified|verify|seen|see|tried|try|touched|touch|clicked)\b/g;
 
-// "If I hear nothing" can address the person. "If I hear nothing from the vendor" cannot.
-const SILENCE = String.raw`\b(?:unless (?:i|we) hear (?:otherwise|back|from you)|if (?:`
-  + String.raw`(?:i|we) (?:hear nothing|(?:don't|do not) hear (?:otherwise|back|from you))|`
-  + String.raw`(?:(?:i|we) (?:get|receive) |there(?: is|'s) )?no (?:answer|reply)))\b`;
-const OTHER_SOURCE = String.raw`[^,;.!?]*?\bfrom (?!you\b)`;
-const WAITS_ON_OTHER = new RegExp(SILENCE + OTHER_SOURCE);
-
-/** The person stops the agent from acting by itself: "unless you object", "unless I hear otherwise", "if nobody objects". */
-const OBJECTION_CLAUSE =
-  "(?:\\bunless (?:you(?:'d| would| do)? (?:object\\b|stop (?:me|us)\\b|tell (?:me|us) (?:not to|otherwise)\\b|say (?:not to|otherwise|no)\\b|prefer otherwise\\b|want (?:otherwise|(?:me|us) to (?:stop|hold|wait))\\b|veto\\b|have (?:an? |any )?objections?\\b|mind\\b|disagree\\b)|(?:someone|somebody|anyone|anybody) (?:objects?|stops? (?:me|us)|vetoes?)\\b|there (?:is an? |are (?:any )?)?objections?\\b)" +
-  "|\\bif (?:(?:nobody|no one) (?:objects?|stops? (?:me|us)|vetoes?|minds?)\\b|you (?:don't|do not) (?:object|stop (?:me|us)|tell (?:me|us) not to|say otherwise|veto|mind)\\b|there (?:is no|are no) objections?\\b))";
-/** Positive future commitment by the agent ("I will ...", "I'll ...", "We are going to ..."), never "I won't" / "I will not". */
-const WILL_ACT = /\b(?:i|we)(?:'ll| will|(?:'m| am|'re| are) going to| plan to| intend to) (?!not\b)/;
-const HAS_OBJECTION = new RegExp(`${OBJECTION_CLAUSE}|${SILENCE}(?!${OTHER_SOURCE})`, 'i');
-
 /** Words as a person reads them in one line, without the marks of Markdown. */
-function plain(raw: string): string {
+export function plain(raw: string): string {
   const text = raw.slice(0, 2 * LONGEST_SENTENCE).replace(/!?\[([^\][]*)\]\([^()]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '')
     .replace(/(^|[\s("'])[*_](?=\S)|(?<=\S)[*_](?=$|[\s)"'.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
   return text.length <= LONGEST_TITLE ? text : text.slice(0, LONGEST_TITLE).replace(/\s+\S*$/, '') + ' …';
@@ -449,8 +432,7 @@ function actOf({ words, question }: Sentence, next: string, heading: boolean, be
   if (WAITS.test(asked) || (request && /^if (?:you|that|this)\b/.test(words))) return 'waits';
   // "I can add them if you like. I'd need the prices for that."
   if (WOULD_NEED.test(words)) return before === 'offers' ? 'offers' : 'leave';
-  // A separate condition can still ask for the person's agreement.
-  return !request && THEN.test(words.replace(WAITS_ON_OTHER, '')) ? 'leave' : null;
+  return !request && THEN.test(words) ? 'leave' : null;
 }
 
 /** `isDone`: the agent says that its work is done. A look at that is what it is there for, so the wish for one asks for nothing. */
@@ -512,22 +494,9 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
   const inOneLine = (said: readonly string[]) => plain(said.map(plain).filter(Boolean)
     .map((words, i, all) => (i === all.length - 1 || /[.,;:!?…。！？]$/.test(words) ? words : `${words},`)).join(' '));
 
-  // Keep the questions beside the objection. A single yes cannot answer this message.
-  const objection = (s: Sentence) => HAS_OBJECTION.test(s.words) && WILL_ACT.test(s.words)
-    && !isReported(s.part) && !REPORTED.test(s.words);
-  if (sentences.some(objection)) {
-    const asking = sentences.filter((s) => objection(s) || s.act !== null || (s.question && !isReported(s.part)));
-    return {
-      ask: inOneLine(asking.map((s) => s.raw)), offer: false, sure: true, replyInWords: 'objection',
-      objectionOnly: !sentences.some((s) => !objection(s) && rank(s) > 0),
-      deadlineText: parts.filter((_, i) => !isReported(i)).map((part) => part.seen).join('\n'),
-    };
-  }
-
-  let multiple = false;
   const title = (sentence: Sentence): string => {
     // Questions that stand together, or in one list, are asked together.
-    const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave' || other.act === 'needs'));
+    const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave'));
     const inItem = (other: Sentence) => parts[other.part].kind === 'item';
     let from = sentences.indexOf(sentence);
     let said = [sentence];
@@ -537,13 +506,13 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
       const all = sentences[sentences.indexOf(list[0]) - 1]?.act === 'needs';
       said = list.filter((other, i) => (all ? other.part !== list[i - 1]?.part : isQuestion(other)));
     } else if (sentence.question) {
-      const adjacent = (other: Sentence | undefined) => other?.part === sentence.part && other.question &&
-        (isQuestion(other) || (!COURTESY.test(other.words) && !REPORTED.test(other.words)));
-      let to = from;
-      while (adjacent(sentences[from - 1])) said.unshift(sentences[--from]);
-      while (adjacent(sentences[to + 1])) said.push(sentences[++to]);
+      // A lead-in such as “I need two answers” can share the first question's sentence.
+      while (sentences[from - 1]?.part === sentence.part) {
+        const before = sentences[from - 1];
+        if (!isQuestion(before) && !(before.question && before.act === 'needs')) break;
+        said.unshift(sentences[--from]);
+      }
     }
-    if (said.filter((s) => s.question).length > 1) multiple = true;
     const ask = inOneLine(said.map(({ raw }) => raw));
     // "I need two things from you:" says little without them.
     if (leadsList(sentence) && (sentence.act === 'needs' || /[:：]$/.test(ask))) {
@@ -573,13 +542,9 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
       .find(({ act, part }) => (act === null || act === 'offers') && !(leadsList(sentence) && blocks[part] === blocks[sentence.part]));
     return TO_PERSON.test(sentence.words) ? !next || !BY_ITSELF.test(next.words) : !next && !TO_ITSELF.test(sentence.words);
   };
-  const result = (sentence: Sentence, offer: boolean): PlainAsk => {
-    const ask = title(sentence);
-    return { ask, offer, sure: !offer && isSure(sentence), ...(multiple && { replyInWords: 'questions' }) };
-  };
-  if (best) return result(best, false);
+  if (best) return { ask: title(best), offer: false, sure: isSure(best) };
 
   const offer = sentences.findLast(({ act, question, words, part }) => part >= nearEnd
     && (act === 'leave' ? question || GO.test(words) || /\byou\b/.test(words) : act === 'offers' && question && part >= end));
-  return offer ? result(offer, true) : null;
+  return offer ? { ask: title(offer), offer: true, sure: false } : null;
 }

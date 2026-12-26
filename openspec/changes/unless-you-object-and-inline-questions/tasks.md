@@ -9,4 +9,4 @@
 
 ## 3. Verification
 - [x] 3.1 Cover timed alerts, reply choices and the ordinary closing rules with regression tests
-- [x] 3.2 Check the existing plain message fixtures
+- [x] 3.2 Compare the ordinary reading with the fallback on the ending fixtures and sequences of messages

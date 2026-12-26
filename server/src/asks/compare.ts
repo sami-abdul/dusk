@@ -18,7 +18,7 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import type { InboxCard, Needed, NeedsOperatorItem } from '@dusk/shared/types';
 import { readClosingAsk, readPlainQuestion } from '../collectors/closing-card.js';
-import { readPlainAsk } from '../collectors/plain-ask.js';
+import { readWithObjection } from '../collectors/objection.js';
 import { collectFromT3, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { runStructuredLlm } from '../services/automation-llm.js';
@@ -58,7 +58,7 @@ const { values: given } = parseArgs({
 function byRules(text: string, at: string | null): NeedsOperatorItem[] {
   const block = parseClosingBlock(text, at ?? undefined);
   if (block?.state === 'NEEDS YOU' || block?.state === 'FAILED') return readClosingAsk('t', text, block).items;
-  const plain = readPlainAsk(text);
+  const plain = readWithObjection(text);
   return plain ? readPlainQuestion('t', text, plain, undefined, at ?? undefined).items : [];
 }
 
