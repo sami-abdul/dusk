@@ -60,6 +60,11 @@ With one question in view a press on an answer SHALL send it, and its button SHA
 ### Requirement: A Second Press Where It Cannot Be Taken Back
 An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Two things SHALL count: what a plan says that an answer sets off, and what the rules know by the words of the question, of its default and of the answer. No plan SHALL take away a press that the rules ask for. For the rules a merge can be taken back, unless the question, what it is about or its default names anything live, such as production, a release, a deploy or customers. They SHALL also know what a question asks for behind "Shall I" and "OK to". Whatever the rules know of the question, three answers that were read SHALL go out with one press unless the plan says that they set something off: the report that a text was sent, a bare "Done", and a bare "No" where the question holds nothing back. For "Done" the rules SHALL judge what the agent does after the step of the person. The strip SHALL say why it asks, and so SHALL the row that sends while the list of questions is folded.
 
+#### Scenario: A later step in a default deletes files
+- **WHEN** the default says "Archive the logs and, after verification, delete them" and the person presses "Approve default"
+- **THEN** the rules SHALL ask once more, wherever the word appears in the default
+- **AND** the same rule SHALL cover delete, remove, erase, wipe, purge, drop, destroy, discard, revoke, overwrite, publish, deploy, charge and refund as whole words, including their forms ending in s, d, ed or ing
+
 #### Scenario: Texts go live
 - **WHEN** the person presses "Accept all" for texts that customers will see
 - **THEN** a strip says that this reaches people outside, with the words of the agent and "accept all", and nothing went out yet

@@ -82,6 +82,26 @@ it.each([
   if (/merge/i.test(ask)) expect(wordsAskOnceMore({ ask, context: 'Customers have it live a minute later.', defaultAction, hasDefault: defaultAction !== '' })).toBe(true);
 });
 
+it.each([
+  'archive the logs and, after verification, delete them',
+  ...[
+    'delete deletes deleted deleting', 'remove removes removed removing', 'erase erases erased erasing',
+    'wipe wipes wiped wiping', 'purge purges purged purging', 'drop drops dropped dropping',
+    'destroy destroys destroyed destroying', 'discard discards discarded discarding', 'revoke revokes revoked revoking',
+    'overwrite overwrites overwriting', 'publish publishes published publishing', 'deploy deploys deployed deploying',
+    'charge charges charged charging', 'refund refunds refunded refunding',
+  ].flatMap((forms) => forms.split(' ').map((word) => `Check the copy. After verification, ${word} it.`)),
+])('asks again for an action anywhere in the default: %s', (defaultAction) => {
+  expect(wordsAskOnceMore({ ask: 'Which steps?', defaultAction, hasDefault: true })).toBe(true);
+});
+
+it('checks whole words in the default only', () => {
+  const ask = 'Which steps?';
+  expect(wordsAskOnceMore({ ask, defaultAction: 'Check the backdrop and the charger.', hasDefault: true })).toBe(false);
+  expect(wordsAskOnceMore({ ask, defaultAction: 'Check the copy, then DELETE it.', hasDefault: true })).toBe(true);
+  expect(wordsAskOnceMore({ ask, defaultAction: 'Delete it', hasDefault: false })).toBe(false);
+});
+
 it.each(['1. blue', 'On “Which colour?”: blue'])('keeps the day and the note on a single question: %s', (note) => {
   const card = { kind: 'decision', items: [item('Which colour?')], metadata: {} } as unknown as InboxCard;
   const until = dayIn(1);
