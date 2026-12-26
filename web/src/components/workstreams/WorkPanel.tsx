@@ -393,6 +393,7 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, needed: asked
       title={title}
       parts={parts}
       counts={{ needs, done: row.finished.length, pulls }}
+      pullsLabel={detail?.modules.length ? 'Modules' : !pulls && (row.counts.tasks || row.progress?.all) ? 'Tasks' : undefined}
       shown={shown}
       onPart={onPart}
       fills={shown === 'needs' && cards.length > 0}

@@ -8,6 +8,7 @@ export const SILENT: WhyNot = { reason: 'no_answer', note: 'Studio Max did not a
 
 /** A plan that the person picked to sort their work. It answers when a test has it answer. */
 export class Plan implements Sorter {
+  readonly buildQuestions: string[] = [];
   readonly questions: { ids: Ids; signal: AbortSignal; answer: (say: (ids: Ids) => unknown) => void; fail: (why: WhyNot) => void }[] = [];
   /** The one that is picked, why no plan may sort, and why this one gets no question. */
   id = 'studio';
@@ -27,6 +28,12 @@ export class Plan implements Sorter {
     if (why) return { ok: false, ...why };
     if (signal!.aborted || !isCurrent()) return { ok: false, ...SILENT };
     onAsk(NAMES[this.id]);
+    if (text.startsWith('Match each pull request')) {
+      this.buildQuestions.push(text);
+      const { builds } = JSON.parse(text.split('\n').at(-1)!);
+      const matches = builds.map(([build]: string[]) => ({ build, target: '' }));
+      return { ok: true, data: validator.parse({ matches }), plan: NAMES[this.id] };
+    }
     const ids = new Ids(dataOf(text));
     return new Promise((resolve) => {
       this.questions.push({ ids, signal: signal!, answer: (say) => resolve({ ok: true, data: validator.parse(say(ids)), plan: NAMES[this.id] }), fail: (why) => resolve({ ok: false, ...why }) });

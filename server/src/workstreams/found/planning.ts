@@ -37,7 +37,7 @@ export interface Sorter {
    * The one way to ask it. `onAsk` hears the plan's name as soon as a question goes out. `isCurrent` says right before
    * each time whether the question may still go out as it was made.
    */
-  asking: (on: { onAsk: (plan: string) => void; isCurrent: () => boolean }) => Ask;
+  asking: (on: { retry?: boolean; onAsk: (plan: string) => void; isCurrent: () => boolean }) => Ask;
 }
 
 export interface PlanningDependencies {

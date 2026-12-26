@@ -1,7 +1,7 @@
 import { BRAND, WORK_NAME_MAX } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
 import { memo, useRef, type ReactNode, type RefObject } from 'react';
-import { ChevronRight, Ellipsis, GitPullRequest, Pin } from 'lucide-react';
+import { ChevronRight, Ellipsis, GitPullRequest, ListChecks, Pin } from 'lucide-react';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import type { CardOutboxBadge } from '@/components/composer/useOutbox';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
@@ -133,7 +133,8 @@ export const WorkRow = memo(function WorkRow({
   const [moved, movedWord] = done ? [done.at, 'Done'] : [row.movedAt, 'Last moved'];
   const { waitsOn } = row;
   const pullCount = row.counts.pullRequests;
-  const inPanel = pullCount > 0 ? `Show ${counted(pullCount, 'pull request')}` : openIn(row.stages) > 0 ? 'Show what is at work' : 'Show what was merged';
+  const tasksOnly = !pullLines(row) && (row.counts.tasks > 0 || !!row.progress?.all);
+  const inPanel = tasksOnly ? 'Show tasks and modules' : pullCount > 0 ? `Show ${counted(pullCount, 'pull request')}` : openIn(row.stages) > 0 ? 'Show what is at work' : 'Show what was merged';
   /** A press beside the name puts the focus on it too, so that the next key means this row. */
   const press = () => {
     ref.current?.querySelector<HTMLElement>('.work-name')?.focus({ preventScroll: true });
@@ -206,19 +207,19 @@ export const WorkRow = memo(function WorkRow({
         </div>
         <NeedCell need={need} onPress={() => onNeed(one)} />
         <span className="work-pulls">
-          {pullLines(row) > 0 && (
+          {(tasksOnly || pullLines(row) > 0) && (
             <button
               type="button"
               data-work-pulls={pullCount}
               aria-pressed={pulls}
-              aria-label={`${pullCount > 0 ? counted(pullCount, 'pull request') : 'Pull requests'} of ${row.name}`}
+              aria-label={`${tasksOnly ? 'Tasks and modules' : pullCount > 0 ? counted(pullCount, 'pull request') : 'Pull requests'} of ${row.name}`}
               title={inPanel}
               onClick={(event) => {
                 event.stopPropagation();
                 onPulls(row.id);
               }}
             >
-              <GitPullRequest className="size-3.5" strokeWidth={1.9} aria-hidden />
+              {tasksOnly ? <ListChecks className="size-4" aria-hidden /> : <GitPullRequest className="size-3.5" strokeWidth={1.9} aria-hidden />}
               {pullCount > 0 && pullCount}
             </button>
           )}

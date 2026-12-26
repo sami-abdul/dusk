@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clients, Talks, waitsOn } from '../../__tests__/made-up-talk.js';
-import { NOW, reviews, row } from '../../__tests__/made-up-work.js';
+import { at, clients, Talks, waitsOn } from '../../__tests__/made-up-talk.js';
+import { asked, known, pullSource, NOW, reviews, row } from '../../__tests__/made-up-work.js';
 
 let talks: Talks;
 beforeEach(async () => {
@@ -24,7 +24,21 @@ describe('a reminder', () => {
     talks.chat('#shop', [['You', 'Hello all', 70]], { id: 'channel' });
     const draft = write(PULL, 'Theo');
     expect(draft).toMatchObject({ channel: 'Slack', contact: 'Theo Nakamura', direction: 'outbound_draft', state: 'pending_review', threadId: null, groupId: talks.group('Acme') });
-    expect(draft.fullText).toBe(`Hi Theo, could you review “Return policy page” (#214)? It has waited since today.\n${URL}`);
+    expect(draft.fullText).toBe(`Hi Theo, could you review “Return policy page” (#214)?\n${URL}`);
+  });
+
+  it('dates the draft from the review request and never offers a reminder to a team', async () => {
+    talks.stop();
+    const since = at(-1440);
+    talks = await Talks.start(clients(), {
+      pulls: pullSource([known('acme/shop', 214, 'Return policy page', { asked: [
+        asked('Theo Nakamura', since), { name: 'Core', login: null, kind: 'team', since },
+      ] })]),
+    });
+    const id = talks.workstream('Returns');
+    expect(talks.found.detail(id).waits).toMatchObject([{ on: 'Theo', since }, { on: 'the Core team', since }]);
+    expect(write(PULL, 'Theo').fullText).toContain('It has waited since Wednesday 23 December.');
+    expect(() => write(PULL, 'the Core team')).toThrow();
   });
 
   it('has a subject when it is a mail, and says what is late', async () => {

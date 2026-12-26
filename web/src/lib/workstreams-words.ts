@@ -130,13 +130,15 @@ export function pullWords(pull: FoundPullRequest, waits: readonly WorkstreamWait
 /** How something stands that waits, under its title. Its tool only says when it last moved. */
 export function waitLineWords({ on, kind, since }: WorkstreamWait, nowMs: number): string {
   if (kind === 'late' || kind === 'due') return `${kind === 'late' ? 'Was due' : 'Due'} ${whenWords(since, nowMs)}`.trim();
+  if (kind === 'review') return `Waiting on ${on === 'you' ? 'your review' : `${on}'s review`}${since ? ` ${sinceWords(since, nowMs)}` : ''}`;
   const whose = on === 'you' ? 'you' : on;
-  return `Waiting on ${kind === 'review' ? (on === 'you' ? 'your review' : `${on}'s review`) : whose}${since ? `, last moved ${whenWords(since, nowMs)}` : ''}`;
+  return `Waiting on ${whose}${since ? `, last moved ${whenWords(since, nowMs)}` : ''}`;
 }
 /** The same in few words beside its title, for what waits on the person. `held` is since when it does, where that is known. */
 export function briefWaitWords(wait: WorkstreamWait, nowMs: number, held: string | null = null): string {
   if (wait.kind === 'late' || wait.kind === 'due') return waitLineWords(wait, nowMs);
-  return `Your ${wait.kind === 'review' ? 'review' : 'answer'}${held ? ` ${sinceWords(held, nowMs)}` : wait.since ? `, moved ${whenWords(wait.since, nowMs)}` : ''}`;
+  if (wait.kind === 'review') return `Your review${held || wait.since ? ` ${sinceWords(held ?? wait.since, nowMs)}` : ''}`;
+  return `Your answer${held ? ` ${sinceWords(held, nowMs)}` : wait.since ? `, moved ${whenWords(wait.since, nowMs)}` : ''}`;
 }
 
 /** What moving a place does to the others that hold it, said before the press. */
@@ -159,7 +161,7 @@ export const waitLead = ({ on, kind }: Pick<WorkstreamWait, 'on' | 'kind'>): str
 export function waitWords({ on, kind, text, ref, since }: WorkstreamWait, nowMs: number): { title: string; meta: string; late: boolean } {
   const title = `${waitLead({ on, kind })}${plainWords(text)}`;
   const day = kind === 'late' ? 'was due ' : 'due ';
-  const when = !since ? '' : kind === 'late' || kind === 'due' ? `${day}${whenWords(since, nowMs)}` : `last moved ${whenWords(since, nowMs)}`;
+  const when = !since ? '' : kind === 'late' || kind === 'due' ? `${day}${whenWords(since, nowMs)}` : kind === 'review' ? sinceWords(since, nowMs) : `last moved ${whenWords(since, nowMs)}`;
   return { title, meta: capital([ref, when].filter(Boolean).join(' · ')), late: kind === 'late' };
 }
 

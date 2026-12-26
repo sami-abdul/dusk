@@ -286,6 +286,12 @@ const FOLDERS = [
 const PHONE = new RegExp(`\\+?${NUMBER_RE.source}`, 'gu');
 /** What nobody can see, or what turns the direction of a text. */
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\u2028\u2029]+/gu;
+/** A title for a question about a build, without addresses or task keys. */
+export function sortTitle(text: string) {
+  const clean = [ADDRESS, LOGIN, ...FOLDERS, PHONE, UNSEEN].reduce((s, re) => s.replace(re, ' '), sendable(text.normalize('NFC')));
+  return clean.replace(/[\p{L}\p{N}._-]+\//gu, ' ').replace(/\b[A-Z][A-Z0-9]+-\d+\b/giu, ' ').replace(/\s+/gu, ' ').trim().slice(0, TITLE_CHARS);
+}
+
 /** What is left of a title that had only a number in it. */
 const NO_WORDS = /^[^\p{L}]*$/u;
 /** An agent's thread that only runs a command or reads somebody's work says little of what the work is about. */

@@ -15,6 +15,7 @@ export interface PlanAsking {
   sorter: () => SortingPlan;
   planner: Pick<MaintenancePlanner, 'candidates'>;
   /** Hears the name of the plan as soon as the question goes out to it. */
+  retry?: boolean;
   onAsk?: (plan: string) => void;
   /** Whether the question may still go out as it was made. It is asked right before each send too. */
   isCurrent?: () => boolean;
@@ -62,7 +63,7 @@ const unanswered = (error: string, name: string | null): WhyNot => ({ reason: 'n
  * Puts questions to the plan that the person let sort their work, one at a time. Each goes out once, and once more only
  * when the answer could not be read.
  */
-export function askPickedPlan({ config, sorter, planner, onAsk, isCurrent = () => true, run = runStructuredLlm }: PlanAsking): Ask {
+export function askPickedPlan({ config, sorter, planner, onAsk, retry = true, isCurrent = () => true, run = runStructuredLlm }: PlanAsking): Ask {
   const ask: Ask = async (question, schema, validator, signal) => {
     for (let pick = 1; ; pick++) {
       const now = sorter();
@@ -76,7 +77,7 @@ export function askPickedPlan({ config, sorter, planner, onAsk, isCurrent = () =
       const send = () => run(config, { provider, model, effort }, question, schema, validator, signal, () => (mayGo() ? null : INTERRUPTED));
       if (mayGo()) onAsk?.(its.name ?? UNNAMED);
       let said = await send();
-      if (!said.ok && said.error === UNREADABLE) said = await send();
+      if (retry && !said.ok && said.error === UNREADABLE) said = await send();
       if (said.ok) return { ok: true, data: said.data, plan: its.name ?? UNNAMED };
       // Nothing went out when the person changed the plan in the last moment. Then the new one is asked, or none.
       if (!said.refused || isSame() || pick === PICKS) return { ok: false, ...unanswered(said.error, its.name) };

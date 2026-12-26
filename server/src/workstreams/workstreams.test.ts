@@ -231,7 +231,7 @@ describe('review summaries', () => {
       reviewDecision: 'REVIEW_REQUIRED', statusCheckRollup: [{ conclusion: 'FAILURE' }],
     })).toEqual([
       { kind: 'review_by_you', label: 'PR open · Review by you' },
-      { kind: 'blocked_on_reviewer', label: 'PR open · Code review blocked on Chen, design' },
+      { kind: 'blocked_on_reviewer', label: 'PR open · Code review blocked on Chen, the design team' },
       { kind: 'checks_failing', label: 'PR open · Checks failing' },
     ]);
   });
@@ -241,7 +241,7 @@ describe('review summaries', () => {
       viewerLogin: 'current', reviewRequests: [{ login: 'CURRENT' }, { teamName: 'Design', slug: 'casey' }],
     })).toEqual([
       { kind: 'review_by_you', label: 'PR open · Review by you' },
-      { kind: 'blocked_on_reviewer', label: 'PR open · Code review blocked on Design' },
+      { kind: 'blocked_on_reviewer', label: 'PR open · Code review blocked on the Design team' },
     ]);
   });
 
@@ -673,7 +673,7 @@ describe('a connected GitHub account', () => {
     // Their row is the one whose issue the first pull request names.
     expect(listed(rows)).toEqual([['Alerts', [2, 3]]]);
     expect(rows[0].unmatchedPrs.map(({ pills }) => pills.map(({ label }) => label))).toEqual([
-      ['PR open · Review by you', 'PR open · Code review blocked on Design'], ['PR open · Changes requested'],
+      ['PR open · Review by you', 'PR open · Code review blocked on the Design team'], ['PR open · Changes requested'],
     ]);
   });
 

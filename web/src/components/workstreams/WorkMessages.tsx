@@ -120,7 +120,7 @@ export function Conversation({ log, heading, label }: { log: Log; heading: Headi
       <ul>{(all ? said : said.slice(-3)).map((message) => <Message key={message.id} log={log} message={message} />)}</ul>
       {matter.waits.map((wait) => (
         <div key={`${wait.about}:${wait.on}`} className="flex flex-wrap items-center justify-between gap-1 text-[var(--ink-secondary)]">
-          <span>{label && matter.waits.length > 1 && wait.ref && `${wait.ref} · `}{waitsOnWords(wait, log.nowMs)}</span>
+          {label && <span>{matter.waits.length > 1 && wait.ref && `${wait.ref} · `}{waitsOnWords(wait, log.nowMs)}</span>}
           <RemindButton workstream={log.workstream} wait={wait} onOpen={log.onOpen} />
         </div>
       ))}

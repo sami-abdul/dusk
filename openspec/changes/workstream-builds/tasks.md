@@ -44,3 +44,11 @@
 
 - [ ] 8.1 Each part on real work, with numbers and shapes only
 - [ ] 8.2 Two linked T3 servers, and a phone
+
+## 9. Modules on the page
+
+- [x] 9.1 Show modules and open tasks even without builds. Fold completed work and skip a redundant heading.
+- [x] 9.2 Ask the sorting plan about unlinked pulls within one visible group at a time. Limit and remember questions. Keep suggestions out of progress, holds and messages.
+- [x] 9.3 Give the name room before the people waiting on a row.
+- [x] 9.4 Use the date of the review request throughout, and offer reminders only for individuals.
+- [x] 9.5 Check both themes and screen sizes, and compare list timings.

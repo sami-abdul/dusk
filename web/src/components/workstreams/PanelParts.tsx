@@ -19,6 +19,7 @@ export interface PanelPartsProps {
   title?: ReactNode;
   /** Those that have something in them. A single one needs no switch. */
   parts: readonly PanelPart[];
+  pullsLabel?: string;
   counts: Partial<Record<PanelPart, number>>;
   shown: PanelPart;
   onPart: (part: PanelPart) => void;
@@ -48,7 +49,7 @@ export const NoneLeft = ({ rows = false }: { rows?: boolean }) => (
 );
 
 /** The panel in parts: its title, the switch between them, and the one that shows, which scrolls by itself. */
-export function PanelParts({ of, title, parts, counts, shown, onPart, fills = false, children, foot, onEnter }: PanelPartsProps) {
+export function PanelParts({ of, title, parts, counts, pullsLabel, shown, onPart, fills = false, children, foot, onEnter }: PanelPartsProps) {
   const size = useTabSize();
   const at = parts.indexOf(shown);
   const several = parts.length > 1;
@@ -59,7 +60,7 @@ export function PanelParts({ of, title, parts, counts, shown, onPart, fills = fa
         <div className="shrink-0 overflow-x-auto border-b border-[var(--hairline)] px-3 pt-2 pb-2 [scrollbar-width:none] max-md:px-2.5 max-md:pt-1 max-md:pb-1">
           <Tabs size={size} aria-label={`What to see of ${of.name}`} idPrefix={PREFIX} selectedIndex={at} onSelect={(index) => onPart(parts[index] ?? shown)}>
             {parts.map((part, index) => (
-              <TabsItem key={part} index={index} {...(counts[part] ? tabLabel(WORDS[part], counts[part], part === 'done') : { label: WORDS[part] })} data-work-part-tab={part} />
+              <TabsItem key={part} index={index} {...(part === 'pulls' && pullsLabel ? { label: pullsLabel } : counts[part] ? tabLabel(WORDS[part], counts[part], part === 'done') : { label: WORDS[part] })} data-work-part-tab={part} />
             ))}
           </Tabs>
         </div>

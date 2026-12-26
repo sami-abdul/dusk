@@ -303,10 +303,10 @@ describe('the panel', () => {
     expect([tabsIn(html), shownIn(html)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
     expect(text(html)).toContain('|Needs you 4|');
     expect(text(html)).toContain('|Pull requests 6|');
-    expect(text(html)).toContain('|Which day should it go live?|since 11:00|Delete the old photos?|since 11:00|Return policy page|NW-131|Was due on Tuesday|Checkout in one step|#214|Your review, moved 2 hours ago|');
+    expect(text(html)).toContain('|Which day should it go live?|since 11:00|Delete the old photos?|since 11:00|Return policy page|NW-131|Was due on Tuesday|Checkout in one step|#214|Your review since 10:00|');
     expect(text(html)).not.toContain('Theo');
     const about = text(panelOf({ row: busy, detail, part: 'about' }));
-    expect(about).toContain("|You wait for|2|Te|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|To|Pictures|NW-133|Waiting on Thomas, last moved 2 hours ago|");
+    expect(about).toContain("|You wait for|2|Te|Checkout in one step|#214|Waiting on Theo's review since 10:00|To|Pictures|NW-133|Waiting on Thomas, last moved 2 hours ago|");
     expect(about).toContain('|Next step|Review the checkout|');
   });
 
@@ -385,7 +385,8 @@ describe('the panel', () => {
     const quiet = row('stores', 'north', { standing: 'quiet' });
     expect([tabsIn(panelOf({ row: quiet })), shownIn(panelOf({ row: quiet }))]).toEqual([[], 'about']);
     const merged = panelOf({ row: { ...free, counts: { threads: 1, tasks: 2, pullRequests: 0 } }, part: 'pulls' });
-    expect([tabsIn(merged), shownIn(merged)]).toEqual([[], 'about']);
+    expect([tabsIn(merged), shownIn(merged)]).toEqual([['pulls', 'about'], 'pulls']);
+    expect(text(merged)).toContain('|Tasks|');
   });
 
   it('goes by the row until it has read what waits there', () => {
@@ -447,9 +448,25 @@ describe('the panel', () => {
       const progress = { all: 9, done: 5, review: 1, moving: 0 };
       const of = { ...busy, progress };
       const html = show({ builds: [{ ...cards, module: 'pay' }, { ...sums, module: 'mail' }, tools], modules: [module('mail', 4, 4), module('pay', 5, 1)], progress }, { row: of });
-      expect([...html.matchAll(/data-work-module="([\w-]+)"( data-work-open="")?/g)].map(([, id, unfolded]) => [id, Boolean(unfolded)])).toEqual([['pay', true], ['mail', false], ['no-task', true]]);
-      expect(text(html)).toMatch(/\|pay\|1 of 5\|done\|Th\|Gift cards\|.*\|mail\|4 of 4\|done\|No task named\|1 open\|Newer library\|/);
+      expect([...html.matchAll(/data-work-module="([\w-]+)"( data-work-open="")?/g)].map(([, id, unfolded]) => [id, Boolean(unfolded)])).toEqual([['pay', true], ['no-task', true]]);
+      expect(text(html)).toMatch(/\|pay\|1 of 5\|done\|Th\|Gift cards\|.*\|1 finished module\|No task named\|1 open\|Newer library\|/);
       expect(text(html)).not.toContain('|Sums|');
+    });
+
+    it('shows open tasks without pulls and skips the level that contains them all', () => {
+      const only = task('NW-138', 'Print the card', { module: 'pay', stateName: 'Started', assigneeName: 'Theo', dueDate: '2026-12-24' });
+      const row = { ...busy, counts: { tasks: 1, threads: 0, pullRequests: 0 } };
+      const html = show({ tasks: [only], modules: [module('pay', 1, 0)] }, { row });
+      expect(text(html)).toContain('|Print the card|Started · Theo · Due today|');
+      expect(text(html)).not.toContain('|pay|');
+      expect(text(show({ tasks: [only], modules: [module('pay', 1, 0), module('shop', 1, 0)] }, { row }))).toContain('|Modules|');
+    });
+
+    it('marks guesses for a task and a module and nests the thread with the open task', () => {
+      const html = show({ tasks: [task('NW-138', 'Print the card', { module: 'pay' })], modules: [module('pay', 2, 0), module('shop', 1, 0)],
+        builds: [{ ...cards, module: 'pay', taskBy: 'plan' }, { ...tools, module: 'shop', taskBy: 'plan' }] });
+      expect(html).toMatch(/data-task-group="nw-138".*Print the card.*Probably for NW-138.*Checkout: gift cards/);
+      expect(text(html)).toContain('Probably for shop');
     });
 
     it('have as many bones as there will be lines, up to a screen of them', () => {

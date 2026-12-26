@@ -1,6 +1,6 @@
 import { capital, sinceWords, whenWords } from './comms-words';
-import type { FoundWorkstream, FoundWorkstreamDetail, WorkAgent, WorkBuild, WorkHold, WorkProgress, WorkReview } from './types';
-import { openIn } from './workstreams-list';
+import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkAgent, WorkBuild, WorkHold, WorkProgress, WorkReview } from './types';
+import { isOpenTask, openIn } from './workstreams-list';
 import { counted, namesInShort, TOOL_NAMES } from './workstreams-words';
 
 /**
@@ -72,14 +72,11 @@ function saidBy(reviews: readonly WorkReview[], what: WorkReview['said']) {
 /** All that holds it back, what the person has to do first: "Tests failing since Monday", "waiting on Dana's review". */
 function holdWords({ holds, reviews }: Pick<WorkBuild, 'holds' | 'reviews'>, nowMs: number): string[] {
   const since = (at: string | null) => (at ? ` ${sinceWords(at, nowMs)}` : '');
-  /** Several who are asked for a review wait for one line, since the first of them was asked. */
-  const others = holds.filter(({ kind, on }) => kind === 'review' && on !== null && on !== 'you');
   const words = ({ kind, on, since: at }: WorkHold): string => {
     if (kind === 'review') {
       if (on === null) return 'needs a review, and nobody is asked yet';
       if (on === 'you') return `waiting on your review${since(at)}`;
-      const first = others.map(({ since: one }) => one).filter((one) => one !== null).sort()[0] ?? null;
-      return `waiting on ${others.length === 1 ? `${on}'s review` : `reviews by ${namesInShort([...new Set(others.map((one) => one.on!))])}`}${since(first)}`;
+      return `waiting on ${on}'s review${since(at)}`;
     }
     if (kind === 'ask') return `waiting for your answer${since(at)}`;
     if (kind === 'checks') return `tests failing${since(at)}`;
@@ -91,10 +88,10 @@ function holdWords({ holds, reviews }: Pick<WorkBuild, 'holds' | 'reviews'>, now
     return on ? `waiting on ${on}${since(at)}` : `its task is held up${since(at)}`;
   };
   const mine = holds.filter(({ on }) => on === 'you');
-  return [...mine, ...holds.filter((one) => !mine.includes(one) && (one === others[0] || !others.includes(one)))].map(words);
+  return [...mine, ...holds.filter((one) => one.on !== 'you')].map(words);
 }
 
-/** Since when one that waits for the person does, where a build says so. A tool only knows when it last moved. */
+/** Since when one that waits for the person does, where a build says so. */
 export const heldSince = (builds: readonly WorkBuild[], url: string | null): string | null =>
   (url && builds.find(({ pull }) => pull?.url === url)?.holds.find(({ on }) => on === 'you')?.since) || null;
 
@@ -143,22 +140,31 @@ export interface ModuleLine {
   name: string;
   progress: WorkProgress | null;
   builds: WorkBuild[];
+  tasks: FoundTask[];
 }
 
-/** The modules with what is built in each, and what is in none of them, the one with something to do first. What names no task at all stands at the end. */
-export function modulesOf({ modules, builds, progress, places }: Pick<FoundWorkstreamDetail, 'modules' | 'builds' | 'progress' | 'places'>): ModuleLine[] {
-  if (!modules.length && !(builds.some(({ taskId }) => !taskId) && places?.some(({ kind }) => kind === 'linear' || kind === 'plane'))) return [];
+export const finishedModule = ({ progress, builds }: ModuleLine) =>
+  !!progress?.all && progress.done === progress.all && builds.every(({ stage }) => stage === 'landed');
+
+/** The tracker supplies the headings. A module with no pull requests still has work to show. */
+export function modulesOf({ modules, tasks, builds, progress, places }: Pick<FoundWorkstreamDetail, 'modules' | 'tasks' | 'builds' | 'progress' | 'places'>): ModuleLine[] {
+  if (!modules.length && !tasks.length && !progress?.all && !(builds.some(({ taskId }) => !taskId) && places?.some(({ kind }) => kind === 'linear' || kind === 'plane'))) return [];
   const known = new Set<string | null>(modules.map(({ id }) => id));
   const loose = buildsInOrder(builds.filter(({ module }) => !known.has(module)));
-  /** What is left of the bar of the whole, so that the bars of the parts add up to it. */
   const rest = progress && modules.reduce<WorkProgress>((left, { progress: far }) => ({
     all: left.all - (far?.all ?? 0), done: left.done - (far?.done ?? 0), review: left.review - (far?.review ?? 0), moving: left.moving - (far?.moving ?? 0),
   }), progress);
-  const lines: ModuleLine[] = [
-    ...modules.map(({ id, name, progress: far }) => ({ id, name, progress: far, builds: buildsInOrder(builds.filter(({ module }) => module === id)) })),
-    { id: 'other-tasks', name: 'Other tasks', progress: rest, builds: loose.filter(({ taskId }) => taskId !== null) },
-  ].filter(({ builds: own }) => own.length > 0);
-  lines.sort((one, other) => BUILD_TURNS.indexOf(turnOf(one.builds[0])) - BUILD_TURNS.indexOf(turnOf(other.builds[0])));
+  const open = tasks.filter(isOpenTask);
+  const lines: ModuleLine[] = modules.map(({ id, name, progress }) => ({
+    id, name, progress, tasks: open.filter((task) => task.module === id),
+    builds: buildsInOrder(builds.filter(({ module }) => module === id)),
+  }));
+  const rank = ({ builds }: ModuleLine) => builds.length ? BUILD_TURNS.indexOf(turnOf(builds[0])) : BUILD_TURNS.length;
+  lines.sort((a, b) => rank(a) - rank(b));
+  const other = open.filter(({ module }) => !known.has(module));
+  const linked = loose.filter(({ taskId }) => taskId !== null);
+  if (other.length || linked.length || rest?.all) lines.push({ id: 'other-tasks', name: 'Other tasks', progress: rest, builds: linked, tasks: other });
   const unnamed = loose.filter(({ taskId }) => taskId === null);
-  return unnamed.length > 0 ? [...lines, { id: 'no-task', name: 'No task named', progress: null, builds: unnamed }] : lines;
+  if (unnamed.length) lines.push({ id: 'no-task', name: 'No task named', progress: null, builds: unnamed, tasks: [] });
+  return lines;
 }

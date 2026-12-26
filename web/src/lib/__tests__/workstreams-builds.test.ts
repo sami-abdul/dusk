@@ -75,7 +75,7 @@ describe('the words of a pull request', () => {
 
   it('name all that holds it back, what the person has to do first, and each reviewer once', () => {
     const holds = [hold('checks', null, { since: null }), hold('review', 'Theo'), hold('review', 'Dana', { since: ago(90) }), hold('review', 'you', { since: ago(2) })];
-    expect(words('held', { holds })).toBe('Waiting on your review since 10:00, tests failing, waiting on reviews by Theo and Dana since Sunday');
+    expect(words('held', { holds })).toBe("Waiting on your review since 10:00, tests failing, waiting on Theo's review since Monday, waiting on Dana's review since Sunday");
     expect(words('held', { holds: holds.slice(0, 2) })).toBe("Tests failing, waiting on Theo's review since Monday");
   });
 
@@ -137,12 +137,12 @@ describe('the repositories of one list', () => {
 describe('the modules', () => {
   const names = (lines: ReturnType<typeof modulesOf>) => lines.map(({ name, builds }) => `${name}: ${numbers(builds).join(' ')}`);
 
-  it('hold their pull requests in order, the one with something to do first, and leave out one without any', () => {
+  it('hold their pull requests in order, the one with something to do first, and include modules without builds', () => {
     const detail = detailOf(row('shop', 'north', { progress: { all: 9, done: 4, review: 0, moving: 0 } }), {
       modules: [module('mail', 2, 1), module('pay', 5, 2), module('photos', 2, 1)],
       builds: [build(1, 'landed', { module: 'pay' }), build(3, 'idle', { module: 'mail' }), build(2, 'running', { module: 'pay' })],
     });
-    expect(names(modulesOf(detail))).toEqual(['pay: 2 1', 'mail: 3']);
+    expect(names(modulesOf(detail))).toEqual(['pay: 2 1', 'mail: 3', 'photos: ']);
   });
 
   it('add up: what is in none of them has the rest of the bar, and what names no task stands at the end', () => {
@@ -151,8 +151,8 @@ describe('the modules', () => {
       builds: [build(2, 'held', { holds: [hold('review', 'you')] }), build(1, 'review', { taskId: 'nw-1' }), build(5, 'idle', { taskId: 'nw-5', module: 'gone' }), build(4, 'landed', { module: 'pay' })],
     });
     const lines = modulesOf(detail);
-    expect(names(lines)).toEqual(['Other tasks: 1 5', 'pay: 4', 'No task named: 2']);
-    expect(lines.map(({ progress }) => progress)).toEqual([{ all: 2, done: 0, review: 1, moving: 1 }, { all: 5, done: 3, review: 0, moving: 0 }, null]);
+    expect(names(lines)).toEqual(['pay: 4', 'mail: ', 'Other tasks: 1 5', 'No task named: 2']);
+    expect(lines.map(({ progress }) => progress)).toEqual([{ all: 5, done: 3, review: 0, moving: 0 }, { all: 2, done: 1, review: 0, moving: 0 }, { all: 2, done: 0, review: 1, moving: 1 }, null]);
   });
 
   it('keeps unnamed builds separate in a partial project even without any modules', () => {

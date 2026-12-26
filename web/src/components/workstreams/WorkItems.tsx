@@ -10,6 +10,7 @@ import { whenCut } from '@/lib/cut-text';
 import type { FoundTask, FoundWorkstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { contentsOf, type WorkInside } from '@/lib/workstreams-list';
+import { whenWords } from '@/lib/comms-words';
 import { taskState, todayKey } from '@/lib/workstreams-words';
 import { OwnFace, TaskMark, WorkFace } from './WorkMarks';
 
@@ -51,14 +52,16 @@ function ItemLink({ url, title, struck = false }: { url: string; title: string; 
   ) : <span {...whenCut(label)} className={look}><InlineMarkdown plainLinks text={title} /></span>;
 }
 
-export function TaskItem({ task, nowMs }: { task: FoundTask; nowMs: number }) {
+export function TaskItem({ task, nowMs, extended }: { extended?: boolean; task: FoundTask; nowMs: number }) {
   const state = taskState(task, nowMs);
   return (
     <li className="work-item" data-work-task={task.issueKey}>
       <span className="work-item-mark" title={task.stateName}><TaskMark {...task} /></span>
       <span className="work-item-key">{task.issueKey}</span>
       <ItemLink url={task.url} title={task.title} struck={task.stateGroup === 'completed' || task.stateGroup === 'cancelled'} />
-      <span data-tone={state.tone} title={fullMoment(task.dueDate) || undefined} className="work-item-state">{state.text}</span>
+      <span data-tone={state.tone} title={fullMoment(task.dueDate) || undefined} className="work-item-state">
+        {extended ? [task.stateName, task.mine ? 'You' : task.assigneeName ?? 'Unassigned', task.dueDate && 'Due ' + whenWords(task.dueDate, nowMs)].filter(Boolean).join(' · ') : state.text}
+      </span>
       <span className="work-item-face" title={task.mine ? 'You' : task.assigneeName ?? 'Nobody yet'}>
         {task.mine ? <OwnFace /> : task.assigneeName && <WorkFace name={task.assigneeName} />}
         <span className="sr-only">{task.mine ? 'You' : task.assigneeName ?? 'Nobody yet'}</span>

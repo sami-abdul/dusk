@@ -86,6 +86,7 @@ export interface Pull {
   /** The repository's place. */
   place: string;
   shown: TrackerPullRequest;
+  linkedTasks?: Set<string>;
   /** It waits on the person, and whether that is for a review. The others are their own. */
   forMe: boolean;
   review: boolean;
@@ -331,6 +332,7 @@ class Gathering {
       for (const one of issue.pullRequests) {
         const at = onHost(one);
         const held = this.pull(one, at);
+        (held.linkedTasks ??= new Set()).add(task.id);
         held.tasks.add(task.id);
         task.pulls.add(held.id);
         this.serve(at, [task]);
