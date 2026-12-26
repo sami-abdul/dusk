@@ -98,6 +98,7 @@ export async function run({ report, rig, scene }) {
     check(row.name === 'Map for the drivers' && row.context === ABOUT, `It lost what the person called it or wrote about it: ${JSON.stringify(row)}`);
     check(Date.parse(row.backSince) >= wrote - 1000, `It says that it is back since ${row.backSince}`);
     check(!now.dismissed.some(({ id }) => id === own.id), 'It still stands among those that were dismissed.');
+    await scene.shows(MAP, 'thread');
     return `${now.took.toFixed(1)} s after the answer`;
   }, { needs: dismissed });
 }
