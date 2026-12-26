@@ -41,18 +41,18 @@ The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings fil
 - **THEN** it fails with the same message, and no command runs against the default T3
 
 ### Requirement: Clean Start on a New Machine
-`pnpm start` SHALL refuse to run on Node.js older than 24 with one plain message naming the version it needs, and the root package SHALL declare that version. pnpm 10, 11 and 12 SHALL install the workspace without stopping on a build script. The README SHALL give a pnpm install step that works on Node.js 24 and later, including releases that ship without Corepack, and needs no `sudo`. pnpm 12 SHALL NOT end an install with a package awaiting approval. A fresh install with only T3 Code SHALL start without errors, open setup by itself, raise no alert or card about tools that only some hosts have, and show no partial-coverage banner when the history reader is absent.
+`pnpm start` SHALL refuse to run on Node.js older than 24 with one plain message naming the version it needs, and the root package SHALL declare that version. pnpm 10, 11 and 12 SHALL install the workspace without stopping on a build script. The README SHALL need no pnpm. The page about building by hand SHALL give a pnpm install step that works on Node.js 24 and later, including releases that ship without Corepack, and needs no `sudo`. pnpm 12 SHALL NOT end an install with a package awaiting approval. A fresh install with only T3 Code SHALL start without errors, open setup by itself, raise no alert or card about tools that only some hosts have, and show no partial-coverage banner when the history reader is absent.
 
 #### Scenario: Old Node.js
 - **WHEN** the operator runs `pnpm start` on Node.js 22
 - **THEN** the process exits with a message that Node.js 24 or newer is needed, and no stack trace
 
 #### Scenario: Node.js without Corepack
-- **WHEN** the operator follows the README's Quick Start on Node.js 26
+- **WHEN** a person builds by hand on Node.js 26, as `docs/running.md` says
 - **THEN** pnpm installs, the workspace builds, and the app starts
 
 #### Scenario: Node.js installed for the whole system
-- **WHEN** Node.js came from the nodejs.org installer, a Linux package or a tarball under `/usr/local`, and the operator follows the README to install pnpm
+- **WHEN** Node.js came from the nodejs.org installer, a Linux package or a tarball under `/usr/local`, and a person installs pnpm as `docs/running.md` says
 - **THEN** pnpm installs under the operator's own home folder without `sudo`
 
 #### Scenario: Install on pnpm 12
@@ -62,61 +62,6 @@ The server SHALL find T3's data folder from `T3_DATA_DIR`, then the settings fil
 #### Scenario: Fresh machine
 - **WHEN** the server starts with an empty home folder, a local T3 server and none of the kit's tools
 - **THEN** it logs no error, setup opens by itself, the health checks mention none of the missing tools, and the history reader is never started
-
-### Requirement: Setup Connects This Device
-In a first run, continuing from the connect screen SHALL pair this device when T3 is found on it and it is not paired yet. If pairing fails, the screen SHALL say why, SHALL offer to try again, and SHALL let the operator continue without this device on the next press; a later visit to the screen SHALL pair again. A pairing that ends after the operator left the screen SHALL NOT move the flow. The import preview SHALL show a connected T3 with no threads as empty, and SHALL show the sample only when no T3 is connected. In a first run with nothing paired, the connect screen SHALL NOT read T3's threads, each pairing on it SHALL read them again, and moving from the connect screen to the preview with the step markers SHALL pair as continuing does. The preview SHALL wait briefly for a paired machine that is still connecting. While it still connects, the preview SHALL say so and show no threads, no sample and no counts, and SHALL read again while the preview is open, for one minute of waiting; then it SHALL say the threads have not arrived and offer to scan again. Leaving the preview SHALL stop those reads. The preview SHALL NOT show the sample once any machine is paired, however long that machine takes to answer, and no read SHALL return a cached sample after a pairing. A read that starts after a pairing or a change in Connections SHALL NOT join or reuse a scan that started before it. A machine turned off in Connections SHALL count as paired: the preview SHALL say it is turned off, list none of its threads and show no sample. When the history reader fails its check, the preview SHALL read the paired machines' lists instead. Setup SHALL read the machine list again while a machine is connecting, and SHALL NOT count a machine that is found but not paired, or not online, as live.
-
-#### Scenario: Continue on a machine with T3
-- **WHEN** the operator presses continue on the connect screen and T3 answers on this device
-- **THEN** this device is paired before the import preview opens, and the preview reads its threads
-
-#### Scenario: Connected T3 with no threads
-- **WHEN** this device is paired and T3 has no threads
-- **THEN** the import preview says T3 is connected and has no threads, and shows no sample workspaces
-
-#### Scenario: Pairing fails, then T3 starts
-- **WHEN** pairing this device fails because T3 is stopped, and the operator starts T3 and presses Try again
-- **THEN** this device is paired and the import preview reads its threads
-
-#### Scenario: Back while pairing
-- **WHEN** the operator presses continue, then Back while this device is pairing, and the pairing then ends
-- **THEN** the flow stays on the screen the operator went to
-
-#### Scenario: Paired machine still connecting
-- **WHEN** the import preview opens while a paired machine is still sending its threads
-- **THEN** the preview says T3 is still sending its threads, shows no sample, and shows the threads once they arrive
-
-#### Scenario: Machine that never finishes connecting
-- **WHEN** a paired machine is still connecting a minute after the import preview opened
-- **THEN** the preview stops reading, says the threads have not arrived yet, and offers Scan again
-
-#### Scenario: Leaving the import preview
-- **WHEN** the operator leaves the import preview while a paired machine is still connecting
-- **THEN** setup reads nothing more until the operator comes back to the preview
-
-#### Scenario: Slow first answer
-- **WHEN** a paired machine's first thread list takes longer than the preview's own wait
-- **THEN** every read, ordinary or forced, shows connecting or the live result, never the sample
-
-#### Scenario: Ordinary read after a pairing
-- **WHEN** a scan that started before a pairing is still waiting on the model list, and the preview asks again without forcing a new scan once the machine is online
-- **THEN** the preview starts a new scan and shows the machine's threads, not the sample
-
-#### Scenario: Machine turned off in Connections
-- **WHEN** the only paired machine is turned off in Connections and the preview reads, ordinary or forced
-- **THEN** the preview says the machine is turned off in Connections, lists no threads and shows no sample, and the pairing stays stored
-
-#### Scenario: Reader that fails its check in setup
-- **WHEN** the history reader fails its check and a paired machine has threads
-- **THEN** the preview shows that machine's threads, not an empty T3
-
-#### Scenario: T3 stopped on the connect screen
-- **WHEN** T3 is found on this device but is not paired or not online
-- **THEN** the setup map does not count it as live
-
-#### Scenario: Fresh T3 paired during setup
-- **WHEN** a first run pairs a T3 with no threads on the connect screen and the import preview opens
-- **THEN** the preview shows T3 connected with no threads, not the sample
 
 ### Requirement: Times in the Viewer's Zone
 The web app SHALL show clock times and day labels in the viewer's own time zone and SHALL NOT append a fixed zone name. Snoozing until tomorrow morning SHALL mean the viewer's own morning. Quiet hours saved without a zone SHALL use the server's own zone, and setup SHALL call it server time. Quiet hours an earlier build committed without a zone SHALL keep the hours they had in Pakistan time.
@@ -130,8 +75,71 @@ The web app SHALL show clock times and day labels in the viewer's own time zone 
 - **THEN** the quiet hours keep the same Pakistan times
 
 ### Requirement: Address Examples The Server Accepts
-Address examples in setup and the add-machine dialog SHALL be ones the server accepts, such as https addresses. What setup says when T3 Connect sign-in is not set up is in `t3-setup`'s "No T3 Connect Sign-In Note".
+Address examples in setup and the add-machine dialog SHALL be ones the server accepts, such as https addresses.
 
 #### Scenario: Example address
 - **WHEN** the operator opens the add-machine dialog to pair with an address
 - **THEN** the example address is an https address the server would accept
+
+### Requirement: Setup Connects This Device And Reads Its Plans
+In a first run, the connect screen's main button SHALL connect this device when T3 is found on it and it is not paired yet, together with the machines its T3 links to. If connecting fails, the screen SHALL stay, SHALL say why and SHALL offer to try again; only its separate button goes on without this device, and a later visit SHALL offer to connect it again. A connection that ends after the operator left the screen SHALL NOT move the flow. In a first run with nothing paired, the connect screen SHALL NOT read T3, connecting this device on it SHALL read its plans, and the marker of any later step SHALL connect as the main button does.
+
+While this device still connects or is offline, the tidying step SHALL say so and SHALL read again by itself as long as it is open, for one minute of waiting; then what was read stands, and the operator can press Check again. Leaving the step SHALL stop those reads. The later screens SHALL go on asking how the machines stand. When this device connects by then, or again after it was away, its plans SHALL be read again, on whatever screen the operator is. Such a read SHALL keep what is on the screen while it runs and when it fails.
+
+A scan SHALL wait briefly for a paired machine that is still connecting. It SHALL answer with the sample only while no machine is paired, however long a paired one takes to answer, and no read SHALL return a cached sample after a pairing. A read that starts after a pairing or a change in Connections SHALL NOT join or reuse a scan that started before it. A machine turned off in Connections SHALL count as paired, and the scan SHALL list none of its threads. When the history reader fails its check, the scan SHALL read the paired machines' lists instead. Setup SHALL read the machine list again while a machine is connecting, and SHALL NOT count a machine that is found but not paired, or not online, as live.
+
+#### Scenario: Continue on a machine with T3
+- **WHEN** the operator presses the main button of the connect screen and T3 answers on this device
+- **THEN** this device is paired before the next step opens, and that step lists the plans of its T3
+
+#### Scenario: Connected T3 with no threads
+- **WHEN** a first run pairs a T3 with no threads on the connect screen
+- **THEN** the tidying step lists its plans, and the step with the operator's workstreams says that there is nothing yet and shows no sample
+
+#### Scenario: Pairing fails, then T3 starts
+- **WHEN** pairing this device fails because T3 is stopped, and the operator starts T3 and presses Try again
+- **THEN** this device is paired and the tidying step lists its plans
+
+#### Scenario: Back while pairing
+- **WHEN** the operator presses the main button, then Back while this device is pairing, and the pairing then ends
+- **THEN** the flow stays on the screen the operator went to
+
+#### Scenario: This device is still connecting
+- **WHEN** the tidying step opens while this device is still connecting
+- **THEN** the step says so and lists the plans once they arrive, without a press
+
+#### Scenario: This device never finishes connecting
+- **WHEN** this device is still connecting a minute after the tidying step opened
+- **THEN** the step stops reading and leaves Check again to the operator
+
+#### Scenario: This device wakes up later
+- **WHEN** this device's T3 was away as the plans were read, and it connects while the operator is on a later screen
+- **THEN** its plans are read again, and the screen the operator is on stays as it is
+
+#### Scenario: Leaving the tidying step
+- **WHEN** the operator goes to another screen while this device is still connecting
+- **THEN** setup reads the plans no more until the operator comes back to the step or this device is connected
+
+#### Scenario: Another machine is slow
+- **WHEN** this device's plans are listed and another machine is still sending its threads
+- **THEN** the tidying step reads nothing again for it
+
+#### Scenario: Slow first answer
+- **WHEN** a paired machine's first thread list takes longer than the scan's own wait
+- **THEN** every read, ordinary or forced, says that the machine is still sending or gives the live result, never the sample
+
+#### Scenario: Ordinary read after a pairing
+- **WHEN** a scan that started before a pairing is still waiting on the model list, and setup reads again without forcing a new scan once the machine is online
+- **THEN** a new scan starts, and its answer holds the machine and not the sample
+
+#### Scenario: Machine turned off in Connections
+- **WHEN** the only paired machine is turned off in Connections and setup reads, ordinary or forced
+- **THEN** the answer lists the machine as turned off with no threads and holds no sample, and the pairing stays stored
+
+#### Scenario: Reader that fails its check in setup
+- **WHEN** the history reader fails its check and a paired machine has threads
+- **THEN** the scan reads that machine's list, and its answer is not an empty T3
+
+#### Scenario: T3 stopped on the connect screen
+- **WHEN** T3 is found on this device but is not paired or not online
+- **THEN** the setup map does not count it as live
