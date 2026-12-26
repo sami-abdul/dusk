@@ -360,11 +360,13 @@ export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that n
  * anything else needs new words here first, and a mark in the agreement, as `sorting` is one. What the
  * person answers has no mark: whoever agreed before these words named it is not asked again.
  */
-export const TIDYING_DISCLOSURE =
+export const tidyingDisclosure = (discovery: boolean) =>
   'The plan you pick gets what your agents ask and what you answer them, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
-  'It also reads the last message of each finished run, to find questions that would be missed. It gets a few earlier messages for context. ' +
+  (discovery ? 'It also reads the last message of each finished run, to find questions that would be missed. It gets a few earlier messages for context. ' : '') +
   "When it can't run, another of your plans gets them. " +
   'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add.';
+
+export const TIDYING_DISCLOSURE = tidyingDisclosure(true);
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {

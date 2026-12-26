@@ -106,11 +106,20 @@ describe('the tidying plan in Settings', () => {
   it('only checks finished runs on an older agreement after Turn on', async () => {
     const { screen, set } = await open(listOf(), { ...onCodex, discovery: false });
     expect(screen.markup()).toContain('It then reads the last message of each finished run.');
-    expect(TIDYING_DISCLOSURE).toContain('It also reads the last message of each finished run, to find questions that would be missed.');
+    expect(screen.markup()).not.toContain('It also reads');
+    expect(screen.markup()).not.toContain('earlier messages for context');
     await click(byAttr(screen.view(), 'data-discover'));
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ ...onCodex, profile: 'env-A', discovery: true });
     await set({ discovery: true });
     expect(hasAttr(screen.view(), 'data-discover')).toBe(false);
+    expect(screen.markup()).toContain(TIDYING_DISCLOSURE.replaceAll("'", '&#x27;'));
+  });
+
+  it('shows the full terms for a new pick even with an older agreement', async () => {
+    const { screen } = await open(listOf(), { ...onCodex, sorting: false, discovery: false });
+    expect(screen.markup()).not.toContain('It also reads');
+    await pickCard(screen, 'claude-side');
+    expect(screen.markup()).toContain(TIDYING_DISCLOSURE.replaceAll("'", '&#x27;'));
   });
 
   it('lets the plan in use sort the work too with one press, where that was never agreed to', async () => {

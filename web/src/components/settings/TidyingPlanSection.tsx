@@ -4,7 +4,7 @@ import {
   BRAND,
   samePlan,
   TIDYING_ASK,
-  TIDYING_DISCLOSURE,
+  tidyingDisclosure,
   type AutomationSettingsState,
   type MaintenanceModelConfig,
   type TidyingPlans,
@@ -233,7 +233,7 @@ export function TidyingPlanSection({
 
       <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-3">
         <p data-tidy-disclosure className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-          {TIDYING_DISCLOSURE}
+          {tidyingDisclosure(!inUse || settings.discovery || Boolean(change && !sortToo))}
         </p>
         {/* Said where the button was that saved it. */}
         <span role="status" data-plan-saved className="shrink-0">
