@@ -45,18 +45,19 @@ export default async function run(report, { repo, out, home, temp }) {
   });
   const ground = `A built copy of ${APP}, and Chrome`;
 
-  /** What setup's step about T3 says of this Mac, which is the first one in its list. */
-  const saysOfThisMac = async (name) => {
-    await page.waitForTimeout(3000);
-    await shot(name);
-    return (await page.locator('[data-onb-machine]').first().innerText({ timeout: 10_000 })).replace(/\s+/g, ' ').trim();
+  /** Until T3 opens, setup shows instructions in place of the machine list. */
+  const instructions = async (state, title, name) => {
+    const step = page.locator(`[data-onb-missing="${state}"]`);
+    await step.waitFor({ timeout: 30_000 }).finally(() => shot(name));
+    check((await page.locator('#onb-title-2').innerText()).trim() === title, `Expected "${title}". On the screen:\n${await words()}`);
+    return words();
   };
-  const press = () => page.locator('[data-onb-step] [data-onb-continue]').click({ timeout: 10_000 });
   await report.point('Setup on a Mac without T3', async () => {
-    await goToStep(page, BASE, '[data-onb-machine]');
-    const said = await saysOfThisMac('1-no-t3');
-    check(/not installed/.test(said), `Setup does not say that T3 is missing. On the screen:\n${await words()}`);
-    return await words();
+    await goToStep(page, BASE, '[data-onb-map]').catch(async (err) => {
+      await shot('1-setup-missing');
+      throw err;
+    });
+    return instructions('get', 'Get T3 Code first', '1-no-t3');
   }, { needs: ground });
 
   await report.point("T3 for Mac from its maker's release", async () => {
@@ -68,10 +69,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const installed = "T3 for Mac from its maker's release";
 
   await report.point('Setup when T3 is there and was never opened', async () => {
-    await press();
-    const said = await saysOfThisMac('2-never-opened');
-    check(/not been opened/.test(said), `Setup does not say that T3 was never opened. On the screen:\n${await words()}`);
-    return await words();
+    return instructions('open', 'Open T3 Code once', '2-never-opened');
   }, { needs: [installed, 'Setup on a Mac without T3'] });
 
   await report.point('T3 opens and its server answers', async () => {
@@ -125,10 +123,6 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: [open, 'The folders T3 made, against what the README names'] });
 
   await report.point(`${APP} finds T3 and pairs by itself`, async () => {
-    if (!(await machine(thisMac))) {
-      if ((await page.locator('[data-onb-machine]').count()) === 0) await goToStep(page, BASE, '[data-onb-machine]');
-      await press();
-    }
     const from = Date.now();
     let seconds;
     try {
@@ -146,7 +140,10 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('The rest of setup, with T3', async () => {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-    const seen = await walkSetup(page, { shot: (name) => shot(`6-${name}`) });
+    const seen = await walkSetup(page, { shot: (name) => shot(`6-${name}`) }).catch(async (err) => {
+      await shot('6-setup-stopped');
+      throw err;
+    });
     await page.waitForTimeout(2500);
     await shot('7-inbox');
     fs.writeFileSync(path.join(out, 'setup-words.txt'), seen.map((step) => `=== ${step.step}: ${step.title} ["${step.button}"]\n${step.words}`).join('\n\n'));

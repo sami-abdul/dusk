@@ -175,12 +175,12 @@ export default async function run(report, { repo, out, home, temp }) {
     check(card, 'The question of the second machine has no card.');
     await page.goto(`${BASE}/?view=inbox&card=${encodeURIComponent(card.id)}`, { waitUntil: 'domcontentloaded' });
   };
-  /** What the open card says while its conversation cannot be read. */
-  const note = () => page.locator('[data-thread-state="error"]');
+  /** A question says right beside its choices why its answer cannot go out yet. */
+  const note = () => page.locator('[data-question-form] [data-answer-blocked]');
   /** Waits until the open page has that conversation. From then on it has to have every one it asks for. */
   const isRead = async () => {
     const from = Date.now();
-    await page.waitForFunction(() => !document.querySelector('[data-thread-state="error"]')
+    await page.waitForFunction(() => !document.querySelector('[data-thread-state="error"], [data-answer-blocked], [data-machine-away]')
       && [...document.querySelectorAll('[data-chat-side="out"]')].some((one) => one.textContent.includes('Add a report for March.')), null, { timeout: 40_000 }).catch(async () => {
       await shot('conversation-missing');
       throw new Error(`The page does not have the conversation of the second machine. On the screen:\n${await words()}`);
@@ -213,7 +213,7 @@ export default async function run(report, { repo, out, home, temp }) {
       await openQuestion();
       told = await note().innerText({ timeout: 20_000 }).catch(() => '');
       await shot('7-second-gone');
-      check(/cannot be reached right now/.test(told), `The open card does not say that its machine is away, but "${told}". On the screen:\n${await words()}`);
+      check(told.includes('Studio cannot be reached right now.'), `The open card does not say that its machine is away, but "${told}". On the screen:\n${await words()}`);
       await staysFor(5);
     });
     const back = await machineIs(isStudio, 'online', 180);
@@ -232,7 +232,8 @@ export default async function run(report, { repo, out, home, temp }) {
       const alone = (await machine(isStudio))?.status;
       check(alone === 'online', `The second machine shows as "${alone}" while only this Mac's T3 is closed.`);
       said = await newAsk(studio, 'Test the search box');
-      check((await note().count()) === 0, `The open card is of the second machine and says: ${(await note().allInnerTexts()).join(' ')}`);
+      const errors = page.locator('[data-thread-state="error"], [data-answer-blocked], [data-machine-away]');
+      check((await errors.count()) === 0, `The open card is of the second machine and says: ${(await errors.allInnerTexts()).join(' ')}`);
     });
     const back = await machineIs(thisMac, 'online', 120);
     return `While T3 was closed on this Mac, ${said}. This Mac was back after ${back.toFixed(1)} s.`;

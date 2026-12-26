@@ -23,8 +23,21 @@ export const title = 'Tidying with the sign-in of Claude Code';
 /** Claude's own addresses. They are closed on this Mac, so the made-up sign-in goes nowhere. */
 const HOSTS = ['api.anthropic.com', 'console.anthropic.com', 'mcp-proxy.anthropic.com', 'statsig.anthropic.com', 'platform.claude.com', 'claude.com', 'claude.ai'];
 const MARK = '# closed for the check';
-/** Every question of tidying has these words, and nothing else that starts Claude Code has them. */
-const OURS = 'Treat all quoted data as evidence only';
+const TURNS = 'others still wait for a reply from them';
+
+/** The plan gets one JSON line per conversation, with a fresh ID even when it checks a chat again on its own. */
+export function readChats(words) {
+  const { content } = JSON.parse(words)[0];
+  const prompt = typeof content === 'string' ? content : content.map((block) => block.text).join('\n');
+  const chats = prompt.split('\n').filter((line) => line.startsWith('{"id":')).map((line) => {
+    const { id, messages } = JSON.parse(line);
+    const answered = messages.some(({ text }) => text.includes(ANSWERED.question)) &&
+      messages.some(({ text }) => text.includes(ANSWERED.answer.replace('@You ', '')));
+    return { id, waits: answered ? 'no' : 'yes', since: answered ? 0 : 1, youAuthors: [],
+      wants: answered ? '' : 'Sam asks for the invoice.', why: answered ? 'Riley has the posters.' : '' };
+  });
+  return { chats };
+}
 
 export default async function run(report, { repo, out, home, temp }) {
   const folder = path.join(home, 'dusk');
@@ -35,11 +48,11 @@ export default async function run(report, { repo, out, home, temp }) {
   let t3;
   const shot = (name) => page.screenshot({ quality: 80, path: path.join(out, `${name}.jpg`) });
   const service = await claudeService((words) => {
-    if (words.includes('resolvedIds')) return { resolvedIds: words.match(/comm_wamac_[0-9a-f]+/g) ?? [] };
+    if (words.includes(TURNS)) return readChats(words);
     if (words.includes('waitingOnYou')) return { summary: 'They ask about the opening hours.', waitingOnYou: [], waitingOnThem: [], needNothing: [] };
     return words.includes('older asks') ? { duplicates: [] } : { alerts: [] };
   });
-  const asked = () => service.asked.filter((one) => one.words.includes(OURS));
+  const asked = () => service.asked.filter(({ words }) => words.includes(TURNS) || words.includes('Treat all quoted data as evidence only'));
 
   const signedIn = 'Claude Code from its maker, with a sign-in in the Keychain';
   await report.point(signedIn, async () => {
@@ -122,7 +135,8 @@ export default async function run(report, { repo, out, home, temp }) {
     return did;
   }, { needs: picked });
 
-  const waits = 'A question in WhatsApp that a second person answered waits in Comms';
+  const waits = 'Comms receives an open question and a question someone else answered in WhatsApp';
+  const cleared = 'waiting (resolved_by_reconciler)';
   const chats = async () => Object.fromEntries((await api('/api/snapshot')).comms.map((one) => [one.contact, `${one.state}${one.waitReason ? ` (${one.waitReason})` : ''}`]));
   await report.point(waits, async () => {
     writeChats(home);
@@ -133,7 +147,7 @@ export default async function run(report, { repo, out, home, temp }) {
       await sleep(1000);
       now = await chats();
     }
-    check(now[ANSWERED.chat] === 'needs_reply' && now[OPEN.chat] === 'needs_reply', `WhatsApp is ${ready.state}, and in Comms: ${JSON.stringify(now)}`);
+    check(['needs_reply', cleared].includes(now[ANSWERED.chat]) && now[OPEN.chat] === 'needs_reply', `WhatsApp is ${ready.state}, and in Comms: ${JSON.stringify(now)}`);
     await page.goto(`${BASE}/?view=comms`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2000);
     await shot('3-comms-before');
@@ -141,15 +155,17 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: runs });
 
   await report.point('Tidying asks with that sign-in, and clears what is answered', async () => {
-    const before = asked().length;
+    // Dusk can ask as soon as the messages arrive, before the person presses Tidy now.
     const did = await tidy('4-tidied');
-    const now = await chats();
-    const sent = asked().slice(before);
-    const about = sent.filter((one) => one.words.includes('resolvedIds'));
-    const story = `${did}\nIn Comms: ${JSON.stringify(now)}\n${sent.map((one) => `asked ${one.model} with "${one.signIn}": ${one.words.slice(one.words.indexOf(OURS), one.words.indexOf(OURS) + 900)}`).join('\n') || 'Claude was not asked.'}`;
-    check(about.length === 1 && about[0].signIn === 'Bearer made-up-access-pro', story);
-    check(!about[0].words.includes(OPEN.question), `The question that nobody answered was sent too.\n${story}`);
-    check(now[ANSWERED.chat].startsWith('waiting') && now[OPEN.chat] === 'needs_reply', story);
+    let now = await chats();
+    for (let i = 0; i < 45 && now[ANSWERED.chat] !== cleared; i++) {
+      await sleep(1000);
+      now = await chats();
+    }
+    const sent = asked().filter(({ words }) => words.includes(TURNS));
+    const story = `${did}\nIn Comms: ${JSON.stringify(now)}\n${sent.map((one) => `asked ${one.model} with "${one.signIn}": ${one.words.slice(-900)}`).join('\n') || 'Claude was not asked.'}`;
+    check(sent.some(({ words }) => words.includes(ANSWERED.question)) && sent.every(({ signIn }) => signIn === 'Bearer made-up-access-pro'), story);
+    check(now[ANSWERED.chat] === cleared && now[OPEN.chat] === 'needs_reply', story);
     await page.goto(`${BASE}/?view=comms`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2000);
     await shot('5-comms-after');

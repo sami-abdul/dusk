@@ -23,10 +23,15 @@ export default async function run(report, { repo, out, temp }) {
     check(status === 0, `pnpm ended with ${status}\n${output.split('\n').slice(-40).join('\n')}`);
   });
   // Run as on GitHub's Linux machines: a test that fails gets a second try, since some have a time limit.
-  for (const [part, name] of [['types', 'pnpm typecheck'], ['packages/shared', 'Tests in packages/shared'], ['server', 'Tests in server'], ['web', 'Tests in web'], ['build', 'pnpm build']]) {
+  // A slow Mac can take over 20 minutes for the server suite. Report progress between the same two groups as Linux.
+  for (const [part, name] of [
+    ['types', 'pnpm typecheck'], ['packages/shared', 'Tests in packages/shared'],
+    ['server:1/2', 'Tests in server, 1 of 2'], ['server:2/2', 'Tests in server, 2 of 2'],
+    ['web', 'Tests in web'], ['build', 'pnpm build'],
+  ]) {
     await report.point(name, () => {
       const { output } = command('node', 'scripts/ci/run-part.mjs', out, part);
-      const file = path.join(out, `${part.replace(/[^a-z]+/g, '-')}.json`);
+      const file = path.join(out, `${part.replace(/[^a-z0-9]+/gi, '-')}.json`);
       check(fs.existsSync(file), `There is no result.\n${output.split('\n').slice(-40).join('\n')}`);
       check(JSON.parse(fs.readFileSync(file, 'utf8')).ok, output);
       return output;
