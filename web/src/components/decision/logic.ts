@@ -44,7 +44,7 @@ export interface StoredAnswer {
 }
 
 /** What the agent says it will do with an item, and under which condition. */
-export type ProposalKind = 'will' | 'needs_approval' | 'none' | 'objection';
+export type ProposalKind = 'will' | 'needs_approval' | 'none';
 
 /** Why an answer asks for a second press: it reaches somebody else, it cannot be taken back, or nobody can rule that out. */
 export type Once = 'outside' | 'final' | 'unsure';
@@ -403,9 +403,6 @@ function describeItem(
     ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
   if (reading) return row;
-  if (item.replyInWords) return {
-    ...row, proposal: item.replyInWords === 'objection' ? 'objection' : 'none', requiresAnswer: true, safe: false,
-  };
   const press = (choice: 'default' | 'approve' | 'done', unsure: boolean, unread = false) => {
     const says = choiceWords(row, { choice, awaitOperator: choice === 'approve' && sensitive });
     row.presses.push({ choice, label: choiceLabel(choice, row), says, ...(unsure ? { once: 'unsure' as const } : unread && { unread }) });
@@ -533,7 +530,6 @@ export function proposalLine(row: RowModel): { lead: string; text: string | null
     if (byDefault) return { lead: 'Default:', text: byDefault.does };
     return { lead: kind === 'offer' ? 'An offer of the agent. Nothing waits for it.' : 'Nothing happens until you answer.', text: null };
   }
-  if (row.proposal === 'objection') return { lead: 'The agent goes ahead by itself unless you object.', text: null };
   if (row.own) return { lead: 'Default:', text: row.own.text };
   if (row.proposal === 'none') {
     const waits = row.sensitive ? 'The agent waits for you' : 'The agent waits for your answer';

@@ -1,6 +1,6 @@
 import { DAY_TOKEN } from '@dusk/shared/moves';
 import { timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
-import { momentOf, personClock, personToday, personOffsetMs, personTimeZone } from '../person-time.js';
+import { momentOf, personOffsetMs, personTimeZone } from '../person-time.js';
 import type { NeedsOperatorItem } from '../types.js';
 import { CITY, zoneOfCity } from './city-zones.js';
 
@@ -357,13 +357,12 @@ function readSentence(raw: string): { text: string; voice: Voice }[] {
 }
 
 /** Choose a single deadline before interpreting its date, AM/PM and time zone. The times are in plain form. */
-function readDeadline(plain: string, line: Line, found?: (token: DeadlineToken) => void): DeadlineReading | null {
+function readDeadline(plain: string, line: Line): DeadlineReading | null {
   // The reason for a default is not when the agent goes on.
   const text = line === 'text' ? plain : line === 'ask' ? withoutQuotes(plain) : withoutQuotes(plain).replace(REASON, ' ');
   let best: DeadlineReading | null = null;
   let request = false;
   function consider(token: DeadlineToken, rank: number, voice: Voice) {
-    found?.(token);
     const givesWay = voice === 'offers' || (voice === 'tells' && rank < STATED);
     if (!best || (best.givesWay === givesWay ? rank > best.rank : best.givesWay)) best = { token, rank, givesWay, request };
   }
@@ -616,63 +615,6 @@ export function itemDeadline(rawAsk: string, writtenDefault: string | null, anch
     if (!askFirst) token = planned;
   }
   return { deadlinePkt: token?.label ?? null, deadlineAt: deadlineInstant(token, anchorIso) };
-}
-
-const RELATIVE_WORDS: Record<string, number> = {
-  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
-  twelve: 12, fifteen: 15, twenty: 20, thirty: 30, 'forty-five': 45,
-};
-const RELATIVE_QTY = `(?:half\\s+an?|\\d+(?:\\.\\d+)?|${Object.keys(RELATIVE_WORDS).join('|')})`;
-const RELATIVE_UNIT = '(?:min(?:ute)?s?|h(?:ou)?rs?|days?)';
-/** "within 2 hours", "in 30 minutes", "in an hour", "within the next 2 hours". Never "in the last/past 2 hours". */
-const RELATIVE_TOKEN = new RegExp(
-  `\\b(within|in)\\s+(?:the\\s+next\\s+)?(${RELATIVE_QTY})\\s+(${RELATIVE_UNIT})\\b`,
-  'gi'
-);
-/** Past-tense, elapsed-runtime, or negative-window clauses before "in/within <N> <unit>" are never deadlines. */
-const RELATIVE_ELAPSED_CLAUSE =
-  /\b(?:ran|finished|completed|built|copied|processed|imported|exported|migrated|synced|loaded|rendered|responded|solved|fixed|took|lasted|failed|crashed|broke|timed\s+out|spiked|dropped|happened|occurred|found|saw|checked|tested|merged|shipped|deployed|published|created|updated|sent|posted|logged|recorded|haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|wasn['’]?t|were\s+not|weren['’]?t|not\s+used|unused|inactive|idle)\b|\b(?:takes?|taking|lasts?|lasting|runs?|running|loads?|loading|finishes|completes|builds?|renders?|responds?|solves?|fixes?|done|settled|resolved|over|passed|older\s+than)\s+(?:[\w-]+\s+){0,5}[`"'*_(\[]*$/i;
-
-function parseRelativeAmount(rawQty: string): number | null {
-  const low = rawQty.toLowerCase().replace(/\s+/g, ' ').trim();
-  if (low === 'half a' || low === 'half an') return 0.5;
-  if (low in RELATIVE_WORDS) return RELATIVE_WORDS[low];
-  const num = Number(low);
-  return Number.isFinite(num) && num > 0 ? num : null;
-}
-
-// Only the rules that found an objection window call this. A duration in ordinary closing lines keeps its old meaning.
-export function objectionDeadline(sentence: string, anchorIso?: string) {
-  const anchor = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
-  const times: ReturnType<typeof itemDeadline>[] = [];
-  readDeadline(plainTimes(sentence), 'ask', (token) => {
-    times.push({ deadlinePkt: token.label, deadlineAt: deadlineInstant(token, anchorIso) });
-  });
-  if (times.some((time) => time.deadlinePkt === 'Now')) return { deadlinePkt: 'Now', deadlineAt: null };
-  const text = withoutQuotes(sentence);
-  for (const match of text.matchAll(RELATIVE_TOKEN)) {
-    const prefix = wordsBefore(text, match.index);
-    const clause = prefix.split(/[,;:?!\u2014]|\.\s/).at(-1)!;
-    // “I will delete the failed builds” is a future action despite the past participle.
-    if (!/\b(?:i|we)(?: will|['’]ll)\b/i.test(clause) && RELATIVE_ELAPSED_CLAUSE.test(clause)) continue;
-    const amount = parseRelativeAmount(match[2]);
-    if (amount === null) continue;
-    const unit = match[3].toLowerCase();
-    if (unit.startsWith('d')) {
-      const days = Math.round(amount);
-      if (days < 1 || days > 365) continue;
-      const midnight = Date.parse(personToday(new Date(anchor)) + 'T00:00:00Z');
-      const at = momentOf(midnight + days * 86_400_000 + (24 * 60 - 1) * 60_000, personOffsetMs);
-      times.push({ deadlinePkt: personToday(new Date(at)), deadlineAt: new Date(at).toISOString() });
-      continue;
-    }
-    const ms = Math.round(amount * (unit.startsWith('h') ? 3_600_000 : 60_000));
-    if (ms < 60_000 || ms > 365 * 86_400_000) continue;
-    const time = new Date(anchor + ms);
-    times.push({ deadlinePkt: `${personToday(time)} ${personClock(anchor + ms)}`, deadlineAt: time.toISOString() });
-  }
-  const { dueAt, defaultDeadlinePkt } = cardDeadline(times);
-  return { deadlinePkt: defaultDeadlinePkt, deadlineAt: dueAt };
 }
 
 export function cardDeadline(items: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt'>[]) {

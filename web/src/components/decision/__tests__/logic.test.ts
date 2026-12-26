@@ -1261,27 +1261,4 @@ describe('a question that the plan read', () => {
     expect(rowDraftStaleReason(changedRow, typedEntry, false)).toBe('ask_changed');
     expect(selectionFor(changedRow, 'override', { ...emptyDraft('msg_1'), rows: { 0: typedEntry } }).expectedItemHash).toBe(hash1);
   });
-
-  it('offers no shortcut for two questions in one box', () => {
-    const [row] = buildRowModels(card([item('Should I delete the archive? Should I run the checks?', {
-      replyInWords: 'questions', defaultAction: '', hasDefault: false, reversible: false,
-    })]));
-    expect(row.presses).toEqual([]);
-    expect(choicesFor(row)).toEqual(['override', 'hold']);
-    expect(canTakeAllDefaults([row], emptyDraft('msg_1'))).toBe(false);
-  });
-
-  it('offers only words and Not now for an objection and skips it when approving defaults', () => {
-    const ask = 'Unless you object within 2 hours, I will archive the logs.';
-    const objection = item(ask, { replyInWords: 'objection', defaultAction: '', hasDefault: false, reversible: false });
-    const [row, other] = buildRowModels(card([objection, item('Pick the retry count')]));
-    expect(row.presses).toEqual([]);
-    expect(choicesFor(row)).toEqual(['override', 'hold']);
-    expect(proposalLine(row)).toEqual({ lead: 'The agent goes ahead by itself unless you object.', text: null });
-    expect(safeDefaultRows([row, other], emptyDraft('msg_1'))).toEqual([other]);
-    expect(canTakeAllDefaults([row], emptyDraft('msg_1'))).toBe(false);
-    const [byPlan] = rowsOf([read(ask, { default: EMAIL }, { replyInWords: 'objection' })]);
-    expect(names(byPlan)).toEqual(['Approve default']);
-    expect(proposalLine(byPlan)).toEqual({ lead: 'Default:', text: EMAIL.does });
-  });
 });

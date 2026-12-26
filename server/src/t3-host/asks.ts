@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { clipLine } from '@dusk/shared/comms-people';
 import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
-import { readWithObjection } from '../collectors/objection.js';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { asksAllOf } from '../collectors/reports.js';
 import {
@@ -85,8 +84,6 @@ export interface AskContent {
   inAgents?: boolean;
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
   offer?: boolean;
-  /** A fallback that gives way when a later read brings an ordinary question. */
-  objectionOnly?: true;
   /** For a question that T3 waits on: its words. Null while T3 has not sent them, or when a card cannot show all of them. */
   question?: KeptQuestion | null;
   /** For an approval that T3 waits on: which one it is, and which words it has. */
@@ -383,13 +380,8 @@ export class EnvironmentAskStore {
     const existing = this.get(ask.id);
     const now = new Date().toISOString();
     const content = JSON.stringify(ask.content);
-    // A finished edit can turn an invitation into a question under the same message ID.
-    // Superseding the invitation said nothing about the question that now takes its place.
-    const replacesInvitation = existing?.content.objectionOnly && !ask.content.objectionOnly && !ask.content.offer &&
-      (ask.kind === 'plain' || ask.content.items.length > 0) && existing.resolutionNote === PASSED && !existing.closure?.answered;
     // Each sign-in has an ID of its own, and T3's list can give it another time than its entry does.
-    const isNewRequest = existing !== null && ask.kind === 'request' && ask.content.signIn === undefined && time(ask.askAt) > time(existing.askAt);
-    const isAnew = replacesInvitation || isNewRequest;
+    const isAnew = existing !== null && ask.kind === 'request' && ask.content.signIn === undefined && time(ask.askAt) > time(existing.askAt);
     if (!existing) {
       this.db.prepare(
         `INSERT INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at, content_json,
@@ -636,9 +628,7 @@ export class EnvironmentAskStore {
    * agent stopped for, a report on a failure from after that, a question in plain words, and what it asked in passing.
    */
   newestAsks(environmentId: string, nativeThreadId: string): StoredAsk[] {
-    // Revisiting an answer needs the last ordinary question even when an invitation arrived after it.
-    const plain = "kind = 'plain' AND json_extract(content_json, '$.objectionOnly')";
-    const asks = [A_QUESTION, STOPPED, `${plain} IS NOT 1`, `${plain} IS 1`, `kind IN ${IN_PASSING}`]
+    const asks = [A_QUESTION, STOPPED, "kind = 'plain'", `kind IN ${IN_PASSING}`]
       .flatMap((kind) => this.newest(environmentId, nativeThreadId, kind) ?? []);
     return asks.filter(({ id }, at) => asks.findIndex((ask) => ask.id === id) === at);
   }
@@ -934,7 +924,7 @@ function asksOf({ id, role, text }: Message, writtenAt: string): ReadMessage {
     const closing = role === 'assistant' ? parseClosingBlock(read.text, writtenAt) : null;
     // The closing lines decide alone where a message has them. Whether its work is done is another matter.
     return {
-      ...read, closing, plain: closing || role !== 'assistant' ? null : readWithObjection(besideDrafts(read)), passing: passingIn(closing, text),
+      ...read, closing, plain: closing || role !== 'assistant' ? null : readPlainAsk(besideDrafts(read)), passing: passingIn(closing, text),
       // A question that ends the message is for the person, whatever it asks.
       asksBeside: isDone(closing) && besideClosing(besideDrafts(read)).some((part, below) => {
         const ask = readPlainAsk(part, { isDone: true });
@@ -951,7 +941,7 @@ function asksOf({ id, role, text }: Message, writtenAt: string): ReadMessage {
  * What the agent says itself in a message. What a draft asks is for the one who gets it. Of a message that was read
  * only in part nobody knows where a draft ends, so there it is what stands before them all.
  */
-export const besideDrafts = ({ text, drafts }: ReturnType<typeof collected>) =>
+const besideDrafts = ({ text, drafts }: ReturnType<typeof collected>) =>
   (drafts?.length ? (beforeCut(text) ?? text).split(DRAFT_START, 1)[0] : text.replace(DRAFT_BLOCK, ''));
 
 /**
@@ -1330,32 +1320,26 @@ export function plainAsks({ marks, runStatus = () => undefined, plainSince = -In
  * only with what its own run asked, as `settles` says. A question that the person asked back is no answer, and what the
  * agent replies to it is none either.
  */
-function searchPlain(evidence: ThreadEvidence, allowObjection = false): { ask: MessageMark | null; end: MessageMark | null } {
+function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: MessageMark | null } {
   const { marks, doneRuleFrom = Infinity } = evidence;
   const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
   const asks = plainAsks(evidence);
   /** Where the DONE next after a message stands. */
   let done = -1;
   let offer: MessageMark | null = null;
-  let objection: MessageMark | null = null;
   for (const mark of newestFirst(marks)) {
     const { closing } = mark;
-    if (mark.human) return { ask: offer ?? objection, end: mark };
+    if (mark.human) return { ask: offer, end: mark };
     if (wrote > mark.at) break;
     if (closing && dealsWithPlain(closing)) {
-      if (asksForSomething(closing) || closing.state === 'RUNNING' || !(mark.at >= doneRuleFrom)) return { ask: offer ?? objection, end: mark };
+      if (asksForSomething(closing) || closing.state === 'RUNNING' || !(mark.at >= doneRuleFrom)) return { ask: offer, end: mark };
       done = marks.indexOf(mark);
     }
     if (!asks.has(mark) || (done >= 0 && settles(evidence, { askId: mark.id }, done))) continue;
-    // Only a thread with no outstanding ask can take an invitation to object.
-    if (mark.plain!.objectionOnly) {
-      if (allowObjection) objection = mark;
-      continue;
-    }
     if (!mark.plain!.offer) return { ask: mark, end: null };
     offer ??= mark;
   }
-  return { ask: offer ?? objection, end: null };
+  return { ask: offer, end: null };
 }
 
 /**
@@ -1364,7 +1348,7 @@ function searchPlain(evidence: ThreadEvidence, allowObjection = false): { ask: M
  */
 export function openPlainAsk(evidence: ThreadEvidence): MessageMark | null {
   const unheard = evidence.marks.some((m) => m.human && m.runId && GOES_ON.has(evidence.runStatus?.(m)));
-  return unheard ? null : searchPlain(evidence, true).ask;
+  return unheard ? null : searchPlain(evidence).ask;
 }
 
 /** The latest finished closing block, whatever it says. */

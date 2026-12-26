@@ -4,7 +4,6 @@ import type { ClosedByWords } from '@dusk/shared/decisions';
 import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import type { CardKind, InboxCard, NeedsOperatorItem, Priority } from '../types.js';
-import { objectionDeadline } from './deadlines.js';
 import type { PlainAsk } from './plain-ask.js';
 import {
   cardDeadline,
@@ -140,16 +139,9 @@ export const plainLines = (ask: string): ParsedClosingBlock => ({
 });
 
 /** The same for a question in plain words. An offer of more work gets the priority that never alerts. */
-export function readPlainQuestion(threadId: string, text: string, { ask, offer, objectionOnly, deadlineText }: Omit<PlainAsk, 'sure'>,
-  drafts?: readonly DraftBlock[], anchorIso?: string): ClosingAsk {
-  const block = plainLines(ask);
-  if (objectionOnly) {
-    block.items[0].replyInWords = 'objection';
-    Object.assign(block.items[0], objectionDeadline(deadlineText ?? text, anchorIso));
-  } else if (/[?？؟][^?？؟]*[\p{L}\p{N}][^?？؟]*[?？؟]/u.test(ask)) {
-    block.items[0].replyInWords = 'questions';
-  }
-  const said = readClosingAsk(threadId, text, block, drafts);
+export function readPlainQuestion(threadId: string, text: string, { ask, offer }: Pick<PlainAsk, 'ask' | 'offer'>,
+  drafts?: readonly DraftBlock[]): ClosingAsk {
+  const said = readClosingAsk(threadId, text, plainLines(ask), drafts);
   return {
     ...said,
     // It speaks of a message to somebody, and hands over no draft that could be sent from the card.

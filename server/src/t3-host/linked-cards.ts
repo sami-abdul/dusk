@@ -2,7 +2,6 @@ import { ASKED_AGAIN } from '../activity.js';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import type { WordsRead } from '../answers/reader.js';
 import { closingCard, doneByWords, passingFingerprint, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
-import { readWithObjection } from '../collectors/objection.js';
 import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, planAsk, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { collected, draftFacts, draftNames } from '../collectors/thread-drafts.js';
@@ -14,7 +13,7 @@ import { extractDecisionProgress, showedAll } from '../services/decisions.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { besideDrafts, emptyEvidence, isInPassing, isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE,
+import { emptyEvidence, isInPassing, isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BEHIND, LEFT_LIST, MAYBE_ASKED_SINCE,
   NOT_PENDING, OUT_OF_SIGHT, RECOVERED, REWORDED, type AskInput, type EnvironmentAskStore, type RunStart, type StoredAsk, type ThreadEvidence } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import { APPROVAL_ANSWERED, approvalOf, changedWords } from './approvals.js';
@@ -624,11 +623,9 @@ export class LinkedCards {
     if (text !== all) environment.textHash = textHash(all);
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId && ask.kind !== 'plain' ? parseClosingBlock(text, writtenAt) : null;
-    const plain = ask.kind === 'plain' && text ? readWithObjection(besideDrafts({ text, drafts })) : null;
     const said = block && (block.state === 'NEEDS YOU' || block.state === 'FAILED' || isInPassing(ask))
       ? readClosingAsk(threadId, text, block, drafts)
-      : ask.kind === 'plain'
-        ? readPlainQuestion(threadId, text, { ...(plain ?? { ask: summary }), offer: Boolean(content.offer) }, drafts, ask.askAt || writtenAt)
+      : ask.kind === 'plain' ? readPlainQuestion(threadId, text, { ask: summary, offer: Boolean(content.offer) }, drafts)
         : unread(ask, summary);
     return {
       ...closingCard(said, {

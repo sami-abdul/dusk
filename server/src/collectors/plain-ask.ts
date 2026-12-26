@@ -17,9 +17,6 @@ export interface PlainAsk {
    * agent went on after in the same run.
    */
   sure: boolean;
-  /** Only an invitation to object has a separate clock and cannot replace an open question. */
-  objectionOnly?: true;
-  deadlineText?: string;
 }
 
 /** A heading, a paragraph or one item of a list. `seen` is as long as `raw`, with fillers for what is not the agent's own words. */
@@ -64,7 +61,7 @@ function own(line: string): string {
 }
 
 /** The headings, paragraphs and list items of a message, without its code, quotes and tables. */
-export function partsOf(text: string): Part[] {
+function partsOf(text: string): Part[] {
   const parts: Part[] = [];
   let fence: string | null = null;
   let apart = true;
@@ -112,7 +109,7 @@ const END = new RegExp(`[.!?؟…।]+${BEHIND}(?=\\s|$)|[。！？]+[”’」�
 /** The marks of a question. A Japanese sentence may ask with its last syllable and end with a full stop. */
 const QUESTION = new RegExp(`(?:[?？؟][.!?]*|(?:です|ます|ません|でしょう)か。)[」』）]*${BEHIND}[.]?$`);
 
-export function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
+function sentencesOf({ raw, seen }: Part, part: number): Sentence[] {
   const sentences: Sentence[] = [];
   let from = 0;
   const push = (to: number) => {
@@ -183,6 +180,8 @@ const inOthers = (kind: keyof (typeof OTHERS)[number]) => `(?<!\\p{Script=Latin}
 const YOURS = '(?:decision|answer|choice|input|approval|confirmation|permission|go-ahead|sign-off|ok|okay|yes)';
 /** What a person does to settle something. */
 const SETTLE = '(?:confirm|approve|decide|answer|choose|pick|select|agree|reply|say|tell|give|share|send|provide|sign|log)';
+/** How a person stops what the agent would do by itself. */
+const OBJECT = '(?:object|stop me|disagree|veto|say otherwise|tell me (?:not to|otherwise))';
 /** The agent speaks of what it does next. A report on an app says "When you pick a month, the list updates", without it. */
 const GOES_ON = "(?:i|we)(?:'ll| will)";
 
@@ -251,6 +250,9 @@ const WAITS = any(
   `\\bnothing (?:will|gets|has)\\b.{0,60}\\b(?:until|without|unless|before) (?:you(?:'ve| have)? ${SETTLE}|your ${YOURS})`,
   `\\b(?:once|after|when|as soon as) you(?:'ve| have)? ${SETTLE}\\b.*\\b${GOES_ON}\\b`,
   `\\bi(?:'ll|'d|'m| will| would| am)\\b.*\\b(?:once|after|when|as soon as|until|unless) you(?:'ve| have)? ${SETTLE}`,
+  // It goes ahead by itself, and only a no of the person stops it: "Unless you object within 2 hours, I will …"
+  `\\b(?:i|we)(?:'ll| will|'m going to| am going to|'re going to| are going to)\\b.*\\bunless you ${OBJECT}\\b`,
+  `^(?:(?:and|so|but|then) )*unless you ${OBJECT}\\b.*\\b(?:i|we)(?:'ll| will|'m going to| am going to|'re going to| are going to)\\b`,
 );
 
 /** A request without a question mark. */
@@ -396,7 +398,7 @@ const OPEN = any(
 const NOT_CHECKED = /\b(?:haven't|have not|didn't|did not|couldn't|could not) (?:\w+ )?(?:tested|test|opened|open|checked|check|verified|verify|seen|see|tried|try|touched|touch|clicked)\b/g;
 
 /** Words as a person reads them in one line, without the marks of Markdown. */
-export function plain(raw: string): string {
+function plain(raw: string): string {
   const text = raw.slice(0, 2 * LONGEST_SENTENCE).replace(/!?\[([^\][]*)\]\([^()]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '')
     .replace(/(^|[\s("'])[*_](?=\S)|(?<=\S)[*_](?=$|[\s)"'.,;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
   return text.length <= LONGEST_TITLE ? text : text.slice(0, LONGEST_TITLE).replace(/\s+\S*$/, '') + ' …';
@@ -496,7 +498,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
 
   const title = (sentence: Sentence): string => {
     // Questions that stand together, or in one list, are asked together.
-    const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave'));
+    const isQuestion = (other: Sentence | undefined) => Boolean(other?.question && (other.act === 'asks' || other.act === 'leave' || other.act === 'needs'));
     const inItem = (other: Sentence) => parts[other.part].kind === 'item';
     let from = sentences.indexOf(sentence);
     let said = [sentence];
@@ -506,12 +508,7 @@ export function readPlainAsk(text: string, { isDone = false } = {}): PlainAsk | 
       const all = sentences[sentences.indexOf(list[0]) - 1]?.act === 'needs';
       said = list.filter((other, i) => (all ? other.part !== list[i - 1]?.part : isQuestion(other)));
     } else if (sentence.question) {
-      // A lead-in such as “I need two answers” can share the first question's sentence.
-      while (sentences[from - 1]?.part === sentence.part) {
-        const before = sentences[from - 1];
-        if (!isQuestion(before) && !(before.question && before.act === 'needs')) break;
-        said.unshift(sentences[--from]);
-      }
+      while (isQuestion(sentences[from - 1]) && sentences[from - 1].part === sentence.part) said.unshift(sentences[--from]);
     }
     const ask = inOneLine(said.map(({ raw }) => raw));
     // "I need two things from you:" says little without them.

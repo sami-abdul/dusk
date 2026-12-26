@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { extractDeadlineLabel, itemDeadline, parseClosingBlock } from '../collectors/t3.js';
-import { objectionDeadline } from '../collectors/deadlines.js';
+import { itemDeadline, parseClosingBlock } from '../collectors/t3.js';
 import { setPersonTimeZone } from '../person-time.js';
 
 // Wednesday 23 December 2026, 20:30 in Pakistan.
@@ -440,49 +439,5 @@ describe('a time without a zone is the person\'s own', () => {
     for (let minute = 10; minute < 60; minute += 1) read('Which banner goes up?', `the winter one on Friday at 18:${minute}`);
     expect(made.mock.calls.length).toBeLessThanOrEqual(1);
     made.mockRestore();
-  });
-
-  it('counts a future run from the end of the message, even across midnight', () => {
-    expect(objectionDeadline('I will run the cleanup in 30 minutes unless you object.', '2026-12-23T18:45:00Z'))
-      .toEqual({ deadlinePkt: '2026-12-24 00:15', deadlineAt: '2026-12-23T19:15:00.000Z' });
-  });
-
-  it.each([
-    ['Unless you object within 2 hours, I will archive them to cold storage and delete the local copies automatically.', '2026-12-23 22:30', '2026-12-23T17:30:00.000Z'],
-    ['I will rotate the staging API keys in 30 minutes unless you object first.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
-    ['Unless you stop me within an hour, I will merge the branch.', '2026-12-23 21:30', '2026-12-23T16:30:00.000Z'],
-    ['I will clear the cache in half an hour unless I hear otherwise.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
-    ['Unless you object within 2 days, I will archive the old exports.', '2026-12-25', '2026-12-25T18:59:00.000Z'],
-    ['If there are no objections within 2 hours, I will delete the local copies.', '2026-12-23 22:30', '2026-12-23T17:30:00.000Z'],
-    ['If nobody minds in 30 minutes, I will restart the worker.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
-    ["If you don't mind within 2 hours, I will archive the old logs.", '2026-12-23 22:30', '2026-12-23T17:30:00.000Z'],
-    ['If nobody stops me in 30 minutes, I will rotate the staging API keys.', '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
-    ["If you don't tell me not to in 30 minutes, I will archive the old logs.", '2026-12-23 21:00', '2026-12-23T16:00:00.000Z'],
-  ])('counts a relative duration from when the message finished: %s', (ask, label, due) => {
-    expect(objectionDeadline(ask, asked)).toEqual({ deadlinePkt: label, deadlineAt: due });
-  });
-
-  it.each([
-    ['I found 14 log files older than 30 days. Should I archive them?', 'none'],
-    ['The build finished in 20 minutes. Should I deploy it?', 'none'],
-    ['The job runs in 30 minutes. Should I start it?', 'none'],
-    ['The test completes within 5 minutes. Should I run it?', 'none'],
-    ['Errors spiked in the last 2 hours. Should I roll back?', 'none'],
-    ['Should I deploy in 30 minutes?', 'none'],
-    ['Should I expire unverified invitations within 7 days?', 'none'],
-    ['Should I purge sessions not used within 7 days?', 'none'],
-    ["I found 14 users who haven't confirmed within 3 days. Should I send a reminder?", 'none'],
-    ['Three nightly jobs failed on staging in 2 days. Should I pause the worker?', 'none'],
-    ['The test suite ran all 400 specs in 2 minutes. Should I merge #42?', 'none'],
-    ['The migration copied 2M rows in 15 minutes. Should I switch traffic?', 'none'],
-    ['I processed 500 invoices in 20 minutes. Should I email the summary?', 'none'],
-    ['The cache TTL expires in 30 minutes. Should I raise it to 2 hours?', 'none'],
-    ['File the grant above so the deploy finishes cleanly in 10 minutes.', 'none'],
-  ])('reads no relative deadline in: %s / %s', (ask, fallback) => {
-    expect(read(ask, fallback)).toEqual(none);
-  });
-
-  it('extractDeadlineLabel ignores elapsed runtime durations in grant sentences', () => {
-    expect(extractDeadlineLabel('File the grant above so the deploy finishes cleanly in 10 minutes.')).toBeNull();
   });
 });

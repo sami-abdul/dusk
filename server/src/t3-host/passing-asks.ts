@@ -157,7 +157,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     const isStored = mark.id === stored?.askId;
     if (mark.streaming || !closing) {
       if (isStored && reopenedAt === null) open.push(held(-Infinity, true));
-      if (plain.has(mark) && !mark.plain?.objectionOnly) {
+      if (plain.has(mark)) {
         stopped = [];
         stopsFor({ ...mark, closing: linesOf(mark.plain!) });
       }

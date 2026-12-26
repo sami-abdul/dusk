@@ -79,8 +79,6 @@ export interface NeedsOperatorItem {
   beside?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
-  /** One approval cannot answer several questions or an invitation to object. */
-  replyInWords?: 'objection' | 'questions';
   /** The agent's default line when it proposes no step, such as "wait". */
   defaultNote?: string | null;
   reversible: boolean;
