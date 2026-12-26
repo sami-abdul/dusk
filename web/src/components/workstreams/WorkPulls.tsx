@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
 import { useState, type ReactNode } from 'react';
 import { ArrowUpRight, ChevronRight, Ellipsis, SquareTerminal } from 'lucide-react';
@@ -116,7 +117,7 @@ function BuildMenu({ build, detail, move }: { build: WorkBuild; detail: FoundWor
         {tasks.map(({ id, title, issueKey }) => <MenuItem key={id} index={index++} label={`${issueKey} · ${plainWords(title)}`} data-pick-task={id} onSelect={() => pick({ task: id })} />)}
         <DropdownSeparator />
         <MenuItem index={index++} label={tasks.length ? 'No task named' : 'No module'} onSelect={() => pick({ task: null })} />
-        {build.taskBy === 'person' && <MenuItem index={index} label="Use what Dusk found" onSelect={() => pick({ asFound: true })} />}
+        {build.taskBy === 'person' && <MenuItem index={index} label={`Use what ${BRAND.name} found`} onSelect={() => pick({ asFound: true })} />}
       </MenuContent>}
     </Menu>
   );
