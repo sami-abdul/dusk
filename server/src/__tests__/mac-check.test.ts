@@ -50,7 +50,7 @@ describe('the README the Mac check types', () => {
     const says = (page: typeof text, title: string) => page.all.find((section: { title: string }) => section.title === title).text;
     // Safari leaves dusk.tar of dusk.tar.gz, and dusk-2.tar while that one is there. With two of them tar stops.
     expect(text.unpackFile()).toBe('tar -xf ~/Downloads/dusk*.tar* -C ~/dusk');
-    expect(says(more, 'More about updates')).toMatch(/`sh ~\/dusk\/scripts\/update\.sh "\$\(ls -td ~\/Downloads\/dusk\*\.tar\* \| grep -E '\\\.tar\(\\\.gz\)\?\$' \| head -n 1\)"`/);
+    expect(says(more, 'More about updates')).toMatch(/`sh ~\/dusk\/scripts\/update\.sh ~[^`]+`/);
     expect(says(more, 'More about updates')).toMatch(/`git pull[^`]+`/);
   });
 

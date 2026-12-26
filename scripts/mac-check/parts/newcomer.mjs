@@ -96,16 +96,9 @@ export default async function run(report, { repo, out, home, temp }) {
     return `This version is ${head.slice(0, 7)}, the last one without the update command ${before.slice(0, 7)}.`;
   });
 
-  /** Somebody sent a version, and a browser saved it. Safari takes the .gz off and numbers a second copy `dusk-1.tar`; others keep `.gz`. */
-  const receive = (name, { safari = false, second = false } = {}) => {
-    const first = path.join(downloads, 'dusk.tar');
-    if (second && safari && fs.existsSync(first)) {
-      const older = new Date(Date.now() - 5000);
-      fs.utimesSync(first, older, older);
-      fs.writeFileSync(path.join(downloads, 'dusk-1.tar'), gunzipSync(fs.readFileSync(files[name])));
-      return;
-    }
-    for (const file of ['dusk.tar', 'dusk-1.tar', 'dusk.tar.gz']) fs.rmSync(path.join(downloads, file), { force: true });
+  /** Somebody sent a version, and a browser saved it. Safari takes the .gz off, and the others leave it on. */
+  const receive = (name, { safari = false } = {}) => {
+    for (const file of ['dusk.tar', 'dusk.tar.gz']) fs.rmSync(path.join(downloads, file), { force: true });
     const sent = fs.readFileSync(files[name]);
     fs.writeFileSync(path.join(downloads, safari ? 'dusk.tar' : 'dusk.tar.gz'), safari ? gunzipSync(sent) : sent);
   };
@@ -194,7 +187,7 @@ export default async function run(report, { repo, out, home, temp }) {
   const OTHER = 'More about updates';
   /** The README's commands name `~/dusk`. Whoever has it elsewhere puts that folder there. */
   const there = (command, place) => command.replace('~/dusk/', `${place.replace(home, '~')}/`);
-  const update = () => more.commandIn(OTHER, /`(sh \S+\/update\.sh (?:"\$\([^`]+|~[^`]+))`/);
+  const update = () => more.commandIn(OTHER, /`(sh \S+\/update\.sh ~[^`]+)`/);
   const back = (place) => there(text.commandsOf('Update')[1][0], place);
   /** The README's block, with the line for those who got a file in place of the one that downloads. */
   const installing = () => {
@@ -247,8 +240,8 @@ export default async function run(report, { repo, out, home, temp }) {
     first = await build();
     // What Finder leaves in each folder a person looked into. It is no change of theirs.
     for (const at of ['', 'scripts', 'server/src']) fs.writeFileSync(path.join(folder, at, '.DS_Store'), 'made up');
-    // A second Safari download sits beside the older dusk.tar as dusk-1.tar.
-    receive('newer', { safari: true, second: true });
+    // The guide's command names the file with its .gz.
+    receive('newer', { safari: true });
     await comeBack('update');
     const silence = watchSilence();
     const answer = await agree(terminal, update());

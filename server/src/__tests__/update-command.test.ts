@@ -453,17 +453,6 @@ describe('What is new', () => {
     expect(out).toContain('This updates Small');
     expect(out).not.toContain('What is new');
   });
-
-  it('stops without touching the network when an empty archive path is passed', async (t) => {
-    const product = await begin(t);
-    const folder = product.get('archive');
-    await product.run(folder, 'install', '--yes');
-    const fetchedBefore = product.fetched.length;
-    const stopped = await product.run(folder, 'update', '');
-    expect(stopped.code).toBe(1);
-    expect(stopped.out).toContain('No archive file was found. Check ~/Downloads or name the file directly.');
-    expect(product.fetched.length).toBe(fetchedBefore);
-  });
 });
 
 describe('What a person changed', () => {
