@@ -82,6 +82,13 @@ export const DEFAULT_CONNECTOR_NUDGE_RULES: readonly ConnectorNudgeDefinition[] 
     accessSummary: 'draft-only',
     patterns: [/\boutlook\b/i],
   },
+  {
+    connectorId: 'zoho-mail',
+    mentionLabel: 'Zoho Mail',
+    ctaLabel: 'Connect Zoho Mail',
+    accessSummary: 'draft-only',
+    patterns: [/\bzoho\s?mail\b/i, /\bmail\.zoho\./i],
+  },
 ];
 
 /**

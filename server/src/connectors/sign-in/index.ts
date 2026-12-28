@@ -23,6 +23,8 @@ export interface SignInStandIns {
   fetch?: typeof fetch;
   /** The pause between two requests of a long read. */
   paceMs?: number;
+  /** The pause before a first read of a Zoho mailbox is tried again. */
+  againMs?: number;
 }
 
 export interface SignInOptions extends SignInStandIns {

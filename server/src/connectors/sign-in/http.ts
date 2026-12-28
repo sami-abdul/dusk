@@ -7,14 +7,14 @@
  * What went wrong, for deciding what to do next.
  * `unreachable`: no usable answer, and the next try may work. `busy`: the service asks to wait.
  * `signed_out`: the service no longer takes this session. `forbidden`: it knows the person and says no.
- * `unknown_app`: it no longer knows this install. `refused`: it turned the request down.
+ * `unknown_app`: it no longer knows this install. `wrong_secret`: it knows the app, and not by this secret. `refused`: it turned the request down.
  * `return_address`: it does not accept the return address. `unexpected`: an answer Dusk does not
  * know. `no_such_tool`: the tool is not there. `tool_failed`: the tool could not do it.
  * `too_many`: more items than Dusk reads. `no_site`: the person let Dusk into no Jira site. `gone`: the
  * person disconnected, or connected again, meanwhile.
  */
 export type ServiceProblem =
-  | 'unreachable' | 'busy' | 'signed_out' | 'forbidden' | 'unknown_app' | 'refused'
+  | 'unreachable' | 'busy' | 'signed_out' | 'forbidden' | 'unknown_app' | 'wrong_secret' | 'refused'
   | 'return_address' | 'unexpected' | 'no_such_tool' | 'tool_failed' | 'too_many' | 'no_site' | 'gone';
 
 /** How long a service is left alone that asks for a pause and does not say for how long. */

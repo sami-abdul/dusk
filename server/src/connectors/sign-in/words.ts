@@ -2,10 +2,11 @@ import { BRAND } from '@dusk/shared/brand';
 import { getConnectorCatalogEntry } from '../catalog.js';
 import type { ServiceError, ServiceProblem } from './http.js';
 import { SIGN_IN_SERVICES, type SignInServiceId } from './services.js';
+import type { SessionId } from './sessions.js';
 
 /** What a person reads about a sign-in: what happened, and what to do next. */
 
-export const toolName = (id: SignInServiceId) => getConnectorCatalogEntry(id)?.name ?? id;
+export const toolName = (id: SessionId) => getConnectorCatalogEntry(id)?.name ?? id;
 /** Whose page the person signs in on. Jira's is Atlassian's. */
 export const companyName = (id: SignInServiceId) => (id === 'jira' ? 'Atlassian' : toolName(id));
 
@@ -41,7 +42,10 @@ export function problemWords(id: SignInServiceId, problem: SignInProblem): strin
  * What is left of a sign-in that Dusk deleted and the service did not say it ended, and what to do
  * about it. `earlier`: the tool is connected another way by now.
  */
-export function leftoverWords(id: SignInServiceId, earlier = false): string {
+export function leftoverWords(id: SessionId, earlier = false): string {
+  if (id === 'zoho-mail') {
+    return `${BRAND.name} deleted its copy of ${earlier ? 'your earlier sign-in' : 'this sign-in'}, but Zoho did not say that it ended it. To be sure, delete the Self Client in Zoho's API console.`;
+  }
   const { appsPlace } = SIGN_IN_SERVICES[id];
   const which = earlier ? 'your earlier sign-in' : 'this sign-in';
   if (appsPlace) {

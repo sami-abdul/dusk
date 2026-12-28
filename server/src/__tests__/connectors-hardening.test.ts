@@ -68,7 +68,7 @@ describe('OAuth grants stay inside the consented scopes', () => {
   it('asks GitHub for its identity only, and no read-only connector asks for a scope that can write', () => {
     const github = getConnectorCatalogEntry('github')!;
     expect(github.scopes).toEqual(['read:user']);
-    expect(github.oauth.defaultScopes).toEqual(['read:user']);
+    expect(github.oauth!.defaultScopes).toEqual(['read:user']);
 
     // GitHub's `repo:status` writes commit statuses and `notifications` changes subscriptions.
     const writeCapable = /^(repo|repo:status|public_repo|notifications|write.*|admin.*|api|.*:write)$/i;

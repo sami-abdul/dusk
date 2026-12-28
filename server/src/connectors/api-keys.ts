@@ -1,3 +1,4 @@
+import { zohoConsole, ZOHO_REGIONS } from '@dusk/shared';
 import type { ApiKeyField, ApiKeyForm } from '@dusk/shared/types';
 import type { HealthProbeRequest } from './health-monitor.js';
 
@@ -173,6 +174,18 @@ export const API_KEY_SERVICES: Readonly<Record<string, ApiKeyService>> = {
   },
 };
 
+/** Zoho Mail's form. Its values are no key that is sent with a read: `zoho/account.ts` exchanges them for a session. */
+export const ZOHO_FORM: ApiKeyForm = {
+  fields: [
+    { id: 'region', label: 'Where you open Zoho Mail', secret: false, placeholder: ZOHO_REGIONS[0], defaultValue: ZOHO_REGIONS[0] },
+    { id: 'clientId', label: 'Client ID', secret: false, placeholder: '1000.…' },
+    { id: 'clientSecret', label: 'Client secret', secret: true, placeholder: '' },
+    { id: 'code', label: 'Code', secret: true, placeholder: '1000.…' },
+  ],
+  helpUrl: zohoConsole(ZOHO_REGIONS[0]),
+  helpText: 'Make a Self Client once in the API console of Zoho.',
+};
+
 export function apiKeyService(id: string): ApiKeyService | undefined {
   return Object.prototype.hasOwnProperty.call(API_KEY_SERVICES, id) ? API_KEY_SERVICES[id] : undefined;
 }
@@ -265,7 +278,7 @@ export function apiKeyVerdict(
  * Services on setup's tools screen, in order. Gmail is deferred. `whatsapp` marks where the web app draws
  * its own WhatsApp row. WhatsApp on the Mac has no sign-in, so the server lists no service for it.
  */
-export const SETUP_SERVICE_ORDER = ['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'whatsapp', 'missive', 'outlook-zoho'] as const;
+export const SETUP_SERVICE_ORDER = ['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'whatsapp', 'missive', 'outlook-zoho', 'zoho-mail'] as const;
 
 /** Whether Dusk reads this tool. An account of any other one, such as Gmail, comes from an older version and can only be removed. */
 export const isSetupService = (id: string): boolean => (SETUP_SERVICE_ORDER as readonly string[]).includes(id);
@@ -280,6 +293,7 @@ export const SETUP_BLURBS: Readonly<Record<string, string>> = {
   slack: 'Messages that wait on your reply',
   missive: 'Conversations that wait on your reply',
   'outlook-zoho': 'Email that waits on your reply',
+  'zoho-mail': 'Email that waits on your reply',
 };
 
 /** Words in an MCP server's name, host or package that point at a service. */
@@ -292,6 +306,8 @@ const SERVICE_MATCHERS: readonly [string, RegExp][] = [
   ['slack', /slack/i],
   ['missive', /missive/i],
   ['outlook-zoho', /outlook|office365|microsoft365/i],
+  // Zoho has many products, and each has a server like this. Only the one for mail is this tool.
+  ['zoho-mail', /zoho[^a-z]*mail/i],
 ];
 
 /** The catalog service an MCP server points at, from its name, host and package words. */

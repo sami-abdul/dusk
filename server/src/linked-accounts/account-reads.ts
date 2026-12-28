@@ -10,6 +10,7 @@ import {
 import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
 import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
+import { joinNotedMails, type NotedMail } from '../comms/noted-mails.js';
 import type { Store } from '../db.js';
 import { alignDueCards, sortDueCards } from '../due-cards.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
@@ -166,6 +167,8 @@ export class AccountReads {
   private readonly reached = new Map<string, boolean>();
   /** Until when the timer leaves an account alone whose last read took many requests. */
   private readonly paced = new Map<string, { until: number; account: string | null }>();
+  /** The mails of the last look at the notes. */
+  private notedMails: readonly NotedMail[] = [];
   private clocks: Clocks;
   private closing = false;
 
@@ -225,6 +228,12 @@ export class AccountReads {
   reroute(id: string): boolean {
     const workspace = this.deps.provider()?.messageWorkspace(id, this.deps.config);
     return workspace ? this.deps.store.moveLinkedComms(id, workspace) : false;
+  }
+
+  /** The notes were read. Returns the rows of those whose mail came from its mailbox too, which stand for nothing now. */
+  join(notes: readonly NotedMail[]): Set<string> {
+    this.notedMails = notes;
+    return joinNotedMails(this.deps.store, notes, this.deps.provider()?.ownMail?.() ?? null);
   }
 
   /** Whether this Health row is an account's own, which only its read replaces. */
@@ -559,7 +568,20 @@ export class AccountReads {
       }
       store.updateCommsState(item.id, 'waiting');
     }
-    for (const item of comms) store.upsertCommsItem(item);
+    const own = id === 'zoho-mail' ? this.deps.provider()?.ownMail?.() ?? null : null;
+    for (const item of comms) {
+      // A mail that the notes hold too stays in the workspace of its note, also when its whole text came or the note is gone.
+      const before = own ? store.getCommsById(item.id) : null;
+      if (before?.linkedReply?.noted) Object.assign(item, { workspace: before.workspace, linkedReply: { ...item.linkedReply, noted: true } });
+      store.upsertCommsItem(item);
+    }
+    if (own) {
+      joinNotedMails(store, this.notedMails, own);
+      for (const card of linked.cards) {
+        const item = store.getCommsById(String(card.metadata.commsId));
+        if (item?.linkedReply?.noted) card.workspace = item.workspace;
+      }
+    }
     // An archived message, or a reply sent during this read, stays closed on the next one.
     this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
       store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));

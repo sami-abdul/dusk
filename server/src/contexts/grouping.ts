@@ -209,10 +209,16 @@ export class Grouping {
     const [, connector, item] = /^linked:([^:]+):(.*)$/s.exec(name) ?? [];
     if (!connector) return settle(null);
     const repository = connector === 'github' ? /^[^/]+\/[^/]+(?=\/)/.exec(item)?.[0].toLowerCase() : undefined;
+    // A mail that the person's notes hold too stands where the note stands.
+    if (connector === 'zoho-mail' && this.isNoted(name)) return settle(null);
     const group = settle(repository ? list.groupOfPlace({ kind: 'repository', key: `github.com/${repository}` }) : null);
     const { mode, workspaceIds } = this.sources()!.routeOf(connector);
     const chosen = mode === 'selected' ? workspaceIds.flatMap((id) => this.byNow(this.contextOf(id) ?? id) ?? []) : [];
     return chosen.length === 0 || (group && chosen.includes(group)) ? group : chosen[0];
+  }
+
+  private isNoted(id: string): boolean {
+    return this.store.db.prepare(`SELECT 1 FROM comms_items WHERE id = ? AND json_extract(linked_reply_json, '$.noted') IS NOT NULL`).get(id) !== undefined;
   }
 
   private fileWhenWritten(table: Table): void {

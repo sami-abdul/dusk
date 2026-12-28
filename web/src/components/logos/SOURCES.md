@@ -78,6 +78,13 @@ has one.
   names to refer to its products. It asks for a licence before an app icon is used.
 - Changed: nothing
 
+### Zoho Mail: `zoho-mail.svg`
+
+- From: the logo in the header of <https://www.zoho.com/mail/>, taken on 28 December 2026,
+  <https://www.zohowebstatic.com/sites/zweb/images/productlogos/mail.svg>
+- Terms: none found for product logos. <https://www.zoho.com/branding/> names whom to ask.
+- Changed: the envelope without the name beside it
+
 ### Gmail: `gmail.svg`
 
 - From: <https://www.gstatic.com/images/branding/productlogos/gmail_2026/v2/web/192px.svg>

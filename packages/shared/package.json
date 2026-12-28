@@ -125,6 +125,10 @@
     "./when-needed": {
       "types": "./dist/when-needed.d.ts",
       "default": "./dist/when-needed.js"
+    },
+    "./zoho": {
+      "types": "./dist/zoho.d.ts",
+      "default": "./dist/zoho.js"
     }
   },
   "scripts": {

@@ -202,7 +202,7 @@ describe('The answer of a plan', () => {
     expect(settleMixed('go on without the old orders, the password is lost', { 2: 'go on without the old orders' })).toEqual({});
     expect(settleMixed('Of course, the password is gone', { 1: 'Of course', 2: 'Of course' })).toEqual({});
     // Putting a password item off to a named day still keeps it open under that day.
-    const movedRead = checked(askMixed('the password is at home, I look on Monday'), {
+    const movedRead = checked({ ...askMixed('the password is at home, I look on Monday'), writtenAt: '2026-12-24T12:00:00.000Z' }, {
       asksBack: false, items: [{ number: 2, settled: 'moved', words: 'I look on Monday', day: '2026-12-28', time: '' }],
     });
     expect(movedRead.get(2)).toMatchObject({ settled: 'moved', words: 'I look on Monday', day: '2026-12-28' });
