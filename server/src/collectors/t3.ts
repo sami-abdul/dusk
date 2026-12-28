@@ -4036,8 +4036,38 @@ const HELD_BATCH_LIMIT = 250;
 const HELD_MAX_PAGES = 20;
 const HELD_MSG_CHUNK = 100;
 
+/** Read the recent conversation plus the person's replies to this ask. Keep the preceding agent message
+ * for access checks and the last message of each reply's run, even after many scheduled checks. */
+export async function messagesForReading(config: RuntimeConfig, threadId: string, askId: string, recent: number) {
+  if (!isValidThreadId(threadId) || !isMessageId(askId) || !Number.isSafeInteger(recent) || recent <= 0) return null;
+  const thread = sqlId(threadId);
+  const ask = sqlId(askId);
+  const rows = await runT3Sql<{ message_id: string }>(config, `WITH words AS (
+      SELECT message_id, created_at, role, json_extract(payload_json, '$.runId') AS run,
+        role = 'user' AND json_extract(payload_json, '$.createdBy') = 'user'
+          AND message_id NOT LIKE 'scheduled-task-message:%' AND COALESCE(json_extract(payload_json, '$.scheduledTaskId'),
+            json_extract(payload_json, '$.senderThreadId'), json_extract(payload_json, '$.linkedSender'),
+            json_extract(payload_json, '$.idleCompaction')) IS NULL AS person
+      FROM orchestration_v2_projection_messages WHERE thread_id = ${thread}
+    ), replies AS (
+      SELECT * FROM words WHERE person AND created_at >= (SELECT created_at FROM words WHERE message_id = ${ask})
+      ORDER BY created_at DESC, message_id DESC LIMIT 20
+    )
+    SELECT message_id FROM (SELECT message_id FROM words ORDER BY created_at DESC, message_id DESC LIMIT ${recent})
+    UNION SELECT message_id FROM replies
+    UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND created_at < r.created_at
+      ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
+    UNION SELECT (SELECT message_id FROM words WHERE role = 'assistant' AND run = r.run
+      ORDER BY created_at DESC, message_id DESC LIMIT 1) FROM replies r
+    UNION SELECT ${ask} AS message_id`, 100, ['message_id']);
+  const ids = rows.rows.flatMap(({ message_id }) => message_id && isMessageId(message_id) ? [sqlId(message_id)] : []);
+  if (!ids.length) return getThreadTimelineMessagesWithMeta(config, threadId, recent);
+  const batch = await readTimelineBatch(config, threadId, ids.length, undefined, undefined, false, ids.join(','));
+  return batch && { messages: batch.messages.reverse(), activeRun: batch.activeRun, partial: batch.partial };
+}
+
 async function readTimelineBatch(
-  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false
+  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false, only?: string
 ) {
   const fetchLimit = safeLimit + 16;
   const escaped = threadId.replace(/'/g, "''");
@@ -4049,7 +4079,7 @@ async function readTimelineBatch(
   const rows = `FROM orchestration_v2_projection_messages
       WHERE thread_id = '${escaped}'
         AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
-        ${beforeClause}
+        ${beforeClause} ${only ? `AND message_id IN (${only})` : ''}
       ORDER BY created_at DESC, message_id DESC
       LIMIT ${fetchLimit}`;
   const selectMsgColumns = `SELECT

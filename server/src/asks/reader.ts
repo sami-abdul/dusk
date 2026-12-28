@@ -332,8 +332,14 @@ export class AskReader {
     const found = all.length > MOST.guesses ? filed : all;
     // While the person did nothing with any of them.
     const isInParts = own && found === more && more.every(({ mark }) => mark) && !Object.keys(extractDecisionProgress(card).revisions).length;
+    // Keep original marks for receipts, even when the first part now has a shorter quote.
+    const rows = allItems(card);
+    const guesses = found.map((rule, i) => {
+      const quote = rows[i]?.reading?.quote;
+      return quote ? { ...rule, ask: quote, reading: rows[i].reading } : rule;
+    });
     const isAccess = givesAccess(card);
-    const question = askQuestion(thread.messages, askMessageId, found, { isAccess });
+    const question = askQuestion(thread.messages, askMessageId, guesses, { isAccess, answers: extractDecisionProgress(card).items });
     if (!question) return 'later';
     if (!this.takeTurn(threadId)) return 'later';
     const { workspace, groupId = null } = card;
@@ -341,7 +347,7 @@ export class AskReader {
     if (this.stop.signal.aborted || ('none' in answer && answer.none === 'stopped')) return 'soon';
     if ('none' in answer && answer.none !== 'unusable') return 'later';
     if (!this.isWanted(card)) return 'soon';
-    const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, found, own) : readAnswer(answer.data, question, found);
+    const reading = !('data' in answer) ? null : isInParts ? readParts(answer.data, question, guesses, own) : readAnswer(answer.data, question, guesses);
     const read = reading && 'items' in reading ? { marks: marksOf(found), ...(isAccess ? withoutPersonsWords(reading, question) : reading) } : null;
     const by = 'data' in answer ? answer.by : '';
     // What the agent writes now is read once it stops, also when T3 then names no later time.
