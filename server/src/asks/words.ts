@@ -64,7 +64,7 @@ export class SentText {
     const [first, last] = middle === undefined ? [limit * 0.6, limit * 0.4] : [limit * 0.25, limit * 0.25];
     const parts = original.length <= limit ? [[0, original.length]] : [
       [0, cutAt(Math.ceil(first), 'start')],
-      ...(middle === undefined ? [] : [[cutAt(middle, 'end'), cutAt(middle + Math.floor(limit / 2), 'start')]]),
+      ...(middle === undefined ? [] : [[cutAt(middle, 'end'), cutAt(Math.min(middle + Math.floor(limit / 2), original.length), 'start')]]),
       [cutAt(original.length - Math.floor(last), 'end'), original.length],
     ];
     // Parts that meet are one.

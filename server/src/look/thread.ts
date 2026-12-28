@@ -104,9 +104,8 @@ export function readThread(lines: readonly ThreadMessageItem[]): ThreadSource {
         const place = places.get(id);
         if (place === undefined) return [];
         const earlier = lines.slice(0, place);
-        const agents = agentsBefore(earlier);
         return [[id, {
-          agents: agents.length > MOST_BEFORE ? undefined : agents,
+          agents: knownBefore(agentsBefore(earlier)),
           person: earlier.findLast((line) => writerOf(line) === 'person' && line.text.trim().length > REAL_ORDER)?.id ?? null,
         }]];
       }));
@@ -117,6 +116,11 @@ export function readThread(lines: readonly ThreadMessageItem[]): ThreadSource {
 /** What the agent wrote before a message and after the person's third one before it, the newest first. */
 export function agentsBefore(earlier: readonly ThreadMessageItem[]): string[] {
   return earlier.slice(thirdBefore(earlier) + 1).filter(({ role }) => role === 'assistant').map(({ text }) => text).reverse();
+}
+/** The newest of these, or undefined when not all can be looked at. A question for an access among the ones that were read is known all the same. */
+export function knownBefore(agents: readonly string[], isAll = true): readonly string[] | undefined {
+  const newest = agents.slice(0, MOST_BEFORE);
+  return (isAll && agents.length <= MOST_BEFORE) || asksForAccessBefore(newest) ? newest : undefined;
 }
 /** The place of that third message, or -1. */
 export const thirdBefore = (earlier: readonly ThreadMessageItem[]): number => earlier.flatMap((line, at) => (writerOf(line) === 'person' ? [at] : [])).at(-REPLIES) ?? -1;

@@ -47,18 +47,21 @@ export function cleanOf(text: string, by: Writer): string {
   return by === 'agent' ? safe : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
 }
 
-/** Where a part of `size` letters begins that holds the most of these words. Undefined when the start or the end of the text holds as many. */
-export function partWith(text: string, words: readonly string[], size: number): number | undefined {
+/**
+ * Where a part of `size` letters begins that holds the most of these words, without the parts in `seen`. Undefined as long as the start
+ * and the end were not seen and hold as many.
+ */
+export function partWith(text: string, words: readonly string[], size: number, seen: readonly (number | undefined)[] = []): number | undefined {
   const held = (from: number, until: number) => words.filter((word) => holdsWord(text.slice(from, until), word)).length;
   let best: { from: number; count: number } | undefined;
-  const least = Math.max(held(0, size), held(text.length - Math.floor(size / 2), text.length));
+  const least = seen.includes(undefined) ? 0 : Math.max(held(0, size), held(text.length - Math.floor(size / 2), text.length));
   for (let from = Math.floor(size / 2); from < text.length - size / 2; from += Math.floor(size / 2)) {
-    const count = held(from, from + size);
-    if (count > (best?.count ?? least)) best = { from, count };
+    const line = text.lastIndexOf('\n', from) + 1;
+    const start = from - line < size / 4 ? line : from;
+    const count = seen.includes(start) ? 0 : held(start, start + size);
+    if (count > (best?.count ?? least)) best = { from: start, count };
   }
-  if (!best) return undefined;
-  const line = text.lastIndexOf('\n', best.from) + 1;
-  return best.from - line < size / 4 ? line : best.from;
+  return best?.from;
 }
 
 /** Some words before and behind the first of `words` that an entry holds, on one line. Secrets go before the cut, since no part of one is known as such. */

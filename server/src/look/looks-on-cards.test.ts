@@ -288,6 +288,7 @@ it('takes what was found for the item it was found for', () => {
   const quote = 'Send Kim the questions about the door of the shop from WEB-63';
   expect(isSameNeed(need(quote), need(`Tomorrow, ${quote}`))).toBe(true);
   expect(isSameNeed(need(quote), need(quote.replace('WEB-63', 'WEB-64')))).toBe(false);
+  expect(isSameNeed(need(quote), need(quote.replace('WEB-63', 'WEB-6')))).toBe(false);
 });
 
 it('keeps what was found when the card has three texts already', () => {

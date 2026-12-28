@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { BROUGHT_NAMES } from '@dusk/shared/types';
-import { holdsMost, loose } from '../asks/words.js';
+import { holdsMost, loose, placeOf } from '../asks/words.js';
 import type { LookEnd } from './look.js';
 import type { Need } from './question.js';
 
@@ -25,7 +25,8 @@ const nameOf = (threadId: string, askMessageId: string) => `${threadId}\n${askMe
 export function isSameNeed(a: LookResult['need'], b: LookResult['need']): boolean {
   if (BROUGHT_NAMES[a.what] !== BROUGHT_NAMES[b.what] || (a.to && b.to && loose(a.to).text !== loose(b.to).text)) return false;
   const [one, other] = [loose(a.quote).text, loose(b.quote).text];
-  if (one === other || one.includes(other) || other.includes(one)) return true;
+  // Only whole words: WEB-6 is no part of WEB-63.
+  if (one === other || placeOf(one, other) || placeOf(other, one)) return true;
   // Another word in place of one, such as WEB-64 for WEB-63, names another item.
   const [ones, others] = [one, other].map((text) => new Set(text.match(/[\p{L}\p{N}]+/gu) ?? []));
   const isPart = [...ones].every((word) => others.has(word)) || [...others].every((word) => ones.has(word));

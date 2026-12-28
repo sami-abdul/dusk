@@ -85,6 +85,15 @@ describe.each(placesOf)('a thread %s', (_, place) => {
     expect(await thread.open('gives', never)).toEqual([]);
   });
 
+  it('keeps it to itself also when the agent had worked for very long before it asked', async () => {
+    const thread = await place([
+      ...Array.from({ length: 130 }, (_, at) => said(`step-${at}`, 'assistant', `Step ${at} of the shop is done.`, at)),
+      said('asks', 'assistant', 'What is the password of the shop?', 130), said('gives', 'user', 'zebra stripes at noon', 131), said('done', 'assistant', 'The zebra is blue.', 132),
+    ]);
+    expect((await thread.search('zebra', never)).hits.map(({ key }) => key)).toEqual(['done']);
+    expect(await thread.open('gives', never)).toEqual([]);
+  });
+
   it('says when the middle of a very long message is not there', async () => {
     const thread = await place([said('long', 'assistant', `The zebra report.\n${'One more line of it.\n'.repeat(2_000)}The end.`, 0), said('short', 'assistant', 'The zebra is blue.', 1)]);
     expect((await thread.open('long', never))[0].incomplete).toBe('the middle of a very long message');

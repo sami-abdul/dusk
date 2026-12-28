@@ -1,10 +1,9 @@
 import { inOrder, partLines, type ThreadReader } from '../t3-host/conversation.js';
 import { UnknownMethod, type ThreadFind } from '../t3-host/types.js';
-import { asksForAccessBefore } from '../asks/reading.js';
 import { readableText } from '../long-texts.js';
 import type { ThreadMessageItem } from '../types.js';
 import { PlaceUnread } from './places.js';
-import { agentsBefore, MOST_BEFORE, MOST_READ, readThread, REAL_ORDER, thirdBefore, writerOf, type Before, type ThreadSource } from './thread.js';
+import { agentsBefore, knownBefore, MOST_BEFORE, MOST_READ, readThread, REAL_ORDER, thirdBefore, writerOf, type Before, type ThreadSource } from './thread.js';
 
 /** What a linked T3 can be asked about one thread. */
 export interface LinkedThread extends ThreadReader {
@@ -166,10 +165,9 @@ export function linkedThread(thread: LinkedThread): ThreadSource {
       reached.push(isDone);
     }
     const lines = sorted();
-    const agents = agentsBefore(lines);
-    const isWhole = reached.length === IN_EACH_QUESTION.length;
+    const isWhole = reached.length === IN_EACH_QUESTION.length && reached.every(Boolean);
     return {
-      agents: reached.every(Boolean) && agents.length <= MOST_BEFORE && (isWhole || asksForAccessBefore(agents)) ? agents : undefined,
+      agents: knownBefore(agentsBefore(lines), isWhole),
       person: lines.findLast(isOrder)?.id ?? null, ...((!low.includes('e') || reached.length < 3) && text.length < SHORT && { canBeAccess: true }),
     };
   };

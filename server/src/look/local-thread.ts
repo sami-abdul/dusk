@@ -1,7 +1,7 @@
 import { checkThreadExclusionStatus, markOperatorMessages, messagesOfThread, runT3Sql, sqlId, type DispatchedReplyRecord } from '../collectors/t3.js';
 import type { RuntimeConfig, ThreadMessageItem } from '../types.js';
 import { PlaceUnread } from './places.js';
-import { MOST_BEFORE, MOST_READ, REAL_ORDER, REPLIES, type Before, type ThreadSource } from './thread.js';
+import { knownBefore, MOST_BEFORE, MOST_READ, REAL_ORDER, REPLIES, type Before, type ThreadSource } from './thread.js';
 
 const UNREAD = () => new PlaceUnread('T3 on this computer could not be read.');
 /** T3's own reader gives so many messages with all their entries at a time. */
@@ -61,10 +61,7 @@ export function localThread(config: RuntimeConfig, threadId: string, receipts: r
           (SELECT json_group_array(text) FROM (SELECT text FROM m WHERE by = 'agent' AND place > r.since AND place < r.place ORDER BY place DESC LIMIT ${MOST_BEFORE + 1})) AS agents,
           (SELECT message_id FROM m WHERE by = 'person' AND length(text) > ${REAL_ORDER} AND place < r.place ORDER BY place DESC LIMIT 1) AS person
         FROM r`, ['message_id', 'agents', 'person']);
-      return new Map(rows.map(({ message_id: id, agents: texts, person }): [string, Before] => {
-        const agents = JSON.parse(texts) as string[];
-        return [id, { agents: agents.length > MOST_BEFORE ? undefined : agents, person }];
-      }));
+      return new Map(rows.map(({ message_id: id, agents, person }): [string, Before] => [id, { agents: knownBefore(JSON.parse(agents) as string[]), person }]));
     },
   };
 }
