@@ -1,5 +1,6 @@
 import { ALL_ANSWERED, asksTwice, PLAIN_ANSWERS, type AskItem, type AskRead, type Needed } from '@dusk/shared/types';
 import {
+  askedWords,
   hashDecisionItem,
   itemPrefix,
   legacyHashDecisionItem,
@@ -12,6 +13,7 @@ import {
   type StoredAnsweredDecision,
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
+import { movesItem } from '@dusk/shared/moves';
 import { dueItems, isPutOff } from '@dusk/shared/sorting';
 import { laterDay } from '../answers/question.js';
 import { allItems, asksOf, laidOn } from '../asks/laid.js';
@@ -47,6 +49,20 @@ export interface DecisionRequestPayload {
   toRead?: readonly number[];
   /** The words of the message may move an item although it has an answer. The card stays open until they are read. Never from a page. */
   mayMove?: boolean;
+  /** Answers to words of the agent that the card shows as other questions by now. Never from a page. */
+  named?: readonly NamedAnswer[];
+}
+
+/** An answer in the person's own words, or "Not now", to something that is no question of its own any more. */
+export interface NamedAnswer extends Pick<DecisionSelectionInput, 'choice' | 'overrideText' | 'until'> {
+  /** Its place among the other answers. */
+  index: number;
+  /** The agent's words that the person had before them, and the number of their question. */
+  asked: NeedsOperatorItem;
+  /** The questions that it settles or puts off. The message has their answer in the one line for all of it, and `decisions` has each. */
+  settles: readonly number[];
+  /** The questions that also ask something else. */
+  touches: readonly number[];
 }
 
 type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<string, string> };
@@ -480,6 +496,17 @@ export function heldUntil(words: string, writtenAt: string): string | null {
   return null;
 }
 
+type Seen = Pick<DecisionSelectionInput, 'expectedAsk' | 'expectedContext' | 'expectedItemHash'>;
+/** Whether an item has the hash that a page names. One that got it without the address of a link names it by all the words that it had before. */
+const hasHash = (item: NeedsOperatorItem, { expectedItemHash }: Seen): boolean =>
+  [item, { ...item, mark: undefined }].some((seen) => hashDecisionItem(seen) === expectedItemHash);
+/** Whether an item is in the words that a page showed of it, as far as the page says. */
+export function isAsSeen(item: NeedsOperatorItem, seen: Seen): boolean {
+  const matched = hasHash(item, seen);
+  return (matched || seen.expectedItemHash === undefined) && ([[item.ask, seen.expectedAsk], [item.context ?? '', seen.expectedContext]] as const)
+    .every(([words, shown]) => shown === undefined || (matched && hasMaskedLink(words)) || matchesCleanedMaskedText(words, shown ?? ''));
+}
+
 /** `pressedAt`: when the person pressed, or null when nobody knows. */
 export function validateAndComposeDecisions(
   card: InboxCard,
@@ -581,8 +608,7 @@ export function validateAndComposeDecisions(
     if (!d.confirmed && ((press && asksOnceMore(item, d.offered, requiresOperator)) || (d.choice === 'done' && doneAsksOnceMore(item)))) {
       return { ok: false, status: 400, error: `The answer to question ${itemNum} reaches somebody else or cannot be taken back, so it needs a second press.` };
     }
-    // A page that got it without the address of a link names it by all the words that it had before.
-    const itemHashMatched = [item, { ...item, mark: undefined }].some((seen) => hashDecisionItem(seen) === d.expectedItemHash);
+    const itemHashMatched = hasHash(item, d);
     if (d.expectedItemHash !== undefined && !itemHashMatched) {
       return {
         ok: false,
@@ -658,23 +684,12 @@ export function validateAndComposeDecisions(
       }
     }
 
-    if (d.expectedAsk !== undefined && !(itemHashMatched && hasMaskedLink(item.ask))) {
-      if (!matchesCleanedMaskedText(item.ask, d.expectedAsk)) {
-        return {
-          ok: false,
-          status: 409,
-          error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
-        };
-      }
-    }
-    if (d.expectedContext !== undefined && !(itemHashMatched && hasMaskedLink(item.context ?? ''))) {
-      if (!matchesCleanedMaskedText(item.context ?? '', d.expectedContext ?? '')) {
-        return {
-          ok: false,
-          status: 409,
-          error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
-        };
-      }
+    if (!isAsSeen(item, d)) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
+      };
     }
     const changedItemIndices = Array.isArray(card.metadata?.changedItemIndices)
       ? (card.metadata.changedItemIndices as unknown[]).filter((n): n is number => typeof n === 'number')
@@ -690,22 +705,21 @@ export function validateAndComposeDecisions(
         error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
       };
     }
+  }
 
+  const named = payload.named ?? [];
+  const numbered = decisions.map((d) => ({ ...d, name: `question ${shownNumber(card.items[d.index], d.index) ?? d.index + 1}` }));
+  for (const d of [...numbered, ...named.map((one) => ({ ...one, name: `“${askedWords(one.asked)}”` }))]) {
     // The day can have come since the press, when that waited for a computer, or already be here in the zone of this server.
     if (d.choice === 'hold' && d.until && d.until !== personToday() && !laterDay(d.until, null, new Date().toISOString())) {
-      return { ok: false, status: 400, error: `Pick another day for question ${itemNum}. That one is over, or more than a year away.` };
+      return { ok: false, status: 400, error: `Pick another day for ${d.name}. That one is over, or more than a year away.` };
     }
-
     if (d.choice === 'override' && !(d.overrideText ?? '').trim()) {
-      return {
-        ok: false,
-        status: 400,
-        error: `Question ${itemNum} needs the words of your answer.`,
-      };
+      return { ok: false, status: 400, error: `${d.name.replace(/^q/, 'Q')} needs the words of your answer.` };
     }
   }
 
-  if (decisions.length === 0 && !note && canonicalAttachmentPaths.length === 0) {
+  if (decisions.length === 0 && named.length === 0 && !note && canonicalAttachmentPaths.length === 0) {
     return {
       ok: false,
       status: 400,
@@ -717,7 +731,8 @@ export function validateAndComposeDecisions(
   const nowIso = new Date(answeredAtMs).toISOString();
   const selected: Pick<DecisionProgress, 'items' | 'revisions'> = { items: {}, revisions: {} };
 
-  const summaryLines: string[] = [];
+  const lines: { index: number; line: string }[] = [];
+  const isNamed = new Set(named.flatMap(({ settles }) => settles));
 
   for (const d of sortedDecisions) {
     const item = card.items[d.index];
@@ -760,7 +775,7 @@ export function validateAndComposeDecisions(
       line = `${numPrefix}${stripMaskedMarkdownLinks(storedText)}`;
     }
 
-    if (line) summaryLines.push(line);
+    if (line && !isNamed.has(d.index)) lines.push({ index: d.index, line });
 
     // Words that are read for it are from when it was pressed, and a later press would count more than they do.
     const before = Date.parse(previous.revisions[d.index] ?? '') || 0;
@@ -776,6 +791,12 @@ export function validateAndComposeDecisions(
       };
     }
   }
+
+  for (const { index, asked, choice, overrideText = '', until } of named) {
+    const says = choice === 'hold' ? putOffWords(until) : `${movesItem(overrideText) ? '' : 'Answer: '}${overrideText.trim()}`;
+    lines.push({ index, line: `${itemPrefix(asked, index, true)}${says}` });
+  }
+  const summaryLines = lines.sort((a, b) => a.index - b.index).map(({ line }) => line);
 
   const sections: string[] = [];
   if (lane) {

@@ -41,6 +41,8 @@ export interface DecisionSelection {
   expectedDefaultAction?: string;
   expectedAsk?: string;
   expectedContext?: string | null;
+  /** The agent's words behind the question, where the operator saw it in the words of a plan. The server finds them in its message. */
+  expectedQuote?: string;
   /** `hashDecisionItem` of the item, when the caller has it. */
   expectedItemHash?: string;
   /** The last observed revision, including a deferral, or null for an untouched item. */

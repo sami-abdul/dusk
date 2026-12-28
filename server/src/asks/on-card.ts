@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { hashDecisionItem } from '@dusk/shared/decisions';
 import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
-import { agentsWords, isAllOf, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
+import { agentsWords, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
 import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
 import { asksForSecret, defaultOfRule, type ReadAsk } from './reading.js';
 import { loose, plainWords } from './words.js';
@@ -51,12 +51,6 @@ export function withReading(card: InboxCard): InboxCard {
     ...card, items: withTheirDays({ ...card, items }),
     askReading: { id, title: title || card.summary, needsYou: facts?.askMessageId === laid.askMessageId ? facts.needsYou : true, by, at },
   };
-}
-
-/** Whether a plan left the ask of an item in one piece, so that what the person typed to the words of the rules fits what the card shows now. */
-export function isInOnePiece(card: InboxCard, index: number): boolean {
-  const items = allItems(card);
-  return isAllOf(items[index].ask, items[index].reading!.quote, items.flatMap(({ after, reading }) => (after === undefined ? [] : [reading!.quote])));
 }
 
 const marksOf = (items: readonly NeedsOperatorItem[]) => items.map((item) => hashDecisionItem(item));
