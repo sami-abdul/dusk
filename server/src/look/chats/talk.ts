@@ -1,7 +1,7 @@
 import { asksForAccessBefore } from '../../asks/reading.js';
 import { withoutSecrets } from '../../answers/question.js';
 import { MOST_HITS, type LookHits, type LookMessage, type LookPlace, type Writer } from '../places.js';
-import { holdsWord, NAMES_A_SECRET, searchWords, withoutCodes, wordsAround } from '../words.js';
+import { HIDDEN, holdsWord, NAMES_A_SECRET, searchWords, withoutCodes, wordsAround } from '../words.js';
 import { withoutSignInLinks } from './links.js';
 
 /**
@@ -26,6 +26,8 @@ export interface Line {
   strands?: readonly string[];
   /** It counts for what stands behind it and never goes out, such as a mail in the trash. */
   isKept?: boolean;
+  /** Several people speak in it, each on a line of its own, such as in a call. Then its lines count like the messages of a chat. */
+  isSpoken?: boolean;
   /** Its end is missing, so nobody can say what it asked for. */
   isCut?: boolean;
 }
@@ -130,9 +132,9 @@ function linesBefore(talk: Talk, at: number): Line[] | null {
 /** The lines of a conversation that hold one of these words, or all of them when its name does. */
 export function heldIn(talk: Talk, words: readonly string[]): Found[] {
   const inName = words.filter((word) => talk.title && holdsWord(talk.title, word));
-  return talk.lines.flatMap(({ id, at, text, isKept }, index) => {
+  return talk.lines.flatMap(({ id, at, within, text, isKept }, index) => {
     const held = isKept ? [] : words.filter((word) => inName.includes(word) || holdsWord(text, word));
-    return held.length && linesBefore(talk, index) ? [{ key: id, at, held }] : [];
+    return held.length && linesBefore(talk, index) ? [{ key: id, at: at ?? within ?? null, held }] : [];
   });
 }
 
@@ -143,20 +145,45 @@ const WANTS = /\?|\b(?:please|send|share|give|tell|need|forgot|bitte|schick|brau
 const asksIn = (subject: string | null, text: string): boolean =>
   asksForAccessBefore([subject ?? '', text]) || Boolean(subject && PASSWORD.test(subject) && WANTS.test(`${subject}\n${text}`));
 
+/** What a transcript puts before the words of a line: a dash, the time and a link to it. */
+const STAMP = /^[-*\s]*(?:\[[\d:.\s-]{4,60}\](?:\([^)\n]{0,300}\))?|\d{1,2}:\d\d(?::\d\d)?(?!\d))\s*/;
+/**
+ * What several people say in one text, by the same rule as a chat: the ten lines after a question for a password stay here, and near one
+ * that speaks of a password each word that can be one. A transcript breaks a sentence anywhere, so each line is read with the two before it.
+ */
+function withoutSaid(text: string): string {
+  let [at, asked, named] = [0, -Infinity, -Infinity];
+  const last: string[] = [];
+  return text.split('\n').map((line) => {
+    if (!line.trim()) return line;
+    at += 1;
+    const own = line.replace(STAMP, '').replaceAll('**', '').trim();
+    last.push(own);
+    if (last.length > 3) last.shift();
+    const isBelow = at - asked <= LINES_AROUND;
+    if (asksIn(null, own) || asksIn(null, last.join(' '))) {
+      asked = at;
+      last.length = 0;
+    }
+    if (NAMES_A_SECRET.test(own)) named = at;
+    return isBelow ? HIDDEN : at - named <= LINES_AROUND ? withoutSecrets(line, true) : line;
+  }).join('\n');
+}
+
 /**
  * A line as it may go out, or null. What follows a question for a password, a key or a sign-in stays here, whoever wrote it:
  * in a chat each side asks and answers. A subject that asks for one counts for each mail below it, the one that has it too. Where a
  * line before it only speaks of a password, a word that stands alone stays here.
  */
 function mayGo(talk: Talk, at: number): LookMessage | null {
-  const { id, by, who, at: when, text, incomplete, subject = null, isKept } = talk.lines[at];
+  const { id, by, who, at: when, text, incomplete, subject = null, isKept, isSpoken } = talk.lines[at];
   const before = isKept ? null : linesBefore(talk, at);
   if (!before) return null;
   const { times, subjects } = orderOf(talk);
   const above = [...subjects].flatMap(([one, from]) => (from <= times[at] ? [one.replace(REPLY, '')] : []));
   if (asksForAccessBefore(above) || before.some((line) => asksIn(line.subject?.replace(REPLY, '') ?? null, line.text))) return null;
   const isNearSecret = [...above, ...before.map((line) => line.text)].some((one) => NAMES_A_SECRET.test(one));
-  const clean = withoutCodes(withoutSignInLinks(text), subject);
+  const clean = withoutCodes(withoutSignInLinks(isSpoken ? withoutSaid(text) : text), subject);
   return {
     id, by, who, at: when, ...(incomplete && { incomplete }), text: isNearSecret ? withoutSecrets(clean, true) : clean,
     title: talk.title && withoutCodes(talk.title, text), url: talk.url,

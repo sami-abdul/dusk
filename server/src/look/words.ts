@@ -54,9 +54,11 @@ export function withoutCodes(text: string, subject: string | null = null): strin
   if (subject && NAMES_A_CODE.test(subject)) return text.replace(ANY_CODE, HIDDEN);
   const lines = text.split('\n');
   const filled = lines.flatMap((line, at) => (line.trim() ? [at] : []));
-  return lines.map((line, at) => {
-    const place = filled.indexOf(at);
-    return ONLY_CODE.test(line) && filled.slice(Math.max(0, place - 3), place + 4).some((near) => NAMES_A_CODE.test(lines[near])) ? HIDDEN : line;
+  let place = -1;
+  return lines.map((line) => {
+    if (line.trim()) place += 1;
+    if (!ONLY_CODE.test(line)) return line;
+    return filled.slice(Math.max(0, place - 3), place + 4).some((near) => NAMES_A_CODE.test(lines[near])) ? HIDDEN : line;
   }).join('\n');
 }
 /** Whether a line speaks of a password, so that one can stand in it or below it. */

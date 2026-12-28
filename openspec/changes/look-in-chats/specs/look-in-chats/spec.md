@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Look Searches Chats Mail And Notes
-With the agreement for connected tools, a look SHALL search the messages of WhatsApp on the Mac, Slack, Missive, Outlook and the notes that Dusk reads on this computer, of any age. An opened chat message SHALL come with up to ten messages before and ten after it, and an opened mail with the others of its conversation. A look SHALL NOT write, send or mark anything as seen, and SHALL NOT ask a service for a wider access. Where a computer has no WhatsApp, no such account or no notes, there SHALL be no such place, and nothing SHALL say so.
+With the agreement for connected tools, a look SHALL search the messages of WhatsApp on the Mac, Slack, Missive, Outlook and the notes that Dusk reads on this computer, of any age. An opened chat message SHALL come with up to ten messages before and ten after it, and an opened mail with the others of its conversation. A message in the notes SHALL be read whole up to 400,000 characters, and a call with its transcript. What is longer SHALL say that its rest is missing. A call SHALL show its day in its title and SHALL NOT show an hour that no note names. A look SHALL NOT write, send or mark anything as seen, and SHALL NOT ask a service for a wider access. Where a computer has no WhatsApp, no such account or no notes, there SHALL be no such place, and nothing SHALL say so.
 
 #### Scenario: A text from long ago
 - **WHEN** the person wrote the text for Kim in WhatsApp 5,000 messages ago
@@ -14,6 +14,10 @@ With the agreement for connected tools, a look SHALL search the messages of What
 #### Scenario: A computer without them
 - **WHEN** no chat, mail account or notes are there
 - **THEN** a look stays in the thread, and the card names none of them
+
+#### Scenario: The last words of a long call
+- **WHEN** the text was said at the end of a transcript of 150,000 characters
+- **THEN** a search for its words finds the call, and the opened entry holds them
 
 ### Requirement: Only What The Person Chose And Whose It Is
 A look SHALL search only WhatsApp chats that the person chose, only Slack channels that Dusk is in, and only notes that Dusk shows as conversations. What Dusk would file under another client than the card's, or under a hidden group, SHALL never appear, neither as a hit nor opened. Every name in a conversation SHALL count: everybody in it but the person, its titles and subjects, and the name that a channel has now. Each of them that names a client SHALL name the card's, else the conversation stays away. A colleague is somebody with an address at a domain where the person has one too, other than at a service that is open to all. Colleagues SHALL count only where no other name in the conversation names a client. A note SHALL NOT appear under another client than the one that Comms files it under. What names no client SHALL count as nobody's and may appear. An account that the person gave to certain groups SHALL be searched only for cards of these groups. The account, the choice and the names SHALL be read anew for every search and every opened entry, and once more right before something is given back.
@@ -63,6 +67,10 @@ A one-time code, a password and a link that signs somebody in SHALL go to no pla
 #### Scenario: A password without a name
 - **WHEN** Lee asked "what's the password for the shop?" and Kim answered "harbour-7-lamp"
 - **THEN** neither a hit nor an opened entry has the answer
+
+#### Scenario: A password said in a call
+- **WHEN** somebody in a call asks for a password and the next line of its transcript says it
+- **THEN** that line is neither in the hit nor in the opened call
 
 #### Scenario: A thread that Slack refuses
 - **WHEN** Slack does not let Dusk read a thread, and an answer from it was also sent to the channel

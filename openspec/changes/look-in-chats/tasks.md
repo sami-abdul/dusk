@@ -13,6 +13,7 @@
 - [x] 3.2 The places join the look and its agreement
 - [x] 3.3 What stands before a message is known whole, and what may appear is looked at again after the last wait
 - [x] 3.4 No question to a service without the agreement, and at most two at once to Outlook
+- [x] 3.5 Notes are read whole, a call with its transcript and its day
 ## 4. Proof
 - [x] 4.1 WhatsApp with a made-up database on GitHub's Mac
 - [x] 4.2 The server's tests, types and build

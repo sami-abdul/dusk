@@ -8,6 +8,8 @@ import type { VaultAdapter } from './types.js';
 /** A note as it was read, for as long as its file stays the same. */
 interface KeptNote { mtimeMs: number; size: number; talk: NoteTalk | null }
 const KEPT_MS = 60 * 60_000;
+/** A look reads so many letters of one message, or of a call with its transcript. What is longer says that its end is missing. */
+const MOST_OF_A_MESSAGE = 400_000;
 
 /**
  * Reads the local vault named by `vaultDir`. An empty `vaultDir` means this host has none: see
@@ -47,7 +49,7 @@ export function createVaultAdapter(config: RuntimeConfig): VaultAdapter {
         try {
           const { mtimeMs, size } = await fs.promises.stat(path.join(folder, file));
           let known = notes.get(file);
-          if (known?.mtimeMs !== mtimeMs || known.size !== size) known = { mtimeMs, size, talk: talkInNote(file, await fs.promises.readFile(path.join(folder, file), 'utf8'), config) };
+          if (known?.mtimeMs !== mtimeMs || known.size !== size) known = { mtimeMs, size, talk: talkInNote(file, await fs.promises.readFile(path.join(folder, file), 'utf8'), config, MOST_OF_A_MESSAGE) };
           now.set(file, known);
           if (known.talk) found.push(known.talk);
         } catch {
