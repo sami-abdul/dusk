@@ -29,10 +29,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function form(service = zoho(), values: ConnectValues = {}) {
+async function form(service = zoho(), values: ConnectValues = {}, error: string | null = null) {
   let now = values;
   const onConnect = vi.fn();
-  const screen = await mount(() => ZohoForm({ service, values: now, onValues: (next) => (now = next), busy: false, failed: false, onConnect }));
+  const screen = await mount(() => ZohoForm({ service, values: now, onValues: (next) => (now = next), busy: false, error, onConnect }));
   return {
     screen, onConnect, values: () => now,
     submit: () => act(async () => (byAttr(screen.view(), 'data-zoho-form').onSubmit as (event: unknown) => void)({ preventDefault() {} })),
@@ -55,6 +55,11 @@ describe('the form that connects a Zoho mailbox', () => {
     expect(markup).toContain(`>${ZOHO_RIGHTS.join(',')}</textarea>`);
     expect(markup).toContain('10 minutes');
     for (const id of ['clientSecret', 'code']) expect(markup).toMatch(new RegExp(`type="password"[^>]*name="${id}"`));
+  });
+
+  it('says why the last try failed beside the field for the next code', async () => {
+    const markup = (await form(zoho(), FULL, 'This code ran out.')).screen.markup();
+    expect(markup).toMatch(/role="alert"[^>]*>This code ran out\.<\/p><label[^>]*><span>Code</);
   });
 
   it('sends everything at once, when all of it is there', async () => {

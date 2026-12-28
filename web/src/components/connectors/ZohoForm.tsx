@@ -33,13 +33,13 @@ function Rights() {
  * Connects a Zoho mailbox. Zoho lets no app register itself, so the person makes a client in Zoho's console once, and
  * a code for each sign-in. The steps stand in the order in which the console shows them.
  */
-export function ZohoForm({ service, values, onValues, busy, failed, onConnect }: {
+export function ZohoForm({ service, values, onValues, busy, error, onConnect }: {
   service: ConnectorSetupService;
   values: ConnectValues;
   onValues: (values: ConnectValues) => void;
   busy: boolean;
-  /** The last try did not work, so a new code is needed. */
-  failed: boolean;
+  /** Why the last try did not work. It stands beside the field for the next code, or a phone would not show it. */
+  error: string | null;
   onConnect: (values: ConnectValues) => void;
 }) {
   const [another, setAnother] = useState(Boolean(values.clientId || values.clientSecret));
@@ -52,9 +52,9 @@ export function ZohoForm({ service, values, onValues, busy, failed, onConnect }:
   const codeRef = useRef<HTMLInputElement>(null);
   const wasBusy = useRef(false);
   useEffect(() => {
-    if (wasBusy.current && !busy && failed) codeRef.current?.focus();
+    if (wasBusy.current && !busy && error) codeRef.current?.focus();
     wasBusy.current = busy;
-  }, [busy, failed]);
+  }, [busy, error]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -95,6 +95,7 @@ export function ZohoForm({ service, values, onValues, busy, failed, onConnect }:
   const pasteCode = (
     <li>
       <p>Paste the code and press Connect right away. It works once, and only for those 10 minutes.</p>
+      {error && <p className="onb-status" data-tone="warn" role="alert" data-onb-connect-error>{error}</p>}
       {field('code', 'Code', code, { secret: true, placeholder: '1000.…', ref: codeRef })}
     </li>
   );

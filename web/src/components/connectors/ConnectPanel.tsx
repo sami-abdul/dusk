@@ -39,6 +39,7 @@ export function ConnectPanel({
     onConnect({ method: 'api_key', values });
   };
   const { methods } = service;
+  const takesCode = methods.includes('api_key') && asksForCode(service);
   const signsIn = methods.includes('sign_in') || methods.includes('oauth');
   // A key is the second way where there is a sign-in. What was typed before stays in view.
   const [keyAsked, setKeyAsked] = useState(false);
@@ -77,17 +78,17 @@ export function ConnectPanel({
           Use a key instead
         </button>
       )}
-      {methods.includes('api_key') && asksForCode(service) && (
+      {takesCode && (
         <ZohoForm
           service={service}
           values={values}
           onValues={onValues}
           busy={busy}
-          failed={error !== null}
+          error={error}
           onConnect={(sent) => onConnect({ method: 'api_key', values: sent })}
         />
       )}
-      {methods.includes('api_key') && service.apiKey && !asksForCode(service) && keyOpen && (
+      {methods.includes('api_key') && service.apiKey && !takesCode && keyOpen && (
         <form className="onb-svc-form" data-onb-method="api_key" onSubmit={submit}>
           {(signsIn || methods.some((m) => m === 'gh_cli' || m === 'settings_file')) && <p className="onb-svc-sub">Or paste a key:</p>}
           {service.apiKey.fields.map((field, at) => (
@@ -122,7 +123,7 @@ export function ConnectPanel({
           </button>
         </form>
       )}
-      {error && (
+      {error && !takesCode && (
         <p className="onb-status" data-tone="warn" role="alert" data-onb-connect-error>
           {error}
         </p>
