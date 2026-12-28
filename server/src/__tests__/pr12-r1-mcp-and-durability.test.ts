@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import { readQuestions } from '@dusk/shared/t3-asks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dispatch from '../actions/t3-dispatch.js';
@@ -1310,7 +1311,7 @@ describe('individual decisions from two tabs', () => {
     expect(current().remainingCount).toBe(1);
     const change = { ...fourth, overrideText: 'Check the rota.', expectedPriorAnsweredAt: answers()[3].answeredAt };
     expect((await post([change])).statusCode).toBe(200);
-    expect(send.mock.calls[1][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Check the rota.');
+    expect(withoutReplyContext(send.mock.calls[1][2])).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Check the rota.');
     expect((await post([approve(2)])).statusCode).toBe(200);
     expect(send.mock.calls[2][2]).toBe('3. Approved. Please proceed.');
   });
@@ -1412,12 +1413,12 @@ describe('individual decisions from two tabs', () => {
     const { post, send, answers, current } = await decisionsFixture();
     const fourth = { ...approve(3), choice: 'override', overrideText: 'Use the duty roster.' };
     expect((await post([fourth])).statusCode).toBe(200);
-    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Use the duty roster.');
+    expect(withoutReplyContext(send.mock.calls[0][2])).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Use the duty roster.');
     expect((await post([override])).statusCode).toBe(200);
     expect(current().summary).toBe(asks[1]);
     const prior = answers()[0].answeredAt;
     expect((await post([approve(0, prior)])).statusCode).toBe(200);
-    expect(send.mock.calls[2][2]).toBe('[Re: ' + asks[0] + ']\n\n1. Approved. Please proceed.');
+    expect(withoutReplyContext(send.mock.calls[2][2])).toBe('[Re: ' + asks[0] + ']\n\n1. Approved. Please proceed.');
     expect(answers()[0].answeredAt).not.toBe(prior);
     expect((await post([approve(0, prior)])).statusCode).toBe(409);
     expect(send).toHaveBeenCalledTimes(3);
@@ -1426,7 +1427,7 @@ describe('individual decisions from two tabs', () => {
   it('uses the first selected item in card order for a multi-item label', async () => {
     const { post, send } = await decisionsFixture();
     expect((await post([approve(2), approve(1)])).statusCode).toBe(200);
-    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[1] + ']\n\n2. Approved. Please proceed.\n3. Approved. Please proceed.');
+    expect(withoutReplyContext(send.mock.calls[0][2])).toBe('[Re: ' + asks[1] + ']\n\n2. Approved. Please proceed.\n3. Approved. Please proceed.');
   });
 
   it.each(['target', 'legacy', 'different'])('rechecks the %s item after asynchronous policy lookup', async (mode) => {

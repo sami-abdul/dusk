@@ -104,9 +104,9 @@ it('knows a quote that a plan pointed at, whole and as earlier versions cut it',
 
 const THREAD = '@studio/thread-1';
 const ABOUT = 'I recommend the shop\'s own checkout instead of the plug-in, first for the German shop.';
-const ASKS = `${ABOUT}\n\nNEEDS YOU\nNeeds operator: say "go" and I start on it.\nDefault: wait`;
+const ASKS = `${ABOUT}\n\nNEEDS YOU\nNeeds operator: say "go" for the checkout.\nDefault: wait`;
 const HOTEL = `${ASKS}\nNeeds operator: ${OTHER}\nDefault: wait`;
-const SHORT = 'say "go" and I start on it.';
+const SHORT = 'say "go" for the checkout.';
 /** The plan's own sentence for the first question of a card, as `metadata.askReading` keeps it. */
 const lay = (inbox: Inbox, card: InboxCard, ask: string) => {
   const reading = { kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: card.items[0].ask, open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' };
@@ -138,7 +138,7 @@ describe('An answer to an agent with several matters', () => {
     const sent = namedReply(t3.answers()[0])!;
     expect(sent).toMatchObject({ question: SHORT, about: ABOUT });
     expect(sent.words).toMatch(/\bgo$/);
-    expect(sent.from).toMatch(/^\d{1,2} [A-Z][a-z]+, \d\d:\d\d PKT$/);
+    expect(sent.from).toMatch(/^\d{1,2} [A-Z][a-z]+, \d\d:\d\d [A-Z]+$/);
     const card = cardOf(inbox, t3);
     expect(card.status).toBe('open');
     expect(Object.keys(extractValidAnsweredDecisions(card))).toEqual(['0']);
@@ -185,6 +185,6 @@ describe('An answer to an agent with several matters', () => {
     await vi.waitFor(() => expect(cardOf(inbox, t3).buriedTurns).toBe(1), { timeout: 5000 });
     const card = cardOf(inbox, t3);
     await inbox.post(`/api/cards/${encodeURIComponent(card.id)}/reply`, { expectedAskMessageId: card.askMessageId, message: 'go', replyLine: 'Approved.\n\n[Re: x]' });
-    expect(t3.answers()).toEqual([expect.stringMatching(/^\[Re: say "go" and I start on it\. \| About: I recommend [^\n]+ PKT\.\]\n\ngo$/)]);
+    expect(t3.answers()).toEqual([expect.stringMatching(/^\[Re: say "go" for the checkout\. \| About: I recommend [^\n]+\.\]\n\ngo$/)]);
   });
 });

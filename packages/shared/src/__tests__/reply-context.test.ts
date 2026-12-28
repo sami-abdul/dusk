@@ -61,9 +61,44 @@ describe('the line above a reply', () => {
     ['a mail below a line that names it', 'Kim from Northwind wrote about the parcels:\n\nHello Dana,\n\nyes, please send all of them tomorrow.\n\nBest, Kim', 'Kim from Northwind wrote about the parcels:'],
     ['a letter without a word about it', 'The parcels wait at the harbour office.\n\nDear Kim,\n\nyes, please send all of them tomorrow.', 'The parcels wait at the harbour office.'],
     ['a block of code', 'The parcels wait at the harbour office.\n\n```\nsend --all --tomorrow parcels\n\ngo\n```', 'The parcels wait at the harbour office.'],
+    ['a list of somebody else', 'Kim wrote about the parcels:\n\n- yes, send all of them\n- tomorrow, please', 'Kim wrote about the parcels:'],
     ['a draft between two rules', 'The draft for Kim about the parcels:\n\n---\n\nyes, send all of them tomorrow\n\n---', 'The draft for Kim about the parcels:'],
   ])('never has %s', (_, above, expected) => {
     expect(line(card([item(GO)], { body: closing(above) }), [0])).toBe(`[Re: ${GO} | About: ${expected} | ${FROM}]`);
+  });
+
+  /** As an agent reports on several matters in one message. */
+  const REPORT = [
+    'The new footer is live, and the price list went out to everybody.',
+    'What waits:\n\n- Dana\'s price. Version 1 says 810 EUR, version 2 says 760 EUR.\n- Northwind: the lease ends in March,\n  and two rooms are free.\n- #16 adds the search to the shop. All tests pass.\n- #161 only moves a button.',
+    'My recommendation: move the review to Thursday, when both of you are here.',
+    'Sign-in with Lee. You both have to be online for it.',
+  ].join('\n\n');
+  it.each([
+    ['Dana\'s price.', 'Dana\'s price. Version 1 says 810 EUR, version 2 says 760 EUR.'],
+    ['approve #16.', '#16 adds the search to the shop. All tests pass.'],
+    ['Can you sign the lease of Northwind?', null],
+    ['Your word on the lease of Northwind.', 'Northwind: the lease ends in March, and two rooms are free.'],
+    ['Approve the recommendation or override it.', 'My recommendation: move the review to Thursday, when both of you are here.'],
+    // Only a part of what it names, nothing of it, and nothing named beside other questions.
+    ['Say go when you want the price settled', null],
+    ['approve #17.', null],
+    [GO, null],
+  ])('finds what the agent wrote about "%s" among several matters', (ask, about) => {
+    const several = card([item('Which of the two hotels in Lisbon should I book?'), item(ask)], { body: closing(REPORT, ask) });
+    expect(line(several, [1])).toBe(`[Re: ${ask}${about ? ` | About: ${about}` : ''} | ${FROM}]`);
+  });
+
+  it('takes the last paragraph for a question that names nothing only when it is the only one of its card', () => {
+    const body = closing(REPORT);
+    expect(line(card([item(GO)], { body }), [0])).toContain('| About: Sign-in with Lee.');
+    expect(line(card([item(GO), item('Say yes and I continue.')], { body }), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
+  });
+
+  it('takes the last of several that speak of it, and none that would be cut before it does', () => {
+    const about = (...own: string[]) => namedReply(`${line(card([item('Dana\'s price?')], { body: closing(own.join('\n\n'), 'Dana\'s price?') }), [0])}\n`)!.about;
+    expect(about('The price for Dana was 810 EUR.', 'The price for Dana is 760 EUR by now.', 'Dana\'s price?', 'The footer is live.')).toBe('The price for Dana is 760 EUR by now.');
+    expect(about(`${'The footer is live and looks good. '.repeat(9)}The price for Dana is 760 EUR.`)).toBeNull();
   });
 
   it('has the agent\'s own words below its own headline, and nothing where there are none', () => {

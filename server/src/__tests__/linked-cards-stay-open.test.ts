@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
@@ -72,7 +73,7 @@ describe('a DONE closes only the card it answers, on a linked machine too', { ti
     expect(cardOf(inbox, t3.askId).status).toBe('open');
     await answer(inbox, t3.askId, 'Blue');
     // The agent went on, so the answer says which question it is for.
-    expect(t3.answers().at(-1)).toBe(`[Re: ${COLOUR}]\n\nBlue`);
+    expect(withoutReplyContext(t3.answers().at(-1)!)).toBe(`[Re: ${COLOUR}]\n\nBlue`);
     t3.agent(DONE);
     await looks(t3, inbox);
     expect(cardOf(inbox, t3.askId)).toMatchObject({ status: 'done', resolutionNote: 'Blue' });
@@ -130,7 +131,7 @@ describe('a DONE closes only the card it answers, on a linked machine too', { ti
     await looks(t3, again);
     expect(cardOf(again, t3.askId).status).toBe('open');
     await answer(again, t3.askId, 'Blue');
-    expect(t3.answers().at(-1)).toBe(`[Re: ${COLOUR}]\n\nBlue`);
+    expect(withoutReplyContext(t3.answers().at(-1)!)).toBe(`[Re: ${COLOUR}]\n\nBlue`);
   });
 
   it.each<[string, string, (t3: FakeT3) => void, string]>([
@@ -266,7 +267,7 @@ describe.each([
     expect(cardOf(again, t3.askId).status).toBe('open');
     const before = t3.answers().length;
     await answer(again, t3.askId, 'Red');
-    expect(t3.answers().slice(before)).toEqual([`[Re: ${COLOUR}]\n\nRed`]);
+    expect(t3.answers().slice(before).map(withoutReplyContext)).toEqual([`[Re: ${COLOUR}]\n\nRed`]);
     await looks(t3, again);
     expect(cardOf(again, t3.askId)).toMatchObject({ status: 'done', resolutionNote: 'Red' });
     // Only that question had an answer.

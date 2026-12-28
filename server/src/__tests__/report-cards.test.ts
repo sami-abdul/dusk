@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withoutReplyContext } from '@dusk/shared/reply-context';
 import type { AskRead, NeededItem } from '@dusk/shared/types';
 import { hashDecisionItem } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
@@ -91,7 +92,7 @@ describe.each(SIDES)('the card of what an agent asks while it goes on, %s', { ti
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: LIST_AGAIN }] });
     // What is left takes its answer, which says what it is for, because the message asks two things.
     await post(only(), 'reply', { message: 'Not yet, two prices are wrong.', markDone: false });
-    expect(side.sent().at(-1)).toBe(`[Re: ${LIST_AGAIN}]\n\nNot yet, two prices are wrong.`);
+    expect(withoutReplyContext(side.sent().at(-1)!)).toBe(`[Re: ${LIST_AGAIN}]\n\nNot yet, two prices are wrong.`);
     await reports([DAY, LIST], { to: run });
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: LIST }] });
     await reports([DAY_AGAIN, LIST_AGAIN], { to: answered });
@@ -175,7 +176,7 @@ describe.each(SIDES)('the card of what an agent asks while it goes on, %s', { ti
     expect(side.dusk.store.getCardById(card.id)?.status).toBe('open');
     await post(only(), 'decide', { decisions: [{ index: 0, choice: 'default' }] });
     expect(side.dusk.store.getCardById(card.id)?.status).toBe('done');
-    expect(side.sent().map((text) => text.split('\n')[0])).toEqual([`[Re: ${LIST}]`, `[Re: ${DAY}]`]);
+    expect(side.sent().map((text) => withoutReplyContext(text).split('\n')[0])).toEqual([`[Re: ${LIST}]`, `[Re: ${DAY}]`]);
   });
 });
 
@@ -503,7 +504,7 @@ describe('only on a linked machine', { timeout: 60_000 }, () => {
     expect(side.sent()).toEqual([]);
     expect(only()).toMatchObject({ id: card.id, items: [{ ask: DAY_AGAIN }, { ask: LIST }] });
     await decides(only(), DAY_AGAIN, 'Tuesday.');
-    expect(side.sent()).toEqual([`[Re: ${DAY_AGAIN}]\n\n1. Answer: Tuesday.`]);
+    expect(side.sent().map(withoutReplyContext)).toEqual([`[Re: ${DAY_AGAIN}]\n\n1. Answer: Tuesday.`]);
   });
 
   it('takes an answer in words, but no plain yes, once the agent said more than T3 shows while the machine was away', async () => {
@@ -516,7 +517,7 @@ describe('only on a linked machine', { timeout: 60_000 }, () => {
     const refused = await request(only(), 'take-default', {});
     expect([refused.statusCode, refused.json().error]).toEqual([409, expect.stringContaining('answer in your own words')]);
     await decides(only(), DAY, 'Tuesday.');
-    expect(side.sent()).toEqual([`[Re: ${DAY}]\n\nTuesday.`]);
+    expect(side.sent().map(withoutReplyContext)).toEqual([`[Re: ${DAY}]\n\nTuesday.`]);
   });
 });
 

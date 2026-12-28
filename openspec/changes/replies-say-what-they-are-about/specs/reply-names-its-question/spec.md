@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A reply says what it is about
-Where a reply needs the line that names its question, that line SHALL stand first, in one bracket on one line: the question in the agent's words, whole up to 300 letters, then `About:` with at most 240 letters, then the day and clock time of the message that asked, with the zone. No bracket and no upright bar of the agent's or the plan's words SHALL stand in it. `About:` SHALL be the sentence and the explanation that the card shows for that question, or the title of the card when the answer is for several questions at once. Without a reading, and when the question says too little by itself, it SHALL be the agent's own paragraph above its closing lines. It SHALL be left out where it says no more than the question. When a reply needs the line SHALL stay as it was.
+Where a reply needs the line that names its question, that line SHALL stand first, in one bracket on one line: the question in the agent's words, whole up to 300 letters, then `About:` with at most 240 letters, then the day and clock time of the message that asked, with the zone. No bracket and no upright bar of the agent's or the plan's words SHALL stand in it. `About:` SHALL be the sentence and the explanation that the card shows for that question, or the title of the card when the answer is for several questions at once. Without a reading, and when the question says too little by itself, it SHALL be the last paragraph, or line of a list, of the agent's own that holds every telling word of the question. A question without a telling word SHALL get the agent's last paragraph, and only when it is the only question of its card. Else there SHALL be no `About:`. It SHALL be left out where it says no more than the question. When a reply needs the line SHALL stay as it was.
 
 #### Scenario: A short question among many
 - **WHEN** the agent asks to hear "go", the card shows what it would start, and the person answers after more messages
@@ -11,6 +11,11 @@ Where a reply needs the line that names its question, that line SHALL stand firs
 - **WHEN** a question such as "say go" stands under a paragraph of the agent
 - **THEN** the line has that paragraph, cut at the end of a sentence or a word
 - **AND** a mail that the agent quotes and a block of code are no such paragraph
+
+#### Scenario: A message that reports on several matters
+- **WHEN** no plan has read "approve #16", and the agent wrote one line about #16 and more about other matters below it
+- **THEN** the line has the one about #16
+- **AND** it has no `About:` when nothing in the message holds all that the question names
 
 #### Scenario: Several answers at once
 - **WHEN** the person answers several questions of one card with one press

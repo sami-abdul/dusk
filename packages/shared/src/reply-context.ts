@@ -84,17 +84,24 @@ function momentAsked(at: string | null | undefined, timeZone?: string): string |
 const SAY_NOTHING = new Set((
   'a an the this that these those it its i you he she we they me him her us them my your his our their and or but if then else so as than of to in on at by for from with ' +
   'without about into over is are was were be been being am do does did done have has had will would can could should shall may might must not no yes ok okay please just ' +
-  'now here there what which who when where why how any all both some one say tell reply answer write confirm approve approved approval word go going ahead start begin ' +
+  'now here there what which who when where why how any all both some one say tell reply answer write confirm approve approved approval override word go going ahead start begin ' +
   'continue proceed need needs want let know give get take make send ready next first agent operator default question before after once again also still only ' +
   'der die das den dem ein eine einen und oder ich du sie wir ihr es ist sind war soll sollen kann darf bitte ja nein nicht mit ohne von zu zum zur im am auf für sag sage los jetzt'
 ).split(' '));
 const tellingWords = (text: string): string[] =>
   (text.toLowerCase().replace(/[\u2019']s\b/g, '').match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => (word.length > 1 || /\p{N}/u.test(word)) && !SAY_NOTHING.has(word));
-const isSameWord = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a)));
+/** A number is never the beginning of another one. */
+const isSameWord = (a: string, b: string) =>
+  a === b || (Math.min(a.length, b.length) >= 4 && !/\p{N}/u.test(a + b) && (a.startsWith(b) || b.startsWith(a)));
 /** Whether a text says something that the question does not. */
 const addsTo = (question: string, text: string): boolean => {
   const said = tellingWords(question);
   return tellingWords(text).some((word) => !said.some((other) => isSameWord(word, other)));
+};
+/** Whether a text speaks of all that the question names. */
+const holdsAllOf = (question: string, text: string): boolean => {
+  const words = tellingWords(text);
+  return tellingWords(question).every((one) => words.some((word) => isSameWord(one, word)));
 };
 /** Such as "Say go and I start on it", which can be about anything. */
 const saysLittle = (question: string): boolean => new Set(tellingWords(question)).size <= 2;
@@ -114,6 +121,7 @@ function beginningOf(text: string, most: number): string {
 const STATE_LINE = /^\W*(?:NEEDS YOU|DONE|RUNNING|FAILED)\W*$/;
 const ASKS_LINE = /^\W*Needs operator\W*:/i;
 const LIST_LINE = /^\s*(?:[-*\u2022]|\d{1,2}[.)])\s/;
+const isList = (rows: string[]): boolean => LIST_LINE.test(rows[0]) && rows.every((row) => LIST_LINE.test(row) || /^\s/.test(row));
 const RULE = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
 /** What stands below a line with a colon is the agent's own only where that line says so. */
 const OWN_ABOVE = /\b(?:I|my|we|our|recommend\w*|recommendation|suggest\w*|proposal|plan|result|status|summary|next|options?|why|changes?|in short|problem|reason|background)\b/i;
@@ -123,9 +131,10 @@ const LETTER = /^\W*(?:(?:hi|hello|hey|dear|hallo|liebe[rs]?|guten (?:tag|morgen
 
 /**
  * The paragraphs that the agent wrote itself above its closing lines. Not a block of code, a table, nor what somebody else wrote or is
- * to get. Where nothing says how far such a text goes, all below it counts as a part of it.
+ * to get. Where nothing says how far such a text goes, all below it counts as a part of it. Each comes in its parts: every line of a
+ * list is one.
  */
-function ownParagraphs(message: string): string[] {
+function ownParagraphs(message: string): string[][] {
   const lines: string[] = [];
   let fence: string | null = null;
   for (const line of message.split(/\r?\n/)) {
@@ -139,14 +148,17 @@ function ownParagraphs(message: string): string[] {
   }
   const closing = lines.findLastIndex((line) => STATE_LINE.test(line));
   const end = closing < 0 ? lines.findIndex((line) => ASKS_LINE.test(line)) : closing;
-  const own: string[] = [];
-  /** What of a text of somebody else is still to come: the next block, all up to the next rule, or all up to a heading. */
-  let others: 'block' | 'fenced' | 'rest' | null = null;
+  const own: string[][] = [];
+  /**
+   * What of a text of somebody else is still to come: the next block, the next block unless it is a list, all up to the next rule, or
+   * all up to a heading.
+   */
+  let others: 'block' | 'no list' | 'fenced' | 'rest' | null = null;
   for (const block of (end < 0 ? lines : lines.slice(0, end)).join('\n').split(/\n\s*\n/)) {
     const rows = block.split('\n').filter((row) => row.trim());
     if (!rows.length) continue;
     if (rows.length === 1 && RULE.test(rows[0])) {
-      others = others === 'block' ? 'fenced' : null;
+      others = others === 'block' || others === 'no list' ? 'fenced' : null;
       continue;
     }
     if (others === 'fenced') continue;
@@ -156,28 +168,41 @@ function ownParagraphs(message: string): string[] {
       if (!rows.length) continue;
     }
     const isBlock = rows.every((row) => /^\s*[>|]|^(?: {4}|\t)/.test(row));
-    if (others === 'block') others = isBlock || rows.every((row) => LIST_LINE.test(row)) ? null : 'rest';
+    if (others === 'no list' && isList(rows)) others = null;
+    if (others === 'block' || others === 'no list') others = isBlock || isList(rows) ? null : 'rest';
     else if (isBlock || others) continue;
     else if (rows.some((row) => LETTER.test(row))) others = 'rest';
     else {
       const colon = rows.findIndex((row) => /:\W*$/.test(row) && (OTHERS_ABOVE.test(row) || !OWN_ABOVE.test(row)));
       const below = colon < 0 ? undefined : rows[colon + 1];
-      const said = (below === undefined || LIST_LINE.test(below) ? rows : rows.slice(0, colon + 1)).filter((row) => !/^\s*[>|]/.test(row));
-      if (colon >= 0 && below === undefined) others = 'block';
+      const isOthers = colon >= 0 && OTHERS_ABOVE.test(rows[colon]);
+      const said = (below === undefined || (LIST_LINE.test(below) && !isOthers) ? rows : rows.slice(0, colon + 1)).filter((row) => !/^\s*[>|]/.test(row));
+      if (colon >= 0 && below === undefined) others = isOthers ? 'block' : 'no list';
       else if (below !== undefined && !LIST_LINE.test(below) && !/^\s*[>|]/.test(below)) others = 'rest';
-      const text = said.map((row) => row.replace(LIST_LINE, '').trim()).join(' ');
-      if (!/^["\u201c\u201e\u00ab][^]*["\u201d\u201c\u00bb]$/.test(text)) own.push(text);
+      const parts: string[] = [];
+      for (const row of said) {
+        const words = row.replace(LIST_LINE, '').trim();
+        if (!parts.length || LIST_LINE.test(row)) parts.push(words);
+        else parts.push(`${parts.pop()} ${words}`);
+      }
+      if (!/^["\u201c\u201e\u00ab][^]*["\u201d\u201c\u00bb]$/.test(parts.join(' '))) own.push(parts);
     }
   }
   return own;
 }
 
-/** The agent's own paragraph right above its closing lines, or the one before that where that one is the question itself. */
-function paragraphFor(question: string, message: string): string | null {
-  const own = ownParagraphs(message).slice(-2).map(inLine);
-  const last = own.pop() ?? '';
-  const text = addsTo(question, last) ? last : own.pop() ?? '';
-  return addsTo(question, text) && tellingWords(text).length > 1 ? text : null;
+/**
+ * What the agent itself wrote about a question that says little: the last paragraph, or line of a list, that speaks of all that the
+ * question names. A message reports on several things, so one that has only a part of it is mostly about another. A question that names
+ * nothing gets the last paragraph, or the one before where that is the question itself, but only when its card asks nothing else.
+ */
+function paragraphFor(question: string, message: string, isOnlyOne: boolean): string | null {
+  const own = ownParagraphs(message).map((parts) => parts.map(inLine));
+  const says = (text: string) => addsTo(question, text) && tellingWords(text).length > 1;
+  if (tellingWords(question).length) return own.flat().findLast((text) => says(text) && holdsAllOf(question, beginningOf(text, MAX_ABOUT_CHARS))) ?? null;
+  const last = isOnlyOne ? own.slice(-2).map((parts) => parts.join(' ')) : [];
+  const text = last.findLast((one) => addsTo(question, one)) ?? '';
+  return says(text) ? text : null;
 }
 
 type AnsweredCard = Omit<ReplyAsk, 'about' | 'askedAt' | 'known'> & { body?: string; items: NeedsOperatorItem[]; askReading?: AskReading };
@@ -195,7 +220,7 @@ export function askAnswered<Card extends AnsweredCard>(card: Card, indices: read
   const question = inLine(summary.trim() || card.title);
   const read = only ? (only.reading ? [only.ask, only.reading.about] : []) : [items.length ? card.askReading?.title ?? '' : ''];
   const seen = read.map((text) => inLine(text)).filter((text) => addsTo(question, text)).join(' ');
-  const about = seen || (saysLittle(question) ? paragraphFor(question, card.body ?? '') : null);
+  const about = seen || (saysLittle(question) ? paragraphFor(question, card.body ?? '', items.length < 2) : null);
   const before = (only ?? first)?.askedBefore;
   // One card stands for all reports of an agent, and shows the newest.
   const reportedAt = card.metadata?.reportedAt;
