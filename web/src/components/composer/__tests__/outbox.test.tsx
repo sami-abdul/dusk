@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { selectionFor } from '@/components/decision/logic';
 import { changeDraft, useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import type { CameAs } from '@/components/inbox/card-actions';
 import { cardAtWork, dueCard, ownAsk } from '@/components/request/__tests__/request-builders';
@@ -848,6 +849,24 @@ describe('a row with the questions of one day', () => {
     vi.spyOn(performance, 'now').mockReturnValue(later);
     await press();
     expect(goes()).toEqual([[[1], [1], 'reply']]);
+  });
+
+  it('sends a pressed word for its own question, and leaves the words and the button of the other row', async () => {
+    const says = (word: string, does: string, more: object = {}) => ({ ...item(`Say "${word}" to have ${does}.`, ''), words: [{ label: word, says: word, confirm: false }], ...more });
+    const two = poster([says('fix it', 'the repair built'), says('check it', 'the page tested', needed('2099-01-05'))] as InboxCard['items']);
+    const [today, january] = rows(two);
+    await open(today);
+    await write('Ask Dana first.');
+    await open(january);
+    expect(pane.decision.rows.map(({ index, presses }) => [index, presses.map(({ label }) => label)])).toEqual([[1, ['check it']]]);
+    const [asked] = pane.decision.rows;
+    await act(async () => void (await pane.sendAtOnce([selectionFor(asked, asked.presses[0], pane.decision.draft)])));
+    expect(goes()).toEqual([[[1], [1], 'decide']]);
+    expect(outgoing()[0].request.options).toMatchObject({ decisions: [{ index: 1, choice: 'override', overrideText: 'check it', quoted: true }] });
+    expect(outgoing()[0].text).not.toMatch(/fix it|Dana/);
+    await open(today);
+    expect(box()).toEqual({ note: 'Ask Dana first.', choices: [] });
+    expect(pane.decision.pending.map(({ index, presses }) => [index, presses.map(({ label }) => label)])).toEqual([[0, ['fix it']]]);
   });
 
   it('sends at once what is typed after its questions changed', async () => {

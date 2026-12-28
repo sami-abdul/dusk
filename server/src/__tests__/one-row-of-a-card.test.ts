@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
-import { rowsOfCard } from '@dusk/shared/when-needed';
+import { openPlacesOf, rowsOfCard } from '@dusk/shared/when-needed';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { askQuestion } from '../asks/question.js';
 import { extractDecisionProgress } from '../services/decisions.js';
@@ -16,14 +16,14 @@ const on = (ask: string, day: string, defaultAction = '') =>
 const [COLOUR, SIZE, PRINT, POST] = ['Which colour should the poster have?', 'Which size should the poster have?', 'Shall I print the poster?', 'Shall I post the poster?'];
 
 /** A card with two questions for now, one for the day after tomorrow and one for a later day, or with one for now and one for later. */
-async function poster(which: 'four' | 'two' = 'four', readable = true) {
+async function poster(which: 'four' | 'two' | NeedsOperatorItem[] = 'four', readable = true) {
   const t3 = await fakeT3('laptop', COLOUR);
   const reads = plan();
   // The history here holds no thread, and a read of it would take the card for one of a thread that is gone.
   vi.spyOn(SyncEngine.prototype, 'weighAgain').mockReturnValue();
   const inbox = await startInbox(t3, { own: true, ...(readable && { readAnswer: reads.readAnswer }) });
   const print = on(PRINT, dayIn(2), 'I print it.');
-  const items = (which === 'two' ? [item(COLOUR), print] : [item(COLOUR), item(SIZE), print, on(POST, dayIn(5))]) as NeedsOperatorItem[];
+  const items = (typeof which !== 'string' ? which : which === 'two' ? [item(COLOUR), print] : [item(COLOUR), item(SIZE), print, on(POST, dayIn(5))]) as NeedsOperatorItem[];
   const { card: { id } } = inbox.store.upsertCard(askCard({ kind: 'decision', askMessageId: t3.askId, askCreatedAt: at(2), items }));
   const url = `/api/cards/${encodeURIComponent(id)}`;
   const now = () => inbox.store.getCardById(id)!;
@@ -243,5 +243,41 @@ describe('a question that was closed on its row', () => {
     const guesses = prompt.slice(prompt.lastIndexOf('"guesses"'));
     expect(guesses).not.toContain('"answered"');
     expect(guesses).toMatch(/"closed":\s*true/);
+  });
+});
+
+describe('a press on a word that the agent asks for', () => {
+  const FIX = 'Say "fix it" to have the repair built.';
+  const GO = 'Say "check it" to have the new page tested.';
+  const RECOMMENDED = 'Approve the recommendation or override it.';
+  const quoted = (index: number, expectedAsk: string, overrideText: string, more: object = {}) => ({ index, choice: 'override', quoted: true, overrideText, expectedAsk, ...more });
+  const rowsNow = (card: InboxCard) => rowsOfCard(card, Date.now(), 'Asia/Karachi').map(({ part }) => part?.shows ?? 'all');
+
+  it.each(PLANS)('answers its own question on either row, and closes the card with the last one, %s', async (_, readable) => {
+    for (const [first, second] of [[0, 1], [1, 0]]) {
+      const asks = [FIX, GO];
+      const { t3, now, answered, sends } = await poster([item(FIX), on(GO, dayIn(2))] as NeedsOperatorItem[], readable);
+      const says = ['fix it', 'check it'];
+      expect(rowsNow(now())).toEqual([[0], [1]]);
+      expect(await sends('decide', { decisions: [quoted(first, asks[first], says[first])], questions: [first], waitedMs: 0 })).toMatchObject({ status: 200 });
+      expect([answered(), now().status]).toEqual([[first], 'open']);
+      expect(t3.answers().at(-1)).toContain(says[first]);
+      expect(t3.answers().at(-1)).not.toContain(says[second]);
+      // The other one still has its place, its number and its word.
+      expect(openPlacesOf(now())).toEqual([second]);
+      expect(await sends('decide', { decisions: [quoted(second, asks[second], says[second])], questions: [second], waitedMs: 0 })).toMatchObject({ status: 200 });
+      expect(t3.answers().at(-1)).toContain(says[second]);
+      expect(now().status).toBe('done');
+    }
+  });
+
+  it('counts for its own question with a list beside it, and is a yes to what the agent recommends', async () => {
+    const { now, answered, sends } = await poster([item(FIX), on(RECOMMENDED, dayIn(2), 'Keep it as it is until you decide.'), item(COLOUR)] as NeedsOperatorItem[]);
+    const press = quoted(1, RECOMMENDED, 'Yes, as you recommend.', { confirmed: true });
+    expect(await sends('decide', { decisions: [press], note: '1. Monday\n3. Red', questions: [1], waitedMs: 0 })).toMatchObject({ status: 200 });
+    expect([answered(), now().status, openPlacesOf(now())]).toEqual([[1], 'open', [0, 2]]);
+    // Both that are left are for today, with the numbers that they had.
+    await sends('reply', { message: '3. Red' });
+    await soon(() => expect([answered(), now().status]).toEqual([[1, 2], 'open']));
   });
 });
