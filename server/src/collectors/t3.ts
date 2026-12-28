@@ -4051,7 +4051,7 @@ async function dispatchedForReading(config: RuntimeConfig, thread: string, recei
       FROM orchestration_v2_projection_messages WHERE thread_id = ${thread} AND role = 'user' AND ${NOT_AUTOMATED}
         AND json_extract(payload_json, '$.createdBy') = 'agent' ${after}
       ORDER BY created_at, message_id LIMIT 200`, 200, ['message_id', 'role', 'created_at', 'created_by', 'text']);
-    if (page.error) throw new Error('Could not check the replies sent from Dusk.');
+    if (page.error) throw new Error('Could not check the replies sent from the Inbox.');
     const found = matchDispatchedReplies(page.rows, pending, false);
     for (const [i, receipt] of found) matched.push({ ...receipt, messageId: page.rows[i].message_id });
     if (page.rows.length < 200) break;
