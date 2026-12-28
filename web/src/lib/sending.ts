@@ -2,6 +2,7 @@ import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResul
 import { sayMoved } from './card-moves';
 import { askedOn } from './card-request';
 import { cardToast } from './cardToast';
+import { offersCopy } from './earlier-words';
 import type { Source } from './environments-api';
 import { isFinishedCard, quoted } from './finished-card';
 import { replyToFinished } from './found-workstreams-api';
@@ -63,7 +64,9 @@ function besides({ messageId, moved, snapshot }: CardReplyResult, card: InboxCar
 function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResult): void {
   const { cards } = result.snapshot;
   const card = cards.find(({ id }) => id === message.cardId);
+  const earlier = message.replaced ? offersCopy(message.replaced, about(message)) : undefined;
   if (result.moved && card) {
+    if (earlier) cardToast.info('Your newer words were sent', { ...about(message), ...earlier });
     sayMoved(card, result.moved, result.snapshot, (snapshot) => onSnapshot?.(snapshot), besides(result, card));
     return;
   }
@@ -77,7 +80,8 @@ function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResul
   }
   const answers = message.request.to === 'decide' ? message.request.options.decisions.length : 0;
   const what = answers === 0 ? 'Reply sent' : answers === 1 ? 'Answer sent' : `${answers} answers sent`;
-  cardToast.success(message.machine ? `${what} to ${message.machine}` : what, about(message, leftOn(card)));
+  cardToast.success(message.machine ? `${what} to ${message.machine}` : what,
+    { ...earlier, ...about(message, [leftOn(card), earlier?.description].filter(Boolean).join(' ') || undefined) });
   if (result.askSuperseded && message.request.to !== 'finished') {
     cardToast.warning('The agent asked again meanwhile', about(message, 'Your reply went through. The card stays open with the newer ask.'));
   }

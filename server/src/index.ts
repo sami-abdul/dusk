@@ -15,7 +15,8 @@ import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { allItems, laidOn, whatSays } from './asks/laid.js';
-import { isInOnePiece, withReading } from './asks/on-card.js';
+import { withAnswersAsSeen } from './asks/as-seen.js';
+import { withReading } from './asks/on-card.js';
 import { personTimeZone } from './person-time.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.js';
@@ -158,6 +159,7 @@ import {
   hashDecisionItem,
   mergeDecisionProgress,
   isPressedAfter,
+  type NamedAnswer,
   staleDecisionError,
   validateAndComposeDecisions,
   withOlderLabels,
@@ -1387,6 +1389,8 @@ export async function createApp(opts?: {
       confirmSent?: boolean;
       /** The places of the items whose answer goes by what a plan read of them. The message still has to say that. */
       read?: number[];
+      /** An answer found its question by the agent's words, so it is for this very text of the message. */
+      onlyThisText?: boolean;
     }
   ): Promise<boolean> {
     if (!card.threadId || !card.askMessageId || card.sourceRef !== `t3:${card.threadId}`) {
@@ -1479,6 +1483,10 @@ export async function createApp(opts?: {
     const says = whatSays(bodyText);
     const asked = allItems(card);
     const gone = bodyText === card.body ? undefined : opts.read?.find((index) => !says(asked[index]));
+    if (bodyText !== card.body && opts.onlyThisText) {
+      reply.code(409).send({ error: 'The agent changed its questions meanwhile. Look at them again before you send.', dispatchFailedBeforeDelivery: true });
+      return true;
+    }
     if (gone !== undefined) {
       reply.code(409).send({
         error: `Question ${shownNumber(asked[gone], gone) ?? gone + 1} changed meanwhile. Look at it again before you send.`,
@@ -1536,15 +1544,21 @@ export async function createApp(opts?: {
   }
 
   /** What an answer quotes: the ask, or the first of the questions it answers. `siblings` are the asks it must be told from. */
-  function quotable(card: InboxCard, selectedIndices: number[]) {
+  function quotable(card: InboxCard, selectedIndices: number[], named: readonly NamedAnswer[] = []) {
     const answered = extractValidAnsweredDecisions(card);
     const pending = new Set(selectedIndices);
     const items = allItems(card);
     items.forEach((_, index) => { if (!answered[index]) pending.add(index); });
     const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
     const first = selectedIndices.length ? Math.min(...selectedIndices) : -1;
+    // An answer that names the agent's words itself is known by these.
+    const asked = named.find(({ settles }) => first < 0 || settles.includes(first))?.asked;
+    const shown = withReading(card);
+    // Beside other answers, what the whole card is about says more.
+    const isOnly = named.length === 1 && selectedIndices.every((index) => named[0].settles.includes(index));
+    const askedBy = (one: NeedsOperatorItem) => askAnswered({ ...shown, items: isOnly ? [one] : [one, ...shown.items] }, isOnly ? [0] : [0, 1]);
     return {
-      ask: askAnswered(withReading(card), selectedIndices),
+      ask: asked ? askedBy(asked) : askAnswered(shown, selectedIndices),
       otherOpen: pending.size > 1 || others.length > 0,
       siblings: [...others, ...items.filter((_, idx) => idx !== first).map(quotedAsk)],
     };
@@ -1554,8 +1568,14 @@ export async function createApp(opts?: {
    * How the same answer may have gone out in another try: with a quote of its ask and without, and with the one from before a plan read
    * the card. `older` is how the answer itself was worded then. A try from before an update can have the shorter quote of that version.
    */
-  function wordingsOf(card: InboxCard, message: string, selectedIndices: number[], older = message): string[] {
-    const { ask, siblings } = quotable(card, selectedIndices);
+  function wordingsOf(card: InboxCard, message: string, selectedIndices: number[], { older = [], asked: before = [], named }: {
+    /** How the answer itself was worded then. */
+    older?: readonly string[];
+    /** The agent's words behind the question that the page had. */
+    asked?: readonly string[];
+    named?: readonly NamedAnswer[];
+  } = {}): string[] {
+    const { ask, siblings } = quotable(card, selectedIndices, named);
     const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
     const chosen = selectedIndices.length ? Math.min(...selectedIndices) : -1;
     const items = allItems(card);
@@ -1564,8 +1584,8 @@ export async function createApp(opts?: {
     const quotes = new Set([quotedAsk, askedWords, ({ ask: words }: { ask: string }) => words].flatMap((wordsOf, at) => {
       const asked = items[chosen] ? (at < 2 ? wordsOf(items[chosen]) : first?.ask ?? '') : card.summary;
       return quotesOf(asked.trim() || card.title.trim(), [...others, ...items.filter((_, index) => index !== chosen).map(wordsOf)]);
-    }));
-    return [older, message].flatMap((text) =>
+    }).concat(before.flatMap((words) => quotesOf(words, siblings))));
+    return [...older, message].flatMap((text) =>
       [text, ...[...quotes].map((quote) => `[Re: ${quote}]\n\n${text}`), withReplyContext(ask, text, true, siblings, { timeZone: personTimeZone() })]);
   }
 
@@ -1573,17 +1593,21 @@ export async function createApp(opts?: {
    * An answer to the card of a paired link, as it goes out: with a quote of its ask when the agent needs one. `bare`: it does not say
    * what it is for.
    */
-  function linkedAnswer(card: InboxCard, message: string, selectedIndices: number[] = [], timeZone = personTimeZone()) {
-    const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
+  function linkedAnswer(
+    card: InboxCard, message: string, selectedIndices: number[] = [], { timeZone = personTimeZone(), named }: { timeZone?: string | null; named?: readonly NamedAnswer[] } = {}
+  ) {
+    const { ask, otherOpen, siblings } = quotable(card, selectedIndices, named);
     // The history here is this computer's. The link counts what the agent wrote after the ask.
     const needed = isClosedByPlan(card) || needsReplyContext(card, otherOpen, undefined);
     const words = withReplyContext(ask, message, needed, siblings, { timeZone });
     return { words, bare: words === message && !namesItsAsk(ask, words, siblings) };
   }
 
-  async function contextualReply(card: InboxCard, message: string, selectedIndices: number[] = [], timeZone = personTimeZone()): Promise<string> {
+  async function contextualReply(
+    card: InboxCard, message: string, selectedIndices: number[] = [], { timeZone = personTimeZone(), named }: { timeZone?: string | null; named?: readonly NamedAnswer[] } = {}
+  ): Promise<string> {
     if (!card.threadId || message === 'Confirmed sent.') return message;
-    const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
+    const { ask, otherOpen, siblings } = quotable(card, selectedIndices, named);
     const latest = otherOpen || card.buriedTurns > 0 ? undefined : await latestAssistantAt(config, card.threadId);
     return withReplyContext(ask, message, needsReplyContext(card, otherOpen, latest), siblings, { timeZone });
   }
@@ -3346,7 +3370,7 @@ export async function createApp(opts?: {
         const closes = !isMore && !leavesOpen(card, body);
         if (!environments.keepsBack(source, isMore)) words = readWords(card, body, pressMs, closes, unquotedMessage);
         const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
-        const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage, [], body.timeZone);
+        const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage, [], body);
         finalMessage = answer.words;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, ...answer, alike: body.confirmSent ? [] : alike, leavesOpen: keptOpen || isMore,
@@ -3406,7 +3430,7 @@ export async function createApp(opts?: {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       if (!body.confirmSent && body.message !== 'Confirmed sent.') {
-        finalMessage = await contextualReply(card, finalMessage, [], body.timeZone);
+        finalMessage = await contextualReply(card, finalMessage, [], body);
       }
       const preDispatchCard = store.getCardById(id);
       if (rejectStaleReply(preDispatchCard)) return reply;
@@ -3841,18 +3865,21 @@ export async function createApp(opts?: {
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
-      const shown = withReading(card);
       const all = allItems(card);
-      const typed = withTypedAnswers(card, pressed);
-      const body = {
-        ...typed, mayMove: typed.mayMove === true && answers.waitsForMove(card),
-        // A page can still have the question in the words of the agent. One's own answer to it is the same, unless a plan took it apart.
-        decisions: typed.decisions.map((one) => {
-          const sees = ({ ask, context }: NeedsOperatorItem) => matchesCleanedMaskedText(ask, one.expectedAsk) && matchesCleanedMaskedText(context, one.expectedContext);
-          const isOwn = (one.choice === 'override' || one.choice === 'hold') && all[one.index]?.reading && sees(all[one.index]) && isInOnePiece(card, one.index);
-          return isOwn ? { ...one, expectedAsk: shown.items[one.index].ask, expectedContext: shown.items[one.index].context } : one;
-        }),
+      /** What was pressed, for the questions that the card has. */
+      const bodyFor = (now: InboxCard) => {
+        const typed = withTypedAnswers(now, withAnswersAsSeen(now, pressed));
+        const { items: answered } = extractDecisionProgress(now);
+        // A line of the note with the number of a question counts more than what was typed on it, also where that names the agent's words.
+        const isLeft = (index: number) => !typed.typed?.includes(index) && typed.decisions.some((one) => one.index === index);
+        const left = typed.named?.filter(({ settles }) => settles.length === 0 || settles.some(isLeft));
+        const named = left?.length ? left : undefined;
+        // What was typed for a part of a question can answer all of it. Only a plan can tell.
+        const partly = (named ?? []).flatMap(({ choice, touches }) => (choice === 'override' ? touches : []))
+          .filter((index) => !answered[index] && !typed.decisions.some((one) => one.index === index));
+        return { ...typed, named, toRead: [...new Set([...typed.toRead ?? [], ...partly])], mayMove: typed.mayMove === true && answers.waitsForMove(now) };
       };
+      const body = bodyFor(card);
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;
@@ -3873,7 +3900,12 @@ export async function createApp(opts?: {
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = hashesOf(all);
       const read = body.decisions.flatMap(({ index, choice, quoted }) => ((choice === 'offered' || quoted || index >= card.items.length) && all[index] ? [index] : []));
-      const isReadAnew = (now: InboxCard | null) => read.length > 0 && (!now || laidOn(now)?.id !== laidOn(card)?.id);
+      // One's own words and "Not now" go out whatever a plan reads meanwhile. A button, also one for a quoted word, is for what was on the screen.
+      const isTyped = pressed.decisions.length > 0 && pressed.decisions.every(({ choice, quoted }) => (choice === 'override' && !quoted) || choice === 'hold');
+      const hasOtherReading = (now: InboxCard | null) => !now || laidOn(now)?.id !== laidOn(card)?.id;
+      const isReadAnew = (now: InboxCard | null) => !isTyped && read.length > 0 && hasOtherReading(now);
+      const isSameAsk = (now: InboxCard | null): now is InboxCard => isTyped && now !== null && (now.askMessageId ?? null) === expectedAskMsgId &&
+        askTextHash(now) === askTextHash(card) && isDeepStrictEqual(hashesOf(now.items), hashesOf(card.items));
       const defaultsTaken = body.decisions
         .filter(({ choice, awaitOperator, expectedDefaultAction }) => choice === 'default' || (awaitOperator && expectedDefaultAction))
         .map(({ index }) => index);
@@ -3881,7 +3913,7 @@ export async function createApp(opts?: {
       if (late) return reply.code(409).send(late);
       // A page from before this says nothing of its age, and its press wins over nothing.
       const known = body.waitedMs === undefined ? null : pressMs;
-      const composed = validateAndComposeDecisions(shown, body, uploadsDir, known);
+      const composed = validateAndComposeDecisions(withReading(card), body, uploadsDir, known);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
@@ -3932,11 +3964,17 @@ export async function createApp(opts?: {
       }
 
       const chosen = body.decisions.map(({ index }) => index);
-      const alike = wordingsOf(card, composed.message, chosen, withOlderLabels(composed.message, shown.items, card.items, chosen));
+      const [firstSeen] = pressed.decisions.slice().sort((a, b) => a.index - b.index);
+      const alike = wordingsOf(card, composed.message, chosen, {
+        older: [withOlderLabels(composed.message, withReading(card).items, card.items, chosen), composed.asSeen],
+        asked: [firstSeen?.expectedQuote ?? card.items[firstSeen?.index]?.ask ?? []].flat(), named: body.named,
+      });
       // The card closes with these words, without the quote that the agent may need before them.
       const note = composed.message.slice(0, 140);
       const validated = extractDecisionProgress(card);
       const progressFor = (latest: InboxCard) => {
+        // The message names what it answers, so only the questions that it settles are others by now.
+        if (isTyped && hasOtherReading(latest)) return validateAndComposeDecisions(withReading(latest), bodyFor(latest), uploadsDir, known);
         const current = extractDecisionProgress(latest);
         for (const { index } of body.decisions) {
           if (current.revisions[index] !== validated.revisions[index] && !isPressedAfter(current.items[index], known)) {
@@ -3966,7 +4004,7 @@ export async function createApp(opts?: {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         const unquotedMessage = composed.message;
-        composed.message = await contextualReply(card, unquotedMessage, chosen, body.timeZone);
+        composed.message = await contextualReply(card, unquotedMessage, chosen, body);
         if (body.confirmNotDelivered && !earlier) {
           const checked = await checkCardRetry(reply, card, body.clientRequestId, composed.message, unquotedMessage, alike);
           if (checked === 'blocked') return reply;
@@ -3983,7 +4021,8 @@ export async function createApp(opts?: {
             selectedIndices: body.decisions.map(({ index }) => index),
             defaultsTaken,
             read,
-            checkAllItems: body.decisions.length === 0,
+            onlyThisText: body.onlyThisText,
+            checkAllItems: body.decisions.length === 0 && !body.named,
             rejectAppendedItems: composed.allResolved || body.mayMove,
           }))
         ) {
@@ -3994,7 +4033,7 @@ export async function createApp(opts?: {
         if (beforeDispatch?.metadata.t3RuntimeRequest) return rejectNativeDecision(beforeDispatch);
         if (
           beforeDispatch?.threadId !== card.threadId ||
-          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
+          !(cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) || (isSameAsk(beforeDispatch) && takesAnswer(beforeDispatch))) ||
           !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken) || isReadAnew(beforeDispatch)
         ) {
           return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
@@ -4022,7 +4061,7 @@ export async function createApp(opts?: {
         });
       }
       if (source && !arrived) {
-        const { words: message, bare } = linkedAnswer(card, composed.message, chosen, body.timeZone);
+        const { words: message, bare } = linkedAnswer(card, composed.message, chosen, body);
         composed.message = message;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words: message, alike, leavesOpen: !composed.allResolved,
@@ -4096,7 +4135,8 @@ export async function createApp(opts?: {
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
       // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
-      const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card) &&
+      const stands = freshCard && (stillShows(freshCard, card) || (isSameAsk(freshCard) && (takesAnswer(freshCard) || closedByThread(freshCard))));
+      const progress = stands && !freshCard.metadata.t3RuntimeRequest &&
         sameOwnDefaults(freshCard.items, card.items, defaultsTaken) ? progressFor(freshCard) : null;
       const stillSameAsk = progress?.ok === true;
       const closedBySharedDraft = new Set<string>();
@@ -4144,8 +4184,9 @@ export async function createApp(opts?: {
         const otherSource = other?.status === 'done' ? linkedSource(other) : null;
         if (otherSource) environments.answered(otherSource);
       }
-      answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index),
-        new Map(body.decisions.flatMap(({ index, choice, until }) => (choice === 'hold' && until ? [[index, until] as const] : []))));
+      const [on, sent] = freshCard && stillSameAsk && isTyped && hasOtherReading(freshCard) ? [freshCard, bodyFor(freshCard)] : [card, body];
+      answers.notePress(on, messageId, composed.message, new Date(pressMs).toISOString(), sent.decisions.map(({ index }) => index),
+        new Map(sent.decisions.flatMap(({ index, choice, until }) => (choice === 'hold' && until ? [[index, until] as const] : []))));
       if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
       if (source && composed.allResolved) environments.answered(source);
 

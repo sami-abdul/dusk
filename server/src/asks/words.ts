@@ -253,15 +253,16 @@ export function citedParts(text: string): Span[] {
 export const touches = (one: Span, other: Span): boolean => one.start < other.end && other.start < one.end;
 
 /** Where these words, which can have been cut at their end, stand in a text as whole ones. */
-export function placeOf(text: string, words: string): Span | null {
+export function* wholePlacesIn(text: string, { text: all, at }: ReturnType<typeof loose>, words: string): Generator<Span> {
   const wanted = loose(words.replace(/\.{3}$/, '')).text;
-  const { text: all, at } = loose(text);
   for (let index = wanted ? all.indexOf(wanted) : -1; index >= 0; index = all.indexOf(wanted, index + 1)) {
     const span = { start: at[index], end: at[index + wanted.length - 1] + 1 };
-    if (isWhole(text, span)) return span;
+    if (isWhole(text, span)) yield span;
   }
-  return null;
 }
+/** The first place of them. */
+export const placeOf = (text: string, words: string): Span | null => wholePlacesIn(text, loose(text), words).next().value ?? null;
+export const placesOf = (text: string, words: string): Span[] => [...wholePlacesIn(text, loose(text), words)];
 
 /** What is left of a text without each of these parts of it. */
 export const without = (text: string, parts: readonly string[]): string => [...parts].sort((a, b) => b.length - a.length).reduce((left, part) => {

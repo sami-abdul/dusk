@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { askTextHash, offeredWords } from '@dusk/shared';
 import { groupOf } from '@dusk/shared/groups';
 import {
+  holdsWork,
   numbersOf,
   parseStoredDraft,
   readAnswered,
@@ -16,6 +17,7 @@ import type { DecisionDraftState } from '@/components/decision/useDecisionDraft'
 import type { AgentStart, DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
+import { aboutNow, notIn, offersCopy, typedIn } from '@/lib/earlier-words';
 import type { Source } from '@/lib/environments-api';
 import { isFinishedCard } from '@/lib/finished-card';
 import { askOf, filesOf, isHeld, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
@@ -115,6 +117,26 @@ export function withMessage(current: DecisionDraft, message: Outgoing, card: Inb
   return sameAsk ? { ...next, askChanged: 'again' } : withNote(next, next.note, 'reply');
 }
 
+/** A message without its answers to questions that the box answers by now, and what the person had typed for those. */
+function besideBox(message: Outgoing, { rows, note }: DecisionDraft, card: InboxCard): { message: Outgoing; older?: string } {
+  const { request, draft } = message;
+  if (request.to !== 'decide') return { message };
+  const inBox = ({ index }: DecisionSelection) => holdsWork(rows[index]);
+  const { decisions } = request.options;
+  const isDouble = (one: DecisionSelection) => aboutNow(one, card.items).some((index) => inBox({ ...one, index }));
+  const doubled = decisions.filter(isDouble);
+  if (doubled.length === 0) return { message };
+  const stored = JSON.parse(draft) as { rows?: DecisionDraft['rows'] };
+  const left = Object.entries(stored.rows ?? {}).filter(([index]) => !doubled.some((one) => String(one.index) === index));
+  return {
+    message: {
+      ...message, draft: JSON.stringify({ ...stored, rows: Object.fromEntries(left) }),
+      request: { ...request, options: { ...request.options, decisions: decisions.filter((one) => !isDouble(one)) } },
+    },
+    older: notIn([note, ...Object.values(rows).map(({ text }) => text)], typedIn(doubled, card.items)),
+  };
+}
+
 /**
  * The card with the answers that are on their way to it, so nobody gives them a second time. One that waits for the
  * person is not. Words of the person's own leave its questions open, because only the server tells whether they answer
@@ -204,8 +226,11 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
     }, files);
   };
 
-  /** Edit: a message goes back into the box, with what was written after it for the same ask. */
-  const edit = (id: string, box: Pick<CardReplyState, 'addFiles' | 'files' | 'lane' | 'setLane'>) => {
+  /**
+   * Edit: a message goes back into the box, with what was written after it for the same ask. With `boxCounts`, what stands in
+   * the box is the answer where both have one.
+   */
+  const edit = (id: string, box: Pick<CardReplyState, 'addFiles' | 'files' | 'lane' | 'setLane'>, boxCounts = false) => {
     const taken = take(id, true);
     if (taken.length === 0) {
       cardToast.info('It is on its way right now', { ...cardToastRef(card), description: 'You can change it if it does not get through.' });
@@ -221,7 +246,14 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
       return;
     }
     // From the last one to the first, so that in the box they stand in their order.
-    decision.replaceDraft(taken.reduceRight((draft, message) => withMessage(draft, message, card), decision.draft));
+    let older: string | undefined;
+    // A notice can bring one back after the card was closed and opened again, so what counts is what stands in the box now.
+    decision.replaceDraft((now) => {
+      const back = taken.map((message) => (boxCounts ? besideBox(message, now, card) : { message, older: undefined }));
+      older = notIn([now.note], back.flatMap((one) => [one.message.replaced, one.older]));
+      return back.reduceRight((draft, { message }) => withMessage(draft, message, card), now);
+    });
+    if (older) cardToast.info('Your newer answer stays in the box', { ...cardToastRef(card), ...offersCopy(older, cardToastRef(card)) });
     // Files for another ask come back with the line that says to look at them.
     box.addFiles(files, taken.every((message) => isForThisAsk(message, card)) ? undefined : '');
     const lane = taken.findLast(({ request }) => request.options.lane)?.request.options.lane;
