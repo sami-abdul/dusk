@@ -9,11 +9,26 @@ const LONGEST = 240;
 function startedBy(top) {
   const all = [...everyProcess()];
   const found = new Set([top]);
+  // A group outlives the program it is named after, so it counts by itself.
+  const groups = new Set([top]);
   for (let before = 0; before < found.size;) {
     before = found.size;
-    for (const [id, { parent, group }] of all) if (found.has(parent) || found.has(group)) found.add(id);
+    for (const [id, { parent, group }] of all) {
+      if (!found.has(parent) && !groups.has(group)) continue;
+      found.add(id);
+      if (group > 1) groups.add(group);
+    }
   }
   return all.filter(([id]) => id !== top && found.has(id));
+}
+
+/** A line for each program under `top` that still runs, the newest first. One that has ended and was not cleared away is none. */
+function stillRunning(top) {
+  // Times such as 09:41 and 1-02:03:04 sort as text once they are equally long. `ps` on a Mac sorts by terminal first.
+  const age = ([, { time }]) => time.padStart(16);
+  return startedBy(top).filter(([, { state }]) => !state.startsWith('Z'))
+    .sort((a, b) => (age(a) === age(b) ? b[0] - a[0] : age(a) < age(b) ? -1 : 1))
+    .map(([id, { time, command }]) => `${id}  ${time}  ${command.trim().slice(0, LONGEST)}`);
 }
 
 /** Ends `top` and all it started. Each is held still first, so that it starts no other one meanwhile. */
@@ -65,8 +80,14 @@ export function runWatched(command, args, { quietMs }) {
       timer = setTimeout(() => {
         hung = true;
         // The newest first: the page of the run shows only the beginning of a long reason.
-        running = startedBy(child.pid).toReversed().map(([id, { time, command }]) => `${id}  ${time}  ${command.trim().slice(0, LONGEST)}`);
-        endWithAll(child.pid);
+        try {
+          running = stillRunning(child.pid);
+          endWithAll(child.pid);
+        } catch (err) {
+          // Without a list of what runs, at least its own group ends, and the parts after it still run.
+          errors = `${errors}\nNot all that it started could be found and ended: ${err.message}`;
+          endGroup();
+        }
       }, quietMs);
     };
     const end = () => {
