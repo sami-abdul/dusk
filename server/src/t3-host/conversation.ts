@@ -98,7 +98,7 @@ function newestLines({ messages, runs }: Projection): { said: ThreadMessageItem[
 }
 
 /** What was said in one part of a thread. */
-function partLines({ entries }: ThreadPart): ThreadMessageItem[] {
+export function partLines({ entries }: ThreadPart): ThreadMessageItem[] {
   return entries.flatMap((entry) => {
     const { type, status, messageId, runId, text, startedAt, completedAt, updatedAt } = entry;
     const person = type === 'user_message';

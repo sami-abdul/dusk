@@ -1632,6 +1632,15 @@ it('does not retry a later question whose quoted text exceeds the limit', async 
   } finally { clock.mockRestore(); }
 });
 
+it('keeps the row open when a forwarded email says someone took over', async () => {
+  const box = inbox();
+  const ask = 'Which cover should we use?';
+  const mail = 'From: Kim <kim@example.org>\nSubject: Covers\n\nSam took this over.';
+  const card = await shop(box, [mail], { summary: ask, body: ask, items: [rule(ask)] });
+  await box.says((at) => ({ guesses: [settled(1, at('Sam took this over.'))] }));
+  expect(box.now(card).status).toBe('open');
+});
+
 it('keeps a scheduled action open when the agent reports a decision', async () => {
   const verify = vi.fn(async () => ({ data: { pairs: [{ pair: 1, is: 'over' }] }, by: 'plan' }));
   const box = inbox({ verify });

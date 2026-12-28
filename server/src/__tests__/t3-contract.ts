@@ -96,6 +96,13 @@ export const threadMessage = z.object({
 export const messageStep = z.object({
   item: z.object({ id, type: z.literal('user_message'), messageId: id, text, createdBy: creator, creationSource: source, ...sender }).nullable(),
 });
+/**
+ * The places of some words in a whole thread: how many there are, the entry that holds the one asked for, and the entries around it
+ * with the number of their first place. An entry goes by the ID of its message.
+ */
+export const threadSearch = z.object({
+  totalMatches: count, match: z.object({ entryId: id }).nullable(), navigation: z.array(z.object({ entryId: id, startIndex: count, count })).max(17),
+});
 /** Whether each message of the agent names its turn. It does everywhere but in the thread of a subagent. */
 const namesTurns = (messages: { role: string; runId: string | null }[]) => messages.every((one) => one.role !== 'assistant' || one.runId !== null);
 export const threadRun = z.object({
@@ -350,6 +357,7 @@ export const SHELL = 'orchestration.subscribeShell';
 export const WATCH = 'orchestration.subscribeThread';
 export const THREAD = 'orchestration.getThreadProjection';
 export const ENTRY = 'orchestration.getTurnItem';
+export const SEARCH = 'orchestration.searchThread';
 export const SECRET = 'secrets.answerRequest';
 export const COMMAND = 'orchestration.dispatchCommand';
 export const LAUNCH = 'orchestration.launchThread';
@@ -362,7 +370,7 @@ export const CLIENTS = 'subscribeAuthAccess';
 export const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 /** The methods this app and these checks use, and the scope each needs. Another scope is not enough, and the refusal names this one. */
 export const SCOPE_FOR: Record<string, string> = {
-  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, [ENTRY]: READ, 'peerLinks.names': READ,
+  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, [ENTRY]: READ, [SEARCH]: READ, 'peerLinks.names': READ,
   [FOLDER]: READ, [COMMAND]: OPERATE, [LAUNCH]: OPERATE, [SECRET]: OPERATE, 'peerLinks.list': 'access:read', [CLIENTS]: 'access:read', 'peerLinks.pairClient': 'access:write',
 };
 const GRANT = {
@@ -529,6 +537,7 @@ const worktree = (baseRef: string, branch?: string) => ({ type: 'worktree', base
 /** What a request has to say, for T3 to look at who asks at all. */
 const ASKED: Record<string, object> = {
   [REFRESH]: { instanceId: 'any' }, [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [ENTRY]: { threadId: 'any', itemId: 'any' },
+  [SEARCH]: { threadId: 'any', query: 'any', index: 0 },
   [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
   [SECRET]: { threadId: 'any', turnItemId: 'any', answer: { type: 'decline' } },
   [FOLDER]: { cwd: '/any', localOnly: true }, [LAUNCH]: start({ projectId: 'any', modelSelection: { instanceId: 'any', model: 'any' } }, 'Hello'),
@@ -1296,6 +1305,47 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const { messages, runs } = await read();
       const newest = (role: string) => messages.filter((one) => one.role === role).reduce((a, b) => (b.createdAt > a.createdAt ? b : a));
       assert.deepEqual([newest('user').id, newest('assistant').text, runs.at(-1)!.id], [sent.messageId, 'I put the lamps away meanwhile.', run.id]);
+    }),
+  },
+  {
+    name: 'finds words in a whole thread, counts their places from the oldest on, and names the entries that hold them',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { stream } = await follow(line, open);
+      const word = `crate${randomUUID().slice(0, 8)}`;
+      // More entries than T3 names at once, and the last one holds the word twice.
+      const texts = Array.from({ length: 24 }, (_, i) => `Box ${i + 1} is in ${word}.`);
+      await t3.script(open, says(...texts, `${word.toUpperCase()} is full, so ${word} is closed.`));
+      const sent = message(open, `Fill ${word}, please.`);
+      await line.value(COMMAND, sent);
+      const { id: runId } = await over(line, stream, sent.messageId);
+      const find = async (query: string, at: object) => fits(threadSearch, await line.value(SEARCH, { threadId: open, query, ...at }), 'a search');
+      const { messages } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread');
+      const ids = messages.filter((one) => one.runId === runId).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((one) => one.id);
+      assert.deepEqual([ids[0], ids.length], [sent.messageId, 26]);
+
+      const places = new Map<number, string>();
+      for (let at = 0; at < 27;) {
+        const { totalMatches, match, navigation } = await find(word, { index: at });
+        assert.equal(totalMatches, 27, 'each place counts, in small letters or large ones');
+        assert.equal(match?.entryId, ids[Math.min(at, 25)], 'the entry of the place that was asked for');
+        for (const one of navigation) places.set(one.startIndex, one.entryId);
+        assert.equal(navigation.find((one) => one.entryId === ids[25])?.count ?? 2, 2);
+        while (places.has(at) || at === 26) at++;
+      }
+      assert.deepEqual([...places].sort(([a], [b]) => a - b), ids.map((one, i) => [i, one]));
+
+      // From an entry on, which is how this app finds what was written before it.
+      const { match, navigation } = await find(word, { start: { entryId: ids[12], occurrence: 0 } });
+      assert.deepEqual([match?.entryId, navigation.find((one) => one.entryId === ids[12])?.startIndex, navigation.some((one) => one.startIndex === 11)], [ids[12], 12, true]);
+      assert.deepEqual(await find(`no${word}`, { index: 0 }), { totalMatches: 0, match: null, navigation: [] });
+
+      // Each of them can be read whole by that ID. What a plan's program wrote goes by another name.
+      for (const [messageId, text] of [[ids[0], sent.text], [ids[1], texts[0]]]) {
+        const itemId = messageId.startsWith('message:provider:') ? messageId.replace('message:', 'turn-item:') : `turn-item:message:${encodeURIComponent(messageId)}`;
+        const { item } = await line.value(ENTRY, { threadId: open, itemId });
+        assert.deepEqual([item.messageId, item.text], [messageId, text]);
+      }
     }),
   },
   {

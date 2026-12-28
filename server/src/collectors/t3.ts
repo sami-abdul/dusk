@@ -4122,6 +4122,14 @@ export async function messagesForReading(config: RuntimeConfig, threadId: string
   return { messages, activeRun, partial, earlier, unknownPrevious };
 }
 
+/** Those of these messages that the timeline of a thread shows, however old they are. Null when that cannot be read. */
+export async function messagesOfThread(config: RuntimeConfig, threadId: string, ids: readonly string[]): Promise<ThreadMessageItem[] | null> {
+  const only = ids.flatMap((id) => (isMessageId(id) ? [sqlId(id)] : []));
+  if (!isValidThreadId(threadId) || !only.length) return [];
+  const batch = await readTimelineBatch(config, threadId, only.length, undefined, undefined, false, only.join(','));
+  return batch && !batch.partial ? batch.messages : null;
+}
+
 async function readTimelineBatch(
   config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string, includeHeld = false, wholePage = false
 ) {

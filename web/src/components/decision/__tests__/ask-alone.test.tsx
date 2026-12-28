@@ -506,6 +506,35 @@ describe('what a question brings', () => {
     await press(0, 'offered:missing');
     expect(sent.mock.calls[0][0]).toMatchObject([{ choice: 'offered', offered: 'missing' }]);
   });
+
+  const MISSING = { what: 'message', to: 'Kim', says: 'Give me the exact text for Kim, ready to copy.' } as const;
+  const shown = async (reading: Partial<AskItem>) => (await (await questions(asked([read('Send Kim the questions', { kind: 'do', answers: [{ ...SENT, says: 'I sent it.' }], ...reading })]))).row(0));
+
+  it('has one quiet line while the text is looked for, and nothing to press for it yet', async () => {
+    const row = await shown({ missing: { ...MISSING, isLookedFor: true } });
+    expect(row.markup()).toMatch(/data-looking="message"[^>]*>Dusk is looking for the text for Kim\.</);
+    expect([row.markup().includes('data-missing'), row.markup().includes('Ask with')]).toEqual([false, false]);
+  });
+
+  it('says where it was looked for in vain, and what could not be read', async () => {
+    const looked = { searched: [], unread: [], incomplete: [] };
+    expect((await shown({ missing: { ...MISSING, looked } })).markup()).toContain('Dusk found no text for Kim in this conversation.');
+    expect((await shown({ missing: { ...MISSING, looked: { searched: ['Linear', 'Mail'], unread: ['Slack'], incomplete: [{ entry: 'WEB-63', what: '12 older comments' }] } } })).markup())
+      .toContain('Dusk found no text for Kim in this conversation, Linear or Mail. Slack could not be read. In WEB-63 it could not read 12 older comments.');
+  });
+
+  it('shows what somebody is to be asked under a name of its own, and still asks for the finished text', async () => {
+    const markup = (await shown({ missing: MISSING, brings: [{ what: 'text', to: 'Kim', via: null, text: 'Ask Kim what runs in production.', messageId: 'order', writtenAt: null, isNotes: true }] })).markup();
+    for (const words of ['What Kim is to be asked', 'Ask Kim what runs in production.', 'Dusk found no finished text for Kim.', 'Ask with “Give me the exact text for Kim, ready to copy.”']) expect(markup).toContain(words);
+    expect(markup).not.toContain('data-copy-brought');
+  });
+
+  it('says from where the words come and who wrote them, and copies nothing that somebody else said', async () => {
+    const markup = (await shown({ brings: [{ what: 'text', to: null, via: null, text: 'Thirty days, no deposit.', messageId: 'c1', writtenAt: null, who: 'Dana Reyes', from: { place: 'Linear', title: 'WEB-63', url: 'https://linear.example.com/WEB-63' } }] })).markup();
+    expect(markup).toContain('Dana Reyes wrote');
+    expect(markup).toMatch(/From <a href="https:\/\/linear\.example\.com\/WEB-63"[^>]*>WEB-63 in Linear</);
+    expect(markup).not.toContain('data-copy-brought');
+  });
 });
 
 describe('a message that the plan still reads', () => {

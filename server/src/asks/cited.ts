@@ -83,19 +83,57 @@ export function theirParts(text: string): { reported: Span[]; doubtful: Span[] }
     if (isCited) continue;
     next = /:[*_]{0,4}$/.test(line.trimEnd()) && isReported(line);
     for (const { index, 0: { length } } of line.matchAll(IN_QUOTES)) {
-      if (isTheirQuotation(line.slice(0, index))) reported.push({ start: at + index, end: at + index + length });
+      if (isTheirQuotation(line.slice(Math.max(0, index - 600), index))) reported.push({ start: at + index, end: at + index + length });
     }
   }
   return { reported, doubtful };
 }
 
-const GREETING = /^(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|hallo|liebe[rs]?|guten (?:morgen|tag|abend)|bonjour|salut|hola|ciao|merhaba|salam)[\s,]+/;
+const HELLO = String.raw`(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|hallo|liebe[rs]?|guten (?:morgen|tag|abend)|bonjour|salut|hola|ciao|merhaba|salam)`;
+const GREETING = new RegExp(String.raw`^${HELLO}[\s,]+`);
 /** Whether these words greet the one who gets them. "Hi, here is the text for Nora" greets the person. */
 function greets(words: string, name: string): boolean {
   const { text } = loose(words);
   const [greeting] = GREETING.exec(text) ?? [];
   const [first] = loose(name).text.split(' ');
   return Boolean(greeting && first) && new RegExp(String.raw`^[^\p{L}\p{N}]*(\p{L}[\p{L}\p{N}\p{M}'-]*)`, 'u').exec(text.slice(greeting!.length))?.[1] === first;
+}
+
+const TITLE = String.raw`(?:mrs?|ms|miss|mx|dr|prof|herrn?|frau)`;
+const NAME = String.raw`\p{L}[\p{L}\p{M}'\u2019-]*`;
+const GREETS = new RegExp(String.raw`(?:^[^\p{L}\n]*|[:"'\u201c\u201e\u00ab\u2018][ \t]*)(?:${HELLO}|sehr geehrte[rsn]?)([ \t,*_]+)((?:${TITLE}(?:\.[ \t]*|[ \t]+))*)(${NAME})(?=[ \t]*(.?))`, 'gimu');
+const NOBODY = /^(?:all|alle|both|team|everyone|everybody|there|again|folks|guys|sir|madam|damen|zusammen|grüße|grüsse)$/i;
+/**
+ * The names that a text greets, and where. "Hi, here is the text for Nora" greets nobody by name, and "Hi all" neither. In small letters
+ * only "hi nora," does. Behind a title stands the last name.
+ */
+export function greeted(text: string): { name: string; isLast: boolean; at: number }[] {
+  return [...text.matchAll(GREETS)].flatMap(({ index, 1: gap, 2: title, 3: name, 4: next }) =>
+    ((/^\p{Lu}/u.test(name) || (!gap.includes(',') && /^,?$/.test(next))) && !NOBODY.test(name) ? [{ name: name.toLowerCase(), isLast: title !== '', at: index }] : []));
+}
+/** The first and the last name of somebody, without titles. "Green, Kim" has the first one behind the comma. */
+export function namesOf(person: string): { first: string; last: string } {
+  const [before, behind = ''] = person.toLowerCase().split(',');
+  const names = `${behind} ${before}`.replace(new RegExp(String.raw`(?<!\p{L})${TITLE}(?!\p{L})`, 'gu'), ' ').match(new RegExp(NAME, 'gu')) ?? [];
+  return { first: names[0] ?? '', last: names.at(-1) ?? '' };
+}
+
+/**
+ * The line that says that a mail was passed on, two lines of the head of one, or T3's line above the words of another agent. One of the
+ * two says from whom or when it came: "To" and "Subject" alone also stand above a draft. From and Subject can stand further apart.
+ */
+const PASSED_ON = (() => {
+  const marks = String.raw`[>*_ \t]*`;
+  const line = (names: string) => String.raw`${marks}(?:${names})[*_]*:`;
+  const [from, subject, came] = ['from|von', 'subject|betreff', 'from|von|date|datum|sent|gesendet'].map(line);
+  const any = line('from|von|date|datum|sent|gesendet|to|an|cc|subject|betreff');
+  const apart = String.raw`.*\n(?:.*\n){0,6}?`;
+  return new RegExp(String.raw`^(?:${marks}-*[ \t]*(?:forwarded message|weitergeleitete nachricht)\b|${came}.*\n${any}|${any}.*\n${came}|${from}${apart}${subject}|${subject}${apart}${from}|\[T3 Code: [^\]\n]*\bnot the user\.?\])`, 'im');
+})();
+/** The words of somebody else in a message that passes them on: all from there to its end, since nobody can say where they stop. */
+export function passedOn(text: string): Span[] {
+  const start = PASSED_ON.exec(text)?.index;
+  return start === undefined ? [] : [{ start, end: text.length }];
 }
 
 /** "Here is the text for Nora:", with the text behind it or below. */

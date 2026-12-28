@@ -63,20 +63,30 @@ function Words({ text, roomy }: { text: string; roomy: boolean }) {
  * so nobody has to look for it in an older message.
  */
 export function BroughtBox({ thing, roomy, onOpenComms }: { thing: Brought; roomy: boolean; onOpenComms?: (id: string) => void }) {
-  const { what, to, via, text, writtenAt, commsId } = thing;
+  const { what, to, via, text, writtenAt, commsId, who, from, isNotes } = thing;
   const written = writtenAt && `written ${isToday(writtenAt, Date.now()) ? localClock(writtenAt) : formatLocalTime(writtenAt)}`;
   const link = what === 'link' ? safeHttpUrl(text) : null;
   const message = what === 'message';
-  const copies = message || what === 'link' || what === 'file';
+  // What somebody else said is no text to send.
+  const copies = message || ((what === 'link' || what === 'file') && !who);
+  const source = from && safeHttpUrl(from.url ?? '');
+  const place = from && `${from.title ? `${from.title} in ` : ''}${from.place}`;
+  const note = cn('text-[var(--ink-tertiary)] [overflow-wrap:anywhere]', roomy ? 'text-[13px] leading-[19px]' : 'text-[12px] leading-[18px]');
   return (
     <div data-brought={what} className={cn(BOX, 'grid gap-x-3 pt-2 pb-2.5 @md:grid-cols-[minmax(0,1fr)_auto]')}>
       {message && (
-        <p className={cn('text-[var(--ink-tertiary)] [overflow-wrap:anywhere] @md:self-center', roomy ? 'text-[13px] leading-[19px]' : 'text-[12px] leading-[18px]')}>
+        <p className={cn(note, '@md:self-center')}>
           <b className="font-[560] text-[var(--ink)]">{to ? `To ${to}` : 'The text to send'}</b>
           {[via, written].filter(Boolean).map((words, place) => <span key={words}>{place > 0 ? ' · ' : ' '}{words}</span>)}
         </p>
       )}
-      <div className={cn('min-w-0', message ? 'mt-1 @md:col-span-2 @md:row-start-2' : copies ? '@md:self-center' : '@md:col-span-2')}>
+      {(isNotes || who) && (
+        <p data-brought-lead className={cn(note, '@md:col-span-2')}>
+          <b className="font-[560] text-[var(--ink)]">{who ? `${who} wrote` : `What ${to ?? 'they'} ${to ? 'is' : 'are'} to be asked`}</b>
+          {written && <span> {written.replace(/^written /, '· ')}</span>}
+        </p>
+      )}
+      <div className={cn('min-w-0', (isNotes || who) && 'mt-1', message ? 'mt-1 @md:col-span-2 @md:row-start-2' : copies ? '@md:self-center' : '@md:col-span-2')}>
         {link ? (
           <a href={link} target="_blank" rel="noreferrer noopener" className={cn(WORDS(roomy), 'text-[var(--brand-ink)] underline underline-offset-2')}>
             {text}
@@ -90,16 +100,42 @@ export function BroughtBox({ thing, roomy, onOpenComms }: { thing: Brought; room
           {message && commsId && onOpenComms && <OpenChatButton to={to} roomy={roomy} quiet={!roomy} onOpen={() => onOpenComms(commsId)} />}
         </div>
       )}
+      {place && (
+        <p data-brought-from className={cn(note, 'mt-1 @md:col-span-2')}>
+          From {source ? <a href={source} target="_blank" rel="noreferrer noopener" className="text-[var(--brand-ink)] underline underline-offset-2">{place}</a> : place}
+        </p>
+      )}
     </div>
   );
 }
 
-/** What the reader could not find, with the button that asks for it. */
-export function MissingBox({ missing: { what, says, to }, roomy, children }: { missing: MissingThing; roomy: boolean; children: ReactNode }) {
+/** What nobody found, and where it was looked for. */
+export function missingWords({ what, to, looked }: MissingThing, hasNotes: boolean): string[] {
+  const thing = `${BROUGHT_NAMES[what]}${to ? ` for ${to}` : ''}`;
+  if (hasNotes) return [`${BRAND.name} found no finished ${thing}.`];
+  if (!looked) return [`${BRAND.name} found no ${thing} in the messages it read.`];
+  const places = ['this conversation', ...looked.searched];
+  return [
+    `${BRAND.name} found no ${thing} in ${places.length > 1 ? `${places.slice(0, -1).join(', ')} or ${places.at(-1)}` : places[0]}.`,
+    ...looked.unread.map((place) => `${place} could not be read.`),
+    ...looked.incomplete.map((one) => `In ${one.entry} it could not read ${one.what}.`),
+  ];
+}
+
+/** What the reader could not find, with the button that asks for it. While it is looked for, one quiet line stands there. */
+export function MissingBox({ missing, hasNotes = false, roomy, children }: { missing: MissingThing; hasNotes?: boolean; roomy: boolean; children: ReactNode }) {
+  const { what, says, to, isLookedFor } = missing;
+  if (isLookedFor) {
+    return (
+      <p data-looking={what} role="status" className={cn('mt-2 text-[var(--ink-tertiary)] [overflow-wrap:anywhere]', roomy ? 'text-[13px] leading-[19px]' : 'text-[12px] leading-[18px]')}>
+        {BRAND.name} is looking for the {BROUGHT_NAMES[what]}{to ? ` for ${to}` : ''}.
+      </p>
+    );
+  }
   return (
     <div data-missing={what} className={cn(BOX, 'flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 py-2.5', roomy && '[&>button]:w-full')}>
       <p className={cn('min-w-0 flex-[1_1_14rem] [overflow-wrap:anywhere]', roomy ? 'text-[14px] leading-[20px]' : 'text-[12.5px] leading-[19px]')}>
-        {BRAND.name} found no {BROUGHT_NAMES[what]}{to ? ` for ${to}` : ''} in the messages it read.
+        {missingWords(missing, hasNotes).join(' ')}
         <span className={cn('block text-[var(--ink-tertiary)]', roomy ? 'text-[13px]' : 'text-[12px]')}>Ask with “{says}”</span>
       </p>
       {children}

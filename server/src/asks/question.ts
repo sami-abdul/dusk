@@ -221,7 +221,7 @@ export function askQuestion(
       ? '[redacted]' : withoutSecrets(message.text, isPasswordAsked[index], index < place);
     // Leave room for the omission mark. Redactions can be longer than the original.
     const before = links.length;
-    const sent = new SentText(text, links, index === place ? MOST.asked : text.length > limit ? limit - (focus === undefined ? 7 : 14) : limit, focus);
+    const sent = new SentText(text, links, index === place ? MOST.asked : text.length > limit ? limit - (focus === undefined ? 7 : 14) : limit, focus === undefined ? undefined : { focus });
     if (sent.text.length > limit) {
       links.length = before;
       return;

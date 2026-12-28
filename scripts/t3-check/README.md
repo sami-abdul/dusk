@@ -40,6 +40,7 @@ watches for ten minutes instead of four.
 | `contract` | Both T3 servers are asked for all that Dusk relies on in T3's own interface: who may do what, what is refused and in which words, and what comes in which order. The list is `server/src/__tests__/t3-contract.ts`, from the same branch as the rest of the check. |
 | `workstreams` | The person's work is found on both machines, and a repository that both have is one workstream. One of the linked machine is dismissed as out of date. It stays away while an agent works there, after a restart and while that machine is gone, and comes back with its name when the person writes in its thread there. |
 | `endings` | A stand-in plan spots a question without closing lines on the linked machine. An answer from the card reaches that thread once and the card closes. |
+| `looks` | On each machine an agent asks for a text to be sent that stands 3,000 messages earlier, in an order that has none of the words of the ask. A stand-in plan asks T3 for the places, and the card shows the lines. |
 
 Each part is one file in `parts/`: a list of points, each with a title, what to do and what must be
 true. A point that fails stops no other. `lib/jobs.mjs` says which parts share a rig. `lib/scene.mjs` knows what Dusk has to show of every thread, and

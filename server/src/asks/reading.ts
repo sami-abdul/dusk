@@ -12,10 +12,12 @@ import { personToday } from '../person-time.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import { asksOnceMore, isDecisionItemSensitive } from '../services/decisions.js';
 import { FIGURE, figureNames, sharesWord } from './agents-words.js';
-import { passage, theirParts, wordToHear } from './cited.js';
+import { passage, passedOn, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
+import type { LookEnd } from '../look/look.js';
+import type { Need } from '../look/question.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, sentencesOf, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, placeOf, plainWords, sentencesOf, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -563,7 +565,7 @@ export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'senten
   const { message, span } = sentences[line - 1] ?? {};
   if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && source !== 'person'))) return null;
   const { reported, doubtful } = theirParts(message.text);
-  if ([...citedParts(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
+  if ([...citedParts(message.text), ...passedOn(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
   if (!message.sent.whole(span, source !== 'either')) return null;
   const quote = quoted(message, message.text.slice(span.start, span.end));
   const left = quote.replace(/\[(?:link|redacted)\]/g, '');
@@ -672,7 +674,7 @@ const SECRETS = [
   '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?(?!\\s+colou?rs?\\b)',
   '(?<=(?:paste|send|give|enter|type|share)\\b[^.?!\\n]{0,40})keys?(?=\\s*(?:$|[^\\p{L}\\s]|(?:here|in|into|below|to|for|from|of|again|now|please|once)\\b))', 'secrets?', 'codes?(?=[^.?!\\n]{0,40}\\b(?:text message|sms|your phone|from (?:the|your) (?:\\p{L}+ )?app|sent to you)\\b)',
   '(?<=\\b(?:text message|sms|your phone)\\b[^.?!\\n]{0,40})codes?', 'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
-  '2fa|mfa|otp|pin', 'zugangsdaten|anmeldedaten|schlüssel',
+  '2fa|mfa|otp|pin', 'zugangsdaten|anmeldedaten|schlüssel', '(?:einmal|sicherheits|bestätigungs|zugangs|freigabe)-?codes?',
 ];
 /** The same for a sign-in. "The sign-in page" is none. */
 const SIGN_INS = [
@@ -685,6 +687,9 @@ const ACCESS = oneOf([...SECRETS, ...SIGN_INS]);
 const TO_GET_IT = /\b(?:i|we) (?:\w+ )?(?:have|get|see|know)\b/i;
 /** Whether an ask wants a password, a key or a code from the person. */
 export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]) || (SECRET.test(ask) && (!ASKS_LEAVE.test(ask) || TO_GET_IT.test(ask)));
+
+/** Whether a line names a password, a key or a code, whatever it says of it. "API_KEY" does too. */
+export const namesSecret = (line: string): boolean => asksForPassword([{ ask: line }]) || SECRET.test(line.replaceAll('_', ' '));
 
 // Naming a secret in a report and asking for one in the next sentence are different things.
 const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|get me|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
@@ -746,6 +751,77 @@ export function checkAgentLine(question: AskQuestion, rule: NeedsOperatorItem, n
   const after = withoutLinksAndKeys(text.slice(span.end)).slice(0, 300);
   return { line, around: before + line + after };
 }
+
+
+/** What an item points at and no reading found, for a look of its own. Null when nothing is missing. */
+export function needOf({ ask, reading }: NeedsOperatorItem): Need | null {
+  if (!reading?.missing) return null;
+  const { kind, quote, missing: { what, to } } = reading;
+  return { what, to, isOutbound: what === 'message' || (kind === 'do' && to !== null && (what === 'text' || what === 'question')), ask, quote };
+}
+
+/** The same for each item of a card, where each of them knows the others. */
+export function needsOf(items: readonly NeedsOperatorItem[]): (Need | null)[] {
+  const all = items.map(needOf);
+  return all.map((need) => need && { ...need, besides: all.flatMap((one) => (one && one !== need ? [one.quote] : [])) });
+}
+
+/**
+ * What a card shows already and what a look brought, without the lines that would stand there twice. Lines of the same message are the
+ * same ones. They stay where the card says for whom they are, else where more of them stand.
+ */
+function once(before: readonly Brought[], after: readonly Brought[]): { before: Brought[]; after: Brought[] } {
+  const [old, now]: (Brought | null)[][] = [[...before], [...after]];
+  for (const [i, one] of before.entries()) for (const [j, other] of after.entries()) {
+    const [a, b] = [old[i], now[j]];
+    if (!a || !b || one.messageId !== other.messageId || (one.from?.place ?? null) !== (other.from?.place ?? null)) continue;
+    if (a.to && b.to && loose(a.to).text !== loose(b.to).text) continue;
+    const isOld = b.what !== 'message' && (a.to && !b.to ? true : b.to && !a.to ? false : !without(b, a));
+    if (isOld) now[j] = without(b, a);
+    else old[i] = without(a, b);
+  }
+  const kept = (all: (Brought | null)[]) => all.flatMap((one) => one ?? []);
+  return { before: kept(old), after: kept(now) };
+}
+/** The one without the lines of the other, or null when none is left. What has to stay whole goes only as a whole. */
+function without(one: Brought, other: Brought): Brought | null {
+  const shown = loose(other.text).text;
+  const lines = one.text.split('\n');
+  const left = lines.filter((line) => { const words = loose(line).text; return words && !placeOf(shown, words); });
+  if (!left.length) return null;
+  return one.what !== 'text' || left.length === lines.filter((line) => line.trim()).length ? one : { ...one, text: left.join('\n') };
+}
+
+/** An item with what a look for its missing thing brought, in place of that or, where nobody wrote a finished text, beside it. */
+export function withLooked(item: NeedsOperatorItem, end: LookEnd): NeedsOperatorItem {
+  const reading = item.reading!;
+  const missing = reading.missing!;
+  if (end.is === 'unclear') return item;
+  if (end.is === 'not there') {
+    const { searched, unread, incomplete } = end;
+    return { ...item, reading: { ...reading, missing: { ...missing, looked: { searched, unread, incomplete } } } };
+  }
+  const isOutbound = needOf(item)!.isOutbound;
+  // Words out of two messages are no text that goes out as one.
+  const isNotes = isOutbound && (!end.finished || end.pieces.length > 1);
+  const now = end.pieces.map(({ what, text, messageId, at, by, who, from }): Brought => ({
+    what: isNotes && what === 'message' ? 'text' : what, to: missing.to, via: null, text, messageId, writtenAt: at, ...(by === 'other' && { who: who ?? 'somebody else' }),
+    ...(from && { from: { place: from.place, title: from.title, url: from.url } }), ...(isNotes && { isNotes }),
+  }));
+  const { before, after } = once(reading.brings, now);
+  const brings = [...before.slice(0, Math.max(0, MOST.brings - after.length)), ...after];
+  const message = now.find(({ what }) => what === 'message');
+  const sent = message && sentWords(message.to, message.text);
+  const looked = { ...item, reading: { ...reading, brings, missing: isNotes ? { ...missing, looked: { searched: [], unread: [], incomplete: [] } } : null } };
+  if (!sent || reading.kind !== 'do' || reading.answers.length !== 1) return looked;
+  // As `whenDone` has it for a text that the reading itself found.
+  const [{ says, effect }] = reading.answers;
+  const done = answer('Done', says === PLAIN_ANSWERS.done ? sent : `${ended(says)} ${sent}`, effect, { sent: true });
+  looked.reading.answers = [done];
+  looked.reading.answers = [{ ...done, confirm: asksOnceMore(looked, 0, isDecisionItemSensitive(looked)) }];
+  return looked;
+}
+
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';
   if (what === 'file') return 'Tell me where the file is, with its full path or a link.';
