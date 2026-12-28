@@ -3,6 +3,7 @@ import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { answerTo, askPlan, conversation, item, type Said } from '../__tests__/fixtures/asks.js';
 import { hashDecisionItem } from '@dusk/shared';
 import { allItems } from '../asks/laid.js';
+import { withLooked } from '../asks/reading.js';
 import { AskReader, type AskReaderDeps } from '../asks/reader.js';
 import type { ThreadMessage } from '../asks/question.js';
 import { Store } from '../db.js';
@@ -12,6 +13,7 @@ import type { ThreadMessageItem } from '../types.js';
 import { Looker, namesIn, type AboutLook, type LookDeps } from './looker.js';
 import { PlaceUnread, type LookPlace } from './places.js';
 import type { StepAnswer } from './question.js';
+import { isSameNeed } from './results.js';
 import { readThread, threadPlace } from './thread.js';
 
 /** What a card gets of a look: from the first reading that misses something to the text on the card. All of it is made up. */
@@ -265,6 +267,34 @@ it('lets two looks go on at a time, and lets those of an hour wait for the next 
   looker.want(wanted.slice(3));
   await finish();
   expect(begun).toEqual(['a', 'b', 'c', 'd', 'e']);
+});
+
+it('begins anew when its card moves to another group', async () => {
+  const store = new Store(':memory:');
+  open.push(store);
+  const asked: AboutLook[] = [];
+  const looker = new Looker(store, store.asksRead.looks, {
+    thread: () => threadPlace(readThread([])), connected: () => [], isAgreed: () => true, ask: (_, about) => { asked.push(about); return new Promise(() => {}); },
+  }, () => {});
+  open.push(looker);
+  const wanted = (groupId: string) => [{ card: { ...cardOf([KIM]) as InboxCard, threadId: 'shop', askMessageId: 'message-0', groupId }, need: { what: 'message' as const, to: 'Kim', isOutbound: true, ask: KIM, quote: KIM }, stillWanted: () => true }];
+  for (const group of ['shop', 'shop', 'garden']) { looker.want(wanted(group)); await wait(); }
+  expect(asked.map(({ groupId, signal }) => [groupId, signal.aborted])).toEqual([['shop', true], ['garden', false]]);
+  expect(new Set(asked.map(({ key }) => key)).size).toBe(2);
+});
+
+it('takes what was found for the item it was found for', () => {
+  const need = (quote: string) => ({ what: 'message' as const, to: 'Kim', quote });
+  const quote = 'Send Kim the questions about the door of the shop from WEB-63';
+  expect(isSameNeed(need(quote), need(`Tomorrow, ${quote}`))).toBe(true);
+  expect(isSameNeed(need(quote), need(quote.replace('WEB-63', 'WEB-64')))).toBe(false);
+});
+
+it('keeps what was found when the card has three texts already', () => {
+  const brought = (text: string) => ({ what: 'text' as const, to: null, text, messageId: 'a', by: 'agent' as const, isNotes: false });
+  const box = { ask: KIM, reading: { quote: KIM, brings: ['1', '2', '3'].map(brought), missing: { what: 'message', to: 'Kim', says: 'x' }, answers: [] } } as never;
+  const end = { is: 'found' as const, finished: false, pieces: [{ what: 'text' as const, text: ORDER, messageId: 'order', by: 'person' as const, who: null, at: null, from: null }] };
+  expect(withLooked(box, end).reading!.brings.map(({ text }) => text)).toEqual(['1', '2', ORDER]);
 });
 
 it('knows the names of an item', () => {

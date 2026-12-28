@@ -1,3 +1,4 @@
+import { isCut } from '@dusk/shared/long-text';
 import { asksForAccessBefore } from '../asks/reading.js';
 import { inOrder } from '../t3-host/conversation.js';
 import type { ThreadMessageItem } from '../types.js';
@@ -9,7 +10,12 @@ import { holdsWord, searchWords, wordsAround } from './words.js';
  * What stood before a message when it was written. `agents` is all that the agent had written since the person's message before, the
  * newest first, since a check that ran by itself can stand between a question and its answer. Undefined when nobody can say.
  */
-export interface Before { agents: readonly string[] | undefined; person: string | null }
+export interface Before {
+  agents: readonly string[] | undefined;
+  person: string | null;
+  /** The message is so short that it can be a password itself, and nobody can say whether it answers a question for one. */
+  canBeAccess?: boolean;
+}
 /** So many messages of the agent before one of the person are looked at. */
 export const MOST_BEFORE = 60;
 
@@ -43,9 +49,9 @@ export function threadPlace(source: ThreadSource): LookPlace {
     const persons = lines.filter((line) => writerOf(line) === 'person').map(({ id }) => id);
     if (!persons.length) return lines;
     const before = await source.before(persons, signal);
-    return lines.filter(({ id }) => !asksForAccessBefore(before.get(id)?.agents ?? []));
+    return lines.filter(({ id }) => !before.get(id)?.canBeAccess && !asksForAccessBefore(before.get(id)?.agents ?? []));
   };
-  const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null });
+  const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null, ...(isCut(line.text) && { incomplete: 'the middle of a very long message' }) });
   return {
     id: THREAD, name: 'This conversation', holds: 'all messages of the person and the agent, back to the first one',
     async search(find, signal): Promise<LookHits> {

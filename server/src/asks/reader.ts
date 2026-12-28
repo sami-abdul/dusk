@@ -325,10 +325,10 @@ export class AskReader {
     if (this.going.has(name) || Date.now() < (this.again.get(name)?.at ?? 0)) return null;
     const last = this.readings.get(card.threadId, card.askMessageId);
     if (last?.asks !== asksIn(card)) return { card, activity, isFirst: true };
-    if (this.beside.get(name) !== beside && !this.deps.isBusy(card) && last.activity !== null) {
+    if (this.beside.get(name) !== beside && !this.deps.isBusy(card)) {
       this.beside.set(name, beside);
       const reading = this.readings.reading(card.threadId, card.askMessageId);
-      if (reading && this.write(card, reading, last)) return null;
+      if (reading && this.write(card, reading, last, last.activity !== null)) return null;
     }
     // The two readers of T3 do not name the same time, and while one of them is away the other can say an earlier one.
     const isNews = activity && !activity.isRunning && activity.at !== last.activity && !(Date.parse(activity.at) < Date.parse(last.activity ?? ''));

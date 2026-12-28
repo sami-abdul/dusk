@@ -30,8 +30,8 @@ export function placeOfWord(text: string, word: string): number {
 }
 export const holdsWord = (text: string, word: string): boolean => placeOfWord(text, word) >= 0;
 
-/** "Your code is 482 913", "verification code: 482913", "482913 is your login code" */
-const CODE = String.raw`(?:[A-Z]{1,3}-)?\d(?:[\s-]?\d){3,7}`;
+/** "Your code is 482 913", "verification code: 482913", "482913 is your login code". "2026-12-30" is a day and no code. */
+const CODE = String.raw`(?!20\d\d-\d\d-\d\d(?!\d))(?:[A-Z]{1,3}-)?\d(?:[\s-]?\d){3,7}`;
 const CODE_AFTER = new RegExp(String.raw`(\b(?:codes?|passcode|pin|otp|2fa|tan)\b[^\n\d]{0,40}?)(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'gi');
 const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:code|passcode|pin|otp|tan)\b)`, 'gi');
 const NAMES_A_SECRET = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp|token|secret)\b/i;
@@ -45,6 +45,20 @@ export function cleanOf(text: string, by: Writer): string {
   if (by === 'person') return withoutSecrets(text, true);
   const safe = text.replace(CODE_AFTER, `$1${HIDDEN}`).replace(CODE_BEFORE, HIDDEN);
   return by === 'agent' ? safe : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
+}
+
+/** Where a part of `size` letters begins that holds the most of these words. Undefined when the start or the end of the text holds as many. */
+export function partWith(text: string, words: readonly string[], size: number): number | undefined {
+  const held = (from: number, until: number) => words.filter((word) => holdsWord(text.slice(from, until), word)).length;
+  let best: { from: number; count: number } | undefined;
+  const least = Math.max(held(0, size), held(text.length - Math.floor(size / 2), text.length));
+  for (let from = Math.floor(size / 2); from < text.length - size / 2; from += Math.floor(size / 2)) {
+    const count = held(from, from + size);
+    if (count > (best?.count ?? least)) best = { from, count };
+  }
+  if (!best) return undefined;
+  const line = text.lastIndexOf('\n', best.from) + 1;
+  return best.from - line < size / 4 ? line : best.from;
 }
 
 /** Some words before and behind the first of `words` that an entry holds, on one line. Secrets go before the cut, since no part of one is known as such. */

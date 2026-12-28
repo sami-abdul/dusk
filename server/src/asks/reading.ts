@@ -729,7 +729,7 @@ export function withLooked(item: NeedsOperatorItem, end: LookEnd): NeedsOperator
   const whole = found.map(({ text }) => text).join('\n\n');
   const isOne = found.length > 1 && found[0].what === 'message' && whole.length <= LONGEST_BROUGHT;
   const now = isOne ? [{ ...found[0], text: whole }] : found.map((one) => (found.length > 1 && one.what === 'message' ? { ...one, what: 'text' as const } : one));
-  const brings = [...reading.brings, ...now].slice(0, MOST.brings);
+  const brings = [...reading.brings.slice(0, Math.max(0, MOST.brings - now.length)), ...now];
   const message = now.find(({ what }) => what === 'message');
   const sent = message && sentWords(message.to, message.text);
   const looked = { ...item, reading: { ...reading, brings, missing: isNotes ? { ...missing, looked: { searched: [], unread: [], incomplete: [] } } : null } };

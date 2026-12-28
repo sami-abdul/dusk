@@ -1,5 +1,6 @@
 import { inOrder, partLines, type ThreadReader } from '../t3-host/conversation.js';
 import { UnknownMethod, type ThreadFind } from '../t3-host/types.js';
+import { asksForAccessBefore } from '../asks/reading.js';
 import { readableText } from '../long-texts.js';
 import type { ThreadMessageItem } from '../types.js';
 import { PlaceUnread } from './places.js';
@@ -24,6 +25,10 @@ const MOST = {
   /** Entries before a message that are read to see what the agent had asked, and so many searches for them with each letter. */
   near: MOST_BEFORE, steps: 12,
 };
+/** Each word for a password, a key, a PIN or a code has one of these letters, so a question for one is found with one of them. */
+const IN_EACH_QUESTION = [...'eiao'];
+/** A text without one of them that is shorter than this can be a password itself. */
+const SHORT = 80;
 /** One look at a thread that has to be read back lasts so long. Then others have their turn, and it goes on from there. */
 const READ_BACK_MS = 20_000;
 
@@ -100,15 +105,15 @@ export function linkedThread(thread: LinkedThread): ThreadSource {
 
   /**
    * T3 names the neighbours of an entry only among those that hold the same words. Letters that nearly every message has bring the
-   * ones before it, and their times say which of them is the last.
+   * ones before it, and their times say which of them is the last. "4711" shares none with "Which PIN?", so it goes to nobody.
    */
   const near = async ({ id, text }: ThreadMessageItem): Promise<Before> => {
     const low = text.toLowerCase();
     const earlier = new Map<string, ThreadMessageItem>();
     const sorted = () => [...earlier.values()].sort(inOrder);
-    /** With each letter, whether what was read goes back to the message of the person before, or to the first entry that holds it. */
+    /** With each letter, whether the entries that hold it were read back to the message of the person before, or to the first entry that holds it. */
     const reached: boolean[] = [];
-    for (const letter of [...'eiaonrtsu0123456789'].filter((one) => low.includes(one)).slice(0, 2)) {
+    for (const letter of IN_EACH_QUESTION.filter((one) => low.includes(one))) {
       let from = id;
       let isDone = false;
       for (let step = 0, read = 0; step < MOST.steps && read < MOST.near && !isDone; step += 1) {
@@ -129,7 +134,9 @@ export function linkedThread(thread: LinkedThread): ThreadSource {
           if (line) earlier.set(entryId, line);
           const lines = sorted();
           const agent = lines.findLastIndex(({ role }) => role === 'assistant');
-          isDone = lines.some((one, at) => at < agent && isOrder(one));
+          const order = lines.findLast((one, at) => at < agent && isOrder(one));
+          // What another letter brought does not say what stands between, so each letter goes back that far by itself.
+          isDone = Boolean(line && order && inOrder(line, order) <= 0);
           if (isDone) break;
         }
         isDone ||= (nearest.at(-1) ?? own).startIndex === 0;
@@ -139,7 +146,11 @@ export function linkedThread(thread: LinkedThread): ThreadSource {
     }
     const lines = sorted();
     const agents = agentsBefore(lines);
-    return { agents: reached.length && reached.every(Boolean) && agents.length <= MOST_BEFORE ? agents : undefined, person: lines.findLast(isOrder)?.id ?? null };
+    const isWhole = reached.length === IN_EACH_QUESTION.length;
+    return {
+      agents: reached.every(Boolean) && agents.length <= MOST_BEFORE && (isWhole || asksForAccessBefore(agents)) ? agents : undefined,
+      person: lines.findLast(isOrder)?.id ?? null, ...(!isWhole && text.length < SHORT && { canBeAccess: true }),
+    };
   };
 
   let source = searched;

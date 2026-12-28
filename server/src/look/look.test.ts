@@ -3,7 +3,7 @@ import { Look, LookWaits, THREAD } from './look.js';
 import type { InboxCard } from '../types.js';
 import { agreedPlaces, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type PlacesFor, type Writer } from './places.js';
 import type { Need, StepAnswer } from './question.js';
-import { holdsWord, searchWords, wordsAround } from './words.js';
+import { cleanOf, holdsWord, searchWords, wordsAround } from './words.js';
 
 const ASK = 'Send Kim the WEB-63 and WEB-64 questions';
 const NEED: Need = { what: 'message', to: 'Kim', isOutbound: true, ask: ASK, quote: 'Tomorrow, the WEB-63 and WEB-64 questions to Kim.' };
@@ -65,6 +65,11 @@ const holds = (words: string, finished: boolean): Plan => (sent) => {
   return line < 9999 ? { ...NOTHING, found: [{ first: line, last: line }], finished, state: 'found' } : open(sent.n(words));
 };
 
+it('leaves out a one-time code, and no day', () => {
+  expect(cleanOf('Your code is 482 913.', 'other')).toBe('Your code is [redacted].');
+  expect(cleanOf('The code freeze begins on 2026-12-30, and on 2026-12-31 the code is ready.', 'agent')).toBe('The code freeze begins on 2026-12-30, and on 2026-12-31 the code is ready.');
+});
+
 describe('a look', () => {
   it('finds a finished text and copies it as it stands', async () => {
     const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', `Here is the text for Kim about WEB-63:\n\n> ${TEXT}`), says('b', 'agent', 'I moved WEB-63 and WEB-64 to Tuesday.')])], holds('what runs in production', true));
@@ -111,6 +116,26 @@ describe('a look', () => {
     const stays = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('goes live on Friday')) : holds('on Friday', true)(sent, step)), { ...NEED, ask: 'Send Kim the note on the price list.', quote: 'Send Kim the note' });
     expect(await stays.run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'old' }] });
     expect(stays.prompts).toHaveLength(3);
+  });
+
+  it('shows the part of a long entry that a search was for, and another one after another search', async () => {
+    const filler = (name: string) => Array.from({ length: 200 }, (_, at) => `${name} ${at} of the shop is done and tested.`).join('\n');
+    const long = says('long', 'agent', `The report.\n${filler('Step')}\nFor Kim:\n> ${TEXT}\n${filler('Part')}\nThe garden gate opens to the left.\n${filler('Item')}`);
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [long])], (sent, step) => (step === 1 ? { ...NOTHING, look: [{ find: 'garden gate', in: '', open: [sent.hits[0].n] }] }
+      : step === 2 ? { ...NOTHING, look: [{ find: 'production terms', in: '', open: [sent.hits[0].n] }] } : holds('what runs in production', true)(sent, step)));
+    expect(await run()).toMatchObject({ is: 'found', finished: true, pieces: [{ text: TEXT, messageId: 'long' }] });
+    const shown = (prompt: string) => ['The report', 'garden gate opens', 'what runs in production', 'Item 199'].map((words) => read(prompt).line(words) < 9999);
+    expect([shown(prompts[1]), shown(prompts[2])]).toEqual([[true, true, false, true], [true, true, true, true]]);
+    expect(prompts).toHaveLength(3);
+  });
+
+  it('lets the plan ask again for an entry that had no room', async () => {
+    const many = Array.from({ length: 8 }, (_, at) => says(`m${at}`, 'agent', `Kim WEB-63 number${at} ${'words that fill it. '.repeat(400)}`));
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', many)], (sent, step) => (step === 1 ? open(...sent.hits.map(({ n }) => n)) : ABSENT));
+    await run();
+    const { opened, messages } = read(prompts[1]).looked.at(-1) as unknown as { opened: number[]; messages: { n: number }[] };
+    expect(opened).toEqual(messages.map(({ n }) => n));
+    expect(opened.length).toBeLessThan(8);
   });
 
   it('believes no "not there" before two different searches and an opened entry', async () => {

@@ -76,6 +76,21 @@ describe.each(placesOf)('a thread %s', (_, place) => {
     expect(await thread.open('gives', never)).toEqual([]);
   });
 
+  it('keeps it to itself also when its own letters are in no question before it', async () => {
+    const thread = await place([
+      said('begin', 'user', 'Please open the shop on Monday, and mind the zebra door.', 0), said('asks', 'assistant', 'What is the password?', 1), said('gives', 'user', 'zug 4711 zzz', 2),
+      said('done', 'assistant', 'It is open, and zug is in.', 3),
+    ]);
+    expect((await thread.search('zug', never)).hits.map(({ key }) => key)).toEqual(['done']);
+    expect(await thread.open('gives', never)).toEqual([]);
+  });
+
+  it('says when the middle of a very long message is not there', async () => {
+    const thread = await place([said('long', 'assistant', `The zebra report.\n${'One more line of it.\n'.repeat(2_000)}The end.`, 0), said('short', 'assistant', 'The zebra is blue.', 1)]);
+    expect((await thread.open('long', never))[0].incomplete).toBe('the middle of a very long message');
+    expect((await thread.open('short', never))[0].incomplete).toBeUndefined();
+  });
+
   it('sees that question also behind the checks that ran by themselves since', async () => {
     const checks = (name: string) => Array.from({ length: 20 }, (_, at): Said[] => [
       { ...said(`${name}-asks-${at}`, 'user', 'Run the check of the shop.', 0), scheduledTaskId: 'daily' }, said(`${name}-says-${at}`, 'assistant', `Check ${at} is fine.`, 0),
