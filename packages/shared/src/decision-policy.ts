@@ -171,7 +171,13 @@ export function onlyRests(raw: string): boolean {
 const UNTIL_THEY_SAY = /\b(?:until|till) (?:you|your|the operator)\b(?!.*(?:\d|\b(?:and|or|then|but)\b))[^.!?;:,]{0,60}$/i;
 /** "Neither is sent without your yes" and "nothing goes out before you say so", where the first half says that nothing is done. */
 const WITHOUT_THEIR_WORD = /\b(?:before|unless|without) (?:you|your)\b(?!.*(?:\d|\b(?:and|or|then|but)\b))[^.!?;:,]{0,60}$/i;
-const NOTHING_IS_DONE = /\b(?:neither|none|nothing|nobody|no|not|never)\b|n't\b/i;
+/** The "no" has to be about the step itself. "Merge with no review" and "delete what is not in use" do something. */
+const NOT_DONE = new RegExp(
+  "^(?:(?:please|just|simply|then|so) )?(?:(?:do not|don't|never|neither|none|nothing|nobody)\\b|" +
+  "no (?!longer\\b)(?:(?!that\\b|which\\b|who\\b)[\\w-]+ ){1,3}(?:is|are|goes?|gets?|leaves?|will)\\b|" +
+  "(?:(?:it|this|that|they|these|those|both|all|i|we) |(?:the|your|my|our|any|each|every) (?:(?!that\\b|which\\b|who\\b|not\\b|is\\b|are\\b)[\\w-]+ ){1,3})(?:(?:is|are|will|do|does|goes|go)(?: not|n't)|won't|never)\\b)", 'i'
+);
+const SAYS_NO = /\b(?:neither|none|nothing|nobody|no|not|never)\b|n't\b/i;
 /** What is not kept or stopped until then goes on or goes away. */
 const NOT_A_REST = /\b(?:stop|end|ceas|quit|rest|paus|wait|hold|held|keep|kept|leav|left|sav(?:e|ing)|stay|remain|refus|if)[a-z]*\b/i;
 const STAYS = /^(?:(?:please|just|simply|i|we|i'll|we'll|the agent|will|and) )*(?:keep|leave)s?\b(?! [a-z]+ing\b)|\b(?:stays?|remains?|(?:is|are) (?:kept|left))\b/i;
@@ -185,7 +191,7 @@ export function waitsForTheirWord(raw: string | null | undefined): boolean {
   const [first, ...more] = text.split(/(?<=[.!?;])\s+/).map((one) => one.replace(/[\s.!;]+$/, ''));
   if (!first || text.endsWith('…') || first.includes(',') || AGENT_ACTS.test(text) || NAMES_A_STEP.test(text)) return false;
   const [half] = first.split(/\b(?:until|till|before|unless|without) (?=(?:you|your|the operator)\b)/i);
-  const rests = NOTHING_IS_DONE.test(half) ? !NOT_A_REST.test(half) && (UNTIL_THEY_SAY.test(first) || WITHOUT_THEIR_WORD.test(first)) : STAYS.test(half) && UNTIL_THEY_SAY.test(first);
+  const rests = SAYS_NO.test(half) ? NOT_DONE.test(half) && !/\b(?:and|but|then)\b/i.test(half) && !NOT_A_REST.test(half) && (UNTIL_THEY_SAY.test(first) || WITHOUT_THEIR_WORD.test(first)) : STAYS.test(half) && UNTIL_THEY_SAY.test(first);
   return rests && more.every((one) => HOW_THINGS_ARE.test(one) && ![NAMES_A_DAY, UNTIL_SOMETHING, COMES_BY_ITSELF].some((other) => other.test(one)));
 }
 

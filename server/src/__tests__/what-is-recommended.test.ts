@@ -79,6 +79,9 @@ describe('the message about the photos', () => {
     expect(marks('I recommend the blue', cited)).toBe(false);
     expect(marks('I would take blue', ['person', 'I would take blue.'], 'Reply "blue" or "green".')).toBe(false);
     expect(marks('I would take blue', 'I would take blue. Reply "blue" or "green".')).toBe(true);
+    // The question itself recommends nothing, unless it says so.
+    expect(marks('Reply "blue"', 'Both are ready. Reply "blue" or "green".')).toBe(false);
+    expect(marks('Reply "blue"', 'Both are ready. Reply "blue" (recommended) or "green".')).toBe(true);
   });
 });
 
@@ -105,6 +108,7 @@ describe('the message with the two words', () => {
   it.each([
     'Say "send it" to have the three mails sent.', 'Say "drop it" to have the old backups deleted.', 'Say "fix it" to have the repair built and published.',
     'Say "ship it" and I publish the page.', 'Say "yes" to buy the frame.', 'Say "fix it".', 'Say "fix it" to have the repair built, it goes live at once.',
+    'Say "go" and I write to Dana.', 'Say "go" to prepare and order the frames.', 'Say "go" to review it with Dana.', 'Say "go" and I go on.',
   ])('asks once more: %s', (ask) => {
     expect(wordsOffered({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }).words?.map(({ confirm }) => confirm)).toEqual([true]);
   });
@@ -115,6 +119,28 @@ describe('the message with the two words', () => {
       item(at('Say "go"'), { guesses: [2], answers: [{ says: 'go', effect: 'unsure' }], default: [{ lines: at('neither is built'), effect: 'none' }] }),
     ], SHOP);
     expect(items.map(({ reading }) => [reading!.answers.map(({ says, confirm }) => [says, confirm]), reading!.default!.waits])).toEqual([[[['fix it', false]], true], [[['go', true]], true]]);
+  });
+});
+
+describe('a press on a quoted word', () => {
+  const press = (items: InboxCard['items'], overrideText: string, more: Partial<DecisionSelectionInput> = {}) => send(items, { overrideText, quoted: true, ...more });
+  const [repair, trial] = itemsOf(SHOP);
+  const readAs = (says: string, confirm: boolean) => read((at) => [
+    item(at('Say "fix it"'), { guesses: [1], answers: [{ says, effect: confirm ? 'outside' : 'here' }] }), item(at('Say "go"'), { guesses: [2], answers: [{ says: 'go', effect: 'here' }] }),
+  ], SHOP);
+
+  it('goes out where the card still has that word, and the second press was made where it needs one', () => {
+    expect(press([repair], 'fix it')).toMatchObject({ ok: true, message: 'fix it' });
+    expect(press([repair], 'build it')).toMatchObject({ ok: false, status: 409 });
+    expect([press([trial], 'go'), press([trial], 'go', { confirmed: true })]).toMatchObject([{ ok: false, status: 409 }, { ok: true }]);
+  });
+
+  it('goes by what a plan has read since', () => {
+    expect(press(readAs('fix it', false), 'fix it')).toMatchObject({ ok: true, message: '1. Answer: fix it' });
+    expect(press(readAs('fix it', true), 'fix it')).toMatchObject({ ok: false, status: 409 });
+    expect(press([{ ...repair, reading: { ...readAs('fix it', false)[0].reading!, answers: [] } }], 'fix it')).toMatchObject({ ok: false, status: 409 });
+    // What somebody typed is their own answer.
+    expect(send(readAs('fix it', true), { overrideText: 'fix it' })).toMatchObject({ ok: true });
   });
 });
 

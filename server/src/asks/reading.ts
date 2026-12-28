@@ -263,12 +263,12 @@ class Reader {
   }
 
   /** The place of the answer that the agent recommends, from 1 on, or 0 for its default. Null when it says so nowhere itself, or names two. */
-  private recommended({ recommends, default: [without] }: WaitingItem): number | null {
+  private recommended({ recommends, lines, default: [without] }: WaitingItem): number | null {
     const [one] = recommends;
     if (!one || recommends.length > 1) return null;
     const [place] = this.own([one.line]);
     // That it asks for something, or does it by itself, is no recommendation.
-    const isElse = Boolean(place) && !place.words.endsWith('?') && !without?.lines.includes(one.line);
+    const isElse = Boolean(place) && !place.words.endsWith('?') && !lines.includes(one.line) && !without?.lines.includes(one.line);
     return place && (isElse || RECOMMENDS.test(place.words)) ? one.answer : null;
   }
 

@@ -10,7 +10,7 @@ import { askWords } from '@/components/rich/text';
 import { DecisionPanel } from '../DecisionPanel';
 import { DecisionRow } from '../DecisionRow';
 import { DefaultLine } from '../DefaultLine';
-import { answerKey, buildRowModels, buildSelections, chosenAs, choiceLabel, emptyDraft, isRowDraftStale, previewReply, proposalLine, type DecisionDraft } from '../logic';
+import { answerKey, buildRowModels, buildSelections, chosenAs, choiceLabel, emptyDraft, isRowDraftStale, parseStoredDraft, previewReply, proposalLine, reconcileDecisionDraftAfterConflict, type DecisionDraft } from '../logic';
 import { useDecisionDraft, type DecisionDraftState } from '../useDecisionDraft';
 
 /** The buttons of a question: first what the agent recommends, none for a default that only waits, and one for each word that it wants to hear. */
@@ -134,7 +134,7 @@ describe('a word that the agent wants to hear', () => {
     expect((await buttons(0)).map((one) => one['data-choice-button'])).toEqual(['offered:0', 'override']);
     expect((await row(0)).markup()).toMatch(/Fix it[\s\S]*Something else[\s\S]*Until you answer|Until you answer[\s\S]*Fix it[\s\S]*Something else/);
     await press(0, 'offered:0');
-    expect(sent.mock.calls[0][0]).toEqual([{ index: 0, choice: 'override', overrideText: 'fix it', expectedAsk: FIX, expectedContext: '', expectedPriorAnsweredAt: null }]);
+    expect(sent.mock.calls[0][0]).toEqual([{ index: 0, choice: 'override', overrideText: 'fix it', quoted: true, expectedAsk: FIX, expectedContext: '', expectedPriorAnsweredAt: null }]);
   });
 
   it('asks once more where nobody knows what it sets off', async () => {
@@ -142,7 +142,7 @@ describe('a word that the agent wants to hear', () => {
     await press(0, 'offered:0');
     expect(sent).not.toHaveBeenCalled();
     expect(hasAttr((await row(0)).view(), 'once', 'unsure')).toBe(true);
-    expect(selections()).toMatchObject([{ choice: 'override', overrideText: 'go' }]);
+    expect(selections()).toMatchObject([{ choice: 'override', overrideText: 'go', quoted: true, confirmed: true }]);
   });
 
   const AFTER = (says: string, quote = FIX) => asked(
@@ -157,6 +157,42 @@ describe('a word that the agent wants to hear', () => {
     expect(hasAttr((await row(0)).view(), 'data-decision-row-conflict')).toBe(false);
     expect(selections()).toMatchObject([{ index: 0, choice: 'offered', offered: 1, reading: 'reading-1', expectedAsk: 'Shall the agent build the repair?' }]);
     expect(previewReply(buildRowModels(AFTER('fix it')), selections())).toBe('1. fix it');
+  });
+
+  it('can then be changed for another answer to the question as it stands now', async () => {
+    const { press, becomes, selections, row, buttons } = await questions(asked(REPAIR, TRIAL));
+    await press(0, 'offered:0');
+    await becomes(AFTER('fix it'));
+    expect((await buttons(0)).find((one) => one['aria-pressed'])?.['data-choice-button']).toBe('offered:1');
+    await press(0, 'offered:0');
+    expect(hasAttr((await row(0)).view(), 'data-decision-row-conflict')).toBe(false);
+    expect(selections()).toMatchObject([{ index: 0, choice: 'offered', offered: 0, expectedAsk: 'Shall the agent build the repair?' }]);
+    // Once more on the chosen one lets go of it.
+    await press(0, 'offered:0');
+    expect(selections()).toEqual([]);
+  });
+
+  it('is no text of the person when the server refuses it', () => {
+    const refreshedCard = asked(REPAIR, TRIAL);
+    const rows = buildRowModels(refreshedCard);
+    const submittedDecisions = buildSelections(rows, { ...emptyDraft('msg_1'), rows: { 0: { ...chosenAs(rows[0].presses[0]), text: '', baseAnsweredAt: null, baseAsk: FIX, baseContext: '' } } }).selections;
+    const after = (card: InboxCard) => reconcileDecisionDraftAfterConflict({ currentDraft: emptyDraft('msg_1'), previousDraft: emptyDraft('msg_1'), submittedDecisions, refreshedCard: { ...card, status: 'open' } });
+    expect([after(refreshedCard).note, after(refreshedCard).rows[0]]).toMatchObject(['', { choice: 'offered', quoted: true, says: 'fix it', text: '' }]);
+    expect(after(AFTER('build it'))).toMatchObject({ note: '', rows: {} });
+  });
+
+  it('keeps its place in the browser, and only a word from before a reading outlives a new one', () => {
+    const [before] = buildRowModels(asked(REPAIR, TRIAL));
+    const draft: DecisionDraft = { ...emptyDraft('msg_1'), rows: { 0: { ...chosenAs(before.presses[0]), text: '', baseAnsweredAt: null, baseAsk: FIX, baseContext: '' } } };
+    expect(parseStoredDraft(JSON.stringify(draft), 'msg_1').rows[0]).toEqual(draft.rows[0]);
+    // The note below the question changed between two readings, so the person looks again.
+    const [now] = buildRowModels(asked(read(FIX, { answers: [{ label: 'fix it', says: 'fix it', ...PLAIN }] }, { context: 'It takes all 40 pages.' })));
+    expect(isRowDraftStale(now, { choice: 'offered', offered: 0, says: 'fix it', text: '', baseAnsweredAt: null, baseAsk: FIX, baseContext: 'It takes two pages.' }, false)).toBe(true);
+  });
+
+  it('is one button with the default that is the same, also where that is marked', () => {
+    const words = [{ label: 'Blue', says: 'blue', confirm: false, recommended: true as const }, { label: 'Green', says: 'green', confirm: false }];
+    expect(labels(asked(ruled('Say "blue" (recommended) or "green".', { hasDefault: true, reversible: true, defaultAction: 'blue (recommended)', words })))).toEqual([['Approve default, recommended', 'Green']]);
   });
 
   it('is asked again when the reading has another word, or is about other words of the agent', () => {

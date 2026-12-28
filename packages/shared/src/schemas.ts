@@ -726,6 +726,7 @@ export const cardDecideRequestSchema = z.object({
         offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
         reading: z.string().max(64).optional(),
         confirmed: z.boolean().optional(),
+        quoted: z.boolean().optional(),
         expectedDefaultAction: z.string().max(4000).optional(),
         expectedAsk: z.string().max(4000).optional(),
         expectedContext: z.string().max(4000).nullable().optional(),

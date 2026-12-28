@@ -23,10 +23,10 @@ const ANOTHER = /(?:^\s*|[\s,;/)])(?:or|\/)\s*(?:(?:say|reply|respond|answer)\s+
 /** Somebody else is quoted, or the agent says what is not to be said. */
 const NOT_ITS_OWN = /\b(?:asks?|asked|says?|said|writes?|wrote|told|tells|reads)\b[^.!?]*[:,]\s*$|\b(?:not|never|don['\u2019]t|cannot|can['\u2019]t|without)\b[^,.;:]*$/i;
 const RECOMMENDED = /\((?:strongly )?recommended\)/i;
-/** What can stand behind a word that is an answer. Behind one for somebody else stands "to Robin", "to the client" or "on the door". */
+/** What can stand behind a word that is an answer. "Once you are signed in" makes it the word for a step, and behind one for somebody else stands "to Robin", "to the client" or "on the door". */
 const GOES_ON = [
   /^\s*(?:$|[.,;:!)/\u2013\u2014-])/, /^\s+(?:or|here|below|back)\b/, /^\s+in (?:this|the) (?:thread|chat|conversation)\b/,
-  /^\s+(?:and|then|so|so that)\s+(?:I|I['\u2019]ll|we|it|the agent|that|this)\b/, /^\s+(?:if|when|once|as soon as|unless)\b/, /^\s+for\s+(?!\p{Lu})/u,
+  /^\s+(?:and|then|so|so that)\s+(?:I|I['\u2019]ll|we|it|the agent|that|this)\b/, /^\s+(?:if|unless)\b/, /^\s+(?:when|once|as soon as) you(?:'d| would)? (?:want|like|wish)\b/, /^\s+for\s+(?!\p{Lu})/u,
   /^\s+to\s+(?!(?:the|an?|any|all|every\w*|some\w*|any\w*|whoever|her|him|them|his|their|your|my|our|me|us|people|customers?|clients?|support)\b)\p{Ll}/u,
 ];
 const isWord = (word: string): boolean =>

@@ -3818,12 +3818,12 @@ export async function createApp(opts?: {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
       // What somebody typed there goes out. A button is for what the card showed before.
-      if (!arrived && isClosedByReading(card) && pressed.decisions.some(({ choice }) => choice !== 'override')) {
+      if (!arrived && isClosedByReading(card) && pressed.decisions.some(({ choice, quoted }) => choice !== 'override' || quoted)) {
         return reply.code(409).send(closedMeanwhile(card));
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = hashesOf(all);
-      const read = body.decisions.flatMap(({ index, choice }) => ((choice === 'offered' || index >= card.items.length) && all[index] ? [index] : []));
+      const read = body.decisions.flatMap(({ index, choice, quoted }) => ((choice === 'offered' || quoted || index >= card.items.length) && all[index] ? [index] : []));
       const isReadAnew = (now: InboxCard | null) => read.length > 0 && (!now || laidOn(now)?.id !== laidOn(card)?.id);
       const defaultsTaken = body.decisions
         .filter(({ choice, awaitOperator, expectedDefaultAction }) => choice === 'default' || (awaitOperator && expectedDefaultAction))

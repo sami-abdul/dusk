@@ -320,16 +320,19 @@ export const wordsAskOnceMore = (
 /** Work that the agent does in its own files, right where it says what comes after the word: "to have the repair built", "and I fix it". */
 const OWN_WORK = new RegExp(
   "^\\W*(?:to|and|then|so|so that)?\\s*(?:(?:i|we|it|the agent)(?:'ll| will)? )?(?:(?:then|also|just) )?(?:" +
-  '(?:build|fix|repair|test|check|review|draft|write|rewrite|refactor|rename|compare|investigate|prepare|sketch|measure|continue|go on)\\b|' +
+  '(?:build|fix|repair|test|check|review|draft|rewrite|refactor|rename|compare|investigate|prepare|sketch|measure)\\b|' +
   '(?:have|get|see) (?:[\\w-]+ ){1,6}(?:built|fixed|repaired|tested|checked|reviewed|drafted|written|rewritten|refactored|renamed|compared|investigated|prepared|sketched|measured)\\b)', 'i'
 );
+
+/** Something beside that work, or somebody whom it is for. */
+const MORE_THAN_THAT = /(?<!^\W*)\b(?:and|also|plus|then(?= \w))\b|\b(?:[Tt]o|[Ww]ith|[Ff]or|[Ff]rom) \p{Lu}/u;
 
 /** The words in quotation marks that an ask wants to hear. One asks once more unless the agent says what it sets off, and that is work of its own that can be taken back. */
 export function wordsOffered(item: NeedsOperatorItem): Pick<NeedsOperatorItem, 'words'> {
   const isTheirs = isDecisionItemSensitive(item);
   const words = wordsToSay(item.ask).map(({ does, ...word }) => ({
     ...word,
-    confirm: isTheirs || !OWN_WORK.test(does.replace(/[\u2018\u2019]/g, "'")) || NAMES_LIVE.test(withPlainDeploys(`${item.ask} ${item.context ?? ''}`)) ||
+    confirm: isTheirs || !OWN_WORK.test(does.replace(/[\u2018\u2019]/g, "'")) || MORE_THAN_THAT.test(does) || NAMES_LIVE.test(withPlainDeploys(`${item.ask} ${item.context ?? ''}`)) ||
       wordsAskOnceMore({ ...item, defaultAction: does.replace(/^\W*(?:to|and|then)\s+/i, ''), hasDefault: true }),
   }));
   return words.length ? { words } : {};
@@ -577,6 +580,16 @@ export function validateAndComposeDecisions(
     }
     const press = d.choice === 'offered' ? offeredPress(item.reading, d.offered) : null;
     // A page that knows nothing of readings would take a default without the extra press that this one may ask for.
+    // A word that the page had as a button. It is a press, so what is known of it by now counts.
+    if (d.quoted) {
+      const says = (d.overrideText ?? '').trim().toLowerCase();
+      const place = item.reading?.answers.findIndex((one) => one.says.toLowerCase() === says) ?? -1;
+      const word = item.reading ? undefined : wordsOffered(item).words?.find((one) => one.says.toLowerCase() === says);
+      if (d.choice !== 'override' || (place < 0 && !word)) return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };
+      if (!d.confirmed && (word ? word.confirm : asksOnceMore(item, place, isTheirStep(card, item)))) {
+        return { ok: false, status: 409, error: `The answer to question ${itemNum} needs a second press by now. Pick it again.` };
+      }
+    }
     const olderPage = item.reading && !d.awaitOperator && (d.choice === 'default' || d.choice === 'approve');
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
       return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };

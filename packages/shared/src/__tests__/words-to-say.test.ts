@@ -15,6 +15,7 @@ describe('a word in quotation marks that an ask wants to hear', () => {
     ['The repair is ready to build. Just say "fix it".', ['fix it']],
     ['Reply "browser" or "email" for the reviews.', ['browser', 'email']],
     ['Tell me "yes" if the small one is enough.', ['yes']],
+    ['Say "go" when you want it to start.', ['go']],
     ['Answer "yes" or "no" here.', ['yes', 'no']],
   ])('is an answer: %s', (ask, says) => {
     expect(words(ask)).toEqual(says);
@@ -34,6 +35,7 @@ describe('a word in quotation marks that an ask wants to hear', () => {
     'Dana asked: say "fix it" when you are there',
     // It is the word for a step of the person, and "Done" says it.
     'Sign in to the registry, then say "ready".',
+    'Say "ready" once you are signed in to the registry.', 'Reply "done" when it is paid.',
     // One of the choices is no word to say, so the other would look like all of them.
     'Say "a" or tell me which other "colour" you like',
     'Say "a", "b", "c", "d" or "e".',
@@ -62,6 +64,7 @@ describe('a default that leaves all as it is until the person says something', (
   it.each([
     'Keep due today until you decide.', 'Keep it due today until you decide', 'The page stays as it is until you decide.', 'It is not built until you say so.',
     'Neither is built until you say so.', 'Nothing is sent without your yes.', 'Leave both as they are until you answer.', 'No text goes out before you say so.',
+    'I will not merge it until you say so.', 'The new page is not published before you decide.', 'Do not send it without your yes.', "It won't be built until you say so.",
   ])('only waits: %s', (line) => {
     expect(waitsForTheirWord(line)).toBe(true);
     expect(ownDefault({ hasDefault: true, defaultAction: line, defaultNote: null })).toEqual({ text: line, rests: true });
@@ -70,6 +73,8 @@ describe('a default that leaves all as it is until the person says something', (
   it.each([
     'Keep the small plan', 'Keep it until Friday, then delete it.', 'Keep sending the texts until you decide.', 'I keep it until 18:00 and then I send it.',
     'The old page is deleted until you say so.', 'I stop nothing until you say so and pay the bill.', 'Keep it until you decide, or until 18:00.',
+    'Merge with no review unless you object.', 'Delete the branches not in use unless you object.', 'I delete what is not in use unless you object.',
+    'The pages that are not in use get deleted unless you object.', 'It is not kept and the copies go too until you say so.', 'Publish it without you',
     'Do not stop the machine until you say so.', 'Use the winter one', 'I publish it unless you say no.', '', null,
   ])('does something, or nobody can tell: %s', (line) => {
     expect(waitsForTheirWord(line)).toBe(false);

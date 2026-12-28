@@ -32,7 +32,7 @@ function messagesOf(card: InboxCard): Message[] {
     const sent = request.to === 'decide' ? request.options : null;
     const failed = stopped && !mayHaveArrived;
     const stands = stopped ? (mayHaveArrived ? 'Not confirmed' : 'Not sent') : isHeld(message, mine) ? 'Waiting' : undefined;
-    const hasExtras = Boolean(sent?.note || sent?.attachments?.length || sent?.lane || sent?.decisions.some(({ overrideText }) => overrideText));
+    const hasExtras = Boolean(sent?.note || sent?.attachments?.length || sent?.lane || sent?.decisions.some(({ overrideText, quoted }) => overrideText && !quoted));
     return {
       id,
       answers: sent?.decisions,
