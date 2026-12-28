@@ -10,7 +10,7 @@ import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { NotSent } from '@/components/inbox/NotSent';
 import { listPlaces } from '@/components/inbox/queue-place';
-import { deleteUnsent, unsentOn } from '@/components/inbox/unsent';
+import { deleteUnsent, notSentOn, unsentOn } from '@/components/inbox/unsent';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
@@ -595,6 +595,21 @@ describe('a card that closes with something written for it', () => {
     expect(openCard()).toBe('d');
     await receive(closed('d', 'answered_in_t3', closed('c')));
     expect(openCard()).toBe('e');
+  });
+
+  it('stays there also when it is over where it came from, with nothing of it under "Not sent"', async () => {
+    await mount(five);
+    await press('c');
+    await write('c', 'Defer this');
+    await receive(closed('c', 'cleared_at_source'));
+    const { cards, scope } = notSent()!;
+    expect([openCard(), textOf('c'), notSentOn(cards, scope)]).toEqual(['c', 'Defer this', []]);
+    await press('d');
+    expect([openCard(), textOf('c'), notSentOn(cards, scope)]).toEqual(['d', 'Defer this', []]);
+    // The review is asked for anew.
+    await receive(five);
+    await press('c');
+    expect([openCard(), textOf('c')]).toEqual(['c', 'Defer this']);
   });
 
   it('does not stay on a phone that shows the list, in another tab, or when the person closed it', async () => {

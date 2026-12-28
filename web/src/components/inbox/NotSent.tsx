@@ -19,7 +19,7 @@ function whatHappened(card: InboxCard | undefined, { mayHaveArrived }: NotSentCa
   return [closed, mayHaveArrived && 'It may have reached the agent. Look in T3 before you send it again.'].filter(Boolean).join('. ');
 }
 
-/** Everything a person wrote for cards that closed before it was sent, above the open ones. */
+/** What a person wrote for cards that closed before it was sent, as long as it still waits for them, above the open ones. */
 export function NotSent({ cards, scope, openCardId, shows, covered, onOpen }: {
   cards: readonly InboxCard[];
   /** Groups and hidden-group state so hidden-group cards never appear under Not sent. */
@@ -45,8 +45,8 @@ export function NotSent({ cards, scope, openCardId, shows, covered, onOpen }: {
   }, [ids, covered]);
   if (found.length === 0) return null;
 
-  const remove = ({ id, title }: NotSentCard) => {
-    const undo = deleteUnsent(id);
+  const remove = ({ id, title, onlySent }: NotSentCard) => {
+    const undo = deleteUnsent(id, onlySent);
     toast('Deleted', { description: `“${title}”`, action: { label: 'Undo', onAction: undo } });
   };
 

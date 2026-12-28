@@ -8,7 +8,7 @@ import { changeDraft } from '@/components/decision/useDecisionDraft';
 import { askedOn } from '@/lib/card-request';
 import { noteSpeaking } from '@/lib/dictation';
 import {
-  appendVoiceTranscriptToStoredCardDraft, clearAllScopedDrafts, draftStorageKey, fileKey, getStagedCardAttachments, readCardDraft,
+  appendVoiceTranscriptToStoredCardDraft, clearAllScopedDrafts, draftStorageKey, fileKey, getStagedCardAttachments, hasUnsentComposerInput, readCardDraft,
   setStagedCardAttachments, updateStagedUpload,
 } from '@/lib/draft-store';
 import { askOf, change, nextOf, outgoing, send, subscribeOutgoing, take, type Outgoing } from '@/lib/outgoing';
@@ -43,10 +43,10 @@ const box = (id: string) => {
   const { note, askChanged } = JSON.parse(readCardDraft(draftStorageKey(id)) ?? 'null') ?? {};
   return note === undefined ? null : [note, askChanged];
 };
-const mail = (one: InboxCard, text: string, more: Partial<Outgoing> = {}) => send({
+const mail = (one: InboxCard, text: string, more: Partial<Outgoing> = {}, files: File[] = []) => send({
   cardId: one.id, title: `About ${one.id}`, group: groupOf(one), machine: null, ask: askOf(one), text, draft: JSON.stringify({ ...emptyDraft(one.askMessageId ?? null), note: text }),
   request: { to: 'reply', message: text, options: { expectedAskMessageId: one.askMessageId ?? null } }, ...more,
-});
+}, files);
 const stop = (id: string, more: Partial<Outgoing> = {}) => on(() => change(id, (one) => ({ ...one, stopped: true, reason: 'This card is no longer open.', ...more })));
 const words = (id: string) => outgoing().filter(({ cardId }) => cardId === id).map(({ text }) => text);
 
@@ -201,13 +201,13 @@ describe('what was written for a card', () => {
     await write(other, 'Thanks');
     await on(() => setStagedCardAttachments('other', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
     expect(notSent).toEqual([]);
-    await show(closed(first, 'answered_in_t3'), closed(other, 'answered_in_t3', 6), second);
+    await show(closed(first, 'marked_done_in_inbox'), closed(other, 'marked_done_in_inbox', 6), second);
     expect(notSent).toEqual([
       { id: 'other', group: 'ws-alpha', title: 'Bravo', text: 'Thanks', files: ['plan.pdf'], mayHaveArrived: false },
       { id: 'first', group: 'ws-alpha', title: 'Alpha', text: 'Blue', files: [], mayHaveArrived: false },
     ]);
     // One that is put off gets its box back.
-    await show(closed(first, 'answered_in_t3'), { ...other, status: 'snoozed' });
+    await show(closed(first, 'marked_done_in_inbox'), { ...other, status: 'snoozed' });
     expect(notSent.map(({ id }) => id)).toEqual(['first']);
     await show(first, other);
     expect([notSent, box('first')]).toEqual([[], ['Blue', undefined]]);
@@ -261,7 +261,7 @@ describe('what was written for a card', () => {
   });
 
   it('goes with Delete, and is back with Undo unless something else stands there by then', async () => {
-    const gone = closed(first, 'answered_in_t3');
+    const gone = closed(first, 'marked_done_in_inbox');
     await write(first, 'Blue');
     await on(() => setStagedCardAttachments('first', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
     const red = mail(first, 'Red');
@@ -285,7 +285,7 @@ describe('what was written for a card', () => {
     await on(() => window.sessionStorage.setItem(draftStorageKey('first'), JSON.stringify({ askMessageId: 'ask-first', note: 'Older', rows: {} })));
     await on(() => window.localStorage.setItem(draftStorageKey('first'), JSON.stringify({ askMessageId: 'ask-first', note: 'Newer', rows: {} })));
     await on(() => setStagedCardAttachments('first', { ask: null, files: [plan], uploads: { [fileKey(plan)]: { status: 'uploading' } }, lane: null }));
-    await show(closed(first, 'answered_in_t3'));
+    await show(closed(first, 'marked_done_in_inbox'));
     let undo!: () => void;
     await on(() => { undo = deleteUnsent('first'); });
     expect(notSent.map(({ text }) => text)).toEqual(['Older']);
@@ -314,7 +314,7 @@ describe('what was written for a card', () => {
     const acmeMail = asks('acme-mail', 3, { workspace: 'ws-acme', groupId: 'acme', sender: 'Acme mail' });
     const acmeVoice = asks('acme-voice', 4, { workspace: 'ws-acme', groupId: 'acme', sender: 'Acme voice' });
     const nwOpen = asks('nw-open', 5, { workspace: 'ws-nw', groupId: 'northwind', sender: 'Northwind open' });
-    const nwClosed = closed(asks('nw-closed', 5, { workspace: 'ws-nw', groupId: 'northwind', sender: 'Northwind closed' }), 'answered_in_t3', 6);
+    const nwClosed = closed(asks('nw-closed', 5, { workspace: 'ws-nw', groupId: 'northwind', sender: 'Northwind closed' }), 'marked_done_in_inbox', 6);
     const nwGone = asks('nw-gone', 6, { workspace: 'ws-nw', groupId: 'northwind', sender: 'Northwind gone' });
     const movedVisible = asks('moved-nw', 7, { workspace: 'ws-old', groupId: 'old-nw', sender: 'Moved visible' });
     const movedHidden = asks('moved-acme', 8, { workspace: 'ws-old-acme', groupId: 'old-acme', sender: 'Moved hidden' });
@@ -495,5 +495,135 @@ describe('what was written for a card', () => {
     // Even with all groups visible when aged past the snapshot cap, the stored group is "acme" (never "northwind").
     await showScoped(scope([]), nwOpen);
     expect(notSent.map(({ id, group }) => [id, group])).toEqual([['req-in-acme', 'acme']]);
+  });
+});
+
+describe('what "Not sent" lists of a closed card', () => {
+  const DAY = 86_400_000;
+  /** Words that were typed, and a message that stopped, on one card each. */
+  const typed = asks('typed', 1, { threadId: 'one' });
+  const sent = asks('sent', 2, { threadId: 'two' });
+  const open = asks('open', 3, { threadId: 'three' });
+  const listed = () => notSent.map(({ id, text }) => [id, text]).sort();
+  async function fill() {
+    await show(typed, sent, open);
+    await write(typed, 'Defer this');
+    await stop(mail(sent, 'Take blue'));
+    expect(listed()).toEqual([]);
+  }
+  const end = (note: string | null, status: 'done' | 'hidden' = 'done') =>
+    [typed, sent].map((one) => ({ ...one, status, resolutionNote: note, resolvedAt: at(5) }) as InboxCard);
+  const TYPED = ['typed', 'Defer this'];
+  const SENT = ['sent', 'Take blue'];
+
+  it.each<[string | null, 'done' | 'hidden', string[][]]>([
+    ...['cleared_at_source', 'pr_merged', 'pr_closed', 'all_due_items_cleared', 'run_recovered', 'recovered_automatically', 'machine_connected', 'no_longer_linked',
+      'machine_removed', 'no_operator_action_needed', 'comms_closed', 'confirmed_sent_in_comms', 'draft_archived_in_comms']
+      .map((note): [string, 'done', string[][]] => [note, 'done', []]),
+    ...['answered_in_t3', 'superseded_in_t3', 'asked_again_later', 'superseded_duplicate', 'settled_in_t3', 'archived_or_deleted', 'agent_wrote: It is merged.',
+      't3_request_completed', 't3_request_expired', 'answered_in_dusk', 'Take the green one.', 'a_reason_of_a_later_version']
+      .map((note): [string, 'done', string[][]] => [note, 'done', [SENT]]),
+    ['marked_done_in_inbox', 'done', [SENT, TYPED]], ['batch_done_in_inbox', 'done', [SENT, TYPED]], [null, 'done', [SENT, TYPED]],
+    ['hidden_by_operator', 'hidden', [SENT, TYPED]], ['suppressed_by_rule', 'hidden', [SENT, TYPED]], ['cleared_at_source', 'hidden', [SENT, TYPED]],
+  ])('after "%s" (%s)', async (note, status, left) => {
+    await fill();
+    await show(...end(note, status), open);
+    expect(listed()).toEqual(left);
+    // The closed cards have all of it, whatever the list says.
+    expect([unsentOn('typed')?.text, unsentOn('sent')?.text]).toEqual(['Defer this', 'Take blue']);
+    // Nor does any of it come back once newer closed cards took their place, also after a reload.
+    await show(open);
+    expect(listed()).toEqual(left);
+    await on(() => root.render(null));
+    await show(open);
+    expect(listed()).toEqual(left);
+  });
+
+  it('is all of it when this browser never saw how the card ended', async () => {
+    await fill();
+    await show(open);
+    expect(listed()).toEqual([SENT, TYPED]);
+  });
+
+  it('leaves the words in the box of a card that opens again, and lists them when the person then puts it away', async () => {
+    await fill();
+    await show(...end('cleared_at_source'), open);
+    await show(open);
+    await show(typed, sent, open);
+    expect([listed(), box('typed'), words('sent')]).toEqual([[], ['Defer this', undefined], ['Take blue']]);
+    await show(...end('marked_done_in_inbox'), open);
+    await show(open);
+    expect(listed()).toEqual([SENT, TYPED]);
+  });
+
+  it('is of one card just what was sent, and Delete takes nothing else', async () => {
+    await show(typed, open);
+    await stop(mail(typed, 'Take blue'));
+    await write(typed, 'And bold');
+    await on(() => setStagedCardAttachments('typed', { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+    await show(closed(typed, 'answered_in_t3'), open);
+    expect(notSent).toEqual([{ id: 'typed', group: 'ws-alpha', title: 'Alpha', text: 'Take blue', files: [], mayHaveArrived: false, onlySent: true }]);
+    let undo!: () => void;
+    await on(() => { undo = deleteUnsent('typed', notSent[0].onlySent); });
+    expect([notSent, box('typed'), getStagedCardAttachments('typed')?.files.length, words('typed')]).toEqual([[], ['And bold', undefined], 1, []]);
+    await on(() => undo());
+    expect([listed(), box('typed')]).toEqual([[['typed', 'Take blue']], ['And bold', undefined]]);
+  });
+
+  it('is noted as over while another view is open, and not while the words wait to go to a newer ask', async () => {
+    await write(first, 'Blue');
+    await on(() => syncUnsentGroups([closed(first, 'cleared_at_source')]));
+    await show(open);
+    expect(notSent).toEqual([]);
+    await on(() => syncUnsentGroups([closed(first), second]));
+    await show(open);
+    expect(listed()).toEqual([['first', 'Blue']]);
+  });
+
+  it('is thrown away with the card a month after it closed, but a message for a settled question is not', async () => {
+    await fill();
+    await write(sent, 'And bold');
+    const [one] = end('cleared_at_source');
+    const [, two] = end('answered_in_t3');
+    await show(one, two, open);
+    await showAt(Date.parse(at(5)) + 29 * DAY, open);
+    expect([box('typed'), box('sent')]).toEqual([['Defer this', undefined], ['And bold', undefined]]);
+    // Not while the card is still there.
+    await showAt(Date.parse(at(5)) + 31 * DAY, one, two, open);
+    expect(box('typed')).toEqual(['Defer this', undefined]);
+    await showAt(Date.parse(at(5)) + 32 * DAY, open);
+    expect([box('typed'), box('sent'), listed()]).toEqual([null, null, [SENT]]);
+    // Nothing of it stays in the browser once the last of it is gone.
+    await on(() => deleteUnsent('sent', true));
+    await showAt(Date.parse(at(5)) + 33 * DAY, open);
+    expect(Object.keys(Object.fromEntries(Array.from({ length: window.localStorage.length }, (_, i) => [window.localStorage.key(i), 1])))).toEqual([]);
+  });
+
+  it('holds no new version of the page back with files that left it', async () => {
+    const attach = (id: string) => on(() => setStagedCardAttachments(id, { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
+    await show(typed, sent, open);
+    await attach('typed');
+    expect(hasUnsentComposerInput()).toBe(true);
+    await show(...end('cleared_at_source'), open);
+    expect(hasUnsentComposerInput()).toBe(false);
+    await show(open);
+    expect(hasUnsentComposerInput()).toBe(false);
+    // Another card still does, and so does this one once it is open again.
+    await attach('open');
+    expect(hasUnsentComposerInput()).toBe(true);
+    await on(() => setStagedCardAttachments('open', null));
+    await show(typed, sent, open);
+    expect(hasUnsentComposerInput()).toBe(true);
+    await show(...end('marked_done_in_inbox'), open);
+    expect(hasUnsentComposerInput()).toBe(true);
+  });
+
+  it('holds it back with the files of a message as long as the list has that message', async () => {
+    await show(sent, open);
+    await stop(mail(sent, 'See the file', {}, [new File([''], 'plan.pdf')]));
+    await show(...end('answered_in_t3').slice(1), open);
+    expect([listed().length, hasUnsentComposerInput()]).toEqual([1, true]);
+    await show(...end('cleared_at_source').slice(1), open);
+    expect([listed().length, hasUnsentComposerInput()]).toEqual([0, false]);
   });
 });

@@ -14,7 +14,7 @@ vi.mock('@/components/liquid-glass/glass-toast', () => ({ toast: vi.fn() }));
 
 const closed = (id: string, sender: string, resolutionNote: string | null, more: Partial<InboxCard> = {}): InboxCard =>
   ({ ...card(id, `ask-${id}`), sender, status: 'done', resolutionNote, resolvedAt: '2026-12-20T03:00:00.000Z', ...more });
-const banner = closed('banner', 'Banner colour', 'answered_in_t3');
+const banner = closed('banner', 'Banner colour', 'marked_done_in_inbox');
 const invoice = closed('invoice', 'Invoice for May', null, { status: 'hidden', resolvedAt: '2026-12-20T02:00:00.000Z' });
 
 type Props = Parameters<typeof NotSent>[0];
@@ -54,7 +54,7 @@ describe('Not sent', () => {
     const page = await open();
     expect(read(page)).toEqual([
       'Not sent', '2',
-      'Banner colour', 'Blue, please', 'Done · answered in T3', 'Copy', 'Delete',
+      'Banner colour', 'Blue, please', 'Done', 'Copy', 'Delete',
       'Invoice for May', 'It is due on Monday', 'invoice.pdf, list.csv',
       'Hidden. It may have reached the agent. Look in T3 before you send it again.', 'Copy', 'Delete',
     ]);
@@ -79,7 +79,7 @@ describe('Not sent', () => {
 
   it('has nothing to copy where only a file waits', async () => {
     setStagedCardAttachments('banner', { ask: null, files: [new File([''], 'banner.png')], uploads: {}, lane: null });
-    expect(read(await open())).toEqual(['Not sent', '1', 'Banner colour', 'banner.png', 'Done · answered in T3', 'Delete']);
+    expect(read(await open())).toEqual(['Not sent', '1', 'Banner colour', 'banner.png', 'Done', 'Delete']);
   });
 
   it('throws it away with Delete, and offers Undo', async () => {
