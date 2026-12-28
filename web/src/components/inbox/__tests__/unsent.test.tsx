@@ -599,6 +599,20 @@ describe('what "Not sent" lists of a closed card', () => {
     expect(Object.keys(Object.fromEntries(Array.from({ length: window.localStorage.length }, (_, i) => [window.localStorage.key(i), 1])))).toEqual([]);
   });
 
+  it.each(['cleared_at_source', 'answered_in_t3'])('is thrown away then also where a reload left just the name of a file, after "%s"', async (note) => {
+    await show(typed, open);
+    await write(typed, 'Defer this');
+    await show(closed(typed, note), open);
+    await show(open);
+    await on(() => deleteUnsent('typed'));
+    // The page after a reload has read nothing of it yet.
+    window.sessionStorage.setItem('ci.staged.typed', JSON.stringify({ ask: null, lane: null, attachments: [{ name: 'plan.pdf', status: 'ready' }] }));
+    expect(hasUnsentComposerInput()).toBe(false);
+    await showAt(Date.parse(at(5)) + 40 * DAY, open);
+    await showAt(Date.parse(at(5)) + 41 * DAY, open);
+    expect([window.sessionStorage.getItem('ci.staged.typed'), hasUnsentComposerInput()]).toEqual([null, false]);
+  });
+
   it('holds no new version of the page back with files that left it', async () => {
     const attach = (id: string) => on(() => setStagedCardAttachments(id, { ask: null, files: [new File([''], 'plan.pdf')], uploads: {}, lane: null }));
     await show(typed, sent, open);

@@ -337,7 +337,8 @@ export function useFollowAsks(cards: readonly InboxCard[], nowMs = Date.now(), s
       if (draft !== null && !typedIn(draft).note.trim()) writeCardDraft(draftStorageKey(id), null);
     }
     // Nor would anybody find again what was typed for a card that ended so long ago.
-    const holds = holding();
+    // The names of files that a reload lost count too. Without the note they would hold back a new version of the page.
+    const holds = new Set([...holding(), ...cardsWithDrafts('')]);
     for (const { id, over } of longOver(nowMs)) {
       if (known.has(id) || awaitsWords(id)) continue;
       if (!holds.has(id)) noteOver(id, null);

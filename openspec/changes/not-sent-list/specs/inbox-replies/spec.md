@@ -9,7 +9,7 @@
 
 What the list leaves out SHALL stay on the closed card, which says that it was not sent and has Copy for text. It SHALL stand in the box again when the card opens again. Delete in the list SHALL take only what the list shows. What goes along to a newer ask of the thread SHALL go there as before.
 
-The browser SHALL remember that a card was over, so that what the list left out stays out once the page no longer has the card. It SHALL throw that away 30 days after the card closed, when the page no longer has the card. When the browser never saw how a card ended, the list SHALL show what waits on it. Files that the list leaves out SHALL NOT keep the page from loading a new version.
+The browser SHALL remember that a card was over, so that what the list left out stays out once the page no longer has the card. It SHALL throw that away 30 days after the card closed, when the page no longer has the card. While a group is hidden it SHALL wait with that, because the card may be in there. When the browser never saw how a card ended, the list SHALL show what waits on it. Files that the list leaves out SHALL NOT keep the page from loading a new version.
 
 #### Scenario: A review given elsewhere
 - **WHEN** a person typed words on the card of a review request, and the request is settled on GitHub
