@@ -5520,14 +5520,43 @@ export class Store {
    */
   moveLinkedComms(connectorId: string, workspace: string): boolean {
     const elsewhere = [...linkedIdRange(connectorId), workspace];
-    const rows = this.db.prepare('SELECT * FROM comms_items WHERE id >= ? AND id < ? AND workspace <> ?').all(...elsewhere);
+    // A mail that the person's notes hold too stands where the note stands.
+    const isNoted = `json_extract(linked_reply_json, '$.noted') IS NOT NULL`;
+    const rows = this.db.prepare(`SELECT * FROM comms_items WHERE id >= ? AND id < ? AND workspace <> ? AND NOT (${isNoted})`).all(...elsewhere);
     return this.transaction(() => {
       for (const row of rows) this.moveCommsRow(row, workspace);
       // A card can stand elsewhere than its message, as after the workspace of both was removed.
-      const cards = this.db.prepare('UPDATE cards SET workspace = ? WHERE fingerprint >= ? AND fingerprint < ? AND workspace <> ?')
+      const cards = this.db.prepare(`UPDATE cards SET workspace = ? WHERE fingerprint >= ? AND fingerprint < ? AND workspace <> ?
+          AND NOT EXISTS (SELECT 1 FROM comms_items WHERE id = fingerprint AND ${isNoted})`)
         .run(workspace, ...elsewhere).changes;
       return rows.length > 0 || cards > 0;
     });
+  }
+
+  /** Every stored mail of one linked account, without its text. */
+  listLinkedMails(connectorId: string): (Pick<CommsItem, 'id' | 'workspace' | 'conversationKey' | 'sourceMessageId' | 'state' | 'lastInboundAt' | 'linkedReply'> & { sender: string })[] {
+    const rows = this.db.prepare(`SELECT id, workspace, conversation_key, source_message_id, state, last_inbound_at, linked_reply_json,
+        COALESCE(json_extract(messages_json, '$[0].sender'), contact) AS sender
+      FROM comms_items WHERE id >= ? AND id < ? AND linked_reply_json IS NOT NULL`).all(...linkedIdRange(connectorId)) as Record<string, string | null>[];
+    return rows.map((row) => ({
+      id: row.id!, workspace: row.workspace!, conversationKey: row.conversation_key ?? undefined, sourceMessageId: row.source_message_id,
+      state: row.state as CommsItem['state'], lastInboundAt: row.last_inbound_at, linkedReply: JSON.parse(row.linked_reply_json!), sender: row.sender ?? '',
+    }));
+  }
+
+  /** Files a mail of a linked account, and its card, under the workspace of the note that holds it too. */
+  placeNotedMail(id: string, workspace: string): void {
+    const row = this.db.prepare('SELECT * FROM comms_items WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row || (row.workspace === workspace && this.rowToComms(row).linkedReply?.noted)) return;
+    // First, because its group follows the workspace only once the row says so.
+    this.db.prepare(`UPDATE comms_items SET linked_reply_json = json_set(linked_reply_json, '$.noted', json('true')) WHERE id = ?`).run(id);
+    this.moveCommsRow(row, workspace);
+    this.db.prepare('UPDATE cards SET workspace = ? WHERE fingerprint = ? AND workspace <> ?').run(workspace, id, workspace);
+  }
+
+  deleteComms(id: string): void {
+    this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(id);
+    this.changedComms.add(id);
   }
 
   /** One linked account's conversations that wait on the operator. */

@@ -2273,7 +2273,9 @@ export class SyncEngine {
     const allowedWhatsappComms = (this.whatsapp?.keepChosen(whatsappComms) ?? []).map((item) => withOwnMessages(item, this.config));
     // "This is me" can have been pressed since the files were read, and counts for them too.
     const vaultNow = this.config.me === readFor ? vaultComms : vaultComms.map((item) => withOwnMessages(item, this.config));
-    for (const c of [...vaultNow, ...allowedWhatsappComms, ...t3Res.draftComms]) {
+    // A mail that came from its mailbox as well stands there once.
+    const joined = this.accountReads.join(vaultCommsRes.notedMails ?? []);
+    for (const c of [...vaultNow.filter(({ id }) => !joined.has(id)), ...allowedWhatsappComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
     }
     if (vaultCommsRes.scannedOk) {

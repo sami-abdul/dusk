@@ -7,6 +7,7 @@ import type { CommsItem } from '../types.js';
 import { fetchLinkedHttp } from './feed.js';
 import { messageServices, refused } from './messages.js';
 import type { LinkedHttp } from './types.js';
+import { sendZohoReply } from './zoho-reply.js';
 
 /** `replaces`: the reply that came back, which the person has seen. */
 export type ReplyRequest = OutboundSendPayload & { commsId: string; replaces?: string };
@@ -16,12 +17,13 @@ export type Answerable = CommsItem & { linkedReply: NonNullable<CommsItem['linke
 export interface Refusal { status: number; error: string }
 
 export const changed: Refusal = { status: 409, error: 'This conversation changed. Open the latest message and review your reply again.' };
-const relinked: Refusal = { status: 409, error: 'The account was disconnected or connected again. Look at your reply once more.' };
+export const relinked: Refusal = { status: 409, error: 'The account was disconnected or connected again. Look at your reply once more.' };
 const cameBack: Refusal = { status: 409, error: 'Your reply before this one did not go out. Look at it first, so that you do not lose its words.' };
 const unsettled = (channel: string): Refusal =>
   ({ status: 409, error: `Your last reply may have arrived. Look in ${channel} first, then say here whether it did.` });
 /** The service may have the reply. Everything else says that it does not. */
 export const unknown: Refusal = { status: 502, error: 'Could not confirm delivery. Check the conversation before trying again.' };
+const alsoAnswered = (channel: string): Refusal => ({ status: 409, error: `It was answered or closed in ${channel} meanwhile.` });
 /** How far the account's clock and this one may differ. */
 const CLOCK_SLACK_MS = 2 * 60_000;
 /** What one answer settles: in Slack a thread, elsewhere the whole conversation. */
@@ -32,7 +34,7 @@ const escapeText = (value: string) => value.replaceAll('&', '&amp;').replaceAll(
 /** Hands replies to the linked accounts. Each has a confirmation for this exact message and session, which the guard has consumed. */
 export function createReplyDelivery(
   store: Store,
-  runtime: Pick<ConnectorRouteDeps, 'tokenStore' | 'connectorStore' | 'healthMonitor' | 'linkedAccount'>,
+  runtime: Pick<ConnectorRouteDeps, 'tokenStore' | 'connectorStore' | 'healthMonitor' | 'linkedAccount'> & Partial<Pick<ConnectorRouteDeps, 'zoho'>>,
   http: LinkedHttp = fetchLinkedHttp
 ) {
   const pending = new Set<string>();
@@ -43,6 +45,8 @@ export function createReplyDelivery(
       if (generation !== runtime.connectorStore.getGeneration(id)) return relinked;
       const { linked, reason } = runtime.linkedAccount(id, commsId);
       if (!linked) return reason ? { status: 409, error: reason } : relinked;
+      // Its session is renewed and used by `connectors/zoho`.
+      if (id === 'zoho-mail') return '';
       const token = runtime.tokenStore.getToken(id);
       if (!token?.accessToken) return relinked;
       const scope = id === 'slack' ? 'chat:write' : id === 'missive' ? 'drafts:write' : 'Mail.ReadWrite';
@@ -76,7 +80,7 @@ export function createReplyDelivery(
   const heldBack = (item: Answerable): Refusal | null => {
     const key = keyOf(item);
     if (typeof key !== 'string') return key;
-    return isAnsweredThere(item) ? { status: 409, error: `It was answered or closed in ${item.channel} meanwhile.` } : null;
+    return isAnsweredThere(item) ? alsoAnswered(item.channel) : null;
   };
 
   /** The conversation that takes this reply, as it is now, or why it does not take it. */
@@ -103,6 +107,21 @@ export function createReplyDelivery(
     const id = target.connectorId;
     const key = keyOf(item);
     if (typeof key !== 'string') return key;
+    const html = `<div style="white-space:pre-wrap">${escapeText(text).replaceAll('\n', '<br>')}</div>`;
+    if (id === 'zoho-mail') {
+      if (!runtime.zoho) return relinked;
+      pending.add(item.id);
+      try {
+        const refusal = await sendZohoReply(runtime.zoho, item, html);
+        if (!refusal) store.transaction(arrived);
+        return refusal;
+      } catch {
+        // As below: it may have gone out.
+        return unknown;
+      } finally {
+        pending.delete(item.id);
+      }
+    }
     const path = id === 'slack' ? 'chat.postMessage' : id === 'missive' ? 'drafts'
       : `messages/${encodeURIComponent(item.sourceMessageId)}/createReply`;
     const body = id === 'slack' ? {
@@ -112,7 +131,7 @@ export function createReplyDelivery(
       drafts: {
         conversation: item.conversationKey, subject: target.subject, to_fields: [{ address: target.recipient }],
         ...(target.from ? { from_field: { address: target.from } } : {}),
-        body: '<div style="white-space:pre-wrap">' + escapeText(text).replaceAll('\n', '<br>') + '</div>',
+        body: html,
         send: true, quote_previous_message: false, add_default_signature: false,
       },
     } : {

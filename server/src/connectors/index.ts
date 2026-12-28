@@ -17,6 +17,8 @@ import { ConnectorStore } from './store.js';
 import { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorRouteDeps } from './routes.js';
 import type { ConnectorConnectionStatus } from './types.js';
+import { createZohoAccount } from './zoho/account.js';
+import { ZOHO_MAIL } from './zoho/oauth.js';
 
 export * from './types.js';
 export * from './catalog.js';
@@ -94,7 +96,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     ghSignIn: () => setup.ghSignIn(),
     settingsFileHasKey: opts.setup?.settingsFileHasKey,
     fileKeyWins: (connectorId) => setup.fileKeyWins(connectorId),
-    checkSignIn: (connectorId, generation) => signIn.check(connectorId, generation),
+    checkSignIn: (connectorId, generation) => (connectorId === ZOHO_MAIL ? zoho.check(generation) : signIn.check(connectorId, generation)),
   });
   const oauthManager = new OAuthPkceManager({
     tokenStore,
@@ -128,6 +130,10 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     },
   });
 
+  const zoho = createZohoAccount({
+    connectorStore, tokenStore, now, sessions: signIn.sessions, fetch: opts.signIn?.fetch ?? ((input, init) => fetch(input, init)), againMs: opts.signIn?.againMs,
+  });
+
   // Older versions stored a made-up account for a tool this computer could not sign in to. Nothing was
   // ever read with one, so the tool is not connected. Its cards and a key in its settings file stay.
   // The key store leaves its stand-in out by itself: Dusk also starts when that store cannot be opened.
@@ -150,10 +156,10 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       }
       return { linked: false, account: null, generation, reason: `${name} is not connected, so nothing can be sent through it.` };
     }
-    if (meta.authMode === 'api_key' && (connectorId === 'slack' || connectorId === 'missive')) {
+    if ((meta.authMode === 'api_key' && (connectorId === 'slack' || connectorId === 'missive')) || (meta.authMode === 'remote_oauth' && connectorId === ZOHO_MAIL)) {
       // The delivery step also checks the stored conversation, destination and account generation.
       if (!commsId?.startsWith(`linked:${connectorId}:`)) {
-        return { linked: false, account: null, generation, reason: `${name} is connected with a key. Open a message in Comms to reply.` };
+        return { linked: false, account: null, generation, reason: `${name} sends only replies. Open a message in Comms to reply.` };
       }
     } else if (meta.authMode === 'api_key') {
       return { linked: false, account: null, generation, reason: `${name} is connected with a key, which ${BRAND.name} uses only to read. Connect it with sign-in to send.` };
@@ -181,6 +187,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     probeTransport,
     now: opts.now,
     leftover: (id) => signIn.sessions.leftover(id),
+    zoho,
     ...opts.setup,
   });
 
@@ -193,6 +200,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     linkedAccount,
     sendGuard,
     signIn,
+    zoho,
     endSignIns() {
       oauthManager.endAll();
       signIn.attempts.endAll();

@@ -4,7 +4,7 @@ import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/share
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
 import { agentsWords, isAllOf, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
 import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
-import { asksForSecret, type ReadAsk } from './reading.js';
+import { asksForSecret, defaultOfRule, type ReadAsk } from './reading.js';
 import { loose, plainWords } from './words.js';
 
 /** For so many cards they are kept, the ones wanted last. */
@@ -83,11 +83,16 @@ const substanceOf = ({ reading }: Pick<NeedsOperatorItem, 'reading'>): string =>
   return JSON.stringify([kind, number, sharesNumber, nth, quote, open, answers, agent, brings, missing]);
 };
 
+/** Whether a card shows the default that was read of an item. It can be for another ask now, or for this one again. */
+const showsDefault = ({ reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => (!item.reading && !item.hasDefault) ||
+  loose(reading!.default?.does ?? '').text === loose((item.reading ? item.reading.default : defaultOfRule(item))?.does ?? '').text;
+
 /** Whether a reading says no more of an item than the card does without it. */
-const saysNoMore = ({ ask, reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
+const saysNoMore = (read: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
+  const { ask, reading } = read;
   const { kind, number, sharesNumber, nth, answers, brings, missing } = reading!;
   // An answer to one of two that are called the same has to say which. What the plan said nothing about has no number either.
-  return kind === 'ask' && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
+  return kind === 'ask' && showsDefault(read, item) && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
     loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
 };
 
@@ -120,7 +125,13 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const asks = all.length ? all : rules;
   const [marks, ruleMarks] = [asks, rules].map(marksOf);
   const guesses = reading.marks ?? (reading.ofRules.length === marks.length ? marks : ruleMarks);
-  const foundMarks = reading.items.map(foundMark);
+  const found = before?.more.map(({ item }) => item) ?? [];
+  const isSameAsk = (one: AskItem, other: AskItem) => one.quote === other.quote && one.nth === other.nth;
+  // The words of a default are in a mark. What a plan found before keeps its mark, and so its answer, when that goes to another ask or comes back.
+  const foundMarks = reading.items.map((item) => {
+    const mark = foundMark(item);
+    return (found.some((one) => one.mark === mark) ? undefined : found.find((one) => isSameAsk(one.reading!, item.reading!)))?.mark ?? mark;
+  });
   const says = whatSays(card.body);
   const isHere = (place: number) => reading.askedIn[place] === card.askMessageId && says({ reading: reading.items[place].reading });
   const isSecret = (place: number) => asksForSecret(reading.items[place].reading!.quote);

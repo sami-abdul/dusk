@@ -3,7 +3,7 @@ import { WhatsAppSetupRow, type WhatsAppSetupRowProps } from '../whatsapp/WhatsA
 import type { ToolPlace } from './useTools';
 
 /** The tools listed after WhatsApp, as in SETUP_SERVICE_ORDER on the server. */
-const WHATSAPP_GOES_BEFORE: ReadonlySet<string> = new Set(['missive', 'outlook-zoho']);
+const WHATSAPP_GOES_BEFORE: ReadonlySet<string> = new Set(['missive', 'outlook-zoho', 'zoho-mail']);
 
 /**
  * The tool WhatsApp's row goes before, or null for the end of the list. It has a row of its own, so

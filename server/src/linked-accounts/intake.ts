@@ -47,6 +47,7 @@ const LINKED: Readonly<Record<string, { kinds: Kinds; on: string }>> = {
   slack: { kinds: kind('message'), on: 'your reply' },
   missive: { kinds: kind('conversation'), on: 'your reply' },
   'outlook-zoho': { kinds: kind('email'), on: 'your reply' },
+  'zoho-mail': { kinds: kind('email'), on: 'your reply' },
 };
 const isTracker = (id: string): id is 'linear' | 'plane' => id === 'linear' || id === 'plane';
 
@@ -87,8 +88,8 @@ export class ToolReads {
     const ids = this.deps.openFingerprints(prefix).map((fingerprint) => fingerprint.slice(prefix.length));
     if (ids.length === 0) return null;
     const { kinds, on } = LINKED[id];
-    // A long list is cut short when it is read, so its count is only the least there is.
-    const least = ids.length >= MAX_ITEMS_PER_ACCOUNT ? 'At least ' : '';
+    // A long list is cut short when it is read, so its count is only the least there is. Of a mailbox all come in.
+    const least = id !== 'zoho-mail' && ids.length >= MAX_ITEMS_PER_ACCOUNT ? 'At least ' : '';
     return `${least}${kinds(ids).join(' and ')} ${ids.length === 1 ? 'waits' : 'wait'} on ${on}`;
   }
 

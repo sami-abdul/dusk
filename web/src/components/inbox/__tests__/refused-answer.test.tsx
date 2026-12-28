@@ -11,7 +11,7 @@ import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { DecisionRow } from '@/components/decision/DecisionRow';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { CardDetail } from '@/components/inbox/CardDetail';
-import { byAttr, byType, findAll, hasAttr, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, byType, click, findAll, hasAttr, mount, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { api, ApiError } from '@/lib/api';
@@ -197,15 +197,18 @@ describe('the defaults, taken at one press', () => {
 
   it('go out for all questions only while no answer of the person stands in one of them', async () => {
     const panel = () => renderToStaticMarkup(<FluidProvider><DecisionPanel {...questions()} /></FluidProvider>);
-    await open(asked('ask-a'));
+    await open(asked('ask-a', ['Which colour for the header?', 'Which logo?', 'Which font?'].map((ask, at) => question(ask, at + 1))));
     expect(panel()).toContain('data-approve-defaults');
     await type(1, 'Keep the old logo.');
     // Another press closes the field and keeps what stands in it.
     await act(async () => questions().state.setChoice(1, 'override'));
     expect(questions().state.draft.rows['1']).toMatchObject({ choice: null, text: 'Keep the old logo.' });
     expect(panel()).not.toContain('data-approve-defaults');
-    // The button is still there, and only chooses them.
+    // The button is still there, and only chooses the others.
     expect(panel()).toMatch(/data-safe-defaults[^>]*>.*Approve all defaults/);
+    const mounted = await mount(() => DecisionPanel(questions()));
+    await click(byAttr(mounted.view(), 'data-safe-defaults')!);
+    expect(Object.entries(questions().state.draft.rows).map(([index, { choice }]) => [index, choice])).toEqual([['0', 'default'], ['1', null], ['2', 'default']]);
   });
 
   it('stages instead of sending at once when a note, file, or lane is in the composer', async () => {

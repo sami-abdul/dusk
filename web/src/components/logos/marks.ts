@@ -30,6 +30,7 @@ import plane from './files/plane.svg';
 import planeDark from './files/plane-dark.svg';
 import slack from './files/slack.svg';
 import whatsapp from './files/whatsapp.svg';
+import zohoMail from './files/zoho-mail.svg';
 
 /** One company's logo file and how it is drawn. Where each file comes from: SOURCES.md. */
 export interface Mark {
@@ -46,7 +47,7 @@ export interface Mark {
 
 export type LogoId =
   | 'antigravity' | 'claude' | 'cursor' | 'fx' | 'gemini' | 'github' | 'gitlab' | 'gmail' | 'grok' | 'jira' | 'kiro'
-  | 'linear' | 'missive' | 'muse' | 'openai' | 'opencode' | 'outlook' | 'pi' | 'plane' | 'slack' | 'whatsapp';
+  | 'linear' | 'missive' | 'muse' | 'openai' | 'opencode' | 'outlook' | 'pi' | 'plane' | 'slack' | 'whatsapp' | 'zoho-mail';
 
 export const MARKS: Readonly<Record<LogoId, Mark>> = {
   github: { file: github, dark: githubDark, fills: 1, scale: 0.83 },
@@ -59,6 +60,7 @@ export const MARKS: Readonly<Record<LogoId, Mark>> = {
   missive: { file: missive, dark: missiveDark, fills: 1, scale: 1 },
   outlook: { file: outlook, fills: 0.79, scale: 1 },
   gmail: { file: gmail, fills: 0.92, scale: 0.86 },
+  'zoho-mail': { file: zohoMail, fills: 0.98, scale: 0.86 },
 
   claude: { file: claude, fills: 1, scale: 0.92 },
   openai: { file: openai, dark: openaiDark, fills: 0.5, scale: 0.9 },
@@ -83,6 +85,7 @@ const TOOL_LOGOS: Readonly<Record<ToolId, LogoId>> = {
   whatsapp: 'whatsapp',
   missive: 'missive',
   'outlook-zoho': 'outlook',
+  'zoho-mail': 'zoho-mail',
   gmail: 'gmail',
 };
 

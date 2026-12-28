@@ -127,6 +127,9 @@ export function sanitizeEndpointUrl(raw: string): SanitizedEndpoint {
     categories.add(category);
   };
 
+  // A Zoho MCP server's address is a key by itself: whoever has it can use the account behind it.
+  if (/(^|\.)zohomcp\./i.test(parsed.hostname)) return { url: null, redactedCount: 1, redactedCategories: ['URL that is a key'] };
+
   if (parsed.username) count('URL credentials');
   if (parsed.password) count('URL credentials');
 

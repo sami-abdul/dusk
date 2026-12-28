@@ -50,7 +50,8 @@ export interface ConnectorCatalogEntry {
   scopes: string[];
   scopeDetails: ConnectorScopeDetail[];
   sendPolicy: ConnectorSendPolicy;
-  oauth: ConnectorOAuthConfig;
+  /** The sign-in page of a client ID that this install brings. A tool without one is connected another way. */
+  oauth?: ConnectorOAuthConfig;
   healthProbe: ConnectorHealthProbeConfig;
   nudge: ConnectorNudgeRule;
 }

@@ -341,6 +341,11 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         </>
       }
     >
+      {target.firstLines && (
+        <p data-first-lines className="mt-2 px-0.5 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+          These are only the first lines. Open the mail in Zoho to read all of it.
+        </p>
+      )}
       {answering && (
         <p data-answering className="mt-2 truncate px-0.5 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">Answers “{answering}”</p>
       )}

@@ -548,7 +548,7 @@ export function previewMcpImport(rawJsonText: string): McpImportPreviewResult {
     if (rawUrl && rawUrl.trim()) {
       const urlRes = sanitizeImportedUrl(rawUrl);
       if (!urlRes.sanitizedUrl) {
-        warnings.push(`Skipped "${name}": unsupported or invalid URL scheme.`);
+        warnings.push(`Skipped "${name}": ${urlRes.redactedCount > 0 ? `its address is a key, which ${BRAND.name} does not keep` : 'unsupported or invalid URL scheme'}.`);
         continue;
       }
       redactedCount += urlRes.redactedCount;
