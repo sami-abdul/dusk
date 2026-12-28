@@ -101,9 +101,20 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
     connectorStore.upsertConnector({ ...state, metadata: { ...state.metadata, zoho: after } });
   };
 
+  /** Until when Zoho wants to be left alone, whoever had asked. What runs by itself heeds it, and what the person presses is tried. */
+  let rest: { generation: number; until: number } | null = null;
+  const restMs = (generation: number): number => (rest?.generation === generation ? Math.max(0, rest.until - now()) : 0);
+  const askAgain = (): void => { rest = null; };
+
   /** Calls the mailbox of this account with its session. What sends something is called once, whatever comes back. */
-  const ask = (generation: number): ZohoAsk => (path, options) =>
-    sessions.use(ZOHO_MAIL, generation, (token) => zohoAsk(deps, token.signIn.resource, token.accessToken)(path, options), options?.body !== undefined);
+  const ask = (generation: number): ZohoAsk => async (path, options) => {
+    try {
+      return await sessions.use(ZOHO_MAIL, generation, (token) => zohoAsk(deps, token.signIn.resource, token.accessToken)(path, options), options?.body !== undefined);
+    } catch (error) {
+      if (error instanceof ServiceError && error.problem === 'busy') rest = { generation, until: now() + (error.waitMs ?? 0) };
+      throw error;
+    }
+  };
 
   /** The client that a sign-in which ended was made with. A new code is then all that is missing. */
   const keptClient = (): StoredSignIn | null => {
@@ -210,7 +221,7 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
     }
   }
 
-  return { connect, check, ask, notes, note, keptClient };
+  return { connect, check, ask, restMs, askAgain, notes, note, keptClient };
 }
 
 /** A failed read, as the rest of a sentence that starts with the tool's name. */

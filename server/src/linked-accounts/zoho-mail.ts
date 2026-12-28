@@ -25,7 +25,7 @@ import type { LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
 type StoredMail = Pick<CommsItem, 'id' | 'conversationKey' | 'sourceMessageId' | 'state' | 'lastInboundAt' | 'linkedReply'>;
 
 export interface ZohoReaderDeps {
-  zoho: Pick<ZohoAccount, 'ask' | 'notes' | 'note'>;
+  zoho: Pick<ZohoAccount, 'ask' | 'restMs' | 'notes' | 'note'>;
   generation: () => number;
   /** Every stored mail that a look at a Zoho mailbox brought. */
   stored: () => StoredMail[];
@@ -153,6 +153,9 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
   const look = async (generation: number, signal?: AbortSignal): Promise<LinkedReadResult> => {
     const notes = deps.zoho.notes();
     if (!notes) throw new ServiceError('gone');
+    // A look for something else may have heard that Zoho wants to be left alone.
+    const restMs = deps.zoho.restMs(generation);
+    if (restMs > 0) throw new ServiceError('busy', restMs);
     if (memory?.generation !== generation) {
       memory = { generation, known: new Map(), failures: new Map(), sent: new Map(), sentFrom: Infinity, newestSent: null, sentAgainAt: 0, deepAt: 0 };
     }
