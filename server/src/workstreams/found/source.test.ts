@@ -25,8 +25,8 @@ describe('what the server knows of the work', () => {
       machines: {
         threadLists: () => machines as never, workLists: () => [studio], workStamp: () => 'one',
         threadNow: (_id, one) => studio.threads.filter(({ id }) => id === one).map(({ title, projectId }) => ({ title, project: studio.projects.find(({ id }) => id === projectId) ?? null }))[0] ?? null,
-        openAsks: () => open.map((card) => ({ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?', groupId: 'north', ...card } as never })),
-        putOffAsks: () => putOff.map((card) => ({ environmentId: 'Studio', threadId: 'app', card: { id: 'card-2', title: 'App', summary: 'Which size?', ...card } as never })),
+        openAsks: () => open.map((card) => ({ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?', body: '', items: [], groupId: 'north', ...card } as never })),
+        putOffAsks: () => putOff.map((card) => ({ environmentId: 'Studio', threadId: 'app', card: { id: 'card-2', title: 'App', summary: 'Which size?', body: '', items: [], ...card } as never })),
       },
     });
   }
