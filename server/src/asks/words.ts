@@ -53,6 +53,8 @@ function marksOf(text: string): Mark[] {
  */
 export class SentText {
   text = '';
+  /** The parts of the message that were left out for the limit. */
+  readonly gaps: Span[] = [];
   private readonly from: number[] = [];
   private readonly to: number[] = [];
 
@@ -75,7 +77,10 @@ export class SentText {
       return all;
     }, []);
     keep.forEach(([start, end], index) => {
-      if (index > 0) this.mark(CUT_MARK, keep[index - 1][1], start);
+      if (index > 0) {
+        this.gaps.push({ start: keep[index - 1][1], end: start });
+        this.mark(CUT_MARK, keep[index - 1][1], start);
+      }
       this.part(start, end, marks.filter((mark) => mark.start >= start && mark.end <= end), links);
     });
   }

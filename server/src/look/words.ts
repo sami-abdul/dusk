@@ -49,19 +49,28 @@ export function cleanOf(text: string, by: Writer): string {
 
 /**
  * Where a part of `size` letters begins that holds the most of these words, without the parts in `seen`. Undefined as long as the start
- * and the end were not seen and hold as many.
+ * and the end were not seen and hold as many. Once they were seen and no other part holds one of the words, the first part that was not seen.
  */
 export function partWith(text: string, words: readonly string[], size: number, seen: readonly (number | undefined)[] = []): number | undefined {
   const held = (from: number, until: number) => words.filter((word) => holdsWord(text.slice(from, until), word)).length;
+  const startOf = (from: number) => {
+    const line = text.lastIndexOf('\n', from) + 1;
+    return from - line < size / 4 ? line : from;
+  };
   let best: { from: number; count: number } | undefined;
   const least = seen.includes(undefined) ? 0 : Math.max(held(0, size), held(text.length - Math.floor(size / 2), text.length));
   for (let from = Math.floor(size / 2); from < text.length - size / 2; from += Math.floor(size / 2)) {
-    const line = text.lastIndexOf('\n', from) + 1;
-    const start = from - line < size / 4 ? line : from;
+    const start = startOf(from);
     const count = seen.includes(start) ? 0 : held(start, start + size);
     if (count > (best?.count ?? least)) best = { from: start, count };
   }
-  return best?.from;
+  if (best || !seen.includes(undefined)) return best?.from;
+  // Of the start more than one `size` was shown, and of the end four fifths of one.
+  for (let from = size; from < text.length - size * 0.8; from += Math.floor(size / 2)) {
+    const start = startOf(from);
+    if (seen.every((one) => one === undefined || Math.abs(one - start) >= size / 2)) return start;
+  }
+  return undefined;
 }
 
 /** Some words before and behind the first of `words` that an entry holds, on one line. Secrets go before the cut, since no part of one is known as such. */

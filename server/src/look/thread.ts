@@ -1,4 +1,5 @@
 import { isCut } from '@dusk/shared/long-text';
+import { withoutSecrets } from '../answers/question.js';
 import { asksForAccessBefore } from '../asks/reading.js';
 import { inOrder } from '../t3-host/conversation.js';
 import type { ThreadMessageItem } from '../types.js';
@@ -51,7 +52,9 @@ export function threadPlace(source: ThreadSource): LookPlace {
     const replies = lines.filter(({ role }) => role === 'user').map(({ id }) => id);
     if (!replies.length) return lines;
     const before = await source.before(replies, signal);
-    return lines.filter(({ id }) => !before.get(id)?.canBeAccess && !asksForAccessBefore(before.get(id)?.agents ?? []));
+    return lines.filter(({ id }) => !before.get(id)?.canBeAccess && !asksForAccessBefore(before.get(id)?.agents ?? []))
+      // Of the person's own words the look leaves such things out itself.
+      .map((line) => (writerOf(line) === 'other' && !before.get(line.id)?.agents ? { ...line, text: withoutSecrets(line.text, true) } : line));
   };
   const asMessage = (line: ThreadMessageItem): LookMessage => ({ id: line.id, by: writerOf(line), who: null, at: line.writtenAt ?? line.createdAt, text: line.text, title: null, url: null, ...(isCut(line.text) && { incomplete: 'the middle of a very long message' }) });
   return {
@@ -69,11 +72,13 @@ export function threadPlace(source: ThreadSource): LookPlace {
       }));
       const worth = (held: string[]) => held.reduce((sum, word) => sum + 1 / Math.log2(2 + counts[word]), 0);
       const best = lines.filter(({ held }) => held.length).sort((a, b) => worth(b.held) - worth(a.held) || inOrder(b.line, a.line)).slice(0, MOST_HITS);
-      const allowed = new Set((await readable(best.map(({ line }) => line.id), signal)).map(({ id }) => id));
+      const allowed = new Map((await readable(best.map(({ line }) => line.id), signal)).map((line) => [line.id, line]));
       return {
-        hits: best.filter(({ line }) => allowed.has(line.id)).map(({ line, held }) => {
-          const { id: key, by, who, at, title } = asMessage(line);
-          return { key, by, who, at, title, around: wordsAround(line.text, held, by) };
+        hits: best.flatMap(({ line: { id }, held }) => {
+          const line = allowed.get(id);
+          if (!line) return [];
+          const { by, who, at, title } = asMessage(line);
+          return [{ key: id, by, who, at, title, around: wordsAround(line.text, held, by) }];
         }),
         heldBy: counts, more: Math.max(...Object.values(counts)) > best.length,
       };

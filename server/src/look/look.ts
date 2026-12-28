@@ -185,10 +185,13 @@ export class Look {
       const words = searchWords(text);
       try {
         const { hits } = await inTime((stop) => place.search(words.join(' '), stop), signal, this.placeMs);
-        const later = hits.filter((hit) => hit.key !== this.request.id && hit.at !== null && Date.parse(hit.at) > Date.parse(at) && ![...this.opened.values()].some(({ id, entry }) => id === hit.key && entry.place === place)).slice(0, 5);
+        const holdsHalf = (one: string) => words.filter((word) => holdsWord(one, word)).length * 2 >= words.length;
+        // Of a long entry only a part can have been shown, and the later version can stand in another one.
+        const isShown = (key: string) => [...this.opened.values()].some(({ id, entry, text: all, sent }) => id === key && entry.place === place && (all.length <= MOST.opened || holdsHalf(sent.text)));
+        const later = hits.filter((hit) => hit.key !== this.request.id && hit.at !== null && Date.parse(hit.at) > Date.parse(at) && !isShown(hit.key)).slice(0, 5);
         for (const { key } of later) {
           const entry = (await inTime((stop) => place.open(key, stop), signal, this.placeMs)).find(({ id }) => id === key);
-          if (entry && words.filter((word) => holdsWord(entry.text, word)).length * 2 >= words.length) isNewer = await this.open([this.entry(place, key)], signal, words) || isNewer;
+          if (entry && holdsHalf(entry.text)) isNewer = await this.open([this.entry(place, key)], signal, words) || isNewer;
         }
       } catch (error) {
         signal.throwIfAborted();
@@ -345,7 +348,7 @@ export class Look {
 
   /** The part of a long entry that a look is after. Without it, such an entry shows only its start and its end. */
   private middleOf(text: string, seen: readonly OpenedMessage[], words: readonly string[] | undefined = this.searches.map(({ find }) => searchWords(find)).findLast((all) => all.some((word) => holdsWord(text, word)))): number | undefined {
-    return words && text.length > MOST.opened ? partWith(text, words, MOST.opened / 2, seen.map(({ middle }) => middle)) : undefined;
+    return text.length > MOST.opened ? partWith(text, words ?? [], MOST.opened / 2, seen.map(({ middle }) => middle)) : undefined;
   }
 
   private asSent({ id, by, who, at, text, title, url, incomplete }: LookMessage, entry: Entry, middle?: number): OpenedMessage {
@@ -381,6 +384,7 @@ export class Look {
       const message = from.message as OpenedMessage;
       const spans = sentences.slice(first - 1, last).map(({ span }) => span);
       const words = message.text.slice(spans[0].start, spans.at(-1)!.end);
+      if (this.hasUnread(message, spans[0].start, spans.at(-1)!.end)) return { refused: 'Between those lines stands [...], and nobody has read that part. Open the entry again until you have read all of it, then name the first and the last line.' };
       const isOthers = message.by === 'other' || isReportedIn(message.text, spans);
       if (isOthers && isOutbound) return { refused: 'Somebody else wrote those lines. A text that goes out for the person is by them or their agent.' };
       if (this.onlySpeaks(words)) return { refused: 'Those lines only speak of it. Look for the text itself.' };
@@ -405,6 +409,16 @@ export class Look {
         pieces: pieces.map((one) => ({ ...one, what: isOutbound ? (isFinished ? 'message' : 'text') : one.what === 'message' || (one.by === 'other' && one.what === 'link') ? 'text' : one.what })),
       },
     };
+  }
+
+  /** Whether a passage goes over a part of its message that no opening has shown. */
+  private hasUnread({ id, text, entry }: OpenedMessage, start: number, end: number): boolean {
+    const views = [...this.opened.values()].filter((one) => one.id === id && one.entry.place === entry.place);
+    const left = views.reduce((parts, { sent }) => parts.flatMap((part) => sent.gaps.flatMap((gap) => {
+      const both = { start: Math.max(part.start, gap.start), end: Math.min(part.end, gap.end) };
+      return both.start < both.end ? [both] : [];
+    })), [{ start, end }]);
+    return left.some((part) => text.slice(part.start, part.end).trim() !== '');
   }
 
   /** Whether these lines say no more than the request does, such as "Send Kim the questions from both tickets". */

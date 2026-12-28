@@ -291,6 +291,21 @@ it('takes what was found for the item it was found for', () => {
   expect(isSameNeed(need(quote), need(quote.replace('WEB-63', 'WEB-6')))).toBe(false);
 });
 
+it('gives two items of one card a result each, also when one has all the words of the other', () => {
+  const store = new Store(':memory:');
+  open.push(store);
+  const { looks } = store.asksRead;
+  const [short, long] = ['Send Kim the questions', 'Send Kim the questions about WEB-64'];
+  const need = (quote: string, besides: string[]) => ({ what: 'message' as const, to: 'Kim', quote, besides });
+  const result = (quote: string) => ({ threadId: 'shop', askMessageId: 'ask', need: { what: 'message' as const, to: 'Kim', quote }, places: ['thread'], at: '2026-12-28T10:00:00Z', isOld: false, end: { is: 'not there' as const, searched: [], unread: [], incomplete: [] } });
+  looks.put(result(short), [long]);
+  expect(looks.of('shop', 'ask', need(long, [short]))).toBeUndefined();
+  looks.put(result(long), [short]);
+  expect([short, long].map((quote) => looks.of('shop', 'ask', need(quote, [quote === short ? long : short]))?.need.quote)).toEqual([short, long]);
+  // The next reading can point at a word more.
+  expect(looks.of('shop', 'ask', need(`Tomorrow, ${long}`, [short]))?.need.quote).toBe(long);
+});
+
 it('keeps what was found when the card has three texts already', () => {
   const brought = (text: string) => ({ what: 'text' as const, to: null, text, messageId: 'a', by: 'agent' as const, isNotes: false });
   const box = { ask: KIM, reading: { quote: KIM, brings: ['1', '2', '3'].map(brought), missing: { what: 'message', to: 'Kim', says: 'x' }, answers: [] } } as never;

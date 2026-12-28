@@ -694,6 +694,12 @@ export function needOf({ ask, reading }: NeedsOperatorItem): Need | null {
   return { what, to, isOutbound: what === 'message' || (kind === 'do' && to !== null && (what === 'text' || what === 'question')), ask, quote };
 }
 
+/** The same for each item of a card, where each of them knows the others. */
+export function needsOf(items: readonly NeedsOperatorItem[]): (Need | null)[] {
+  const all = items.map(needOf);
+  return all.map((need) => need && { ...need, besides: all.flatMap((one) => (one && one !== need ? [one.quote] : [])) });
+}
+
 /** An item with what a look for its missing thing brought, in place of that or, where nobody wrote a finished text, beside it. */
 export function withLooked(item: NeedsOperatorItem, end: LookEnd): NeedsOperatorItem {
   const reading = item.reading!;

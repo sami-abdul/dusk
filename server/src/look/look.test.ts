@@ -4,7 +4,7 @@ import { SentText } from '../asks/words.js';
 import type { InboxCard } from '../types.js';
 import { agreedPlaces, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type PlacesFor, type Writer } from './places.js';
 import type { Need, StepAnswer } from './question.js';
-import { cleanOf, holdsWord, searchWords, wordsAround } from './words.js';
+import { cleanOf, holdsWord, partWith, searchWords, wordsAround } from './words.js';
 
 const ASK = 'Send Kim the WEB-63 and WEB-64 questions';
 const NEED: Need = { what: 'message', to: 'Kim', isOutbound: true, ask: ASK, quote: 'Tomorrow, the WEB-63 and WEB-64 questions to Kim.' };
@@ -75,6 +75,18 @@ it('ends the searched part of a long entry where the entry ends', () => {
   const text = 'One more word. '.repeat(500).trim();
   const sent = new SentText(text, [], 6_000, 5_900);
   expect(sent.text).toBe(`${text.slice(0, 1_500)}\n[...]\n${text.slice(5_900)}`);
+});
+
+it('comes to each part of a long entry in the end, also when none of them holds the words', () => {
+  const text = 'One more word.\n'.repeat(1_000);
+  const seen: (number | undefined)[] = [undefined];
+  for (let next = partWith(text, ['zebra'], 3_000, seen); next !== undefined && seen.length < 20; next = partWith(text, ['zebra'], 3_000, seen)) seen.push(next);
+  const places = seen.slice(1) as number[];
+  expect(places.length).toBeLessThan(10);
+  expect(places[0]).toBeLessThanOrEqual(3_600);
+  expect(places.slice(1).every((one, at) => one - places[at] <= 3_000)).toBe(true);
+  expect(places.at(-1)! + 3_000).toBeGreaterThanOrEqual(text.length - 2_400);
+  expect(partWith(text, ['zebra'], 3_000)).toBeUndefined();
 });
 
 describe('a look', () => {
@@ -149,6 +161,17 @@ describe('a look', () => {
     ]);
     const newer = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('goes live on Friday')) : holds(sent.line('on Thursday') < 9999 ? 'on Thursday' : 'on Friday', true)(sent, step)), { ...NEED, ask: 'Send Kim the note on the price list.', quote: 'Send Kim the note' });
     expect(await newer.run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'new' }] });
+  });
+
+  it('takes no passage over a part that it has not read, and takes it once all of that was opened', async () => {
+    const text = `Hi Kim, here is all that you asked for.\n${Array.from({ length: 100 }, (_, at) => `Room ${at} has a key and a lamp, and the door is blue.`).join('\n')}\nPlease say if that is right.`;
+    const long = says('long', 'agent', `The report.\nFor Kim:\n${text}\n${Array.from({ length: 40 }, (_, at) => `Window ${at} closes well.`).join('\n')}`);
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [long])], (sent, step) => {
+      const found = [{ first: sent.line('Hi Kim, here'), last: sent.line('Please say if') }];
+      return step === 1 ? open(sent.hits[0].n) : step === 2 || step > 4 ? { ...NOTHING, found, finished: true, state: 'found' } : open(sent.hits[0].n);
+    }, { ...NEED, ask: 'Send Kim the list.', quote: 'Send Kim the list' });
+    expect(await run()).toMatchObject({ is: 'found', finished: true, pieces: [{ messageId: 'long', text }] });
+    expect(read(prompts[2]).note).toContain('nobody has read that part');
   });
 
   it('lets the plan ask again for an entry that had no room', async () => {

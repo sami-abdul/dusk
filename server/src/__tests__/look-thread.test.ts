@@ -126,6 +126,15 @@ it('takes what a program wrote for the words of nobody', async () => {
   expect((await thread.search('zebra', never)).hits[0].by).toBe('other');
 });
 
+it('leaves out what looks like a secret in the words of a program when nobody can say what the agent had asked', async () => {
+  const thread = here([
+    ...Array.from({ length: 130 }, (_, at) => said(`step-${at}`, 'assistant', `Step ${at} of the shop is done.`, at)),
+    { ...said('task', 'user', 'The zebra door opens with harbour7lamp now.', 131), scheduledTaskId: 'daily' },
+  ]);
+  expect((await thread.search('zebra', never)).hits[0].around).not.toContain('harbour7lamp');
+  expect((await thread.open('task', never)).at(-1)!.text).toBe('The zebra door opens with [redacted] now.');
+});
+
 it('asks a T3 without a search only once on a connection', async () => {
   const { t3, client, place } = await linked(LONG, false);
   await place.search('Kim production', never);
