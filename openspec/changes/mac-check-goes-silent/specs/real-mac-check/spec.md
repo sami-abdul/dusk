@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: One Failure Hides No Other
-The check SHALL report every point on its own and go on after a failure. Points that need a failed one SHALL be reported as not reached, never as passed. A part that breaks off or says nothing for 20 minutes SHALL be stopped with what it started, and SHALL count as failed with the reason. For a part that said nothing, the reason SHALL name each program of it that still ran, with its number, its time and its command.
+The check SHALL report every point on its own and go on after a failure. Points that need a failed one SHALL be reported as not reached, never as passed. A part that breaks off or says nothing for 20 minutes SHALL be stopped with what it started, and SHALL count as failed with the reason. For a part that said nothing, the reason SHALL name each program that still ran under it, with its number, its time and its command.
 
 #### Scenario: Two faults
 - **WHEN** two independent points fail in one run
@@ -12,7 +12,7 @@ The check SHALL report every point on its own and go on after a failure. Points 
 - **THEN** the result names that part as failed with the points it had reported and the reason, and the parts after it run on the same Mac
 
 #### Scenario: A part hangs in a program with a group of its own
-- **WHEN** a part says nothing for 20 minutes while a program it started runs in a process group of its own
+- **WHEN** a part says nothing for 20 minutes while a program under it runs in a process group of its own
 - **THEN** the result names that program, and it has ended before the next part begins
 
 #### Scenario: A window gives no prompt

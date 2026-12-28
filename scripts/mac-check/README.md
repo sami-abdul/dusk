@@ -42,7 +42,7 @@ Each part is one file in `parts/`. It is a list of points: a title, what to do, 
 point that fails stops no other, and one that needs a failed one is "not reached". To add one, write
 another `report.point(...)`. A part that breaks off, or says nothing for 20 minutes, counts as failed. It
 is stopped with all it started, and the parts after it still run. For one that said nothing, the result
-names each program that still ran.
+names each program that still ran under it.
 
 The parts share machines as `lib/machines.mjs` says, since an account gets five Macs at once. When no
 Mac comes for 13 minutes the run is cancelled, and the command above starts those parts again. The commit

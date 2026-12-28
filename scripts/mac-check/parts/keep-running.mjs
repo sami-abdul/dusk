@@ -311,18 +311,19 @@ export default async function run(report, { repo, out, home, temp }) {
     // The same files once more, which take no room on this disk.
     const copied = spawnSync('cp', ['-cR', folder, other], { encoding: 'utf8' });
     check(copied.status === 0, copied.stderr);
-    const window = await openWindow('other-copy', other);
-    // The way a person starts it, which also names the folder in the list of what runs.
-    const started = await window.start('sh scripts/start.sh', ADDRESS);
+    let window;
     try {
+      window = await openWindow('other-copy', other);
+      // The way a person starts it, which also names the folder in the list of what runs.
+      const started = await window.start('sh scripts/start.sh', ADDRESS);
       check(started.ready, started.output);
       const installed = await terminal.run(INSTALL, { timeoutMs: 90_000 });
       check(installed.status === 1 && installed.output.includes(`already runs from ${other}`), said(installed));
       check(!fs.existsSync(plist) && job() === null, `It made the service all the same.\n${said(installed)}`);
       return said(installed);
     } finally {
-      await window.interrupt();
-      await window.close();
+      await window?.interrupt();
+      await window?.close();
       fs.rmSync(other, { recursive: true, force: true });
     }
   }, { needs: rest });

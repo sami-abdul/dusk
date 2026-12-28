@@ -5,7 +5,10 @@ import { everyProcess, signal } from './processes.mjs';
 /** How much of a command is shown. Its own name can come after the long path of what runs it. */
 const LONGEST = 240;
 
-/** The programs that `top` started, those that they started, and all that is in a group of one of them. */
+/**
+ * The programs that `top` started, those that they started, and all that is in a group of one of them. One in a
+ * group of its own whose starter has ended cannot be found any more.
+ */
 function startedBy(top) {
   const all = [...everyProcess()];
   const found = new Set([top]);
@@ -42,13 +45,17 @@ function endWithAll(top) {
       if (err.code !== 'EPERM') throw err;
     }
   };
-  for (let more = [top]; more.length > 0; more = startedBy(top).map(([id]) => id).filter((id) => !held.has(id))) {
-    for (const id of more) {
-      held.add(id);
-      send(id, 'SIGSTOP');
+  try {
+    for (let more = [top]; more.length > 0; more = startedBy(top).map(([id]) => id).filter((id) => !held.has(id))) {
+      for (const id of more) {
+        held.add(id);
+        send(id, 'SIGSTOP');
+      }
     }
+  } finally {
+    // Also when `ps` fails on the way, or what is held would stand still for good.
+    for (const id of held) send(id, 'SIGKILL');
   }
-  for (const id of held) send(id, 'SIGKILL');
 }
 
 /**

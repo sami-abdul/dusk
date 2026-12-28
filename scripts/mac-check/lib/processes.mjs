@@ -3,8 +3,10 @@ import { spawnSync } from 'node:child_process';
 
 /** Every process by its ID, with its parent's ID, its group's, its state, how long it has run and its command. */
 export function everyProcess() {
-  const { stdout, error } = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,pgid=,stat=,etime=,command='], { encoding: 'utf8', maxBuffer: 32 << 20 });
+  const { status, stdout, stderr, error } = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,pgid=,stat=,etime=,command='], { encoding: 'utf8', maxBuffer: 32 << 20 });
   if (error) throw error;
+  // An empty list would say that nothing runs.
+  if (status !== 0) throw new Error(`ps ended with ${status}. ${stderr.trim()}`);
   return new Map([...stdout.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/gm)]
     .map(([, id, parent, group, state, time, command]) => [Number(id), { parent: Number(parent), group: Number(group), state, time, command }]));
 }
