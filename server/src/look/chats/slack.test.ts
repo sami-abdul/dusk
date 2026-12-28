@@ -338,6 +338,15 @@ describe('Slack in a look', () => {
     expect(account.asked.slice(0, 3)).toEqual(['auth.test', account.asked[1], 'auth.test']);
   });
 
+  it('may show nothing that it found once the account is disconnected', async () => {
+    let now: ReturnType<typeof slack> | null = slack([{ id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Production is up.' }] }]);
+    const place = placeOf(slackPlaces(() => now, whose, { usual: 0, narrow: 0 }));
+    const { hits: [{ key }] } = await place.search('production', never);
+    expect(place.mayShow!(key)).toBe(true);
+    now = null;
+    expect(place.mayShow!(key)).toBe(false);
+  });
+
   it('takes an answer without its list for none', async () => {
     for (const what of ['users.list', 'conversations.list', 'conversations.history', 'conversations.replies']) {
       const account = changed(slack([{ id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Production is up.', replies: [{ user: 'U1', text: 'Fine.' }] }] }]), (path) => (path.startsWith(what) ? { ok: true } : undefined));

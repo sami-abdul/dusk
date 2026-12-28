@@ -248,7 +248,10 @@ export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, sourc
   const given = new Map<string, () => boolean>();
   return {
     ...place,
-    mayShow: (key) => given.get(key)?.() ?? true,
+    mayShow(key) {
+      // A source that cannot say it, such as one whose account was disconnected, shows nothing.
+      try { return given.get(key)?.() ?? true; } catch { return false; }
+    },
     async search(find, signal): Promise<LookHits> {
       const words = searchWords(find);
       if (!words.length) return { hits: [], heldBy: null, more: false };
