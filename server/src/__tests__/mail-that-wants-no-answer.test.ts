@@ -290,6 +290,39 @@ describe('A person who waits', () => {
     expect(cards()).toEqual(['Reply: Re: Order agent']);
   });
 
+  it.each([['a colleague', 'Nina Novak', 'nina@novakpractice.example'], ['a second address', 'Lee Novak', 'lee.novak@home.example']])('is known when %s writes on in the conversation of a client', async (_name, sender, from) => {
+    const good = plan(() => 'yes');
+    wroteOnce('lee@novakpractice.example');
+    zoho.mail({ subject: 'Invoice', sender: 'Lee Novak', from: 'lee@novakpractice.example', thread: '8333', text: 'Could you send it?' });
+    await connected({ readTurns: good.readTurns });
+    expect(await bench.until(() => cards().length > 0)).toBe(true);
+    good.says = () => 'no';
+    wait(1_000);
+    zoho.mail({ subject: 'Re: Invoice', sender, from, thread: '8333', text: 'Could you send it today?' });
+    await look();
+    await settle();
+    expect([good.asked.at(-1)![0].you_wrote_to_them, cards()]).toEqual([true, ['Reply: Re: Invoice']]);
+  });
+
+  it('keeps a card when the mail before stands in a hidden group, which no plan reads', async () => {
+    const workspace = (id: string) => ({ id, label: id, description: '', threadTitlePatterns: [`^${id}`], commsFilePatterns: [id], trackerSources: [] });
+    const good = plan(() => 'yes');
+    wroteOnce('lee@novakpractice.example');
+    const hidden = zoho.mail(first);
+    await connected({ readTurns: good.readTurns, configOverride: { workspaces: [{ ...workspace('desk'), fallback: true }, workspace('studio')] } });
+    expect(await bench.until(() => cards().length > 0)).toBe(true);
+    expect((await bench.app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'studio', hidden: true } })).statusCode).toBe(200);
+    bench.store.db.prepare("UPDATE comms_items SET group_id = 'studio' WHERE id = ?").run(item(hidden).id);
+    good.says = () => 'no';
+    wait(1_000);
+    zoho.mail(followUp);
+    await look();
+    await settle();
+    expect(good.asked.at(-1)![0]).toMatchObject({ you_wrote_to_them: false, messages: [{ text: followUp.text }] });
+    expect(good.asked.at(-1)![0].messages).toHaveLength(1);
+    expect(cards()).toEqual(['Reply: Re: Order agent']);
+  });
+
   it.each([
     ['Kim sent them, which lies in another folder', { from: 'kim@northwind.example' }, true],
     ['a colleague sent them', { from: 'team@northwind.example' }, undefined],

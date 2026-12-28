@@ -117,10 +117,10 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
   const inTurn = atMost(AT_THE_SAME_TIME);
   /**
    * Calls the mailbox of this account with its session. What sends something is called once, whatever comes back, and at once.
-   * Everything that is read shares its turns, whoever asks.
+   * Everything that is read shares its turns, whoever asks. Only what a person waits for, such as a reply, goes beside them.
    */
-  const ask = (generation: number): ZohoAsk => (path, options) => {
-    if (options?.body !== undefined) return call(generation, path, options);
+  const ask = (generation: number, isAtOnce = false): ZohoAsk => (path, options) => {
+    if (isAtOnce || options?.body !== undefined) return call(generation, path, options);
     const before = rest;
     return inTurn(() => {
       // Zoho asked to wait while this one waited for its turn.

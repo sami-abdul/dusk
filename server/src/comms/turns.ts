@@ -328,8 +328,10 @@ export class CommsTurns {
     }
     for (const { rows, messages, turnInput } of mails) {
       const said = messages.filter((m) => !m.isOperator).map((m) => m.youWrote);
-      if (said.length < messages.length || said.includes(true) || rows.flatMap(addressesOf).some((address) => writtenTo.has(address))) turnInput.youWroteToThem = true;
-      else if (said.every((one) => one === false)) turnInput.youWroteToThem = false;
+      // Somebody else may write in the conversation of a client, whose own mail is one of those before.
+      const facts = [...said, ...(turnInput.replaced ?? []).map(({ message }) => message.youWrote)];
+      if (said.length < messages.length || facts.includes(true) || rows.flatMap(addressesOf).some((address) => writtenTo.has(address))) turnInput.youWroteToThem = true;
+      else if (facts.every((one) => one === false)) turnInput.youWroteToThem = false;
     }
   }
 
@@ -500,7 +502,7 @@ export class CommsTurns {
           toolAuthoritative,
           newestAtMs,
           replaced: (replaced.get(chatKey) ?? []).flatMap((item) => mergeChatMessages([item]).filter((m) => !m.isOperator)
-            .map((message) => ({ message, waited: item.state === 'waiting' }))),
+            .map((message) => ({ message, waited: item.state === 'waiting', hidden: !this.deps.mayRead({ workspace: item.workspace, groupId: item.groupId }) }))),
           firstLookOpenIds,
           firstLookWaits,
           firstLookReason: firstLook.waitReason,

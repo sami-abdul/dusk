@@ -56,8 +56,11 @@ export interface TurnChatInput {
   toolAuthoritative?: boolean;
   /** For a mail: whether the person ever wrote to its sender. Left out when nobody knows. */
   youWroteToThem?: boolean;
-  /** Mails of the conversation whose place a newer one took, and whether each still waited then. Read only when nobody ever answered. */
-  replaced?: readonly { message: TurnInputMessage; waited: boolean }[];
+  /**
+   * Mails of the conversation whose place a newer one took, and whether each still waited then. Read only when nobody ever
+   * answered. A hidden one never goes to the plan.
+   */
+  replaced?: readonly { message: TurnInputMessage; waited: boolean; hidden: boolean }[];
   /** Timestamp (ms) of the newest activity, used to order chats newest-first. */
   newestAtMs: number;
   /** Message IDs that the exact first look considers open (oldest first), if precomputed. */
@@ -565,7 +568,7 @@ export function prepareTurnChat(
   // Nobody answered a stranger in between, so their follow-up is read with the mails before it.
   const replaced = isFromStranger ? [...(chat.replaced ?? [])].sort((a, b) => ms(a.message.sentAt) - ms(b.message.sentAt)) : [];
   const oldest = ms(selected[selected.length - 1].sentAt) - OLDEST_MS;
-  const earlier = replaced.filter(({ message }) => ms(message.sentAt) >= oldest).slice(-MAX_MESSAGES_PER_CHAT);
+  const earlier = replaced.filter(({ message, hidden }) => !hidden && ms(message.sentAt) >= oldest).slice(-MAX_MESSAGES_PER_CHAT);
   const isEarlierCut = replaced.some((one) => one.waited
     && (!earlier.includes(one) || one.message.truncated === true || one.message.text.length > MAX_MESSAGE_CHARS));
 
