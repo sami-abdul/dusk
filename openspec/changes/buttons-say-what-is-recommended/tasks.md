@@ -8,4 +8,4 @@
 - [x] 3.1 The rules find it, with a table of words that are answers and that are none.
 - [x] 3.2 A press goes out as that word, asks once more where the rules cannot tell what it sets off, and stays when the reading has the same word.
 ## 4. Look at it
-- [ ] 4.1 Pictures before and after, on a desktop and a phone.
+- [x] 4.1 Pictures before and after, on a desktop and a phone.
