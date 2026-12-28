@@ -63,7 +63,8 @@ export class PlaceUnread extends Error {
 
 /** The places for one card, without those of another client and of a hidden group. */
 export interface PlacesFor {
-  (card: InboxCard): LookPlace[];
+  /** `isAgreed` is asked before each question to a service, since reading one back can go on for minutes. */
+  (card: InboxCard, isAgreed?: () => boolean): LookPlace[];
   /** Whether a tool is connected that it could search for any card. Only then is the person asked to agree to that. */
   isConnected?(): boolean;
 }
@@ -72,14 +73,24 @@ export interface PlacesFor {
 export class NoLongerAgreed extends Error {}
 
 /**
- * The connected tools for a card, as long as `isAgreed`. That is asked again before each search and each opened entry. One of the
- * tools that fails takes only itself out.
+ * The connected tools for a card, as long as `isAgreed`. That is asked again before and after each search and each opened entry. One of
+ * the tools that fails takes only itself out.
  */
 export function agreedPlaces(all: readonly PlacesFor[], isAgreed: () => boolean): (card: InboxCard) => LookPlace[] {
-  const agreed = <T>(read: () => Promise<T>): Promise<T> => (isAgreed() ? read() : Promise.reject(new NoLongerAgreed('The connected tools are not searched any more.')));
+  const agreed = async <T>(read: () => Promise<T>): Promise<T> => {
+    if (isAgreed()) {
+      try {
+        const answer = await read();
+        if (isAgreed()) return answer;
+      } catch (error) {
+        if (isAgreed()) throw error;
+      }
+    }
+    throw new NoLongerAgreed('The connected tools are not searched any more.');
+  };
   return (card) => (!isAgreed() ? [] : all.flatMap((placesFor) => {
     try {
-      return placesFor(card);
+      return placesFor(card, isAgreed);
     } catch (error) {
       console.warn('[look] A connected tool could not be asked for its places:', error instanceof Error ? error.message : error);
       return [];

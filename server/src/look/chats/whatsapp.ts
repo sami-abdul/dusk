@@ -2,13 +2,15 @@ import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp'
 import type { WhatsAppMessageKey, WhatsAppRead } from '../../adapters/whatsapp-mac.js';
 import type { WhatsAppIntake } from '../../whatsapp/intake.js';
 import { PlaceUnread, type PlacesFor } from '../places.js';
-import { LINES_AROUND, LINES_BEFORE, talkPlace, type Line } from './talk.js';
+import { LINES_AROUND, LINES_BEFORE, talkPlace, type Line, type Read } from './talk.js';
 import type { WhoseIs } from './whose.js';
 
 /** WhatsApp holds its file for a moment, or macOS waits for the person's answer. */
 const SOON_MS = 60_000;
 /** Of a chat whose name holds a word so many of its newest messages count too. */
 const PER_CHAT = 20;
+/** Some more than are shown, since the last ones can share their second with one that is not read. */
+const LINES_BEHIND = LINES_AROUND + 5;
 const VOICE_NOTE = WHATSAPP_MEDIA_LABELS[3];
 
 function valueOf<T>(read: WhatsAppRead<T>): T {
@@ -22,20 +24,26 @@ const ofKey = (key: string): WhatsAppMessageKey => ({ place: key.slice(0, key.in
 
 /** The chats of WhatsApp on this Mac that the person chose. */
 export function whatsappPlaces(intake: Pick<WhatsAppIntake, 'isChosen' | 'find' | 'around'>, whoseIs: WhoseIs): PlacesFor {
-  const places: PlacesFor = (card) => {
+  const places: PlacesFor = (card, isAgreed = () => true) => {
     const whose = whoseIs(card);
     if (!whose || !intake.isChosen()) return [];
-    const mayRead = ({ name, alias }: WhatsAppChat) => whose.mayAppear(name, alias);
+    const mayRead = ({ name, alias }: WhatsAppChat) => isAgreed() && whose.mayAppear([name, alias]);
     return [talkPlace({ id: 'whatsapp', name: 'WhatsApp', holds: 'chats with people and groups, each message is an entry' }, {
       async find(words, signal) {
         const found = valueOf(await intake.find(words, mayRead, PER_CHAT, signal));
         return { found: found.map(({ sentAt, held, ...key }) => ({ key: keyOf(key), at: sentAt, held })), more: false };
       },
       async read(keys, signal) {
-        const read = valueOf(await intake.around(keys.map(ofKey), mayRead, LINES_BEFORE, LINES_AROUND, signal));
-        return new Map(read.map(({ key, chat, messages, at, places }) => [keyOf(key), {
-          at, talk: {
+        const read = valueOf(await intake.around(keys.map(ofKey), mayRead, LINES_BEFORE, LINES_BEHIND, signal));
+        const timeOf = (sentAt: string | null | undefined, unknown: number) => Date.parse(sentAt ?? '') || unknown;
+        return new Map(read.map(({ key, chat, messages, at, places }): [string, Read] => [keyOf(key), {
+          at, mayShow: () => intake.isChosen(chat.id) && mayRead(chat), talk: {
             title: chat.kind === 'group' ? `${chat.name} (group)` : chat.name, url: null,
+            gaps: [
+              ...(at >= LINES_BEFORE ? [{ after: -Infinity, upTo: timeOf(messages[0].sentAt, Infinity) }] : []),
+              // One of the same second as the last one can be missing too.
+              ...(messages.length > at + LINES_BEHIND ? [{ after: timeOf(messages.at(-1)!.sentAt, -Infinity) - 1, upTo: Infinity }] : []),
+            ],
             lines: messages.map(({ fromMe, sender, text, sentAt }, index): Line => ({
               id: keyOf({ place: places[index], chatId: chat.id }), by: fromMe ? 'person' : 'other', who: fromMe ? null : sender, at: sentAt, text, ...(text === VOICE_NOTE && { incomplete: 'a voice note' }),
             })),

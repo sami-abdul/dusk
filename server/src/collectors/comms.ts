@@ -5,7 +5,8 @@ import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { answeredByOwnReaction, lastOwnReactionIndex, type FirstLookResult } from '../comms/first-look.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
-import { classifyWorkspace } from '../config.js';
+import { fallbackWorkspaceId, workspaceNamedBy } from '../config.js';
+import { namesOfOthers, type Person } from '../look/chats/whose.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
 import { isoTime, momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
@@ -1767,6 +1768,8 @@ export interface ParsedMessageBlock {
   messages: (CommsMessage & WrittenAt)[];
   /** Email only: first `To:` recipient, used to tie an operator reply to the contact's thread. */
   recipient?: string;
+  /** Mails only: everybody that they are from or went to. */
+  people?: (string | RecipientBox)[];
   /** The newest message's own words, without a generated summary, for acknowledgment checks. */
   attentionText?: string;
   /** Set when the untruncated newest message carries bulk-mail or do-not-reply markers. */
@@ -2099,6 +2102,7 @@ function parseMissiveBody(
           from_field?: { name?: string; address?: string };
           to_fields?: { name?: string; address?: string }[];
           cc_fields?: { name?: string; address?: string }[];
+          bcc_fields?: { name?: string; address?: string }[];
         }[];
         messages?: {
           id?: string;
@@ -2108,6 +2112,7 @@ function parseMissiveBody(
           from_field?: { name?: string; address?: string };
           to_fields?: { name?: string; address?: string }[];
           cc_fields?: { name?: string; address?: string }[];
+          bcc_fields?: { name?: string; address?: string }[];
         }[];
       };
 
@@ -2223,6 +2228,7 @@ function parseMissiveBody(
           // Only an external email can be bulk mail. Inspect both preview and full stripped body.
           bodyLooksAutomated: last.external && last.automatedEvidence,
           lastSenderAddress: last.address,
+          people: messageList.flatMap((m) => [m.from_field, m.to_fields, m.cc_fields, m.bcc_fields].flat().filter((box) => box !== undefined && box !== null)),
         };
       }
     } catch {
@@ -2429,6 +2435,7 @@ function parseEmailBody(
     isOperatorLast: isOp,
     subjectOverride: subject || undefined,
     recipient: recipient || undefined,
+    people: [resolvedSender, ...toList, ...ccList, ...splitRecipientHeader(headerValue(topSection, /^(?:-[ \t]*)?(?:\*\*)?Bcc(?:\*\*)?:[ \t]*(.*)$/im) ?? '')],
     attentionText,
     bodyLooksAutomated: isAutomatedEmailBody(attentionText, resolvedSender),
     messages: [
@@ -3006,8 +3013,25 @@ export function openQuestions(
   return [...open].map(([index, asks]) => ({ message: { ...said[index], text: shown(said[index].text) }, asks: asks.map(shown) }));
 }
 
-/** One note as a conversation: the names that say whose it is, those of the file and the account first, and its messages. Notes with the same `key` are parts of one. */
-export interface NoteTalk { file: string; key: string; channel: VaultCommsChannel; title: string; names: string[]; isSent: boolean; messages: CommsMessage[] }
+/**
+ * By what a note is filed: its file and the account first, and then these together with the contact, the title and for a mail the
+ * other side and the subject. The first of the two that names a workspace decides.
+ */
+function filedBy(file: string, { account, source, contact, title }: ParsedFrontmatter, channel: string, parsed: ParsedMessageBlock, isOperatorLast: boolean): { hints: [string, string]; counterparty: string | null } {
+  const hint = `${file} ${account} ${source}`;
+  // An email row is one thread with one person, so it is named after that person, not the inbox.
+  const otherSide = channel === 'Email' ? (isOperatorLast ? parsed.recipient ?? '' : parsed.lastSender) : '';
+  const counterparty = otherSide && otherSide !== 'Email' ? otherSide : null;
+  return { hints: [hint, `${hint} ${contact} ${title}${counterparty ? ` ${counterparty} ${parsed.subjectOverride ?? ''}` : ''}`], counterparty };
+}
+
+/** One note as a conversation: what it is filed by, all names in it, those of the person's colleagues apart, and its messages. Notes with the same `key` are parts of one. */
+export interface NoteTalk { file: string; key: string; channel: VaultCommsChannel; title: string; hints: string[]; names: string[]; colleagues: string[]; isSent: boolean; messages: CommsMessage[] }
+
+const personIn = (one: string | RecipientBox): Person => {
+  if (typeof one !== 'string') return { address: one.address ?? null, names: [one.name ?? ''].filter(Boolean) };
+  return { address: /[^\s<>"',;]+@[^\s<>"',;]+/.exec(one)?.[0] ?? null, names: [one.replace(/<[^>]*>/g, '').trim()].filter(Boolean) };
+};
 
 /** Whether a file of this name is a conversation that Dusk may show. */
 export const isNoteFile = (filename: string): boolean => !shouldSkipFilename(filename);
@@ -3019,10 +3043,14 @@ export function talkInNote(filename: string, content: string, config: Pick<Runti
   const ownAddresses = [...(config.operatorEmail ? [config.operatorEmail] : []), ...(config.me?.addresses ?? [])];
   const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail, ownAddresses, namesOf(config));
   if (!parsed) return null;
+  const messages = markOwnMessages(parsed.messages, config, fm.channel);
+  // As in Comms, the key and the client of a mail that the person sent go by whom it went to.
+  if (fm.channel === 'Email') parsed.isOperatorLast = messages.at(-1)!.isOperator;
+  const people = namesOfOthers((parsed.people ?? []).map(personIn), ownAddresses);
   return {
     file: filename, key: conversationKeyForVaultFile(filename, fm.channel, parsed, fm.account), channel: fm.channel, title: parsed.subjectOverride || fm.title, isSent: /-(?:sent|outbox)\b/i.test(filename),
-    names: [`${filename} ${fm.account} ${fm.source}`, fm.contact, fm.title, parsed.subjectOverride ?? ''].filter(Boolean),
-    messages: markOwnMessages(parsed.messages, config, fm.channel),
+    hints: filedBy(filename, fm, fm.channel, parsed, parsed.isOperatorLast).hints,
+    names: [`${filename} ${fm.account} ${fm.source}`, fm.contact, fm.title, parsed.subjectOverride ?? '', ...people.names].filter(Boolean), colleagues: people.colleagues, messages,
   };
 }
 
@@ -3252,34 +3280,11 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
 
       const id = `comm_${crypto.createHash('sha1').update(conversationKey).digest('hex').slice(0, 14)}`;
 
-      // An email row is one thread with one person, so it is named after that person, not the
-      // inbox. Classify workspace strictly from file name + account/source first so an external
-      // sender's subject line can never redirect an email into an unrelated isolated workspace.
-      let contact = fm.contact;
-      const trustedWorkspaceHint = `${entry.f} ${fm.account} ${fm.source}`;
-      let fallbackWorkspaceHint = `${trustedWorkspaceHint} ${fm.contact} ${fm.title}`;
-      if (channel === 'Email') {
-        const counterparty = isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
-        if (counterparty && counterparty !== 'Email') {
-          contact = senderDisplayName(counterparty) || fm.contact;
-          fallbackWorkspaceHint += ` ${counterparty} ${parsed.subjectOverride ?? ''}`;
-        }
-      }
-      const matchWorkspaceExplicit = (hint: string): string | null => {
-        for (const ws of config.workspaces) {
-          for (const pat of ws.commsFilePatterns) {
-            try {
-              if (new RegExp(pat, 'i').test(hint)) return ws.id;
-            } catch {
-              if (hint.toLowerCase().includes(pat.toLowerCase())) return ws.id;
-            }
-          }
-        }
-        return null;
-      };
-      const workspace =
-        matchWorkspaceExplicit(trustedWorkspaceHint) ??
-        classifyWorkspace(config, fallbackWorkspaceHint, 'comms');
+      // File name and account come first, so an external sender's subject line can never redirect
+      // an email into an unrelated isolated workspace.
+      const { hints, counterparty } = filedBy(entry.f, fm, channel, parsed, isOperatorLast);
+      const contact = (counterparty && senderDisplayName(counterparty)) || fm.contact;
+      const workspace = workspaceNamedBy(config, hints) ?? fallbackWorkspaceId(config);
 
       const attention = classifyConversation({
         channel,

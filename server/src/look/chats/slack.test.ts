@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { agreedPlaces, NoLongerAgreed, PlaceUnread } from '../places.js';
 import { cleanOf } from '../words.js';
 import { accountOf, CARD, cardOf, never, openFirst, placeOf, whose } from '../../__tests__/fixtures/chats.js';
 import { slackPlaces } from './slack.js';
@@ -246,6 +247,96 @@ describe('Slack in a look', () => {
     expect(await by({ names: { U9: 'Robin Vale' } })).toEqual([['other', 'Robin Vale'], ['other', 'Robin Vale']]);
     expect(await by({ own: ['Robin'] })).toEqual([['other', 'Robin Vale'], ['other', 'Robin Vale']]);
     expect(await by({ own: [], me: 'U1' })).toEqual([['other', 'Robin Vale'], ['person', null]]);
+  });
+
+  /** The same Slack, with something done to each answer. */
+  const changed = (account: ReturnType<typeof slack>, change: (path: string, body: Record<string, unknown> & { messages: Record<string, unknown>[] }) => unknown) => {
+    const { ask } = account;
+    account.ask = async (path, signal) => {
+      const answer = await ask(path, signal);
+      const body = change(path, answer.body as never);
+      return body ? { status: 200, body } : answer;
+    };
+    return account;
+  };
+  const PASSWORD = "What's the password for the shop?";
+
+  it('counts a thread that Slack refuses as not read, and does not ask for it again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const late = { ts: tsOf(20), thread_ts: tsOf(0), user: 'U2', text: 'harbour-7-lamp for production', subtype: 'thread_broadcast' };
+    const said: Said[] = [{ user: 'U2', text: 'Shop launch', replies: [{ user: 'U1', text: PASSWORD }] }, ...chatter(3), { user: 'U3', text: 'Production is up.' }, ...chatter(30)];
+    const account = changed(slack([{ id: 'C1', name: 'shop', said }]), (path, { messages }) => {
+      if (path.startsWith('conversations.replies')) return { ok: false, error: 'missing_scope' };
+      if (path.startsWith('conversations.history')) {
+        messages.unshift(late);
+        messages.find(({ ts }) => ts === tsOf(0))!.latest_reply = tsOf(20);
+      }
+      return undefined;
+    });
+    const place = placeOf(placesOf(account));
+    expect(await place.search('production harbour lamp', never)).toMatchObject({ hits: [], incomplete: 'the older messages' });
+    vi.advanceTimersByTime(31 * 60_000);
+    // What was written long after the last answer in it goes out.
+    expect((await place.search('production lunch', never)).hits).not.toEqual([]);
+    expect(account.asked.filter((path) => path.startsWith('conversations.replies'))).toHaveLength(1);
+  });
+
+  it('keeps back a message whose question is on an older page, also when a thread brought many newer ones', async () => {
+    const replies = Array.from({ length: 12 }, () => ({ user: 'U3', text: 'Noted.' }));
+    const said: Said[] = [{ user: 'U1', text: PASSWORD }, { user: 'U3', text: 'Notes', replies }, { user: 'U2', text: 'harbour-7-lamp for production' }];
+    const account = slack([{ id: 'C1', name: 'shop', said }], { page: 2 });
+    let pages = 0;
+    const { ask } = account;
+    account.ask = async (path, signal) => (path.startsWith('conversations.history') && ++pages === 2 ? { status: 429, body: {}, retryAfterMs: 60_000 } : ask(path, signal));
+    expect(await placeOf(slackPlaces(() => account, whose, { usual: 0, narrow: 0 })).search('production notes', never)).toMatchObject({ hits: [], againMs: 60_000 });
+  });
+
+  it('takes a message that was changed since as it is now, and shows none that was deleted', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const channel: Channel = { id: 'C1', name: 'shop', said: [{ user: 'U1', text: 'Where is it?' }, { user: 'U2', text: 'harbour-7-lamp for production' }, { user: 'U3', text: 'Production notes' }] };
+    const place = placeOf(placesOf(slack([channel])));
+    expect((await place.search('production', never)).hits).toHaveLength(2);
+    channel.said[0].text = PASSWORD;
+    vi.advanceTimersByTime(31 * 60_000);
+    expect((await place.search('production', never)).hits).toEqual([]);
+    Object.assign(channel, { said: [{ user: 'U1', text: 'Where is it?' }, { user: 'U2', text: 'This was deleted.', subtype: 'tombstone' }, channel.said[2]] });
+    vi.advanceTimersByTime(31 * 60_000);
+    expect((await place.search('production', never)).hits).toMatchObject([{ around: 'Production notes' }]);
+  });
+
+  it('goes by the name that a channel has now, and by each client in it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const channel: Channel = { id: 'C1', name: 'contoso-shop', said: [{ user: 'U2', text: 'Production is up.' }] };
+    const places = placesOf(slack([channel]));
+    const titles = async (card = CARD) => (await placeOf(places, card).search('production', never)).hits.map(({ title }) => title);
+    expect([await titles(), await titles(cardOf('contoso'))]).toEqual([[], ['#contoso-shop']]);
+    channel.name = 'northwind-shop';
+    vi.advanceTimersByTime(31 * 60_000);
+    expect([await titles(), await titles(cardOf('contoso'))]).toEqual([['#northwind-shop'], []]);
+    channel.name = 'northwind-contoso';
+    vi.advanceTimersByTime(31 * 60_000);
+    expect([await titles(), await titles(cardOf('contoso'))]).toEqual([[], []]);
+  });
+
+  it('asks Slack nothing more once the person no longer agrees, and forgets what it read', async () => {
+    const account = slack([{ id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Production is up.' }] }]);
+    let isAgreed = true;
+    const card = () => agreedPlaces([places], () => isAgreed)(CARD)[0];
+    const places = placesOf(changed(account, (path) => { if (path.startsWith('conversations.list')) isAgreed = false; }));
+    const place = card();
+    await expect(place.search('production', never)).rejects.toBeInstanceOf(NoLongerAgreed);
+    expect(account.asked).toHaveLength(2);
+    isAgreed = true;
+    changed(account, () => { isAgreed = true; });
+    expect((await card().search('production', never)).hits).toHaveLength(1);
+    expect(account.asked.slice(0, 3)).toEqual(['auth.test', account.asked[1], 'auth.test']);
+  });
+
+  it('takes an answer without its list for none', async () => {
+    for (const what of ['users.list', 'conversations.list', 'conversations.history', 'conversations.replies']) {
+      const account = changed(slack([{ id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Production is up.', replies: [{ user: 'U1', text: 'Fine.' }] }] }]), (path) => (path.startsWith(what) ? { ok: true } : undefined));
+      await expect(placeOf(placesOf(account)).search('production', never)).rejects.toBeInstanceOf(PlaceUnread);
+    }
   });
 
   it('reads and shows no channel of another client', async () => {

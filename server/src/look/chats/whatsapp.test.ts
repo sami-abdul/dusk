@@ -82,6 +82,40 @@ describe('WhatsApp in a look', () => {
     expect(whatsappPlaces(intake, whose).isConnected!()).toBe(false);
   });
 
+  it('shows nothing of a chat that the person takes out while it is read', async () => {
+    write([[1, 1, TEXT]]);
+    choose(KIM);
+    const read = intake.around.bind(intake);
+    intake.around = async (...given) => {
+      const answer = await read(...given);
+      choose(LEE);
+      return answer;
+    };
+    expect((await place().search('production', never)).hits).toEqual([]);
+    choose(KIM);
+    expect(await place().open(`1:${KIM}`, never)).toEqual([]);
+  });
+
+  it('keeps back an answer of the same second as the question', async () => {
+    const file = write([[1, 1, 'harbour-7-lamp for production'], [1, 0, "What's the password for the shop?"], ...small(1, 30)]);
+    const db = new DatabaseSync(file);
+    db.exec('UPDATE ZWAMESSAGE SET ZMESSAGEDATE = 780000000 WHERE Z_PK < 3');
+    db.close();
+    choose(KIM);
+    expect((await place().search('production', never)).hits).toEqual([]);
+  });
+
+  it.each([['before', 1], ['behind', 33]])('keeps back messages whose second goes on %s what was read around them', async (_, asked) => {
+    const file = write([[1, 1, 'Production is up.'], ...small(1, 32), [1, 1, 'Production is down.']]);
+    const db = new DatabaseSync(file);
+    db.exec(`UPDATE ZWAMESSAGE SET ZMESSAGEDATE = 780000600 WHERE Z_PK BETWEEN 2 AND 33; UPDATE ZWAMESSAGE SET ZMESSAGEDATE = 780000000 WHERE Z_PK = 1;
+      UPDATE ZWAMESSAGE SET ZTEXT = 'What''s the password for the shop?' WHERE Z_PK = ${asked === 1 ? 2 : asked}; UPDATE ZWAMESSAGE SET ZMESSAGEDATE = 780009000 WHERE Z_PK = 34;`);
+    db.close();
+    choose(KIM);
+    const opened = await place().open(`${asked === 1 ? 34 : 1}:${KIM}`, never);
+    expect(opened.map(({ text }) => text)).toEqual([asked === 1 ? 'Production is down.' : 'Production is up.']);
+  });
+
   it('shows a chat of another client on no card but theirs, and nothing on a card of a hidden group', async () => {
     write([[3, 0, 'What runs in production?', 0, 1]]);
     choose(CONTOSO);

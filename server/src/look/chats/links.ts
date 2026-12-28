@@ -9,12 +9,15 @@ const isKey = (word: string): boolean => /^[\w.~=-]{8,}$/.test(word) && ((/\d/.t
 /** Whether whoever opens this address is signed in by it, or can set a password with it. A shared document is no such address. */
 export function signsIn(link: string): boolean {
   if (!URL.canParse(link)) return false;
-  const { pathname, searchParams, hash, username, password } = new URL(link);
+  const { origin, pathname, searchParams, hash, username, password } = new URL(link);
   if (username || password) return true;
   const parts = pathname.split('/').filter(Boolean);
   const names = parts.some((part) => SIGNS_IN.test(part));
-  const given = [...searchParams, ...new URLSearchParams(hash.replace(/^#\/?/, ''))];
-  return given.some(([name, value]) => value.length > 3 && (GIVES_A_KEY.test(name) || ((names || CAN_BE_A_KEY.test(name)) && isKey(value)))) || (names && parts.some((part) => !SIGNS_IN.test(part) && isKey(part)));
+  const given = [...searchParams, ...new URLSearchParams(hash.replace(/^#[!/]*/, ''))];
+  if (given.some(([name, value]) => value.length > 3 && (GIVES_A_KEY.test(name) || ((names || CAN_BE_A_KEY.test(name)) && isKey(value)))) || (names && parts.some((part) => !SIGNS_IN.test(part) && isKey(part)))) return true;
+  // Many apps keep their pages behind the "#", and some only the key. The name of a heading there has a "-".
+  const behind = hash.replace(/^#!?\/*/, '');
+  return Boolean(behind) && (signsIn(`${origin}/${behind.replaceAll('#', '%23')}`) || (names && !behind.includes('-') && isKey(behind)));
 }
 
 /** Without the addresses that sign somebody in. Any other link stays, since it can be the one that is looked for. */

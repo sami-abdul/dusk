@@ -37,14 +37,30 @@ export const formsOf = (word: string): string[] => {
   return [...new Set([word, ascii(word[0].toUpperCase() + word.slice(1)), ascii(word.toUpperCase())])];
 };
 
+export const HIDDEN = '[redacted]';
 /** "Your code is 482 913", "verification code: 482913", "482913 is your login code". "2026-12-30" is a day and no code. */
 const CODE = String.raw`(?!20\d\d-\d\d-\d\d(?!\d))(?:[A-Z]{1,3}-)?\d(?:[\s-]?\d){3,7}`;
 const CODE_NAME = '(?:(?:einmal|sicherheits|bestätigungs|zugangs|freigabe)-?)?codes?';
 const CODE_AFTER = new RegExp(String.raw`(\b(?:${CODE_NAME}|passcode|pin|otp|2fa|tan)\b[^\n\d]{0,40}?)(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'gi');
 const CODE_BEFORE = new RegExp(String.raw`(?<![\d.,-])${CODE}(?![\d.,]?\d)(?=[^\n\d]{0,30}\b(?:${CODE_NAME}|passcode|pin|otp|tan)\b)`, 'gi');
+const ANY_CODE = new RegExp(String.raw`(?<![\d.,])${CODE}(?![\d.,]?\d)`, 'g');
+const ONLY_CODE = new RegExp(String.raw`^[^\p{L}\p{N}]*${CODE}[^\p{L}\p{N}]*$`, 'u');
+const NAMES_A_CODE = new RegExp(String.raw`\b(?:${CODE_NAME}|passcode|pin|otp|2fa|tan)\b`, 'i');
+/**
+ * A message without the codes that stand on another line than the words that name them. Under a subject that names one, that is each
+ * number that can be a code. Else it is a line with nothing but such a number, up to three lines from the name.
+ */
+export function withoutCodes(text: string, subject: string | null = null): string {
+  if (subject && NAMES_A_CODE.test(subject)) return text.replace(ANY_CODE, HIDDEN);
+  const lines = text.split('\n');
+  const filled = lines.flatMap((line, at) => (line.trim() ? [at] : []));
+  return lines.map((line, at) => {
+    const place = filled.indexOf(at);
+    return ONLY_CODE.test(line) && filled.slice(Math.max(0, place - 3), place + 4).some((near) => NAMES_A_CODE.test(lines[near])) ? HIDDEN : line;
+  }).join('\n');
+}
 /** Whether a line speaks of a password, so that one can stand in it or below it. */
 export const NAMES_A_SECRET = /passwor[dt]|passphrase|passcode|kennwort|\b(?:pin|otp|token|secret)\b/i;
-export const HIDDEN = '[redacted]';
 /** What stands behind such a name in an address opens something for whoever has it. */
 const KEY_IN_LINK = /([?&#](?:[\w-]{0,40}(?:token|key|secret|password|signature)|code|ticket|otp|pin|auth|sig)=)[^&#)\]>"']+/gi;
 

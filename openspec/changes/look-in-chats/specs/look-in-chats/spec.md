@@ -16,7 +16,7 @@ With the agreement for connected tools, a look SHALL search the messages of What
 - **THEN** a look stays in the thread, and the card names none of them
 
 ### Requirement: Only What The Person Chose And Whose It Is
-A look SHALL search only WhatsApp chats that the person chose, only Slack channels that Dusk is in, and only notes that Dusk shows as conversations. What Dusk would file under another client than the card's, or under a hidden group, SHALL never appear, neither as a hit nor opened. What names no client SHALL count as nobody's and may appear. An account that the person gave to certain groups SHALL be searched only for cards of these groups. The choice SHALL be read anew for every search and every opened entry.
+A look SHALL search only WhatsApp chats that the person chose, only Slack channels that Dusk is in, and only notes that Dusk shows as conversations. What Dusk would file under another client than the card's, or under a hidden group, SHALL never appear, neither as a hit nor opened. Every name in a conversation SHALL count: everybody in it but the person, its titles and subjects, and the name that a channel has now. Each of them that names a client SHALL name the card's, else the conversation stays away. A colleague is somebody with an address at a domain where the person has one too, other than at a service that is open to all. Colleagues SHALL count only where no other name in the conversation names a client. A note SHALL NOT appear under another client than the one that Comms files it under. What names no client SHALL count as nobody's and may appear. An account that the person gave to certain groups SHALL be searched only for cards of these groups. The account, the choice and the names SHALL be read anew for every search and every opened entry, and once more right before something is given back.
 
 #### Scenario: A chat that was not chosen
 - **WHEN** WhatsApp holds the words only in a chat that the person did not choose
@@ -27,8 +27,20 @@ A look SHALL search only WhatsApp chats that the person chose, only Slack channe
 - **THEN** that chat does not appear, also when it is asked for by its key
 
 #### Scenario: A chat taken out meanwhile
-- **WHEN** the person takes a chat out of their choice while a look goes on
+- **WHEN** the person takes a chat out of their choice while a look goes on, also while that chat is being read
 - **THEN** the look finds nothing in it any more
+
+#### Scenario: A colleague in a mail with a client
+- **WHEN** Kim of Northwind and somebody from the person's own firm are in a mail, and that firm is a group of its own
+- **THEN** the mail appears on Northwind's cards alone
+
+#### Scenario: Two clients in one mail
+- **WHEN** people of Northwind and of Contoso are in a mail, and the person has an address at neither
+- **THEN** the mail appears on the cards of neither
+
+#### Scenario: The person takes the agreement back
+- **WHEN** the person takes back their agreement while Slack is being read back
+- **THEN** no further question goes to Slack, and what was read of it is forgotten
 
 ### Requirement: Who Wrote It
 The person's own messages SHALL count as theirs, and everybody else's as somebody else's with the name that Dusk shows. A mail SHALL count as the person's only when their mailbox says that they sent it, whatever its sender line says. A quoted or forwarded mail SHALL belong to whoever wrote it first, SHALL NOT count as the words of the one who sent it on, and SHALL never count as the person's.
@@ -42,7 +54,7 @@ The person's own messages SHALL count as theirs, and everybody else's as somebod
 - **THEN** its text is not offered as the person's
 
 ### Requirement: Codes And Passwords Of Chats Stay Out
-A one-time code, a password and a link that signs somebody in SHALL go to no plan, in a hit as well as in an opened entry. A message that comes after somebody else's question for a password, a key, a code or a sign-in SHALL stay out whoever wrote it, also when it does not name what it is. A place SHALL look at what stood before a message before it shows any words of it.
+A one-time code, a password and a link that signs somebody in SHALL go to no plan, in a hit as well as in an opened entry. A message that comes after somebody else's question for a password, a key, a code or a sign-in SHALL stay out whoever wrote it, also when it does not name what it is. What stood before a message SHALL be known whole, or the message stays out: the ten before it in time, those before it in its own thread, and each one of the same moment. A part that a service did not give, or refused, SHALL count as not known. A mail SHALL be judged by its subject and its text together. A question for a password in a subject SHALL count for each mail below it. An answer of a service that is not in its usual form SHALL count as a failed read, and never as nothing there.
 
 #### Scenario: A code from a bank
 - **WHEN** a message says "482 913 is your code for Northwind Bank"
@@ -51,6 +63,14 @@ A one-time code, a password and a link that signs somebody in SHALL go to no pla
 #### Scenario: A password without a name
 - **WHEN** Lee asked "what's the password for the shop?" and Kim answered "harbour-7-lamp"
 - **THEN** neither a hit nor an opened entry has the answer
+
+#### Scenario: A thread that Slack refuses
+- **WHEN** Slack does not let Dusk read a thread, and an answer from it was also sent to the channel
+- **THEN** that answer stays out, and Dusk does not ask for the thread again
+
+#### Scenario: A code named in the subject
+- **WHEN** a mail has the subject "Your one-time code" and the number stands in its text
+- **THEN** no question to a plan holds the number
 
 ### Requirement: A Slow Service Holds Nothing Up
 Where a service cannot search by words, Dusk SHALL read it back in parts, the likeliest first, and SHALL keep what it has read for later searches. It SHALL leave the greater part of what the service allows to the sync of the Inbox. While a place is still reading, the look SHALL use what it already has, SHALL say on the card that it goes on, and SHALL NOT end with "not there". When a service asks to wait, the look SHALL wait that long and go on where it stopped. A place that cannot be read SHALL end nothing but its own part of the look.

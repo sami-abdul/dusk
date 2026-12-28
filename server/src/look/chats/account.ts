@@ -1,6 +1,6 @@
 import type { LinkedAccountsProvider } from '../../linked-accounts/index.js';
 import { rec } from '../../linked-accounts/ask.js';
-import { PlaceUnread } from '../places.js';
+import { NoLongerAgreed, PlaceUnread } from '../places.js';
 
 /** A service that says no more than "too often" is left alone so long. */
 const WAIT_MS = 60_000;
@@ -11,11 +11,19 @@ class AsksToWait extends PlaceUnread {}
 
 export type Account = NonNullable<ReturnType<LinkedAccountsProvider['reading']>>;
 
+/** The list that a service answers with. Without one the answer is cut off or another one than it should be, and never "nothing there". */
+export function listIn(name: string, body: unknown, field: string): Record<string, unknown>[] {
+  const all = rec(body)[field];
+  if (!Array.isArray(all) || !all.every((one) => one !== null && typeof one === 'object')) throw new PlaceUnread(`${name} could not be read.`);
+  return all.map(rec);
+}
+
 /** Asks a connected account for one thing. Anything but a good answer is a `PlaceUnread`, and undefined is one that is not there. */
 export type AskAccount = (path: string, signal: AbortSignal, headers?: Record<string, string>) => Promise<unknown>;
 
-export function askAccount(name: string, account: () => Account | null): AskAccount {
+function askAccount(name: string, account: () => Account | null): AskAccount {
   return async (path, signal, headers) => {
+    signal.throwIfAborted();
     const now = account();
     if (!now) throw new PlaceUnread(`${name} is not connected any more.`, NOT_READ);
     let answer;
@@ -75,6 +83,24 @@ export class ReadBack {
   }
 }
 
+/** Lets only so many of these run at the same time, whoever asks for them. */
+export function atMost(count: number): <T>(run: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async (run) => {
+    if (running < count) running += 1;
+    else await new Promise<void>((resolve) => { waiting.push(resolve); });
+    try {
+      return await run();
+    } finally {
+      // Its turn goes to the next one that waits.
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+}
+
 /** The same for each of these, a few at a time. */
 export async function each<T, R>(all: readonly T[], read: (one: T) => Promise<R>, atOnce = 3): Promise<R[]> {
   const done: R[] = [];
@@ -88,24 +114,38 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
   signal.addEventListener('abort', stop, { once: true });
 });
 
-/** An account together with what was read of it. That is kept for as long as looks need it and the account stays the same. */
+/** An account together with what was read of it. That is kept for as long as looks need it, the person agrees and the account stays the same. */
 export function keptFor<T>(name: string, account: () => Account | null, make: () => T, keptMs = 60 * 60_000) {
-  let kept: { generation: number; value: T } | null = null;
+  let kept: { generation: number; value: T; usedAt: number } | null = null;
   let timer: NodeJS.Timeout | undefined;
+  let isAgreed = () => true;
   const now = (): Account | null => {
     const one = account();
     if (!one) kept = null;
     return one;
   };
+  const forget = () => {
+    if (now() && isAgreed() && Date.now() - (kept?.usedAt ?? 0) < keptMs) return;
+    kept = null;
+    clearInterval(timer);
+    timer = undefined;
+  };
   return {
     now,
+    /** Each question to the service goes out only while the person agrees, and once they do not, what was read is forgotten. */
+    ask: askAccount(name, () => {
+      if (isAgreed()) return now();
+      kept = null;
+      throw new NoLongerAgreed('The connected tools are not searched any more.');
+    }),
+    askOnlyWhile(agreed: () => boolean) { isAgreed = agreed; },
     of(): { now: Account; kept: T } {
       const one = now();
       if (!one) throw new PlaceUnread(`${name} is not connected any more.`, NOT_READ);
-      if (kept?.generation !== one.generation) kept = { generation: one.generation, value: make() };
-      clearTimeout(timer);
-      timer = setTimeout(() => { kept = null; }, keptMs);
-      timer.unref();
+      if (kept?.generation !== one.generation) kept = { generation: one.generation, value: make(), usedAt: 0 };
+      kept.usedAt = Date.now();
+      // Also while no look runs.
+      timer ??= setInterval(forget, 60_000).unref();
       return { now: one, kept: kept.value };
     },
   };

@@ -72,7 +72,8 @@ export function textOfHtml(html: string): string {
   }).join('\n');
 }
 
-export interface Mail { id: string; by: Writer; who: string | null; at: string | null; own: string; quotes: Quote[]; incomplete?: string }
+/** `isKept`: it lies in the trash, so it only counts for what stands behind it. */
+export interface Mail { id: string; by: Writer; who: string | null; at: string | null; own: string; quotes: Quote[]; subject?: string | null; incomplete?: string; isKept?: boolean }
 
 const plain = (text: string) => text.replace(/[\s>*]+/g, ' ').trim().toLowerCase();
 
@@ -81,22 +82,23 @@ const plain = (text: string) => text.replace(/[\s>*]+/g, ' ').trim().toLowerCase
  * the person's, since whoever sends a mail can write any quote.
  */
 export function talkOfMails(mails: readonly Mail[], title: string | null, url: string | null): { talk: Talk; at: Map<string, number> } {
-  const known = mails.map(({ own }) => plain(own));
+  const known = mails.flatMap(({ own, isKept }) => (isKept ? [] : [plain(own)]));
   const lines: Line[] = [];
   const at = new Map<string, number>();
-  for (const { id, by, who, at: when, own, quotes, incomplete } of mails) {
+  for (const { id, by, who, at: when, own, quotes, incomplete, isKept, subject = title } of mails) {
     // What a mail quotes stands at its end, and that is where it was cut.
     const cut = incomplete ? { incomplete } : {};
+    const both = { subject, within: when, ...(isKept && { isKept }) };
     const before = lines.length;
     quotes.toReversed().forEach((quote, index) => {
       const words = plain(quote.text);
       if (!words || known.some((text) => text.includes(words.slice(0, 200)))) return;
-      known.push(words);
-      lines.push({ id: `${id}/quote-${index}`, by: 'other', who: quote.who, at: null, text: quote.text, ...cut });
+      if (!isKept) known.push(words);
+      lines.push({ id: `${id}/quote-${index}`, by: 'other', who: quote.who, at: null, text: quote.text, ...both, ...cut });
     });
     // A mail that only passes another one on stands for what it brings. One that says nothing at all stands for nothing.
     if (own || lines.length > before) at.set(id, own ? lines.length : lines.length - 1);
-    if (own) lines.push({ id, by, who, at: when, text: own, ...(!quotes.length && cut) });
+    if (own) lines.push({ id, by, who, at: when, text: own, ...both, ...(!quotes.length && incomplete && { ...cut, isCut: true }) });
   }
   return { talk: { title: title?.trim() || null, url, lines }, at };
 }
