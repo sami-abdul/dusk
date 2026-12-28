@@ -24,7 +24,7 @@ import type { InboxCard, RuntimeConfig, T3Project } from '../types.js';
 import { answerApproval, answerQuestion, requestVersionOf, versionOf, type AnswerWay } from './answer-request.js';
 import { answerSignIn } from './answer-sign-in.js';
 import { isSameTriedApproval, type KeptApproval } from './approvals.js';
-import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
+import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, replyEligible, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
 import { EnvironmentAskStore, markOf, oldAsksUntil, type MessageMark } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
@@ -1354,6 +1354,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   }, { prefix: '/api/environments' });
 
   // Keep the existing receipt, stale-ask and duplicate protections for upgraded local cards.
+  /** The machine of a thread and its ID there, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
+  const placeOf = (name: string) => {
+    const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+    const adapter = hosts.get(id);
+    if (!adapter?.host.enabled) throw new HostError('This machine is not connected.', 404);
+    return { adapter, thread: threadId.parse(thread) };
+  };
+
   return {
     /** Paired machines' live thread lists, for setup and the search for workstreams. */
     threadLists: () => aggregate.threadLists(),
@@ -1405,11 +1413,22 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
     /** The conversation of a thread, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
-    conversation(name: string): Conversation {
-      const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
-      const adapter = hosts.get(id);
-      if (!adapter?.host.enabled) throw new HostError('This machine is not connected.', 404);
-      return adapter.conversation(threadId.parse(thread));
+    conversation: (name: string): Conversation => {
+      const { adapter, thread } = placeOf(name);
+      return adapter.conversation(thread);
+    },
+    /** What T3 says of that thread by itself, each time as it is now, to look through all of it. */
+    threadReader: (name: string) => {
+      const { adapter, thread } = placeOf(name);
+      const reader = adapter.reader(thread);
+      return {
+        ...reader,
+        /** Fails for a thread that is none for this inbox, by the list that the connection keeps. Of one that is not in it, or is there with a name to leave out, T3 has the last word. */
+        allowed: async () => {
+          const row = aggregate.lookup(adapter.host.id, thread)?.row;
+          if (!row || row.deletedAt || !replyEligible(config, { ...row, handoff: null })) await reader.newest();
+        },
+      };
     },
     /** The look at each machine's route in use, which runs every few seconds. */
     watchRoutes,

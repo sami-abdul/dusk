@@ -41,6 +41,7 @@ const CHOSEN_KEY = 'automation_plan_chosen';
 const PICKS_KEY = 'automation_plan_picks';
 /** The plans allowed to sort work and check finished runs, by profile. Earlier builds rewrite the picks. */
 const DISCOVERY_KEY = 'automation_plan_discovery';
+const LOOKING_KEY = 'automation_plan_looking';
 const SORTING_KEY = 'automation_plan_sorting';
 
 const profileOnDisk = t3ProfileOnDisk;
@@ -228,6 +229,8 @@ interface Picks {
   /** The ID of the plan that may sort the work, by profile. It counts only while it is the plan picked there. */
   sorting: Map<string, string>;
   discovery: Map<string, string>;
+  /** In the same way, the plan that may search the connected tools for what a request leaves out. */
+  looking: Map<string, string>;
   /** The profile of the newest pick, or null when that pick was cleared. */
   newest: string | null;
 }
@@ -299,6 +302,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     byProfile: storedPicks(store),
     sorting: storedConsentMap(store, SORTING_KEY),
     discovery: storedConsentMap(store, DISCOVERY_KEY),
+    looking: storedConsentMap(store, LOOKING_KEY),
     newest: null,
   };
   if (typeof chosen.profile === 'string') {
@@ -313,7 +317,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     }
   }
   // An earlier build changes a pick and knows nothing of its marks, which end with the pick all the same.
-  for (const marks of [picks.sorting, picks.discovery]) for (const [profile, p] of marks) {
+  for (const marks of [picks.sorting, picks.discovery, picks.looking]) for (const [profile, p] of marks) {
     if (picks.byProfile.get(profile)?.provider !== p) marks.delete(profile);
   }
   const state: AutomationSettingsState = {
@@ -422,6 +426,7 @@ export class AutomationService {
 
   private saveAgreements() {
     this.store.setMeta(DISCOVERY_KEY, JSON.stringify(Object.fromEntries(this.picks.discovery)));
+    this.store.setMeta(LOOKING_KEY, JSON.stringify(Object.fromEntries(this.picks.looking)));
     this.store.setMeta(SORTING_KEY, JSON.stringify(Object.fromEntries(this.picks.sorting)));
   }
 
@@ -448,6 +453,7 @@ export class AutomationService {
     const pick = this.currentPick();
     Object.assign(settings, pick ?? NO_PLAN);
     settings.discovery = pick !== null && this.picks.discovery.get(settings.profile) === pick.provider;
+    if (this.canLook()) settings.looking = pick !== null && this.picks.looking.get(settings.profile) === pick.provider;
     settings.sorting = pick !== null && this.picks.sorting.get(settings.profile) === pick.provider;
     // The note that tidying waits for a pick was written under a profile that had none.
     if (pick && settings.providerNote === WAITING_NOTE) settings.providerNote = null;
@@ -479,10 +485,22 @@ export class AutomationService {
   }
 
   get mayDiscover(): boolean {
+    return this.agreed('discovery');
+  }
+
+  /** Whether the person agreed that the plan in use searches the tools they connected. */
+  get mayLook(): boolean {
+    return this.agreed('looking');
+  }
+
+  private agreed(to: 'discovery' | 'looking'): boolean {
     if (!this.mayAskAtOnce) return false;
     const pick = this.currentPick();
-    return pick !== null && this.picks.discovery.get(profileOnDisk(this.config)) === pick.provider;
+    return pick !== null && this.picks[to].get(profileOnDisk(this.config)) === pick.provider;
   }
+
+  /** Whether a connected tool can be searched at all. Without one nobody is asked to agree to it. */
+  canLook: () => boolean = () => false;
 
   /** Whether a plan may be asked outside of a run, as far as that is known without a word from T3. */
   get mayAskAtOnce(): boolean {
@@ -535,7 +553,7 @@ export class AutomationService {
    */
   update(
     patch: z.infer<typeof automationSettingsPatch>,
-    opts: { profile?: string; sorting?: boolean; discovery?: boolean } = {}
+    opts: { profile?: string; sorting?: boolean; discovery?: boolean; looking?: boolean } = {}
   ) {
     const { tasks: enabled, provider, model, effort, ...options } = patch;
     let plan: Plan | null = null;
@@ -564,6 +582,8 @@ export class AutomationService {
       // A plan that takes another one's place on a page without those words may not sort the work.
       if (opts.discovery) this.picks.discovery.set(opts.profile!, plan.provider);
       else if (this.picks.discovery.get(opts.profile!) !== plan.provider) this.picks.discovery.delete(opts.profile!);
+      if (opts.looking) this.picks.looking.set(opts.profile!, plan.provider);
+      else if (this.picks.looking.get(opts.profile!) !== plan.provider) this.picks.looking.delete(opts.profile!);
       if (opts.sorting) this.picks.sorting.set(opts.profile!, plan.provider);
       else if (this.picks.sorting.get(opts.profile!) !== plan.provider) this.picks.sorting.delete(opts.profile!);
       if (provider !== undefined || model !== undefined) {
@@ -576,6 +596,7 @@ export class AutomationService {
       // Cleared, or only half a plan, which is none.
       this.picks.byProfile.delete(opts.profile!);
       this.picks.discovery.delete(opts.profile!);
+      this.picks.looking.delete(opts.profile!);
       this.picks.sorting.delete(opts.profile!);
       if (this.picks.newest === opts.profile) this.picks.newest = null;
     }
@@ -593,7 +614,7 @@ export class AutomationService {
 
   /** The person's current pick: the plan they picked under the T3 profile on disk now. */
   private currentPick(): Plan | null {
-    const { byProfile, sorting, discovery, newest } = this.picks;
+    const { byProfile, sorting, discovery, looking, newest } = this.picks;
     const disk = profileOnDisk(this.config);
     // A pick made before T3 first named its profile, such as at the end of a first setup while T3
     // was still starting, belongs to the first profile the folder names, unless this inbox is
@@ -603,7 +624,7 @@ export class AutomationService {
     if (unnamed && disk !== 'local' && (!bound || bound === disk)) {
       byProfile.delete('local');
       byProfile.set(disk, unnamed);
-      for (const marks of [sorting, discovery]) {
+      for (const marks of [sorting, discovery, looking]) {
         const mark = marks.get('local');
         marks.delete('local');
         if (mark) marks.set(disk, mark);

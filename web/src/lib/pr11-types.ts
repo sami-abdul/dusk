@@ -78,6 +78,8 @@ export interface AutomationSettingsPatch {
   /** The page also said what sorting the work sends to that plan. */
   sorting?: true;
   discovery?: true;
+  /** The page also said that the plan can search the connected tools. */
+  looking?: true;
   provider?: string;
   model?: string;
   effort?: string | null;

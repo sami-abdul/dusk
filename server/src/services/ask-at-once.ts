@@ -19,6 +19,8 @@ export interface AtOnceAsk<T> {
   validator: z.ZodType<T, z.ZodTypeDef, unknown>;
   /** The person waits for it. It goes before the others, and has room of its own. */
   first?: boolean;
+  /** One step of a look, which has a line and a stop of its own. */
+  ofLook?: boolean;
   /** Easy enough for the picked model at its level `low`, which answers sooner. */
   quick?: boolean;
   /** A background check must not open or clear plan alerts. */
@@ -38,8 +40,11 @@ export type NotAsked = { none: 'no-plan' | 'no-room' | 'stopped' | 'failed' | 'u
 export type AtOnceAnswer<T> = { data: T; by: string } | NotAsked;
 export type AskAtOnce = <T>(ask: AtOnceAsk<T>) => Promise<AtOnceAnswer<T>>;
 
-/** How many questions go on at a time, and how many of them may be ones that nobody waits for. */
-const AT_A_TIME = { all: 4, others: 2 };
+/**
+ * How many questions go on at a time, and how many of them may be ones that nobody waits for: readings and steps of a look. Together these
+ * leave room for one that the person waits for.
+ */
+const AT_A_TIME = { all: 4, others: 2, looks: 2, unasked: 3 };
 /** How many go out in an hour and in a day. The person's own words are few, so theirs is only a stop for a loop. */
 const AT_MOST = { first: { hour: 120, day: 600 }, others: { hour: 60, day: 400 } };
 const COUNT_KEY = 'plan_asked_at_once';
@@ -48,8 +53,8 @@ const HOUR_MS = 3_600_000;
 const NOT_WANTED: NotAsked = { none: 'stopped', why: 'Nobody needs this answer any more.' };
 const ENOUGH: NotAsked = { none: 'no-room', why: 'The plan was asked often enough for now.' };
 
-type Kind = 'first' | 'others';
-type Counts = Record<string, Partial<Record<Kind, number>>>;
+type Kind = 'first' | 'others' | 'looks';
+type Counts = Record<string, Partial<Record<'first' | 'others', number>>>;
 
 /**
  * Asks the plan of tidying one small question at once, with the same consent, the same choice among the plans and the same
@@ -58,7 +63,7 @@ type Counts = Record<string, Partial<Record<Kind, number>>>;
 export class PlanAtOnce {
   private readonly going = new Map<string, Promise<AtOnceAnswer<unknown>>>();
   private readonly waiting: { kind: Kind; start: () => void }[] = [];
-  private readonly running = { first: 0, others: 0 };
+  private readonly running = { first: 0, others: 0, looks: 0 };
 
   constructor(private readonly deps: {
     config: RuntimeConfig;
@@ -78,7 +83,7 @@ export class PlanAtOnce {
   };
 
   private async inTurn<T>(ask: AtOnceAsk<T>): Promise<AtOnceAnswer<T>> {
-    const kind: Kind = ask.first ? 'first' : 'others';
+    const kind: Kind = ask.first ? 'first' : ask.ofLook ? 'looks' : 'others';
     await this.turn(kind);
     try {
       return await this.put(ask, kind);
@@ -99,11 +104,12 @@ export class PlanAtOnce {
 
   /** Starts what has room now: first what the person waits for. */
   private next() {
-    for (const kind of ['first', 'others'] as const) {
+    for (const kind of ['first', 'others', 'looks'] as const) {
       for (;;) {
-        const { first, others } = this.running;
+        const { first, others, looks } = this.running;
         const at = this.waiting.findIndex((one) => one.kind === kind);
-        if (at < 0 || first + others >= AT_A_TIME.all || (kind === 'others' && others >= AT_A_TIME.others)) break;
+        if (at < 0 || first + others + looks >= AT_A_TIME.all) break;
+        if (kind !== 'first' && (this.running[kind] >= AT_A_TIME[kind] || others + looks >= AT_A_TIME.unasked)) break;
         this.running[kind] += 1;
         this.waiting.splice(at, 1)[0].start();
       }
@@ -113,14 +119,14 @@ export class PlanAtOnce {
   private async put<T>({ workspace, groupId, prompt, schema, validator, quick, quiet, signal, stillWanted }: AtOnceAsk<T>, kind: Kind): Promise<AtOnceAnswer<T>> {
     const unwanted = () => signal?.aborted === true || stillWanted?.() === false;
     if (unwanted()) return NOT_WANTED;
-    if (this.isEnough(kind)) return ENOUGH;
+    if (kind !== 'looks' && this.isEnough(kind)) return ENOUGH;
     const chosen = await this.deps.automation.planAtOnce(workspace === null ? null : { workspace, groupId }, signal, quick, quiet);
     if ('none' in chosen) return chosen;
     if (unwanted()) return NOT_WANTED;
     const allow = () => chosen.allow() ?? (unwanted() ? NOT_WANTED.why : null);
     const run = this.deps.run ?? runStructuredLlm;
     const result = await run(this.deps.config, chosen.plan, prompt, schema, validator, chosen.signal, allow);
-    if (result.ok || result.sent) this.count(kind);
+    if (kind !== 'looks' && (result.ok || result.sent)) this.count(kind);
     if (result.ok) return { data: result.data, by: chosen.name };
     const none = result.refused || chosen.signal.aborted || result.error === INTERRUPTED ? 'stopped' : result.unusable ? 'unusable' : 'failed';
     return { none, why: result.error, ...(result.sent && { sent: true }) };
@@ -140,13 +146,13 @@ export class PlanAtOnce {
     }
   }
 
-  private isEnough(kind: Kind): boolean {
+  private isEnough(kind: 'first' | 'others'): boolean {
     const counts = this.counts();
     const inDay = Object.values(counts).reduce((sum, hour) => sum + (hour[kind] ?? 0), 0);
     return (counts[this.hour()]?.[kind] ?? 0) >= AT_MOST[kind].hour || inDay >= AT_MOST[kind].day;
   }
 
-  private count(kind: Kind) {
+  private count(kind: 'first' | 'others') {
     const counts = this.counts();
     const now = (counts[this.hour()] ??= {});
     now[kind] = (now[kind] ?? 0) + 1;

@@ -98,6 +98,24 @@ describe('tidying waits for the person to pick a plan', () => {
     store.close();
   });
 
+  it('searches the connected tools only with the plan that the person agreed to for that', () => {
+    const { store, automation } = setup();
+    const profile = t3ProfileOnDisk(config());
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile, discovery: true });
+    expect(automation.mayLook).toBe(false);
+    // Nobody is asked about it while no tool can be searched.
+    expect(automation.settings).not.toHaveProperty('looking');
+    automation.canLook = () => true;
+    expect(automation.settings.looking).toBe(false);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile, looking: true });
+    expect([automation.mayLook, automation.settings.looking, automation.settings.discovery]).toEqual([true, true, true]);
+    automation.update({ enabled: false });
+    expect(automation.mayLook).toBe(false);
+    automation.update({ enabled: true, provider: 'codex-main', model: 'gpt-mini' }, { profile });
+    expect(automation.mayLook).toBe(false);
+    store.close();
+  });
+
   it('saves nothing, asks no model, and raises one card naming the roomiest plan', async () => {
     const { store, automation } = setup();
     const assist = vi.spyOn(llm, 'runStructuredLlm');

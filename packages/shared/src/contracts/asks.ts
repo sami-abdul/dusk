@@ -79,6 +79,21 @@ export interface Brought {
   draftId?: string | null;
   /** The conversation in Comms with the one who gets it, for "Open the chat". Found by code, and null when Comms knows none. */
   commsId?: string | null;
+  /** Who wrote it, where that is neither the person nor their agent. Such words say what somebody said, and are no text to send. */
+  who?: string;
+  /** Where else than in the thread it stands: "From WEB-63 in Linear". */
+  from?: { place: string; title: string | null; url: string | null };
+  /** Nobody wrote a finished text. These lines say what the one it is for is to be asked or told. */
+  isNotes?: true;
+}
+
+/** How a look for something ended that did not find it. */
+export interface Looked {
+  /** The names of the places that were searched beside the conversation, and of those that could not be read. */
+  searched: string[];
+  unread: string[];
+  /** What of an opened entry could not be read, such as "12 older comments" of WEB-63. */
+  incomplete: { entry: string; what: string }[];
 }
 
 /** What an item points at and the thread does not hold. The item stays open when the person asks for it. */
@@ -87,6 +102,10 @@ export interface MissingThing {
   to: string | null;
   /** What goes to the agent, such as "Give me the exact text for Nora, ready to copy." */
   says: string;
+  /** A look for it is over. Set by code. */
+  looked?: Looked;
+  /** It is looked for now. Set when a card is shown, and not kept. */
+  isLookedFor?: true;
 }
 
 /** `ask`: the agent waits. `offer`: it proposes more work, and nothing waits. `do`: only the person can do it, such as a sign-in or a message to somebody. */

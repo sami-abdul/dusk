@@ -20,6 +20,12 @@ import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadM
 import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.js';
 import { asksForAccessBefore } from './asks/reading.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
+import { agreedPlaces, type PlacesFor } from './look/places.js';
+import { linkedThread } from './look/linked-thread.js';
+import { localThread } from './look/local-thread.js';
+import type { LookDeps } from './look/looker.js';
+import { stepSchema, stepValidator } from './look/question.js';
+import { threadPlace, type ThreadSource } from './look/thread.js';
 import { PlanAtOnce, type NotAsked } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import { SIGN_IN_ANSWERS } from './t3-host/sign-ins.js';
@@ -852,6 +858,8 @@ export async function createApp(opts?: {
   /** Reads what an agent asks, in place of the picked plan. */
   readAsk?: ReadAskWithPlan;
   readEnding?: ReadEnding;
+  /** Takes the steps of a look for what an ask leaves out, in place of the picked plan. */
+  lookStep?: LookDeps['ask'];
 }) {
   const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
@@ -923,6 +931,9 @@ export async function createApp(opts?: {
     },
   });
   sync.answers = answers;
+  // Where a look for what a request leaves out can search beside the thread. Each connected tool adds one line here.
+  const connectedPlaces: PlacesFor[] = [];
+  const connected = agreedPlaces(connectedPlaces, () => automation.mayLook);
   const asks = new AskReader({
     store,
     endings: {
@@ -936,6 +947,15 @@ export async function createApp(opts?: {
     read: (question, about) => (opts?.readAsk ? opts.readAsk(question, about)
       : planAtOnce!.ask({ ...about, prompt: question.prompt, schema: ANSWER_SCHEMA, validator: askValidator, quick: true })),
     conversation: (threadId, askMessageId) => conversationToRead(threadId, askMessageId),
+    // A stand-in for the plan reads the asks and knows nothing of looks, unless a test brings one for them too.
+    looks: opts?.readAsk && !opts.lookStep ? undefined : {
+      thread: ({ threadId }) => threadPlace(threadToSearch(threadId)),
+      connected,
+      isAgreed: () => automation.mayLook,
+      ask: opts?.lookStep ?? ((prompt, about) => (planAtOnce
+        ? planAtOnce.ask({ ...about, prompt, schema: stepSchema, validator: stepValidator, quick: true, quiet: true, ofLook: true })
+        : Promise.resolve({ none: 'no-plan', why: 'No plan can be asked yet.' }))),
+    },
     // The link says at once what the history reader finds with its next pass.
     activity: (threadIds) => new Map([...store.threadActivity(threadIds), ...environments.activityOf(threadIds)]),
     isBusy: (card) => inFlightCardMutations.has(card.id) || answers.readingOf(card) !== undefined,
@@ -2739,6 +2759,7 @@ export async function createApp(opts?: {
     withoutT3: () => withoutT3(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
+  automation.canLook = () => connectedPlaces.some((places) => places.isConnected?.() ?? true);
   planAtOnce = new PlanAtOnce({ config, store, automation });
   const commsTurns = new CommsTurns({
     store,
@@ -2810,21 +2831,22 @@ export async function createApp(opts?: {
   app.patch('/api/automation/settings', async (req, reply) => {
     // Any change to the plan names the T3 profile the page listed it under, and is saved only while
     // that is still the profile on disk. `sorting` says that the page named what sorting the work sends.
-    const { profile, sorting, discovery, ...patch } = automationSettingsPatch
+    const { profile, sorting, discovery, looking, ...patch } = automationSettingsPatch
       .extend({
         profile: z.string().min(1).max(200).optional(),
         sorting: z.literal(true).optional(),
         discovery: z.literal(true).optional(),
+        looking: z.literal(true).optional(),
       }).parse(req.body);
     if (touchesPlan(patch) && !profile) {
       return reply.code(400).send({ ok: false, error: 'Reload Settings and pick the plan again: this request did not say which T3 profile its plans came from.' });
     }
     try {
-      const settings = automation.update(patch, { profile, sorting, discovery });
+      const settings = automation.update(patch, { profile, sorting, discovery, looking });
       if (!settings.enabled || !automation.planInUse()) asks.forget();
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
-        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }), ...(settings.discovery && { discovery: true }) });
+        onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }), ...(settings.discovery && { discovery: true }), ...(settings.looking && { looking: true }) });
         if (plan) commsTurns.look();
       }
       configureAutomationTimer();
@@ -2884,7 +2906,7 @@ export async function createApp(opts?: {
       const maintenance = consent && consent.profile === t3ProfileOnDisk(config) ? maintenanceToAutomationPatch(consent.plan) : null;
       if (maintenance) {
         // Recorded under the profile just checked, not one read from disk a moment later.
-        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting, discovery: consent!.discovery });
+        automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting, discovery: consent!.discovery, looking: consent!.looking });
         configureAutomationTimer();
         commsTurns.look();
       } else {
@@ -5069,6 +5091,17 @@ export async function createApp(opts?: {
       })),
       isRunning, isCut,
     };
+  };
+
+  /** All of a thread, to search it: with T3's history on this computer, else over the link. */
+  const threadToSearch = (threadId: string): ThreadSource => {
+    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
+    let linked: ThreadSource | undefined;
+    const local = threadId.startsWith('@') ? null : localThread(config, threadId, receipts);
+    // The history reader can stop in the middle of a look, and come back.
+    const now = () => (local && !(localHistoryState(config) === 'unreadable' && environments.localConnected()) ? local
+      : linked ??= linkedThread({ ...environments.threadReader(threadId), marked: (lines) => markOperatorMessages(lines, receipts.filter((one) => one.messageId)) }));
+    return { find: (...asked) => now().find(...asked), read: (...asked) => now().read(...asked), before: (...asked) => now().before(...asked) };
   };
 
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
