@@ -1,0 +1,75 @@
+## ADDED Requirements
+
+### Requirement: A Zoho Mailbox Connects With the Person's Own Client
+Dusk SHALL connect a Zoho mailbox with a client ID, a client secret and a code of a Self Client that the person made. The form SHALL hold the steps in their order, with the link to the console of the region they picked and a button that copies the rights. It SHALL send these values only to the fixed addresses of that region, and SHALL send a code once. The row SHALL name the mailbox that Zoho itself holds, never one that Zoho fetches from elsewhere. Every failure SHALL say what to do, and SHALL leave the client ID and the secret in the form.
+
+#### Scenario: Connected
+- **WHEN** the person pastes the three values and presses Connect
+- **THEN** the row says that kim@northwind.example is connected
+
+#### Scenario: The code ran out
+- **WHEN** Zoho does not take the code
+- **THEN** the form asks for a new one, and the ID and the secret are still there
+
+#### Scenario: Another region
+- **WHEN** the picked region does not know the client
+- **THEN** the form says so and asks where they open Zoho Mail
+
+#### Scenario: No right to read
+- **WHEN** the code was made without a right that reading needs
+- **THEN** nothing is connected, the session is ended, and the form says to paste all rights
+
+### Requirement: The Session Lasts and Stays Secret
+Dusk SHALL renew the session shortly before its hour is over, once for all who read, and never more often than Zoho allows. A session that is still good SHALL be used after a restart. An answer that asks to wait, and no answer, SHALL raise no alert. A session that Zoho refuses SHALL raise one, and the person SHALL then need only a new code. The secret and both tokens SHALL stand in the encrypted store alone, and the code nowhere. Disconnect SHALL end the session at Zoho and remove all of it.
+
+#### Scenario: Three readers at once
+- **WHEN** three reads need a session that runs out
+- **THEN** Zoho gets one request for a new one
+
+#### Scenario: Ended at Zoho
+- **WHEN** the person ended the session at Zoho
+- **THEN** one card asks to sign in again, and a new code alone connects the mailbox again with all that waited there
+
+### Requirement: What Waits in the Inbox
+A conversation SHALL wait when its newest mail stands in the Inbox and comes from somebody else, whether it was opened or not. When a mailbox is connected, of the mail that is there only the unread ones among the newest 30 SHALL come in, and everything that arrives later. A conversation SHALL go once the person answered it anywhere, from any of their addresses, or once it left the Inbox, and a new mail SHALL bring it back. It SHALL stay one conversation when Zoho gives it a thread ID later. One that is no longer on the first page SHALL stay until a look at the Inbox shows that it left. Mails that programs write SHALL NOT come in.
+
+#### Scenario: Opened on the phone
+- **WHEN** the person opened a mail that came after the connection and did not answer it
+- **THEN** it still waits in Comms
+
+#### Scenario: Answered in Zoho
+- **WHEN** the person answers in Zoho from another address of theirs
+- **THEN** the conversation no longer waits
+
+#### Scenario: Many mails at once
+- **WHEN** 45 mails arrived while Dusk was off
+- **THEN** all 45 come in, and each stays until it is answered or leaves the Inbox
+
+### Requirement: Nothing in the Mailbox Changes by Reading
+Dusk SHALL call no address that changes a mail. Before it reads the texts of unread mails it SHALL read one and look whether that one is still unread. While it is not, Dusk SHALL show the first lines of unread mails, say so in the tool's row, and try again with one mail a day later. A text SHALL come without the mail quoted below it, without scripts, and without loading a picture.
+
+#### Scenario: Reading marks a mail
+- **WHEN** the mail that Dusk tried is marked as read afterwards
+- **THEN** no other unread mail is opened, and the row says that only the first lines show
+
+### Requirement: A Mail Stands There Once
+A mail that the person's notes hold as well SHALL be one row, the one that can be answered, in the group that the note stands in. They SHALL be the same when the note's account is this mailbox and the message ID or thread ID is the same, or, where the note has none, the sender and the time to the millisecond. The subject alone SHALL never join two.
+
+#### Scenario: A note without an ID
+- **WHEN** a note of the same mailbox has the same sender and the same time
+- **THEN** one row stands in Comms, in the group of the note
+
+#### Scenario: A note of another mailbox
+- **WHEN** a note of another mailbox has the same sender, time and subject
+- **THEN** both rows stand
+
+### Requirement: One Reply, to One Address
+A reply SHALL be sent and not saved as a draft, with the moment for Undo and the slide for an agent's words that other tools have. It SHALL go to the address that the mail names for answers, else to its sender, and to nobody else. It SHALL come from the address that the mail came to when Zoho lets the person send from it, else from the main one. It SHALL count as sent only when Zoho's answer says so, and SHALL NOT be sent again when that is unclear.
+
+#### Scenario: The right to reply is missing
+- **WHEN** the code was made without the right to send, and the person answers
+- **THEN** nothing goes out, their words stay in the reply box, and it says which right is missing and how to add it
+
+#### Scenario: Answered in Zoho meanwhile
+- **WHEN** the person answers in Zoho while a reply waits its five seconds
+- **THEN** the reply does not go out, and its words come back
