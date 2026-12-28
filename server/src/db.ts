@@ -5292,6 +5292,11 @@ export class Store {
     return ids.filter((id) => Number(end.run(id).changes) > 0).length > 0;
   }
 
+  /** The mails whose cards still wait for the plan. */
+  listUnjudgedComms(): string[] {
+    return (this.db.prepare("SELECT id FROM comms_items WHERE json_extract(linked_reply_json, '$.unjudgedUntil') IS NOT NULL").all() as { id: string }[]).map(({ id }) => id);
+  }
+
   updateCommsState(id: string, state: CommsItem['state'], options?: { sentText?: string | null }): CommsItem | null {
     const now = new Date().toISOString();
     const hasSent = options?.sentText !== undefined;
@@ -5588,7 +5593,8 @@ export class Store {
     return JSON.stringify([
       this.db.prepare('SELECT id, status, workspace, updated_at FROM cards WHERE fingerprint >= ? AND fingerprint < ? ORDER BY id').all(...range),
       this.db.prepare('SELECT id, status, updated_at FROM cards WHERE id IN (?, ?) ORDER BY id').all(...ids.slice(0, 2).map((id) => `auto-health:${id}`)),
-      this.db.prepare('SELECT id, state, workspace, event_key, updated_at FROM comms_items WHERE id >= ? AND id < ? ORDER BY id').all(...range),
+      // Whether the person ever wrote to a sender can come later than the mail, and asks the plan anew.
+      this.db.prepare("SELECT id, state, workspace, event_key, updated_at, json_extract(messages_json, '$[#-1].youWrote') AS wrote FROM comms_items WHERE id >= ? AND id < ? ORDER BY id").all(...range),
       this.db.prepare('SELECT id, state, summary FROM health_checks WHERE id IN (?, ?, ?) ORDER BY id').all(...ids),
       tracker ? this.db.prepare('SELECT * FROM tracker_items WHERE source = ? ORDER BY id').all(connectorId) : [],
       tracker ? this.db.prepare("SELECT id, status, updated_at FROM cards WHERE kind = 'tracker_triage' ORDER BY id").all() : [],

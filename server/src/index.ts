@@ -2857,6 +2857,7 @@ export async function createApp(opts?: {
     try {
       const settings = automation.update(patch, { profile, sorting, discovery, looking });
       if (!settings.enabled || !automation.planInUse()) asks.forget();
+      if (!commsTurns.mayRead()) commsTurns.releaseUnasked();
       if (touchesPlan(patch)) {
         const plan = automation.planInUse();
         onboarding.planPicked(plan && { plan, profile: settings.profile, ...(settings.sorting && { sorting: true }), ...(settings.discovery && { discovery: true }), ...(settings.looking && { looking: true }) });

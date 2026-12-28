@@ -153,6 +153,8 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     wroteIn: Map<string, boolean | null>;
     /** When it was tried last whether Zoho's search finds sent mail. The answer stands in `wroteTo` under `PROOF`. */
     provenAt: number;
+    /** How many looks in a row Zoho asked to wait before it said who the person wrote to. */
+    sendersPaused: number;
     /** The person's own mails, by conversation, since `sentFrom`. */
     sent: Map<string, ZohoListed>;
     sentFrom: number;
@@ -168,7 +170,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     const notes = deps.zoho.notes();
     if (!notes) throw new ServiceError('gone');
     if (memory?.generation !== generation) {
-      memory = { generation, known: new Map(), failures: new Map(), sorted: new Set(), wroteTo: new Map(), wroteIn: new Map(), provenAt: 0, sent: new Map(), sentFrom: Infinity, newestSent: null, sentAgainAt: 0, deepAt: 0 };
+      memory = { generation, known: new Map(), failures: new Map(), sorted: new Set(), wroteTo: new Map(), wroteIn: new Map(), provenAt: 0, sendersPaused: 0, sent: new Map(), sentFrom: Infinity, newestSent: null, sentAgainAt: 0, deepAt: 0 };
     }
     const mind = memory;
     const ask = deps.zoho.ask(generation);
@@ -506,9 +508,11 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     /** Asks one thing, and keeps the answer. One that does not come twice leaves it open for good. */
     const learn = async (known: Map<string, boolean | null>, key: string, answer: () => Promise<boolean | null>) => {
       if (isPaused || known.has(key)) return;
+      // The mail that began a conversation has its ID, and counts its own failures.
+      const counted = `sender ${key}`;
       try {
         known.set(key, await answer());
-        mind.failures.delete(key);
+        mind.failures.delete(counted);
       } catch (error) {
         if (!(error instanceof ServiceError) || error.problem === 'signed_out' || error.problem === 'gone') throw error;
         signal?.throwIfAborted();
@@ -517,16 +521,19 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
           waitMs = error.waitMs;
           return;
         }
-        const failures = (mind.failures.get(key) ?? 0) + 1;
-        mind.failures.set(key, failures);
+        const failures = (mind.failures.get(counted) ?? 0) + 1;
+        mind.failures.set(counted, failures);
         if (failures >= TRIES || !error.passing) known.set(key, null);
       }
     };
+    // The proof is tried again each day, and with it what stayed open without it.
+    if (mails.length > 0 && mind.wroteTo.get(PROOF) !== true && deps.now() - mind.provenAt >= DAY_MS) {
+      for (const [key, known] of mind.wroteTo) if (known === null || key === PROOF) mind.wroteTo.delete(key);
+    }
     const open = mails.filter((mail) => wroteTo(mail) === undefined).sort((a, b) => b.at - a.at).slice(0, SENDERS_A_LOOK);
     // Zoho does not say that a search finds sent mail, so it has to find one that was sent before its "none" counts.
     const isNothingSent = mind.sent.size === 0 && mind.sentFrom === -Infinity;
     if (open.length > 0 && !isNothingSent) {
-      if (mind.wroteTo.get(PROOF) !== true && deps.now() - mind.provenAt >= DAY_MS) mind.wroteTo.delete(PROOF);
       const example = [...mind.sent.values()].sort((a, b) => a.at - b.at).flatMap(recipients).find((address) => !own.has(address));
       await learn(mind.wroteTo, PROOF, async () => {
         mind.provenAt = deps.now();
@@ -544,7 +551,9 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
         await learn(mind.wroteTo, address, async () => (isNothingSent ? false : proof ? hasSent(address) : null));
       }
     }));
-    return { wroteTo, waitMs, isOpen: (mail: ZohoListed) => mails.includes(mail) && wroteTo(mail) === undefined };
+    mind.sendersPaused = isPaused ? mind.sendersPaused + 1 : 0;
+    // While Zoho goes on asking to wait, the mails come in without it, and a later look finds it out.
+    return { wroteTo, waitMs, isOpen: (mail: ZohoListed) => mind.sendersPaused < TRIES && mails.includes(mail) && wroteTo(mail) === undefined };
   }
 
   const senderOf = (mail: ZohoListed): string => {

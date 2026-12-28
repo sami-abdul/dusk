@@ -37,7 +37,7 @@ const PEOPLE = MAILS.filter(({ wants }) => wants === 'yes').map(({ subject }) =>
 function plan(says: (chat: Asked) => Waits = ({ subject }) => MAILS.find((mail) => mail.subject === subject)?.wants ?? 'yes') {
   const asked: Asked[][] = [];
   const prompts: string[] = [];
-  const made = { asked, prompts, says, fails: null as NotAsked | null, holds: null as Promise<void> | null };
+  const made = { asked, prompts, says, fails: null as NotAsked | null, holds: null as Promise<void> | null, leavesOut: '' };
   const askAtOnce: AskAtOnce = async <T>({ prompt, validator, stillWanted }: Parameters<AskAtOnce>[0]) => {
     if (stillWanted && !stillWanted()) return { none: 'stopped', why: 'Not wanted.' };
     const chats = prompt.split('\n').filter((line) => line.startsWith('{"id":')).map((line) => JSON.parse(line) as Asked);
@@ -45,7 +45,7 @@ function plan(says: (chat: Asked) => Waits = ({ subject }) => MAILS.find((mail) 
     prompts.push(prompt);
     await made.holds;
     if (made.fails) return made.fails;
-    const answer = chats.map((chat) => {
+    const answer = chats.filter(({ subject }) => subject !== made.leavesOut).map((chat) => {
       const waits = made.says(chat);
       return { id: chat.id, waits, since: waits === 'yes' ? 1 : 0, wants: '', why: waits === 'no' ? 'It only offers something.' : '', youAuthors: [] };
     });
@@ -135,6 +135,23 @@ describe('A mail that wants no answer', () => {
     expect(good.asked.at(-1)![0]).not.toHaveProperty('you_wrote_to_them');
     expect(inComms(mail)).toBe('needs_reply');
     expect(cards()).toEqual(['Reply: Agent Fleet']);
+  });
+
+  it('finds out on the next day what the search could not say', async () => {
+    const good = plan(() => 'no');
+    wroteOnce('lee@novakpractice.example');
+    zoho.searchesSent = false;
+    const mail = seller();
+    await connected({ readTurns: good.readTurns });
+    await settle();
+    expect(inComms(mail)).toBe('needs_reply');
+    zoho.searchesSent = true;
+    await look(HOUR);
+    expect(searches()).toBe(1);
+    await look(DAY);
+    await settle();
+    expect(good.asked.at(-1)![0].you_wrote_to_them).toBe(false);
+    expect([inComms(mail), cards()]).toEqual(['waiting', []]);
   });
 
   it('keeps a client who asks, whatever the plan says', async () => {
@@ -227,6 +244,40 @@ describe('The card of a new mail', () => {
     bad.fails = { none, why: 'Not now.' };
     seller();
     await connected({ readTurns: bad.readTurns });
+    expect(await bench.until(() => cards().length > 0)).toBe(true);
+  });
+
+  it('comes at once for a mail that no plan is asked about, or that the plan leaves out', async () => {
+    const good = plan();
+    seller({ subject: 'Long ago', at: Date.now() - 40 * DAY });
+    await connected({ readTurns: good.readTurns });
+    expect(await bench.until(() => cards().length > 0)).toBe(true);
+    expect(good.asked).toEqual([]);
+    good.leavesOut = 'Agent Fleet';
+    seller();
+    zoho.mail({ subject: 'Hello', sender: 'Tessa Brandt', from: 'tessa@brandt-bakeries.example' });
+    await look();
+    expect(await bench.until(() => cards().length === 3)).toBe(true);
+  });
+
+  it('comes though Zoho goes on asking to wait before it says who Kim wrote to', async () => {
+    wroteOnce('lee@novakpractice.example');
+    zoho.instead = ({ path }) => (path.endsWith('/messages/search') ? { status: 429, body: '' } : undefined);
+    seller();
+    await connected();
+    for (let count = 0; count < 3; count++) await look(HOUR);
+    expect(cards()).toEqual(['Reply: Agent Fleet']);
+  });
+
+  it('comes when the person turns tidying off while the plan still reads', async () => {
+    const slow = plan();
+    slow.holds = new Promise(() => {});
+    seller();
+    await connected({ readTurns: slow.readTurns });
+    expect(await bench.until(() => slow.asked.length > 0)).toBe(true);
+    expect(cards()).toEqual([]);
+    const answer = await bench.app.inject({ method: 'PATCH', url: '/api/automation/settings', payload: { enabled: false } });
+    expect(answer.statusCode).toBe(200);
     expect(await bench.until(() => cards().length > 0)).toBe(true);
   });
 

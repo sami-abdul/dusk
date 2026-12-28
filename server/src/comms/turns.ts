@@ -120,6 +120,8 @@ export class CommsTurns {
 
     const now = (this.deps.now ?? Date.now)();
     const byWorkspace = this.eligibleByWorkspace(now, Boolean(opts.force));
+    // No question holds the others, such as a mail that is too old, so nothing is to wait for.
+    this.releaseUnasked(new Set([...byWorkspace.values()].flat().flatMap(({ rows }) => rows.map(({ id }) => id))));
     if (byWorkspace.size === 0) return totals;
 
     for (const [workspace, chats] of byWorkspace) {
@@ -212,6 +214,8 @@ export class CommsTurns {
       }
 
       const checked = checkTurnAnswer(batch, answer.data);
+      // The plan left these out of its answer.
+      this.withoutPlan(batch.chats.flatMap(({ id }) => (checked.has(id) ? [] : byChatId.get(id) ?? [])));
       let anyMutated = false;
 
       for (const [chatKey, initialReading] of checked) {
@@ -260,7 +264,10 @@ export class CommsTurns {
             break;
           }
           const soloReading = checkTurnAnswer(soloBatch, soloAnswer.data).get(chatKey);
-          if (!soloReading) continue;
+          if (!soloReading) {
+            this.withoutPlan([chat]);
+            continue;
+          }
           reading = soloReading;
         }
 
@@ -286,6 +293,11 @@ export class CommsTurns {
       if (result.stopped) break;
     }
     return result;
+  }
+
+  /** Lets the cards of new mails come that no plan will be asked about: all but `asked`. */
+  releaseUnasked(asked: ReadonlySet<string> = new Set()): void {
+    if (this.deps.store.endWaitForPlan(this.deps.store.listUnjudgedComms().filter((id) => !asked.has(id)))) this.deps.onChanged();
   }
 
   /** No plan can judge these now, so a new mail among them shows in the Inbox without one. */
