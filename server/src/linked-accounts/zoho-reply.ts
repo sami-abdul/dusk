@@ -1,8 +1,9 @@
-import { readHeaders, readPage, sendReply, type ZohoListed } from '../connectors/zoho/mail.js';
-import { ZOHO_PAGE, zohoProblemWords, type ZohoAccount } from '../connectors/zoho/account.js';
+import { addressesIn } from '../comms/addresses.js';
+import { readHeaders, readPage, sendReply, ZOHO_MOST, type ZohoAsk, type ZohoPage } from '../connectors/zoho/mail.js';
+import { zohoProblemWords, type ZohoAccount, type ZohoNotes } from '../connectors/zoho/account.js';
 import { ServiceError } from '../connectors/sign-in/index.js';
-import { answerAddress, answeredUntil, readBack, type StoredMail } from './zoho-mail.js';
-import { alsoAnswered, relinked, unknown, type Answerable, type Refusal } from './reply.js';
+import { answerAddress } from './zoho-mail.js';
+import { relinked, unknown, type Answerable, type Refusal } from './reply.js';
 
 /**
  * Sends one reply from the person's Zoho mailbox. The answer has to say in its body that the reply went out. Anything
@@ -18,8 +19,35 @@ const problemOf = (error: unknown) => {
   return error;
 };
 
+const notThere = nothingWent(409, `This mail is not among the newest ${2 * ZOHO_MOST} in your Inbox any more. Look at it in Zoho.`);
+const wroteAfter = nothingWent(409, 'You wrote in this conversation after this mail. Look at it in Zoho.');
+
+/**
+ * Why a reply must not go out any more: the last look can be a minute old. The mail has to stand in the Inbox, and the
+ * person must not have written in its conversation after it. That takes four requests at most.
+ */
+async function heldBack(ask: ZohoAsk, { mailbox, inbox, sent, own }: ZohoNotes, id: string): Promise<Refusal | null> {
+  let page = await readPage(ask, mailbox, inbox, { limit: ZOHO_MOST });
+  if (!page.ids.includes(id)) page = await readPage(ask, mailbox, inbox, { start: 1 + ZOHO_MOST, limit: ZOHO_MOST });
+  const mail = page.mails.find((one) => one.id === id);
+  if (!mail) return notThere;
+  if (!mail.inTalk) return null;
+  const isAnswered = ({ mails }: ZohoPage) =>
+    mails.some((one) => one.thread === mail.thread && one.at > mail.at && addressesIn(one.from).some((address) => own.includes(address)));
+  const talk = await readPage(ask, mailbox, { thread: mail.thread }, { limit: ZOHO_MOST }).catch((error: unknown) => {
+    if (problemOf(error).problem !== 'refused') throw error;
+    return null;
+  });
+  if (talk && isAnswered(talk)) return wroteAfter;
+  // Somebody wrote there, and nobody can say who or when.
+  if (talk?.odd.length) throw new ServiceError('unexpected');
+  // Without the mail itself, the list is not what Zoho's page says it is.
+  if (talk?.ids.includes(id)) return null;
+  return isAnswered(await readPage(ask, mailbox, sent, { limit: ZOHO_MOST })) ? wroteAfter : null;
+}
+
 export async function sendZohoReply(
-  zoho: Pick<ZohoAccount, 'ask' | 'notes'>, item: Answerable, stored: () => StoredMail[], html: string
+  zoho: Pick<ZohoAccount, 'ask' | 'notes'>, item: Answerable, html: string
 ): Promise<Refusal | null> {
   const { generation, recipient, from, subject, firstLines } = item.linkedReply;
   const { sourceMessageId: mail } = item;
@@ -27,20 +55,8 @@ export async function sendZohoReply(
   if (!notes) return relinked;
   const ask = zoho.ask(generation);
   try {
-    // The last look can be a minute old, and the person may have answered in Zoho since.
-    const at = Date.parse(item.lastInboundAt ?? item.createdAt);
-    const first = await readPage(ask, notes.mailbox, notes.inbox, { limit: ZOHO_PAGE });
-    // Zoho names the conversation of a mail only once it is answered, so the mail itself has to be found.
-    const inbox = first.ids.includes(mail) ? { ...first, from: at, whole: true } : await readBack(ask, notes.mailbox, notes.inbox, first, at - 1);
-    // After a pause the answer can stand behind the newest ones, so this goes back to the last look.
-    const sent = await readBack(ask, notes.mailbox, notes.sent, await readPage(ask, notes.mailbox, notes.sent, { limit: ZOHO_PAGE }), notes.looked);
-    const now = new Map<string, ZohoListed>(inbox.mails.map((one) => [one.id, one]));
-    const threadOf = (row: StoredMail) => now.get(row.sourceMessageId ?? '')?.thread ?? row.conversationKey ?? '';
-    const answered = answeredUntil(sent.mails, stored(), threadOf);
-    const hasLeft = inbox.whole && at > inbox.from && !now.has(mail) && !inbox.odd.includes(mail) && !inbox.odd.includes(null);
-    if (hasLeft || at <= (answered.get(threadOf(item)) ?? 0)) return alsoAnswered(item.channel);
-    // An answer from Zoho may stand in the part that did not come.
-    if (!sent.whole || !inbox.whole) return nothingWent(502, 'The mailbox changed while it was read. Try again.');
+    const held = await heldBack(ask, notes, mail);
+    if (held) return held;
     if (firstLines) {
       // Its headers were not read, because that could have marked it as read.
       const address = answerAddress(recipient, await readHeaders(ask, notes.mailbox, notes.inbox, mail), notes.own);
@@ -57,8 +73,9 @@ export async function sendZohoReply(
     return null;
   } catch (error) {
     switch (problemOf(error).problem) {
-      // The look a moment ago worked, so what is missing is the right to send.
-      case 'forbidden': case 'signed_out': return mayNotSend;
+      case 'forbidden': return mayNotSend;
+      // Never repeated by itself. The next check renews the session.
+      case 'signed_out': return nothingWent(409, 'Zoho ended the session just then. Send it again.');
       case 'refused': return nothingWent(409, 'Zoho did not take this reply.');
       case 'busy': return nothingWent(409, 'Zoho asks to wait a little.');
       default: return unknown;

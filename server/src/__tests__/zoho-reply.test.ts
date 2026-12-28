@@ -46,11 +46,28 @@ describe('A reply from a Zoho mailbox', () => {
     expect(zoho.replies).toMatchObject([{ toAddress: 'team@studio.example', fromAddress: 'studio@northwind.example' }]);
   });
 
-  it('goes to an address with an apostrophe in it as it is', async () => {
-    const mail = await ready({ from: "o'brien@studio.example", sender: "Pat O'Brien" });
+  it.each([
+    ['"old@studio.example" <desk@studio.example>', 'desk@studio.example'],
+    ['"Reyes, Dana <old@studio.example>" <desk@studio.example>', 'desk@studio.example'],
+    ['"desk@studio.example" <hello@northwind.example>', 'dana@studio.example'],
+    ['kim@northwind.example, The team <desk@studio.example>', 'desk@studio.example'],
+    ['"desk@studio.example', 'dana@studio.example'],
+    ['"desk@studio.example\\', 'dana@studio.example'],
+    ['"The \\" <old@studio.example>, team" <desk@studio.example>', 'desk@studio.example'],
+    ['<old@studio.example, desk@studio.example>', 'dana@studio.example'],
+    ['Write to old@studio.example please', 'dana@studio.example'],
+  ])('takes no address out of a name: %s', async (field, to) => {
+    const mail = await ready({ headers: { 'Reply-To': [field] } });
     await send(mail);
     await until(mail, 'sent');
-    expect(zoho.replies).toMatchObject([{ toAddress: "o'brien@studio.example" }]);
+    expect(zoho.replies).toMatchObject([{ toAddress: to }]);
+  });
+
+  it.each(["o'brien@studio.example", "'lee@studio.example"])('goes to %s as it is', async (from) => {
+    const mail = await ready({ from });
+    await send(mail);
+    await until(mail, 'sent');
+    expect(zoho.replies).toMatchObject([{ toAddress: from }]);
   });
 
   it('does not go out when the answer in Zoho is no longer among the newest that were sent', async () => {
@@ -62,25 +79,7 @@ describe('A reply from a Zoho mailbox', () => {
     }
     await send(mail);
     await until(mail, 'back');
-    expect(outgoing(mail)?.why).toMatch(/answered or closed in Email meanwhile/);
-    expect(zoho.replies).toEqual([]);
-  });
-
-  it('does not go out when the list of sent mail changed while it was read', async () => {
-    const mail = await ready();
-    zoho.answer(mail);
-    const others = Array.from({ length: 35 }, (_, index) => {
-      wait(1_000);
-      return zoho.mail({ folder: '9000000002005', from: 'kim@northwind.example', subject: `Sent ${index}`, unread: false });
-    });
-    // The last mail of the first page is deleted before the next page is asked for.
-    zoho.instead = ({ query }) => {
-      if (query.get('folderId') === '9000000002005' && query.get('start') !== '1') zoho.mails = zoho.mails.filter((one) => one !== others[5]);
-      return undefined;
-    };
-    await send(mail);
-    await until(mail, 'back');
-    expect(outgoing(mail)?.why).toMatch(/changed while it was read.*Nothing went out/);
+    expect(outgoing(mail)?.why).toMatch(/You wrote in this conversation after this mail/);
     expect(zoho.replies).toEqual([]);
   });
 
@@ -95,6 +94,10 @@ describe('A reply from a Zoho mailbox', () => {
     ['an answer with a fault in it', { body: { status: { code: 400, description: 'Invalid Input' }, data: { errorCode: 'INVALID_FROM' } } }, 'back', /did not take this reply/],
     ['a request to wait', { status: 429, body: '' }, 'back', /asks to wait/],
     ['a fault of its own', { status: 502, body: '' }, 'unsure', undefined],
+    ['a fault with a token in its name', { status: 500, body: { status: { code: 500 }, data: { errorCode: 'TOKEN_SERVICE_UNAVAILABLE' } } }, 'unsure', undefined],
+    ['the end of the session', { status: 401, body: { status: { code: 401 }, data: { errorCode: 'INVALID_OAUTHTOKEN' } } }, 'back', /Send it again.*Nothing went out/],
+    ['a good code with a failure', { body: { status: { code: 200, description: 'failure' } } }, 'unsure', undefined],
+    ['a success with an error in it', { body: { status: { code: 200, description: 'success' }, data: { error: 'Send failed' } } }, 'unsure', undefined],
     ['an answer that says nothing', { status: 200, body: {} }, 'unsure', undefined],
     ['an answer that is no JSON', { status: 200, body: '<html>' }, 'unsure', undefined],
   ])('is not sent after %s', async (_name, answer, state, why) => {
@@ -142,25 +145,69 @@ describe('A reply from a Zoho mailbox', () => {
     await send(mail);
     zoho.answer(mail);
     await until(mail, 'back');
-    expect(outgoing(mail)?.why).toMatch(/answered or closed in Email meanwhile/);
+    expect(outgoing(mail)?.why).toMatch(/You wrote in this conversation after this mail/);
     expect(zoho.replies).toEqual([]);
   });
 
   it.each([
-    ['answered in Zoho and is no longer among the newest', false],
-    ['answered in Zoho and moved out of the Inbox', true],
-  ])('does not go out when the mail was %s', async (_name, isMoved) => {
+    ['answered in Zoho and is no longer among the newest', false, /You wrote in this conversation after this mail/],
+    ['moved out of the Inbox', true, /not among the newest 400 in your Inbox/],
+  ])('does not go out when the mail was %s', async (_name, isMoved, why) => {
     const mail = await ready();
-    zoho.answer(mail);
     if (isMoved) mail.folder = ARCHIVE;
-    for (let index = 0; index < 35; index++) {
-      wait(1_000);
-      zoho.mail({ subject: `Later ${index}` });
-    }
+    else zoho.answer(mail);
+    for (let index = 0; index < 205; index++) zoho.mail({ subject: `Later ${index}`, at: Date.now() + index + 1 });
+    wait(MINUTE);
     await send(mail);
     await until(mail, 'back');
-    expect(outgoing(mail)?.why).toMatch(/answered or closed in Email meanwhile/);
+    expect(outgoing(mail)?.why).toMatch(why);
+    expect(outgoing(mail)?.text).toBe('Thursday <3 & Friday.\nSee you.');
     expect(zoho.replies).toEqual([]);
+  });
+
+  it.each([
+    ['from another address, into the Inbox', { folder: '9000000002001', from: 'hello@northwind.example' }],
+    ['and it was archived', { folder: ARCHIVE }],
+  ])('does not go out after an answer in Zoho %s', async (_name, over) => {
+    const mail = await ready();
+    await send(mail);
+    zoho.answer(mail, over);
+    await until(mail, 'back');
+    expect(zoho.replies).toEqual([]);
+  });
+
+  it('does not go out when Zoho sends the mail in a form that cannot be read', async () => {
+    const mail = await ready();
+    await send(mail);
+    mail.odd = { receivedTime: null };
+    await until(mail, 'back');
+    expect(zoho.replies).toEqual([]);
+  });
+
+  it.each([
+    ['gives no mails of a conversation', () => { zoho.knowsTalks = false; }],
+    ['refuses to list a conversation', () => { zoho.instead = ({ query }) => (query.has('threadId') ? { status: 400, body: { status: { code: 400 } } } : undefined); }],
+  ])('looks at what was sent when Zoho %s', async (_name, change) => {
+    const mail = await ready();
+    const other = zoho.mail({ thread: '844' });
+    await look();
+    change();
+    zoho.answer(mail);
+    await send(mail);
+    await until(mail, 'back');
+    await send(other);
+    await until(other, 'sent');
+    expect(zoho.replies).toHaveLength(1);
+  });
+
+  it('needs four requests at most to know that it may go out', async () => {
+    const mail = await ready({ thread: '844' });
+    zoho.knowsTalks = false;
+    for (let index = 0; index < 205; index++) zoho.mail({ at: Date.now() + index + 1 });
+    const before = zoho.requests.length;
+    await send(mail);
+    await until(mail, 'sent');
+    expect(zoho.requests.slice(before).map(({ method }) => method)).toEqual(['GET', 'GET', 'GET', 'GET', 'POST']);
   });
 
   it('goes out to a mail that is no longer among the newest', async () => {
@@ -186,7 +233,7 @@ describe('A reply from a Zoho mailbox', () => {
     expect(waits()).toHaveLength(1);
   });
 
-  it('leaves a mail that came just before it waiting, and that one can be answered next', async () => {
+  it('leaves a mail that came just before it waiting, and says that this one is for Zoho', async () => {
     const mail = await ready({ thread: '833' });
     const next = zoho.mail({ subject: 'One more thing', thread: '833' });
     wait(1_000);
@@ -195,10 +242,20 @@ describe('A reply from a Zoho mailbox', () => {
     await look();
     expect(waits()).toEqual(['One more thing']);
     await send(next, 'And that too.');
-    await until(next, 'sent');
+    await until(next, 'back');
+    expect(outgoing(next)).toMatchObject({ text: 'And that too.', why: expect.stringMatching(/You wrote in this conversation after this mail.*Zoho/) });
+    expect(zoho.replies).toHaveLength(1);
+  });
+
+  it('goes out to a new question that came after an answer', async () => {
+    const mail = await ready();
+    zoho.answer(mail);
+    wait(10_000);
+    const next = zoho.mail({ subject: 'A further question', thread: mail.thread });
     await look();
-    expect(waits()).toEqual([]);
-    expect(zoho.replies).toHaveLength(2);
+    await send(next);
+    await until(next, 'sent');
+    expect(zoho.replies).toHaveLength(1);
   });
 
   it('asks a mail that shows only its first lines where it wants its answer', async () => {

@@ -23,7 +23,7 @@ const unsettled = (channel: string): Refusal =>
   ({ status: 409, error: `Your last reply may have arrived. Look in ${channel} first, then say here whether it did.` });
 /** The service may have the reply. Everything else says that it does not. */
 export const unknown: Refusal = { status: 502, error: 'Could not confirm delivery. Check the conversation before trying again.' };
-export const alsoAnswered = (channel: string): Refusal => ({ status: 409, error: `It was answered or closed in ${channel} meanwhile.` });
+const alsoAnswered = (channel: string): Refusal => ({ status: 409, error: `It was answered or closed in ${channel} meanwhile.` });
 /** How far the account's clock and this one may differ. */
 const CLOCK_SLACK_MS = 2 * 60_000;
 /** What one answer settles: in Slack a thread, elsewhere the whole conversation. */
@@ -112,7 +112,7 @@ export function createReplyDelivery(
       if (!runtime.zoho) return relinked;
       pending.add(item.id);
       try {
-        const refusal = await sendZohoReply(runtime.zoho, item, () => store.listLinkedMails(id), html);
+        const refusal = await sendZohoReply(runtime.zoho, item, html);
         if (!refusal) store.transaction(arrived);
         return refusal;
       } catch {

@@ -1,5 +1,6 @@
 import { BRAND } from '@dusk/shared/brand';
 import { computeRecipientRole, decodeHtmlEntities, isAutomatedSender } from '../collectors/comms.js';
+import { addressesIn } from '../comms/addresses.js';
 import type { ZohoAccount, ZohoNotes } from '../connectors/zoho/account.js';
 import { ZOHO_PAGE, zohoProblemWords } from '../connectors/zoho/account.js';
 import { readContent, readHeaders, readPage, ZOHO_MOST, type ZohoAsk, type ZohoListed, type ZohoPage } from '../connectors/zoho/mail.js';
@@ -21,7 +22,7 @@ import type { LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
  */
 
 /** A stored mail of the mailbox, as far as a look has to know it. */
-export type StoredMail = Pick<CommsItem, 'id' | 'conversationKey' | 'sourceMessageId' | 'state' | 'lastInboundAt' | 'linkedReply'>;
+type StoredMail = Pick<CommsItem, 'id' | 'conversationKey' | 'sourceMessageId' | 'state' | 'lastInboundAt' | 'linkedReply'>;
 
 export interface ZohoReaderDeps {
   zoho: Pick<ZohoAccount, 'ask' | 'notes' | 'note'>;
@@ -54,14 +55,8 @@ const TRIES = 2;
 export const FIRST_LINES_WORDS = 'Only the first lines of unread mails show, because reading more marks them as read in Zoho.';
 
 const rowId = (mailbox: string, mail: string) => `linked:${ZOHO_MAIL}:${mailbox}-${mail}`;
-/**
- * An apostrophe can stand inside the name, as in o'brien@studio.example, and around the whole as a quote. A sender
- * decides how long such a text is, so each part has a bound.
- */
-const ADDRESS = /(?<![^\s<>@,;:"'()])[^\s<>@,;:"'()][^\s<>@,;:"()]{0,250}@[^\s<>@,;:"'()]{1,250}\.[^\s<>@.,;:"'()]{1,63}/g;
 /** An empty mail with such a subject answers something, so what came before it decides. */
 const REPLY_SUBJECT = /^(?:re|aw|antw|sv|vs|r|rif|ref)\s?:/i;
-const addressesIn = (text: string) => (decodeHtmlEntities(text).match(ADDRESS) ?? []).map((address) => address.toLowerCase());
 const oneLine = (text: string) => decodeHtmlEntities(text).replace(/\s+/g, ' ').trim();
 const oldestOf = (page: ZohoPage) => page.mails.reduce((oldest, mail) => Math.min(oldest, mail.at), Infinity);
 
@@ -81,7 +76,7 @@ export function answerAddress(sender: string, headers: ReadonlyMap<string, strin
 const timeOf = (row: StoredMail) => Date.parse(row.lastInboundAt ?? '');
 
 /** Up to which moment each conversation is answered, by the mails that the person wrote. */
-export function answeredUntil(own: readonly ZohoListed[], rows: readonly StoredMail[], threadOf: (row: StoredMail) => string): Map<string, number> {
+function answeredUntil(own: readonly ZohoListed[], rows: readonly StoredMail[], threadOf: (row: StoredMail) => string): Map<string, number> {
   const fromHere = rows.flatMap((row) => {
     const { answer, outgoing } = row.linkedReply ?? {};
     const left = [answer?.at, outgoing && outgoing.state !== 'waiting' && outgoing.state !== 'back' ? outgoing.goesAt : undefined];
@@ -108,7 +103,7 @@ interface Reach {
 }
 
 /** Reads a folder further back than its first page, until everything after `until` is known. */
-export async function readBack(ask: ZohoAsk, mailbox: string, folder: string, first: ZohoPage, until: number, signal?: AbortSignal): Promise<Reach> {
+async function readBack(ask: ZohoAsk, mailbox: string, folder: string, first: ZohoPage, until: number, signal?: AbortSignal): Promise<Reach> {
   const mails = new Map(first.mails.map((mail) => [mail.id, mail]));
   const odd = [...first.odd];
   let from = oldestOf(first);
@@ -191,7 +186,9 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     const behind = open.filter((row) => !onPage.has(row.sourceMessageId!));
     const now = deps.now();
     const newestSent = sentPage.ids[0] ?? null;
-    const isDue = inboxPage.ids.length < ZOHO_PAGE || now - mind.deepAt >= DEEP_MS || newestSent !== mind.newestSent;
+    const isDue = inboxPage.ids.length < ZOHO_PAGE || now - mind.deepAt >= DEEP_MS || newestSent !== mind.newestSent
+      // Its conversation may be the one of a stored mail that is further back.
+      || inboxPage.mails.some((mail) => mail.inTalk && mail.at > notes.looked && !rows.some((row) => row.conversationKey === mail.thread));
     const goal = Math.min(inboxPage.mails.length > 0 ? notes.looked : Infinity, ...(isDue ? behind.map((row) => timeOf(row) - 1) : []));
     const inbox = await further(inboxFolder, inboxPage, goal);
     if (isDue && inbox.whole) mind.deepAt = now;
@@ -241,7 +238,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     };
 
     const { tried, failed, waitMs } = await readTexts({
-      ask, notes, mind, signal, waitsWith,
+      ask, notes, mind, signal, waitsWith, note: (change) => deps.zoho.note(generation, change),
       isPaused: (trouble as ServiceError | null)?.problem === 'busy',
       threads: sentWhole ? [...threads.keys()] : [],
       hasRow: (mail) => byId.has(mail),
@@ -294,7 +291,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     const pause = Math.max(waitMs ?? 0, (trouble as ServiceError | null)?.waitMs ?? 0, PACE_MS - (deps.now() - now));
     return {
       items, scanned, waitMs: pause, ...(words ? { note: words } : {}), ...(missing ? { partial: true } : {}),
-      afterStored: () => deps.zoho.note(generation, { looked, ...(tried ? { tried } : {}) }),
+      afterStored: () => deps.zoho.note(generation, { looked }),
     };
   };
 
@@ -302,18 +299,19 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
     ask: ZohoAsk;
     notes: ZohoNotes;
     mind: Memory;
+    note: (change: Partial<ZohoNotes>) => void;
     signal?: AbortSignal;
     /** Zoho asked to wait, so nothing more is read now. */
     isPaused: boolean;
     threads: string[];
     waitsWith: (thread: string) => ZohoListed | null;
     hasRow: (mail: string) => boolean;
-    /** Mails that show with their first lines. They are read once that is known to be harmless. */
+    /** Mails that show with their first lines. They are read once that is known to be harmless, or the person opened them. */
     short: ZohoListed[];
   }
 
   /** Reads what the new mails say, and tries one first while nobody knows whether that leaves them unread. */
-  async function readTexts({ ask, notes, mind, signal, isPaused, threads, waitsWith, hasRow, short }: Texts) {
+  async function readTexts({ ask, notes, mind, note, signal, isPaused, threads, waitsWith, hasRow, short }: Texts) {
     let { tried } = notes;
     let failed = 0;
     let waitMs: number | undefined;
@@ -334,20 +332,23 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
       isPaused = true;
       return true;
     };
-    const readOne = async (mail: ZohoListed): Promise<void> => {
+    /** Reads one mail, and says whether that worked. */
+    const readOne = async (mail: ZohoListed): Promise<boolean> => {
       try {
         const content = await readContent(ask, notes.mailbox, notes.inbox, mail.id, signal);
         const headers = await readHeaders(ask, notes.mailbox, notes.inbox, mail.id, signal);
         mind.failures.delete(mail.id);
         keep(mail, isByProgram(headers) ? null : itemOf(mail, mailText(content, oneLine(mail.subject)), headers, notes, false));
+        return true;
       } catch (error) {
-        if (stopsAll(error)) return;
+        if (stopsAll(error)) return false;
         // One mail that Zoho does not hand out keeps no other one away.
         const failures = (mind.failures.get(mail.id) ?? 0) + 1;
         mind.failures.set(mail.id, failures);
-        if (hasRow(mail.id)) return;
+        if (hasRow(mail.id)) return false;
         if (failures >= TRIES || (error as ServiceError).problem === 'unexpected') keepFirstLines(mail);
         else failed++;
+        return false;
       }
     };
 
@@ -361,20 +362,21 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
 
     /** Which mails nobody opened yet. Null when every text may be read. */
     let isUnread: ((mail: ZohoListed) => boolean) | null = null;
-    if (!tried?.keeps && wanted().length > 0) {
-      const unread = async () => {
-        const page = await readPage(ask, notes.mailbox, notes.inbox, { limit: ZOHO_MOST, unread: true, signal });
-        return (mail: ZohoListed) => page.ids.includes(mail.id) || (page.ids.length >= ZOHO_MOST && mail.at <= oldestOf(page));
-      };
+    const isDue = !tried || deps.now() - tried.at >= DAY_MS;
+    if (!tried?.keeps && (wanted().length > 0 || (isDue && short.length > 0))) {
+      const unread = () => readPage(ask, notes.mailbox, notes.inbox, { limit: ZOHO_MOST, unread: true, signal });
       try {
-        isUnread = await unread();
-        const one = wanted().find(isUnread);
-        if (one && (!tried || deps.now() - tried.at >= DAY_MS)) {
-          await readOne(one);
-          if (mind.known.has(one.id) && !mind.failures.has(one.id)) {
-            // It may also be the person who opened it at this moment. Then the next try is in a day.
-            tried = { keeps: (await unread())(one), at: deps.now() };
-            if (tried.keeps) isUnread = null;
+        const page = await unread();
+        isUnread = (mail) => page.ids.includes(mail.id) || (page.ids.length >= ZOHO_MOST && mail.at <= oldestOf(page));
+        const one = isDue ? [...wanted(), ...short].find((mail) => page.ids.includes(mail.id)) : undefined;
+        if (one) {
+          // Written down before it begins, so that whatever happens now costs no second mark today.
+          tried = { keeps: false, at: deps.now() };
+          note({ tried });
+          if (await readOne(one) && (await unread()).ids.includes(one.id)) {
+            tried = { ...tried, keeps: true };
+            note({ tried });
+            isUnread = null;
           }
         }
       } catch (error) {
@@ -382,7 +384,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
         return result();
       }
     }
-    const longer = tried?.keeps ? short.filter((mail) => !mind.known.has(mail.id) || mind.known.get(mail.id)?.comms?.linkedReply?.firstLines) : [];
+    const longer = tried?.keeps || isUnread ? short.filter((mail) => !isUnread?.(mail) && (!mind.known.has(mail.id) || mind.known.get(mail.id)?.comms?.linkedReply?.firstLines)) : [];
     const seen = new Set<string>();
     let texts = 0;
     const next = () => [...wanted(), ...longer].find((mail) => !seen.has(mail.id) && (mind.failures.get(mail.id) ?? 0) < TRIES);
@@ -390,8 +392,7 @@ export function zohoReader(deps: ZohoReaderDeps): LinkedReader {
       for (let mail = next(); mail && texts < TEXTS_A_LOOK && !isPaused; mail = next()) {
         seen.add(mail.id);
         if (isUnread?.(mail)) {
-          // While the one try gave no answer, the others wait for the next look.
-          if (tried) keepFirstLines(mail);
+          keepFirstLines(mail);
           continue;
         }
         texts++;

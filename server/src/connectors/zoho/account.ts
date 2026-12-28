@@ -101,9 +101,9 @@ export function createZohoAccount({ connectorStore, tokenStore, sessions, againM
     connectorStore.upsertConnector({ ...state, metadata: { ...state.metadata, zoho: after } });
   };
 
-  /** Calls the mailbox of this account with its session. */
+  /** Calls the mailbox of this account with its session. What sends something is called once, whatever comes back. */
   const ask = (generation: number): ZohoAsk => (path, options) =>
-    sessions.use(ZOHO_MAIL, generation, (token) => zohoAsk(deps, token.signIn.resource, token.accessToken)(path, options));
+    sessions.use(ZOHO_MAIL, generation, (token) => zohoAsk(deps, token.signIn.resource, token.accessToken)(path, options), options?.body !== undefined);
 
   /** The client that a sign-in which ended was made with. A new code is then all that is missing. */
   const keptClient = (): StoredSignIn | null => {

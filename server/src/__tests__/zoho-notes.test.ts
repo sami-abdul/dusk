@@ -83,6 +83,21 @@ describe('A mail that stands in the mailbox and in the notes', () => {
     expect(rows()).toEqual(['mailbox desk needs_reply', 'note studio needs_reply']);
   });
 
+  it.each([
+    ['another note names the other one', true],
+    ['nobody knows which', false],
+  ])('stands for itself without an ID when two mails came at that time and %s', async (_name, ids) => {
+    await connected();
+    const [first, second] = [zoho.mail({ subject: 'Planning' }), zoho.mail({ subject: 'Accounts' })];
+    await look();
+    note(first, { ids });
+    note(second, { ids: false, client: 'harbour' });
+    await readNotes();
+    await look();
+    expect([item(first).workspace, item(second).workspace]).toEqual([ids ? 'studio' : 'desk', 'desk']);
+    expect(rows()).toContain('note harbour needs_reply');
+  });
+
   it('is another mail with another ID, though sender and time are the same', async () => {
     await connected();
     const mail = zoho.mail({ subject: 'Plan' });

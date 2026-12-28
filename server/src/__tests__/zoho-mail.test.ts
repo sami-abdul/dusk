@@ -191,6 +191,19 @@ describe('What waits in a Zoho mailbox', () => {
     expect(waits()).not.toContain('Answered');
   });
 
+  it('keeps one row for a conversation whose first mail is far back when Zoho names it', async () => {
+    await connected();
+    const first = zoho.mail({ subject: 'Old' });
+    await look();
+    for (let index = 0; index < 33; index++) zoho.mail({ subject: `Other ${index}`, at: Date.now() + index + 1 });
+    await look();
+    await look();
+    first.thread = '3333';
+    zoho.mail({ subject: 'New', thread: '3333' });
+    await look();
+    expect(waits().filter((subject) => ['Old', 'New'].includes(subject))).toEqual(['New']);
+  });
+
   it('reads on when a list is shorter than it asked for', async () => {
     await connected();
     for (let index = 0; index < 20; index++) {
@@ -274,13 +287,16 @@ describe('What waits in a Zoho mailbox', () => {
     expect(item(mail)).toMatchObject({ state: 'needs_reply', fullText: 'Can you call me at 5?' });
   });
 
-  it('reads a very long line of addresses in no time', async () => {
+  it.each([
+    ['apostrophes', `${"a'".repeat(100_000)} <team@studio.example>`, 'team@studio.example'],
+    ['quotes that never end', '"\\'.repeat(200_000), 'dana@studio.example'],
+  ])('reads a very long line of %s in no time', async (_name, field, recipient) => {
     await connected();
-    const mail = zoho.mail({ headers: { 'Reply-To': [`${"a'".repeat(100_000)} <team@studio.example>`] } });
+    const mail = zoho.mail({ headers: { 'Reply-To': [field] } });
     const before = performance.now();
     await look();
     expect(performance.now() - before).toBeLessThan(1_500);
-    expect(item(mail).linkedReply?.recipient).toBe('team@studio.example');
+    expect(item(mail).linkedReply?.recipient).toBe(recipient);
   });
 
   it('lets an earlier mail wait when the newest says nothing', async () => {
@@ -324,6 +340,46 @@ describe('Whether reading marks a mail', () => {
     expect(mails.concat(later).map((mail) => item(mail).linkedReply?.firstLines)).toEqual([undefined, undefined, undefined, undefined]);
     expect((await row()).intake?.line).toBe('6 emails wait on your reply');
     expect(waits()).toHaveLength(6);
+  });
+
+  it.each([
+    ['its headers do not come', ({ path }: ZohoRequest) => path.endsWith('/header')],
+    ['the second list of unread mails does not come', ({ query }: ZohoRequest) => query.get('status') === 'unread' && zoho.mails.some((mail) => !mail.unread)],
+  ])('costs one mark in a day, also when %s', async (_name, isLost) => {
+    zoho.marks = true;
+    zoho.instead = (request) => (isLost(request) ? { status: 503, body: '' } : undefined);
+    await connected();
+    for (let index = 0; index < 4; index++) {
+      zoho.mail();
+      await look();
+    }
+    await bench.restart();
+    zoho.instead = undefined;
+    zoho.mail();
+    await look();
+    await look();
+    expect(zoho.mails.filter((mail) => !mail.unread)).toHaveLength(1);
+    expect(waits()).toHaveLength(5);
+  });
+
+  it('tries only a mail that stands on the list of unread ones itself', async () => {
+    zoho.marks = true;
+    for (let index = 0; index < 201; index++) zoho.mail({ at: Date.now() - MINUTE });
+    await connected();
+    expect(zoho.mails.filter((mail) => !mail.unread)).toHaveLength(1);
+  });
+
+  it('tries one of the short ones a day later when nothing new came, and reads one that the person opened', async () => {
+    zoho.marks = true;
+    const [opened, short] = [2, 1].map((minutes) => zoho.mail({ at: Date.now() - minutes * MINUTE }));
+    zoho.mail();
+    await connected();
+    expect([opened, short].map((mail) => item(mail).linkedReply?.firstLines)).toEqual([true, true]);
+    opened.unread = false;
+    await look(25 * HOUR);
+    await look();
+    expect([opened, short].map((mail) => item(mail).linkedReply?.firstLines)).toEqual([undefined, undefined]);
+    expect(short.unread).toBe(false);
   });
 
   it('takes a mail that the person opened at that moment for a marked one, and stays careful for a day', async () => {

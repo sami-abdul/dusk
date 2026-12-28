@@ -84,8 +84,8 @@ export class SignInSessions {
     return (tool, args) => this.use(id, generation, (token) => this.ask(id, token, tool, args));
   }
 
-  /** Calls the service with the session of this account, renewed before it ends, and once more when the service ended it early. */
-  async use<T>(id: SessionId, generation: number, call: (token: SignInToken) => Promise<T>): Promise<T> {
+  /** Calls the service with the session of this account, renewed before it ends. When the service ended it early, it calls once more, except for what may happen only `once`. */
+  async use<T>(id: SessionId, generation: number, call: (token: SignInToken) => Promise<T>, once = false): Promise<T> {
     this.save(id);
     let token = this.current(id, generation);
     if (this.endsSoon(token)) {
@@ -96,7 +96,7 @@ export class SignInSessions {
       });
     }
     const answer = await call(token).catch(async (error: unknown) => {
-      if (!(error instanceof ServiceError) || error.problem !== 'signed_out') throw error;
+      if (once || !(error instanceof ServiceError) || error.problem !== 'signed_out') throw error;
       // The service ended this session early. One renewal and one more try, and then it counts.
       return call(await this.renew(id, generation, token));
     });

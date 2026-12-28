@@ -54,6 +54,8 @@ export class FakeZoho {
   }];
   /** Reading a text marks its mail as read. */
   marks = false;
+  /** False when a list does not know what a conversation is, and gives none of its mails. */
+  knowsTalks = true;
   /** Happens right after a text was read. */
   afterRead?: (mail: FakeMail) => void;
   /** Answers in Zoho's place. Undefined lets Zoho answer. */
@@ -175,7 +177,12 @@ export class FakeZoho {
       const mail = this.mails.find(({ id, folder }) => id === one[2] && folder === one[1]);
       if (!mail) return needs('ZohoMail.messages.READ') ?? fault(404, 'INVALID_MESSAGE_ID', 404);
       if (needs('ZohoMail.messages.READ')) return needs('ZohoMail.messages.READ')!;
-      if (one[3] === 'header') return good({ headerContent: { Subject: [mail.subject], ...mail.headers } });
+      if (one[3] === 'header') {
+        const headers = { Received: 'by mail.zoho.com', Subject: [mail.subject], ...mail.headers };
+        // One text, unless it is asked for otherwise.
+        const raw = Object.entries(headers).flatMap(([name, value]) => [value].flat().map((line) => `${name}: ${line}\r\n`)).join('');
+        return good({ headerContent: query.get('raw') === 'false' ? headers : raw, messageId: Number(mail.id) });
+      }
       if (this.marks) mail.unread = false;
       this.afterRead?.(mail);
       return good({ messageId: Number(mail.id), content: mail.html });
@@ -193,14 +200,16 @@ export class FakeZoho {
   }
 
   private list(query: URLSearchParams, fault: (code: number, errorCode: string, status?: number) => Answer, good: (data: unknown) => Answer): Answer {
-    const [start, limit] = [Number(query.get('start')), Number(query.get('limit'))];
+    const [start, limit] = [Number(query.get('start') ?? 1), Number(query.get('limit') ?? 10)];
     if (!(start >= 1) || !(limit >= 1) || limit > 200) return fault(400, 'EXTRA_KEY_FOUND_IN_JSON', 400);
-    const folder = query.get('folderId');
-    const isWanted = (mail: FakeMail) => (folder === null || mail.folder === folder) && (query.get('status') !== 'unread' || mail.unread);
+    const [folder, thread] = [query.get('folderId'), query.get('threadId')];
+    // Without a folder, two kinds of mail come only when they are asked for.
+    const isHidden = ({ folder: its }: FakeMail) => (its === SENT && query.get('includesent') !== 'true') || (its === ARCHIVE && query.get('includearchive') !== 'true');
+    const isWanted = (mail: FakeMail) => (folder === null ? !isHidden(mail) : mail.folder === folder) && (thread === null || (this.knowsTalks && mail.thread === thread)) && (query.get('status') !== 'unread' || mail.unread);
     const found = this.mails.filter(isWanted).sort((a, b) => b.at - a.at || Number(b.id) - Number(a.id));
     return good(found.slice(start - 1, start - 1 + limit).map((mail) => ({
       messageId: mail.id, folderId: mail.folder, ...(mail.thread ? { threadId: mail.thread, threadCount: '2' } : {}), receivedTime: String(mail.at), sentDateInGMT: String(mail.at),
-      fromAddress: mail.from, sender: mail.sender, toAddress: mail.to.replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'), ccAddress: mail.cc || 'Not Provided',
+      fromAddress: mail.from, sender: mail.sender, ...(query.get('includeto') === 'true' ? { toAddress: mail.to.replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;') } : {}), ccAddress: mail.cc || 'Not Provided',
       subject: mail.subject, summary: mail.html.replace(/<[^>]*>/g, ' ').trim().slice(0, 100), status: mail.unread ? '0' : '1', ...mail.odd,
     })));
   }

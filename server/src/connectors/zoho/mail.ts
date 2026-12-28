@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { decodeHtmlEntities } from '../../collectors/comms.js';
+import { isAddress } from '../../comms/addresses.js';
 import { asRecord, callService, LIST_ANSWER, parseRecord, ServiceError, SMALL_ANSWER, statusProblem, type CallAnswer, type CallLimits } from '../sign-in/http.js';
 import type { OAuthDeps } from '../sign-in/oauth.js';
 
@@ -15,21 +17,23 @@ const SEND_ANSWER: CallLimits = { ...LIST_ANSWER, timeoutMs: 20_000 };
 
 export type ZohoAsk = (path: string, options?: { limits?: CallLimits; signal?: AbortSignal; body?: unknown }) => Promise<unknown>;
 
-/** What an answer means. Zoho puts an error into the body, also under the status 200. */
-function dataOf(answer: CallAnswer, nowMs: number): unknown {
+/** What an answer means. Zoho puts an error into the body, also under the status 200. A reply counts as sent only when it says "success". */
+function dataOf(answer: CallAnswer, nowMs: number, isSent: boolean): unknown {
   const body = parseRecord(answer.body);
-  const data = body?.data;
+  const status = asRecord(body?.status);
+  const data = asRecord(body?.data);
   // An answer without a code says nothing, so it is no success either
-  const code = Number(asRecord(body?.status)?.code);
-  const fault = String(asRecord(data)?.errorCode ?? '');
-  if (/scope/i.test(fault)) throw new ServiceError('forbidden');
-  if (/token/i.test(fault) || answer.status === 401 || code === 401) throw new ServiceError('signed_out');
+  const code = Number(status?.code);
   const problem = statusProblem(answer, nowMs) ?? (code === 429 || code >= 500 ? statusProblem({ ...answer, status: code }, nowMs) : null);
   if (problem) throw problem;
-  if (answer.status === 403 || code === 403) throw new ServiceError('forbidden');
-  const isGood = (status: number) => status === 200 || status === 201;
-  if (!body || fault || !isGood(answer.status) || !isGood(code)) throw new ServiceError(body && (answer.status >= 400 || code >= 400) ? 'refused' : 'unexpected');
-  return data;
+  const has = (number: number, fault: string) => answer.status === number || code === number || data?.errorCode === fault;
+  if (has(401, 'INVALID_OAUTHTOKEN')) throw new ServiceError('signed_out');
+  if (has(403, 'INVALID_OAUTHSCOPE')) throw new ServiceError('forbidden');
+  if (body && (answer.status >= 400 || code >= 400)) throw new ServiceError('refused');
+  const isGood = [200, 201].includes(answer.status) && [200, 201].includes(code) && !data?.errorCode;
+  const saysSent = !body?.error && !data?.error && /^success$/i.test(String(status?.description));
+  if (!isGood || (isSent && !saysSent)) throw new ServiceError('unexpected');
+  return body?.data;
 }
 
 /** Calls the mail address of one region with one session. With a `body` it is the one call that sends something. */
@@ -42,13 +46,12 @@ export function zohoAsk({ fetch, now }: OAuthDeps, resource: string, accessToken
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     limits, signal,
-  }), now());
+  }), now(), body !== undefined);
 }
 
 /** Zoho writes numbers and times as text, and sometimes as numbers. */
 const id = z.union([z.string(), z.number()]).transform(String).refine((text) => /^\d{1,30}$/.test(text));
 const text = z.string().nullish().transform((value) => value ?? '');
-const isAddress = (value: string) => /^[^\s<>@,;"]+@[^\s<>@.,;"][^\s<>@,;"]*\.[^\s<>@,;"]+$/.test(value);
 const lower = (value: string) => value.trim().toLowerCase();
 
 const account = z.object({
@@ -105,11 +108,13 @@ const listed = z.object({
   toAddress: text, ccAddress: text, subject: text, summary: text,
 });
 
-/** One mail as a list names it. The texts are as Zoho sends them, with HTML's names for some characters. */
+/** One mail as a list names it. Subject, sender and summary are as Zoho sends them, with HTML's names for some characters. */
 export interface ZohoListed {
   id: string;
-  /** What Zoho calls the conversation. A mail that nobody answered has none, or its own ID. */
+  /** What Zoho calls the conversation, or the mail's own ID. */
   thread: string;
+  /** Whether Zoho names a conversation. Without one, nobody answered the mail. The mail that began one has its own ID there. */
+  inTalk: boolean;
   at: number;
   from: string;
   sender: string;
@@ -127,11 +132,15 @@ export interface ZohoPage {
   odd: (string | null)[];
 }
 
-/** Part of a folder, newest first. `start` counts from 1. */
+/** Part of a folder, newest first, or of one conversation in all folders. `start` counts from 1. */
 export async function readPage(
-  ask: ZohoAsk, mailbox: string, folder: string, { start = 1, limit, unread, signal }: { start?: number; limit: number; unread?: boolean; signal?: AbortSignal }
+  ask: ZohoAsk, mailbox: string, place: string | { thread: string }, { start = 1, limit, unread, signal }: { start?: number; limit: number; unread?: boolean; signal?: AbortSignal }
 ): Promise<ZohoPage> {
-  const query = new URLSearchParams({ folderId: folder, start: String(start), limit: String(limit), sortBy: 'date', sortorder: 'false', includeto: 'true', ...(unread ? { status: 'unread' } : {}) });
+  const folder = typeof place === 'string' ? place : null;
+  const query = new URLSearchParams({
+    ...(typeof place === 'string' ? { folderId: place } : { threadId: place.thread, includesent: 'true', includearchive: 'true' }),
+    start: String(start), limit: String(limit), sortBy: 'date', sortorder: 'false', includeto: 'true', ...(unread ? { status: 'unread' } : {}),
+  });
   const list = z.array(z.unknown()).safeParse(await ask(`/${mailbox}/messages/view?${query.toString()}`, { signal }));
   if (!list.success) throw new ServiceError('unexpected');
   const mails: ZohoListed[] = [];
@@ -142,14 +151,16 @@ export async function readPage(
     const itsId = id.safeParse(asRecord(one)?.messageId).data ?? null;
     ids.push(itsId);
     // A search brings mails of other folders too, whatever it was asked for.
-    if (mail ? mail.folderId !== folder : String(asRecord(one)?.folderId ?? folder) !== folder) continue;
+    if (folder && (mail ? mail.folderId !== folder : String(asRecord(one)?.folderId ?? folder) !== folder)) continue;
     if (!mail) {
       odd.push(itsId);
       continue;
     }
+    const inTalk = Boolean(mail.threadId && mail.threadId !== '0');
     mails.push({
-      id: mail.messageId, thread: mail.threadId && mail.threadId !== '0' ? mail.threadId : mail.messageId, at: Number(mail.receivedTime),
-      from: mail.fromAddress, sender: mail.sender, to: mail.toAddress, cc: mail.ccAddress, subject: mail.subject, summary: mail.summary,
+      id: mail.messageId, thread: inTalk ? mail.threadId! : mail.messageId, inTalk, at: Number(mail.receivedTime),
+      from: decodeHtmlEntities(mail.fromAddress), to: decodeHtmlEntities(mail.toAddress), cc: decodeHtmlEntities(mail.ccAddress),
+      sender: mail.sender, subject: mail.subject, summary: mail.summary,
     });
   }
   return { mails, ids, odd };
@@ -166,7 +177,7 @@ export async function readContent(ask: ZohoAsk, mailbox: string, folder: string,
 
 /** The headers of one mail, by their names in small letters. */
 export async function readHeaders(ask: ZohoAsk, mailbox: string, folder: string, mail: string, signal?: AbortSignal): Promise<Map<string, string>> {
-  const content = asRecord(asRecord(await ask(`${oneMail(mailbox, folder, mail)}/header`, { signal }))?.headerContent);
+  const content = asRecord(asRecord(await ask(`${oneMail(mailbox, folder, mail)}/header?raw=false`, { signal }))?.headerContent);
   if (!content) throw new ServiceError('unexpected');
   return new Map(Object.entries(content).map(([name, value]) => [name.toLowerCase(), (Array.isArray(value) ? value : [value]).filter((one) => typeof one === 'string').join(', ')]));
 }

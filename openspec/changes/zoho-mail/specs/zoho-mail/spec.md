@@ -54,25 +54,33 @@ A conversation SHALL wait when its newest mail stands in the Inbox and comes fro
 - **THEN** nothing leaves Comms in that look
 
 ### Requirement: Nothing in the Mailbox Changes by Reading
-Dusk SHALL call no address that changes a mail. Before it reads the texts of unread mails it SHALL read one and look whether that one is still unread. While it is not, Dusk SHALL show the first lines of unread mails, say so in the tool's row, and try again with one mail a day later. A text SHALL come without the mail quoted below it, without scripts, and without loading a picture.
+Dusk SHALL call no address that changes a mail. Before it reads the texts of unread mails it SHALL read one and look whether that one is still unread. The one SHALL stand on Zoho's list of unread mails itself, and Dusk SHALL note that today's try is used before it begins. Only when the mail stands on that list again afterwards SHALL others be read. After anything else, an error too, Dusk SHALL show the first lines of unread mails, say so in the tool's row, and try again with one mail a day later. A text SHALL come without the mail quoted below it, without scripts, and without loading a picture.
 
 #### Scenario: Reading marks a mail
 - **WHEN** the mail that Dusk tried is marked as read afterwards
 - **THEN** no other unread mail is opened, and the row says that only the first lines show
 
+#### Scenario: The try breaks off
+- **WHEN** Zoho hands out the text of that mail and then does not answer, or Dusk starts anew
+- **THEN** no other unread mail is opened for a day
+
 ### Requirement: A Mail Stands There Once
-A mail that the person's notes hold as well SHALL be one row, the one that can be answered, in the group that the note stands in. They SHALL be the same when the note's account is this mailbox and the message ID or thread ID is the same, or, where the note has none, the sender and the time to the millisecond. The subject alone SHALL never join two.
+A mail that the person's notes hold as well SHALL be one row, the one that can be answered, in the group that the note stands in. They SHALL be the same when the note's account is this mailbox and the message ID or thread ID is the same, or, where the note has none, the sender and the time to the millisecond, if exactly one mail fits and no other note is about it. The subject alone SHALL never join two.
 
 #### Scenario: A note without an ID
 - **WHEN** a note of the same mailbox has the same sender and the same time
 - **THEN** one row stands in Comms, in the group of the note
+
+#### Scenario: Two mails of one moment
+- **WHEN** a note without an ID fits two mails, or one that another note names
+- **THEN** nothing is joined, and the row of the note stands too
 
 #### Scenario: A note of another mailbox
 - **WHEN** a note of another mailbox has the same sender, time and subject
 - **THEN** both rows stand
 
 ### Requirement: One Reply, to One Address
-A reply SHALL be sent and not saved as a draft, with the moment for Undo and the slide for an agent's words that other tools have. It SHALL go to the address that the mail names for answers, else to its sender, and to nobody else. It SHALL come from the address that the mail came to when Zoho lets the person send from it, else from the main one. It SHALL count as sent only when Zoho's answer says so, and SHALL NOT be sent again when that is unclear.
+A reply SHALL be sent and not saved as a draft, with the moment for Undo and the slide for an agent's words that other tools have. It SHALL go to the address that the mail names for answers, else to its sender, and to nobody else. An address SHALL never come out of a name. It SHALL come from the address that the mail came to when Zoho lets the person send from it, else from the main one. Right before, Dusk SHALL ask with four requests at most whether the mail is among the newest 400 of the Inbox, and whether the person wrote in its conversation after it. When the mail is not there or they did, nothing SHALL go out. The request that sends SHALL be made once, whatever comes back. It SHALL count as sent only when Zoho's answer says "success" and names no error.
 
 #### Scenario: The right to reply is missing
 - **WHEN** the code was made without the right to send, and the person answers
@@ -80,4 +88,4 @@ A reply SHALL be sent and not saved as a draft, with the moment for Undo and the
 
 #### Scenario: Answered in Zoho meanwhile
 - **WHEN** the person answers in Zoho while a reply waits its five seconds
-- **THEN** the reply does not go out, and its words come back
+- **THEN** the reply does not go out, its words come back, and the box says that they wrote in this conversation after this mail
