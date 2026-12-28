@@ -89,6 +89,7 @@ export const needsOperatorItemSchema = z.object({
   sensitive: z.boolean().optional(),
   onceMore: z.boolean().optional(),
   confirmDone: z.boolean().optional(),
+  words: z.array(z.object({ label: z.string(), says: z.string(), confirm: z.boolean(), recommended: z.literal(true).optional() })).optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
   needed: neededSchema.nullish(),

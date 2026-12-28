@@ -13,3 +13,6 @@ export function RowButton({ roomy, className, ...props }: ComponentProps<typeof 
     />
   );
 }
+
+/** Behind the name of the answer that the agent says it would take. */
+export const Recommended = () => <span data-recommended className="ml-1.5 font-normal opacity-70">Recommended</span>;

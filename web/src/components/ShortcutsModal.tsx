@@ -76,7 +76,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Questions',
     items: [
       { keys: ['1', '…', '9'], label: 'Pick a question, on a card with two or more', needs: 'decide' },
-      { keys: ['D'], label: 'Choose the first answer, such as the default', needs: 'decide' },
+      { keys: ['D'], label: 'Choose the first answer', needs: 'decide' },
       { keys: ['O'], label: 'Write your own answer', needs: 'decide' },
       { keys: ['H'], label: 'Not now, and until when', needs: 'decide' },
       { keys: ['⇧D'], label: 'Choose every safe default', needs: 'decide' },

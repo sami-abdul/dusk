@@ -29,4 +29,5 @@ export * from './t3-sign-ins.js';
 export * from './types.js';
 export * from './whatsapp.js';
 export * from './when-needed.js';
+export * from './words-to-say.js';
 export * from './zoho.js';

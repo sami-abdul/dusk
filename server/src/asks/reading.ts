@@ -242,13 +242,15 @@ class Reader {
     const sure = without ? this.own(without.lines) : [];
     const from = sure.length || !without ? sure : this.own(without.lines, true);
     const does = from.map(({ words }) => words).join(' ... ');
-    const answers = item.kind === 'do' ? [this.whenDone(item.answers, place, message)] : this.answers(item.answers, place.message, isAlone);
+    const recommended = item.kind === 'do' ? null : this.recommended(item);
+    const answers = item.kind === 'do' ? [this.whenDone(item.answers, place, message)] : this.answers(item.answers, place.message, isAlone, recommended);
     // What was said before the ask is about something else, or the ask itself says it again.
     const needed = item.needed[0] && this.needed(item.needed[0], ({ by }, at) => (by === 'agent' ? at >= this.question.asked : at > this.question.asked));
     const reading: AskItem = {
       kind: item.kind, number: place.number, oneOfSeveral: several, about, quote: short(place.words, MOST.quote), open: item.words || !answers.length,
       answers, default: does && !saysNoDefault(does) ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure']), from.map(({ message, start, end }) => message.text.slice(start, end))) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
     };
+    if (recommended === 0 && reading.default && !reading.default.waits) reading.default.recommended = true;
     const whole = { ask, ...(about && { context: about }), ...withDefault(reading), deadlinePkt: null, deadlineAt: null, ...(needed && { ...deadlineOf(needed), needed }), reading };
     // The rules know words that go outside or cannot be taken back. Where they find one, a press asks once more whatever the plan says.
     const isSensitive = isDecisionItemSensitive(whole);
@@ -260,13 +262,29 @@ class Reader {
     return whole;
   }
 
-  private answers(given: PlanAnswer['items'][number]['answers'], message: SentMessage, isAlone: boolean): OfferedAnswer[] {
+  /** The place of the answer that the agent recommends, from 1 on, or 0 for its default. Null when it says so nowhere itself, or names two. */
+  private recommended({ recommends, default: [without] }: WaitingItem): number | null {
+    const [one] = recommends;
+    if (!one || recommends.length > 1) return null;
+    const [place] = this.own([one.line]);
+    // That it asks for something, or does it by itself, is no recommendation.
+    const isElse = Boolean(place) && !place.words.endsWith('?') && !without?.lines.includes(one.line);
+    return place && (isElse || RECOMMENDS.test(place.words)) ? one.answer : null;
+  }
+
+  private answers(given: PlanAnswer['items'][number]['answers'], message: SentMessage, isAlone: boolean, recommended: number | null): OfferedAnswer[] {
     const offered = given.map(({ says, effect }) => ({ plain: PLAIN.get(says.trim().toLowerCase().replace(/[.!]$/, '')), words: this.offered(says, message), effect }));
-    const answers = eachOnce(offered.flatMap(({ plain, words, effect }) => {
-      if (!plain) return words ? [answer(short(words, MOST.label), words, effect)] : [];
+    const all = offered.map(({ plain, words, effect }, index) => {
+      const mark = recommended === index + 1 ? { recommended: true as const } : {};
+      if (!plain) return words ? answer(short(words, MOST.label), words, effect, mark) : null;
       // One word for several items would answer only the one it stands on.
-      return plain.all && !isAlone ? [] : [answer(plain.label, plain.says, effect)];
-    }));
+      if (plain.all && !isAlone) return null;
+      // The agent can have another default, so a bare yes could be one to that.
+      const says = !mark.recommended ? plain.says : plain.says === PLAIN_ANSWERS.yes ? PLAIN_ANSWERS.yesAsRecommended : plain.says === PLAIN_ANSWERS.no ? PLAIN_ANSWERS.noAsRecommended : plain.says;
+      return answer(plain.label, says, effect, mark);
+    }).filter((one) => one !== null);
+    const best = all.find((one) => one.recommended)?.says.toLowerCase();
+    const answers = eachOnce(all).map((one) => (one.says.toLowerCase() === best ? { ...one, recommended: true as const } : one));
     // Some of the choices would look like all of them.
     return answers.length <= MOST.answers && offered.every(({ plain, words }) => plain || words) ? answers : [];
   }
@@ -575,7 +593,7 @@ export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'senten
   return { messageId: message.id, quote: isBare ? '' : quote, by: message.by, at: message.at };
 }
 
-const answer = (label: string, says: string, effect: AnswerEffect, more: Pick<OfferedAnswer, 'sent'> = {}): OfferedAnswer =>
+const answer = (label: string, says: string, effect: AnswerEffect, more: Pick<OfferedAnswer, 'sent' | 'recommended'> = {}): OfferedAnswer =>
   ({ label, says, effect, confirm: asksTwice(effect), ...more });
 
 const eachOnce = (answers: OfferedAnswer[]): OfferedAnswer[] =>
@@ -597,10 +615,13 @@ function byItself(does: string, effect: AnswerEffect, source: readonly string[])
   };
 }
 
+/** The words with which an agent recommends something, for a sentence that is also its question or its default. */
+const RECOMMENDS = /\b(?:recommend|suggest|advis|prefer|propos|favou?r|would (?:go|take|pick|use|choose)|empfehl|empfohlen|rate zu)/i;
+
 /** What the rules read of it, as an item that was read has it. */
 export function defaultOfRule(rule: NeedsOperatorItem): OfferedDefault | null {
-  const step = rule.hasDefault ? proposedDefaultAction(rule.defaultAction) : '';
-  const own = step ? null : ownDefault(rule);
+  const own = ownDefault(rule);
+  const step = rule.hasDefault && !own ? proposedDefaultAction(rule.defaultAction) : '';
   const does = plainWords(step || own?.text || '');
   return does ? byItself(does, step ? (rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : own?.rests ? 'none' : 'unsure', [rule.defaultAction || rule.defaultNote || '']) : null;
 }

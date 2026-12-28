@@ -4,6 +4,7 @@ import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency';
 import {
   agreesToWait,
+  asLabel,
   askedWords,
   doneAnswerText,
   isImplicitReferenceApproval,
@@ -64,6 +65,8 @@ export interface Press {
   unread?: true;
   /** It says that the person sent the text that the question brings, so that text can be changed first. */
   sent?: true;
+  /** The agent says itself that it would take this one. */
+  recommended?: true;
 }
 
 export interface RowModel {
@@ -85,21 +88,21 @@ export interface RowModel {
   reversible: boolean;
   requiresAnswer: boolean;
   proposal: ProposalKind;
-  /** A default that names no step, such as "wait". `hasDefault` is false then, and the person can agree with it all the same. */
+  /** A default that names no step, such as "wait". `hasDefault` is false then. One that rests is no choice, and has no button. */
   own: OwnDefault | null;
   /** What makes its default the same as that of another row: the words of the agent, letter by letter, its time, and what a press on it asks and sends. */
   sameDefault?: string;
   /** With nothing to agree with: why the agent waits, or what it does by itself. */
   note: DefaultNote | null;
   /**
-   * What one press can answer, the first one first: the default, whatever it does, then the answers that the plan read
-   * in the message. Without a reading "Done", where the ask names something to do, and then a yes to the ask. Empty
-   * where only words fit.
+   * What one press can answer, the first one first: what the agent recommends, the default where that does something, then
+   * the answers that the plan read in the message. Without a reading the words that the ask wants to hear, else "Done", where
+   * it names something to do, and then a yes to it. Empty where only words fit.
    */
   presses: Press[];
   /**
-   * One press can take its default together with the others: it can be undone, or nothing happens by it. Not for an ask
-   * that only points at an earlier message, which the card does not show.
+   * One press can take its default together with the others, because it can be undone. Not for one that only waits, nor for an
+   * ask that only points at an earlier message, which the card does not show.
    */
   safe: boolean;
   sensitive: boolean;
@@ -335,10 +338,13 @@ const putsOff = (reading: AskItem | undefined): boolean => reading?.kind !== 'of
 /** Whether an answer of the agent is what that button does. */
 const saysNotNow = ({ says }: AskItem['answers'][number]): boolean => bare(says) === 'not now';
 
+/** What the agent recommends comes first. */
+const bestFirst = (presses: Press[]): Press[] => [...presses].sort((a, b) => Number(Boolean(b.recommended)) - Number(Boolean(a.recommended)));
+
 /** The answers that the plan read in the message, the default first. One that says the same as the default or as "Not now" has no button of its own. */
 function readPresses(reading: AskItem): Press[] {
   const { answers, brings, missing } = reading;
-  const byDefault = reading.default;
+  const byDefault = reading.default?.waits ? null : reading.default;
   const press = (offered: Press['offered'], label: string, sent?: true): Press => {
     const { says, effect, confirm } = offeredPress(reading, offered)!;
     return {
@@ -350,12 +356,18 @@ function readPresses(reading: AskItem): Press[] {
   };
   const again = ({ asDefault, says, confirm }: AskItem['answers'][number]) =>
     byDefault !== null && confirm === byDefault.confirm && (asDefault === true || bare(says) === bare(byDefault.does));
-  return [
-    ...(byDefault ? [press('default', APPROVE_DEFAULT)] : []),
-    ...answers.flatMap((answer, place) => (again(answer) || (putsOff(reading) && saysNotNow(answer)) ? [] : [press(place, answer.label, brings.some(({ what }) => what === 'message') ? answer.sent : undefined)])),
+  const best = { recommended: true as const };
+  return bestFirst([
+    ...(byDefault ? [{ ...press('default', APPROVE_DEFAULT), ...((byDefault.recommended || answers.some((one) => one.recommended && again(one))) && best) }] : []),
+    ...answers.flatMap((answer, place) => (again(answer) || (putsOff(reading) && saysNotNow(answer)) ? []
+      : [{ ...press(place, asLabel(answer.label), brings.some(({ what }) => what === 'message') ? answer.sent : undefined), ...(answer.recommended && best) }])),
     ...(missing ? [press('missing', `Ask for the ${BROUGHT_NAMES[missing.what]}`)] : []),
-  ];
+  ]);
 }
+
+/** The words that the ask wants to hear, where no plan has read it. */
+const wordPresses = ({ words = [] }: NeedsOperatorItem): Press[] =>
+  words.map(({ label, says, confirm, recommended }, offered) => ({ choice: 'offered', offered, label, says, ...(confirm && { once: 'unsure' as const }), ...(recommended && { recommended }) }));
 
 function describeItem(
   card: Pick<InboxCard, 'kind' | 'items' | 'metadata' | 'askReading'>,
@@ -365,10 +377,10 @@ function describeItem(
   revision: string | null
 ): RowModel {
   const { reading } = item;
-  const defaultAction = item.hasDefault ? proposedDefaultAction(item.defaultAction) : '';
+  const own = reading ? null : ownDefault(item);
+  const defaultAction = item.hasDefault && !own?.rests ? proposedDefaultAction(item.defaultAction) : '';
   const hasDefault = Boolean(defaultAction);
   const reversible = hasDefault && item.reversible;
-  const own = reading ? null : ownDefault(item);
   // A card is an access when a sign-in is named anywhere in it, which says nothing of a question that a plan has read.
   const humanAction = card.kind === 'outbound_draft' || (card.kind === 'auth_grant' && !reading);
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
@@ -379,7 +391,7 @@ function describeItem(
   const yesNo = !objection && !sensitive && !requiresExplicitAnswer(item.ask) && !pointsBack;
   const canDo = !objection && !pointsBack && !isPlainQuestion(item.ask) && (!sensitive || !stepAsksForWords(item.ask));
   const wantsWords = !yesNo && !canDo;
-  const undoable = ((reversible && !item.onceMore) || Boolean(own?.rests)) && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
+  const undoable = reversible && !item.onceMore && !sensitive && !humanAction && !card.metadata?.t3RuntimeRequest && !pointsBack;
   const moved = item.needed?.saidBy === 'person' ? item.needed : null;
   const row: RowModel = {
     index,
@@ -398,7 +410,7 @@ function describeItem(
     own,
     note: hasDefault || own ? null : readDefaultNote(item.defaultNote),
     presses: reading ? readPresses(reading) : [],
-    safe: (reading ? reading.default !== null && !reading.default.confirm : undoable) && !moved,
+    safe: (reading ? reading.default !== null && !reading.default.waits && !reading.default.confirm : undoable) && !moved,
     sensitive,
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null, needed: item.needed ?? null },
     answered,
@@ -409,7 +421,7 @@ function describeItem(
     ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
   const withSame = (): RowModel => {
-    const byDefault = approvesDefault(row);
+    const byDefault = approvesDefault(row) ?? (onlyWaits(row) ? 'waits' : undefined);
     // Where a hidden link was left out of the words, or an older reading did not say what it cut them from, nobody can say.
     const source = item.sourceHash ? undefined : reading ? reading.default?.source : JSON.stringify([item.defaultAction, item.defaultNote]);
     if (!byDefault || !source || moved) return row;
@@ -421,14 +433,24 @@ function describeItem(
     const says = choiceWords(row, { choice, awaitOperator: choice === 'approve' && sensitive });
     row.presses.push({ choice, label: choiceLabel(choice, row), says, ...(unsure ? { once: 'unsure' as const } : unread && { unread }) });
   };
+  const words = wordPresses(item);
   // Nobody can tell what an earlier message holds that the ask only points at.
   const unsure = !sensitive && (pointsBack || (item.onceMore ?? (hasDefault && !reversible)));
-  if (own && !isOwnPlan(row)) press('default', !own.rests);
-  else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
+  if (own?.rests) row.presses.push(...words);
+  else {
+    if (own && !isOwnPlan(row)) press('default', true);
+    else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
+    const [byDefault] = row.presses;
+    const isSame = ({ says }: Press) => byDefault !== undefined && bare(says) === bare(defaultAction);
+    if (byDefault && (/\(recommended\)/i.test(defaultAction) || words.some((one) => one.recommended && isSame(one)))) byDefault.recommended = true;
+    row.presses.push(...words.filter((one) => !isSame(one)));
+  }
   // Whatever names something to do has "Done". Where a yes would fit too, nobody knows whose step it is, and the agent may
   // take it for that yes, so there it is chosen first as well.
-  if (canDo) press('done', Boolean(item.confirmDone), yesNo);
-  if (yesNo && !hasDefault) press('approve', unsure, true);
+  // The agent named the words that it wants to hear, so neither stands beside those.
+  if (canDo && !words.length) press('done', Boolean(item.confirmDone), yesNo);
+  if (yesNo && !hasDefault && !words.length) press('approve', unsure, true);
+  row.presses = bestFirst(row.presses);
   return withSame();
 }
 
@@ -486,9 +508,23 @@ export const defaultPress = ({ presses }: Pick<RowModel, 'presses'>): Press | un
 export const approvesDefault = (row: Pick<RowModel, 'presses'>): Press | undefined =>
   defaultPress(row) ?? row.presses.find(({ label }) => label === APPROVE_DEFAULT);
 
-/** The press that a draft chose, as long as the row still has it and it still says the same. */
-export const chosenPress = ({ presses }: Partial<Pick<RowModel, 'presses'>>, entry: RowDraft | undefined): Press | undefined =>
-  presses?.find(({ choice, offered, says }) => choice === entry?.choice && offered === entry.offered && (choice !== 'offered' || says === entry.says));
+/** Whether a default only waits. It has a line then, and no button. */
+export const onlyWaits = ({ reading, own }: Pick<RowModel, 'reading' | 'own'>): boolean => Boolean(reading ? reading.default?.waits : own?.rests);
+
+/** The press that a draft chose, as long as the row still has it and it still says the same. A reading can have the same word in another place. */
+export const chosenPress = ({ presses = [] }: Partial<Pick<RowModel, 'presses'>>, entry: RowDraft | undefined): Press | undefined => {
+  const same = presses.filter(({ choice, says }) => choice === entry?.choice && (choice !== 'offered' || bare(says) === bare(entry.says ?? '')));
+  return same.find(({ offered }) => offered === entry?.offered) ?? (typeof entry?.offered === 'number' ? same.find(({ offered }) => typeof offered === 'number') : undefined);
+};
+
+/**
+ * Whether a word that was chosen before the plan had read the ask is an answer of that reading too, to the same words of the agent.
+ * The plan words the question anew then, and the press stays.
+ */
+const isReadSince = (row: Partial<Pick<RowModel, 'presses' | 'reading'>>, entry: RowDraft | undefined): boolean => {
+  const [quote, asked] = [row.reading?.quote ?? '', entry?.baseAsk ?? ''].map((words) => bare(plainWords(words)));
+  return quote !== '' && asked !== '' && entry?.choice === 'offered' && chosenPress(row, entry) !== undefined && (quote.includes(asked) || asked.includes(quote));
+};
 
 /** Whether a chosen answer is no longer there, because the agent or the plan offers others by now. */
 const isPressGone = (row: Partial<Pick<RowModel, 'presses'>>, entry: RowDraft | undefined): boolean =>
@@ -518,11 +554,11 @@ export function choiceLabel(
 ): string {
   if (choice === 'default' || (choice === 'approve' && (row.hasDefault || isOwnPlan(row)))) return APPROVE_DEFAULT;
   // Beside "Approve default" a bare "Approve" could be read as the same thing.
-  if (choice === 'approve') return row.own ? 'Go ahead' : 'Approve';
+  if (choice === 'approve') return row.own && !row.own.rests ? 'Go ahead' : 'Approve';
   if (choice === 'override') {
     const { reading } = row;
     // With an answer to choose, one's own words are something else than that.
-    const other = !reading ? row.hasDefault || (row.own && !row.requiresAnswer)
+    const other = !reading ? row.hasDefault || (row.own && !row.own.rests && !row.requiresAnswer) || row.presses.some(({ choice: one }) => one === 'offered')
       : reading.open ? reading.default !== null && !reading.default.waits
         : row.presses.some(({ offered }) => offered !== 'missing');
     return other ? 'Something else' : 'Answer';
@@ -541,8 +577,11 @@ export function answerWords({ choice, text, whose }: Pick<StoredAnswer, 'choice'
 /** A default that only answers the question. "Agent will: yes" says nothing. */
 const ONLY_ANSWERS = /^(?:yes|yep|no|nope|ok(?:ay)?|sure|both|neither|either|option|variant|version|choice)\b|^[\d\s.,:%$€£]+$/i;
 
+const UNTIL = 'Until you answer';
+
 /** The line under an ask that says what the agent does next: a lead, and its own words after it. */
 export function proposalLine(row: RowModel): { lead: string; text: string | null } {
+  if (onlyWaits(row)) return { lead: `${UNTIL}:`, text: row.reading?.default?.does ?? row.own!.text };
   if (row.reading) {
     const { kind, default: byDefault } = row.reading;
     if (byDefault) return { lead: 'Default:', text: byDefault.does };
@@ -627,11 +666,11 @@ export function isRowDefaultStale(
  * never silently receive an answer written for another question.
  */
 export function isRowAskStale(
-  row: Partial<Pick<RowModel, 'ask' | 'context' | 'sourceHash'>>,
+  row: Partial<Pick<RowModel, 'ask' | 'context' | 'sourceHash' | 'presses' | 'reading'>>,
   entry: RowDraft | undefined,
   isReopened = false
 ): boolean {
-  if (!isReopened && !holdsWork(entry)) return false;
+  if ((!isReopened && !holdsWork(entry)) || isReadSince(row, entry)) return false;
   const currentAsk = rowAskText(row);
   if (!currentAsk) return false;
   if (row.sourceHash && entry?.baseSourceHash) {
@@ -852,6 +891,8 @@ export interface SharedDefault {
   takes: RowModel[];
   /** Which ones, as in "Default for both:". */
   lead: string;
+  /** It only waits, so there is nothing to press. */
+  waits: boolean;
   isPicked: boolean;
   /** The press as each of them has it, once it is chosen for any. */
   chosen?: Press;
@@ -867,18 +908,20 @@ function questionNames(some: RowModel[], inView: RowModel[]): string {
 
 /** The defaults that several of these questions share. `placed`: the open ones of one list as they stand there. `inView`: all that are open and to be seen, as they are. */
 export function sharedDefaults(placed: RowModel[], inView: RowModel[], draft: DecisionDraft, lines: ReadonlyMap<number, string>): SharedDefault[] {
-  const isChosen = (row: RowModel) => chosenPress(row, draft.rows[row.index]) === approvesDefault(row);
+  const isChosen = (row: RowModel) => Boolean(approvesDefault(row)) && chosenPress(row, draft.rows[row.index]) === approvesDefault(row);
   return [...new Set(placed.flatMap(({ sameDefault }) => sameDefault ?? []))].flatMap((key) => {
     const rows = placed.filter(({ sameDefault }) => sameDefault === key);
     if (rows.length < 2) return [];
-    const takes = inView.filter((row) => row.sameDefault === key && rows.some(({ index }) => index === row.index) && !lines.has(row.index) &&
+    const waits = onlyWaits(rows[0]);
+    const takes = waits ? [] : inView.filter((row) => row.sameDefault === key && rows.some(({ index }) => index === row.index) && !lines.has(row.index) &&
       !isRowDraftStale(row, draft.rows[row.index], draft.reopened.includes(row.index)) && (!holdsWork(draft.rows[row.index]) || isChosen(row)));
     const named = takes.length > 0 ? takes : rows;
     const chosen = takes.filter(isChosen);
     const isAll = named.length > 1 && named.length === inView.length;
+    const which = !isAll ? questionNames(named, inView) : named.length === 2 ? 'both' : `all ${named.length}`;
     return [{
-      key, rows, takes, isPicked: takes.length > 0 && chosen.length === takes.length, ...(chosen.length > 0 && { chosen: approvesDefault(chosen[0]) }),
-      lead: `Default for ${!isAll ? questionNames(named, inView) : named.length === 2 ? 'both' : `all ${named.length}`}:`,
+      key, rows, takes, waits, isPicked: takes.length > 0 && chosen.length === takes.length, ...(chosen.length > 0 && { chosen: approvesDefault(chosen[0]) }),
+      lead: waits ? `${UNTIL}, for ${which}:` : `Default for ${which}:`,
     }];
   });
 }
@@ -937,10 +980,12 @@ export interface BuiltSelections {
 export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft): DecisionSelection {
   const { index } = row;
   const entry = draft.rows[String(index)];
-  const expectedHash = entry?.baseSourceHash ?? row.sourceHash;
+  // A word that the reading has too answers the question as it stands now.
+  const base = isReadSince(row, entry) ? undefined : entry;
+  const expectedHash = base?.baseSourceHash ?? row.sourceHash;
   const seen = {
-    expectedAsk: entry?.baseAsk ?? rowAskText(row),
-    expectedContext: entry?.baseContext ?? rowContextText(row),
+    expectedAsk: base?.baseAsk ?? rowAskText(row),
+    expectedContext: base?.baseContext ?? rowContextText(row),
     ...(expectedHash && { expectedItemHash: expectedHash }),
     // What the person says here counts more than their earlier words that settled it.
     expectedPriorAnsweredAt: settledByWords(row) ? rowRevision(row)
@@ -949,7 +994,9 @@ export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft
   };
   if (answer === 'override') return { index, choice: answer, overrideText: entry?.text.trim(), ...seen };
   if (isNotNow(answer)) return { index, choice: 'hold', until: answer.until, ...seen };
-  const { choice, offered, once, sent } = answer;
+  const { choice, offered, once, sent, says } = answer;
+  // Without a reading the server knows no such answer. The word goes out as if the person had written it.
+  if (choice === 'offered' && !row.reading) return { index, choice: 'override', overrideText: says, ...seen };
   if (choice === 'offered') {
     const changed = sent && entry?.changed?.trim();
     return { index, choice, offered, reading: row.readingId, ...(once && { confirmed: true }), ...(changed && { overrideText: changed }), ...seen };

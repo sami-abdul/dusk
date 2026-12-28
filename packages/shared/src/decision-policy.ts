@@ -167,6 +167,28 @@ export function onlyRests(raw: string): boolean {
         ![NAMES_A_DAY, UNTIL_SOMETHING, COMES_BY_ITSELF].some((more) => more.test(clause))));
 }
 
+/** "Until you decide", with nothing behind it. A date, a time or "and then" there is more than waiting. */
+const UNTIL_THEY_SAY = /\b(?:until|till) (?:you|your|the operator)\b(?!.*(?:\d|\b(?:and|or|then|but)\b))[^.!?;:,]{0,60}$/i;
+/** "Neither is sent without your yes" and "nothing goes out before you say so", where the first half says that nothing is done. */
+const WITHOUT_THEIR_WORD = /\b(?:before|unless|without) (?:you|your)\b(?!.*(?:\d|\b(?:and|or|then|but)\b))[^.!?;:,]{0,60}$/i;
+const NOTHING_IS_DONE = /\b(?:neither|none|nothing|nobody|no|not|never)\b|n't\b/i;
+/** What is not kept or stopped until then goes on or goes away. */
+const NOT_A_REST = /\b(?:stop|end|ceas|quit|rest|paus|wait|hold|held|keep|kept|leav|left|sav(?:e|ing)|stay|remain|refus|if)[a-z]*\b/i;
+const STAYS = /^(?:(?:please|just|simply|i|we|i'll|we'll|the agent|will|and) )*(?:keep|leave)s?\b(?! [a-z]+ing\b)|\b(?:stays?|remains?|(?:is|are) (?:kept|left))\b/i;
+
+/**
+ * Whether a default leaves all as it is for as long as the person says nothing: "keep it due today until you decide", "neither is built
+ * until you say so". Such a line is filed as a default, and answers are kept by its words, so only who shows or takes it asks this.
+ */
+export function waitsForTheirWord(raw: string | null | undefined): boolean {
+  const text = (raw ?? '').replace(/\s+/g, ' ').replace(/[\u2018\u2019]/g, "'").replace(/[*_`]/g, '').trim();
+  const [first, ...more] = text.split(/(?<=[.!?;])\s+/).map((one) => one.replace(/[\s.!;]+$/, ''));
+  if (!first || text.endsWith('…') || first.includes(',') || AGENT_ACTS.test(text) || NAMES_A_STEP.test(text)) return false;
+  const [half] = first.split(/\b(?:until|till|before|unless|without) (?=(?:you|your|the operator)\b)/i);
+  const rests = NOTHING_IS_DONE.test(half) ? !NOT_A_REST.test(half) && (UNTIL_THEY_SAY.test(first) || WITHOUT_THEIR_WORD.test(first)) : STAYS.test(half) && UNTIL_THEY_SAY.test(first);
+  return rests && more.every((one) => HOW_THINGS_ARE.test(one) && ![NAMES_A_DAY, UNTIL_SOMETHING, COMES_BY_ITSELF].some((other) => other.test(one)));
+}
+
 /** "n/a", "tbd", "no default" and a bare "none" or "nothing" say that there is none. */
 const SAYS_NONE = /^(?:(?:n\s*\/\s*a|not applicable|tbd|to\s+be\s+(?:decided|determined)|undecided|no default)\b|(?:none|nothing)[.!;,:\s]*$)/;
 
@@ -181,14 +203,15 @@ export interface OwnDefault {
 }
 
 /**
- * A default that names no step to approve, such as "wait" or "none, because main is red". The person can agree with it
- * all the same. Null when the default is a step, and when there is none.
+ * A default that names no step to approve, such as "wait", "none, because main is red" or "keep it until you decide". One that
+ * rests is no choice, and the page has no button for it. Null when the default is a step, and when there is none.
  */
 export function ownDefault(item: Pick<NeedsOperatorItem, 'hasDefault' | 'defaultAction' | 'defaultNote'>): OwnDefault | null {
   const line = item.hasDefault ? item.defaultAction.trim() : '';
   const text = line || (item.defaultNote ?? '').trim();
-  if (!text || proposedDefaultAction(line) || saysNoDefault(text)) return null;
-  return { text, rests: onlyRests(text) };
+  const waits = waitsForTheirWord(text);
+  if (!text || (proposedDefaultAction(line) && !waits) || saysNoDefault(text)) return null;
+  return { text, rests: waits || onlyRests(text) };
 }
 
 /** What the agent reads when the person agrees with its default to wait. It never says that something was done. */
