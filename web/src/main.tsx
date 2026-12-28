@@ -9,11 +9,13 @@ import App from './App';
 import { LinkPage } from './components/access/LinkPage';
 import { installChunkPreloadRecovery } from './lib/chunk-recovery';
 import { trackFocusSource } from './lib/focus-source';
+import { speakToT3 } from './lib/inside-t3';
 import './index.css';
 import './touch.css';
 
 installChunkPreloadRecovery();
 trackFocusSource();
+speakToT3();
 
 // Keeps the page that says that the program does not answer: see web/shell/sw.js.
 if ('serviceWorker' in navigator) {

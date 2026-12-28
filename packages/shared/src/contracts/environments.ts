@@ -211,6 +211,8 @@ export type T3LinkState = (typeof T3_LINK_STATES)[number];
 
 /** T3's page on the web. It leads on to T3's app, and shows a thread itself where the browser is connected to its machine there. */
 export const T3_ON_THE_WEB = 'https://app.t3.codes';
+/** The address of the page that T3's desktop app shows. No page of the web and no other program has it. */
+export const T3_WINDOW = 't3code://app';
 /** Where a person gets T3 Code. The page picks the file for the computer it is opened on. README and `docs/t3.md` name it too. */
 export const T3_DOWNLOAD = 'https://t3.codes/download';
 

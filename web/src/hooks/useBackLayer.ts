@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { isInsideT3 } from '@/lib/inside-t3';
 
 /**
  * Layers the back gesture closes one at a time instead of leaving the app. Every open layer has one
@@ -100,13 +101,14 @@ function sharedLayers() {
 /**
  * While `open`, the back gesture calls `onBack` in place of leaving the page. `instant` says that
  * the browser already moved the page, so closing needs no motion of its own. `onBack` returns `false`
- * when it cannot close now, as while something is being saved.
+ * when it cannot close now, as while something is being saved. In T3's window there is no such entry: a frame shares
+ * the history of the window around it, so taking one away would lead T3 itself off the page.
  */
 export function useBackLayer(level: number, open: boolean, onBack: (instant: boolean) => unknown): void {
   const latest = useRef(onBack);
   latest.current = onBack;
   useEffect(() => {
-    if (!open || typeof window === 'undefined' || !window.history?.pushState) return;
+    if (!open || typeof window === 'undefined' || !window.history?.pushState || isInsideT3()) return;
     return sharedLayers().add(level, (instant) => latest.current(instant));
   }, [level, open]);
 }

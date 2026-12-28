@@ -52,7 +52,7 @@ import { isCut } from '@dusk/shared/long-text';
 import { isOnItsWay } from '@dusk/shared/sorting';
 import { answersFor, answersMark, readQuestions, type T3Answers, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
-import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
+import { consentFor, KEEP_NOTHING_HEADER, T3_WINDOW, type ReplyFailure } from '@dusk/shared/types';
 import {
   batchCardRestoreRequestSchema,
   batchCardStatusRequestSchema,
@@ -511,7 +511,7 @@ const OPEN_ROUTES: ReadonlySet<string> = new Set([
   `GET ${SIGN_IN_RETURN_ROUTE}`,
 ]);
 const OAUTH_CALLBACK_ROUTE = '/api/connectors/:id/oauth/callback';
-/** A browser shows an answer with these in no frame of another page, and loads it there as no picture or script. */
+/** A browser shows an answer with these in no frame of another page, unless its policy names that page, and loads it there as no picture or script. */
 const NOT_FOR_OTHER_PAGES = { 'X-Frame-Options': 'DENY', 'Cross-Origin-Resource-Policy': 'same-origin' };
 
 declare module 'fastify' {
@@ -1694,11 +1694,14 @@ export async function createApp(opts?: {
   await app.register(multipart, { limits: { fileSize: 15 * 1024 * 1024 } });
 
   // Pages of other sites show nothing of this one: in a frame, a press meant for them would be a press
-  // here. `frame-src` keeps previews (including srcdoc frames with Run scripts enabled) from navigating
-  // to localhost, tailnet, or remote URLs.
-  app.addHook('onSend', async (_req, reply, payload) => {
+  // here. Only T3's desktop app may show the page itself, in its own window. A browser that knows
+  // `frame-ancestors` goes by that and not by X-Frame-Options. `frame-src` keeps previews (including
+  // srcdoc frames with Run scripts enabled) from navigating to localhost, tailnet, or remote URLs.
+  app.addHook('onSend', async (req, reply, payload) => {
     const policy = String(reply.getHeader('content-security-policy') ?? "frame-src 'none'");
-    if (!policy.includes('frame-ancestors')) reply.header('Content-Security-Policy', `${policy}; frame-ancestors 'none'`);
+    const isPage = !req.routeOptions.url?.startsWith('/api') && String(reply.getHeader('content-type')).startsWith('text/html');
+    // "Not modified" names no type, and the browser goes on with what the page came with.
+    if (reply.statusCode !== 304 && !policy.includes('frame-ancestors')) reply.header('Content-Security-Policy', `${policy}; frame-ancestors ${isPage ? T3_WINDOW : "'none'"}`);
     reply.headers(NOT_FOR_OTHER_PAGES);
     return payload;
   });

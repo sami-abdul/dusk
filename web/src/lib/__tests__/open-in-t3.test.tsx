@@ -26,6 +26,12 @@ describe('Opening a thread in T3 on the computer that runs the server', () => {
     expect(openThread(STUDIO, t3, 'localhost')).toEqual(inTheApp('t3code://threads/studio/two'));
   });
 
+  it('opens it in the window of the app around the page, at whatever address the server listens', () => {
+    onTestFinished(() => void vi.unstubAllGlobals());
+    vi.stubGlobal('window', { parent: {}, location: { ancestorOrigins: ['t3code://app'] } });
+    for (const hostname of ['127.0.0.1', '100.101.102.103']) expect(openThread(HERE, t3State(), hostname), hostname).toEqual(inTheApp('t3code://threads/laptop/one'));
+  });
+
   it('offers the page of a machine beside the app when T3 here does not link to it, because the app may not know it', () => {
     const t3 = t3State({ app: true });
     const studio = t3.openIn!.machines.studio!;
@@ -179,8 +185,9 @@ describe('Every button that opens a thread', () => {
 
   it('leaves no link in the page\'s own code that only this function may write', () => {
     const src = path.resolve(import.meta.dirname, '../..');
+    // inside-t3.ts reads such a link, to hand it to the window around the page, and writes none.
     const files = readdirSync(src, { recursive: true, encoding: 'utf8' })
-      .filter((file) => /\.tsx?$/.test(file) && !/__tests__|\.test\./.test(file) && !file.endsWith('open-in-t3.ts'));
+      .filter((file) => /\.tsx?$/.test(file) && !/__tests__|\.test\./.test(file) && !/(open-in|inside)-t3\.ts$/.test(file));
     expect(files.length).toBeGreaterThan(200);
     const own = files.filter((file) => /t3-thread:|t3code:|\/\/app\.t3\.codes/.test(readFileSync(path.join(src, file), 'utf8')));
     expect(own).toEqual([]);
