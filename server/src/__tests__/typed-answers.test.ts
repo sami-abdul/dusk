@@ -1,3 +1,4 @@
+import { askTextHash } from '@dusk/shared/decisions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LaidReading } from '../asks/laid.js';
 import { Store } from '../db.js';
@@ -140,6 +141,17 @@ it('names the words that the person saw when another question has the same wordi
   const seen = { ...d.shown, items: [{ ...d.shown.items[0], context: now.items[0].context }, ...d.shown.items.slice(1)] };
   expect(await d.decideOn(seen, { index: 0, ...TYPED })).toBe('sent');
   expect(lastSent(d)).toBe(`1, “${LINE}”: Answer: Take the first one.`);
+  expect(quotes(await d.card(), 'items')).toEqual([FRAME]);
+});
+
+it('lets a line of the note with the number of a question count more than what was typed on it', { timeout: 60_000 }, async () => {
+  const d = await readTwice('a paired machine', WHOLE, cut(part(FRAME, 'Which date gets the frame?', [1])));
+  const { ask, context, reading } = d.shown.items[0];
+  expect(await d.send(d.shown, 'decide', {
+    expectedTextHash: askTextHash(d.shown), note: '1. Monday',
+    decisions: [{ index: 0, ...TYPED, expectedAsk: ask, expectedContext: context ?? '', expectedQuote: reading!.quote, expectedPriorAnsweredAt: null }],
+  })).toBe('sent');
+  expect(lastSent(d)).toBe('1. Monday');
   expect(quotes(await d.card(), 'items')).toEqual([FRAME]);
 });
 

@@ -3809,10 +3809,14 @@ export async function createApp(opts?: {
       const bodyFor = (now: InboxCard) => {
         const typed = withTypedAnswers(now, withAnswersAsSeen(now, pressed));
         const { items: answered } = extractDecisionProgress(now);
+        // A line of the note with the number of a question counts more than what was typed on it, also where that names the agent's words.
+        const isLeft = (index: number) => !typed.typed?.includes(index) && typed.decisions.some((one) => one.index === index);
+        const left = typed.named?.filter(({ settles }) => settles.length === 0 || settles.some(isLeft));
+        const named = left?.length ? left : undefined;
         // What was typed for a part of a question can answer all of it. Only a plan can tell.
-        const partly = (typed.named ?? []).flatMap(({ choice, touches }) => (choice === 'override' ? touches : []))
+        const partly = (named ?? []).flatMap(({ choice, touches }) => (choice === 'override' ? touches : []))
           .filter((index) => !answered[index] && !typed.decisions.some((one) => one.index === index));
-        return { ...typed, toRead: [...new Set([...typed.toRead ?? [], ...partly])], mayMove: typed.mayMove === true && answers.waitsForMove(now) };
+        return { ...typed, named, toRead: [...new Set([...typed.toRead ?? [], ...partly])], mayMove: typed.mayMove === true && answers.waitsForMove(now) };
       };
       const body = bodyFor(card);
       const source = linkedSource(card);

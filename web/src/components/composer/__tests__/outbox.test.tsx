@@ -811,6 +811,19 @@ describe('Send, after words of the person were refused', () => {
     expect(left.filter((key) => [stopped, waiting].some((id) => key.includes(id))).map((key) => (key.includes(waiting) ? 'waiting' : 'stopped'))).toEqual(['waiting', 'stopped']);
   });
 
+  it('sends "Not now" anew where the question has the same wording for other words of the agent by then', async () => {
+    const asks = (quote: string) => linked({ items: [{ ...item('Which date?', ''), reading: { kind: 'ask', quote, open: true, answers: [], number: 1, default: null, brings: [], missing: null, about: '' } } as never] });
+    const putOff = (quote: string) => on(() => pane.sendAtOnce([{ index: 0, choice: 'hold', until: null, expectedAsk: 'Which date?', expectedQuote: quote }]));
+    await show(asks('A date for the epic, and a date for the frame'));
+    await putOff('A date for the epic, and a date for the frame');
+    await refuse();
+    await show(asks('a date for the frame'));
+    let now = performance.now() + 10 * LOOK_MS;
+    vi.spyOn(performance, 'now').mockImplementation(() => (now += LOOK_MS));
+    await putOff('a date for the frame');
+    expect(outgoing()).toMatchObject([{ request: { options: { decisions: [{ expectedQuote: 'a date for the frame' }] } } }]);
+  });
+
   it('never calls a button sent for a part of a question whose whole answer is on its way', async () => {
     const [EPIC, FRAME] = ['A date for the epic', 'a date for the frame'];
     const part = (ask: string, quote: string) => ({ ...item(ask, ''), reading: { kind: 'ask', quote, open: true, answers: [], number: 1, default: null, brings: [], missing: null, about: '' } }) as never;
