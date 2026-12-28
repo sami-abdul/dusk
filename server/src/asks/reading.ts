@@ -426,9 +426,9 @@ class Reader {
       const now = all.flatMap(([at, one]) => (one.hasDefault && one.defaultAction === rule.defaultAction ? named[at] : []));
       if (holdsAll(now, action)) return true;
       // Else the last reading counts for those with an answer, which a plan leaves out, so that no other gets it back because of that. Where
-      // one that waits had it and has it no more, nobody can say whose it is.
+      // one that waits has less of it than it had, nobody can say whose the rest is.
       const had = all.filter(([, one]) => (one.reading ? isPieceOf(one.reading.default?.does ?? '', action) : one.hasDefault && one.defaultAction === rule.defaultAction));
-      return had.every(([at]) => this.question.answered.has(at) || named[at].some(Boolean)) &&
+      return had.every(([at, { reading }]) => this.question.answered.has(at) || holdsAll(named[at], plainWords(reading?.default?.does ?? action))) &&
         holdsAll([...now, ...had.flatMap(([at, { reading }]) => (named[at].length ? named[at] : [reading?.default?.does ?? action]))], action);
     }));
     /** One ask of the rules can be two items, and only one of them is due then: the one that names the time, or for which the plan read one. */

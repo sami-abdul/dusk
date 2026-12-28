@@ -115,6 +115,21 @@ describe('a default below several questions', () => {
     expect(shown(again(first, [], says([0], [0, 2])))).toEqual([true, false, false]);
   });
 
+  it.each([
+    ['another sentence', 'I take blue. I delete the old door files.', 'I take blue'], ['the hour', 'I take blue. At 18:00 PKT I delete the old door files.', 'I take blue'],
+    ['the words of another one', 'I take blue. I delete the old door files.', 'For the door'],
+  ])('stays whole on the open one when the other is answered and the plan names less than %s of it', (_, whole, words) => {
+    for (const first of [[null, null], [null, 'I take blue'], ['I take blue', 'I take blue']]) {
+      const card = after(two(whole, 'For the door I choose a tall one.'), naming(...first));
+      for (const says of [(at: At) => naming(null, words)(at).slice(1), naming(null, words)]) {
+        const { reading, defaultAction, reversible, deadlineAt } = withReading(again(card, [0], says)).items[1];
+        // Without a reading of its own the card shows what the rules found.
+        const { does: action, confirm } = reading ? reading.default! : { does: defaultAction, confirm: !reversible };
+        expect([action, confirm, Boolean(deadlineAt)]).toEqual([whole, true, whole.includes('18:00')]);
+      }
+    }
+  });
+
   it('stays with the open one of two questions that the plan made out of one', () => {
     const first = after(cardOf(BODY), three(0, 1));
     expect(does(allItems(first))).toEqual([DATES, null, DATES]);
