@@ -1098,8 +1098,8 @@ describe('a question that the plan read', () => {
       1: { ...chosenAs(rows[1].presses[0]), text: '', changed: ' We take both. ', baseAnsweredAt: null },
     } };
     expect(buildSelections(rows, draft)).toEqual({ problems: [], selections: [
-      { index: 0, choice: 'offered', offered: 0, reading: 'reading-1', confirmed: true, expectedAsk: 'Do the texts go live?', expectedContext: '', expectedPriorAnsweredAt: null },
-      { index: 1, choice: 'offered', offered: 0, reading: 'reading-1', overrideText: 'We take both.', expectedAsk: 'Send Nora the text', expectedContext: '', expectedPriorAnsweredAt: null },
+      { index: 0, choice: 'offered', offered: 0, reading: 'reading-1', confirmed: true, expectedAsk: 'Do the texts go live?', expectedContext: '', expectedQuote: 'Do the texts go live?', expectedPriorAnsweredAt: null },
+      { index: 1, choice: 'offered', offered: 0, reading: 'reading-1', overrideText: 'We take both.', expectedAsk: 'Send Nora the text', expectedContext: '', expectedQuote: 'Send Nora the text', expectedPriorAnsweredAt: null },
     ] });
     expect(previewReply(rows, buildSelections(rows, draft).selections)).toContain('We take both.');
     draft.rows[1].changed = ' ';
