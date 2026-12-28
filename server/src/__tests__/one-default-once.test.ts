@@ -58,6 +58,16 @@ describe('a default below several questions', () => {
     expect(does(items)).toEqual([both, null, null]);
   });
 
+  it('stands whole beside a question that has all of it, and stays divided where the plan gave each question its piece', () => {
+    const both = 'The dates stay as they are. Then I delete the old pages.';
+    const named = (...of: [string, ...string[]][]) => does(read(cardOf(BODY.replace(DATES, both)), (at) => three()(at).map((one, index) =>
+      (of[index] ? { ...one, default: [{ lines: of[index].flatMap((words) => at(words)), effect: 'here' as const }] } : one))).items);
+    const [first, second] = ['The dates stay', 'Then I delete'];
+    expect(named([first, second], [first])).toEqual([both, both, null]);
+    expect(named([first], [second])).toEqual(['The dates stay as they are.', 'Then I delete the old pages.', null]);
+    expect(named([first], [first])).toEqual([both, both, null]);
+  });
+
   it('stays with each question that the agent wrote it for', () => {
     const card = cardOf('NEEDS YOU\nNeeds operator:\n1. Merge the page?\n   Default: I merge it.\n2. Merge the shop?\n   Default: I merge it.');
     expect(card.items.map(({ defaultAction }) => defaultAction)).toEqual(['I merge it.', 'I merge it.']);

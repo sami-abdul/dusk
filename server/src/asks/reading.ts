@@ -403,11 +403,12 @@ class Reader {
       const [named, without] = [
         items.filter(({ item }) => item.reading!.default && sharesPiece(item.reading!.default.does, words)), items.filter(({ item }) => !item.reading!.default),
       ].map((some) => some.map(({ one }) => one));
+      const isDivided = divides(items.map(({ item }) => item.reading!.default?.does ?? ''), words);
       const isLost = !without.length && !sharing.some((other) => left.includes(this.rules[other]));
       return {
         isFor: (one) => (named.length ? named.includes(one) : isLost || without.includes(one)), isForLeft: !named.length,
-        // Who approves a piece of it has to see the rest too.
-        isWholeIn: ({ reading }) => loose(reading!.default?.does ?? '').text.includes(loose(words).text),
+        // Who approves a piece of it has to see the rest too, unless the plan gave each piece to an item of its own.
+        isWholeIn: ({ reading }) => isDivided || loose(reading!.default?.does ?? '').text.includes(loose(words).text),
       };
     });
   }
@@ -596,6 +597,13 @@ const isTimeOfDefault = ({ ask, context, defaultAction, hasDefault }: NeedsOpera
 function sharesPiece(does: string, words: string): boolean {
   const wanted = loose(words).text;
   return loose(does).text.split(' ... ').some((piece) => piece !== '' && (wanted.includes(piece) || piece.includes(wanted)));
+}
+
+/** Whether these texts, each of one or more pieces of a message, are these words divided among them: all of them, and none twice. */
+function divides(texts: readonly string[], words: string): boolean {
+  const pieces = texts.flatMap((text) => loose(text).text.split(' ... ')).filter(Boolean);
+  const left = pieces.reduce<string | null>((rest, piece) => (rest?.includes(piece) ? rest.replace(piece, ' ... ') : null), loose(words).text);
+  return left !== null && !/[\p{L}\p{N}]/u.test(left);
 }
 
 /** Whether a default names nothing but a time: "Monday at 18:00". */
