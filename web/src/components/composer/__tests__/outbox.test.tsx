@@ -850,6 +850,18 @@ describe('a row with the questions of one day', () => {
     expect(goes()).toEqual([[[1], [1], 'reply']]);
   });
 
+  it('sends at once what is typed after its questions changed', async () => {
+    const [today] = rows();
+    await open(today);
+    await open(rows(poster([now, item('Which size?', 'Small'), late] as InboxCard['items']))[0], false);
+    await write('Red and medium.');
+    await press();
+    await open(today, false);
+    await write('Red.');
+    await press();
+    expect(goes()).toEqual([[[0, 1], [0, 1], 'reply'], [[0], [0], 'reply']]);
+  });
+
   it('still sends for its own question once words have settled that', async () => {
     const two = [now, soon] as InboxCard['items'];
     const row = rows(poster(two))[1];

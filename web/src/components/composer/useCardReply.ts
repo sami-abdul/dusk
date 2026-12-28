@@ -134,10 +134,14 @@ export function useCardReply({
   const { place } = spot.current;
   const count = shown.items.length;
   const partBefore = useRef({ cardId: card.id, part, count });
+  /** When the open row got or lost a question. */
+  const rowChangedAt = useRef(-Infinity);
   useLayoutEffect(() => {
     const before = partBefore.current;
     partBefore.current = { cardId: card.id, part, count };
-    if (before.cardId === card.id && before.part !== part) carryStaged(card.id, before.part ?? allOf(before.count), part);
+    if (before.cardId !== card.id || before.part === part) return;
+    rowChangedAt.current = performance.now();
+    carryStaged(card.id, before.part ?? allOf(before.count), part);
   }, [card.id, part, count]);
   const stage = useCallback((next: StagedCardAttachments | null) => setStagedCardAttachments(card.id, next, part), [card.id, part]);
   const readStaged = useCallback(() => getStagedCardAttachments(card.id, part), [card.id, part]);
@@ -308,12 +312,10 @@ export function useCardReply({
   // The agent can ask something else on this card in the moment before a press. That press was for what stood here before, so
   // the time runs from when the new questions came into view.
   const words = (shown.metadata?.environment as Partial<Source> | undefined)?.textHash ?? shown.body;
-  // The day of an item is no question. The person's own words can move it, and Undo moves it back. What a row shows of the
-  // card can change with it.
-  const shows = shown.part?.shows.join();
+  // The day of an item is no question. The person's own words can move it, and Undo moves it back.
   const asks = useMemo(
-    () => JSON.stringify([shown.askMessageId ?? null, words, shown.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt'])), shows]),
-    [shown.askMessageId, words, shown.items, shows]
+    () => JSON.stringify([shown.askMessageId ?? null, words, shown.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
+    [shown.askMessageId, words, shown.items]
   );
   // A closed card has its text cut short, so only an open one is compared. A card that came by itself stands where
   // another one stood until now.
@@ -355,14 +357,20 @@ export function useCardReply({
     [messageWith, decision.selections, note, files, uploads]
   );
 
+  /** Which line the composer shows above what needs a look before it goes out, if any. */
+  const askChangedLine: AskChange | null =
+    (decision.dirty ? decision.draft.askChanged : undefined) ?? (files.length > 0 && staged?.ask !== ask ? 'files' : null);
+
   /**
    * Send what the operator has prepared. With `only`, send exactly those answers (the "Approve all
    * defaults" button) together with the note and files. Returns whether it went out.
    */
   const submit = (only?: DecisionSelection[]): boolean => {
     if (!open) return false;
-    if (performance.now() - onScreen.current.since < LOOK_MS) {
-      if (onScreen.current.isOther) {
+    const isNew = (since: number) => performance.now() - since < LOOK_MS;
+    // A row that lost a question marks what was written for it. A press right then was for what the row had before.
+    if (isNew(onScreen.current.since) || (askChangedLine && isNew(rowChangedAt.current))) {
+      if (onScreen.current.isOther && isNew(onScreen.current.since)) {
         cardToast.warning('This is another card now', {
           ...toastLink, description: 'Nothing was sent. Look at what it asks now.',
         });
@@ -461,10 +469,6 @@ export function useCardReply({
     stage(null);
     return true;
   };
-
-  /** Which line the composer shows above what needs a look before it goes out, if any. */
-  const askChangedLine: AskChange | null =
-    (decision.dirty ? decision.draft.askChanged : undefined) ?? (files.length > 0 && staged?.ask !== ask ? 'files' : null);
 
   return {
     place,
