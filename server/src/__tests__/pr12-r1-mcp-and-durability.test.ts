@@ -2039,6 +2039,31 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('finds an answer that reached T3 late, also when a plan read the card since and gives its question no number', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    const input = cardInput();
+    input.items = ['Pick a colour', 'Pick a size'].map((ask) => ({ ...input.items[0], ask }));
+    server!.store.upsertCard(input);
+    const action = { url: mutations[2].url, body: { decisions: [{ index: 0, choice: 'override', overrideText: 'Green' }], markDone: false } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    expect(send.mock.calls[0][2]).toMatch(/1\. .*Green$/);
+    echo(db, 'late-echo', send.mock.calls[0][2]);
+    const card = server!.store.getCardById('card-one')!;
+    const { defaultAction, hasDefault, reversible } = card.items[0];
+    server!.store.db.prepare("UPDATE cards SET metadata_json = json_set(metadata_json, '$.askReading', json(?)) WHERE id = 'card-one'").run(JSON.stringify({
+      askMessageId: card.askMessageId, id: 'ask-reading', title: 'The door', by: 'Fable', at: card.askCreatedAt, more: [],
+      items: { 0: {
+        itemHash: hashDecisionItem(card.items[0]), words: { ask: 'Which colour gets the door?', defaultAction, hasDefault, reversible },
+        reading: { kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: 'Pick a colour', open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' },
+      } },
+    }));
+    const looked = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(looked.json()).toMatchObject({ ok: true, messageId: 'late-echo' });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('verifies long decisions from full message text even after a page of newer turns', async () => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();

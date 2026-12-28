@@ -159,6 +159,7 @@ import {
   isPressedAfter,
   staleDecisionError,
   validateAndComposeDecisions,
+  withOlderLabels,
 } from './services/decisions.js';
 import {
   extractAttachmentThreadIdCandidate,
@@ -1543,18 +1544,26 @@ export async function createApp(opts?: {
   }
 
   /**
+   * How the same answer may have gone out in another try: with a quote of its ask and without, and with the one from before a plan read
+   * the card. `older` is how the answer itself was worded then.
+   */
+  function wordingsOf(card: InboxCard, message: string, selectedIndices: number[], older = message): string[] {
+    const { ask, siblings } = quotable(card, selectedIndices);
+    const first = selectedIndices.length ? card.items[Math.min(...selectedIndices)] : undefined;
+    const asks = [ask, ...(first ? [{ ...ask, summary: first.ask }] : [])];
+    return [older, message].flatMap((text) => [text, ...asks.map((one) => withReplyContext(one, text, true, siblings))]);
+  }
+
+  /**
    * An answer to the card of a paired link, as it goes out: with a quote of its ask when the agent needs one. `shown` is the line that
-   * the page had above it. `bare`: it does not say what it is for. `alike`: the same answer with that quote and without, and with the
-   * one from before a plan read the card or after it.
+   * the page had above it. `bare`: it does not say what it is for.
    */
   function linkedAnswer(card: InboxCard, message: string, selectedIndices: number[] = [], shown?: string) {
     const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
     // The history here is this computer's. The link counts what the agent wrote after the ask.
     const needed = isClosedByPlan(card) || needsReplyContext(card, otherOpen, undefined);
     const words = withReplyContext(ask, message, needed, siblings, { shown, timeZone: personTimeZone() });
-    const first = selectedIndices.length ? card.items[Math.min(...selectedIndices)] : undefined;
-    const quoted = [ask, ...(first ? [{ ...ask, summary: first.ask }] : [])].map((one) => withReplyContext(one, message, true, siblings));
-    return { words, bare: lineAbove(words, message) === undefined && !namesItsAsk(ask, words, siblings), alike: [message, words, ...quoted] };
+    return { words, bare: lineAbove(words, message) === undefined && !namesItsAsk(ask, words, siblings) };
   }
 
   async function contextualReply(card: InboxCard, message: string, selectedIndices: number[] = [], shown?: string): Promise<string> {
@@ -2006,7 +2015,7 @@ export async function createApp(opts?: {
         // A card that is open or shows another ask by now has the title of that one, which nobody answered.
         summary: sentFrom[askSuperseded || keptOpen ? 'reply' : kind](card),
         ...about,
-        detail: card?.kind === 'auth_grant' ? null : message.slice(0, 240),
+        detail: card?.kind === 'auth_grant' ? null : withoutReplyContext(message).slice(0, 240),
       });
       if (sent) sync.emitTimelineUpdated({ threadIds: [sent.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
     }
@@ -2253,13 +2262,13 @@ export async function createApp(opts?: {
   // dispatch again before claiming its reservation, including after a restart.
   async function checkCardRetry(
     reply: FastifyReply, card: InboxCard, clientRequestId: string | undefined,
-    message: string, unquotedMessage: string
+    message: string, unquotedMessage: string, others: string[] = []
   ): Promise<CardRetry | 'blocked' | undefined> {
     const threadId = card.threadId;
     if (!threadId) return;
     const receipts = () => store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
-    // An assistant turn after the original send can add a new context prefix.
-    const variants = new Map([message, unquotedMessage].map((text) => [hashReplyText(text), text]));
+    // An assistant turn after the original send can add a new context prefix, and a plan that read the card since other labels.
+    const variants = new Map([...others, message, unquotedMessage].map((text) => [hashReplyText(text), text]));
     const attempts = receipts().filter((r) =>
       r.cardId === card.id && r.clientRequestId === (clientRequestId ?? null) &&
       (clientRequestId || (r.askMessageId === (card.askMessageId ?? null) && variants.has(r.messageHash)))
@@ -3293,6 +3302,7 @@ export async function createApp(opts?: {
       const sentWords = (newer = false) => draft && body.confirmSent && body.message.trim() === 'Confirmed sent.'
         ? withParts(noteWords(draft, { newer })) : finalMessage;
       finalMessage = sentWords();
+      const alike = wordingsOf(card, unquotedMessage, []);
       if (source) {
         const closes = !isMore && !leavesOpen(card, body);
         if (!environments.keepsBack(source, isMore)) words = readWords(card, body, pressMs, closes, unquotedMessage);
@@ -3300,7 +3310,7 @@ export async function createApp(opts?: {
         const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage, [], body.replyLine);
         finalMessage = answer.words;
         const sent = await sendOverLink(req, reply, {
-          card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen || isMore,
+          card, source, attempt, ids, earlier, ...answer, alike: body.confirmSent ? [] : alike, leavesOpen: keptOpen || isMore,
           late: () => (body.confirmSent ? null : overtaken(card, body, pressMs, { presses: true })?.error ?? null),
         });
         if (!sent) return reply;
@@ -3383,7 +3393,7 @@ export async function createApp(opts?: {
       if (prior?.state === 'unreadable') return reply.code(503).send(unreadableT3);
       const retry = earlier ? { id: earlier.sent.id, message: finalMessage, messageId: null, sentAt: earlier.sent.sentAt }
         : !prior && body.confirmNotDelivered && (!body.confirmSent || confirmReceiptInfo?.status === 'uncertain')
-          ? await checkCardRetry(reply, card, body.clientRequestId, finalMessage, unquotedMessage)
+          ? await checkCardRetry(reply, card, body.clientRequestId, finalMessage, unquotedMessage, alike)
           : undefined;
       if (retry === 'blocked') return reply;
       if (retry) {
@@ -3882,6 +3892,9 @@ export async function createApp(opts?: {
         }
       }
 
+      /** The answer as another try may have worded it. */
+      const chosen = body.decisions.map(({ index }) => index);
+      const alike = wordingsOf(card, composed.message, chosen, withOlderLabels(composed.message, shown.items, card.items, chosen));
       // The card closes with these words, without the quote that the agent may need before them.
       const note = composed.message.slice(0, 140);
       const validated = extractDecisionProgress(card);
@@ -3915,9 +3928,9 @@ export async function createApp(opts?: {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         const unquotedMessage = composed.message;
-        composed.message = await contextualReply(card, unquotedMessage, body.decisions.map(({ index }) => index), body.replyLine);
+        composed.message = await contextualReply(card, unquotedMessage, chosen, body.replyLine);
         if (body.confirmNotDelivered && !earlier) {
-          const checked = await checkCardRetry(reply, card, body.clientRequestId, composed.message, unquotedMessage);
+          const checked = await checkCardRetry(reply, card, body.clientRequestId, composed.message, unquotedMessage, alike);
           if (checked === 'blocked') return reply;
           retry = checked;
           if (retry) {
@@ -3971,7 +3984,7 @@ export async function createApp(opts?: {
         });
       }
       if (source && !arrived) {
-        const { words: message, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index), body.replyLine);
+        const { words: message, bare } = linkedAnswer(card, composed.message, chosen, body.replyLine);
         composed.message = message;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words: message, alike, leavesOpen: !composed.allResolved,
@@ -4103,7 +4116,7 @@ export async function createApp(opts?: {
         targetType: 'card',
         targetId: card.id,
         summary: resolvedNow || (!stillSameAsk && composed.allResolved) ? sentFrom.decide(card) : `Answered in part: ${card.title}`,
-        detail: composed.message.slice(0, 280),
+        detail: withoutReplyContext(composed.message).slice(0, 280),
       });
 
       if (all.some((item) => item.reading?.brings.some((b) => b.what === 'message'))) {

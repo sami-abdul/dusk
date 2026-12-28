@@ -310,11 +310,10 @@ export function useCardReply({
       const places = selections.map(({ index }) => index);
       const first = places.length > 0 ? Math.min(...places) : -1;
       const words = previewReply(decision.rows, selections, { note, lane, attachments });
-      const outgoingText = withReplyContext(
-        askAnswered(shown, places), words,
-        includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections)),
-        [...siblingAskSummaries, ...(shown.items ?? []).filter((_, index) => index !== first).map(quotedAsk)]
-      );
+      const needed = includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections));
+      const outgoingText = needed ? withReplyContext(
+        askAnswered(shown, places), words, true, [...siblingAskSummaries, ...(shown.items ?? []).filter((_, index) => index !== first).map(quotedAsk)]
+      ) : words;
       return { outgoingText, line: lineAbove(outgoingText, words) };
     },
     [shown, card.threadId, decision.rows, lane, includeAskContext, siblingAskSummaries]

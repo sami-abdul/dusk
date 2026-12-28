@@ -16,6 +16,8 @@ const MAX_REPLY_CONTEXT_CHARS = 300;
 /** The same in versions before this one. Threads are full of their quotes. */
 const MAX_OLD_CONTEXT_CHARS = 100;
 const MAX_ABOUT_CHARS = 240;
+/** The most that a note about a draft quotes of it. */
+const MAX_DRAFT_QUOTE_CHARS = 100;
 /** No line that this module writes is longer. */
 export const MAX_REPLY_LINE_CHARS = 1_000;
 /** T3 takes no message longer than this. */
@@ -279,9 +281,9 @@ function condenseReplySummary(expanded: string, most = MAX_REPLY_CONTEXT_CHARS):
   return chars.slice(0, most).join('').trimEnd();
 }
 
-function buildDiffCenteredSummary(expanded: string, diffStart: number): string {
+function buildDiffCenteredSummary(expanded: string, diffStart: number, most: number): string {
   const chars = Array.from(expanded);
-  if (chars.length <= MAX_REPLY_CONTEXT_CHARS) return expanded;
+  if (chars.length <= most) return expanded;
 
   // Back up to include a short readable phrase around the first differing token.
   let windowStart = Math.max(0, diffStart - 12);
@@ -293,16 +295,16 @@ function buildDiffCenteredSummary(expanded: string, diffStart: number): string {
   }
 
   if (windowStart <= 28) {
-    return chars.slice(0, MAX_REPLY_CONTEXT_CHARS).join('').trimEnd();
+    return chars.slice(0, most).join('').trimEnd();
   }
 
   const headRaw = chars.slice(0, 26).join('').trimEnd();
   const headCut = headRaw.lastIndexOf(' ');
   const head = headCut >= 12 ? headRaw.slice(0, headCut).trimEnd() : headRaw;
   const prefix = `${head} ... `;
-  const remainingBudget = MAX_REPLY_CONTEXT_CHARS - Array.from(prefix).length;
+  const remainingBudget = most - Array.from(prefix).length;
   if (remainingBudget < 20) {
-    return chars.slice(0, MAX_REPLY_CONTEXT_CHARS).join('').trimEnd();
+    return chars.slice(0, most).join('').trimEnd();
   }
 
   const rest = chars.slice(windowStart).join('');
@@ -318,7 +320,7 @@ function buildDiffCenteredSummary(expanded: string, diffStart: number): string {
   return `${prefix}${mid} ...`.trim();
 }
 
-export function formatReplyContextSummary(raw: string, siblingSummaries?: readonly string[]): string {
+export function formatReplyContextSummary(raw: string, siblingSummaries?: readonly string[], most = MAX_REPLY_CONTEXT_CHARS): string {
   let expanded = expandReplyContextLinks(raw, 0);
   if (siblingSummaries && siblingSummaries.length > 0) {
     // If deeper safe URL path segments are needed to distinguish sibling links (never query/hash),
@@ -332,11 +334,11 @@ export function formatReplyContextSummary(raw: string, siblingSummaries?: readon
       if (deeper !== expanded) expanded = deeper;
     }
   }
-  const defaultConcise = condenseReplySummary(expanded);
+  const defaultConcise = condenseReplySummary(expanded, most);
   if (
     !siblingSummaries ||
     siblingSummaries.length === 0 ||
-    Array.from(expanded).length <= MAX_REPLY_CONTEXT_CHARS
+    Array.from(expanded).length <= most
   ) {
     return defaultConcise;
   }
@@ -346,7 +348,7 @@ export function formatReplyContextSummary(raw: string, siblingSummaries?: readon
     if (!sibRaw) continue;
     const sibExpanded = expandReplyContextLinks(sibRaw);
     if (!sibExpanded || sibExpanded === expanded) continue;
-    if (condenseReplySummary(sibExpanded) === defaultConcise) {
+    if (condenseReplySummary(sibExpanded, most) === defaultConcise) {
       collidingSiblings.push(sibExpanded);
     }
   }
@@ -363,10 +365,10 @@ export function formatReplyContextSummary(raw: string, siblingSummaries?: readon
   }
   if (earliestDiff >= selfChars.length) return defaultConcise;
 
-  const focused = buildDiffCenteredSummary(expanded, earliestDiff);
+  const focused = buildDiffCenteredSummary(expanded, earliestDiff, most);
   if (
-    Array.from(focused).length <= MAX_REPLY_CONTEXT_CHARS &&
-    collidingSiblings.every((sib) => buildDiffCenteredSummary(sib, earliestDiff) !== focused)
+    Array.from(focused).length <= most &&
+    collidingSiblings.every((sib) => buildDiffCenteredSummary(sib, earliestDiff, most) !== focused)
   ) {
     return focused;
   }
@@ -454,7 +456,7 @@ export function draftNote(
   opts: { change?: string; newer?: boolean; others?: readonly string[] } = {}
 ): string {
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
-  const quote = formatReplyContextSummary(draft.body, opts.others).replace(/"/g, "'");
+  const quote = formatReplyContextSummary(draft.body, opts.others, MAX_DRAFT_QUOTE_CHARS).replace(/"/g, "'");
   const which = `This is about your ${flat(draft.channel)} draft that reads "${quote}"${opts.newer ? ', not the newest one' : ''}.`;
   return opts.change === undefined
     ? `Sent message to ${flat(draft.contact)}. ${which}`
