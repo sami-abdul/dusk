@@ -79,7 +79,7 @@ export function localThread(config: RuntimeConfig, threadId: string, receipts: r
           (SELECT json_group_array(text) FROM (SELECT text FROM m WHERE by = 'agent' AND place > r.since AND place < r.place ORDER BY place DESC LIMIT ${MOST_BEFORE + 1})) AS agents,
           (SELECT message_id FROM m WHERE by = 'person' AND length(text) > ${REAL_ORDER} AND place < r.place ORDER BY place DESC LIMIT 1) AS person
         FROM r`, ['message_id', 'agents', 'person']);
-      return new Map(rows.map(({ message_id: id, agents, person }): [string, Before] => [id, { agents: knownBefore(JSON.parse(agents) as string[]), person }]));
+      return new Map(rows.map(({ message_id: id, agents, person }): [string, Before] => [id, { agents: knownBefore((JSON.parse(agents) as string[]).map(withoutLongRuns)), person }]));
     },
   };
 }

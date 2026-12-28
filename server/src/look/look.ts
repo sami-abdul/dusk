@@ -1,5 +1,5 @@
 import { LONGEST_BROUGHT, type BroughtKind } from '@dusk/shared/types';
-import { greeted, passage, theirParts } from '../asks/cited.js';
+import { greeted, passage, passedOn, theirParts } from '../asks/cited.js';
 import type { Sentence, SentMessage } from '../asks/question.js';
 import { hidesSomething, holdsMost, isMasked, loose, SentText, touches, wholeText } from '../asks/words.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
@@ -155,7 +155,7 @@ export class Look {
 
   private async take({ look, found, finished, state }: StepAnswer, sentences: Sentence[], signal: AbortSignal): Promise<LookEnd | null> {
     const notes: string[] = [];
-    const steps = look.filter(({ find, open }) => find.trim() || open.length).slice(0, MOST.steps);
+    const steps = look.filter(({ find, open }) => searchWords(find).length || open.length).slice(0, MOST.steps);
     const hasNamed = found.length > 0 && this.isNamedFirst(found, sentences);
     if (found.length) {
       const { end, isOpen, refused } = this.read(found, finished, sentences);
@@ -163,8 +163,6 @@ export class Look {
       if (state === 'found' || !steps.length) {
         if (end && !isOpen) {
           if (!(await this.bringNewer(end, signal))) return end;
-          this.note = 'A later entry says much the same. See whether it is a newer version, and take the newest one that still counts.';
-          this.dry = 0;
           return null;
         }
         notes.push(...refused);
@@ -177,7 +175,7 @@ export class Look {
       if (isDone && state === 'not there' && !found.length) {
         // It took back what it had named on the way.
         if (!this.passed?.isSure) this.passed = null;
-        return this.over(this.isUnclear);
+        return this.over(this.isUnclear, signal);
       }
       if (!isDone) {
         // Nobody can know yet that it is not there. What the plan left out is done for it, so it can judge by that.
@@ -189,12 +187,13 @@ export class Look {
     for (const { place, isBroken } of this.unread.values()) if (isBroken) notes.push(`${place.name} cannot be read now.`);
     this.note = notes.join(' ') || null;
     this.dry = isNew || hasNamed ? 0 : this.dry + 1;
-    return this.dry >= MOST.dry && (this.mayBeAbsent() || !(await this.goOn(signal))) ? this.over(this.isUnclear || found.length > 0) : null;
+    return this.dry >= MOST.dry && (this.mayBeAbsent() || !(await this.goOn(signal))) ? this.over(this.isUnclear || found.length > 0, signal) : null;
   }
 
-  /** The end of a look whose plan has no more to say. */
-  private over(isUnclear: boolean): LookEnd {
-    return this.passed?.end ?? (isUnclear ? { is: 'unclear' } : this.absent());
+  /** The end of a look whose plan has no more to say. Null when something newer than what it had found has just come to light. */
+  private async over(isUnclear: boolean, signal: AbortSignal): Promise<LookEnd | null> {
+    if (this.passed) return await this.bringNewer(this.passed.end, signal) ? null : this.passed.end;
+    return isUnclear ? { is: 'unclear' } : this.absent();
   }
 
   /** Whether one of these passages was not named before. Their numbers change, and their places in a message stay. */
@@ -215,7 +214,10 @@ export class Look {
     return this.open(named, signal);
   }
 
-  /** A plan that found a text does not always look for a later one. Opens what came after it with most of its words, once for each text. */
+  /**
+   * A plan that found a text does not always look for a later one. Opens what came after it with most of its words, once for each text.
+   * What was found counts then only when the plan names it, or a newer one, once more.
+   */
   private async bringNewer(end: LookEnd, signal: AbortSignal): Promise<boolean> {
     let isNewer = false;
     for (const { text, messageId, at, from, what } of end.is === 'found' ? end.pieces : []) {
@@ -235,6 +237,10 @@ export class Look {
         if (entry && holdsHalf(entry.text)) isNewer = await this.open([this.entry(place, key)], signal, words) || isNewer;
       }
       this.compared.add(messageId);
+    }
+    if (isNewer) {
+      this.note = 'A later entry says much the same. See whether it is a newer version or takes the older one back, and name the newest one that still counts.';
+      [this.passed, this.isUnclear, this.dry] = [null, true, 0];
     }
     return isNewer;
   }
@@ -288,7 +294,7 @@ export class Look {
   private async follow({ find, in: where, open }: StepAnswer['look'][number], notes: string[], signal: AbortSignal): Promise<boolean> {
     let isNew = false;
     const words = find.trim().slice(0, 300);
-    if (words) {
+    if (searchWords(words).length) {
       const wanted = where.trim().toLowerCase();
       const named = this.places.filter(({ id, name }) => id.toLowerCase() === wanted || name.toLowerCase() === wanted);
       for (const place of named.length ? named : this.places) isNew = await this.search(place, words, signal) || isNew;
@@ -545,21 +551,18 @@ const wordsOf = (words: string) => words.replaceAll('[link]', ' ').replaceAll(HI
 /** The name of a search. The same words in another order are the same search. */
 const sameWords = (find: string) => searchWords(find).sort().join(' ');
 
-/** The head of a mail that was passed on, or the line above a message from another agent. All below it is by somebody else. */
-const PASSED_ON = /^[>*_ \t]*(?:(?:from|von)\b[*_]*:.*\n(?:.*\n){0,6}?[>*_ \t]*(?:subject|betreff)|(?:subject|betreff)\b[*_]*:.*\n(?:.*\n){0,6}?[>*_ \t]*(?:from|von))\b[*_]*:|^\[T3 Code: [^\]\n]*\bnot the user\.?\]/im;
 const isReportedIn = (text: string, spans: readonly { start: number; end: number }[]): boolean => {
   const { reported, doubtful } = theirParts(text);
-  const passedOn = PASSED_ON.exec(text)?.index ?? Infinity;
-  return spans.some(({ end }) => end > passedOn) || spans.some((one) => [...reported, ...doubtful].some((part) => touches(part, one)));
+  return spans.some((one) => [...reported, ...doubtful, ...passedOn(text)].some((part) => touches(part, one)));
 };
 
 /** Whether these lines greet somebody else than `to`, or stand below such a greeting with nothing about `to` in between. */
 function otherReader(text: string, start: number, end: number, to: string): 'greeted' | 'below' | null {
-  const names = searchWords(to);
-  const isOther = ({ name }: { name: string }) => !names.some((one) => holdsWord(name, one));
+  const first = /\p{L}[\p{L}\p{M}'\u2019-]*/u.exec(to.toLowerCase())?.[0] ?? '';
+  const isOther = ({ name }: { name: string }) => name !== first;
   if (greeted(text.slice(start, end)).some(isOther)) return 'greeted';
   const last = greeted(text.slice(0, start)).at(-1);
-  return last && isOther(last) && !names.some((one) => holdsWord(text.slice(last.at, start), one)) ? 'below' : null;
+  return last && isOther(last) && !holdsWord(text.slice(last.at, start), first) ? 'below' : null;
 }
 
 /** "WEB-63: ask Kim what runs in production" is an order to the agent, and no text that could go to Kim. */

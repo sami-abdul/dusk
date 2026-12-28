@@ -1,4 +1,5 @@
 import { safeWords, withoutSecrets } from '../answers/question.js';
+import { namesSecret } from '../asks/reading.js';
 import type { Writer } from './places.js';
 
 /** Words that say nothing about what is looked for. A search goes by them only when it has no others. */
@@ -40,9 +41,26 @@ export const HIDDEN = '[redacted]';
 /** What stands behind such a name in an address opens something for whoever has it. */
 const KEY_IN_LINK = /([?&#](?:[\w-]{0,40}(?:token|key|secret|password|signature)|code|ticket|otp|pin|auth|sig)=)[^&#)\]>"']+/gi;
 
+/** A PIN or a code, also in two parts. */
+const DIGITS = /(?<!\d)\d(?:[\s-]?\d){3,7}(?!\d)/g;
+/** Words without all that looks like an access, and without each number of four to eight digits. */
+export const strictly = (text: string): string => withoutSecrets(text, true).replace(DIGITS, HIDDEN);
+
+/** The person's words with each line that names a secret, and the next one with words, masked strictly. */
+function byPerson(text: string): string {
+  let isBelow = false;
+  return text.split('\n').map((line) => {
+    if (!line.trim()) return line;
+    const names = namesSecret(line);
+    const isStrict = names || isBelow;
+    isBelow = names;
+    return isStrict ? strictly(line) : line;
+  }).join('\n');
+}
+
 /**
  * An entry as a plan may get it. The person's own words go as an earlier reply does in a reading: without each password, key and code
- * that is known as one, and a single word not at all. The thread is stricter where nobody can say what the agent had asked. A
+ * that is known as one, stricter near a word for one, and a single word not at all. The thread is stricter where nobody can say what the agent had asked. A
  * one-time code stays here whoever wrote it, and so does a password, also one in a link, in what the agent did not write.
  */
 export function cleanOf(text: string, by: Writer): string {
@@ -50,7 +68,7 @@ export function cleanOf(text: string, by: Writer): string {
   const codeless = text.replace(CODE_AFTER, `$1${HIDDEN}`).replace(CODE_BEFORE, HIDDEN);
   if (by === 'agent') return codeless;
   const safe = codeless.replace(/https?:\/\/\S+/gi, (link) => link.replace(KEY_IN_LINK, `$1${HIDDEN}`));
-  return by === 'person' ? withoutSecrets(safe, false, true) : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
+  return by === 'person' ? withoutSecrets(byPerson(safe), false, true) : safe.split('\n').map((line) => (NAMES_A_SECRET.test(line) ? withoutSecrets(line, false) : line)).join('\n');
 }
 
 /**

@@ -633,7 +633,7 @@ const SECRETS = [
   '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?(?!\\s+colou?rs?\\b)',
   '(?<=(?:paste|send|give|enter|type|share)\\b[^.?!\\n]{0,40})keys?(?=\\s*(?:$|[^\\p{L}\\s]|(?:here|in|into|below|to|for|from|of|again|now|please|once)\\b))', 'secrets?', 'codes?(?=[^.?!\\n]{0,40}\\b(?:text message|sms|your phone|from (?:the|your) (?:\\p{L}+ )?app|sent to you)\\b)',
   '(?<=\\b(?:text message|sms|your phone)\\b[^.?!\\n]{0,40})codes?', 'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
-  '2fa|mfa|otp|pin|tan', 'zugangsdaten|anmeldedaten|schlüssel', '(?:einmal|sicherheits|bestätigungs|zugangs|freigabe)-?codes?',
+  '2fa|mfa|otp|pin', 'zugangsdaten|anmeldedaten|schlüssel', '(?:einmal|sicherheits|bestätigungs|zugangs|freigabe)-?codes?',
 ];
 /** The same for a sign-in. "The sign-in page" is none. */
 const SIGN_INS = [
@@ -646,6 +646,9 @@ const ACCESS = oneOf([...SECRETS, ...SIGN_INS]);
 const TO_GET_IT = /\b(?:i|we) (?:\w+ )?(?:have|get|see|know)\b/i;
 /** Whether an ask wants a password, a key or a code from the person. */
 export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]) || (SECRET.test(ask) && (!ASKS_LEAVE.test(ask) || TO_GET_IT.test(ask)));
+
+/** Whether a line names a password, a key or a code, whatever it says of it. "API_KEY" does too. */
+export const namesSecret = (line: string): boolean => asksForPassword([{ ask: line }]) || SECRET.test(line.replaceAll('_', ' '));
 
 // Naming a secret in a report and asking for one in the next sentence are different things.
 const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
