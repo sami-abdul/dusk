@@ -42,3 +42,16 @@ it('reads back to the linked ask even when the first page is full', async () => 
   expect(page.messages.slice(0, 3).map(({ id }) => id)).toEqual(['ask', 'reply', 'end']);
   expect(page.messages.at(-1)?.id).toBe('agent-2996');
 });
+
+it('marks replies whose earlier request fell between local pages', async () => {
+  const local = ownHistory();
+  local.hold(listed('price', 'Yearly price'), [
+    said('ask', 'assistant', 'Check the credit.', 0),
+    said('first', 'user', 'Green for the menu.', 1),
+    said('access', 'assistant', 'Which key opens the vault?', 2),
+    ...Array.from({ length: 40 }, (_, i) => said('run-' + i, 'assistant', 'All green.', i + 3)),
+    said('last', 'user', 'Use cedar and clover.', 43),
+  ]);
+  const page = await messagesForReading({ ...loadConfig(), ...local.config }, 'price', 'ask', 24);
+  expect(page?.unknownPrevious).toEqual(new Set(['last']));
+});

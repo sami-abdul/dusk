@@ -427,9 +427,9 @@ function trimWithinMatch(slice: string): Span | null {
 export const asksForPassword = (items: readonly { ask: string }[]) => items.some(({ ask }) => PASSWORD.test(ask));
 
 /** The person's words with `[redacted]` for each password, code and key in them. All else stays letter by letter, the links too. */
-export function withoutSecrets(text: string, isPasswordAsked: boolean): string {
+export function withoutSecrets(text: string, isPasswordAsked: boolean, hideBare = false): string {
   const mark = '[redacted]';
-  const safe = safeWords(text, isPasswordAsked).replaceAll(LEFT_OUT, mark).replaceAll('[code]', mark);
+  const safe = safeWords(text, isPasswordAsked || hideBare).replaceAll(LEFT_OUT, mark).replaceAll('[code]', mark);
   // Each word of the text has one there.
   const words = safe.split(/\s+/);
   let at = 0;
@@ -437,7 +437,12 @@ export function withoutSecrets(text: string, isPasswordAsked: boolean): string {
     const now = words[at++] ?? mark;
     return now.includes(mark) ? now : word;
   });
-  return at === words.length || !text.trim() ? kept : safe;
+  const result = at === words.length || !text.trim() ? kept : safe;
+  if (!isPasswordAsked) return result;
+  return result.replace(/[^\s,;!?]+/gu, (word) => {
+    if (!/\p{L}/u.test(word) || !/\d/u.test(word)) return word;
+    return mark + (word.endsWith('.') ? '.' : '');
+  });
 }
 
 /**

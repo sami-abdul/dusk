@@ -1093,15 +1093,16 @@ describe('what an older message contributes to the card', () => {
     expect(gone('Dana has the price.')).toHaveLength(1);
     for (const line of ['> Dana has the price.', 'I will send the price tomorrow.', 'The export is ready.', ['other', 'Dana has the price.']] as Said[]) expect(gone(line)).toEqual([]);
     const action = { hasDefault: true, defaultAction: 'I send the price.' };
+    expect(gone('Dana has the price.', { ...action, deadlineAt: null })).toEqual([]);
     expect(gone('Dana has the price.', { ...action, deadlineAt: '2026-12-25T00:00:00Z' })).toEqual([]);
     expect(gone('Dana has the price.', { ...action, deadlineAt: '2026-12-23T00:00:00Z' })).toHaveLength(1);
   });
 });
 
-it.each(['What is the password?', 'Please send the API key.', 'What is the verification code?', 'What is the code?', 'What is your key?', 'Sign in to the shop.'])('leaves out older replies to %s', (access) => {
+it.each(['What is the password?', 'Please send the API key.', 'What is the verification code?', 'What is the code?', 'What is your key?', 'Sign in to the shop.', 'Which code did you get?', 'Which key opens the vault?', 'I need the PIN of the till.'])('leaves out older replies to %s', (access) => {
   for (const reply of ['cedar', 'It is cedar and clover.']) {
-    const thread = conversation(access, ['person', reply], 'What about the shop?');
-    for (const input of [thread, [{ ...thread[1], unknownPrevious: true }, thread[2]]]) {
+    const thread = conversation(access, ['other', 'Scheduled check.'], 'All green.', ['person', reply], 'What about the shop?');
+    for (const input of [thread, [{ ...thread[3], unknownPrevious: true }, thread[4]]]) {
       expect(askAbout(input).prompt).not.toContain('cedar');
     }
   }
@@ -1114,4 +1115,39 @@ it('keeps only the fact of an answer when its original message is unavailable', 
   })!;
   expect(question.prompt).toContain('"answered":true');
   expect(question.prompt).not.toContain('cedar');
+});
+
+it.each(['Shall I review the code?', 'Which code path do you want?', 'The key question is the colour.',
+  'The login page is up.', 'The login of the shop works again, and I wait for the colour.'])('keeps an ordinary answer after %s', (line) => {
+  const reply = 'Green, and the page is fine.';
+  expect(askAbout(conversation(line, ['person', reply])).prompt).toContain(reply);
+});
+
+describe('what confirms an action that needs the person', () => {
+  const bind = { deadlineAt: '2026-12-24T15:00:00Z', deadlinePkt: 'today' };
+  const cases: [string, string, Said][] = [
+    ['not paid', 'Pay Dana the credit.', 'Dana has not paid the credit yet.'],
+    ['could not', 'Send the price to Dana.', 'I could not send the price to Dana.'],
+    ['will tomorrow', 'Send the price to Dana.', 'I will send the price tomorrow.'],
+    ['question', 'Top up the phone credit.', 'Should Lee own the credit?'],
+    ['if', 'Top up the phone credit.', 'If you agree, Lee owns the credit.'],
+    ['still waits', 'Top up the phone credit.', 'The phone credit is still empty.'],
+    ['still open', 'Confirm the yearly price.', 'The yearly price still waits for you.'],
+    ['table', 'Top up the phone credit.', '| Month | Phone credit |\n|---|---|\n| November | Lee topped up |'],
+    ['other matter', 'Send the price to Dana.', 'Dana likes the new door.'],
+    ['going to', 'Send the price to Dana.', "I'm going to send Dana the price."],
+    ['cited agent', 'Top up the phone credit.', 'The other agent wrote: "Lee topped up the credit."'],
+    ['one word alone', 'Top up the phone credit.', 'Lee owns the credit.'],
+    ['yet', 'Confirm the yearly price.', 'I have yet to get the yearly price approved.'],
+    ['so far', 'Confirm the yearly price.', 'The yearly price looks settled so far.'],
+    ['short name and subject', 'Send the price to Lee.', 'Lee has the price.'],
+    ['nothing else needed', 'Top up the phone credit.', 'None. Lee owns the credit.'],
+  ];
+  it.each(cases)('%s', (name, ask, line) => {
+    const thread = conversation(ask, line);
+    const q = askAbout(thread, { card: 0 });
+    const gone = q.sentences.flatMap(({ message }, index) => message.id === 'message-0' ? [] :
+      read(thread, () => ({ guesses: [{ guess: 1, is: 'settled', line: index + 1 }] }), { card: 0, rules: [rule(ask, bind)] }).gone);
+    expect(gone).toHaveLength(['short name and subject', 'nothing else needed'].includes(name) ? 1 : 0);
+  });
 });

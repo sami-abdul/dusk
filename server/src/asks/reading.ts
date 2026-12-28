@@ -397,15 +397,15 @@ class Reader {
   /** An ask of the rules that waits no more, as the plan says. Nothing when the words that should have settled it do not hold. */
   private gone(rule: number, { is, line }: PlanAnswer['guesses'][number]): GoneAsk[] {
     const { isAccess, isCalledFor } = this.question;
-    const binds = isAccess || isBinding(this.rules[rule]);
-    // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
-    if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
     const ask = this.rules[rule];
     const acts = (ask.hasDefault && !saysNoDefault(ask.defaultAction)) || ask.reading?.default?.waits === false || OBJECTION.test(loose(ask.ask).text);
-    const automatic = acts && Date.parse(ask.deadlineAt ?? '') > this.question.now;
+    const binds = acts || isAccess || isBinding(ask);
+    // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
+    if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
+    const elapsed = Date.parse(ask.deadlineAt ?? '') <= this.question.now;
+    const automatic = acts && !elapsed;
     const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, isAccess || asksForAccess(ask.ask) || automatic);
-    if (binds && settledBy && settledBy.by === 'agent' && (!sharesWord(settledBy.quote, ask.ask) ||
-      /\b(?:i|we)(?:['’]ll| will| am going to| are going to)\b/i.test(settledBy.quote))) return [];
+    if (settledBy && settledBy.by === 'agent' && binds && !confirms(this.question.sentences[line - 1], ask.ask)) return [];
     return settledBy ? [{ rule, settledBy }] : [];
   }
 
@@ -533,6 +533,17 @@ class Reader {
 /** Words of a message as a card shows them. A link that the person gave the agent can open something for whoever has it. */
 const quoted = ({ by }: SentMessage, words: string): string => plainWords(by === 'person' ? withoutLinksAndKeys(words) : words);
 
+/** A plan can point at a line about the right subject even when the agent says it is still open.
+ * Check all of that sentence, including what a short quote would leave out. */
+function confirms({ message, span }: Sentence, ask: string): boolean {
+  const line = message.text.slice(span.start, span.end);
+  if (/[?|"`“”]|(?:^|\s)['‘]|n['’]t\b|['’]ll\b/i.test(line) ||
+    /\b(?:not|no|never|none|nothing|neither|nor|cannot|without|if|unless|until|when|once|provided|pending|still|yet|so far|wait\w*|await\w*|will|shall|would|could|can|might|may|should|must|going to|about to|plan\w* to|tomorrow|later|soon|failed|unable|unsure)\b/i.test(line)) return false;
+  if (!/\b(?:done|decided|agreed|confirmed|approved|settled|resolved|completed|finished|closed|paid|sent|delivered|received|published|topped up|owns|has (?:the|your|our)|got (?:the|your|our))\b/i.test(line)) return false;
+  const none = /(?:^|\n)\s*(?:needs (?:operator|you):\s*)?(?:none|nothing (?:else )?(?:is )?needed(?: from you)?|no action needed)(?:[.!](?=\s|$)|\s*$)/i.test(message.text);
+  return sharesWord(line, ask, none ? 1 : 2);
+}
+
 /** The words on this line, when the person said them after the message at `place`, or the agent where its word is enough. */
 export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): SettlingWords | null {
   const { message, span } = sentences[line - 1] ?? {};
@@ -644,7 +655,7 @@ const SIGN_INS = [
 ];
 const oneOf = (words: readonly string[]) => new RegExp(`(?<!\\p{L})(?:${words.join('|')})(?!\\p{L})`, 'iu');
 const SECRET = oneOf(SECRETS);
-const ACCESS = oneOf([...SECRETS, ...SIGN_INS]);
+const SIGN_IN = oneOf(SIGN_INS);
 /** "Can I have the key?" asks for it, and "Shall I change the key?" does not. */
 const TO_GET_IT = /\b(?:i|we) (?:\w+ )?(?:have|get|see|know)\b/i;
 /** Whether an ask wants a password, a key or a code from the person. */
@@ -653,10 +664,12 @@ export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]
  * What the agent does without an answer, what has a time, what goes outside, and what gives an access: a plan's word alone takes
  * none of it off a card.
  */
-export const asksForAccess = (ask: string) => asksForPassword([{ ask }]) || ACCESS.test(ask) ||
+export const asksForAccess = (ask: string) => asksForPassword([{ ask }]) || SECRET.test(ask) ||
+  (SIGN_IN.test(ask) && /\b(?:please|can you|could you|need|your|what|which|share|send|give|enter|paste|type)\b|(?:^|[.:!?\n])\s*(?:log|sign) in\b/i.test(ask)) ||
+  /\b(?:which|what) (?:code (?:did you (?:get|receive)|was sent)|key (?:opens|unlocks))\b/i.test(ask) ||
   /\b(?:what(?: is|[’']s)|send|give|share|enter|paste|type|need|have|get) (?:me )?(?:your|the|a) (?:key|code)\b/i.test(ask);
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
-  asksForAccess(rule.ask);
+  /\b(?:pay|refund|wire|transfer|charge|purchase|buy)\b/i.test(rule.ask) || asksForAccess(rule.ask);
 const askFor = ({ what, to }: { what: keyof typeof BROUGHT_NAMES; to: string | null }): string => {
   if (what === 'link') return 'Give me the whole link.';
   if (what === 'file') return 'Tell me where the file is, with its full path or a link.';

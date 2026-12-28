@@ -43,4 +43,12 @@ A new reading SHALL keep answered rows settled. The plan SHALL see each row by i
 #### Scenario: Whose words count
 - **WHEN** the plan cites the agent's own later confirmation about the same matter
 - **THEN** that can settle even an outside action
-- **AND** a login, password, future automatic action or something the person put off still needs the person
+- **AND** a login, password, automatic action without a known time in the past or something the person put off still needs the person
+
+#### Scenario: The agent mentions the subject without confirming it
+- **WHEN** a later sentence asks about the same payment, sets a condition or says it has yet to happen
+- **THEN** the row stays open
+
+#### Scenario: A quote shows only the first sentence
+- **WHEN** the plan reads a long question again and leaves it out
+- **THEN** Dusk matches the original question and keeps its answer, buttons and text to copy
