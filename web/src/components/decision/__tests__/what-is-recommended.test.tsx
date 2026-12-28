@@ -104,6 +104,16 @@ describe('what the agent recommends', () => {
       ruled('Say "blue" (strongly recommended) or "green".', { hasDefault: true, reversible: true, defaultAction: 'blue (strongly recommended)', words: [{ label: 'Blue', says: 'blue', confirm: true, recommended: true }, { label: 'Green', says: 'green', confirm: true }] }),
     ))).toEqual([['Blue, recommended', 'Approve default', 'Green'], ['Approve default, recommended', 'Green'], ['Approve default, recommended', 'Green'], ['Approve default, recommended'], ['Approve default, recommended', 'Green']]);
   });
+
+  it('is one button with a default that is just that yes', () => {
+    const answers = [{ label: 'Yes', says: 'Yes, as you recommend.', recommended: true as const, ...PLAIN }, { label: 'No', says: 'No.', ...PLAIN }];
+    expect(labels(asked(read('Merge it?', { answers, default: byDefault('yes.', false) })))).toEqual([['Approve default, recommended', 'No']]);
+  });
+
+  it('goes on in a second line where its name is long, and no other button does', async () => {
+    const { buttons } = await questions(asked(READ));
+    expect((await buttons(0)).map((props) => (props as { wraps?: boolean }).wraps)).toEqual([true, false, false]);
+  });
 });
 
 describe('a default that only waits', () => {

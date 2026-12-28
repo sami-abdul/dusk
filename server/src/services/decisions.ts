@@ -317,23 +317,28 @@ export const wordsAskOnceMore = (
     isFinal((acts && proposedDefaultAction(defaultAction)) || PLAIN_ANSWERS.yes, [ask, context, headingOfDefault({ beside })].filter(Boolean).join(' '));
 };
 
-/** Work that the agent does in its own files, right where it says what comes after the word: "to have the repair built", "and I fix it". */
-const OWN_WORK = new RegExp(
-  "^\\W*(?:to|and|then|so|so that)?\\s*(?:(?:i|we|it|the agent)(?:'ll| will)? )?(?:(?:then|also|just) )?(?:" +
-  '(?:build|fix|repair|test|check|review|draft|rewrite|refactor|rename|compare|investigate|prepare|sketch|measure)\\b|' +
-  '(?:have|get|see) (?:[\\w-]+ ){1,6}(?:built|fixed|repaired|tested|checked|reviewed|drafted|written|rewritten|refactored|renamed|compared|investigated|prepared|sketched|measured)\\b)', 'i'
+/** Where a second clause, a receiver, a place or an amount begins. */
+const GOES_FURTHER =
+  '(?:and|or|but|so|then|also|plus|while|when|once|after|before|until|till|if|unless|because|since|as|which|who|whose|that|where|it|them|me|you|him|her|us|they|we|to|with|without|for|from|by|on|onto|in|into|at|via|through|over|' +
+  'per|about|among|towards|against|past|using|costs?|worth|euros?|dollars?|pounds?|cents?|rupees?)';
+const WORD = `(?!${GOES_FURTHER}\\b)(?:[a-z][a-z'-]*|[A-Z]{2,5})`;
+const THING = `(?:it|this|that|them|both|(?:(?:this|that) )?${WORD}(?: ${WORD}){0,4})`;
+/**
+ * One piece of work in the agent's own files, and not a word beside it: "to have the repair built", "and I fix it". A list of what may not
+ * follow would always miss one, so whatever else stands there makes the word ask once more.
+ */
+const ONLY_OWN_WORK = new RegExp(
+  "^(?:to|and|then|so|so that) (?:(?:I|we|it|the agent)(?:'ll| will)? )?(?:(?:then|also|just) )?(?:" +
+  `(?:build|fix|repair|test|check|review|draft|rewrite|refactor|rename|compare|investigate|prepare|sketch|measure)s?(?: ${THING})?|` +
+  `(?:have|get|see) ${THING} (?:built|fixed|repaired|tested|checked|reviewed|drafted|written|rewritten|refactored|renamed|compared|investigated|prepared|sketched|measured))[.!]?$`
 );
 
-/** Something beside that work, or somebody who hears of it. */
-const MORE_THAN_THAT = /(?<!^\W*)\b(?:and|also|plus|then(?= \w))\b|\b(?:[Tt]o|[Ff]or|[Ff]rom|[Bb]y) \p{Lu}|\b[Ww]ith \w/u;
-const SOMEBODY = /\b(?:to|for|from|by|past) (?:(?:the|an?|your|our|my|their|his|her|all|every|each|some|any) )?(?:[\w-]+ )?(?:them|him|her|people|person|clients?|customers?|suppliers?|vendors?|partners?|teams?|colleagues?|accountants?|lawyers?|landlords?|tenants?|users?|readers?|guests?|members?|staff|boss|manager|bank|agency|office|company|shop)\b/i;
-
-/** The words in quotation marks that an ask wants to hear. One asks once more unless the agent says what it sets off, and that is work of its own that can be taken back. */
+/** The words in quotation marks that an ask wants to hear. One asks once more unless all that the agent says behind it is one piece of its own work. */
 export function wordsOffered(item: NeedsOperatorItem): Pick<NeedsOperatorItem, 'words'> {
   const isTheirs = isDecisionItemSensitive(item);
-  const words = wordsToSay(item.ask).map(({ does, ...word }) => ({
+  const words = wordsToSay(item.ask).map(({ does, more, ...word }) => ({
     ...word,
-    confirm: isTheirs || !OWN_WORK.test(does.replace(/[\u2018\u2019]/g, "'")) || MORE_THAN_THAT.test(does) || SOMEBODY.test(does) || NAMES_LIVE.test(withPlainDeploys(`${item.ask} ${item.context ?? ''}`)) ||
+    confirm: isTheirs || Boolean(more) || !ONLY_OWN_WORK.test(does.replace(/[\u2018\u2019]/g, "'")) || NAMES_LIVE.test(withPlainDeploys(`${item.ask} ${item.context ?? ''}`)) ||
       wordsAskOnceMore({ ...item, defaultAction: does.replace(/^\W*(?:to|and|then)\s+/i, ''), hasDefault: true }),
   }));
   return words.length ? { words } : {};

@@ -263,13 +263,15 @@ class Reader {
   }
 
   /** The place of the answer that the agent recommends, from 1 on, or 0 for its default. Null when it says so nowhere itself, or names two. */
-  private recommended({ recommends, lines, default: [without] }: WaitingItem): number | null {
+  private recommended({ recommends }: WaitingItem): number | null {
     const [one] = recommends;
     if (!one || recommends.length > 1) return null;
     const [place] = this.own([one.line]);
-    // That it asks for something, or does it by itself, is no recommendation.
-    const isElse = Boolean(place) && !place.words.endsWith('?') && !lines.includes(one.line) && !without?.lines.includes(one.line);
-    return place && (isElse || RECOMMENDS.test(place.words)) ? one.answer : null;
+    if (!place) return null;
+    // "## My recommendation" stands above the sentence that has the answer.
+    const above = place.message.text.slice(0, place.start).trimEnd().split('\n').at(-1)!.trim();
+    const heading = /^#|[:*]$/.test(above) ? above : '';
+    return recommendsIt(place.words) || (recommendsIt(heading) && !SPEAKS_AGAINST.test(place.words)) ? one.answer : null;
   }
 
   private answers(given: PlanAnswer['items'][number]['answers'], message: SentMessage, isAlone: boolean, recommended: number | null): OfferedAnswer[] {
@@ -615,8 +617,12 @@ function byItself(does: string, effect: AnswerEffect, source: readonly string[])
   };
 }
 
-/** The words with which an agent recommends something, for a sentence that is also its question or its default. */
-const RECOMMENDS = /\b(?:recommend|suggest|advis|prefer|propos|favou?r|would (?:go|take|pick|use|choose)|empfehl|empfohlen|rate zu)/i;
+/** The words with which an agent recommends something. What a vendor recommends is no word of the agent. */
+const RECOMMENDS =
+  /\b(?:recommend(?!ed by (?!me\b))|suggest(?!ed by (?!me\b))|advi[sc]e|prefer|propos|favou?r|best\b|better\b|(?:would|['\u2019]d) (?:go|take|pick|use|choose)\b|my (?:pick|choice|vote)\b|empfehl|empfohlen(?! von (?!mir\b))|rate zu|vorschlag|schlage\b|w\u00fcrde\b.*\b(?:nehmen|w\u00e4hlen)\b|am besten\b|besser\b)/i;
+const SPEAKS_AGAINST = /\b(?:not|never|against|cannot|nor|nicht|nie|niemals|gegen|dagegen|davon ab|kein(?:e[nmrs]?)?)\b|n['\u2019]t\b/i;
+/** "I recommend blue, not green" recommends blue. "I do not recommend it" and "I would recommend against it" recommend nothing. */
+const recommendsIt = (words: string): boolean => words.split(/[,;.!?]\s/).some((clause) => RECOMMENDS.test(clause) && !SPEAKS_AGAINST.test(clause));
 
 /** What the rules read of it, as an item that was read has it. */
 export function defaultOfRule(rule: NeedsOperatorItem): OfferedDefault | null {

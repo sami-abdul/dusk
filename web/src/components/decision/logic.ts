@@ -339,6 +339,9 @@ export function rowContextText(row: Partial<Pick<RowModel, 'context'>>): string 
 /** The words of an answer as far as they count: `"Yes."` and `yes` are the same. */
 const bare = (words: string): string => words.toLowerCase().replace(/["'\u2018-\u201f\u00ab\u00bb]/g, '').replace(/\s+/g, ' ').replace(/[\s.,;:!]+$/, '').trim();
 
+/** What an answer says without "as you recommend", which a default of the same words does not have. */
+const plainly = (says: string): string => bare(says === PLAIN_ANSWERS.yesAsRecommended ? PLAIN_ANSWERS.yes : says === PLAIN_ANSWERS.noAsRecommended ? PLAIN_ANSWERS.no : says);
+
 /** Whether "Not now" stands on a question. Nothing waits for an offer, so there is nothing to put off. */
 const putsOff = (reading: AskItem | undefined): boolean => reading?.kind !== 'offer';
 /** Whether an answer of the agent is what that button does. */
@@ -361,7 +364,7 @@ function readPresses(reading: AskItem): Press[] {
     };
   };
   const again = ({ asDefault, says, confirm }: AskItem['answers'][number]) =>
-    byDefault !== null && confirm === byDefault.confirm && (asDefault === true || bare(says) === bare(byDefault.does));
+    byDefault !== null && confirm === byDefault.confirm && (asDefault === true || plainly(says) === bare(byDefault.does));
   const best = { recommended: true as const };
   return bestFirst([
     ...(byDefault ? [{ ...press('default', APPROVE_DEFAULT), ...((byDefault.recommended || answers.some((one) => one.recommended && again(one))) && best) }] : []),
@@ -447,7 +450,7 @@ function describeItem(
     if (own && !isOwnPlan(row)) press('default', true);
     else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
     const [byDefault] = row.presses;
-    const isSame = ({ says }: Press) => byDefault !== undefined && bare(says) === bare(defaultAction.replace(RECOMMENDED, ' '));
+    const isSame = ({ says }: Press) => byDefault !== undefined && plainly(says) === bare(defaultAction.replace(RECOMMENDED, ' '));
     if (byDefault && (RECOMMENDED.test(defaultAction) || words.some((one) => one.recommended && isSame(one)))) byDefault.recommended = true;
     row.presses.push(...words.filter((one) => !isSame(one)));
   }

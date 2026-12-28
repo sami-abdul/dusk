@@ -60,6 +60,11 @@ describe('a word in quotation marks that an ask wants to hear', () => {
 
   it('is a yes where the ask is to approve what the agent recommends', () => {
     expect(wordsToSay('Approve the recommendation or override it.')).toEqual([{ label: 'Yes', says: 'Yes, as you recommend.', does: '', recommended: true }]);
+    expect(words('The sign is ready. Please accept my recommendation.')).toEqual(['Yes, as you recommend.']);
+    for (const ask of [
+      'Should we follow the recommendation of the auditor?', 'Did the vendor accept the recommendation?', 'The vendor wants us to accept the recommendation, I would not. What do you want?',
+      'Shall I take the recommendation out of the page?', 'Approve my recommendation for the shop or the one for the office?', 'Approve the recommendation of the auditor.', 'Approve the recommendation?', 'They approve the recommendation.',
+    ]) expect(words(ask)).toEqual([]);
     expect([words('Do not approve the recommendation before Monday.'), words('Approve the invoice.')]).toEqual([[], []]);
   });
 });
@@ -70,7 +75,7 @@ describe('a default that leaves all as it is until the person says something', (
     'Neither is built until you say so.', 'Nothing is sent without your yes.', 'Leave both as they are until you answer.', 'No text goes out before you say so.',
     'I will not merge it until you say so.', 'The new page is not published before you decide.', 'Do not send it without your yes.', "It won't be built until you say so.",
     'Not merged until you decide.', 'No deploy without your yes.', 'Main is not touched until you say so.', 'Both pages are not published until you say so.', 'PR 12 is not merged until you say so.',
-    'I cannot start without your yes.', "I'm not merging it until you say so.", 'No text is sent unless you say so.',
+    'I cannot start without your yes.', "I'm not merging it until you say so.", 'No text is sent unless you say so.', 'Nothing happens until you answer.', 'Nothing goes out without your word.', 'Keep everything as it is until you decide.',
   ])('only waits: %s', (line) => {
     expect(waitsForTheirWord(line)).toBe(true);
     expect(ownDefault({ hasDefault: true, defaultAction: line, defaultNote: null })).toEqual({ text: line, rests: true });
@@ -83,6 +88,8 @@ describe('a default that leaves all as it is until the person says something', (
     'The pages that are not in use get deleted unless you object.', 'It is not kept and the copies go too until you say so.', 'Publish it without you',
     'Do not stop the machine until you say so.', 'Use the winter one',
     'No review is needed so the branch gets merged unless you object.', 'No review is needed unless you object.', 'No review unless you object.', 'No review is needed - the branch gets merged unless you object.',
+    'Keep on paying for the ads until you decide', 'Keep on sending the texts until you decide', 'Keep the ads running until you decide', 'Nothing more is asked before your files are deleted',
+    'No further question is asked before your page goes live', 'Nothing blocks the release unless you object', 'Publishing is not blocked unless you object', 'Keep it until your files are deleted', 'The plan is not cancelled until you say so.',
     'Say it is not ready unless you object.', 'Tell Robin main is not ready unless you object.', 'Not only merged until you say so.', 'Keep it open so the texts go out until you decide.', 'I publish it unless you say no.', '', null,
   ])('does something, or nobody can tell: %s', (line) => {
     expect(waitsForTheirWord(line)).toBe(false);

@@ -10,6 +10,8 @@ export interface WordToSay {
   says: string;
   /** What the agent does then, in its own words: "to have the repair built", or '' where it does not say. */
   does: string;
+  /** The ask goes on behind the sentence with the word, so `does` is not all that there is to know. */
+  more?: true;
   /** The agent marks it as the one that it recommends. */
   recommended?: true;
 }
@@ -43,13 +45,15 @@ const NO_STEP = /\?$|^(?:the|an?|this|that|these|those|it|they|there|here|i|we|m
 /** With a capital, as on every other button. "iPhone" and "npm-safe" stay as they are. */
 export const asLabel = (words: string): string => (/^\p{Ll}+(?![\p{L}\p{N}-])/u.test(words) ? words.charAt(0).toUpperCase() + words.slice(1) : words);
 
-const APPROVES_IT = /(?<!\b(?:not|don['\u2019]t|never) )\b(?:approve|accept|confirm|take|follow|go with)\s+(?:the|my|this)\s+recommendation\b/i;
+/** The sentence itself tells the person to approve what the agent recommends. A question, "the recommendation of the auditor" and "they accepted it" do not. */
+const APPROVES_IT = /^(?:please )?(?:approve|accept|confirm|take|follow|go with) (?:the|my|this) recommendation(?:\s*[.,!]|\s*$|\s+or\b)(?!.*\?$)/i;
 
 /** Up to four answers, or none where one of the choices is not surely a word to say: the others would look like all of them. */
 export function wordsToSay(ask: string): WordToSay[] {
   const sentences = ask.replace(/[*`]/g, '').split(/(?<=[.!?]["\u201d'\u2019]?)\s+|\n+/).map((one) => one.trim()).filter(Boolean);
   const found: WordToSay[] = [];
   let before = '';
+  let more = false;
   for (const sentence of sentences) {
     const quotes = [...sentence.matchAll(IN_QUOTES)].map((match) => ({ word: match.slice(1).find((one) => one !== undefined)!.trim().replace(/[.,!]+$/, ''), start: match.index, end: match.index + match[0].length }));
     let last = 0;
@@ -75,10 +79,12 @@ export function wordsToSay(ask: string): WordToSay[] {
       }
       last = end;
     }
+    more ||= last === 0 && found.length > 0;
     before = found.length ? '' : sentence;
   }
   if (found.length > 4) return [];
   // Of two that it recommends nobody knows which one.
   if (found.filter(({ recommended }) => recommended).length > 1) for (const one of found) delete one.recommended;
-  return found.length || !APPROVES_IT.test(ask) ? found : [{ label: 'Yes', says: 'Yes, as you recommend.', does: '', recommended: true }];
+  if (more) for (const one of found) one.more = true;
+  return found.length || !sentences.some((one) => APPROVES_IT.test(one)) ? found : [{ label: 'Yes', says: 'Yes, as you recommend.', does: '', recommended: true }];
 }

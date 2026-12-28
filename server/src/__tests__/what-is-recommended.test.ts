@@ -16,6 +16,7 @@ NEEDS YOU
 Needs operator: Approve the recommendation or override it.
 Default: Keep due today until you decide.`;
 const REPAIR = 'Say "fix it" to have the repair built: the page loads twice as fast then.';
+const PLAINLY = 'Say "fix it" to have the repair built.';
 const TRIAL = 'Say "go" to start the trial with the new shelf.';
 const SHOP = `Both are ready.\n\nNEEDS YOU\nNeeds operator:\n1. ${REPAIR}\n2. ${TRIAL}\nDefault: neither is built until you say so`;
 
@@ -85,6 +86,18 @@ describe('the message about the photos', () => {
   });
 });
 
+describe('a sentence that a plan names and that recommends nothing', () => {
+  const marks = (text: string, line: string, says = 'yes', ask = 'Merge the branch?') => read((at) => [item(at(ask), { answers: [{ says, effect: 'here' }], recommends: [{ answer: 1, line: at(line)[0] }] })], `${text}\n\n${ask}`)[0].reading!.answers[0].recommended ?? false;
+  it.each([
+    ['I would recommend against it.', 'I would'], ['I do not recommend that.', 'I do not'], ['Recommended by the vendor: yes.', 'Recommended'], ['The build took ten minutes.', 'The build'],
+    ['Ich empfehle das nicht.', 'Ich empfehle'], ['Ich rate davon ab.', 'Ich rate'], ['Empfohlen von der Bank: ja.', 'Empfohlen'], ['## My recommendation\n\nDo not merge it.', 'Do not merge'],
+  ])('marks no yes: %s', (text, line) => expect(marks(text, line)).toBe(false));
+  it.each([
+    ['## My recommendation: blue', 'My recommendation', 'blue'], ['## My recommendation\n\nBlue, it is easier to read.', 'Blue, it is', 'blue'],
+    ['I recommend blue, not green.', 'I recommend', 'blue'], ['I\u2019d go with blue.', 'go with blue', 'blue'], ['Ich empfehle blau.', 'Ich empfehle', 'blau'],
+  ])('marks the answer: %s', (text, line, says) => expect(marks(text, line, says, `Reply "${says}" or "gelb".`)).toBe(true));
+});
+
 describe('a default that does something', () => {
   const COLOUR = 'I recommend blue. Reply "blue" or "green".\nDefault: I take green at 18:00.';
   const one = (answer: number) => read((at) => [item(at('Reply "blue"'), {
@@ -100,7 +113,9 @@ describe('a default that does something', () => {
 describe('the message with the two words', () => {
   it('has a button for each, and asks once more where the rules cannot tell what it sets off', () => {
     const [repair, trial] = itemsOf(SHOP);
-    expect(wordsOffered(repair)).toEqual({ words: [{ label: 'Fix it', says: 'fix it', confirm: false }] });
+    // What the page does then is a second thing that it says, and only a plan can tell that it reaches nobody.
+    expect(wordsOffered(repair)).toEqual({ words: [{ label: 'Fix it', says: 'fix it', confirm: true }] });
+    expect(wordsOffered(itemsOf(SHOP.replace(REPAIR, PLAINLY))[0])).toEqual({ words: [{ label: 'Fix it', says: 'fix it', confirm: false }] });
     expect(wordsOffered(trial)).toEqual({ words: [{ label: 'Go', says: 'go', confirm: true }] });
     expect(send([repair, trial], { overrideText: 'fix it' }, { overrideText: 'go' })).toMatchObject({ ok: true, message: '1. Answer: fix it\n2. Answer: go' });
   });
@@ -108,9 +123,17 @@ describe('the message with the two words', () => {
   it.each([
     'Say "send it" to have the three mails sent.', 'Say "drop it" to have the old backups deleted.', 'Say "fix it" to have the repair built and published.',
     'Say "ship it" and I publish the page.', 'Say "yes" to buy the frame.', 'Say "fix it".', 'Say "fix it" to have the repair built, it goes live at once.',
-    'Say "go" and I write to Dana.', 'Say "go" to prepare and order the frames.', 'Say "go" to review it with Dana.', 'Say "go" to check it with the supplier.', 'Say "go" to draft a letter to your accountant.', 'Say "go" and I go on.',
+    'Say "go" and I write to Dana.', 'Say "go" to prepare and order the frames.', 'Say "go" to review it with Dana.', 'Say "go" to check it with the supplier.', 'Say "go" to draft a letter to your accountant.',
+    'Say "go" to draft the mail, send it.', 'Say "go" to draft a mail which goes to every member.', 'Say "go" to have the repair built: the page is sent to all buyers.',
+    'Say "go" to have the repair built. The new page is sent to all buyers.', 'Say "go" to have the roof repaired for 400 euros.', 'Say "go" to repair the lift, which costs 900.',
+    'Say "go" to review the bill, pay it.', 'Say "go" to test the payment with a real card.', 'Say "go" to test the text message on all parents.', 'Say "go" to refactor the store. The old table is dropped.',
+    'Say "go" to have the repair built. It costs 400 euros.', 'Say "go" to rename the shop on the map listing.', 'Say "go" to fix the lift (900 euros).', 'Say "go" to fix the lift - the bill is paid.', 'Say "go" and I go on.',
   ])('asks once more: %s', (ask) => {
     expect(wordsOffered({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }).words?.map(({ confirm }) => confirm)).toEqual([true]);
+  });
+
+  it.each(['Say "fix it" to have the repair built.', 'Say "fix it" and I fix it.', 'Say "test it" to test the new page again', 'The plan is ready. Say "go" and I\u2019ll draft the text.'])('needs one press: %s', (ask) => {
+    expect(wordsOffered({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }).words?.map(({ confirm }) => confirm)).toEqual([false]);
   });
 
   it('does not take the way to the next word for more work', () => {
@@ -129,7 +152,7 @@ describe('the message with the two words', () => {
 
 describe('a press on a quoted word', () => {
   const press = (items: InboxCard['items'], overrideText: string, more: Partial<DecisionSelectionInput> = {}) => send(items, { overrideText, quoted: true, ...more });
-  const [repair, trial] = itemsOf(SHOP);
+  const [repair, trial] = itemsOf(SHOP.replace(REPAIR, PLAINLY));
   const readAs = (says: string, confirm: boolean) => read((at) => [
     item(at('Say "fix it"'), { guesses: [1], answers: [{ says, effect: confirm ? 'outside' : 'here' }] }), item(at('Say "go"'), { guesses: [2], answers: [{ says: 'go', effect: 'here' }] }),
   ], SHOP);

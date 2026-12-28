@@ -259,6 +259,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
       <RowButton
         key={key}
         roomy={roomy}
+        wraps={best}
         // Where several are chosen and then sent, the strongest look means that it is chosen.
         variant={picked || (isSent && atOnce) || (best && atOnce && !draft.choice) ? 'primary' : quiet ? 'ghost' : best ? 'secondary' : 'tertiary'}
         data-choice-button={key}
