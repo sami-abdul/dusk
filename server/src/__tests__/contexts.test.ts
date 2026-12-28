@@ -310,6 +310,51 @@ describe('saved choices', () => {
   });
 });
 
+describe('cards that a page asks about by their ID', () => {
+  const ask = (...ids: string[]) => server.app.inject(`/api/cards/closed?${new URLSearchParams(ids.map((id) => ['id', id]))}`);
+  const named = async (...ids: string[]) => {
+    const { cards, gone } = (await ask(...ids)).json() as { cards: InboxCard[]; gone: string[] };
+    return [cards.map(({ id }) => id), gone];
+  };
+
+  it('come as the snapshot has them, also those that closed before the newest sixty', async () => {
+    addCard('old', 'alpha', { status: 'done', resolutionNote: 'cleared_at_source', body: 'Long. '.repeat(1000), resolvedAt: minutesAgo(600) });
+    const shown = (await snapshot()).cards;
+    expect(shown.map(({ id }) => id)).toEqual(['old']);
+    for (let one = 0; one < 60; one += 1) addCard(`newer-${one}`, 'alpha', { status: 'done', resolvedAt: minutesAgo(5) });
+    expect((await snapshot()).cards.map(({ id }) => id)).not.toContain('old');
+    expect((await ask('old', 'none', 'old')).json()).toEqual({ cards: shown, gone: ['none'] });
+    expect(await named('newer-1')).toEqual([['newer-1'], []]);
+  });
+
+  it('say nothing of a hidden group, not even that they are gone', async () => {
+    addCard('hers', 'alpha', { status: 'done' });
+    addCard('studio', 'services', { status: 'done' });
+    addCard('alert', 'services', { status: 'done', source: 'health', sourceRef: 'health:mail' });
+    expect(await named('hers', 'studio', 'alert')).toEqual([['hers', 'studio', 'alert'], []]);
+    await setHidden('Studio', true);
+    expect(await named('hers', 'studio', 'alert', 'none')).toEqual([['hers', 'alert'], ['none']]);
+  });
+
+  it('are at most a hundred, and at least one', async () => {
+    const ids = (count: number) => Array.from({ length: count }, (_, one) => `card-${one}`);
+    expect(await named(...ids(100))).toEqual([[], ids(100)]);
+    for (const wrong of [ids(101), [], [''], ['x'.repeat(201)]]) expect((await ask(...wrong)).statusCode).toBe(400);
+  });
+
+  it('come only to who is let in', async () => {
+    addCard('hers', 'alpha', { status: 'done' });
+    const from = (headers: Record<string, string>) => server.app.inject({ url: '/api/cards/closed?id=hers', headers });
+    expect((await from({ 'sec-fetch-site': 'cross-site' })).statusCode).toBe(403);
+    expect((await from({ origin: 'https://example.test' })).statusCode).toBe(403);
+    configure([alpha, services, launch], { apiToken: 'test-token' });
+    await restart();
+    expect((await from({})).statusCode).toBe(401);
+    const { statusCode, headers } = await from({ authorization: 'Bearer test-token' });
+    expect([statusCode, headers['cache-control']]).toEqual([200, 'private, no-store']);
+  });
+});
+
 describe('snapshot of a hidden context', () => {
   const lists = ['cards', 'workstreams', 'projects', 'comms', 'trackers'] as const;
   const shownWorkspaces = (snap: DashboardSnapshot) =>

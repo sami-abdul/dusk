@@ -284,6 +284,7 @@ export const commsMessageSchema = z.object({
   speaksTo: z.enum(['you', 'others']).optional(),
   reactions: z.array(commsReactionSchema).optional(),
   recipientRole: z.enum(['to', 'cc']).optional(),
+  youWrote: z.boolean().optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -297,6 +298,7 @@ export const commsItemSchema = z.object({
     from: z.string().optional(),
     firstLines: z.boolean().optional(),
     noted: z.boolean().optional(),
+    unjudgedUntil: z.string().optional(),
     answer: z.object({ text: z.string(), at: z.string() }).optional(),
     outgoing: z.object({
       id: z.string(),

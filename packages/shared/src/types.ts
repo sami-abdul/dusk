@@ -322,6 +322,8 @@ export interface CommsMessage {
   reactions?: CommsReaction[];
   /** For email messages: whether the person is a direct recipient (`to`) or only in copy (`cc`), computed locally without storing addresses. */
   recipientRole?: 'to' | 'cc';
+  /** For a mail from somebody else: whether the person ever wrote to its sender, as the mailbox says. Left out when it cannot say. */
+  youWrote?: boolean;
 }
 
 /**
@@ -377,6 +379,8 @@ export interface CommsItem {
     firstLines?: boolean;
     /** The person's notes hold this mail too, so it stands in the workspace of the note. */
     noted?: boolean;
+    /** Nobody judged this mail yet. Its card waits for the plan to say that somebody waits, until this moment at the latest. */
+    unjudgedUntil?: string;
     /** What the operator answered from here, and when it went out. `text` is empty when nobody has the words any more. */
     answer?: { text: string; at: string };
     /** The newest reply that was sent from here with one press. */

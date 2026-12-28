@@ -308,6 +308,7 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
+      planJudges: () => this.commsTurns?.mayRead() ?? false,
       onAligned: () => this.requests?.follow(),
       onFiled: (filed) => this.accountFiled(filed),
     });
@@ -338,6 +339,17 @@ export class SyncEngine {
   /** Wires the live Comms turn reader so newly stored messages trigger a debounced reading. */
   setCommsTurns(turns: CommsTurns): void {
     this.commsTurns = turns;
+  }
+
+  /** The plan judged new mails, or cannot. Those that wait show in the Inbox now. */
+  mailsJudged(): void {
+    this.accountReads.showMessages();
+    this.announce();
+  }
+
+  /** Whether new mails of this account still wait for the plan to judge them. */
+  isJudging(connectorId: string): boolean {
+    return this.accountReads.isJudging(connectorId);
   }
 
   /** An account's answer was stored. Open pages show it, and what it alerts goes out, without a pass. */
@@ -1728,6 +1740,8 @@ export class SyncEngine {
       forgetKeptThreads(this.config);
       this.adapters.watch.forgetStatus();
     }
+    // Also while its mailbox does not answer, a mail that waited long enough for the plan shows.
+    if (this.accountReads.showMessages()) this.announce();
     const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;
