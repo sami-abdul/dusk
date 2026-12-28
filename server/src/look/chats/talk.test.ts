@@ -181,9 +181,9 @@ describe('a code', () => {
 });
 
 it('gives everything else a turn before and behind each text whose reading took a moment', async () => {
-  // The clock moves by itself here, so it is the same on a slow and on a fast machine.
+  // The clock moves by itself here, just over the 20 ms of a moment, so it is the same on a slow and on a fast machine.
   let time = 0;
-  const clock = vi.spyOn(performance, 'now').mockImplementation(() => (time += 50));
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => (time += 21));
   let turnsOfOthers = 0;
   let next: NodeJS.Immediate;
   const others = () => {

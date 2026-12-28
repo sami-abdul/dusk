@@ -33,7 +33,7 @@ While the repository is public, each push to a branch, except one that would onl
 
 #### Scenario: A part never answers
 - **WHEN** a machine is lost, a time limit is reached or a part writes no result
-- **THEN** the status is red and says which part did not finish, and of a package that comes in shares, which share
+- **THEN** the status is red and says which part did not finish, and where other shares of a package have answered, which share is missing
 
 #### Scenario: Some test files are slow
 - **WHEN** a few test files take far longer than their size says
