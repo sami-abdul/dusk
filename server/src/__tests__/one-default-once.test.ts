@@ -1,6 +1,8 @@
+import { defaultKey, itemPrefix } from '@dusk/shared/decisions';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { numberedAnswers } from '../answers/numbered.js';
 import { lay, withReading } from '../asks/on-card.js';
+import { outcomeOf } from '../asks/outcome.js';
 import { askQuestion, type PlanAnswer } from '../asks/question.js';
 import { readAnswer, type ReadAsk } from '../asks/reading.js';
 import { parseClosingBlock } from '../collectors/t3.js';
@@ -147,6 +149,68 @@ describe('a later reading that finds the default elsewhere', () => {
   });
 });
 
+describe('a default with a time, and another one above the questions', () => {
+  const [BLUE, TALL] = ['I take blue at 18:00 PKT.', 'For the door I choose a tall one.'];
+  const card = cardOf(`${TALL}\n\nNEEDS YOU\nNeeds operator:\n1. Which colour for the sky?\n2. Which size for the door?\nDefault: ${BLUE}`);
+  /** `defaults`: the start of the default that the plan names for the first question and for the second, `null` for none. A question that is missing gets no word. */
+  const says = (...defaults: (string | null)[]) => (at: At): Item[] => defaults.map((words, index) =>
+    item(at(['Which colour', 'Which size'][index]), { ask: card.items[index].ask, guesses: [index + 1], words: true, default: words ? [{ lines: at(words), effect: 'here' }] : [] }));
+  /** The card after a reading, as the store has it. */
+  const after = (from: InboxCard, ...defaults: (string | null)[]): InboxCard => {
+    const { askReading, reading } = lay(from, read(from, says(...defaults)), { by: 'a plan', at: '2026-12-24T15:00:00.000Z' });
+    const next = { ...from, metadata: { ...from.metadata, askReading } };
+    const { needed, undated } = outcomeOf(next, reading);
+    return { ...next, metadata: { ...next.metadata, askRead: { askMessageId: from.askMessageId, needed, undated } } } as InboxCard;
+  };
+  const shows = (from: InboxCard) => withReading(from).items.map(({ defaultAction, hasDefault, reading, deadlineAt }) => [reading ? reading.default?.does ?? null : hasDefault ? defaultAction : null, Boolean(deadlineAt)]);
+  const [blue, tall, none] = [[BLUE, true], [TALL, false], [null, false]];
+
+  it('leaves a question that the plan says nothing about open, with its number', () => {
+    const filed = after(card, 'I take blue');
+    expect(shows(filed)).toEqual([blue, none]);
+    expect(itemPrefix(withReading(filed).items[1], 1, true)).toBe('2. ');
+  });
+
+  it('lets a question with another default have its own, and no time of the first', () => {
+    expect(shows(after(card, 'I take blue', 'For the door'))).toEqual([blue, tall]);
+    expect(shows(after(card, null, 'For the door'))).toEqual([blue, tall]);
+    // Nobody would hear of it otherwise.
+    expect(shows(after(card, 'For the door', 'For the door'))).toEqual([blue, blue]);
+  });
+
+  it('is not for a question about a password that it is not for either, which keeps the words of the agent', () => {
+    const keys = cardOf('NEEDS YOU\nNeeds operator:\n1. Which colour for the sky?\n2. What is the password of the shop?\nDefault: I take blue.');
+    const named = (...places: number[]) => (at: At): Item[] => ['Which colour', 'What is the password'].map((words, index) =>
+      item(at(words), { ask: `Question ${index + 1}, in the words of the plan?`, guesses: [index + 1], words: true, default: places.includes(index) ? [{ lines: at('I take blue'), effect: 'here' }] : [] }));
+    const items = (from: InboxCard) => withReading(from).items.map(({ ask, reading, hasDefault }) => [ask, reading ? reading.default !== null : hasDefault]);
+    const first = laid(keys, read(keys, named(0)));
+    expect(items(first)[1]).toEqual(['What is the password of the shop?', false]);
+    expect(items(laid(first, read(first, named(0, 1))))[1]).toEqual(['What is the password of the shop?', true]);
+    expect(items(laid(keys, read(keys, named(0, 1))))[1]).toEqual(['What is the password of the shop?', true]);
+  });
+
+  it('goes by the words and the time of the newest reading', () => {
+    const readings: [(string | null)[], unknown[]][] = [
+      [['I take blue', null], [blue, none]], [['I take blue', 'For the door'], [blue, tall]], [['I take blue', 'I take blue'], [blue, blue]], [['For the door', 'I take blue'], [tall, blue]],
+      [['I take blue'], [blue, none]], [[null, null], [blue, blue]], [['I take blue', 'For the door'], [blue, tall]],
+    ];
+    let now = card;
+    for (const [defaults, expected] of readings) {
+      now = after(now, ...defaults);
+      expect(shows(now)).toEqual(expected);
+    }
+  });
+
+  it.each([[0], [1]])('is whole where the plan names one sentence of it for question %i', (part) => {
+    const both = 'I take blue. I delete the old files.';
+    const two = cardOf(`NEEDS YOU\nNeeds operator:\n1. Pick a colour?\n2. Pick a size?\nDefault: ${both}`);
+    const { items } = read(two, (at) => ['Pick a colour', 'Pick a size'].map((ask, index) =>
+      item(at(ask), { guesses: [index + 1], default: [{ lines: index === part ? at('I take blue') : [...at('I take blue'), ...at('I delete')], effect: 'here' }] })));
+    expect(does(items)).toEqual([both, both]);
+    expect(items.map(({ reading }) => reading!.default!.confirm)).toEqual([true, true]);
+  });
+});
+
 describe('the reply', () => {
   const reply = (card: InboxCard, decisions: DecisionSelectionInput[]) => {
     const out = validateAndComposeDecisions(card, { decisions, expectedAskMessageId: 'message-0' }, '/tmp');
@@ -165,7 +229,7 @@ describe('the reply', () => {
     const card = list(count, 'Default: I keep the blue one.');
     const places = card.items.map((_, index) => index);
     const { message, nextAnsweredDecisions } = reply(card, takes(card, ...places));
-    expect(message.split('\n')).toEqual(['1. Default: I keep the blue one.', ...places.slice(1).map((at) => `${at + 1}. Take this default too.`)]);
+    expect(message.split('\n')).toEqual(['1. Take your proposal: I keep the blue one.', ...places.slice(1).map((at) => `${at + 1}. Take this proposal too.`)]);
     expect(readElsewhere(card, message)).toEqual(places);
     expect(Object.values(nextAnsweredDecisions!.items).map(({ text }) => text)).toEqual(places.map(() => 'I keep the blue one.'));
   });
@@ -173,7 +237,7 @@ describe('the reply', () => {
   it('says each default beside those that take it, and an answer by hand stays what it is', () => {
     const card = list(4, 'Default:\n1. I keep the blue one.\n2. I take the red one.\n3. I keep the blue one.\n4. I take the red one.');
     expect(reply(card, takes(card, 0, 1, 2, 3)).message.split('\n')).toEqual([
-      '1. Default: I keep the blue one.', '3. Take this default too.', '2. Default: I take the red one.', '4. Take this default too.',
+      '1. Take your proposal: I keep the blue one.', '3. Take this proposal too.', '2. Take your proposal: I take the red one.', '4. Take this proposal too.',
     ]);
     const { message } = reply(card, [{ index: 0, choice: 'override', overrideText: 'green' }, ...takes(card, 2)]);
     expect(message.split('\n')).toEqual(['1. Answer: green', '3. Default: I keep the blue one.']);
@@ -184,13 +248,40 @@ describe('the reply', () => {
     const press = (index: number): DecisionSelectionInput => ({ index, choice: 'offered', offered: 'default', reading: shown.askReading!.id });
     const { message } = reply(shown, [press(0), press(2)]);
     expect(message.split('\n')).toEqual([
-      `1, “for the poster (target was 27 Dec)”: Your default is fine: ${DATES} Leave it so and ask again only when something changes.`,
-      '1, “for the flyer (due 31 Dec)”: Take this default too.',
+      `1, “for the poster (target was 27 Dec)”: Take your proposal: ${DATES}`,
+      '1, “for the flyer (due 31 Dec)”: Take this proposal too.',
     ]);
+    expect(readElsewhere(shown, message)).toEqual([0, 2]);
+    // The card there has the items of the rules, and those of its plan beside them.
+    expect(readElsewhere(laid(cardOf(BODY), read(cardOf(BODY), three(0, 1))), message)).toEqual([0, 2]);
   });
 
   it('counts for a step of the person too', () => {
     const card = cardOf('NEEDS YOU\nNeeds operator:\n1. Which colour?\n2. Sign in to the shop.\nDefault: I keep the blue one.');
-    expect(readElsewhere(card, '1. Default: I keep the blue one.\n2. Take this default too.')).toEqual([0, 1]);
+    expect(readElsewhere(card, '1. Take your proposal: I keep the blue one.\n2. Take this proposal too.')).toEqual([0, 1]);
+  });
+
+  it.each([
+    [`I take blue and ${'a lighter shade for the print '.repeat(13)}.`, 'Take your whole proposal, from “I take blue and a lighter shade for the print a lighter shade for the print a lighter shade for the print a lighter” on.'],
+    ['I delete the old files.', 'Take your proposal: I delete the old files.'],
+    ['I keep the blue one until Monday, then I send both.', 'Take your whole proposal, from “I keep the blue one” on.'],
+    ['After lunch I check both.', 'Take your proposal as you wrote it.'],
+    ['Ich nehme das größere Schild für beide.', 'Take your whole proposal, from “Ich nehme das” on.'],
+  ])('is an answer to every question on another Dusk too: %s', (words, line) => {
+    const card = list(3, `Default: ${words}`);
+    const { message, nextAnsweredDecisions } = reply(card, takes(card, 0, 1, 2));
+    expect(message.split('\n')).toEqual([`1. ${line}`, '2. Take this proposal too.', '3. Take this proposal too.']);
+    expect(readElsewhere(card, message)).toEqual([0, 1, 2]);
+    expect(nextAnsweredDecisions!.items[2].text).toBe(card.items[2].defaultAction);
+  });
+
+  it.each([['logs/.log', 'logs/*.log'], ['blue_sky', 'bluesky'], ['Dev', 'dev'], ['say "now"', 'say now'], ['v1.', 'v1..']])('has the words of both where two defaults differ in a letter: %s and %s', (one, other) => {
+    const card = cardOf(`NEEDS YOU\nNeeds operator:\n1. Clear the first log?\n2. Clear the other logs?\nDefault:\n1. I delete \`${one}\`.\n2. I delete \`${other}\`.`);
+    const { message } = reply(card, takes(card, 0, 1));
+    expect(message).toContain(`\`${one}\``);
+    expect(message).toContain(`\`${other}\``);
+    // The same once a plan has read them.
+    const { items } = read(card, (at) => ['Clear the first', 'Clear the other'].map((ask, index) => item(at(ask), { guesses: [index + 1], default: [{ lines: at('I delete').slice(index, index + 1), effect: 'final' }] })));
+    expect(new Set(does(items).map((words) => defaultKey(words!))).size).toBe(2);
   });
 });

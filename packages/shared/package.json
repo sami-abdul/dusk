@@ -118,6 +118,10 @@
       "types": "./dist/markdown.d.ts",
       "default": "./dist/markdown.js"
     },
+    "./plain-answers": {
+      "types": "./dist/plain-answers.d.ts",
+      "default": "./dist/plain-answers.js"
+    },
     "./moves": {
       "types": "./dist/moves.d.ts",
       "default": "./dist/moves.js"

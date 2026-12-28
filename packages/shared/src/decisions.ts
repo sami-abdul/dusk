@@ -7,6 +7,7 @@
  */
 
 import type { Needed } from './contracts/needed.js';
+import { mayMeanMore } from './plain-answers.js';
 import type { AskItem, EnvironmentSource, InboxCard, NeedsOperatorItem, OfferedAnswer } from './types.js';
 
 // Available in Node and in every browser. Declared here because shared code loads neither set of types.
@@ -373,24 +374,43 @@ export function offeredWords(
 
 // ---- A default that several questions share ----
 
-/** Two defaults are one when these are the same: their words, however they are marked and however they end. */
-export const defaultKey = (words: string): string =>
-  words.toLowerCase().replace(/[*_`"'\u2018-\u201f\u00ab\u00bb]/g, '').replace(/\s+/g, ' ').replace(/[\s.,;:!]+$/, '').trim();
+/** Two defaults are one when these are the same, letter by letter. Blanks and the last full stop aside, any mark can be part of a name, as in "logs/*.log". */
+export const defaultKey = (words: string): string => words.replace(/\s+/g, ' ').trim().replace(/ ?\.$/, '');
 
-/** What a reply says for a further question with the same default. Every Dusk that reads the thread takes it for an answer, so it says no "same". */
-const TAKES_IT_TOO = 'Take this default too.';
+/** The same for a default that can stand once for several questions. Of one that was cut nobody knows how it goes on. */
+export const sharedDefaultKey = (words: string): string => (/(?:\.\.\.|\u2026)$/.test(words.trim()) ? '' : defaultKey(words));
 
-/** A line of a reply. `takes`: the default of the agent that it approves, if it does. */
-export interface ReplyLine { prefix: string; line: string; takes: string | null }
+/** A line of a reply. `takes`: the default of the agent that it approves, if it does, and `shown` the same where a reply leaves a link of it out. */
+export interface ReplyLine { prefix: string; line: string; takes: string | null; shown?: string }
 
-/** The lines of a reply, each default in its words once. The other questions that take it stand right behind it, so "this" is clear. */
+/** So many letters of a default stand in a reply where all of it would not be read as an answer. */
+const LONGEST_START = 120;
+
+/**
+ * What a reply says for the first of several questions with the same default. Every machine that reads the thread takes it for an answer:
+ * also to a step of the person, to a default that only waits, and to one with words in which an answer would leave something open. Of
+ * such a default only the start is there, as far as it is plain.
+ */
+function takesProposal(words: string): string {
+  const all = `Take your proposal: ${words.replace(/\s+/g, ' ').trim()}`;
+  if (!mayMeanMore(all)) return all;
+  const start = words.slice(0, LONGEST_START).split(/\s+/).slice(0, -1);
+  while (start.length > 0 && mayMeanMore(start.join(' '))) start.pop();
+  const from = start.join(' ').replace(/[\s"“”.,;:]+$/, '');
+  return start.length > 2 ? `Take your whole proposal, from “${from}” on.` : 'Take your proposal as you wrote it.';
+}
+/** The same for each further question. It stands right behind that one, so "this" is clear. */
+const TAKES_IT_TOO = 'Take this proposal too.';
+
+/** The lines of a reply, each default in its words once. The other questions that take it stand right behind it. */
 export function defaultsOnce(lines: readonly ReplyLine[]): string[] {
-  const keyOf = ({ prefix, takes }: ReplyLine) => (prefix && takes ? defaultKey(takes) : '');
+  const keyOf = ({ prefix, takes }: ReplyLine) => (prefix && takes ? sharedDefaultKey(takes) : '');
   return lines.flatMap((one, at) => {
     const key = keyOf(one);
-    if (!key) return [one.line];
-    if (lines.findIndex((other) => keyOf(other) === key) < at) return [];
-    return [one.line, ...lines.slice(at + 1).filter((other) => keyOf(other) === key).map(({ prefix }) => `${prefix}${TAKES_IT_TOO}`)];
+    const others = key ? lines.filter((other, place) => place !== at && keyOf(other) === key) : [];
+    if (!others.length) return [one.line];
+    if (lines.indexOf(others[0]) < at) return [];
+    return [`${one.prefix}${takesProposal(one.shown ?? one.takes!)}`, ...others.map(({ prefix }) => `${prefix}${TAKES_IT_TOO}`)];
   });
 }
 

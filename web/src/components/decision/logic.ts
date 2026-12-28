@@ -5,7 +5,6 @@ import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency'
 import {
   agreesToWait,
   askedWords,
-  defaultKey,
   defaultsOnce,
   doneAnswerText,
   isImplicitReferenceApproval,
@@ -23,6 +22,7 @@ import {
   putOffWords,
   readDefaultNote,
   requiresExplicitAnswer,
+  sharedDefaultKey,
   shownNumber,
   stepAsksForWords,
   BROUGHT_NAMES,
@@ -32,7 +32,7 @@ import {
   type OwnDefault,
   type ReplyLine,
 } from '@dusk/shared';
-import { phrasesOf, plainWords } from '@dusk/shared/markdown';
+import { plainWords } from '@dusk/shared/markdown';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {
@@ -859,13 +859,6 @@ export const approvesDefault = (row: Pick<RowModel, 'presses'>): Press | undefin
 /** The default of a row as the agent wrote it, or `''`. */
 const defaultWords = (row: RowModel): string => (approvesDefault(row) ? row.reading?.default?.does ?? rowDefaultAction(row) : '');
 
-/** What makes two defaults the same one. The same words with a link to somewhere else are another default. */
-const sharedKey = (words: string): string => {
-  const phrases = phrasesOf(words);
-  const key = defaultKey(phrases.map(({ text }) => text).join(''));
-  return key && [key, ...phrases.flatMap(({ href }) => href ?? [])].join(' ');
-};
-
 /** "question 1", "questions 1 and 3", or their first words where a number names no question or another one too. */
 function questionNames(some: RowModel[], inView: RowModel[]): string {
   const isClear = some.every(({ number, numbered }) => numbered && !inView.some((row) => row.numbered && row.number === number && !some.some(({ index }) => index === row.index)));
@@ -885,7 +878,7 @@ export function sharedDefaults(
 ): { shared: SharedDefault[]; sameAs: ReadonlyMap<number, string> } {
   const groups = new Map<string, RowModel[]>();
   for (const row of placed) {
-    const key = sharedKey(defaultWords(row));
+    const key = sharedDefaultKey(defaultWords(row));
     if (key) groups.set(key, [...(groups.get(key) ?? []), row]);
   }
   const shared: SharedDefault[] = [];

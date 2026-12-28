@@ -764,7 +764,7 @@ export function validateAndComposeDecisions(
 
     const takes = d.awaitOperator ? null : d.choice === 'default' ? storedText : d.choice === 'approve' ? proposedDefaultAction(item.defaultAction)
       : d.offered === 'default' && d.choice === 'offered' ? item.reading!.default!.does : null;
-    if (line) lines.push({ prefix: numPrefix, line, takes });
+    if (line) lines.push({ prefix: numPrefix, line, takes, ...(takes && hasMaskedLink(takes) && { shown: stripMaskedMarkdownLinks(takes) }) });
 
     // Words that are read for it are from when it was pressed, and a later press would count more than they do.
     const before = Date.parse(previous.revisions[d.index] ?? '') || 0;

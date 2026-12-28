@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { hashDecisionItem } from '@dusk/shared/decisions';
+import { defaultKey, hashDecisionItem } from '@dusk/shared/decisions';
 import type { AskItem, AskRead, InboxCard, NeedsOperatorItem } from '@dusk/shared/types';
 import { extractDecisionProgress, withTheirDays } from '../services/decisions.js';
 import { agentsWords, isAllOf, type AgentsWords, type FiledAsk, type PlanRow } from './agents-words.js';
 import { allItems, asksOf, laidOn, PLAIN, whatSays, type FoundItem, type LaidReading, type ReadWords } from './laid.js';
-import { asksForSecret, type ReadAsk } from './reading.js';
+import { asksForSecret, defaultOfRule, type ReadAsk } from './reading.js';
 import { loose, plainWords } from './words.js';
 
 /** For so many cards they are kept, the ones wanted last. */
@@ -83,13 +83,18 @@ const substanceOf = ({ reading }: Pick<NeedsOperatorItem, 'reading'>): string =>
   return JSON.stringify([kind, number, sharesNumber, nth, quote, open, answers, agent, brings, missing]);
 };
 
+/** Whether a card shows the default that was read of an item. Its words can be for another ask now, or for this one again. */
+const showsDefault = ({ reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
+  const shown = item.reading ? item.reading.default : defaultOfRule(item);
+  return (!item.reading && !item.hasDefault) || defaultKey(shown?.does ?? '') === defaultKey(reading!.default?.does ?? '');
+};
+
 /** Whether a reading says no more of an item than the card does without it. */
-const saysNoMore = ({ ask, reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
+const saysNoMore = (read: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
+  const { ask, reading } = read;
   const { kind, number, sharesNumber, nth, answers, brings, missing } = reading!;
   // An answer to one of two that are called the same has to say which. What the plan said nothing about has no number either.
-  // One whose default is for another ask must not show it, and one that an earlier reading took it from gets it back.
-  const isDefaultShown = item.reading ? (item.reading.default === null) === (reading!.default === null) : !item.hasDefault || reading!.default !== null;
-  return kind === 'ask' && isDefaultShown && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
+  return kind === 'ask' && showsDefault(read, item) && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
     loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
 };
 
@@ -133,6 +138,7 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const says = whatSays(card.body);
   const isHere = (place: number) => reading.askedIn[place] === card.askMessageId && says({ reading: reading.items[place].reading });
   const isSecret = (place: number) => asksForSecret(reading.items[place].reading!.quote);
+  const isAnySecret = (place: number, index: number) => isSecret(place) || asksForSecret(asks[index].ask);
   const areSecret = rules.some(({ ask }) => asksForSecret(ask));
 
   // What was read for each item, and the one item that shows each of these. One that waits comes before one that has an answer, since
@@ -156,15 +162,18 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   /** The place of what an item gets that it did not have. Without one it stays as it was. */
   const news = (index: number, had: Pick<NeedsOperatorItem, 'reading'> | undefined): number | undefined => {
     const place = placeOf(index);
-    if (place === undefined || answered[index] || !isHere(place) || isSecret(place) || asksForSecret(asks[index].ask)) return undefined;
+    if (place === undefined || answered[index] || !isHere(place)) return undefined;
     const read = reading.items[place];
+    // An ask for a password keeps the words of the agent, and shows no default that is for another one.
+    if (isAnySecret(place, index) && (index >= own.length || showsDefault(read, asks[index]))) return undefined;
     return (meant[index].length < 2 && saysNoMore(read, asks[index])) || (had && substanceOf(had) === substanceOf(read)) ? undefined : place;
   };
   const items: LaidReading['items'] = {};
   own.forEach((_, index) => {
     const had = before?.items[index]?.itemHash === marks[index] ? before.items[index] : undefined;
     const place = news(index, had);
-    const laid = place === undefined ? had : { itemHash: marks[index], words: wordsOf(reading.items[place]), reading: reading.items[place].reading! };
+    const read = place === undefined ? undefined : isAnySecret(place, index) ? inItsWords(reading.items[place]) : reading.items[place];
+    const laid = read ? { itemHash: marks[index], words: wordsOf(read), reading: read.reading! } : had;
     if (laid) items[index] = laid;
   });
   const more = (before?.more ?? []).flatMap((had, at): LaidReading['more'] => {

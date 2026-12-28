@@ -192,11 +192,26 @@ describe('a default that several questions share', () => {
   it('is previewed as it goes out: its words once, and a line for each further question', async () => {
     const { take, state } = await questions([ruled('The poster?', 1), ruled('The flyer?', 2)], { hasNote: true });
     await take();
-    expect(previewReply(state().rows, state().selections)).toBe(`1. Default: ${STAYS}\n2. Take this default too.`);
+    expect(previewReply(state().rows, state().selections)).toBe(`1. Take your proposal: ${STAYS}\n2. Take this proposal too.`);
   });
 });
 
 describe('defaults that no other question shares', () => {
+  it.each([['logs/.log', 'logs/*.log'], ['blue_sky', 'bluesky'], ['Dev', 'dev']])('are any two that differ in a letter: %s and %s', async (one, other) => {
+    const words = [one, other].map((name) => `I delete \`${name}\`.`);
+    for (const items of [
+      words.map((defaultAction, at) => ruled(`Question ${at + 1}?`, at + 1, { defaultAction, reversible: false })), words.map((does, at) => read(`Question ${at + 1}?`, at + 1, says(does, true))),
+    ]) {
+      const { lines, rows } = await questions(items);
+      expect(lines()).toEqual([]);
+      expect(rows().map(({ defaultIs, row }) => [defaultIs, row.presses.map(({ label }) => label)])).toEqual([[undefined, ['Approve default']], [undefined, ['Approve default']]]);
+    }
+  });
+
+  it('are the same with other blanks or without the last full stop', async () => {
+    expect((await questions([ruled('One?', 1, { defaultAction: 'I take  blue.' }), ruled('Two?', 2, { defaultAction: 'I take blue' })])).leads()).toEqual(['Default for both:']);
+  });
+
   it('stand with their questions', async () => {
     const { lines, rows, all } = await questions([ruled('The poster?', 1), ruled('The flyer?', 2, { defaultAction: 'Print it on Monday.' })]);
     expect([lines(), rows().map(({ row, defaultIs }) => [defaultIs, row.presses[0].label]), all()]).toEqual([[], [[undefined, 'Approve default'], [undefined, 'Approve default']], ['data-approve-defaults']]);

@@ -20,6 +20,7 @@ export * from './later-activity.js';
 export * from './long-text.js';
 export * from './markdown-limits.js';
 export * from './moves.js';
+export * from './plain-answers.js';
 export * from './reply-context.js';
 export * from './restart.js';
 export * from './sorting.js';

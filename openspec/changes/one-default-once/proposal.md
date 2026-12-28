@@ -22,7 +22,9 @@ What a question is filed with stays as it is, so every answer stays with its que
 
 ## Impact
 
-- `packages/shared/src/decisions.ts`: when two defaults are the same, and what a reply says for the second one.
+- `packages/shared/src/decisions.ts`: when two defaults are the same, and what a reply says for the questions that share one.
+- `packages/shared/src/plain-answers.ts`: which words answer a question so plainly that nobody has to read them. It stood in `server/src/answers/numbered.ts` before, and the page needs it for the preview of a reply.
+- `server/src/asks/words.ts`: a default as the agent wrote it, with the marks that are part of a name.
 - `server/src/asks/reading.ts`, `on-card.ts`: which questions keep a default, and the mark of a question whose default went.
 - `server/src/services/decisions.ts` and `web/src/components/decision/`: the reply, its preview, and the line on the card.
 - `packages/shared/src/when-needed.ts`: "From tomorrow".
