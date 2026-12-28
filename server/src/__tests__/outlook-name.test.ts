@@ -47,7 +47,9 @@ describe('an Outlook sign-in that an older version called "Outlook / Zoho Mail"'
     expect(bench.openCards()).toEqual([]);
     const body = (await bench.app.inject({ method: 'GET', url: '/api/connectors' })).body;
     expect(body).toContain('"name":"Outlook"');
-    expect(body).not.toContain('Zoho');
+    expect(body).not.toContain('Outlook / Zoho');
+    // Zoho Mail is a tool of its own.
+    expect(body).toContain('"name":"Zoho Mail"');
   });
 
   it('keeps the priority the person gave that card', async () => {

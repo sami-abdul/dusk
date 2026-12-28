@@ -43,6 +43,24 @@
 .tool-blank .onb-skeleton:first-child { width: 32px; height: 32px; flex: none; }
 .tool-blank .onb-skeleton:last-child { height: 12px; width: 52%; }
 
+/* The steps that connect a Zoho mailbox */
+.zoho-steps { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.zoho-steps > li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 6px 8px; counter-increment: step; font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); }
+.zoho-steps > li::before { content: counter(step); grid-row: 1; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 99px; background: var(--surface-subtle); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.zoho-steps > li > * { grid-column: 2; min-width: 0; }
+.zoho-steps p { margin: 1px 0 0; }
+.zoho-steps b { font-weight: 600; color: var(--ink); }
+.zoho-steps a { display: inline-flex; align-items: center; gap: 2px; font-weight: 600; color: var(--brand-ink); }
+.zoho-steps a svg { width: 11px; height: 11px; }
+.zoho-rights { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 3px 8px; }
+.zoho-rights label { font-size: 11px; font-weight: 600; }
+.zoho-rights textarea { grid-column: 1 / -1; resize: none; font-size: 11.5px; line-height: 16px; overflow-wrap: anywhere; }
+.zoho-rights .onb-btn { grid-area: 1 / 2; }
+.zoho-rights p { grid-column: 1 / -1; }
+.zoho-rights p:empty { display: none; }
+.zoho-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-left: 26px; }
+.zoho-foot + .onb-svc-help { padding-left: 26px; }
+
 /* The scan */
 .tool-scan { display: flex; flex-direction: column; gap: 9px; width: 100%; max-width: 340px; padding: 13px 14px; border: 1px solid var(--hairline); border-radius: 14px; background: var(--surface-raised); font-size: 12px; line-height: 1.45; }
 @media (max-width: 760px) { .tool-scan { max-width: none; } }
@@ -110,7 +128,7 @@
 /* Every button is tall enough for a thumb */
 @media (pointer: coarse) {
   .onb-svc .onb-btn, .tool-scan .onb-btn, .tools-lost .onb-btn, .tools-closed .onb-btn, .tools-old .onb-btn { min-height: 44px; padding-inline: 13px; }
-  .tool-act .onb-link { min-height: 44px; }
+  .tool-act .onb-link, .zoho-foot .onb-link { min-height: 44px; }
   /* An iPhone zooms into a field with smaller letters */
   .onb-svc .onb-input, .tool-shows select { font-size: 16px; }
   .onb-svc .onb-input { min-height: 44px; }

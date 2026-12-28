@@ -30,10 +30,13 @@ describe('the rows that the words of the person change', () => {
   /** Whether the caret stands in the field of one of the rows, or the keyboard is at any of its buttons. */
   let typing = false;
   let picked = false;
+  /** Whether the keyboard is at the button of a default that rows share. */
+  let shared = false;
   let waiting: WaitingRows;
   let root: Root;
   const panel = { current: Object.assign(new EventTarget(), {
-    matches: () => false, querySelector: (what: string) => ((what === 'textarea:focus' && typing) || (what === ':focus-visible' && picked) ? {} : null),
+    matches: () => false, querySelector: (what: string) => (what === '[data-shared-default]:focus-within' && shared ? { matches: () => false, querySelector: () => ({}) }
+      : (what === 'textarea:focus' && typing) || (what === ':focus-visible' && picked) ? {} : null),
   }) as unknown as HTMLElement };
   function Panel({ now, kept }: { now: ReturnType<typeof rows>; kept?: InboxCard['keptBy'] }) {
     waiting = useWaitingRows('card-1', now, panel, kept);
@@ -47,7 +50,7 @@ describe('the rows that the words of the person change', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }) }));
     vi.stubGlobal('document', { hasFocus: () => true });
-    typing = picked = hand.here = hand.menu = false;
+    typing = picked = shared = hand.here = hand.menu = false;
     root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
     await receive(rows());
   });
@@ -62,6 +65,15 @@ describe('the rows that the words of the person change', () => {
     await receive(now);
     expect([...waiting.settled, ...waiting.moves]).toEqual([]);
     expect(moved(now)).toBe('2026-12-29');
+  });
+
+  it('wait while the keyboard is at a default that they share', async () => {
+    shared = true;
+    await receive(rows({ 0: words }));
+    expect([...waiting.settled]).toEqual([0]);
+    shared = false;
+    await receive(rows({ 0: words }));
+    expect([...waiting.settled]).toEqual([]);
   });
 
   it('wait for as long as somebody types in any of them, also in one below', async () => {

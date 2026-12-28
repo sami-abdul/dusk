@@ -20,9 +20,11 @@ import {
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { ANSWERED, DecisionRow, SETTLED, type AsksUntil } from './DecisionRow';
+import { DefaultLine } from './DefaultLine';
 import { DockSendRow } from './DockSendRow';
 import {
   answerKey,
+  approvesDefault,
   canTakeAllDefaults,
   choicesFor,
   chosenPress,
@@ -42,8 +44,11 @@ import {
   sendsWords,
   settledByAgent,
   settledByWords,
+  sharedDefaults,
+  withoutDefault,
   type Answer,
   type RowModel,
+  type SharedDefault,
 } from './logic';
 import { KeptLine, keptWords } from './MovedLine';
 import { WHY_ONCE_MORE } from './OnceMore';
@@ -116,7 +121,7 @@ function ReadingAloud({ reading, count }: { reading: boolean; count: string }) {
  * The agent's open questions, one row each, docked above the composer. Each can be answered without the others and
  * without any other message. With one question a press on an answer sends it, unless it reaches somebody or cannot be
  * taken back: then a strip shows what goes out and asks once more. With several a press chooses, and Send takes all
- * chosen answers along in one message. "Approve all defaults" sends when every open question has a default that can
+ * chosen answers along in one message. A default that several questions share stands once above them. "Approve all defaults" sends when every open question has a default that can
  * be undone, or by which nothing happens, and else it chooses those.
  */
 export function DecisionPanel({
@@ -216,7 +221,7 @@ export function DecisionPanel({
   // What stands in the composer would go out with any answer, so nothing goes at one press then: Send shows all of it first.
   const composerDirty = hasNote || speaks || fileCount > 0 || lane !== null;
   const safeUnset = useMemo(
-    () => (reads ? [] : safeDefaultRows(inView, draft).filter(({ index }) => !(draft.rows[String(index)] ?? EMPTY_ROW).choice && !lines.has(index))),
+    () => (reads ? [] : safeDefaultRows(inView, draft).filter(({ index }) => !holdsWork(draft.rows[String(index)]) && !lines.has(index))),
     [inView, draft, reads, lines]
   );
   const sendsAll = allSafe && !hasChoices && !written && !composerDirty && inView.length > 1;
@@ -276,6 +281,29 @@ export function DecisionPanel({
     [draft.rows, setChoice]
   );
 
+  /** The questions of a list that stand open there, in the words that they show, and the defaults that some of them share. */
+  const sharedOf = (list: RowModel[]) =>
+    sharedDefaults(list.filter((row) => !foldedStill(row) && (waiting.settled.has(row.index) || isPending(row, draft))).map(waiting.shown), inView, draft, lines);
+  /** The same press on each of the questions that share a default. A second one lets go of it. */
+  const chooseShared = ({ takes, isPicked }: SharedDefault) => {
+    focusRowFor.current = null;
+    setUntil(null);
+    for (const row of takes) {
+      const press = approvesDefault(row)!;
+      if (isPicked || !chosenPress(row, draft.rows[String(row.index)])) setChoice(row.index, press.choice, press);
+    }
+  };
+  const newest = inOrder(rows.filter((row) => !row.askedBefore));
+  const [shared, sharedBefore] = [sharedOf(newest), sharedOf(showsEarlier ? earlier : [])];
+  const byKey = useRef<(row: RowModel) => void>(() => undefined);
+  useEffect(() => {
+    byKey.current = (row) => {
+      const one = [...shared, ...sharedBefore].find(({ takes }) => takes.some(({ index }) => index === row.index));
+      if (one) chooseShared(one);
+      else choose(row, row.presses[0]);
+    };
+  });
+
   useEffect(() => {
     ensureShortcutGuardInstalled();
     if (!keysEnabled || disabled || busy) return;
@@ -318,7 +346,7 @@ export function DecisionPanel({
       const [first] = activeRow.presses;
       if (letter === 'd' && first) {
         event.preventDefault();
-        choose(activeRow, first);
+        byKey.current(activeRow);
       } else if (letter === 'o') {
         event.preventDefault();
         choose(activeRow, 'override');
@@ -407,7 +435,14 @@ export function DecisionPanel({
     </>
   );
 
-  const drawn = (row: RowModel) => {
+  /** The rows of a list, each shared default before the first question that it is for. */
+  const drawnList = (list: RowModel[], defaults: SharedDefault[]) => list.flatMap((row) => [
+    ...defaults.filter((one) => one.rows[0].index === row.index)
+      .map((one) => <DefaultLine key={one.key} shared={one} roomy={phone} disabled={disabled || busy} reads={reads} onTake={() => chooseShared(one)} />),
+    drawn(row, defaults.some((one) => one.rows.some(({ index }) => index === row.index))),
+  ]);
+
+  const drawn = (row: RowModel, isDefaultAbove: boolean) => {
     const entry = draft.rows[String(row.index)] ?? EMPTY_ROW;
     const staleReason = rowDraftStaleReason(row, draft.rows[String(row.index)], draft.reopened.includes(row.index));
     const fresh = !composerDirty && staleReason === null && entry.choice === null && entry.text.trim() === '';
@@ -424,7 +459,8 @@ export function DecisionPanel({
           if (el) rowRefs.current.set(row.index, el);
           else rowRefs.current.delete(row.index);
         }}
-        row={shown}
+        row={isDefaultAbove ? withoutDefault(shown) : shown}
+        isDefaultAbove={isDefaultAbove}
         draft={entry}
         pending={settling || (!still && isPending(row, draft))}
         waiting={settling}
@@ -579,7 +615,7 @@ export function DecisionPanel({
           folded ? 'hidden' : 'flex'
         )}
       >
-        {inOrder(rows.filter((row) => !row.askedBefore)).map(drawn)}
+        {drawnList(newest, shared)}
         {earlier.length > 0 && (
           <div data-asked-before={showsEarlier ? 'open' : 'folded'} className={cn('flex shrink-0 flex-col', phone ? 'gap-2' : 'gap-1.5')}>
             <button
@@ -597,7 +633,7 @@ export function DecisionPanel({
               )}
             </button>
             <div id={earlierId} hidden={!showsEarlier} className={cn('flex-col', phone ? 'gap-2' : 'gap-1.5', showsEarlier && 'flex')}>
-              {showsEarlier && earlier.map(drawn)}
+              {showsEarlier && drawnList(earlier, sharedBefore)}
             </div>
           </div>
         )}

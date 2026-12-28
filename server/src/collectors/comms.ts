@@ -4,6 +4,7 @@ import path from 'node:path';
 import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { answeredByOwnReaction, lastOwnReactionIndex, type FirstLookResult } from '../comms/first-look.js';
+import type { NotedMail } from '../comms/noted-mails.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { fallbackWorkspaceId, workspaceNamedBy } from '../config.js';
 import { namesOfOthers, type Person } from '../look/chats/whose.js';
@@ -1770,6 +1771,8 @@ export interface ParsedMessageBlock {
   recipient?: string;
   /** Mails only: everybody that they are from or went to. */
   people?: (string | RecipientBox)[];
+  /** Email only: the conversation's ID in the mailbox, when the note has one. */
+  sourceThread?: string;
   /** The newest message's own words, without a generated summary, for acknowledgment checks. */
   attentionText?: string;
   /** Set when the untruncated newest message carries bulk-mail or do-not-reply markers. */
@@ -2436,6 +2439,7 @@ function parseEmailBody(
     subjectOverride: subject || undefined,
     recipient: recipient || undefined,
     people: [resolvedSender, ...toList, ...ccList, ...splitRecipientHeader(headerValue(topSection, /^(?:-[ \t]*)?(?:\*\*)?Bcc(?:\*\*)?:[ \t]*(.*)$/im) ?? '')],
+    sourceThread: topSection.match(/^(?:-[ \t]*)?(?:\*\*)?Thread[- ]?ID(?:\*\*)?:[ \t]*[`*]*(\d+)/im)?.[1],
     attentionText,
     bodyLooksAutomated: isAutomatedEmailBody(attentionText, resolvedSender),
     messages: [
@@ -2630,6 +2634,8 @@ export interface VaultCommsResult {
   scannedOk: boolean;
   /** Files of an emitted conversation that lost to a newer file of the same conversation. */
   supersededFiles: string[];
+  /** The conversations that came from a Zoho mailbox, which may be connected here too. */
+  notedMails?: NotedMail[];
 }
 
 const MAX_RECENT_NON_WAITING = 500;
@@ -3062,6 +3068,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
   const items: CommsItem[] = [];
   const resolved = new Set<string>();
   const supersededFiles: string[] = [];
+  const notedMails: NotedMail[] = [];
 
   interface Candidate {
     f: string;
@@ -3302,6 +3309,12 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         messages.findLast((message) => !message.isOperator && message.external !== false) ??
         messages.findLast((message) => !message.isOperator);
       const keyAt = (inbound ?? messages.at(-1))?.keyAt;
+      if (channel === 'Email' && fm.source === 'zoho-mail' && fm.account && inbound?.sentAt) {
+        notedMails.push({
+          row: id, workspace, account: fm.account, mail: /^\d+$/.test(inbound.id) ? inbound.id : null,
+          thread: parsed.sourceThread ?? null, sender: inbound.sender, at: Date.parse(inbound.sentAt),
+        });
+      }
       items.push({
         id,
         workspace,
@@ -3334,7 +3347,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         if (candidate.f !== item.sourceFile) supersededFiles.push(candidate.f);
       }
     }
-    return { items: selected, scannedOk: true, supersededFiles };
+    return { items: selected, scannedOk: true, supersededFiles, notedMails };
   } catch (err) {
     console.warn('[comms-collector] failed:', (err as Error).message);
     return { items, scannedOk: false, supersededFiles };

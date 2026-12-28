@@ -41,6 +41,7 @@ import type {
   McpImportPreviewResponse,
   OAuthStartResponse,
 } from './types.js';
+import type { ZohoAccount } from './zoho/account.js';
 
 export const CONNECTOR_PRIVACY_POLICY: ConnectorPrivacyPolicy = {
   diskSweepEnabled: false,
@@ -60,6 +61,7 @@ export interface ConnectorRouteDeps {
   linkedAccount(connectorId: string, commsId?: string): LinkedAccountState;
   sendGuard: OutboundSendGuard;
   signIn: SignIn;
+  zoho: ZohoAccount;
   /** Ends every sign-in to a tool that is under way. */
   endSignIns(): void;
   deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>['deliver'];
@@ -144,6 +146,7 @@ const connectSchema = z.discriminatedUnion('method', [
     method: z.literal('api_key'),
     values: z.object({
       apiKey: apiKeyValue, baseUrl: apiKeyValue, workspace: apiKeyValue, site: apiKeyValue, email: apiKeyValue,
+      region: apiKeyValue, clientId: apiKeyValue, clientSecret: apiKeyValue, code: apiKeyValue,
     }).strict(),
   }).strict(),
 ]);
@@ -270,7 +273,7 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
       oauthConfigured: deps.oauthManager.isOAuthConfigured(entry.id),
       connectable: deps.setup.methods(entry.id).length > 0,
       readable: isSetupService(entry.id),
-      clientIdEnvVar: entry.oauth.clientIdEnvVar,
+      clientIdEnvVar: entry.oauth?.clientIdEnvVar ?? null,
       status,
       accountLabel: accountName(tokenMeta.accountLabel ?? state?.accountLabel ?? null, authMode),
       grantedScopes:

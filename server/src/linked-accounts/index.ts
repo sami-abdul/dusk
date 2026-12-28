@@ -4,6 +4,7 @@ import { SETUP_SERVICE_ORDER } from '../connectors/api-keys.js';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from '../connectors/catalog.js';
 import { keptInFile, SignInsClosedError } from '../connectors/closed.js';
 import type { ConnectorRouteDeps } from '../connectors/routes.js';
+import { ZOHO_MAIL } from '../connectors/zoho/oauth.js';
 import { signedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
@@ -15,6 +16,7 @@ import { CODE_HOST_READERS, githubHeaders, linearAuthorization } from './readers
 import { withSignIns } from './signed-in.js';
 import type { GhApi, LinkedCredential, LinkedCredentialSource, LinkedGitHub, LinkedHttp, LinkedHttpResponse, LinkedReader } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
+import { zohoReader, type ZohoReaderDeps } from './zoho-mail.js';
 
 export * from './types.js';
 export * from './cards.js';
@@ -55,6 +57,8 @@ export interface LinkedAccountsProvider {
   generation(connectorId: string): number;
   /** Where every message of this account goes. Null for one whose items are filed one by one. */
   messageWorkspace(connectorId: string, config: Pick<RuntimeConfig, 'workspaces'>): string | null;
+  /** The person's addresses in the connected Zoho mailbox, or null while none is connected. */
+  ownMail?(): readonly string[] | null;
 }
 
 /** An account as a look reads it. It only ever asks, and marks nothing as seen. */
@@ -72,6 +76,8 @@ export interface LinkedReading {
 
 export interface LinkedAccountsOptions {
   openMessages?: () => CommsItem[];
+  /** The stored mails of the Zoho mailbox, and one of them with its text. */
+  storedMail?: Pick<ZohoReaderDeps, 'stored' | 'item'>;
   now?: () => number;
   http?: LinkedHttp;
   ghApi?: GhApi;
@@ -87,10 +93,10 @@ export interface LinkedAccountsOptions {
 }
 
 export function createLinkedAccountsProvider(
-  runtime: Pick<ConnectorRouteDeps, 'connectorStore' | 'tokenStore' | 'healthMonitor' | 'oauthManager'> & Partial<Pick<ConnectorRouteDeps, 'signIn'>>,
+  runtime: Pick<ConnectorRouteDeps, 'connectorStore' | 'tokenStore' | 'healthMonitor' | 'oauthManager'> & Partial<Pick<ConnectorRouteDeps, 'signIn' | 'zoho'>>,
   opts: LinkedAccountsOptions = {}
 ): LinkedAccountsProvider {
-  const { signIn } = runtime;
+  const { signIn, zoho } = runtime;
   const credentials =
     opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore, now: opts.now });
   const ownFor = (id: string) => {
@@ -111,6 +117,10 @@ export function createLinkedAccountsProvider(
   const readers: Record<string, LinkedReader> = {
     ...(signIn ? withSignIns(CODE_HOST_READERS, signIn) : CODE_HOST_READERS),
     ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages, ownFor),
+    ...(zoho ? { [ZOHO_MAIL]: zohoReader({
+      zoho, stored: () => [], item: () => null, ...opts.storedMail, generation: () => runtime.connectorStore.getGeneration(ZOHO_MAIL),
+      names: () => ownFor(ZOHO_MAIL).names, now: opts.now ?? Date.now,
+    }) } : {}),
     ...opts.readers,
   };
   const closed: LinkedAccountsProvider['closed'] = () => {
@@ -169,6 +179,10 @@ export function createLinkedAccountsProvider(
       }));
     },
     closed,
+    ownMail() {
+      const status = runtime.connectorStore.getConnector(ZOHO_MAIL)?.status;
+      return !status || status === 'disconnected' || status === 'disabled' ? null : zoho?.notes()?.own ?? null;
+    },
     trackerAccess() {
       const [linear, plane, github] = ['linear', 'plane', 'github'].map(credentialOf);
       const githubRoute = () => runtime.connectorStore.getWorkspaceRoute('github');

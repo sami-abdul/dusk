@@ -244,8 +244,8 @@ export async function collectLinkedAccounts(
     if (res.afterStored) acknowledgements.set(id, res.afterStored);
     const route = deps.route(id);
     const account = linkedAccountMark(cred);
-    // Slack already bounds channels and history. Cutting that page again can hide an ask.
-    const items = id === 'slack' ? res.items : res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
+    // Slack already bounds channels and history. Cutting that page again can hide an ask. A mailbox names each mail that waits.
+    const items = id === 'slack' || id === 'zoho-mail' ? res.items : res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
     let count = 0;
     for (const item of items) {
       const workspace = item.comms ? messageWorkspace(config, route) : linkedItemWorkspace(config, route, item);
@@ -291,7 +291,7 @@ export async function collectLinkedAccounts(
     health.push({ ...linkedHealthCheck(
       id, res.partial ? 'degraded' : 'ok', res.note ? `${summary} ${res.note}` : summary, nowIso,
       // A sign-in is read another way than a key. An account that has its key needs no other.
-      `${BRAND.name} tries again by itself.${cred.via === 'sign_in' ? ` If this stays, connect ${connectorName(id)} with a key.` : ''}`
+      `${BRAND.name} tries again by itself.${cred.via === 'sign_in' && id !== 'zoho-mail' ? ` If this stays, connect ${connectorName(id)} with a key.` : ''}`
     ), lastSuccessAt: nowIso });
   }
 

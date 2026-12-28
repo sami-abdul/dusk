@@ -1,5 +1,5 @@
 import { LONGEST_BROUGHT, type BroughtKind } from '@dusk/shared/types';
-import { greeted, passage, passedOn, theirParts } from '../asks/cited.js';
+import { greeted, namesOf, passage, passedOn, theirParts } from '../asks/cited.js';
 import type { Sentence, SentMessage } from '../asks/question.js';
 import { hidesSomething, holdsMost, isMasked, loose, SentText, touches, wholeText } from '../asks/words.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
@@ -277,7 +277,7 @@ export class Look {
     }
     if (isNewer) {
       this.note = 'A later entry says much the same. See whether it is a newer version or takes the older one back, and name the newest one that still counts.';
-      [this.passed, this.isUnclear, this.dry] = [null, true, 0];
+      [this.isUnclear, this.dry] = [true, 0];
     }
     return isNewer;
   }
@@ -444,6 +444,8 @@ export class Look {
       if (isWhole) opened.push(entry.n);
     }
     if (!messages.length) return false;
+    // What was found before this can be out of date by it, so the plan has to name it once more.
+    if (this.passed) [this.passed, this.isUnclear] = [null, true];
     this.done.push({ opened, messages });
     this.makeRoom();
     return isNew;
@@ -616,8 +618,8 @@ const isReportedIn = (text: string, spans: readonly { start: number; end: number
 
 /** Whether these lines greet somebody else than `to`, or stand below such a greeting with nothing about `to` in between. */
 function otherReader(text: string, start: number, end: number, to: string): 'greeted' | 'below' | null {
-  const first = /\p{L}[\p{L}\p{M}'\u2019-]*/u.exec(to.toLowerCase())?.[0] ?? '';
-  const isOther = ({ name }: { name: string }) => name !== first;
+  const { first, last: surname } = namesOf(to);
+  const isOther = ({ name, isLast }: { name: string; isLast: boolean }) => name !== (isLast ? surname : first);
   if (greeted(text.slice(start, end)).some(isOther)) return 'greeted';
   const last = greeted(text.slice(0, start)).at(-1);
   return last && isOther(last) && !holdsWord(text.slice(last.at, start), first) ? 'below' : null;

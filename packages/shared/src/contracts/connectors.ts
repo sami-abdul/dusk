@@ -10,16 +10,17 @@
 /**
  * Every tool Dusk connects to, by the id its connection is stored under. The server's catalog and the
  * web app's logos are both typed by this list, so a tool cannot be added without its logo.
- * `outlook-zoho` is Outlook: the id is older than the name.
+ * `outlook-zoho` is Outlook: the id is older than the name. Zoho Mail is `zoho-mail`.
  */
 export const TOOL_IDS = [
-  'github', 'gitlab', 'linear', 'plane', 'jira', 'slack', 'whatsapp', 'missive', 'outlook-zoho', 'gmail',
+  'github', 'gitlab', 'linear', 'plane', 'jira', 'slack', 'whatsapp', 'missive', 'outlook-zoho', 'zoho-mail', 'gmail',
 ] as const;
 export type ToolId = (typeof TOOL_IDS)[number];
 
 /** The tools that Settings offers, by the names in the server's catalog. Gmail is not ready, and Outlook has no way in without a client ID. */
 export const OFFERED_TOOLS = {
   github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', plane: 'Plane', jira: 'Jira', slack: 'Slack', whatsapp: 'WhatsApp', missive: 'Missive',
+  'zoho-mail': 'Zoho Mail',
 } as const satisfies Partial<Record<ToolId, string>>;
 
 export const CONNECTOR_CATEGORIES = ['code_and_trackers', 'client_and_team_comms'] as const;
@@ -166,8 +167,8 @@ export interface ConnectorPublicItem {
   connectable: boolean;
   /** Whether Dusk reads this tool. An account of one it does not read, such as Gmail, can only be removed. */
   readable: boolean;
-  /** The name of the setting that holds the OAuth client id, never its value. */
-  clientIdEnvVar: string;
+  /** The name of the setting that holds the OAuth client id, never its value. Null for a tool without such a sign-in. */
+  clientIdEnvVar: string | null;
   status: ConnectorConnectionStatus;
   accountLabel: string | null;
   grantedScopes: string[];
@@ -283,9 +284,12 @@ export type ConnectMethod = (typeof CONNECT_METHODS)[number];
 export const READY_METHODS = ['gh_cli', 'settings_file'] as const satisfies readonly ConnectMethod[];
 export type ReadyConnectMethod = (typeof READY_METHODS)[number];
 
-/** One field of a key form. Only `apiKey` is secret; the others are stored beside it in the clear. */
+/**
+ * One field of a key form. Of a pasted key only `apiKey` is secret; the others are stored beside it in the clear.
+ * The last four are Zoho Mail's: a client that the person made, and a code that is used once and stored nowhere.
+ */
 export interface ApiKeyField {
-  id: 'apiKey' | 'baseUrl' | 'workspace' | 'site' | 'email';
+  id: 'apiKey' | 'baseUrl' | 'workspace' | 'site' | 'email' | 'region' | 'clientId' | 'clientSecret' | 'code';
   label: string;
   secret: boolean;
   placeholder: string;
@@ -334,6 +338,8 @@ export interface ConnectorSetupService {
   usedBy: string[];
   /** What came in since it was connected. Null while it is not connected, or when Dusk reads nothing from it. */
   intake: ToolIntake | null;
+  /** Its sign-in ended and the person's own client is still stored, so a new code is all it takes. */
+  needsOnlyCode?: true;
   /** What is left of an earlier sign-in at the service, and what to do about it. */
   leftover?: string;
   /** Connected, and not read now: its key or sign-in is in the file that cannot be opened. */

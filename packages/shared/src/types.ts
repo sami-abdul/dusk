@@ -364,13 +364,17 @@ export interface ReplyUndone {
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */
   linkedReply?: {
-    connectorId: 'slack' | 'missive' | 'outlook-zoho';
+    connectorId: 'slack' | 'missive' | 'outlook-zoho' | 'zoho-mail';
     generation: number;
     draftSaved?: boolean;
     slackThreadTs?: string;
     recipient: string;
     subject: string;
     from?: string;
+    /** Only the first lines of this mail are here. Its whole text would have marked it as read, or did not come. */
+    firstLines?: boolean;
+    /** The person's notes hold this mail too, so it stands in the workspace of the note. */
+    noted?: boolean;
     /** What the operator answered from here, and when it went out. `text` is empty when nobody has the words any more. */
     answer?: { text: string; at: string };
     /** The newest reply that was sent from here with one press. */

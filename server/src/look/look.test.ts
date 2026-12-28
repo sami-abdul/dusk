@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Look, LookWaits, THREAD } from './look.js';
+import { theirParts } from '../asks/cited.js';
 import { SentText } from '../asks/words.js';
 import type { InboxCard } from '../types.js';
 import { agreedPlaces, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type PlacesFor, type Writer } from './places.js';
@@ -87,6 +88,13 @@ it('masks the words of the person strictly in a line that names a secret and in 
     .toBe('For Kim, use [redacted] now.\n\nAsk Kim about [redacted] and [redacted].\nThe shop opens at 1400.');
   expect(cleanOf('Use this verification code:\n493 621\nThe other line has 1400 and shop-desk-v2.', 'person')).toBe('Use this verification code:\n[redacted]\nThe other line has 1400 and shop-desk-v2.');
   expect(cleanOf('The token for the shop is redpine7blue.', 'person')).not.toContain('redpine7blue');
+  for (const between of ['', '---', '```text', '>']) expect(cleanOf(`The token for the shop:\n${between}\nuse 4836 at the gate`, 'person')).not.toContain('4836');
+});
+
+it('goes over a long line full of quotations in no time', () => {
+  const from = performance.now();
+  expect(theirParts('"a" '.repeat(50_000)).reported).toEqual([]);
+  expect(performance.now() - from).toBeLessThan(3_000);
 });
 
 it('ends the searched part of a long entry where the entry ends', () => {
@@ -138,6 +146,9 @@ describe('a look', () => {
     ['greets somebody by a longer name', 'WEB-63\nHi Kimi, please take the offer.'],
     ['stands below a mail without a subject', '---------- Forwarded message ---------\nHi Kim, please take the WEB-63 offer.'],
     ['stands below two lines of the head of a mail', 'Von: Lena <lena@northwind.example>\nDatum: Montag\n\nHi Kim, please take the WEB-63 offer.'],
+    ['greets somebody with a title', 'WEB-63\nSehr geehrte Frau Kimmel, please take the offer.'],
+    ['stands below a mail with other lines in its head', 'From: Lena <lena@northwind.example>\nReply-To: lena@northwind.example\nSubject: WEB-63\n\nHi Kim, please take the offer.'],
+    ['stands below closing lines in such a mail', 'From: Lena <lena@northwind.example>\nSubject: WEB-63\n\nNeeds operator: see below.\n\nHi Kim, please take the offer.'],
     ['stands in a mail that was passed on', 'Passed on\nFrom: Lena <lena@northwind.example>\nSubject: WEB-63\n\n> Hi Kim, please take the offer.'],
     ['came from another agent', '[T3 Code: the agent in T3 thread "Shop" sent this message, not the user.]\nThe text for Kim about WEB-63:\n> Hi Kim, please take the offer.'],
   ])('takes no text for Kim that %s', async (_, text) => {
@@ -157,6 +168,7 @@ describe('a look', () => {
   it.each<[string, (sent: ReturnType<typeof read>) => StepAnswer, StepAnswer]>([
     ['is sure and then takes it back', (sent) => found(sent.line('offer on Friday')), ABSENT],
     ['is not sure and then says nothing', (sent) => ({ ...found(sent.line('offer on Friday')), look: search('budget').look, state: 'looking' }), NOTHING],
+    ['opens it by itself and then says nothing', (sent) => ({ ...found(sent.line('offer on Friday')), look: open(sent.n('Do not send')).look, state: 'looking' }), NOTHING],
   ])('takes no text that something newer was found for when the plan %s', async (_, names, then) => {
     const thread = placeOf(THREAD, 'This conversation', [
       says('old', 'agent', 'Hi Kim, please take the WEB-63 offer on Friday.'), says('no', 'person', 'Do not send Kim the WEB-63 offer on Friday, please.', { at: '2026-12-24T09:00:00Z' }),
@@ -164,6 +176,12 @@ describe('a look', () => {
     const { run, prompts } = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('please take')) : step === 2 ? names(sent) : then));
     expect(await run()).toEqual({ is: 'unclear' });
     expect(prompts.at(-1)).toContain('Do not send Kim');
+  });
+
+  it.each([['Mr Green', 'Dear Mr Green,'], ['Kim Green', 'Dear Mr Green,'], ['Dr. Kim Green', 'Hi Kim,'], ['Green, Kim', 'Hi Kim,'], ['Kim Green', 'Hi Kim and Lee,']])('takes a text for %s that begins with "%s"', async (to, greeting) => {
+    const thread = placeOf(THREAD, 'This conversation', [says('a', 'agent', `WEB-63\n${greeting} please take the offer.`)]);
+    const { run } = lookOf([thread], (sent, step) => (step === 1 ? open(sent.hits[0].n) : found(sent.line('take the offer'))), { ...NEED, to });
+    expect(await run()).toMatchObject({ is: 'found', finished: true });
   });
 
   it('takes a search without a word for none', async () => {
