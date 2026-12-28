@@ -108,8 +108,12 @@ const holdsAllOf = (question: string, text: string): boolean => {
 /** Such as "Say go and I start on it", which can be about anything. */
 const saysLittle = (question: string): boolean => new Set(tellingWords(question)).size <= 2;
 
+/** An address in a text, without the punctuation of the sentence around it. */
+const ADDRESS = /\bhttps?:\/\/[^\s)]*[^\s).,;:!?'">]/g;
+/** An address that has no path is told by its host, and never by a name or a password before that. */
+const hostOf = (url: string): string => url.replace(/^https?:\/\/(?:[^/?#]*@)?([^/?#]*).*$/, '$1');
 const inLine = (text: string): string =>
-  expandReplyContextLinks(text.replace(/\[masked:[a-z-]+\]/g, '\u2026').replace(/\*\*|`/g, '')).replace(/\bhttps?:\/\/[^\s)]+/g, (url) => extractSafeUrlRef(url) || url.replace(/^https?:\/\/([^/?#]*).*$/, '$1'));
+  expandReplyContextLinks(text.replace(/\[masked:[a-z-]+\]/g, '\u2026').replace(/\*\*|`/g, '')).replace(ADDRESS, (url) => extractSafeUrlRef(url) || hostOf(url));
 
 /** So much of a text, to the end of a sentence, or of a word where that would leave too little. */
 function beginningOf(text: string, most: number): string {
@@ -225,7 +229,8 @@ export function askAnswered<Card extends AnsweredCard>(card: Card, indices: read
   const question = inLine(summary.trim() || card.title);
   const read = only ? (only.reading ? [only.ask, only.reading.about] : []) : [items.length ? card.askReading?.title ?? '' : ''];
   const seen = read.map((text) => inLine(text)).filter((text) => addsTo(question, text)).join(' ');
-  const about = seen || (saysLittle(question) ? paragraphFor(question, card.body ?? '', items.length < 2) : null);
+  const isRead = Boolean(card.askReading || (only ?? first)?.reading);
+  const about = seen || (!isRead && saysLittle(question) ? paragraphFor(question, card.body ?? '', items.length < 2) : null);
   const before = (only ?? first)?.askedBefore;
   // One card stands for all reports of an agent, and shows the newest.
   const reportedAt = card.metadata?.reportedAt;
@@ -440,7 +445,7 @@ const askSummary = (card: ReplyAsk, siblingSummaries?: readonly string[]) =>
 /** Whether the words themselves say which ask they answer, by a quote of it or in passing. A quote of another ask does not. */
 export function namesItsAsk(card: ReplyAsk, message: string, siblingSummaries?: readonly string[]): boolean {
   const body = withoutReplyContext(message).replaceAll('|', '/').replace(/\s+/g, ' ').trim().toLowerCase();
-  const old = condenseReplySummary(expandReplyContextLinks(card.summary.trim() || card.title.trim()), MAX_OLD_CONTEXT_CHARS);
+  const old = formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries, MAX_OLD_CONTEXT_CHARS);
   return [askSummary(card, siblingSummaries), old, expandReplyContextLinks(card.known ?? '')].map((one) => one.toLowerCase()).some((concise) =>
     concise !== '' && body.includes(concise) && (concise.length >= 12 || /^(?:>|["“']|(?:(?:min|max) lane )?\[re: )/.test(body)));
 }

@@ -2040,6 +2040,19 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  /** A plan reads the first question of the card, with this quote of it and this number. */
+  const readBy = (quote: string, number: number | null) => {
+    const card = server!.store.getCardById('card-one')!;
+    const { defaultAction, hasDefault, reversible } = card.items[0];
+    server!.store.db.prepare("UPDATE cards SET metadata_json = json_set(metadata_json, '$.askReading', json(?)) WHERE id = 'card-one'").run(JSON.stringify({
+      askMessageId: card.askMessageId, id: 'ask-reading', title: 'The door', by: 'Fable', at: card.askCreatedAt, more: [],
+      items: { 0: {
+        itemHash: hashDecisionItem(card.items[0]), words: { ask: 'Which colour gets the door?', defaultAction, hasDefault, reversible },
+        reading: { kind: 'ask', number, oneOfSeveral: false, about: '', quote, open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' },
+      } },
+    }));
+  };
+
   it('finds an answer that reached T3 late, also when a plan read the card since and gives its question no number', async () => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();
@@ -2051,21 +2064,13 @@ describe('durable client request IDs', () => {
     expect((await submit(action)).statusCode).toBe(502);
     expect(send.mock.calls[0][2]).toMatch(/1\. .*Green$/);
     echo(db, 'late-echo', send.mock.calls[0][2]);
-    const card = server!.store.getCardById('card-one')!;
-    const { defaultAction, hasDefault, reversible } = card.items[0];
-    server!.store.db.prepare("UPDATE cards SET metadata_json = json_set(metadata_json, '$.askReading', json(?)) WHERE id = 'card-one'").run(JSON.stringify({
-      askMessageId: card.askMessageId, id: 'ask-reading', title: 'The door', by: 'Fable', at: card.askCreatedAt, more: [],
-      items: { 0: {
-        itemHash: hashDecisionItem(card.items[0]), words: { ask: 'Which colour gets the door?', defaultAction, hasDefault, reversible },
-        reading: { kind: 'ask', number: null, oneOfSeveral: false, about: '', quote: 'Pick a colour', open: false, answers: [], default: null, brings: [], missing: null, priority: 'normal' },
-      } },
-    }));
+    readBy('Pick a colour', null);
     const looked = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
     expect(looked.json()).toMatchObject({ ok: true, messageId: 'late-echo' });
     expect(send).toHaveBeenCalledOnce();
   });
 
-  it('finds an answer that an earlier version sent with a shorter quote', async () => {
+  it.each([false, true])('finds an answer that an earlier version sent with a shorter quote, also when a plan read the card since: %s', async (isRead) => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();
     const ask = `Which colour should the door of the new house have, ${'now that the walls are painted and '.repeat(4)}the floor is done?`;
@@ -2078,6 +2083,7 @@ describe('durable client request IDs', () => {
     const before = '[Re: Which colour should the door of the new house ... the walls are painted and the floor is done?]\n\nGreen';
     server!.store.db.prepare('UPDATE dispatched_replies SET message_hash = ?').run(t3.hashReplyText(before));
     echo(db, 'late-echo', before);
+    if (isRead) readBy('Which colour should the door have, now that the walls are painted?', 1);
     expect((await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } })).json()).toMatchObject({ ok: true, messageId: 'late-echo' });
     expect(send).toHaveBeenCalledOnce();
   });

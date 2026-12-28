@@ -1556,10 +1556,10 @@ export async function createApp(opts?: {
     const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
     const chosen = selectedIndices.length ? Math.min(...selectedIndices) : -1;
     const items = allItems(card);
-    const short = formatReplyContextSummary((items[chosen] ? askedWords(items[chosen]) : card.summary).trim() || card.title.trim(),
-      [...others, ...items.filter((_, index) => index !== chosen).map(askedWords)], MAX_OLD_CONTEXT_CHARS);
+    const short = [items[chosen] ? askedWords(items[chosen]) : card.summary, first?.ask ?? ''].map((asked, at) => formatReplyContextSummary(asked.trim() || card.title.trim(),
+      [...others, ...items.filter((_, index) => index !== chosen).map((one) => (at ? one.ask : askedWords(one)))], MAX_OLD_CONTEXT_CHARS));
     return [older, message].flatMap((text) =>
-      [text, `[Re: ${short}]\n\n${text}`, ...asks.map((one) => withReplyContext(one, text, true, siblings, { timeZone: personTimeZone() }))]);
+      [text, ...short.map((quote) => `[Re: ${quote}]\n\n${text}`), ...asks.map((one) => withReplyContext(one, text, true, siblings, { timeZone: personTimeZone() }))]);
   }
 
   /**

@@ -300,10 +300,10 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
   };
 }
 
-/** The reply box of a card with what is stored for it, outside the pane. */
 /** When the agent of `makeCard` asked, as the line above a reply says it. */
 const asked = ' | From your message of 20 December, 07:00 PKT.';
 
+/** The reply box of a card with what is stored for it, outside the pane. */
 function replyTo(card: InboxCard, send: (message: Composed) => void, includeAskContext = false): CardReplyState {
   let reply!: CardReplyState;
   function Box() {

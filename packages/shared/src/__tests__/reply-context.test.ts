@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  askAnswered, isQuoteOf, lineAbove, MAX_REPLY_LINE_CHARS, namedReply, namesItsAsk, withoutReplyContext, withReplyContext,
+  askAnswered, formatReplyContextSummary, isQuoteOf, lineAbove, MAX_REPLY_LINE_CHARS, namedReply, namesItsAsk, withoutReplyContext, withReplyContext,
 } from '../reply-context.js';
 import type { AskItem, NeedsOperatorItem } from '../types.js';
 
@@ -89,6 +89,10 @@ describe('the line above a reply', () => {
     expect(line(several, [1])).toBe(`[Re: ${ask}${about ? ` | About: ${about}` : ''} | ${FROM}]`);
   });
 
+  it('has nothing of the message where a plan read the question and found no more to say', () => {
+    expect(line(card([item(GO, read(GO))], { body: closing(SHOP) }), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
+  });
+
   it('takes the last paragraph for a question that names nothing only when it is the only one of its card', () => {
     const body = closing(REPORT);
     expect(line(card([item(GO)], { body }), [0])).toContain('| About: Sign-in with Lee.');
@@ -107,6 +111,14 @@ describe('the line above a reply', () => {
     expect(line(card([item(GO)], { body: closing(`Итог: проверено.\n\n${SHOP}`) }), [0])).toContain(`About: ${SHOP}`);
     expect(line(card([item(GO)], { body: closing('Done.') }), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
     expect(line(card([item(GO)]), [0])).toBe(`[Re: ${GO} | ${FROM}]`);
+  });
+
+  it.each([
+    ['The parcels wait in https://git.example/kim/shop/pull/16.', 'The parcels wait in shop#16.'],
+    ['The parcels wait in <https://git.example/kim/shop/pull/16>, all of them.', 'The parcels wait in <shop#16>, all of them.'],
+    ['The parcels wait at https://kim:word@shop.example, all of them.', 'The parcels wait at shop.example, all of them.'],
+  ])('names an address in "%s" by what it is for', (text, about) => {
+    expect(line(card([item(GO)], { body: closing(text) }), [0])).toBe(`[Re: ${GO} | About: ${about} | ${FROM}]`);
   });
 
   it('cuts what it is about at the end of a sentence or a word', () => {
@@ -167,6 +179,15 @@ describe('a reply taken apart', () => {
     expect(isQuoteOf(long.slice(0, 60), long)).toBe(false);
     expect(isQuoteOf('Take this / that?', 'Take this | that?')).toBe(true);
     expect(isQuoteOf('Take this | that?', 'Take this | that?')).toBe(true);
+  });
+
+  it('does not take an earlier quote that fits two questions for the name of one', () => {
+    const window = (name: string) => `Before the review choose which window ${'of these two '.repeat(6)}for ${name} and then deploy it on the main shop site today please`;
+    const [ask, other] = ['Birch', 'Maple'].map((name) => ({ title: 'Shop', summary: window(name), askCreatedAt: AT, buriedTurns: 0 }));
+    const old = (one: typeof ask, siblings?: string[]) => `[Re: ${formatReplyContextSummary(one.summary, siblings, 100)}]\n\nyes`;
+    expect(old(ask)).toBe(old(other));
+    expect(namesItsAsk(ask, old(other), [other.summary])).toBe(false);
+    expect(namesItsAsk(ask, old(ask, [other.summary]), [other.summary])).toBe(true);
   });
 
   it('does not take the context of another question for the name of this one', () => {
