@@ -5,6 +5,7 @@ import {
   type ConnectResponse, type OAuthStartResponse, type ToolState,
 } from '@dusk/shared';
 import { useAgainWhenBack } from '@/lib/away';
+import { ApiError } from '@/lib/api';
 import { connectorsApi } from '@/lib/connectors-api';
 import { subscribeLiveSnapshot } from '@/lib/live-events';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -379,7 +380,13 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const connect = useCallback(
     (service: ConnectorSetupService, request: ConnectRequest) =>
       work(service.id, async () => {
-        const { service: next } = await api.connect(service.id, request);
+        const { service: next } = await api.connect(service.id, request).catch((err: unknown) => {
+          // A code works once. Only when the server did not even ask with it is it still good.
+          if (alive.current && !(err instanceof ApiError && err.status === 400)) {
+            setValues((prev) => (prev[service.id]?.code ? { ...prev, [service.id]: { ...prev[service.id], code: '' } } : prev));
+          }
+          throw err;
+        });
         if (!alive.current) return;
         change(next);
         // The key leaves the page once it is stored.

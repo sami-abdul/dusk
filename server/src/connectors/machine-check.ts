@@ -3,6 +3,7 @@ import {
   type ConnectorSetupService, type DuskComputer, type MachineCheckResult, type MachineCheckSourceResult,
   type ToolIntake, type ToolState,
 } from '@dusk/shared/types';
+import { zohoConsole } from '@dusk/shared';
 import { BRAND } from '@dusk/shared/brand';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
@@ -10,7 +11,7 @@ import { ghAccount, ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cl
 import { computerName } from '../this-computer.js';
 import {
   apiKeyService, apiKeyVerdict, ApiKeyInputError, isSetupService, matchService, readApiKeyValues,
-  SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
+  SETUP_BLURBS, SETUP_SERVICE_ORDER, ZOHO_FORM, type ApiKeyValues,
 } from './api-keys.js';
 import { getConnectorCatalogEntry } from './catalog.js';
 import { CLOSED_WHY, keptInFile, savedCounts, TOKENLESS_AUTH_MODES } from './closed.js';
@@ -20,6 +21,8 @@ import { isSignInServiceId } from './sign-in/services.js';
 import { LESS_OFTEN } from './sign-in/words.js';
 import type { ConnectorStore } from './store.js';
 import { nothingSaved, type EncryptedTokenStore } from './token-store.js';
+import { ZohoRefusal, type ZohoAccount } from './zoho/account.js';
+import { ZOHO_MAIL, zohoRegionOf } from './zoho/oauth.js';
 
 /**
  * The list of tools: the scan of this computer, where each tool stands, and connecting one on the
@@ -48,6 +51,8 @@ export interface ConnectorSetupDeps {
   noSignIn?: (connectorId: string) => string | null;
   /** What the person should know of an earlier sign-in that its service did not say it ended. */
   leftover?: (connectorId: string) => string | null;
+  /** The person's Zoho mailbox, whose form begins a session instead of saving a key. */
+  zoho: Pick<ZohoAccount, 'connect' | 'keptClient'>;
   computer?: () => DuskComputer;
   now?: () => number;
 }
@@ -212,7 +217,7 @@ export class ConnectorSetup {
     if (isSignInServiceId(id) && !oauth && !this.deps.noSignIn?.(id)) methods.push('sign_in');
     if (id === 'github' && (this.last?.gh.login || this.last?.gh.unnamed)) methods.push('gh_cli');
     if (isSettingsFileService(id) && this.settingsFileReady(id)) methods.push('settings_file');
-    if (apiKeyService(id)) methods.push('api_key');
+    if (apiKeyService(id) || id === ZOHO_MAIL) methods.push('api_key');
     if (oauth) methods.push('oauth');
     return methods;
   }
@@ -262,6 +267,8 @@ export class ConnectorSetup {
     const methods = this.methods(id);
     const noSignIn = isSignInServiceId(id) && !methods.includes('oauth') ? this.deps.noSignIn?.(id) : null;
     const leftover = this.deps.leftover?.(id);
+    const client = id === ZOHO_MAIL && status === 'expired' ? this.deps.zoho.keptClient() : null;
+    const region = client && zohoRegionOf(client);
     return {
       id,
       name: entry.name,
@@ -272,10 +279,11 @@ export class ConnectorSetup {
       accountLabel,
       methods,
       ...(noSignIn ? { noSignIn: `${noSignIn}.` } : {}),
-      apiKey: apiKeyService(id)?.form ?? null,
+      apiKey: id === ZOHO_MAIL ? { ...ZOHO_FORM, ...(region && { helpUrl: zohoConsole(region) }) } : apiKeyService(id)?.form ?? null,
       ghLogin: id === 'github' ? (this.last?.gh.login ?? null) : null,
       usedBy: [...(this.last?.usedBy.get(id) ?? [])],
       intake,
+      ...(region ? { needsOnlyCode: true as const } : {}),
       ...(leftover ? { leftover } : {}),
       ...(locked ? { locked } : {}),
       ...(kept && saved ? { gone: true } : {}),
@@ -377,9 +385,14 @@ export class ConnectorSetup {
 
     let parsed: ReturnType<typeof readApiKeyValues>;
     try {
+      if (id === ZOHO_MAIL) {
+        await this.deps.zoho.connect(request.values as ApiKeyValues, assertMayStillSave);
+        return this.service(id);
+      }
       parsed = readApiKeyValues(id, request.values as ApiKeyValues);
     } catch (error) {
       if (error instanceof ApiKeyInputError) throw new ConnectorSetupError(400, error.message);
+      if (error instanceof ZohoRefusal) throw new ConnectorSetupError(error.statusCode, error.message);
       throw error;
     }
     const { key, settings } = parsed;

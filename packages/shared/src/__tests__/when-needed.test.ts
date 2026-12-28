@@ -229,6 +229,13 @@ describe('when-needed schedule rules', () => {
     expect(formatDueChip(movedByPerson, now, 'UTC')).toMatchObject({ label: 'From 29 Dec', tone: 'later' });
   });
 
+  it('writes a day in the middle of a line without a capital', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const label = (day: string, at: string | null) => formatDueChip(card({ id: 'from', items: [item({ needed: needed({ day, at, is: 'from' }) })] }), now, 'UTC')?.label;
+    expect([label('2026-12-25', null), label('2026-12-25', '2026-12-25T15:00:00.000Z'), label('2026-12-24', '2026-12-24T15:00:00.000Z')])
+      .toEqual(['From tomorrow', 'From tomorrow 15:00', 'From today 15:00']);
+  });
+
   it('groups days up to two weeks out individually and switches to month headings from the third week onward', () => {
     const now = Date.parse('2026-12-24T09:00:00.000Z');
     const mk = (id: string, day: string, at: string | null = null) =>

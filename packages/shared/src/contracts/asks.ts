@@ -51,6 +51,8 @@ export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent' | '
   does: string;
   /** It only waits. Approving that leaves things as they are, and the item is answered all the same. */
   waits: boolean;
+  /** Names the words that it was cut from, each letter of them. `does` leaves out a link and a "*". Without it nobody can say whether another one is the same. */
+  source?: string;
 }
 
 /** What an item can point at, and what a card calls it: "The agent did not give the text.", "Ask for the text". */

@@ -287,13 +287,15 @@ export const commsMessageSchema = z.object({
 
 export const commsItemSchema = z.object({
   linkedReply: z.object({
-    connectorId: z.enum(['slack', 'missive', 'outlook-zoho']),
+    connectorId: z.enum(['slack', 'missive', 'outlook-zoho', 'zoho-mail']),
     generation: z.number().int(),
     draftSaved: z.boolean().optional(),
     slackThreadTs: z.string().regex(/^\d+\.\d+$/).optional(),
     recipient: z.string(),
     subject: z.string(),
     from: z.string().optional(),
+    firstLines: z.boolean().optional(),
+    noted: z.boolean().optional(),
     answer: z.object({ text: z.string(), at: z.string() }).optional(),
     outgoing: z.object({
       id: z.string(),

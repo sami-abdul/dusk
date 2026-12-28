@@ -4,7 +4,7 @@ import { getConnectorCatalogEntry } from './catalog.js';
 import { keptInFile } from './closed.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
-import type { ConnectorCatalogEntry, OAuthStartResult, StoredOAuthToken, TokenMetadataSummary } from './types.js';
+import type { ConnectorCatalogEntry, ConnectorOAuthConfig, OAuthStartResult, StoredOAuthToken, TokenMetadataSummary } from './types.js';
 
 const DEFAULT_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 256;
@@ -320,6 +320,12 @@ function parseTokenPayload(rawBody: string): Record<string, unknown> {
   return {};
 }
 
+/** The sign-in page of a tool. Zoho Mail has none: the person makes a client of their own there. */
+function oauthOf(entry: ConnectorCatalogEntry): ConnectorOAuthConfig {
+  if (entry.oauth) return entry.oauth;
+  throw new OAuthPkceError(503, 'OAUTH_NOT_CONFIGURED', `${entry.name} has no sign-in page that ${BRAND.name} can open. Connect it in Settings, Tools.`);
+}
+
 export class OAuthPkceManager {
   private readonly pending = new Map<string, PendingPkceTransaction>();
   /** How often all of them were ended. */
@@ -360,18 +366,18 @@ export class OAuthPkceManager {
   isOAuthConfigured(connectorId: string): boolean {
     const entry = getConnectorCatalogEntry(connectorId);
     if (!entry) return false;
-    const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
-    return Boolean(clientId);
+    return Boolean(entry.oauth && this.env[entry.oauth.clientIdEnvVar]?.trim());
   }
 
   /** This install's client ID for the tool. Without one, the tool has no sign-in page to open. */
   private requireClientId(entry: ConnectorCatalogEntry): string {
-    const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
+    const { clientIdEnvVar } = oauthOf(entry);
+    const clientId = this.env[clientIdEnvVar]?.trim();
     if (clientId) return clientId;
     throw new OAuthPkceError(
       503,
       'OAUTH_NOT_CONFIGURED',
-      `${BRAND.name} cannot sign in to ${entry.name} on this computer, because ${entry.oauth.clientIdEnvVar} is not set.`
+      `${BRAND.name} cannot sign in to ${entry.name} on this computer, because ${clientIdEnvVar} is not set.`
     );
   }
 
@@ -406,7 +412,7 @@ export class OAuthPkceManager {
     // Enforce minimal scopes: requested scopes may never escalate beyond catalog scopes.
     const allowedScopes = new Set(entry.scopes);
     const requestedScopes =
-      input.scopes && input.scopes.length > 0 ? input.scopes : entry.oauth.defaultScopes;
+      input.scopes && input.scopes.length > 0 ? input.scopes : oauthOf(entry).defaultScopes;
     for (const scope of requestedScopes) {
       if (!allowedScopes.has(scope)) {
         throw new OAuthPkceError(
@@ -445,7 +451,8 @@ export class OAuthPkceManager {
       correlation,
     });
 
-    const authUrl = new URL(entry.oauth.authorizationUrl);
+    const { authorizationUrl, extraAuthParams = {} } = oauthOf(entry);
+    const authUrl = new URL(authorizationUrl);
     authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('client_id', clientId);
     authUrl.searchParams.set('redirect_uri', validatedRedirectUri);
@@ -453,7 +460,7 @@ export class OAuthPkceManager {
     authUrl.searchParams.set('state', state);
     authUrl.searchParams.set('code_challenge', codeChallenge);
     authUrl.searchParams.set('code_challenge_method', 'S256');
-    for (const [k, v] of Object.entries(entry.oauth.extraAuthParams ?? {})) {
+    for (const [k, v] of Object.entries(extraAuthParams)) {
       authUrl.searchParams.set(k, v);
     }
 
@@ -487,7 +494,7 @@ export class OAuthPkceManager {
   /** Revokes a token at the provider when it can, without waiting on or reporting the outcome. */
   private async discardIssuedToken(connectorId: string, accessToken: string): Promise<void> {
     const entry = getConnectorCatalogEntry(connectorId);
-    if (!entry?.oauth.revokeUrl || !accessToken) return;
+    if (!entry?.oauth?.revokeUrl || !accessToken) return;
     try {
       const form: Record<string, string> = { token: accessToken };
       const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
@@ -582,8 +589,9 @@ export class OAuthPkceManager {
       client_id: clientId,
       code_verifier: tx.codeVerifier,
     };
-    const clientSecret = entry.oauth.clientSecretEnvVar
-      ? this.env[entry.oauth.clientSecretEnvVar]?.trim()
+    const { clientSecretEnvVar, tokenUrl } = oauthOf(entry);
+    const clientSecret = clientSecretEnvVar
+      ? this.env[clientSecretEnvVar]?.trim()
       : undefined;
     if (clientSecret) {
       form.client_secret = clientSecret;
@@ -591,7 +599,7 @@ export class OAuthPkceManager {
 
     // A sign-in that could not be saved is not made at the provider either.
     this.tokenStore.assertOpen();
-    const response = await this.transport.postForm(entry.oauth.tokenUrl, form);
+    const response = await this.transport.postForm(tokenUrl, form);
     const payload = parseTokenPayload(response.body);
     if (response.status < 200 || response.status >= 300 || payload.error) {
       const errCode = tokenErrorCode(payload, response.status);
@@ -729,14 +737,15 @@ export class OAuthPkceManager {
       refresh_token: existing.refreshToken,
       client_id: clientId,
     };
-    const clientSecret = entry.oauth.clientSecretEnvVar
-      ? this.env[entry.oauth.clientSecretEnvVar]?.trim()
+    const { clientSecretEnvVar, tokenUrl } = oauthOf(entry);
+    const clientSecret = clientSecretEnvVar
+      ? this.env[clientSecretEnvVar]?.trim()
       : undefined;
     if (clientSecret) {
       form.client_secret = clientSecret;
     }
 
-    const response = await this.transport.postForm(entry.oauth.tokenUrl, form);
+    const response = await this.transport.postForm(tokenUrl, form);
     const payload = parseTokenPayload(response.body);
     if (response.status < 200 || response.status >= 300 || payload.error) {
       throw new OAuthPkceError(
@@ -857,7 +866,7 @@ export class OAuthPkceManager {
     let note: string | null = null;
     if (existing?.authMode === 'remote_oauth' && this.endSignIn) {
       ({ ended: remoteRevoked, note } = await this.endSignIn(existing));
-    } else if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {
+    } else if (existing && existing.authMode === 'oauth_pkce' && entry.oauth?.revokeUrl) {
       try {
         const form: Record<string, string> = { token: existing.accessToken };
         const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
