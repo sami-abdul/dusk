@@ -21,7 +21,8 @@ With permission Dusk SHALL let the reader search and open work of any age throug
 #### Scenario: An entry changes groups or writers
 - **WHEN** the settings or Workstreams assign an entry to a different client
 - **THEN** Dusk omits it from searches and opened entries, including saved copies
-- **AND** a default workspace alone makes no claim
+- **AND** a named team or project claim for another client always excludes a task. When Workstreams places the task in the card's group, that takes precedence over ownership of a whole tracker
+- **AND** for a task Workstreams cannot place, if any workspace lists the tracker, only the group of its assigned owner may see it. A task without an owner stays out. If no workspace lists the tracker, the task may appear
 - **AND** if somebody else last edited the person's words, Dusk treats them as another writer's
 
 #### Scenario: Limited access or a partial search

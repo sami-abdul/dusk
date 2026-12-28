@@ -26,10 +26,12 @@ export function linear({ credential: c, get, tool, allows }: Reader): Source {
       'Content-Type': 'application/json', Authorization: linearAuthorization(c)!,
     }, JSON.stringify({ query: document, variables })));
     if (Array.isArray(raw.errors) && raw.errors.length) {
-      const codes = raw.errors.map((error) => rec(rec(error).extensions).code);
+      const errors = raw.errors.map(rec);
+      const codes = errors.map((error) => rec(error.extensions).code);
       if (codes.includes('RATELIMITED')) throw new ServiceError('busy');
       if (codes.includes('AUTHENTICATION_ERROR')) throw new ServiceError('signed_out');
-      if (document === open && codes.every((code) => code === 'ENTITY_NOT_FOUND')) return { issue: null };
+      if (document === open && codes.every((code, i) => code === 'ENTITY_NOT_FOUND' ||
+        (code === 'INPUT_ERROR' && str(errors[i].message)?.startsWith('Entity not found')))) return { issue: null };
       throw new Error('Invalid issue response');
     }
     return rec(raw.data);

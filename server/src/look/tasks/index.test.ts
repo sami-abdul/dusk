@@ -343,11 +343,10 @@ it('leaves out an account routed only to another group before the first search',
 describe('which tasks a look may use', () => {
   it('keeps unclaimed projects visible until a settings change claims the cached project', async () => {
     const { http, place, config } = setup('linear');
-    const elsewhere = (linearProjects: string[]) => workspace('other', 'Other', { trackerSources: ['linear'], linearProjects });
-    config.workspaces = [elsewhere([])];
+    config.workspaces = [workspace('other', 'Other')];
     http.mockResolvedValue(ok({ data: { viewer: me, issue } }));
     expect(await place.open('WEB-63', signal)).toHaveLength(2);
-    config.workspaces = [elsewhere(['Shop'])];
+    config.workspaces = [workspace('other', 'Other', { trackerSources: ['linear'], linearProjects: ['Shop'] })];
     expect(await place.open('WEB-63', signal)).toEqual([]);
     expect(http).toHaveBeenCalledTimes(1);
   });
@@ -452,4 +451,60 @@ describe('which tasks a look may use', () => {
       { ...work, updated_by: other.id }));
     expect((await place.open('WEB-63', signal)).map(({ by }) => by)).toEqual(['other', 'other', 'person']);
   });
+});
+
+it('treats a missing Linear issue as absent only on open, without losing the next search', async () => {
+  const { place, http } = setup('linear');
+  const error = { message: 'Entity not found: Issue', path: ['issue'], extensions: { type: 'invalid input', code: 'INPUT_ERROR',
+    statusCode: 400, userError: true, userPresentableMessage: 'Could not find referenced Issue.' } };
+  const missing = ok({ errors: [error], data: null });
+  http.mockResolvedValueOnce(missing).mockResolvedValueOnce(ok({ data: { viewer: me, searchIssues: page(issue) } }))
+    .mockResolvedValueOnce(missing).mockResolvedValueOnce(ok({ errors: [{ ...error, message: 'Invalid query.' }], data: null }));
+  expect(await place.open('OTHER-42', signal)).toEqual([]);
+  expect((await place.search('rates', signal)).hits[0].key).toBe('linear:WEB-63');
+  await expect(place.search('invalid', signal)).rejects.toThrow('Linear could not be read.');
+  await expect(place.open('WEB-63', signal)).rejects.toThrow('Linear could not be read.');
+});
+
+it.each(['linear', 'plane'] as const)('respects a whole %s account unless Workstreams knows the task', async (service) => {
+  const { config, state, place, forCard, http } = setup(service);
+  config.workspaces = [workspace('shop', 'Shop', { trackerSources: [service === 'linear' ? 'plane' : 'linear'] }),
+    workspace('other', 'Other', { trackerSources: [service] })];
+  http.mockImplementation(async ({ url }) => ok(service === 'linear' ? { data: { viewer: me, issue, searchIssues: page(issue) } } :
+    url.endsWith('/me/') ? me : url.includes('/comments/') ? [] : url.includes('search/?') ? { issues: [work] } : work));
+  const read = () => place.open('WEB-63', signal);
+  expect((await place.search('Price', signal)).hits).toEqual([]);
+  expect(await read()).toEqual([]);
+  const [owner] = forCard({ ...card, groupId: 'other', workspace: 'other' });
+  expect((await owner.search('Price', signal)).hits).toHaveLength(1);
+  expect((await owner.open('WEB-63', signal))[0].by).toBe('person');
+  const calls = http.mock.calls.length;
+  expect(await read()).toEqual([]);
+  state.group = 'shop';
+  expect((await read())[0].by).toBe('person');
+  const scope = service === 'linear' ? 'linearProjects' : 'planeProjects';
+  config.workspaces = [workspace('other', 'Other', { trackerSources: [service], [scope]: ['Shop'] })];
+  expect(await read()).toEqual([]);
+  state.group = null;
+  config.workspaces = [workspace('other', 'Other', { trackerSources: [service], [scope]: ['Elsewhere'] })];
+  expect(await read()).toEqual([]);
+  config.workspaces = [];
+  expect((await read())[0].by).toBe('person');
+  expect(http).toHaveBeenCalledTimes(calls);
+});
+
+it('asks Plane who is reading once per account for ten minutes', async () => {
+  const { state, http, place, forCard, credential } = setup('plane');
+  http.mockImplementation(async ({ url }) => ok(url.endsWith('/me/') ? me : url.includes('search/?') ? { issues: [work] } :
+    url.includes('/comments/') ? [] : { ...work, sequence_id: url.includes('WEB-64') ? 64 : 63 }));
+  const calls = () => http.mock.calls.filter(([{ url }]) => url.endsWith('/users/me/')).length;
+  for (const query of ['rate', 'order', 'note']) await forCard(card)[0].search(query, signal);
+  for (const key of ['WEB-63', 'WEB-64']) expect((await place.open(key, signal))[0].by).toBe('person');
+  expect(calls()).toBe(1);
+  state.now += 600_001;
+  await place.search('tax', signal);
+  expect(calls()).toBe(2);
+  credential.generation = 4;
+  await forCard(card)[0].search('sales', signal);
+  expect(calls()).toBe(3);
 });

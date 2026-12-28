@@ -33,6 +33,7 @@ export interface Reader {
   get(url: string, headers: Record<string, string>, body?: string): Promise<unknown>;
   allows(entry: Entry): boolean;
   incomplete(): void;
+  viewer(load: () => Promise<string | null>): Promise<string | null>;
   projects(load: () => Promise<Map<string, string>>): Promise<Map<string, string>>;
 }
 

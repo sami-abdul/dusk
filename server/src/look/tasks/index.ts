@@ -56,10 +56,13 @@ function allowed(deps: Deps, service: Service, card: InboxCard, entry: Entry): b
   const { config } = deps;
   if (entry.groups && (service === 'linear' || service === 'plane')) {
     const { explicit } = resolveTrackerOwners(config.workspaces, service, entry.groups);
-    const owner = explicit && trackerItemWorkspace(config, service, entry.groups);
-    if (owner && groupOf(owner) !== own) return false;
-    if (service === 'plane' && !entry.project && (list.groups.length > 1 ||
-      new Set(trackerOwners(config.workspaces, service).map((ws) => groupOf(ws.id))).size > 1)) return false;
+    const owners = trackerOwners(config.workspaces, service);
+    if (explicit || (!group && owners.length)) {
+      const owner = trackerItemWorkspace(config, service, entry.groups);
+      if (!owner || groupOf(owner) !== own) return false;
+    }
+    if (!group && service === 'plane' && !entry.project && (list.groups.length > 1 ||
+      new Set(owners.map((ws) => groupOf(ws.id))).size > 1)) return false;
   } else if (entry.title) {
     const owner = matchWorkspace(config, [entry.title, entry.project ?? entry.repository?.replace(/^[^/]+\//, '')].filter(Boolean).join(' '));
     if (owner && groupOf(owner) !== own) return false;
@@ -78,7 +81,17 @@ export function taskPlaces(deps: Deps): PlacesFor {
   const next = new Map<Service, number>();
   const refused = new Map<Service, string>();
   const queue = new Map<Service, Promise<void>>();
-  let projects: { account: string; until: number; names: Map<string, string> } | undefined;
+  function forTenMinutes<T>() {
+    let last: { account: string; until: number; value: T } | undefined;
+    return async (account: string, load: () => Promise<T>) => {
+      if (last?.account === account && last.until > now()) return last.value;
+      const value = await load();
+      if (value != null) last = { account, value, until: now() + 600_000 };
+      return value;
+    };
+  }
+  const projects = forTenMinutes<Map<string, string>>();
+  const viewer = forTenMinutes<string | null>();
   const saved = new Map<string, { until: number; entry: Entry }>();
   function credential(service: Service): LinkedCredential | undefined {
     if (service === 'linear' || service === 'plane') {
@@ -115,8 +128,9 @@ export function taskPlaces(deps: Deps): PlacesFor {
         deps.refused(service, c.generation);
       }
     };
-    const session = c.via === 'sign_in' && isSignInServiceId(service) ? deps.runtime.signIn.sessions.account(service) : null;
-    const tool = session && deps.runtime.signIn.sessions.reader(session.service, session.generation);
+    const signedIn = c.via === 'sign_in' && isSignInServiceId(service) ? service : null;
+    const session = signedIn && deps.runtime.signIn.sessions.account(signedIn);
+    const tool = signedIn && session?.service === signedIn && deps.runtime.signIn.sessions.reader(signedIn, session.generation);
 
     const reader = (signal: AbortSignal, incomplete = () => {}): Reader => {
       const run = async (read: () => Promise<unknown>, gap = pace[service]) => {
@@ -146,15 +160,11 @@ export function taskPlaces(deps: Deps): PlacesFor {
       };
       return {
         credential: c, allows, incomplete,
-        async projects(load) {
-          if (projects?.account === account && projects.until > now()) return projects.names;
-          const names = await load();
-          projects = { account, names, until: now() + 600_000 };
-          return names;
-        },
+        projects: (load) => projects(account, load),
+        viewer: (load) => viewer(account, load),
         facts: session?.signIn.facts ?? {},
         ...(c.via === 'sign_in' && { tool: async (method, args) => {
-          if (!session || !tool || session.generation !== c.generation || !isReadingCall(SIGN_IN_SERVICES[session.service], method, args)) throw fail();
+          if (!session || !tool || session.generation !== c.generation || !isReadingCall(SIGN_IN_SERVICES[signedIn], method, args)) throw fail();
           return run(() => tool(method, args));
         } }),
         get: (url, headers, body) => run(async () => {

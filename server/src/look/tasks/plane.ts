@@ -4,7 +4,7 @@ import { connection, id, message, origin, pages, rows, strongest, ticket, ticket
 
 const part = /^[\w-]{1,100}$/;
 const plain = (value: unknown) => stripHtmlToText(str(value) ?? '', false);
-export function plane({ credential: c, facts, get, tool, allows, projects, incomplete }: Reader): Source {
+export function plane({ credential: c, facts, get, tool, allows, projects, viewer: cachedViewer, incomplete }: Reader): Source {
   const host = origin(c.settings.baseUrl || 'https://api.plane.so');
   const app = host.replace('//api.plane.so', '//app.plane.so');
   const workspace = facts.workspace || c.settings.workspace;
@@ -13,7 +13,7 @@ export function plane({ credential: c, facts, get, tool, allows, projects, incom
     if (!part.test(workspace ?? '')) throw new Error('Missing workspace');
     return get(host + '/api/v1/workspaces/' + workspace + '/' + path, headers);
   };
-  const viewer = async () => tool ? c.account : id(rec(await get(host + '/api/v1/users/me/', headers)).id);
+  const viewer = async () => tool ? c.account : cachedViewer(async () => id(rec(await get(host + '/api/v1/users/me/', headers)).id));
   const names = () => projects(async () => {
     const byId = new Map<string, string>();
     for await (const project of pages(async (cursor) => {
