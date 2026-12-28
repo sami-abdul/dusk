@@ -16,8 +16,8 @@ import type { Store } from '../db.js';
 import { alignDueCards, sortDueCards } from '../due-cards.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
-import type { RuntimeConfig } from '../types.js';
-import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, type NewCard } from './cards.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
+import { connectorName, linkedCheckId, linkedHealthCheck, linkedItemCard, unreadHealthCheck, type NewCard } from './cards.js';
 import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
 import type { LinkedAccountsProvider } from './index.js';
 import { timedRead } from './timed-read.js';
@@ -176,7 +176,7 @@ export class AccountReads {
   private readonly reached = new Map<string, boolean>();
   /** Until when the timer leaves an account alone whose last read took many requests. */
   private readonly paced = new Map<string, { until: number; account: string | null }>();
-  /** The cards of messages that came in and do not show yet, by the message. After a restart the next look brings them again. */
+  /** The cards of messages that came in and do not show yet, by the message. */
   private readonly heldCards = new Map<string, NewCard>();
   /** The mails of the last look at the notes. */
   private notedMails: readonly NotedMail[] = [];
@@ -185,6 +185,11 @@ export class AccountReads {
 
   constructor(private readonly deps: AccountReadsDeps) {
     this.clocks = readClocks(deps.store);
+    // After a restart the mailbox may not answer, and what waits for the plan shows in time all the same.
+    for (const id of deps.store.listUnjudgedComms()) {
+      const item = deps.store.getCommsById(id);
+      if (item?.linkedReply) this.heldCards.set(id, storedMessageCard(item, item.linkedReply.connectorId));
+    }
   }
 
   /**
@@ -766,6 +771,15 @@ export class AccountReads {
       });
     }
   }
+}
+
+/** The card of a stored message, until the next look brings the one with everything its tool says. */
+function storedMessageCard(item: CommsItem, connectorId: string): NewCard {
+  const card = linkedItemCard({
+    connectorId, externalId: item.id.slice(`linked:${connectorId}:`.length), reason: 'Reply', title: item.subject || item.preview,
+    where: null, from: item.contact, url: item.threadLink, updatedAt: item.lastInboundAt ?? item.updatedAt,
+  }, item.workspace, item.createdAt);
+  return { ...card, body: `${card.body}\n\n${item.preview}`, items: [], metadata: { ...card.metadata, commsId: item.id } };
 }
 
 /** What a read came to, for the tool's own row and for the next one. */

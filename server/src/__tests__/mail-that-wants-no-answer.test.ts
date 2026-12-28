@@ -232,6 +232,64 @@ describe('The marks of a list on an unread mail', () => {
   });
 });
 
+describe('What a restart, a gap and a failure leave behind', () => {
+  it('brings no newsletter back that its headers told before a restart', async () => {
+    zoho.marks = zoho.marksByHeaders = true;
+    const mails = [1, 2, 3, 4].map((minutes) => zoho.mail({ subject: `Mail ${minutes}`, headers: LIST, at: Date.now() - minutes * MINUTE }));
+    await connected();
+    zoho.marksByHeaders = false;
+    await look(DAY);
+    await look();
+    expect([cards(), inComms(mails[3])]).toEqual([[], 'waiting']);
+    await bench.restart();
+    await look();
+    expect(cards()).toEqual([]);
+    await look();
+    expect([cards(), mails[3].unread]).toEqual([[], true]);
+  });
+
+  it('shows a card in time though the mailbox does not answer after a restart', async () => {
+    const slow = plan();
+    slow.fails = { none: 'stopped', why: 'Stopped.' };
+    seller();
+    await connected({ readTurns: slow.readTurns });
+    await bench.restart();
+    zoho.instead = () => ({ status: 503, body: '' });
+    await look();
+    expect(cards()).toEqual([]);
+    await look(10 * MINUTE);
+    expect(cards()).toEqual(['Reply: Agent Fleet']);
+  });
+
+  it('asks again on the next day about a sender for whom the search failed', async () => {
+    wroteOnce('lee@novakpractice.example');
+    zoho.mail({ subject: 'Hello', sender: 'Tessa Brandt', from: 'tessa@brandt-bakeries.example' });
+    await connected();
+    zoho.instead = ({ path }) => (path.endsWith('/messages/search') ? { status: 503, body: '' } : undefined);
+    wait(MINUTE);
+    const mail = seller();
+    for (let count = 0; count < 3; count++) await look();
+    expect(item(mail).messages![0].youWrote).toBeUndefined();
+    zoho.instead = () => undefined;
+    await look(DAY);
+    expect(item(mail).messages![0].youWrote).toBe(false);
+  });
+
+  it('asks again about a sender once a gap in the sent mail may hide a mail to them', async () => {
+    wroteOnce('lee@novakpractice.example');
+    const first = seller();
+    await connected();
+    // With nothing left that waits, a look does not read far back. Kim writes to them, and then more than one look lists.
+    bench.store.updateCommsState(item(first).id, 'archived');
+    wroteOnce('milo@datafleet-desk.example', Date.now() + MINUTE);
+    for (let index = 0; index < 60; index++) wroteOnce('team@northwind.example', Date.now() + 2 * MINUTE + index);
+    wait(HOUR);
+    const next = seller({ subject: 'Next', at: Date.now() });
+    await look();
+    expect(item(next).messages![0].youWrote).toBe(true);
+  });
+});
+
 describe('The card of a new mail', () => {
   it('comes at once when no plan is picked', async () => {
     seller();
@@ -267,6 +325,19 @@ describe('The card of a new mail', () => {
     await connected();
     for (let count = 0; count < 3; count++) await look(HOUR);
     expect(cards()).toEqual(['Reply: Agent Fleet']);
+  });
+
+  it('comes for a person who waits before the plan is asked about others again', async () => {
+    const good = plan(({ subject }) => {
+      // The second question gets no answer.
+      good.holds = new Promise(() => {});
+      return subject === 'Agent Fleet' ? 'no' : 'yes';
+    });
+    zoho.mail({ subject: 'Hello', sender: 'Tessa Brandt', from: 'tessa@brandt-bakeries.example', at: Date.now() - MINUTE });
+    seller();
+    await connected({ readTurns: good.readTurns });
+    expect(await bench.until(() => cards().length > 0 && good.asked.length > 1)).toBe(true);
+    expect([cards(), good.asked.map((batch) => batch.length)]).toEqual([['Reply: Hello'], [2, 1]]);
   });
 
   it('comes when the person turns tidying off while the plan still reads', async () => {

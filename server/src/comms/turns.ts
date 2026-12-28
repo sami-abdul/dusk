@@ -163,6 +163,9 @@ export class CommsTurns {
     const result: TurnsRunResult = { cleared: 0, read: 0 };
     const batches = packTurnQuestions(chats.map((c) => c.turnInput), { now });
     const byChatId = new Map(chats.map((c) => [c.chatKey, c]));
+    // Nobody asks about a chat that is too long for a question.
+    const packed = new Set(batches.flatMap((batch) => batch.chats.map(({ id }) => id)));
+    this.withoutPlan(chats.filter(({ chatKey }) => !packed.has(chatKey)));
 
     for (const batch of batches) {
       if (this.stopped || signal?.aborted) break;
@@ -218,7 +221,9 @@ export class CommsTurns {
       this.withoutPlan(batch.chats.flatMap(({ id }) => (checked.has(id) ? [] : byChatId.get(id) ?? [])));
       let anyMutated = false;
 
-      for (const [chatKey, initialReading] of checked) {
+      // What needs no second question comes first, so that its cards do not wait for the answers to those.
+      const inOrder = [...checked].sort(([, a], [, b]) => Number(Boolean(a.needsRecheck)) - Number(Boolean(b.needsRecheck)));
+      for (const [chatKey, initialReading] of inOrder) {
         if (this.stopped || signal?.aborted || !this.deps.isEnabled()) break;
         const chat = byChatId.get(chatKey);
         if (!chat) continue;
@@ -232,6 +237,8 @@ export class CommsTurns {
           }
           const [soloBatch] = packTurnQuestions([chat.turnInput], { now: (this.deps.now ?? Date.now)() });
           if (!soloBatch) continue;
+          if (anyMutated) this.deps.onChanged();
+          anyMutated = false;
           const soloAnswer = await this.deps.askAtOnce({
             key: `comms-turns:${workspace}`,
             workspace,
