@@ -101,7 +101,8 @@ describe('what the agent recommends', () => {
       read('Blue or green?', { answers, default: byDefault('blue', false) }),
       read('Blue or green?', { answers: [answers[0]], default: byDefault('I take blue at 18:00.', false, { recommended: true }) }),
       ruled('Blue or green?', { hasDefault: true, reversible: true, defaultAction: 'use blue (recommended)' }),
-    ))).toEqual([['Blue, recommended', 'Approve default', 'Green'], ['Approve default, recommended', 'Green'], ['Approve default, recommended', 'Green'], ['Approve default, recommended']]);
+      ruled('Say "blue" (strongly recommended) or "green".', { hasDefault: true, reversible: true, defaultAction: 'blue (strongly recommended)', words: [{ label: 'Blue', says: 'blue', confirm: true, recommended: true }, { label: 'Green', says: 'green', confirm: true }] }),
+    ))).toEqual([['Blue, recommended', 'Approve default', 'Green'], ['Approve default, recommended', 'Green'], ['Approve default, recommended', 'Green'], ['Approve default, recommended'], ['Approve default, recommended', 'Green']]);
   });
 });
 

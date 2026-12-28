@@ -324,15 +324,16 @@ const OWN_WORK = new RegExp(
   '(?:have|get|see) (?:[\\w-]+ ){1,6}(?:built|fixed|repaired|tested|checked|reviewed|drafted|written|rewritten|refactored|renamed|compared|investigated|prepared|sketched|measured)\\b)', 'i'
 );
 
-/** Something beside that work, or somebody whom it is for. */
-const MORE_THAN_THAT = /(?<!^\W*)\b(?:and|also|plus|then(?= \w))\b|\b(?:[Tt]o|[Ww]ith|[Ff]or|[Ff]rom) \p{Lu}/u;
+/** Something beside that work, or somebody who hears of it. */
+const MORE_THAN_THAT = /(?<!^\W*)\b(?:and|also|plus|then(?= \w))\b|\b(?:[Tt]o|[Ff]or|[Ff]rom|[Bb]y) \p{Lu}|\b[Ww]ith \w/u;
+const SOMEBODY = /\b(?:to|for|from|by|past) (?:(?:the|an?|your|our|my|their|his|her|all|every|each|some|any) )?(?:[\w-]+ )?(?:them|him|her|people|person|clients?|customers?|suppliers?|vendors?|partners?|teams?|colleagues?|accountants?|lawyers?|landlords?|tenants?|users?|readers?|guests?|members?|staff|boss|manager|bank|agency|office|company|shop)\b/i;
 
 /** The words in quotation marks that an ask wants to hear. One asks once more unless the agent says what it sets off, and that is work of its own that can be taken back. */
 export function wordsOffered(item: NeedsOperatorItem): Pick<NeedsOperatorItem, 'words'> {
   const isTheirs = isDecisionItemSensitive(item);
   const words = wordsToSay(item.ask).map(({ does, ...word }) => ({
     ...word,
-    confirm: isTheirs || !OWN_WORK.test(does.replace(/[\u2018\u2019]/g, "'")) || MORE_THAN_THAT.test(does) || NAMES_LIVE.test(withPlainDeploys(`${item.ask} ${item.context ?? ''}`)) ||
+    confirm: isTheirs || !OWN_WORK.test(does.replace(/[\u2018\u2019]/g, "'")) || MORE_THAN_THAT.test(does) || SOMEBODY.test(does) || NAMES_LIVE.test(withPlainDeploys(`${item.ask} ${item.context ?? ''}`)) ||
       wordsAskOnceMore({ ...item, defaultAction: does.replace(/^\W*(?:to|and|then)\s+/i, ''), hasDefault: true }),
   }));
   return words.length ? { words } : {};
@@ -579,7 +580,6 @@ export function validateAndComposeDecisions(
       if (previousMs >= answeredAtMs) answeredAtMs = previousMs + 1;
     }
     const press = d.choice === 'offered' ? offeredPress(item.reading, d.offered) : null;
-    // A page that knows nothing of readings would take a default without the extra press that this one may ask for.
     // A word that the page had as a button. It is a press, so what is known of it by now counts.
     if (d.quoted) {
       const says = (d.overrideText ?? '').trim().toLowerCase();
@@ -590,6 +590,7 @@ export function validateAndComposeDecisions(
         return { ok: false, status: 409, error: `The answer to question ${itemNum} needs a second press by now. Pick it again.` };
       }
     }
+    // A page that knows nothing of readings would take a default without the extra press that this one may ask for.
     const olderPage = item.reading && !d.awaitOperator && (d.choice === 'default' || d.choice === 'approve');
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
       return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };

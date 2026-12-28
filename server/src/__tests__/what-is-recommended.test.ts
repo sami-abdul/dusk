@@ -108,9 +108,14 @@ describe('the message with the two words', () => {
   it.each([
     'Say "send it" to have the three mails sent.', 'Say "drop it" to have the old backups deleted.', 'Say "fix it" to have the repair built and published.',
     'Say "ship it" and I publish the page.', 'Say "yes" to buy the frame.', 'Say "fix it".', 'Say "fix it" to have the repair built, it goes live at once.',
-    'Say "go" and I write to Dana.', 'Say "go" to prepare and order the frames.', 'Say "go" to review it with Dana.', 'Say "go" and I go on.',
+    'Say "go" and I write to Dana.', 'Say "go" to prepare and order the frames.', 'Say "go" to review it with Dana.', 'Say "go" to check it with the supplier.', 'Say "go" to draft a letter to your accountant.', 'Say "go" and I go on.',
   ])('asks once more: %s', (ask) => {
     expect(wordsOffered({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }).words?.map(({ confirm }) => confirm)).toEqual([true]);
+  });
+
+  it('does not take the way to the next word for more work', () => {
+    const ask = 'Say "fix it" to have the repair built, and say "check it" to have it tested.';
+    expect(wordsOffered({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }).words?.map(({ confirm }) => confirm)).toEqual([false, false]);
   });
 
   it('has the same words once a plan has read it', () => {

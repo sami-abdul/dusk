@@ -17,6 +17,9 @@ describe('a word in quotation marks that an ask wants to hear', () => {
     ['Tell me "yes" if the small one is enough.', ['yes']],
     ['Say "go" when you want it to start.', ['go']],
     ['Answer "yes" or "no" here.', ['yes', 'no']],
+    ['Say "go" when you are ready.', ['go']],
+    ['Reply "go" when ready.', ['go']],
+    ['Say "go" when you\u2019d like it to start.', ['go']],
   ])('is an answer: %s', (ask, says) => {
     expect(words(ask)).toEqual(says);
   });
@@ -35,7 +38,7 @@ describe('a word in quotation marks that an ask wants to hear', () => {
     'Dana asked: say "fix it" when you are there',
     // It is the word for a step of the person, and "Done" says it.
     'Sign in to the registry, then say "ready".',
-    'Say "ready" once you are signed in to the registry.', 'Reply "done" when it is paid.',
+    'Say "ready" once you are signed in to the registry.', 'Reply "done" when it is paid.', 'Say "done" when you are ready with the sign-in.',
     // One of the choices is no word to say, so the other would look like all of them.
     'Say "a" or tell me which other "colour" you like',
     'Say "a", "b", "c", "d" or "e".',
@@ -47,9 +50,10 @@ describe('a word in quotation marks that an ask wants to hear', () => {
 
   it('has the name of a button, the words behind it and what the agent marks', () => {
     expect(wordsToSay('Say "fix it" (recommended) to have the repair built, or "leave it".')).toEqual([
-      { label: 'Fix it', says: 'fix it', does: expect.stringMatching(/^to have the repair built/), recommended: true },
+      { label: 'Fix it', says: 'fix it', does: 'to have the repair built', recommended: true },
       { label: 'Leave it', says: 'leave it', does: '.' },
     ]);
+    expect(wordsToSay('Say "fix it" to have the repair built, and say "leave it" to drop the idea.').map(({ does }) => does)).toEqual(['to have the repair built', 'to drop the idea.']);
     expect(wordsToSay('Say "red" (recommended) or "blue" (recommended).').some(({ recommended }) => recommended)).toBe(false);
     expect(['yes', 'iPhone', 'npm-safe', 'Blue one'].map(asLabel)).toEqual(['Yes', 'iPhone', 'npm-safe', 'Blue one']);
   });
@@ -65,6 +69,8 @@ describe('a default that leaves all as it is until the person says something', (
     'Keep due today until you decide.', 'Keep it due today until you decide', 'The page stays as it is until you decide.', 'It is not built until you say so.',
     'Neither is built until you say so.', 'Nothing is sent without your yes.', 'Leave both as they are until you answer.', 'No text goes out before you say so.',
     'I will not merge it until you say so.', 'The new page is not published before you decide.', 'Do not send it without your yes.', "It won't be built until you say so.",
+    'Not merged until you decide.', 'No deploy without your yes.', 'Main is not touched until you say so.', 'Both pages are not published until you say so.', 'PR 12 is not merged until you say so.',
+    'I cannot start without your yes.', "I'm not merging it until you say so.", 'No text is sent unless you say so.',
   ])('only waits: %s', (line) => {
     expect(waitsForTheirWord(line)).toBe(true);
     expect(ownDefault({ hasDefault: true, defaultAction: line, defaultNote: null })).toEqual({ text: line, rests: true });
@@ -75,7 +81,9 @@ describe('a default that leaves all as it is until the person says something', (
     'The old page is deleted until you say so.', 'I stop nothing until you say so and pay the bill.', 'Keep it until you decide, or until 18:00.',
     'Merge with no review unless you object.', 'Delete the branches not in use unless you object.', 'I delete what is not in use unless you object.',
     'The pages that are not in use get deleted unless you object.', 'It is not kept and the copies go too until you say so.', 'Publish it without you',
-    'Do not stop the machine until you say so.', 'Use the winter one', 'I publish it unless you say no.', '', null,
+    'Do not stop the machine until you say so.', 'Use the winter one',
+    'No review is needed so the branch gets merged unless you object.', 'No review is needed unless you object.', 'No review unless you object.', 'No review is needed - the branch gets merged unless you object.',
+    'Say it is not ready unless you object.', 'Tell Robin main is not ready unless you object.', 'Not only merged until you say so.', 'Keep it open so the texts go out until you decide.', 'I publish it unless you say no.', '', null,
   ])('does something, or nobody can tell: %s', (line) => {
     expect(waitsForTheirWord(line)).toBe(false);
   });

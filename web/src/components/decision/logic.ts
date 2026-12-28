@@ -25,6 +25,7 @@ import {
   shownNumber,
   stepAsksForWords,
   PLAIN_ANSWERS,
+  RECOMMENDED,
   BROUGHT_NAMES,
   type AskItem,
   type DefaultNote,
@@ -446,8 +447,8 @@ function describeItem(
     if (own && !isOwnPlan(row)) press('default', true);
     else if (hasDefault || own) press(undoable ? 'default' : 'approve', !undoable && unsure);
     const [byDefault] = row.presses;
-    const isSame = ({ says }: Press) => byDefault !== undefined && bare(says) === bare(defaultAction.replace(/\(recommended\)/gi, ' '));
-    if (byDefault && (/\(recommended\)/i.test(defaultAction) || words.some((one) => one.recommended && isSame(one)))) byDefault.recommended = true;
+    const isSame = ({ says }: Press) => byDefault !== undefined && bare(says) === bare(defaultAction.replace(RECOMMENDED, ' '));
+    if (byDefault && (RECOMMENDED.test(defaultAction) || words.some((one) => one.recommended && isSame(one)))) byDefault.recommended = true;
     row.presses.push(...words.filter((one) => !isSame(one)));
   }
   // Whatever names something to do has "Done". Where a yes would fit too, nobody knows whose step it is, and the agent may
