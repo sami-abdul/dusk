@@ -46,6 +46,8 @@ interface Entry {
 
 const nameOf = ({ card: { threadId, askMessageId }, need: { what, to, quote } }: Wanted) => JSON.stringify([threadId, askMessageId, what, to, quote]);
 
+const isSameGroup = (a: LookCard, b: LookCard) => a.workspace === b.workspace && (a.groupId ?? null) === (b.groupId ?? null);
+
 /** The line in which looks wait, two at a time. It has a stop of its own, apart from the readings of the cards. */
 export class Looker {
   private readonly entries = new Map<string, Entry>();
@@ -72,7 +74,13 @@ export class Looker {
     const before = new Map(this.entries);
     this.entries.clear();
     for (const [name, wanted] of names) {
-      const entry = before.get(name) ?? { wanted, stop: new AbortController(), isGoing: false, notBefore: 0, waits: 0, steps: 0 };
+      let known = before.get(name);
+      // A look goes to the plan and the tools of the group that its card was in, so a card that moved gets a new one.
+      if (known && !isSameGroup(known.wanted.card, wanted.card)) {
+        known.stop.abort();
+        known = undefined;
+      }
+      const entry = known ?? { wanted, stop: new AbortController(), isGoing: false, notBefore: 0, waits: 0, steps: 0 };
       this.entries.set(name, Object.assign(entry, { wanted }));
     }
     this.next();
@@ -170,7 +178,7 @@ export class Looker {
     return new Look(need, { id: card.askMessageId, text: card.body, at: card.askCreatedAt }, entry.places, async (prompt) => {
       if (!isAgreed()) throw new NoLongerAgreed();
       const { workspace, groupId = null } = card;
-      const answer = await this.deps.ask(prompt, { key: `look\n${name}`, workspace, groupId, signal, stillWanted: () => stillWanted() && isAgreed() });
+      const answer = await this.deps.ask(prompt, { key: `look\n${name}\n${workspace}\n${groupId ?? ''}`, workspace, groupId, signal, stillWanted: () => stillWanted() && isAgreed() });
       if ('none' in answer && !isAgreed()) throw new NoLongerAgreed();
       return answer;
     });

@@ -76,7 +76,31 @@ describe.each(placesOf)('a thread %s', (_, place) => {
     expect(await thread.open('gives', never)).toEqual([]);
   });
 
-  it('sees that question also behind the checks that ran by themselves since', async () => {
+  it('keeps it to itself also when its own letters are in no question before it', async () => {
+    const thread = await place([
+      said('begin', 'user', 'Please open the shop on Monday, and mind the zebra door.', 0), said('asks', 'assistant', 'What is the password?', 1), said('gives', 'user', 'zug 4711 zzz', 2),
+      said('done', 'assistant', 'It is open, and zug is in.', 3),
+    ]);
+    expect((await thread.search('zug', never)).hits.map(({ key }) => key)).toEqual(['done']);
+    expect(await thread.open('gives', never)).toEqual([]);
+  });
+
+  it('keeps it to itself also when the agent had worked for very long before it asked', async () => {
+    const thread = await place([
+      ...Array.from({ length: 130 }, (_, at) => said(`step-${at}`, 'assistant', `Step ${at} of the shop is done.`, at)),
+      said('asks', 'assistant', 'What is the password of the shop?', 130), said('gives', 'user', 'zebra stripes at noon', 131), said('done', 'assistant', 'The zebra is blue.', 132),
+    ]);
+    expect((await thread.search('zebra', never)).hits.map(({ key }) => key)).toEqual(['done']);
+    expect(await thread.open('gives', never)).toEqual([]);
+  });
+
+  it('says when the middle of a very long message is not there', async () => {
+    const thread = await place([said('long', 'assistant', `The zebra report.\n${'One more line of it.\n'.repeat(2_000)}The end.`, 0), said('short', 'assistant', 'The zebra is blue.', 1)]);
+    expect((await thread.open('long', never))[0].incomplete).toBe('the middle of a very long message');
+    expect((await thread.open('short', never))[0].incomplete).toBeUndefined();
+  });
+
+  it('keeps three replies after that question, also behind the checks that ran by themselves since', async () => {
     const checks = (name: string) => Array.from({ length: 20 }, (_, at): Said[] => [
       { ...said(`${name}-asks-${at}`, 'user', 'Run the check of the shop.', 0), scheduledTaskId: 'daily' }, said(`${name}-says-${at}`, 'assistant', `Check ${at} is fine.`, 0),
     ]).flat();
@@ -84,8 +108,9 @@ describe.each(placesOf)('a thread %s', (_, place) => {
       said('begin', 'user', 'Please open the shop on Monday.', 0), said('asks', 'assistant', 'What is the password of the shop?', 0), ...checks('first'),
       said('gives', 'user', 'zebra stripes at noon', 0), said('colour', 'assistant', 'It is open. Which colour shall the door have?', 0), ...checks('second'),
       said('blue', 'user', 'Blue, and tell Kim the zebra moved.', 0), said('done', 'assistant', 'The zebra is blue.', 0),
+      said('third', 'user', 'Tell Lee the zebra moved, too.', 0), said('told', 'assistant', 'Lee knows of the zebra.', 0), said('fourth', 'user', 'Tell Dana that the zebra moved as well.', 0),
     ].map((one, at) => ({ ...one, createdAt: said('', 'user', '', at).createdAt, updatedAt: said('', 'user', '', at).createdAt })));
-    expect((await thread.search('zebra', never)).hits.map(({ key }) => key).sort()).toEqual(['blue', 'done']);
+    expect((await thread.search('zebra', never)).hits.map(({ key }) => key).sort()).toEqual(['done', 'fourth', 'told']);
     // An answer to that check brings the order, however many of them stand between.
     expect((await thread.open('second-says-3', never)).map(({ id }) => id)).toContain('second-says-3');
     expect(await thread.open('gives', never)).toEqual([]);

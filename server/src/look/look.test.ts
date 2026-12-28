@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Look, LookWaits, THREAD } from './look.js';
+import { SentText } from '../asks/words.js';
 import type { InboxCard } from '../types.js';
 import { agreedPlaces, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type PlacesFor, type Writer } from './places.js';
 import type { Need, StepAnswer } from './question.js';
-import { holdsWord, searchWords, wordsAround } from './words.js';
+import { cleanOf, holdsWord, searchWords, wordsAround } from './words.js';
 
 const ASK = 'Send Kim the WEB-63 and WEB-64 questions';
 const NEED: Need = { what: 'message', to: 'Kim', isOutbound: true, ask: ASK, quote: 'Tomorrow, the WEB-63 and WEB-64 questions to Kim.' };
@@ -65,6 +66,17 @@ const holds = (words: string, finished: boolean): Plan => (sent) => {
   return line < 9999 ? { ...NOTHING, found: [{ first: line, last: line }], finished, state: 'found' } : open(sent.n(words));
 };
 
+it('leaves out a one-time code, and no day', () => {
+  expect(cleanOf('Your code is 482 913.', 'other')).toBe('Your code is [redacted].');
+  expect(cleanOf('The code freeze begins on 2026-12-30, and on 2026-12-31 the code is ready.', 'agent')).toBe('The code freeze begins on 2026-12-30, and on 2026-12-31 the code is ready.');
+});
+
+it('ends the searched part of a long entry where the entry ends', () => {
+  const text = 'One more word. '.repeat(500).trim();
+  const sent = new SentText(text, [], 6_000, 5_900);
+  expect(sent.text).toBe(`${text.slice(0, 1_500)}\n[...]\n${text.slice(5_900)}`);
+});
+
 describe('a look', () => {
   it('finds a finished text and copies it as it stands', async () => {
     const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('a', 'agent', `Here is the text for Kim about WEB-63:\n\n> ${TEXT}`), says('b', 'agent', 'I moved WEB-63 and WEB-64 to Tuesday.')])], holds('what runs in production', true));
@@ -111,6 +123,41 @@ describe('a look', () => {
     const stays = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('goes live on Friday')) : holds('on Friday', true)(sent, step)), { ...NEED, ask: 'Send Kim the note on the price list.', quote: 'Send Kim the note' });
     expect(await stays.run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'old' }] });
     expect(stays.prompts).toHaveLength(3);
+  });
+
+  it('shows the part of a long entry that a search was for, and another one after another search', async () => {
+    const filler = (name: string) => Array.from({ length: 200 }, (_, at) => `${name} ${at} of the shop is done and tested.`).join('\n');
+    const long = says('long', 'agent', `The report.\n${filler('Step')}\nFor Kim:\n> ${TEXT}\n${filler('Part')}\nThe garden gate opens to the left.\n${filler('Item')}`);
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', [long])], (sent, step) => (step === 1 ? { ...NOTHING, look: [{ find: 'garden gate', in: '', open: [sent.hits[0].n] }] }
+      : step === 2 ? { ...NOTHING, look: [{ find: 'production terms', in: '', open: [sent.hits[0].n] }] } : holds('what runs in production', true)(sent, step)));
+    expect(await run()).toMatchObject({ is: 'found', finished: true, pieces: [{ text: TEXT, messageId: 'long' }] });
+    const shown = (prompt: string) => ['The report', 'garden gate opens', 'what runs in production', 'Item 199'].map((words) => read(prompt).line(words) < 9999);
+    expect([shown(prompts[1]), shown(prompts[2])]).toEqual([[true, true, false, true], [true, true, true, true]]);
+    expect(prompts).toHaveLength(3);
+  });
+
+  it('shows another part of a long entry each time that it is opened, and a later version by the words of the older one', async () => {
+    const filler = (name: string, count = 200) => Array.from({ length: count }, (_, at) => `${name} ${at} of the shop is done and tested.`).join('\n');
+    const below = says('below', 'agent', `The WEB-63 and WEB-64 questions for Kim are below.\n${filler('Step')}\nFor Kim:\n> ${TEXT}\n${filler('Part', 100)}`);
+    const again = lookOf([placeOf(THREAD, 'This conversation', [below])], (sent) => (sent.line('what runs in production') < 9999 ? holds('what runs in production', true)(sent, 0) : open(sent.hits[0].n)));
+    expect(await again.run()).toMatchObject({ is: 'found', finished: true, pieces: [{ text: TEXT, messageId: 'below' }] });
+    expect(again.prompts.length).toBeLessThan(5);
+
+    const thread = placeOf(THREAD, 'This conversation', [
+      says('old', 'agent', 'Here is the note for Kim:\n\n> Hi Kim, the price list goes live on Friday. Is that fine with you?'),
+      says('new', 'agent', `The report.\n${filler('Step')}\nThe new version:\n> Hi Kim, the price list goes live on Thursday at 9. Is that fine with you?\n${filler('Part')}`, { at: '2026-12-24T09:00:00Z' }),
+    ]);
+    const newer = lookOf([thread], (sent, step) => (step === 1 ? open(sent.n('goes live on Friday')) : holds(sent.line('on Thursday') < 9999 ? 'on Thursday' : 'on Friday', true)(sent, step)), { ...NEED, ask: 'Send Kim the note on the price list.', quote: 'Send Kim the note' });
+    expect(await newer.run()).toMatchObject({ is: 'found', pieces: [{ messageId: 'new' }] });
+  });
+
+  it('lets the plan ask again for an entry that had no room', async () => {
+    const many = Array.from({ length: 8 }, (_, at) => says(`m${at}`, 'agent', `Kim WEB-63 number${at} ${'words that fill it. '.repeat(400)}`));
+    const { run, prompts } = lookOf([placeOf(THREAD, 'This conversation', many)], (sent, step) => (step === 1 ? open(...sent.hits.map(({ n }) => n)) : ABSENT));
+    await run();
+    const { opened, messages } = read(prompts[1]).looked.at(-1) as unknown as { opened: number[]; messages: { n: number }[] };
+    expect(opened).toEqual(messages.map(({ n }) => n));
+    expect(opened.length).toBeLessThan(8);
   });
 
   it('believes no "not there" before two different searches and an opened entry', async () => {

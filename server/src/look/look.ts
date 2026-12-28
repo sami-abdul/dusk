@@ -1,12 +1,12 @@
 import { LONGEST_BROUGHT, type BroughtKind } from '@dusk/shared/types';
 import { passage, theirParts } from '../asks/cited.js';
-import { numberedMessages, type Sentence, type SentMessage } from '../asks/question.js';
+import type { Sentence, SentMessage } from '../asks/question.js';
 import { hidesSomething, holdsMost, isMasked, loose, SentText, touches, wholeText } from '../asks/words.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { MOST_HITS, NoLongerAgreed, PlaceUnread, type LookMessage, type LookPlace, type Writer } from './places.js';
 import { stepQuestion, type Done, type Entry, type Need, type OpenedMessage, type StepAnswer } from './question.js';
-import { cleanOf, holdsWord, searchWords } from './words.js';
+import { cleanOf, holdsWord, partWith, searchWords } from './words.js';
 
 /** The ID of the thread among the places. */
 export const THREAD = 'thread';
@@ -72,6 +72,7 @@ export class Look {
   private readonly done: Done[] = [];
   /** By place and key. The number is the one that the plan knows the entry by. */
   private readonly entries = new Map<string, Entry>();
+  /** By place, message and the part of a long one that was brought. */
   private readonly opened = new Map<string, OpenedMessage>();
   /** Opened messages that were cut to make room. The plan may open them again. */
   private readonly shortened = new Set<OpenedMessage>();
@@ -210,10 +211,10 @@ export class Look {
       const words = searchWords(text);
       try {
         const { hits } = await inTime((stop) => place.search(words.join(' '), stop), signal, this.placeMs);
-        const later = hits.filter((hit) => hit.key !== this.request.id && hit.at !== null && Date.parse(hit.at) > Date.parse(at) && !this.opened.has(`${place.id}\n${hit.key}`)).slice(0, 5);
+        const later = hits.filter((hit) => hit.key !== this.request.id && hit.at !== null && Date.parse(hit.at) > Date.parse(at) && ![...this.opened.values()].some(({ id, entry }) => id === hit.key && entry.place === place)).slice(0, 5);
         for (const { key } of later) {
           const entry = (await inTime((stop) => place.open(key, stop), signal, this.placeMs)).find(({ id }) => id === key);
-          if (entry && words.filter((word) => holdsWord(entry.text, word)).length * 2 >= words.length) isNewer = await this.open([this.entry(place, key)], signal) || isNewer;
+          if (entry && words.filter((word) => holdsWord(entry.text, word)).length * 2 >= words.length) isNewer = await this.open([this.entry(place, key)], signal, words) || isNewer;
         }
       } catch (error) {
         signal.throwIfAborted();
@@ -252,7 +253,7 @@ export class Look {
     const others = this.places.filter(({ id }) => id !== THREAD);
     return {
       is: 'not there', unread: others.filter(({ id }) => this.unread.has(id)).map(({ name }) => name),
-      incomplete: [...[...this.reading.values()].map(({ place }) => ({ entry: place.name, what: 'the older messages' })), ...new Map([...this.opened.values()].flatMap(({ entry, title, incomplete }) => (incomplete ? [[entry, { entry: title ?? entry.place.name, what: incomplete }] as const] : []))).values()].slice(0, 3),
+      incomplete: [...[...this.reading.values()].map(({ place }) => ({ entry: place.name, what: 'the older messages' })), ...new Map([...this.opened.values()].flatMap(({ entry, title, incomplete }) => (incomplete ? [[entry, { entry: title ?? (entry.place.id === THREAD ? 'this conversation' : entry.place.name), what: incomplete }] as const] : []))).values()].slice(0, 3),
       searched: others.filter(({ id }) => !this.unread.has(id) && this.done.some((one) => ('find' in one ? one.place.id === id : one.messages.some(({ entry }) => entry.place.id === id)))).map(({ name }) => name),
     };
   }
@@ -350,18 +351,28 @@ export class Look {
     } else if (known?.finds.delete(find) && !known.finds.size) this.reading.delete(place.id);
   }
 
-  private async open(entries: readonly Entry[], signal: AbortSignal): Promise<boolean> {
+  /** Of a long entry it brings the part with most of `words`, else of the newest search, and with each more opening another part. */
+  private async open(entries: readonly Entry[], signal: AbortSignal, words?: readonly string[]): Promise<boolean> {
     let left = MOST.step;
     let isNew = false;
     const messages: OpenedMessage[] = [];
+    /** Without those that had no room or could not be read, so that the plan can ask for them again. */
+    const opened: number[] = [];
     for (const entry of entries) {
       if (left <= 0) break;
-      const read = await this.from(entry.place, (stop) => entry.place.open(entry.key, stop), (stop) => this.open([entry], stop), signal);
+      const read = await this.from(entry.place, (stop) => entry.place.open(entry.key, stop), (stop) => this.open([entry], stop, words), signal);
+      let isWhole = read !== null;
       for (const one of read ?? []) {
-        const name = `${entry.place.id}\n${one.id}`;
+        const text = cleanOf(one.text, one.by);
+        const middle = this.middleOf(text, [...this.opened.values()].filter((other) => other.id === one.id && other.entry.place === entry.place && !this.shortened.has(other)), words);
+        const name = `${entry.place.id}\n${one.id}\n${middle ?? ''}`;
         const known = this.opened.get(name);
-        if (one.id === this.request.id || !one.text.trim() || (known && !this.shortened.has(known)) || messages.some(({ id }) => id === one.id) || left <= 0) continue;
-        const message = this.asSent(one, entry);
+        if (one.id === this.request.id || !one.text.trim() || (known && !this.shortened.has(known)) || messages.some(({ id }) => id === one.id)) continue;
+        if (left <= 0) {
+          isWhole = false;
+          continue;
+        }
+        const message = this.asSent({ ...one, text }, entry, middle);
         left -= message.sent.text.length;
         // One that comes back in full is worth reading, but two of them that push each other out would go on forever.
         if (known) this.shortened.delete(known);
@@ -369,18 +380,23 @@ export class Look {
         this.opened.set(name, message);
         messages.push(message);
       }
+      if (isWhole) opened.push(entry.n);
     }
     if (!messages.length) return false;
-    this.done.push({ opened: entries.map(({ n }) => n), messages });
+    this.done.push({ opened, messages });
     this.makeRoom();
     return isNew;
   }
 
-  private asSent({ id, by, who, at, text: whole, title, url, incomplete }: LookMessage, entry: Entry): OpenedMessage {
+  /** The part of a long entry that a look is after. Without it, such an entry shows only its start and its end. */
+  private middleOf(text: string, seen: readonly OpenedMessage[], words: readonly string[] | undefined = this.searches.map(({ find }) => searchWords(find)).findLast((all) => all.some((word) => holdsWord(text, word)))): number | undefined {
+    return words && text.length > MOST.opened ? partWith(text, words, MOST.opened / 2, seen.map(({ middle }) => middle)) : undefined;
+  }
+
+  private asSent({ id, by, who, at, text, title, url, incomplete }: LookMessage, entry: Entry, middle?: number): OpenedMessage {
     // In the thread each message is an entry, also one that came along with another.
     const own = entry.place.id === THREAD ? this.entry(entry.place, id) : entry;
-    const text = cleanOf(whole, by);
-    return { id, by, who, at, text, title: title && withoutLinksAndKeys(title).slice(0, 160), url, ...(incomplete && { incomplete: withoutLinksAndKeys(cleanOf(incomplete, 'other')).slice(0, 120) }), entry: own, sent: new SentText(text, this.links, MOST.opened) };
+    return { id, by, who, at, text, title: title && withoutLinksAndKeys(title).slice(0, 160), url, ...(incomplete && { incomplete: withoutLinksAndKeys(cleanOf(incomplete, 'other')).slice(0, 120) }), entry: own, middle, sent: new SentText(text, this.links, MOST.opened, middle) };
   }
 
   private makeRoom(): void {

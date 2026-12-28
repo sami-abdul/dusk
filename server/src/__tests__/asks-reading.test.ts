@@ -1086,16 +1086,16 @@ describe('what an older message contributes to the card', () => {
     expect(messages.filter(({ by }) => by === 'other').every(({ sent }) => sent.text.length <= 200)).toBe(true);
     expect(messages.reduce((n, { sent }) => n + sent.text.length, 0)).toBeLessThanOrEqual(20_000);
   });
-  it('accepts only the agent’s own confirmation of this action and protects a future default', () => {
+  it('requires the person for a dated action and a default', () => {
     const ask = 'Send the price to Dana.';
     const gone = (line: Said, extra: Partial<NeedsOperatorItem> = {}) => read(conversation(ask, line),
       () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask, { deadlineAt: '2026-12-24T15:00:00Z', ...extra })] }).gone;
-    expect(gone('Dana has the price.')).toHaveLength(1);
+    expect(gone('Dana has the price.')).toHaveLength(0);
     for (const line of ['> Dana has the price.', 'I will send the price tomorrow.', 'The export is ready.', ['other', 'Dana has the price.']] as Said[]) expect(gone(line)).toEqual([]);
     const action = { hasDefault: true, defaultAction: 'I send the price.' };
     expect(gone('Dana has the price.', { ...action, deadlineAt: null })).toEqual([]);
     expect(gone('Dana has the price.', { ...action, deadlineAt: '2026-12-25T00:00:00Z' })).toEqual([]);
-    expect(gone('Dana has the price.', { ...action, deadlineAt: '2026-12-23T00:00:00Z' })).toHaveLength(1);
+    expect(gone('Dana has the price.', { ...action, deadlineAt: '2026-12-23T00:00:00Z' })).toHaveLength(0);
   });
 });
 
@@ -1141,12 +1141,12 @@ describe('what confirms an action that needs the person', () => {
     ['short name and subject', 'Send the price to Lee.', 'Lee has the price.'],
     ['nothing else needed', 'Top up the phone credit.', 'None. Lee owns the credit.'],
   ];
-  it.each(cases)('%s', (name, ask, line) => {
+  it.each(cases)('%s', (_name, ask, line) => {
     const thread = conversation(ask, line);
     const q = askAbout(thread, { card: 0 });
     const gone = q.sentences.flatMap(({ message }, index) => message.id === 'message-0' ? [] :
       read(thread, () => ({ guesses: [{ guess: 1, is: 'settled', line: index + 1 }] }), { card: 0, rules: [rule(ask, bind)] }).gone);
-    expect(gone).toHaveLength(['short name and subject', 'nothing else needed'].includes(name) ? 1 : 0);
+    expect(gone).toHaveLength(0);
   });
 });
 
@@ -1171,8 +1171,8 @@ it.each([
 
 it('keeps ordinary words, ticket numbers, times and sizes with missing or earlier context', () => {
   const reply = 'See WEB-63 and #123, P2, 9am on 2026-12-28, v2.1.4, 40MB. Use harbour-7-lamp.';
-  const thread = conversation('What is the password?', ['person', 'cedar'], 'Thanks.', ['person', reply]);
-  for (const input of [thread, [thread[2], { ...thread[3], unknownPrevious: true }]]) {
+  const thread = conversation('What is the password?', ['person', 'cedar'], 'Thanks.', ['person', 'One more.'], ['person', 'All set.'], ['person', reply]);
+  for (const input of [thread, [thread[2], { ...thread[5], unknownPrevious: true }]]) {
     expect(askAbout(input).messages.at(-1)?.text).toBe(reply.replace('harbour-7-lamp', '[redacted]'));
   }
 });
@@ -1186,24 +1186,38 @@ it('a sign-in instruction needs the person but their answer is ordinary text', (
   expect(read(thread, (at) => ({ guesses: [{ guess: 1, is: 'settled', line: at('All done')[0] }] }), given).gone).toEqual([]);
 });
 
-it.each(['merged', 'deployed', 'applied', 'granted', 'signed', 'booked', 'answered', 'replied', 'taken', 'chosen', 'cancelled', 'dropped'])('accepts a clear decision, %s', (done) => {
+it.each(['merged', 'deployed', 'applied', 'granted', 'signed', 'booked', 'answered', 'replied', 'taken', 'chosen', 'cancelled', 'dropped'])('accepts a plain decision, %s', (done) => {
   const ask = 'Check the shop update.';
   const thread = conversation(ask, 'The shop update was ' + done + '.');
-  const result = read(thread, () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask, { deadlineAt: oldTime })] });
+  const result = read(thread, () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask)] });
   expect(result.gone).toHaveLength(1);
 });
 
 const oldTime = '2026-12-24T15:00:00Z';
 
-it.each([
-  ['Wire the speaker.', false], ['Charge the phone.', false], ['Transfer the files.', false],
-  ['Wire the money.', true], ['Charge $12.', true], ['Transfer the funds.', true],
-] as const)('checks for money in %s', (ask, binds) => {
-  const result = read(conversation(ask, 'Both are done.'), () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask)] });
-  expect(result.gone).toHaveLength(binds ? 0 : 1);
-});
-
 it('checks the messages before a reply without joining unrelated sentences', () => {
   expect(asksForAccessBefore(['The password is ready.', 'What is the status?'])).toBe(false);
   expect(asksForAccessBefore(['Give me the password.', 'All green.'])).toBe(true);
+});
+
+it('keeps ordinary replies on an access card', () => {
+  const thread = conversation('Sign in to the shop.', ['person', 'Is the list up to date?'], ['person', 'Merge 58']);
+  const question = askQuestion(thread, thread[0].id, [], { isAccess: true })!;
+  expect(question.prompt).toContain('Is the list up to date?');
+  expect(question.prompt).toContain('Merge 58');
+});
+
+it('counts three private replies across agent and schedule messages, then shows the fourth', () => {
+  const thread = conversation('What is the password?', ['person', 'One moment.'], 'Fine.', ['person', 'It is cedar and clover.'],
+    ['other', 'Check again.'], 'Thanks.', ['person', 'Or red and blue.'], 'All done.', ['person', 'Is the list up to date?']);
+  const question = askQuestion(thread, thread[0].id)!;
+  expect(question.messages.filter(({ by }) => by === 'person').map(({ text }) => text))
+    .toEqual(['[redacted]', '[redacted]', '[redacted]', 'Is the list up to date?']);
+});
+
+it('leaves a binding row open on the agent’s word and accepts a plain purchase report', () => {
+  const gone = (ask: string, line: string, more = {}) => read(conversation(ask, line),
+    () => ({ guesses: [{ guess: 1, is: 'settled', line: 2 }] }), { card: 0, rules: [rule(ask, more)] }).gone;
+  expect(gone('Send the price to Dana.', 'Nobody has sent Dana the price.', { deadlineAt: oldTime })).toHaveLength(0);
+  expect(gone('Shall I buy the domain for the shop?', 'I bought the domain for the shop.')).toHaveLength(1);
 });

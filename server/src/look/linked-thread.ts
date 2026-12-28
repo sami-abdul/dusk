@@ -3,7 +3,7 @@ import { UnknownMethod, type ThreadFind } from '../t3-host/types.js';
 import { readableText } from '../long-texts.js';
 import type { ThreadMessageItem } from '../types.js';
 import { PlaceUnread } from './places.js';
-import { agentsBefore, MOST_BEFORE, MOST_READ, readThread, REAL_ORDER, writerOf, type Before, type ThreadSource } from './thread.js';
+import { agentsBefore, knownBefore, MOST_BEFORE, MOST_READ, readThread, REAL_ORDER, thirdBefore, writerOf, type Before, type ThreadSource } from './thread.js';
 
 /** What a linked T3 can be asked about one thread. */
 export interface LinkedThread extends ThreadReader {
@@ -22,8 +22,15 @@ const MOST = {
   whole: 120, ends: 6,
   atOnce: 6,
   /** Entries before a message that are read to see what the agent had asked, and so many searches for them with each letter. */
-  near: MOST_BEFORE, steps: 12,
+  near: MOST_BEFORE, steps: 20,
 };
+/** Each word for a password, a key, a PIN or a code has one of these letters, so a question for one is found with one of them. */
+const IN_EACH_QUESTION = [...'eiao'];
+/**
+ * A text shorter than this that lacks "e" or two of the others can be a password itself, and "Send the key" would not be found from it.
+ * One with three of them finds each question but one like "Which PIN?", so it goes without what looks like a secret.
+ */
+const SHORT = 80;
 /** One look at a thread that has to be read back lasts so long. Then others have their turn, and it goes on from there. */
 const READ_BACK_MS = 20_000;
 
@@ -98,48 +105,71 @@ export function linkedThread(thread: LinkedThread): ThreadSource {
     },
   };
 
+  /** With a letter, the entry that stands before another one of those that hold it. Null before the first of them. */
+  const held = new Map<string, string | null>();
+  /** Up to eight entries before this one that hold the letter, the newest first, and whether they go back to the first of them. */
+  const earlierWith = async (letter: string, id: string): Promise<{ ids: string[]; isFirst: boolean } | null> => {
+    const nameOf = (entry: string) => `${letter}${entry}`;
+    if (!held.has(nameOf(id))) {
+      const { match, navigation } = await thread.find(letter, { start: { entryId: id, occurrence: 0 } });
+      const own = navigation.find(({ entryId }) => entryId === id);
+      if (match?.entryId !== id || !own) return null;
+      // T3 goes round at both ends of a thread, so only what follows without a gap stands right before it.
+      for (let one: typeof own | undefined = own; one;) {
+        const { entryId, startIndex }: typeof own = one;
+        one = navigation.find(({ startIndex: start, count }) => start + count === startIndex);
+        if (one || startIndex === 0) held.set(nameOf(entryId), one?.entryId ?? null);
+      }
+    }
+    const ids: string[] = [];
+    let before = held.get(nameOf(id));
+    for (; before && ids.length < 8; before = held.get(nameOf(before))) ids.push(before);
+    return ids.length || before === null ? { ids, isFirst: before === null } : null;
+  };
+
   /**
    * T3 names the neighbours of an entry only among those that hold the same words. Letters that nearly every message has bring the
-   * ones before it, and their times say which of them is the last.
+   * ones before it, and their times say how they follow each other. "4711" shares none with "Which PIN?", so it goes to nobody.
    */
   const near = async ({ id, text }: ThreadMessageItem): Promise<Before> => {
     const low = text.toLowerCase();
     const earlier = new Map<string, ThreadMessageItem>();
     const sorted = () => [...earlier.values()].sort(inOrder);
-    /** With each letter, whether what was read goes back to the message of the person before, or to the first entry that holds it. */
+    /** With each letter, whether the entries that hold it were read back to the person's third message before, or to the first of them. */
     const reached: boolean[] = [];
-    for (const letter of [...'eiaonrtsu0123456789'].filter((one) => low.includes(one)).slice(0, 2)) {
+    for (const [place, letter] of IN_EACH_QUESTION.filter((one) => low.includes(one)).entries()) {
       let from = id;
       let isDone = false;
-      for (let step = 0, read = 0; step < MOST.steps && read < MOST.near && !isDone; step += 1) {
-        const { match, navigation } = await thread.find(letter, { start: { entryId: from, occurrence: 0 } });
-        const own = navigation.find(({ entryId }) => entryId === from);
-        if (match?.entryId !== from || !own) break;
-        // T3 goes round at both ends of a thread, so only what follows without a gap stands right before it.
-        const nearest: typeof navigation = [];
-        for (let next: typeof own | undefined = own; next;) {
-          const { startIndex }: typeof own = next;
-          next = navigation.find((one) => one.startIndex + one.count === startIndex);
-          if (next) nearest.push(next);
-        }
-        if (!nearest.length && own.startIndex > 0) break;
-        for (const { entryId } of nearest) {
+      // Their last order can stand further back. One letter is enough for that.
+      const hasOrder = () => place > 0 || [...earlier.values()].some(isOrder);
+      for (let step = 0, read = 0; step < MOST.steps && read < MOST.near && !(isDone && hasOrder()); step += 1) {
+        const nearest = await earlierWith(letter, from);
+        if (!nearest) break;
+        for (const entryId of nearest.ids) {
           read += 1;
           const line = await said(entryId);
-          if (line) earlier.set(entryId, line);
+          if (!line) continue;
+          earlier.set(entryId, line);
           const lines = sorted();
-          const agent = lines.findLastIndex(({ role }) => role === 'assistant');
-          isDone = lines.some((one, at) => at < agent && isOrder(one));
-          if (isDone) break;
+          const third = lines[thirdBefore(lines)];
+          // What another letter brought does not say what stands between, so each letter goes back that far by itself.
+          isDone ||= Boolean(third) && inOrder(line, third) <= 0;
+          if (isDone && hasOrder()) break;
         }
-        isDone ||= (nearest.at(-1) ?? own).startIndex === 0;
-        from = nearest.at(-1)?.entryId ?? from;
+        if (nearest.isFirst) {
+          isDone = true;
+          break;
+        }
+        from = nearest.ids.at(-1) ?? from;
       }
       reached.push(isDone);
     }
     const lines = sorted();
-    const agents = agentsBefore(lines);
-    return { agents: reached.length && reached.every(Boolean) && agents.length <= MOST_BEFORE ? agents : undefined, person: lines.findLast(isOrder)?.id ?? null };
+    const isWhole = reached.length === IN_EACH_QUESTION.length && reached.every(Boolean);
+    return {
+      agents: knownBefore(agentsBefore(lines), isWhole),
+      person: lines.findLast(isOrder)?.id ?? null, ...((!low.includes('e') || reached.length < 3) && text.length < SHORT && { canBeAccess: true }),
+    };
   };
 
   let source = searched;

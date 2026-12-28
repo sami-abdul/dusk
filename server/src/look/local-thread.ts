@@ -1,7 +1,7 @@
 import { checkThreadExclusionStatus, markOperatorMessages, messagesOfThread, runT3Sql, sqlId, type DispatchedReplyRecord } from '../collectors/t3.js';
 import type { RuntimeConfig, ThreadMessageItem } from '../types.js';
 import { PlaceUnread } from './places.js';
-import { MOST_BEFORE, MOST_READ, REAL_ORDER, type Before, type ThreadSource } from './thread.js';
+import { knownBefore, MOST_BEFORE, MOST_READ, REAL_ORDER, REPLIES, type Before, type ThreadSource } from './thread.js';
 import { formsOf } from './words.js';
 
 const UNREAD = () => new PlaceUnread('T3 on this computer could not be read.');
@@ -54,17 +54,15 @@ export function localThread(config: RuntimeConfig, threadId: string, receipts: r
           SELECT message_id, created_at || ' ' || message_id AS place, TRIM(${field('text')}) AS text,
             CASE WHEN role = 'assistant' THEN 'agent' WHEN role = 'user' AND ${byPerson} THEN 'person' END AS by
           FROM orchestration_v2_projection_messages WHERE thread_id = ${thread} AND COALESCE(TRIM(${field('text')}), '') != ''
-        ), q AS MATERIALIZED (
-          SELECT message_id, place, (SELECT MAX(place) FROM m WHERE by = 'agent' AND place < o.place) AS last FROM m o WHERE message_id IN (${of.join(', ')})
-        ), r AS MATERIALIZED (SELECT q.*, COALESCE((SELECT MAX(place) FROM m WHERE by = 'person' AND place < q.last), '') AS since FROM q)
+        ), r AS MATERIALIZED (
+          SELECT message_id, place, COALESCE((SELECT place FROM m WHERE by = 'person' AND place < o.place ORDER BY place DESC LIMIT 1 OFFSET ${REPLIES - 1}), '') AS since
+          FROM m o WHERE message_id IN (${of.join(', ')})
+        )
         SELECT message_id,
-          (SELECT json_group_array(text) FROM (SELECT text FROM m WHERE by = 'agent' AND place > r.since AND place <= r.last ORDER BY place DESC LIMIT ${MOST_BEFORE + 1})) AS agents,
+          (SELECT json_group_array(text) FROM (SELECT text FROM m WHERE by = 'agent' AND place > r.since AND place < r.place ORDER BY place DESC LIMIT ${MOST_BEFORE + 1})) AS agents,
           (SELECT message_id FROM m WHERE by = 'person' AND length(text) > ${REAL_ORDER} AND place < r.place ORDER BY place DESC LIMIT 1) AS person
         FROM r`, ['message_id', 'agents', 'person']);
-      return new Map(rows.map(({ message_id: id, agents: texts, person }): [string, Before] => {
-        const agents = JSON.parse(texts) as string[];
-        return [id, { agents: agents.length > MOST_BEFORE ? undefined : agents, person }];
-      }));
+      return new Map(rows.map(({ message_id: id, agents, person }): [string, Before] => [id, { agents: knownBefore(JSON.parse(agents) as string[]), person }]));
     },
   };
 }

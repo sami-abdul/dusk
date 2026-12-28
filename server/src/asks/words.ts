@@ -56,12 +56,24 @@ export class SentText {
   private readonly from: number[] = [];
   private readonly to: number[] = [];
 
-  constructor(readonly original: string, links: string[], limit: number) {
+  /** Of a text over the limit its start and its end stay, and with `middle` a part of half the limit that begins there. */
+  constructor(readonly original: string, links: string[], limit: number, middle?: number) {
     const marks = marksOf(original);
     // A cut never goes through a key or an address, because no part of one would be known as such.
     const cutAt = (place: number, side: 'start' | 'end') => marks.find((mark) => mark.start < place && place < mark.end)?.[side] ?? place;
-    const keep = original.length <= limit ? [[0, original.length]]
-      : [[0, cutAt(Math.ceil(limit * 0.6), 'start')], [cutAt(original.length - Math.floor(limit * 0.4), 'end'), original.length]];
+    const [first, last] = middle === undefined ? [limit * 0.6, limit * 0.4] : [limit * 0.25, limit * 0.25];
+    const parts = original.length <= limit ? [[0, original.length]] : [
+      [0, cutAt(Math.ceil(first), 'start')],
+      ...(middle === undefined ? [] : [[cutAt(middle, 'end'), cutAt(Math.min(middle + Math.floor(limit / 2), original.length), 'start')]]),
+      [cutAt(original.length - Math.floor(last), 'end'), original.length],
+    ];
+    // Parts that meet are one.
+    const keep = parts.reduce<number[][]>((all, [start, end]) => {
+      const before = all.at(-1);
+      if (before && start <= before[1]) before[1] = Math.max(before[1], end);
+      else all.push([start, end]);
+      return all;
+    }, []);
     keep.forEach(([start, end], index) => {
       if (index > 0) this.mark(CUT_MARK, keep[index - 1][1], start);
       this.part(start, end, marks.filter((mark) => mark.start >= start && mark.end <= end), links);
