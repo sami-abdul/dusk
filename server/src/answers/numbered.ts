@@ -1,7 +1,6 @@
 import { proposedDefaultAction } from '@dusk/shared/decision-policy';
 import { quotedAnswer } from '@dusk/shared/decisions';
 import { lineThatMovesIt, movesAway, MOVES_IT, movesItem, namesDay, numberedAnswer } from '@dusk/shared/moves';
-import { mayMeanMore } from '@dusk/shared/plain-answers';
 import { allItems } from '../asks/laid.js';
 import { parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
@@ -10,6 +9,23 @@ import { DEFERS, extractDecisionProgress, hashDecisionItem, heldUntil, isDecisio
 import type { InboxCard } from '../types.js';
 import { itemsOf, laterDay, ownWords, safeWords, saysAll, type AskItem } from './question.js';
 
+/** Another number begins further on in the line, as in "1. yes 2. no". The day in "Move to Dec 31." does not. */
+const ANOTHER = /(?:^|\s)\d{1,3}[.):](?=\s+\S|[a-z])/i;
+/** More than this in one line is no plain answer. */
+const LONGEST = 200;
+
+const anyOf = (...words: string[]) => new RegExp(`(?<![\\w'])(?:${words.join('|')})(?![\\w'])`, 'i');
+/** What a person writes who puts it off, has not decided, wants to know or do something first, or points at something else. */
+const DOUBT = anyOf(
+  "later|tomorrow|tonight|soon|yet|still|wait(?:ing)?|hold|paused?|defer(?:red)?|postponed?|pending|open|tbd|todo|skip|park|snooze|remind|for now|in a (?:bit|moment|minute|while)|not (?:now|today|sure|done|ready|decided|working|possible)",
+  "unsure|maybe|perhaps|probably|might|depends?|idk|know|think|thinking|unclear|either|whatever|hmm+|noted|interesting|no (?:idea|clue)|good (?:question|point)|n/a",
+  "i'?ll|we'?ll|(?:i|we) (?:will|need|want|have to|would|should|might)|i'?m|i am|we are|let me|going to|gonna|will do|ask|tell|show|explain|check|look(?:ing)?|send me|needs?|questions?|which|what|why|how|who|where",
+  "if|when|once|until|till|unless|after|before|first|but|except|same|ditto|above|below|see|like",
+  "haven'?t|hasn'?t|isn'?t|didn'?t|can'?t|cannot|could not|couldn'?t|won'?t|wasn'?t|doesn'?t|broken|fail(?:s|ed|ing)?|errors?|wrong|problems?|issues?",
+  'morgen|nachher|spaeter|warte[nt]?|vielleicht|weiss|domani|dopo|forse|demain|plus tard|peut|luego|espera|depois|talvez|baad|kal|pata',
+);
+/** No question, nothing left out by dots, and only letters that the words above are written with. */
+const UNCLEAR = /[?\u061f\u2026]|\.\.|(?![a-z])\p{L}/iu;
 const THANKS = /^(?:thanks|thank you|thx)[\s.!]*$/i;
 /** Agrees, and says nothing else. To something that the person has to do themselves it is no more than a plan. */
 const AGREES = /^(?:(?:ok(?:ay)?|yes|yep|yeah|yup|sure|fine|good|great|perfect|agreed|approved?|accept(?:ed)?|go(?: ahead)?|do it|proceed|please(?: do)?|sounds good|all good|right|correct|no|nope)[\s,.!]*)+$/i;
@@ -182,9 +198,9 @@ const isTheirs = ({ kind, items }: Pick<InboxCard, 'kind' | 'items'>, { index, a
   !ASKS_LEAVE.test(ask) && ((kind === 'auth_grant' && items.length < 2) || isDecisionItemSensitive(items[index] ?? { ask, context, defaultAction: action ?? '' }));
 
 function isAnswer(item: AskItem, words: string, isTheirsToDo: boolean): boolean {
-  if (mayMeanMore(words) || !/[a-z\d]/i.test(words) || THANKS.test(words)) return false;
+  if (words.length > LONGEST || ANOTHER.test(words) || UNCLEAR.test(words) || !/[a-z\d]/i.test(words) || THANKS.test(words)) return false;
   const plain = words.replace(/[\u2018\u2019]/g, "'");
-  if (isGeneralFollowUp(plain) || !saysAll(words)) return false;
+  if (DOUBT.test(plain) || isGeneralFollowUp(plain) || !saysAll(words)) return false;
   // Who copies the question has not answered it.
   if (plain.toLowerCase().startsWith(item.ask.slice(0, 40).toLowerCase())) return false;
   const hasStep = proposedDefaultAction(item.default) !== '';

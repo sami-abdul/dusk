@@ -251,23 +251,6 @@ export function plainWords(text: string): string {
   return words;
 }
 
-/** A piece of code in a line. */
-const CODE = /(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g;
-/** Bold and slanted words, whose marks stand at the edge of words. The one in "logs/*.log" and those in "__init__.py" are part of a name. */
-const MARKED = /(?<![\p{L}\p{N}/.*_\\])(\*{1,3}|_{1,3})(?=[^\s*_])([^*]*?[^\s*_])\1(?![\p{L}\p{N}/*_]|\.\p{L})/gu;
-/** Of bold words that begin or end in another sentence only one mark is left. */
-const HALF_MARKED = /(?<!\S)(?:\*{2,3}|^\*)(?=[\p{L}\p{N}"'(])|(?<=[\p{L}\p{N}.!?,:;"')])(?:\*{2,3}(?!\S)|\*$)/gu;
-
-/** The same as `plainWords`, with each mark that can be part of a name: what the agent does has to say which files. */
-export function asWritten(text: string): string {
-  // Behind this the page and the plan read a mark in code as what it is.
-  const names: string[] = [];
-  const kept = withoutUnseen(text).replace(CODE, (_all, _mark, code: string) => (/[*_]/.test(code) ? `\ue000${names.push(code.trim()) - 1}\ue001` : code));
-  const words = kept.replace(MARKED, '$2').replace(HALF_MARKED, '').replace(/[*_]/g, (mark) => String.fromCharCode(0xe100 + mark.charCodeAt(0)));
-  return plainWords(words).replace(/[\ue100-\ue1ff]/g, (mark) => String.fromCharCode(mark.charCodeAt(0) - 0xe100))
-    .replace(/\ue000(\d+)\ue001/g, (_, at: string) => `\`${names[Number(at)]}\``);
-}
-
 /** Whether nearly all words of the second text stand in the first one: "Send Nora the text" in "Send Nora the text above". */
 export function holdsMost(text: string, words: string): boolean {
   const [all, wanted] = [text, plainWords(words)].map((one): string[] => loose(one).text.match(/[\p{L}\p{N}]+/gu) ?? []);

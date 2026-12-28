@@ -5,7 +5,6 @@ import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency'
 import {
   agreesToWait,
   askedWords,
-  defaultsOnce,
   doneAnswerText,
   isImplicitReferenceApproval,
   isPlainQuestion,
@@ -22,7 +21,6 @@ import {
   putOffWords,
   readDefaultNote,
   requiresExplicitAnswer,
-  sharedDefaultKey,
   shownNumber,
   stepAsksForWords,
   BROUGHT_NAMES,
@@ -30,7 +28,6 @@ import {
   type DefaultNote,
   type Needed,
   type OwnDefault,
-  type ReplyLine,
 } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
 
@@ -90,6 +87,8 @@ export interface RowModel {
   proposal: ProposalKind;
   /** A default that names no step, such as "wait". `hasDefault` is false then, and the person can agree with it all the same. */
   own: OwnDefault | null;
+  /** What makes its default the same as that of another row: the words of the agent, letter by letter, its time, and what a press on it asks and sends. */
+  sameDefault?: string;
   /** With nothing to agree with: why the agent waits, or what it does by itself. */
   note: DefaultNote | null;
   /**
@@ -231,11 +230,10 @@ export const holdsWork = (row: RowDraft | undefined): boolean =>
 const holdsOnlyAText = ({ changed, choice, text }: RowDraft = EMPTY_ROW): boolean => changed !== undefined && choice === null && text.trim() === '';
 
 /** What a notice calls one question among several: by its number, or by its first words when the agent gave it none. */
-const rowName = ({ number, numbered, ask }: Pick<RowModel, 'number' | 'numbered' | 'ask'>): string => (numbered ? `Question ${number}` : firstWords(ask));
-const firstWords = (ask: string): string => {
-  const words = plainWords(ask);
-  return `“${words.length > 48 ? `${words.slice(0, 47).replace(/\s+\S*$/, '')}…` : words}”`;
-};
+function rowName({ number, numbered, ask }: Pick<RowModel, 'number' | 'numbered' | 'ask'>): string {
+  if (numbered) return `Question ${number}`;
+  return `“${ask.length > 48 ? `${ask.slice(0, 47).replace(/\s+\S*$/, '')}…` : ask}”`;
+}
 
 export function emptyDraft(askMessageId: string | null): DecisionDraft {
   return { askMessageId, rows: {}, reopened: [], note: '' };
@@ -410,7 +408,15 @@ function describeItem(
     ...(item.askedBefore && { askedBefore: item.askedBefore }),
     ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
-  if (reading) return row;
+  const withSame = (): RowModel => {
+    const byDefault = approvesDefault(row);
+    // Where a hidden link was left out of the words, or an older reading did not say what it cut them from, nobody can say.
+    const source = item.sourceHash ? undefined : reading ? reading.default?.source : JSON.stringify([item.defaultAction, item.defaultNote]);
+    if (!byDefault || !source || moved) return row;
+    const { needed, deadlineAt } = row.deadline;
+    return { ...row, sameDefault: JSON.stringify([source, proposalLine(row), byDefault, sensitive, deadlineAt, needed?.day, needed?.at]) };
+  };
+  if (reading) return withSame();
   const press = (choice: 'default' | 'approve' | 'done', unsure: boolean, unread = false) => {
     const says = choiceWords(row, { choice, awaitOperator: choice === 'approve' && sensitive });
     row.presses.push({ choice, label: choiceLabel(choice, row), says, ...(unsure ? { once: 'unsure' as const } : unread && { unread }) });
@@ -423,7 +429,7 @@ function describeItem(
   // take it for that yes, so there it is chosen first as well.
   if (canDo) press('done', Boolean(item.confirmDone), yesNo);
   if (yesNo && !hasDefault) press('approve', unsure, true);
-  return row;
+  return withSame();
 }
 
 /** One model per item of the card: what it asks, what the agent proposes, what can be chosen. */
@@ -475,6 +481,10 @@ export const saysMore = ({ choice, label, says, offered, sent }: Press): boolean
 /** The press that takes the default of a row. */
 export const defaultPress = ({ presses }: Pick<RowModel, 'presses'>): Press | undefined =>
   presses.find(({ choice, offered }) => choice === 'default' || offered === 'default');
+
+/** The same, also where only the person can say that it is fine. */
+export const approvesDefault = (row: Pick<RowModel, 'presses'>): Press | undefined =>
+  defaultPress(row) ?? row.presses.find(({ label }) => label === APPROVE_DEFAULT);
 
 /** The press that a draft chose, as long as the row still has it and it still says the same. */
 export const chosenPress = ({ presses }: Partial<Pick<RowModel, 'presses'>>, entry: RowDraft | undefined): Press | undefined =>
@@ -837,81 +847,40 @@ export function applyReviewLatestToDraft(
 /** A default that stands once below the questions that it is for, in place of on each of them. */
 export interface SharedDefault {
   key: string;
-  /** The questions that it is for, as they stand on the card. */
   rows: RowModel[];
   /** Those that a press on it answers now: nothing else is chosen or typed for them, here or in the reply box. */
   takes: RowModel[];
-  /** Those of them for which it is chosen. */
-  chosen: RowModel[];
   /** Which ones, as in "Default for both:". */
   lead: string;
-  words: string;
-  /** It is chosen for all that it answers now. */
-  picked: boolean;
-  /** Where it is chosen for some of them only: which ones, as in "question 1". */
-  pickedFor: string | null;
+  isPicked: boolean;
+  /** The press as each of them has it, once it is chosen for any. */
+  chosen?: Press;
 }
-
-/** The press that takes the default of a row, also where only the person can say that it is fine. */
-export const approvesDefault = (row: Pick<RowModel, 'presses'>): Press | undefined =>
-  defaultPress(row) ?? row.presses.find(({ choice, label }) => choice === 'approve' && label === APPROVE_DEFAULT);
-
-/** The default of a row as the agent wrote it, or `''`. */
-const defaultWords = (row: RowModel): string => (approvesDefault(row) ? row.reading?.default?.does ?? rowDefaultAction(row) : '');
 
 /** "question 1", "questions 1 and 3", or their first words where a number names no question or another one too. */
 function questionNames(some: RowModel[], inView: RowModel[]): string {
   const isClear = some.every(({ number, numbered }) => numbered && !inView.some((row) => row.numbered && row.number === number && !some.some(({ index }) => index === row.index)));
-  const names = isClear ? [...new Set(some.map(({ number }) => String(number)))] : some.map(({ ask }) => firstWords(ask));
+  const names = isClear ? [...new Set(some.map(({ number }) => String(number)))] : some.map(({ ask, number }) => rowName({ ask: plainWords(ask), number, numbered: false }));
   const list = [names.slice(0, -1).join(', '), names.at(-1)!].filter(Boolean).join(' and ');
   return isClear ? `question${names.length > 1 ? 's' : ''} ${list}` : list;
 }
 
-/**
- * The defaults that several of these questions share, and by their index the rows that name another question in place of its
- * words: those that the person moved to another day, which no press takes along. `placed` are the open questions of one list
- * as they stand there and in that order, `rows` those of the card as they are, and `inView` all that are open and to be seen.
- */
-export function sharedDefaults(
-  placed: RowModel[],
-  { rows, inView, draft, lines }: { rows: RowModel[]; inView: RowModel[]; draft: DecisionDraft; lines: ReadonlyMap<number, string> }
-): { shared: SharedDefault[]; sameAs: ReadonlyMap<number, string> } {
-  const groups = new Map<string, RowModel[]>();
-  for (const row of placed) {
-    const key = sharedDefaultKey(defaultWords(row));
-    if (key) groups.set(key, [...(groups.get(key) ?? []), row]);
-  }
-  const shared: SharedDefault[] = [];
-  const sameAs = new Map<number, string>();
-  for (const [key, group] of groups) {
-    if (group.length < 2) continue;
-    const stay = group.filter(({ moved }) => !moved);
-    const shows = stay.length > 0 ? stay : group.slice(0, 1);
-    for (const { index } of group) if (!shows.some((row) => row.index === index)) sameAs.set(index, `the same as for ${questionNames(shows, inView)}`);
-    if (shows.length < 2) continue;
-    const isChosen = (row: RowModel) => {
-      const press = chosenPress(row, draft.rows[row.index]);
-      return press !== undefined && press === approvesDefault(row);
-    };
-    const takes = shows.map(({ index }) => rows.find((row) => row.index === index)).filter((row): row is RowModel => {
-      if (!row || row.moved || !isPending(row, draft) || lines.has(row.index)) return false;
-      const entry = draft.rows[row.index];
-      return !isRowDraftStale(row, entry, draft.reopened.includes(row.index)) && (!holdsWork(entry) || isChosen(row));
-    });
-    const named = takes.length > 0 ? takes : shows;
+/** The defaults that several of these questions share. `placed`: the open ones of one list as they stand there. `inView`: all that are open and to be seen, as they are. */
+export function sharedDefaults(placed: RowModel[], inView: RowModel[], draft: DecisionDraft, lines: ReadonlyMap<number, string>): SharedDefault[] {
+  const isChosen = (row: RowModel) => chosenPress(row, draft.rows[row.index]) === approvesDefault(row);
+  return [...new Set(placed.flatMap(({ sameDefault }) => sameDefault ?? []))].flatMap((key) => {
+    const rows = placed.filter(({ sameDefault }) => sameDefault === key);
+    if (rows.length < 2) return [];
+    const takes = inView.filter((row) => row.sameDefault === key && rows.some(({ index }) => index === row.index) && !lines.has(row.index) &&
+      !isRowDraftStale(row, draft.rows[row.index], draft.reopened.includes(row.index)) && (!holdsWork(draft.rows[row.index]) || isChosen(row)));
+    const named = takes.length > 0 ? takes : rows;
     const chosen = takes.filter(isChosen);
-    const picked = takes.length > 0 && chosen.length === takes.length;
-    // "Both" of one list says nothing clear while questions of the other one are in view too.
-    const isAll = named.length > 1 && named.length === placed.length && inView.every(({ index }) => placed.some((row) => row.index === index));
-    shared.push({
-      key, rows: shows, takes, chosen,
+    const isAll = named.length > 1 && named.length === inView.length;
+    return [{
+      key, rows, takes, isPicked: takes.length > 0 && chosen.length === takes.length, ...(chosen.length > 0 && { chosen: approvesDefault(chosen[0]) }),
       lead: `Default for ${!isAll ? questionNames(named, inView) : named.length === 2 ? 'both' : `all ${named.length}`}:`,
-      words: defaultWords(shows[0]),
-      picked,
-      pickedFor: picked || chosen.length === 0 ? null : questionNames(chosen, inView),
-    });
-  }
-  return { shared, sameAs };
+    }];
+  });
 }
 
 /** A row whose default stands below it, for several questions. It has no words and no button for that. */
@@ -1387,13 +1356,6 @@ function choiceWords(row: RowModel, selection: Omit<DecisionSelection, 'index'>,
   }
 }
 
-/** The default of the agent that a choice approves, if it does. */
-const takenDefault = (row: RowModel, { choice, offered, awaitOperator }: DecisionSelection): string | null =>
-  awaitOperator ? null
-    : choice === 'default' ? rowDefaultAction(row)
-      : choice === 'approve' ? row.defaultAction
-        : (choice === 'offered' && offered === 'default' && row.reading?.default?.does) || null;
-
 /**
  * The message the agent will receive, built the way the server builds it: lane, decisions in
  * item order, the note, then the attached files. Shown as a live preview before sending, so
@@ -1410,15 +1372,13 @@ export function previewReply(
     .sort((a, b) => a.index - b.index)
     .map((selection) => {
       const row = byIndex.get(selection.index);
-      if (!row) return null;
-      const prefix = itemPrefix({ ...row, itemNumber: row.number }, row.index, rows.length > 1);
-      return { prefix, line: choiceWords(row, selection, prefix), takes: takenDefault(row, selection) };
+      return row ? choiceWords(row, selection, itemPrefix({ ...row, itemNumber: row.number }, row.index, rows.length > 1)) : '';
     })
-    .filter((one) => one !== null && one.line !== '') as ReplyLine[];
+    .filter(Boolean);
 
   const sections: string[] = [];
   if (opts.lane) sections.push(`${opts.lane} lane`);
-  if (lines.length > 0) sections.push(defaultsOnce(lines).join('\n'));
+  if (lines.length > 0) sections.push(lines.join('\n'));
   const note = (opts.note ?? '').trim();
   if (note) sections.push(note);
   if (opts.attachments && opts.attachments.length > 0) {

@@ -6,7 +6,6 @@ import { clearAllScopedDrafts } from '@/lib/draft-store';
 import type { NeedsOperatorItem } from '@/lib/types';
 import { DecisionPanel, type DecisionPanelProps } from '../DecisionPanel';
 import { DecisionRow } from '../DecisionRow';
-import { DefaultLine } from '../DefaultLine';
 import type { RowModel } from '../logic';
 import { useDecisionDraft } from '../useDecisionDraft';
 import type { WaitingRows } from '../useWaitingRows';
@@ -21,7 +20,7 @@ vi.mock('../useWaitingRows', () => ({
 }));
 
 const AT = '2026-12-24T10:00:05.000Z';
-const item = (ask: string): NeedsOperatorItem => ({ ask, defaultAction: `Use the first one for “${ask}”`, hasDefault: true, reversible: true, deadlinePkt: null });
+const item = (ask: string): NeedsOperatorItem => ({ ask, defaultAction: 'Use the first one', hasDefault: true, reversible: true, deadlinePkt: null });
 const open = (ask: string): NeedsOperatorItem => ({ ...item(ask), defaultAction: '', hasDefault: false });
 const settled = (whose?: 'agent') => ({ choice: 'override', text: 'the second one', answeredAt: AT, by: 'words', ...(whose && { whose }) });
 
@@ -47,7 +46,6 @@ async function questions(items: NeedsOperatorItem[], props: Partial<DecisionPane
     row, look,
     settle: (answers: Record<number, object>) => { card = after(answers); return look(); },
     allButton: () => byAttr(panel.view(), 'onAction') as unknown as { onAction: () => Promise<void>; disabled: boolean; errorLabel: string },
-    shared: () => findAll(panel.view(), (el) => el.type === DefaultLine)[0]?.props as unknown as ComponentProps<typeof DefaultLine> | undefined,
     /** What the button for all defaults does, or null where there is none. */
     all: () => (hasAttr(panel.view(), 'data-approve-defaults') ? 'sends' : hasAttr(panel.view(), 'data-safe-defaults') ? 'chooses' : null),
   };
@@ -150,33 +148,6 @@ describe('while somebody is at the questions', () => {
     props.hasNote = true;
     await look();
     expect(allButton().disabled).toBe(false);
-  });
-});
-
-describe('while somebody is at a default that questions share', () => {
-  const same = (ask: string): NeedsOperatorItem => ({ ...item(ask), defaultAction: 'Use the first one' });
-
-  it('stays in its place with its button, and takes no press that would send something else, also when words settled all but one of them', async () => {
-    const onSendSelections = vi.fn();
-    const two = await questions([same('Which colour?'), same('Which finish?')], { onSendSelections });
-    expect(two.shared()).toMatchObject({ atOnce: true, disabled: false });
-    hand.isThere = true;
-    await two.settle({ 0: settled() });
-    expect(two.shared()).toMatchObject({ atOnce: true, disabled: true, shared: { takes: [{ index: 1 }] } });
-    expect(two.row(1).defaultIs).toBe('below');
-    hand.isThere = false;
-    await two.look();
-    expect([two.shared(), two.row(1).defaultIs, two.row(1).atOnce]).toEqual([undefined, undefined, true]);
-  });
-
-  it('brings no other button for all defaults in its place', async () => {
-    const three = await questions([same('Which colour?'), same('Which finish?'), open('How many seats?')]);
-    hand.isThere = true;
-    await three.settle({ 2: settled() });
-    expect([three.all(), three.shared()?.atOnce]).toEqual([null, false]);
-    hand.isThere = false;
-    await three.look();
-    expect([three.all(), three.shared()?.atOnce]).toEqual([null, true]);
   });
 });
 

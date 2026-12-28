@@ -73,8 +73,8 @@ export interface DecisionRowProps {
   stands?: string | null;
   /** What the reply box holds for this question, in a line with its number. It is the answer then, and no button is. */
   line?: string;
-  /** Its default stands elsewhere: once below several questions, or with the question that these words name. */
-  defaultIs?: 'below' | { sameAs: string };
+  /** Its default stands once below several questions, and not here. */
+  isDefaultBelow?: boolean;
   /** The plan still reads what the message asks. The place of the buttons waits for it. */
   reads?: boolean;
   /** What else goes out with an answer, as in "your note, 2 files". */
@@ -127,7 +127,7 @@ const STALE: Partial<Record<NonNullable<RowStaleReason>, string>> = {
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
   {
     row, draft, pending, waiting = false, settled = false, openAgain = false, moves = false, staleReason = null, multi, roomy = false, active, disabled, busy = false, atOnce = false,
-    going = null, stands = null, line, defaultIs, reads = false, rides = '', second, asksUntil = null, onAsksUntil,
+    going = null, stands = null, line, isDefaultBelow = false, reads = false, rides = '', second, asksUntil = null, onAsksUntil,
     onAnswer, onTakeBack, onText, onChanged, onReopen, onKeepAnswer, onReviewLatest, onUndoMove, movingBack = false, onActivate, onOpenComms, registerInput,
   },
   ref
@@ -231,7 +231,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const theirs = due && agentsTime(row);
   /** When the person said something to it that leaves it open, unless they gave it a day, which stands there then. What they asked for because it was not there counts too. */
   const wrote = row.answered === null && !row.moved && (row.heldAt ?? (reading?.missing ? row.revision : null));
-  const proposal = defaultIs && defaultIs !== 'below' ? { lead: 'Default:', text: defaultIs.sameAs } : proposalLine(row);
+  const proposal = proposalLine(row);
   const chosen = chosenPress(row, draft);
   const mayWait = choicesFor(row).includes('hold');
   /** No press answers it now. */
@@ -398,7 +398,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               {asksForMissing && !reads && button(asksForMissing, asksForMissing.label)}
             </MissingBox>
           )}
-          {(editing || defaultIs !== 'below') && <p data-decision-default data-proposal={row.proposal} className={cn(reading || row.context ? 'mt-2' : 'mt-1', 'text-[var(--ink-secondary)]', small)}>
+          {(editing || !isDefaultBelow) && <p data-decision-default data-proposal={row.proposal} className={cn(reading || row.context ? 'mt-2' : 'mt-1', 'text-[var(--ink-secondary)]', small)}>
             {editing ? (
               `Sent it? The agent then reads this text${draft.changed === undefined ? '' : ', with your change'}.`
             ) : (

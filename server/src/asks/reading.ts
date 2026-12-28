@@ -4,7 +4,7 @@ import {
   type Priority,
 } from '@dusk/shared/types';
 import { ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
-import { defaultKey, hashDecisionItem, itemPrefix, sentWords } from '@dusk/shared/decisions';
+import { hashDecisionItem, itemPrefix, sentWords, sha256Hex } from '@dusk/shared/decisions';
 import { ASKS_LEAVE } from '../answers/numbered.js';
 import { asksForPassword } from '../answers/question.js';
 import { extractDeadlineLabel } from '../collectors/deadlines.js';
@@ -15,7 +15,7 @@ import { FIGURE, figureNames, sharesWord } from './agents-words.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
-import { asWritten, citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
+import { citedParts, hidesSomething, holdsMost, isMasked, isWhole, loose, plainWords, short, touches, type Span } from './words.js';
 
 /**
  * Turns what a plan pointed at into the items of a card. Every word that a button says or sends is cut out of the thread
@@ -102,11 +102,9 @@ export function readParts(answer: PlanAnswer, question: AskQuestion, parts: read
 /** An item that belongs on a card. */
 type WaitingItem = PlanAnswer['items'][number] & { kind: AskItemKind };
 /** Where somebody says something themselves, and their words without what leads up to them. */
-interface Place extends Span { message: SentMessage; words: string; number: number | null; /** The same words with each letter of a name, such as "logs/*.log". */ written: string }
+interface Place extends Span { message: SentMessage; words: string; number: number | null }
 /** An item on its way to the card, with the rules' asks that it means. */
 interface Read { item: WaitingItem; place: Place }
-/** For which items the default of a rule is, whether it is for the asks that the plan says nothing about, and whether an item has all of it. */
-interface GivenDefault { isFor: (one: Read) => boolean; isForLeft: boolean; isWholeIn: (item: NeedsOperatorItem) => boolean }
 
 class Reader {
   private readonly asked: SentMessage;
@@ -155,13 +153,8 @@ class Reader {
       const needed = item.needed ? null : dayOf(place);
       if (needed) Object.assign(item, { needed, ...deadlineOf(needed) });
     }
-    const pairs = pointed.map((one) => ({ one, item: made.get(one)! }));
-    const given = this.defaultsOf(pairs, holders, left);
-    this.keepOfRules(pairs, holders, given);
-    const kept = new Map(left.map((rule) => {
-      const isElsewhere = rule.hasDefault && !given[this.rules.indexOf(rule)].isForLeft;
-      return [rule, this.byRules(isElsewhere ? withoutItsDefault(rule) : rule, several, dayOf({ words: plainWords(rule.ask), message: this.asked }), isElsewhere)];
-    }));
+    const elsewhere = this.keepOfRules(pointed.map((one) => ({ one, item: made.get(one)! })), holders);
+    const kept = new Map(left.map((rule) => [rule, this.byRules(rule, several, dayOf({ words: plainWords(rule.ask), message: this.asked }), elsewhere.has(rule))]));
     const sorted = [
       ...pointed.map((one) => ({ item: made.get(one)!, at: this.order(one.place), message: one.place.message })),
       ...left.map((rule) => ({ item: kept.get(rule)!, at: this.order({ message: this.asked, start: this.asked.sent.find(rule.ask)[0]?.start ?? Infinity }), message: this.asked })),
@@ -227,13 +220,14 @@ class Reader {
     const [without] = item.default;
     // Below a mail nobody can say whose word it is, and it has to be seen.
     const sure = without ? this.own(without.lines) : [];
-    const does = (sure.length || !without ? sure : this.own(without.lines, true)).map(({ written }) => written).join(' ... ');
+    const from = sure.length || !without ? sure : this.own(without.lines, true);
+    const does = from.map(({ words }) => words).join(' ... ');
     const answers = item.kind === 'do' ? [this.whenDone(item.answers, place, message)] : this.answers(item.answers, place.message, isAlone);
     // What was said before the ask is about something else, or the ask itself says it again.
     const needed = item.needed[0] && this.needed(item.needed[0], ({ by }, at) => (by === 'agent' ? at >= this.question.asked : at > this.question.asked));
     const reading: AskItem = {
       kind: item.kind, number: place.number, oneOfSeveral: several, about, quote: short(place.words, MOST.quote), open: item.words || !answers.length,
-      answers, default: does && !saysNoDefault(does) ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure'])) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
+      answers, default: does && !saysNoDefault(does) ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure']), from.map(({ message, start, end }) => message.text.slice(start, end))) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
     };
     const whole = { ask, ...(about && { context: about }), ...withDefault(reading), deadlinePkt: null, deadlineAt: null, ...(needed && { ...deadlineOf(needed), needed }), reading };
     // The rules know words that go outside or cannot be taken back. Where they find one, a press asks once more whatever the plan says.
@@ -323,9 +317,8 @@ class Reader {
       const text = message.text.slice(start, end);
       const lead = LEAD.exec(text)?.[0].length ?? 0;
       const words = short(quoted(message, text.slice(lead)), 1_000);
-      const written = short(asWritten(text.slice(lead)), 1_000);
       const line = message.text.slice(message.text.lastIndexOf('\n', start - 1) + 1, start + lead).replace(/\s+/g, ' ');
-      return words ? [{ message, start, end, words, written, number: Number(NUMBERED.exec(line)?.[1]) || null }] : [];
+      return words ? [{ message, start, end, words, number: Number(NUMBERED.exec(line)?.[1]) || null }] : [];
     });
   }
 
@@ -389,32 +382,17 @@ class Reader {
   }
 
   /**
-   * Which items the default of each rule is for. The rules give one that stands below several asks to each of them. The plan says for which
-   * it is. When it names it for none, it is for those that have no default of their own, and for all when each has one, or it would be lost.
-   * `left`: the asks that the plan says nothing about.
+   * What the rules know for sure of an ask is not lost with the reading: what the agent does by itself, and by when it acts. Any other day
+   * is the plan's. They give one default to several asks, and once the plan named all of it on some of these it is for no other. Gives the
+   * rules whose default stands elsewhere.
    */
-  private defaultsOf(read: readonly { one: Read; item: NeedsOperatorItem }[], holders: readonly Read[][], left: readonly NeedsOperatorItem[]): GivenDefault[] {
-    return this.rules.map((rule, index) => {
-      if (!rule.hasDefault) return { isFor: () => false, isForLeft: false, isWholeIn: () => true };
-      const words = plainWords(rule.defaultAction);
-      const sharing = this.isForEach(rule) ? [index]
-        : [...this.rules.keys()].filter((other) => this.rules[other].hasDefault && defaultKey(this.rules[other].defaultAction) === defaultKey(rule.defaultAction));
-      const items = read.filter(({ one }) => sharing.some((other) => holders[other].includes(one)));
-      const [named, without] = [
-        items.filter(({ item }) => item.reading!.default && sharesPiece(item.reading!.default.does, words)), items.filter(({ item }) => !item.reading!.default),
-      ].map((some) => some.map(({ one }) => one));
-      const isDivided = divides(items.map(({ item }) => item.reading!.default?.does ?? ''), words);
-      const isLost = !without.length && !sharing.some((other) => left.includes(this.rules[other]));
-      return {
-        isFor: (one) => (named.length ? named.includes(one) : isLost || without.includes(one)), isForLeft: !named.length,
-        // Who approves a piece of it has to see the rest too, unless the plan gave each piece to an item of its own.
-        isWholeIn: ({ reading }) => isDivided || loose(reading!.default?.does ?? '').text.includes(loose(words).text),
-      };
-    });
-  }
-
-  /** What the rules know for sure of an ask is not lost with the reading: what the agent does by itself, and by when it acts. Any other day is the plan's. */
-  private keepOfRules(read: { one: Read; item: NeedsOperatorItem }[], holders: readonly Read[][], given: readonly GivenDefault[]) {
+  private keepOfRules(read: { one: Read; item: NeedsOperatorItem }[], holders: readonly Read[][]): ReadonlySet<NeedsOperatorItem> {
+    const holdAll = (rule: NeedsOperatorItem, some: readonly Read[]) =>
+      holdsAll(read.flatMap(({ one, item }) => (some.includes(one) ? [item.reading!.default?.does ?? ''] : [])), plainWords(rule.defaultAction));
+    const isOwn = this.rules.map((rule, index) => !rule.hasDefault || holdAll(rule, holders[index]));
+    // Where the agent wrote it more than once, each of its asks can have one.
+    const elsewhere = new Set(this.rules.filter((rule, index) => !isOwn[index] && this.asked.sent.find(rule.defaultAction).length < 2 &&
+      holdAll(rule, holders.filter((_, other) => this.rules[other].hasDefault && this.rules[other].defaultAction === rule.defaultAction).flat())));
     /** One ask of the rules can be two items, and only one of them is due then: the one that names the time, or for which the plan read one. */
     const due = this.rules.map(({ deadlineAt, deadlinePkt }, index) => {
       if (!deadlineAt) return [];
@@ -424,45 +402,41 @@ class Reader {
     });
     for (const { one, item } of read) {
       const mine = this.rules.flatMap((rule, index) => (holders[index].includes(one) ? [{ rule, index }] : []));
-      const acting = mine.filter(({ index }) => given[index].isFor(one));
       const reading = item.reading!;
       const isMissed = reading.default === null;
       const acts = !isMissed && !reading.default!.waits;
       // The agent acts by itself when nobody answers, or wants it by a day that the rules see too, so it is no offer that can wait.
-      if (reading.kind === 'offer' && (acting.length || mine.some(({ rule }) => rule.deadlineAt && item.needed))) Object.assign(reading, { kind: 'ask', priority: 'normal' });
+      if (reading.kind === 'offer' && mine.some(({ rule }) => (rule.hasDefault && !elsewhere.has(rule)) || (rule.deadlineAt && item.needed))) Object.assign(reading, { kind: 'ask', priority: 'normal' });
+      const acting = mine.filter(({ rule }) => rule.hasDefault);
       // What the agent does at a time is more than waiting, whatever the plan says.
-      const isTimed = Boolean(reading.default?.waits) && acting.some(({ rule }) => extractDeadlineLabel(rule.defaultAction));
-      const isBack = isTimed || acting.some(({ index }) => !given[index].isWholeIn(item));
+      const isTimed = Boolean(reading.default?.waits) && acting.some(({ rule }) => !elsewhere.has(rule) && extractDeadlineLabel(rule.defaultAction));
+      const isBack = isTimed || acting.some(({ rule, index }) => !isOwn[index] && !elsewhere.has(rule));
       if (isBack) {
-        const each = acting.map(({ rule }) => defaultOfRule(rule)).filter((one): one is OfferedDefault => one !== null);
+        const back = acting.filter(({ rule }) => !elsewhere.has(rule));
+        const each = back.map(({ rule }) => defaultOfRule(rule)).filter((one): one is OfferedDefault => one !== null);
         if (each.length) {
-          Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect))) })));
+          Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect)), back.map(({ rule }) => rule.defaultAction)) })));
         }
       }
       // The rules find a time in any words, such as the hour of another step, or the day until which the agent does nothing. It counts
       // where the plan says too that the agent acts by itself, or where the default names nothing but a time. Where the plan has no day, a
       // default that it missed keeps its time, since nothing else would tell the person before the agent acts. One that it takes for
       // waiting does so only when it names the hour.
-      const [first] = mine.filter(({ rule, index }) => (due[index].includes(one) && ((acts && (given[index].isFor(one) || !isTimeOfDefault(rule))) || (given[index].isFor(one) && isOnlyTime(rule)))) ||
-        (isBack && !item.needed && rule.deadlineAt && given[index].isFor(one) && (isMissed || HAS_CLOCK.test(rule.defaultAction)))).map(({ rule }) => rule)
+      const isOfAnother = (rule: NeedsOperatorItem) => elsewhere.has(rule) && isTimeOfDefault(rule) && !extractDeadlineLabel(reading.default?.does ?? '');
+      const [first] = mine.filter(({ rule, index }) => !isOfAnother(rule) && ((due[index].includes(one) && (acts || isOnlyTime(rule))) ||
+        ((isBack || elsewhere.has(rule)) && !item.needed && rule.deadlineAt && rule.hasDefault && (isMissed || HAS_CLOCK.test(rule.defaultAction))))).map(({ rule }) => rule)
         .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
       if (first) Object.assign(item, untilOfRule(first, item.needed ?? null));
     }
+    return elsewhere;
   }
 
-  /** Whether the message has this default more than once, so that the agent wrote it for each of its asks. */
-  private isForEach({ defaultAction }: NeedsOperatorItem): boolean {
-    const { text, sent } = this.asked;
-    // What stands above all asks is what the agent told before them, not the default of one.
-    const asks = Math.min(...this.rules.flatMap(({ ask }) => sent.find(ask).at(-1)?.start ?? []));
-    return sent.find(defaultAction).filter(({ start }) => (asks === Infinity || start > asks) && BEGINS_DEFAULT.test(text.slice(text.lastIndexOf('\n', start - 1) + 1, start))).length > 1;
-  }
-
-  /** An ask that the plan says nothing about, in the words of the rules. `isNews`: the card shows more of it now, so an answer names it by its number. */
-  private byRules(rule: NeedsOperatorItem, several: boolean, needed: Needed | null, isNews = false): NeedsOperatorItem {
+  /** An ask that the plan says nothing about, in the words of the rules. `isElsewhere`: its default is for others, so it has none, and a number of its own beside them. */
+  private byRules(given: NeedsOperatorItem, several: boolean, needed: Needed | null, isElsewhere: boolean): NeedsOperatorItem {
+    const rule = isElsewhere ? { ...given, defaultAction: '', hasDefault: false, reversible: false, ...(isTimeOfDefault(given) && { deadlinePkt: null, deadlineAt: null }) } : given;
     const ask = plainWords(rule.ask);
     const reading: AskItem = {
-      kind: 'ask', number: (isNews && rule.itemNumber) || null, oneOfSeveral: several, about: rule.context ?? '', quote: short(ask, MOST.quote), open: true, answers: [],
+      kind: 'ask', number: (isElsewhere && rule.itemNumber) || null, oneOfSeveral: several, about: rule.context ?? '', quote: short(ask, MOST.quote), open: true, answers: [],
       default: defaultOfRule(rule), brings: [], missing: null, priority: 'normal',
     };
     return {
@@ -567,43 +541,36 @@ const eachOnce = (answers: OfferedAnswer[]): OfferedAnswer[] =>
 const EFFECTS_BY_WEIGHT: readonly AnswerEffect[] = ['none', 'here', 'unsure', 'outside', 'final'];
 const heaviest = (effects: readonly AnswerEffect[]): AnswerEffect => EFFECTS_BY_WEIGHT.findLast((one) => effects.includes(one)) ?? 'none';
 
-/** What the agent does by itself, in its own words. With the effect `none` it only waits. */
-function byItself(does: string, effect: AnswerEffect): OfferedDefault {
+/** What the agent does by itself, in its own words. With the effect `none` it only waits. `source`: the same as it wrote it. */
+function byItself(does: string, effect: AnswerEffect, source: readonly string[]): OfferedDefault {
   const words = short(does, MOST.does);
   const waits = effect === 'none';
   return {
     does: words, waits, effect, confirm: asksTwice(effect),
     says: waits ? `Your default is fine: ${ended(words)} Leave it so and ask again only when something changes.` : `Go with your default: ${words}`,
+    // Nobody can say what was hidden there.
+    ...(!source.some(isMasked) && { source: sha256Hex(JSON.stringify(source)).slice(0, 16) }),
   };
 }
 
 /** What the rules read of it, as an item that was read has it. */
-export function defaultOfRule(rule: Pick<NeedsOperatorItem, 'ask' | 'defaultAction' | 'defaultNote' | 'hasDefault' | 'reversible'>): OfferedDefault | null {
+export function defaultOfRule(rule: NeedsOperatorItem): OfferedDefault | null {
   const step = rule.hasDefault ? proposedDefaultAction(rule.defaultAction) : '';
   const own = step ? null : ownDefault(rule);
-  const does = asWritten(step || own?.text || '');
-  return does ? byItself(does, step ? (rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : own?.rests ? 'none' : 'unsure') : null;
+  const does = plainWords(step || own?.text || '');
+  return does ? byItself(does, step ? (rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : own?.rests ? 'none' : 'unsure', [rule.defaultAction || rule.defaultNote || '']) : null;
 }
-
-/** An ask of the rules whose default is for others, without that and without the time that it names. */
-const withoutItsDefault = (rule: NeedsOperatorItem): NeedsOperatorItem =>
-  ({ ...rule, defaultAction: '', hasDefault: false, reversible: false, ...(isTimeOfDefault(rule) && { deadlinePkt: null, deadlineAt: null }) });
 
 /** Whether the time that the rules found for an ask stands in its default alone. */
 const isTimeOfDefault = ({ ask, context, defaultAction, hasDefault }: NeedsOperatorItem): boolean =>
   Boolean(hasDefault && extractDeadlineLabel(defaultAction) && !extractDeadlineLabel([ask, context].join('\n')));
 
-/** Whether what a plan names, in one or more pieces of a message, is a piece of these words or holds them. */
-function sharesPiece(does: string, words: string): boolean {
+/** Whether these texts, each of one or more pieces of a message, hold all of these words together. */
+function holdsAll(texts: readonly string[], words: string): boolean {
+  const read = texts.map((text) => loose(text).text);
   const wanted = loose(words).text;
-  return loose(does).text.split(' ... ').some((piece) => piece !== '' && (wanted.includes(piece) || piece.includes(wanted)));
-}
-
-/** Whether these texts, each of one or more pieces of a message, are these words divided among them: all of them, and none twice. */
-function divides(texts: readonly string[], words: string): boolean {
-  const pieces = texts.flatMap((text) => loose(text).text.split(' ... ')).filter(Boolean);
-  const left = pieces.reduce<string | null>((rest, piece) => (rest?.includes(piece) ? rest.replace(piece, ' ... ') : null), loose(words).text);
-  return left !== null && !/[\p{L}\p{N}]/u.test(left);
+  const left = read.flatMap((text) => text.split(' ... ')).filter(Boolean).reduce((rest, piece) => rest.replace(piece, ' '), wanted);
+  return read.some((text) => text.includes(wanted)) || !/[\p{L}\p{N}]/u.test(left);
 }
 
 /** Whether a default names nothing but a time: "Monday at 18:00". */
@@ -647,8 +614,6 @@ const PATH = /(?<![\p{L}\p{N}./~-])(?:~|\.{1,2})?\/[\p{L}\p{N}._/-]+|(?<![\p{L}\
 /** The number of an ask, at the start of its line or behind the sentence before it: "2. Rename the file?", "Question 2: ...". */
 const NUMBERED = /(?:^|[.?!:;,]\s+|\(\s*|#|\b(?:question|item|point|decision|ask|no\.?)\s+)[\s>*_-]*\(?(\d{1,2})[.):]\s*[\s*_"'\u201c\u2018`(]*$/i;
 const ended = (words: string) => (/[.!?]$/.test(words) ? words : `${words}.`);
-/** What stands in its line before the words of a default: nothing, a mark, "Default:" or a number. */
-const BEGINS_DEFAULT = /(?:^|[:>]|\d[.):])[\s>*_#-]*$/;
 /** The line that names how a message ends. It says nothing by itself. */
 const ONLY_STATE = /^[\s>*_#-]*(?:NEEDS YOU|DONE|RUNNING|FAILED)[\s*_:.]*$/;
 /** What stands before the words of an ask and is none of them: a mark, a number, or the name of a line that ends a message. */

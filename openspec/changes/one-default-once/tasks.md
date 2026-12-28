@@ -1,25 +1,18 @@
-## 1. What a question is given
+## 1. Which questions have the default
 
-- [x] 1.1 A default that the plan named for some questions is put back on none of the others
-- [x] 1.2 One that it named for no question, or only in part, stands on the card whole
-- [x] 1.3 A question whose default went keeps its answer, also when only the plan found it
-- [x] 1.4 A question that the plan left out shows no default, one with another default has that one with its own time, and the newest reading counts
+- [x] 1.1 One that the plan named whole for some questions is put back on none of the others, and else on all, as before
+- [x] 1.2 A question whose default goes loses a time only where the default alone has it, and keeps its answer
 
 ## 2. The card
 
-- [x] 2.1 A default that open questions share stands once, below the last of them, with the questions it is for
-- [x] 2.2 One press takes it for those without an answer and without typed words, and asks once more where it did
-- [x] 2.3 "Approve all defaults" goes where the line does the same
+- [x] 2.1 A default that open questions share letter by letter stands once, below the last of them, with the questions it is for
+- [x] 2.2 One press on it sends what a press on each of these questions sends, and it asks once more where they do
+- [x] 2.3 A question with typed words is left out of that press and of "Approve all defaults"
 - [x] 2.4 "From tomorrow"
-- [x] 2.5 Two defaults are the same only letter by letter
 
-## 3. The reply
+## 3. Checks
 
-- [x] 3.1 The words of a default go out once, and each further question has a line that another Dusk reads
-- [x] 3.2 Every such line is an answer to the reader of `main`, also for a long default and for two questions of one number
-
-## 4. Checks
-
-- [x] 4.1 Tests for each rule that fail without it
-- [x] 4.2 A store from before: answered cards stay closed, half answered ones keep their answers, no alert rings
-- [x] 4.3 Pictures at 1440x900, 1100x760 and 390x844, light and dark, and the keyboard alone
+- [x] 3.1 Tests for each rule that fail without it
+- [x] 3.2 The answers of 200 made-up cards are the same as on `main`, letter for letter
+- [x] 3.3 A store from before: answered cards stay closed, half answered ones keep their answers, no alert rings
+- [x] 3.4 Pictures at 1440x900, 1100x760 and 390x844, light and dark, and the keyboard alone

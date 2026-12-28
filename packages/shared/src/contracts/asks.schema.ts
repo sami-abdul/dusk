@@ -12,7 +12,7 @@ const press = z.object({ says: z.string(), effect: z.enum(ANSWER_EFFECTS), confi
 export const offeredAnswerSchema = press.extend({
   label: z.string(), sent: z.literal(true).optional(), asDefault: z.literal(true).optional(),
 }) satisfies z.ZodType<OfferedAnswer>;
-export const offeredDefaultSchema = press.extend({ does: z.string(), waits: z.boolean() }) satisfies z.ZodType<OfferedDefault>;
+export const offeredDefaultSchema = press.extend({ does: z.string(), waits: z.boolean(), source: z.string().optional() }) satisfies z.ZodType<OfferedDefault>;
 export const broughtSchema = z.object({
   what,
   to: z.string().nullable(),

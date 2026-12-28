@@ -67,16 +67,14 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   const marks = useRef(0);
   const hand = useRef<Hand | null>(null);
   const heights = useRef(new Map<number, number>());
-  /** The box of a default that this row shares with others. It goes when they fold. */
-  const sharedBy = (index: number) => panel.current?.querySelector(`[data-shared-default][data-for~="${index}"]`) ?? null;
   const rowOf = (index: number) => panel.current?.querySelector<HTMLElement>(`[data-decision-row][data-index="${index}"]`) ?? null;
 
   const isHeld = () => hand.current !== null && (hand.current.here() || isTyping(panel.current) || hasOpenMenu(panel.current));
   const fold = () => {
     const held = isHeld();
-    // One that opens again can join the questions of such a default, which then moves below it and loses the keyboard.
+    // A default that rows share goes with the last two of them, and its button would lose the keyboard.
     const atShared = isPicked(panel.current?.querySelector('[data-shared-default]:focus-within') ?? null);
-    const isFree = (row: RowModel) => !held && !isPicked(rowOf(row.index)) && !isPicked(sharedBy(row.index)) && !(atShared && opened.includes(row));
+    const isFree = ({ index }: RowModel) => !held && !atShared && !isPicked(rowOf(index));
     const due = rows.filter((row) => {
       const before = days.get(row.index);
       const rowUndo = undone.current.get(row.index);
