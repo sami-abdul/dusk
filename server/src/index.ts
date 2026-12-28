@@ -24,6 +24,7 @@ import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { taskPlaces } from './look/tasks/index.js';
 import { threadAt } from './contexts/grouping.js';
 import { agreedPlaces, type PlacesFor } from './look/places.js';
+import { chatPlaces, whoseIs } from './look/chats/index.js';
 import { linkedThread } from './look/linked-thread.js';
 import { localThread } from './look/local-thread.js';
 import type { LookDeps } from './look/looker.js';
@@ -934,8 +935,11 @@ export async function createApp(opts?: {
     },
   });
   sync.answers = answers;
+  const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   // Where a look for what a request leaves out can search beside the thread. Each connected tool adds one line here.
-  const connectedPlaces: PlacesFor[] = [];
+  const connectedPlaces: PlacesFor[] = [
+    ...chatPlaces({ whatsapp, vault: hostAdapters.vault, reading: (id) => sync.linkedAccounts?.reading(id) ?? null }, whoseIs(config, contexts)),
+  ];
   const connected = agreedPlaces(connectedPlaces, () => automation.mayLook);
   const asks = new AskReader({
     store,
@@ -981,7 +985,6 @@ export async function createApp(opts?: {
   });
   sync.asks = asks;
   sync.subscribe(() => asks.noticed());
-  const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
   // new install waits until the operator finishes setup.
@@ -2786,6 +2789,8 @@ export async function createApp(opts?: {
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
   /** Asks in Needs You for the plan that tidying waits for. Whoever turned it off, or runs it by hand alone, is asked by their press. */
   const askForPlan = () => {
+    // The first pairing can end after the server did, and what is stored cannot be read then.
+    if (automation.isStopping) return;
     const { enabled, intervalMinutes, provider } = automation.settings;
     if (enabled && intervalMinutes > 0 && !provider) void automation.choosePlan().then(() => sync.announce()).catch(() => {});
   };

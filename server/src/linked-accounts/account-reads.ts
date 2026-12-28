@@ -8,7 +8,7 @@ import {
   type LinkedTrackerAccess, type TrackerReadResult,
 } from '../collectors/trackers.js';
 import { CLOSED_WHY, SignInsClosedError } from '../connectors/closed.js';
-import { MAX_WAIT_MS } from '../connectors/sign-in/http.js';
+import { pauseLeftMs } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS } from '../connectors/sign-in/words.js';
 import { joinNotedMails, type NotedMail } from '../comms/noted-mails.js';
 import type { Store } from '../db.js';
@@ -74,11 +74,8 @@ function tick(prior: Clock | undefined, account: string | null, nowMs: number, r
 const lasts = (clock: Clock, nowMs: number, ms = PERSISTENT_MS) => nowMs - clock.since >= ms;
 /** An account as a clock knows it. */
 const clockAccount = (generation: number | undefined) => (generation === undefined ? null : String(generation));
-/** Whether a time to wait for is still to come. One that is further off than any wait comes from a clock that was set back. */
-function isAhead(until: number): boolean {
-  const left = until - Date.now();
-  return left > 0 && left <= MAX_WAIT_MS;
-}
+/** Whether a time to wait for is still to come. */
+const isAhead = (until: number) => pauseLeftMs(until, Date.now()) > 0;
 
 /** What the person changed at one tracker item, as the tracker accepted it. */
 interface ItemChange {

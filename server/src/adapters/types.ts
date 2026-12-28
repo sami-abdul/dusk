@@ -1,5 +1,5 @@
 import type { HostCapabilityName } from '@dusk/shared/types';
-import type { VaultCommsResult } from '../collectors/comms.js';
+import type { NoteTalk, VaultCommsResult } from '../collectors/comms.js';
 
 /**
  * Optional integrations with tools that only some hosts have.
@@ -89,6 +89,8 @@ export interface VaultAdapter extends HostAdapter {
   newestChatLogMs(): number | null;
   /** Conversations from the vault. Empty, with `scannedOk: false`, when there is no vault. */
   collectComms(): VaultCommsResult;
+  /** The conversations in the notes, of any age, one for each file. */
+  talks(signal: AbortSignal): Promise<NoteTalk[]>;
 }
 
 // ---- Lanes ----

@@ -66,6 +66,34 @@ export default async function run(report, { repo, out, home, temp }) {
     return words;
   };
 
+  /** Looks for words as a look for what a request leaves out does, in the chat with these words in its name only. */
+  const look = (words, chat) => {
+    const script = `
+      import { createWhatsAppMacAdapter } from './dist/adapters/whatsapp-mac.js';
+      import { whatsappPlaces } from './dist/look/chats/whatsapp.js';
+      import { whoseIs } from './dist/look/chats/whose.js';
+      const adapter = createWhatsAppMacAdapter();
+      const mayRead = ({ name }) => name === ${JSON.stringify(chat)};
+      const intake = { isChosen: () => true, find: (words, _, ...rest) => adapter.findMessages(words, mayRead, ...rest), around: (keys, _, ...rest) => adapter.messagesAround(keys, mayRead, ...rest) };
+      // Without clients every chat is nobody's.
+      const whose = whoseIs({ workspaces: [] }, { groupOf: () => () => null, hiddenGroups: () => new Set(), getState: () => ({}) });
+      const [place] = whatsappPlaces(intake, whose)({ groupId: null, workspace: null });
+      const { signal } = new AbortController();
+      try {
+        const { hits } = await place.search(${JSON.stringify(words)}, signal);
+        const opened = hits.length ? await place.open(hits[0].key, signal) : [];
+        console.log(JSON.stringify({ hits, opened }));
+      } catch (error) {
+        console.log(JSON.stringify({ why: error.why ?? String(error) }));
+      }`;
+    const { stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: path.join(folder, 'server'), encoding: 'utf8', timeout: 60_000 });
+    try {
+      return JSON.parse(stdout.trim().split('\n').at(-1));
+    } catch {
+      throw new Error(`The look said nothing that can be read.\n${stdout}\n${stderr}`);
+    }
+  };
+
   await report.point(`${APP} runs as a login service`, async () => {
     await installNodeFromItsSite(temp);
     await takeAway(home);
@@ -141,6 +169,12 @@ export default async function run(report, { repo, out, home, temp }) {
     return story;
   }, { needs: [runs, written] });
 
+  await report.point('A look says that it may not read the file', () => {
+    const { why } = look(OPEN.question, OPEN.chat);
+    check(why === 'The chats of WhatsApp could not be read.', `It said: ${why}`);
+    return why;
+  }, { needs: refused });
+
   await report.point('The steps for the permission', async () => {
     // A Chrome without a window asks nobody whether it may open System Settings, and takes no click after that.
     await page.evaluate(() => addEventListener('click', (event) => event.target.closest?.('a[href^="x-apple"]') && event.preventDefault(), true));
@@ -180,6 +214,16 @@ export default async function run(report, { repo, out, home, temp }) {
     check(now.value?.state === 'ready' && same, story);
     return story;
   }, { needs: refused });
+
+  await report.point('A look finds words in a chosen chat, and in no other', () => {
+    const found = look('posters car', ANSWERED.chat);
+    const other = look('posters car', OPEN.chat);
+    const story = `${JSON.stringify(found, null, 2)}\nin the other chat: ${JSON.stringify(other)}`;
+    check(found.hits?.length === 2 && found.opened.map(({ text }) => text).join(' / ') === `${ANSWERED.question} / ${ANSWERED.answer}`, story);
+    check(found.opened[1].who === ANSWERED.by && found.opened.every(({ by }) => by === 'other') && other.hits?.length === 0, story);
+    check(!UNREADABLE.some((text) => JSON.stringify(found).includes(text)), `A name is not right.\n${story}`);
+    return story;
+  }, { needs: allowed });
 
   await report.point('The chats reach Comms', async () => {
     const listed = await api('/api/whatsapp/chats');
