@@ -12,7 +12,9 @@ import {
   formatWhenChip,
   goesOnByItself,
   isOfferCard,
+  remainingItemsOf,
   whenCardNeeded,
+  type CardRow,
   type ScheduleCard,
   type WhenBucketKind,
   type WhenChip,
@@ -26,7 +28,7 @@ export interface OpenCardSection {
   id: string;
   kind: WhenBucketKind;
   label: string;
-  cards: InboxCard[];
+  cards: CardRow[];
 }
 
 /** Extracts the answered decision index map whether stored under `{ askMessageId, items }` or flat. */
@@ -46,21 +48,12 @@ export function getAnsweredDecisionMap(
 }
 
 /** Returns only the decision items that have not yet been answered on the current ask. */
-export function getRemainingDecisionItems(
-  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
-): InboxCard['items'] {
-  const items = Array.isArray(card.items) ? card.items : [];
-  if (items.length === 0) return [];
-  const answered = getAnsweredDecisionMap(card);
-  const hasAnswered = Object.keys(answered).length > 0;
-  return items.filter(
-    (item, idx) =>
-      Boolean(item && typeof item === 'object') && (!hasAnswered || !(String(idx) in answered))
-  );
-}
+export const getRemainingDecisionItems = (card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'> & Pick<CardRow, 'part'>): InboxCard['items'] =>
+  remainingItemsOf(card);
 
 type DueCard = Pick<InboxCard, 'dueAt' | 'items'> &
-  Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt' | 'kind' | 'priority' | 'askReading'>>;
+  Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt' | 'kind' | 'priority' | 'askReading'>> &
+  Pick<CardRow, 'part'>;
 
 /** Whether the person moved this item to a day that is still more than a day away. */
 export const isPutOff = ({ needed, deadlineAt }: Pick<NeedsOperatorItem, 'needed' | 'deadlineAt'>, nowMs = Date.now()): boolean =>
@@ -90,7 +83,7 @@ const PRIORITY_ORDER = { urgent: 0, high: 1, normal: 2, low: 3 };
 export const priorityOf = ({ priority, request }: Pick<InboxCard, 'priority'> & Partial<Pick<InboxCard, 'request'>>): Priority =>
   request?.ask && PRIORITY_ORDER[request.ask.priority] < PRIORITY_ORDER[priority] ? request.ask.priority : priority;
 
-type LevelCard = Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt' | 'askReading' | 'request'>> &
+type LevelCard = Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt' | 'askReading' | 'request'>> & Pick<CardRow, 'part'> &
   Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>;
 
 /** How pressing a card is, or what its agent asks when that is more pressing. */
@@ -142,7 +135,8 @@ export function formatElapsedShort(iso: string | null | undefined, nowMs = Date.
   return `${days}d`;
 }
 
-export function sortOpenCards(cards: InboxCard[], nowMs = Date.now(), timeZone?: string): InboxCard[] {
+/** The cards, or the rows that `rowsOfCard` makes of them, in the order of the list. */
+export function sortOpenCards(cards: CardRow[], nowMs = Date.now(), timeZone?: string): CardRow[] {
   return cards.map((card) => {
     const when = whenCardNeeded(card, nowMs, timeZone);
     const ask = Date.parse(card.askCreatedAt);
@@ -160,7 +154,7 @@ export function sortOpenCards(cards: InboxCard[], nowMs = Date.now(), timeZone?:
 
 /** Preserve the sorted queue so visible rows and keyboard navigation agree. */
 export function groupOpenCards(
-  sortedCards: InboxCard[],
+  sortedCards: CardRow[],
   nowMs = Date.now(),
   timeZone?: string
 ): OpenCardSection[] {

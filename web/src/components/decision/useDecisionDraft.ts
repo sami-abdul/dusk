@@ -6,12 +6,14 @@ import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import { cardSource } from '@/lib/card-kinds';
 import { asksNothing } from '@/lib/card-request';
 import type { InboxCard } from '@/lib/types';
+import type { CardPart, CardRow } from '@/lib/urgency';
 import {
   applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
   carriedIn,
   chosenAs,
+  draftOfRow,
   EMPTY_ROW,
   emptyDraft,
   holdsWork,
@@ -32,9 +34,11 @@ import {
   type Press,
   withLinesFirst,
   withNote,
+  withNoteAlong,
   withoutAgain,
   withoutSent,
   withOpenTexts,
+  withRowDraft,
   type RowDraft,
   type RowModel,
 } from './logic';
@@ -53,30 +57,43 @@ const keepsBox = (card: InboxCard | null): boolean => card?.status === 'open' ||
 const inBox = (raw: string | null, askMessageId: string | null, question: string | null, keeps: boolean): DecisionDraft =>
   keeps ? parseStoredDraft(raw, askMessageId, question) : { ...emptyDraft(askMessageId), ...typedIn(raw) };
 
-const readStored = (card: InboxCard, question: string | null): DecisionDraft =>
-  inBox(readCardDraft(draftStorageKey(card.id)), card.askMessageId ?? null, question, keepsBox(card));
+const readStored = (card: CardRow, question: string | null): DecisionDraft =>
+  draftOfRow(inBox(readCardDraft(draftStorageKey(card.id)), card.askMessageId ?? null, question, keepsBox(card)), card.part);
 
 /** Whether something is typed or chosen for a card, open or not, that was not sent. */
 export const hasDraft = (card: InboxCard): boolean => !isDraftEmpty(readStored(card, wordsAsked(card)));
 
-/** Changes what stands in the box of a card, starting from what is there now: another window or spoken words can have changed it. */
+/** Changes what stands in the box of a card, or of one row of it, starting from what is there now: another window or spoken words can have changed it. */
 export function changeDraft(
-  card: InboxCard,
+  card: CardRow,
   to: (current: DecisionDraft) => DecisionDraft,
   question = wordsAsked(card),
   carried?: Record<string, string>
 ): void {
   const key = draftStorageKey(card.id);
   const raw = readCardDraft(key);
-  const current = inBox(raw, card.askMessageId ?? null, question, keepsBox(card));
-  const next = to(current);
-  if (next === current) return;
+  const whole = inBox(raw, card.askMessageId ?? null, question, keepsBox(card));
+  const current = draftOfRow(whole, card.part);
+  const changed = to(current);
+  if (changed === current) return;
+  writeDraft(card, withRowDraft(whole, card.part, changed), question, carried ?? carriedIn(raw));
+}
+
+function writeDraft(card: InboxCard, next: DecisionDraft, question: string | null, carried: Record<string, string>): void {
   // A blank alone counts as nothing, but it stays, or nobody could begin with one.
-  const isEmpty = next.note === '' && isDraftEmpty(next);
+  const isEmpty = next.note === '' && !next.notes && isDraftEmpty(next);
   writeCardDraft(
-    key,
-    isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card), carried ?? carriedIn(raw), groupOf(card))
+    draftStorageKey(card.id),
+    isEmpty ? null : storedDraft(question ? { ...next, question } : next, card.items, cardSource(card), carried, groupOf(card))
   );
+}
+
+/** Takes the text of an open row along when its questions become others, as when a plan finds that one of them is for another day. */
+function carryNote(card: InboxCard, before: CardPart | undefined, now: CardPart | undefined, question: string | null): void {
+  const raw = readCardDraft(draftStorageKey(card.id));
+  const whole = inBox(raw, card.askMessageId ?? null, question, keepsBox(card));
+  const next = withNoteAlong(whole, before, now);
+  if (next !== whole) writeDraft(card, next, question, carriedIn(raw));
 }
 
 /**
@@ -88,17 +105,22 @@ export function changeDraft(
  *
  * Only a change by the person writes. Two windows can know different asks of one card for a moment,
  * and each would write over the other for ever if reading it wrote what fits its own.
+ *
+ * On a row with the questions of one day, `rows` and the draft are those of the row, and `all` are the questions of the card.
  */
-export function useDecisionDraft(card: InboxCard | null) {
+export function useDecisionDraft(card: CardRow | null) {
   const askMessageId = card?.askMessageId ?? null;
   const question = useMemo(() => wordsAsked(card), [card]);
   const keeps = keepsBox(card);
   const key = card ? draftStorageKey(card.id) : null;
   const read = () => (key === null ? null : readCardDraft(key));
   const stored = useSyncExternalStore(subscribeCardDrafts, read, read);
-  const draft = useMemo(() => inBox(stored, askMessageId, question, keeps), [stored, askMessageId, question, keeps]);
+  const partKey = JSON.stringify(card?.part ?? null);
+  const part = useMemo(() => (JSON.parse(partKey) as CardPart | null) ?? undefined, [partKey]);
+  const draft = useMemo(() => draftOfRow(inBox(stored, askMessageId, question, keeps), part), [stored, askMessageId, question, keeps, part]);
 
-  const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
+  const all: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
+  const rows = useMemo(() => (part ? all.filter(({ index }) => part.shows.includes(index)) : all), [all, part]);
   const rowsRef = useRef<RowModel[]>(rows);
   rowsRef.current = rows;
   const shown = useRef({ card, question });
@@ -107,6 +129,12 @@ export function useDecisionDraft(card: InboxCard | null) {
     const { card, question } = shown.current;
     if (card) changeDraft(card, to, question);
   }, []);
+  const partBefore = useRef(part);
+  useLayoutEffect(() => {
+    const before = partBefore.current;
+    partBefore.current = part;
+    if (card && before !== part) carryNote(card, before, part, question);
+  }, [part]);
   const rowsBefore = useRef(rows);
   useLayoutEffect(() => {
     const before = rowsBefore.current;
@@ -361,6 +389,7 @@ export function useDecisionDraft(card: InboxCard | null) {
   return {
     draft,
     rows,
+    all,
     pending,
     staleRows,
     selections: built.selections,

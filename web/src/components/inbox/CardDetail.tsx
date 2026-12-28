@@ -17,7 +17,7 @@ import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
-import { useAnswersOnTheirWay, useOutbox } from '@/components/composer/useOutbox';
+import { messagesOfRow, useAnswersOnTheirWay, useOutbox } from '@/components/composer/useOutbox';
 import { useSendAtOnce } from '@/components/composer/useSendAtOnce';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
@@ -26,6 +26,7 @@ import {
   answeredElsewhere, hasReadOutbound, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf, type CameAs,
 } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
+import { OtherRows } from '@/components/inbox/OtherRows';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
 import { fieldIn, fieldKeeper, footIn, placeKeeper, showSent, whatIsAsked } from '@/components/inbox/place-keeper';
@@ -66,7 +67,7 @@ import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { ApiError, api, failureText, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardFace, cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
-import { moveCards, prioritizeCard } from '@/lib/card-moves';
+import { closeQuestions, moveCards, prioritizeCard } from '@/lib/card-moves';
 import { agentState, askedOn, asksNothing } from '@/lib/card-request';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason, doneLabel, isOverInT3 } from '@/lib/closed-reason';
@@ -87,9 +88,9 @@ import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { askOf, isHeld, outgoing, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
-import { unlessKept, useReading, useStaysFor } from '@/lib/still-open';
+import { letGo, unlessKept, useReading, useStaysFor } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Priority, RunFailure, ThreadMessageItem, TrackerItem } from '@/lib/types';
-import { getUrgencyLevel, goesOnByItself } from '@/lib/urgency';
+import { getUrgencyLevel, goesOnByItself, openPlacesOf, rowKey, type CardRow } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
 
@@ -216,8 +217,15 @@ function limitLine({ limitEndsAt, goesOn }: RunFailure, nowMs: number): string |
   return goesOn ? `T3 has the agent go on by itself on ${at}, when the limit ends.` : `The limit ends on ${at}.`;
 }
 
+/** A message that goes back into the box of another row of its card, once that one is open. */
+let editsThere: string | null = null;
+
 export interface CardDetailProps {
-  card: InboxCard;
+  /** With a `part` it is one row of the card: the questions of one day. */
+  card: CardRow;
+  /** All rows of that card, and how one of them opens. */
+  rows?: readonly CardRow[];
+  onOpenRow?: (key: string) => void;
   snapshot: DashboardSnapshot;
   nowMs: number;
   /** The group it stands in, shown when the queue mixes groups. */
@@ -262,6 +270,8 @@ export interface CardDetailProps {
  */
 export function CardDetail({
   card,
+  rows = [],
+  onOpenRow,
   snapshot,
   nowMs,
   workspaceLabel,
@@ -355,7 +365,7 @@ export function CardDetail({
   // ── Tracker triage rows ride under the ask ──
   const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
   const these = linkedTrackers.length > 1 ? 'these tasks' : linkedTrackers.length ? 'this task' : 'this';
-  const files = (getStagedCardAttachments(card.id)?.files.length ?? 0) > 0;
+  const files = (getStagedCardAttachments(card.id, card.part)?.files.length ?? 0) > 0;
   const suggested = useAgentStart(card, snapshot, { typed: decision.draft.note.trim() !== '' || files, files });
   /** The words that start an agent, from the press until T3 has them. More words then go to the same agent. */
   const starting = mine.find(({ request, stopped }) => !stopped && request.to === 'reply' && request.options.start);
@@ -402,7 +412,7 @@ export function CardDetail({
     startIsNews: agentStart?.isNews,
     includeAskContext: Boolean(card.threadId) && !asksNothing(card) && needsReplyContext(
       asked,
-      hasMultipleDecisionAsksInPlay(decision.rows, decision.selections) ||
+      hasMultipleDecisionAsksInPlay(decision.all, decision.selections) ||
         siblingAskSummaries.length > 0,
       // The server does not look at the conversation of a linked card for this.
       source ? undefined : timeline.messages.findLast((m) => m.role === 'assistant')?.createdAt
@@ -413,11 +423,29 @@ export function CardDetail({
   });
   /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
   const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(asked)) : undefined;
+  const others = rows.filter((row) => rowKey(row) !== rowKey(card));
   const edit = (id: string) => {
+    const row = rows.find((one) => messagesOfRow(mine, one, rows).some((message) => message.id === id));
+    if (row && onOpenRow && others.includes(row)) {
+      editsThere = id;
+      onOpenRow(rowKey(row));
+      return;
+    }
     // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
     flushSync(() => outbox.edit(id, reply));
     composerRef.current?.focus();
   };
+  const editNow = useRef(edit);
+  editNow.current = edit;
+  useEffect(() => {
+    const id = editsThere;
+    if (id === null) return;
+    const timer = setTimeout(() => {
+      editsThere = null;
+      editNow.current(id);
+    });
+    return () => clearTimeout(timer);
+  }, []);
   const { sendAtOnce, sendBox, gone, standing } = useSendAtOnce(asked, reply, decision.selections);
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
@@ -727,19 +755,27 @@ export function CardDetail({
     if (!tight) setMoreOpen(false);
   }, [tight]);
 
-  const markDone = useCallback(
-    () => unlessKept(card.id, () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot, also: leftBehind([card]) }))),
-    [actions, card, onSnapshot]
-  );
+  /** Snooze and Hide are for the card, so its questions for other days go along. */
+  const goesAlong = others.length > 0 ? 'Its questions for other days went with it.' : undefined;
+  /** On one row of several, Close is for the questions of that row. */
+  const markDone = () => unlessKept(card.id, () => {
+    const questions = openPlacesOf(card);
+    if (others.length === 0) return actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot, also: leftBehind([card]) }));
+    // The person's words settled them already, and the row only stayed for what is still in it.
+    if (questions.length === 0) return letGo(card.id);
+    return actions.runAction('header:done', 'done', () => closeQuestions(card, questions, {
+      show: onSnapshot, also: reply.hasNote || reply.files.length > 0 ? 'What you had begun to write is still on this card.' : undefined,
+    }));
+  });
   const setPriority = (priority: Priority) => unlessKept(card.id, () => {
     const send = () => prioritizeCard(card, priority, onSnapshot);
     // The last choice counts, also one that is made while the one before it is still on its way.
     return actions.isBusy('header:priority') ? send() : actions.runAction('header:priority', priority, send);
   });
   const snooze = (snoozedUntil: string) => unlessKept(card.id, () =>
-    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil })));
+    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil, also: goesAlong })));
 
-  const hide = () => unlessKept(card.id, () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot, also: leftBehind([card]) })));
+  const hide = () => unlessKept(card.id, () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot, also: [leftBehind([card]), goesAlong].filter(Boolean).join(' ') || undefined })));
 
   const reopen = () =>
     actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
@@ -938,7 +974,8 @@ export function CardDetail({
   /** A reply gives a run that stopped a new start. While the limit that stopped it holds, that one would stop too. */
   const startsAgain = asked.kind === 'failed_run' && face.agent && !(Date.parse(failure?.limitEndsAt ?? '') > nowMs);
   const headerDoneBusy = actions.isBusy('header:done');
-  const doneTip = face.agent ? 'Close this card. The agent is not told.' : 'Close this card.';
+  const doneTip = others.length > 0 ? `Close ${decision.pending.length === 1 ? 'this question' : 'these questions'}. The agent is not told, and the rest of the card stays.`
+    : face.agent ? 'Close this card. The agent is not told.' : 'Close this card.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
   const headerHideBusy = actions.isBusy('header:hide');
@@ -1026,6 +1063,7 @@ export function CardDetail({
       isThere={atQuestions}
     />
   );
+  const otherRows = open && onOpenRow && others.length > 0 && <OtherRows rows={others} nowMs={nowMs} roomy={phone} onOpen={onOpenRow} />;
   const onSent = (row: Element): boolean => {
     // The person is at their message now, so the view does not go back to the ask
     settleUntil.current = 0;
@@ -1460,10 +1498,11 @@ export function CardDetail({
           <AgentWorkingRow run={
             waits ? null : open && request?.state === 'starting' ? { runId: request.messageId, status: 'starting', startedAt: request.askedAt } : timeline.activeRun
           } />
-          {answersInTalk && (decisionPanel || draftBar) && (
+          {answersInTalk && (decisionPanel || draftBar || otherRows) && (
             // Off, because the log around it would read out every change a choice makes to its rows
             <div ref={answersRef} data-card-answers aria-live="off" className="mt-4 scroll-mt-2">
               {decisionPanel}
+              {otherRows && <div className="mt-2">{otherRows}</div>}
               {draftBar}
             </div>
           )}
@@ -1685,6 +1724,7 @@ export function CardDetail({
             </div>
           )}
           {tight ? !waits && showDecisions && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
+          {!answersInTalk && otherRows}
           {open && !showDecisions && asked.keptBy && (
             <div data-kept-open className="shrink-0 px-1">
               <KeptLine kept={asked.keptBy} roomy={phone} disabled={movingBack(null)} onUndo={() => undoMove(null, asked.keptBy!)} />

@@ -626,10 +626,13 @@ const expectedTextHash = z.string().length(64).optional();
  * stand wrong. What they pressed wins over what they wrote before it, and over nothing they wrote later.
  */
 const waitedMs = z.number().int().min(0).optional();
+/** The questions of the row that the words were typed on, by their places on the card. The others are not what they are for. */
+const questions = z.array(z.number().int().min(0).max(63)).max(64).optional();
 
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
   message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
+  questions,
   waitedMs,
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
@@ -734,6 +737,7 @@ export const cardDecideRequestSchema = z.object({
     )
     .max(50)
     .default([]),
+  questions,
   note: z.string().max(8000).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
@@ -778,6 +782,17 @@ export const undoMoveRequestSchema = z.object({
   index: z.number().int().min(0).optional(),
   day: z.string().optional(),
   messageId: nullableText,
+});
+
+/**
+ * `POST /api/cards/:id/close-questions`: closes some questions of a card without a word to the agent, or takes that back.
+ * `revision` is when each was last answered, put off or closed, as the page shows it.
+ */
+export const closeQuestionsRequestSchema = cardReplyRequestSchema.pick({
+  expectedAskMessageId: true, expectedItems: true, expectedItemHashes: true,
+}).extend({
+  questions: z.array(z.object({ index: z.number().int().min(0).max(63), revision: z.string().max(128).nullable() })).min(1).max(64),
+  undo: z.boolean().optional().default(false),
 });
 
 /** `POST /api/cards/:id/status`. */

@@ -27,6 +27,8 @@ export interface Outgoing {
   title: string;
   /** The group the card stood in when the message was sent. */
   group?: string | null;
+  /** The questions of the row it was written on, by their places on the card. Without them it is for the whole card. */
+  questions?: readonly number[];
   /** The name of the machine that has the thread, or null for this computer. */
   machine: string | null;
   /** The ask it answers, as `askOf` names it. Messages for one ask go out in their order. */
@@ -69,6 +71,10 @@ export interface Outgoing {
 
 /** What words for an agent are for, when it asks nothing. They stay in one row, whatever becomes of the tasks on the card. */
 export const NO_ASK = '/';
+
+/** Whether two messages were written on one row of a card. One for the whole card is on the row of all of them. */
+const onOneRow = (a: Pick<Outgoing, 'questions'>, b: Pick<Outgoing, 'questions'>): boolean =>
+  !a.questions || !b.questions || a.questions.some((place) => b.questions!.includes(place));
 
 /** What an open card asks now. The words belong to it, because an agent can change them under one ID. */
 export const askOf = (card: InboxCard): string =>
@@ -161,14 +167,15 @@ export const unheard = (message: Outgoing): Outgoing => ({ ...message, since: un
 
 /**
  * Removes a message, unless a try is under way, because that may bring it to T3. `withLater` takes along what was
- * written after it for the same ask, which would go out before it otherwise, so none of those may be under way either.
+ * written after it for the same ask on the same row, which would go out before it otherwise, so none of those may be under
+ * way either.
  * Returns what it took, oldest first.
  */
 export function take(id: string, withLater = false): Outgoing[] {
   const message = find(id);
   if (!message) return [];
   const { cardId, ask, at } = message;
-  const taken = withLater ? outgoing().filter((one) => one.cardId === cardId && one.ask === ask && one.at >= at) : [message];
+  const taken = withLater ? outgoing().filter((one) => one.cardId === cardId && one.ask === ask && one.at >= at && onOneRow(one, message)) : [message];
   if (taken.some((one) => underWay(one))) return [];
   // Drop newest first so another window never sees a held message after the stopped one before it is gone.
   asOne(() => { for (const one of [...taken].reverse()) drop(one.id); });
@@ -222,11 +229,17 @@ export function noteShown(ids: ReadonlySet<string>): void {
 }
 
 /**
- * Whether a message of a card waits for the person: it stopped, or one before it for the same ask did. That one holds
- * it back, because it was written in the belief that the other is through.
+ * Whether a message of a card waits for the person: it stopped, or one before it for the same ask did, on the same row. That
+ * one holds it back, because it was written in the belief that the other is through.
  */
-export const isHeld = ({ ask, at }: Outgoing, mine: readonly Outgoing[]): boolean =>
-  mine.some((one) => one.stopped && one.ask === ask && one.at <= at);
+export const isHeld = (message: Outgoing, mine: readonly Outgoing[]): boolean =>
+  mine.some((one) => one.stopped && one.ask === message.ask && one.at <= message.at && onOneRow(one, message));
+
+/** Whether something that a person wrote for these questions of a card is still going out. */
+export function isGoingOut(cardId: string, questions: readonly number[]): boolean {
+  const mine = outgoing().filter((one) => one.cardId === cardId);
+  return mine.some((one) => onOneRow(one, { questions }) && !isHeld(one, mine));
+}
 
 /** The message of a card that goes out next. */
 export function nextOf(cardId: string): Outgoing | null {

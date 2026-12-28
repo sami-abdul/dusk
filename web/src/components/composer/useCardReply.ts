@@ -14,12 +14,14 @@ import { asksNothing } from '@/lib/card-request';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { useWordsToCome } from '@/lib/dictation';
 import {
+  carryStaged,
   fileKey,
   getStagedCardAttachments,
   remainingReminders,
   setStagedCardAttachments,
   subscribeStagedCards,
   updateStagedUpload,
+  type StagedCardAttachments,
   type UploadState,
 } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
@@ -27,6 +29,7 @@ import { isFinishedCard } from '@/lib/finished-card';
 import { omit } from '@/lib/omit';
 import { askOf } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
+import { placeKey, type CardPart, type CardRow } from '@/lib/urgency';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
 import { whatChanged, type AskChange } from './AskChangedLine';
 import type { Composed } from './useOutbox';
@@ -85,8 +88,8 @@ export function clearAllSentHistory(): void {
 
 interface UseCardReplyArgs {
   card: InboxCard;
-  /** The card as its questions show it. They hold what a plan read back while somebody is at them. */
-  shown?: InboxCard;
+  /** The card as its questions show it, with those of the open row. They hold what a plan read back while somebody is at them. */
+  shown?: CardRow;
   decision: DecisionDraftState;
   /** Takes over what the person sends, so the box is free for the next message. */
   send: (message: Composed) => void;
@@ -123,7 +126,20 @@ export function useCardReply({
   const askId = card.askMessageId ?? null;
   const ask = useMemo(() => askOf(card), [card]);
   const cardGroup = groupOf(card);
-  const readStaged = useCallback(() => getStagedCardAttachments(card.id), [card.id]);
+  const partKey = JSON.stringify(shown.part ?? null);
+  const part = useMemo(() => (JSON.parse(partKey) as CardPart | null) ?? undefined, [partKey]);
+  /** Where the person speaks. It stays while the row is open, also when its questions become others meanwhile. */
+  const spot = useRef({ cardId: card.id, place: placeKey(card.id, part?.first) });
+  if (spot.current.cardId !== card.id) spot.current = { cardId: card.id, place: placeKey(card.id, part?.first) };
+  const { place } = spot.current;
+  const partBefore = useRef({ cardId: card.id, part });
+  useLayoutEffect(() => {
+    const before = partBefore.current;
+    partBefore.current = { cardId: card.id, part };
+    if (before.cardId === card.id && before.part !== part) carryStaged(card.id, before.part, part);
+  }, [card.id, part]);
+  const stage = useCallback((next: StagedCardAttachments | null) => setStagedCardAttachments(card.id, next, part), [card.id, part]);
+  const readStaged = useCallback(() => getStagedCardAttachments(card.id, part), [card.id, part]);
   // Uploads can finish while another card is open or after this one has remounted.
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
   const { files = [], uploads = {}, missing = [] } = staged ?? {};
@@ -139,19 +155,19 @@ export function useCardReply({
   const setLane = useCallback(
     (next: 'min' | 'max' | null) => {
       const kept = readStaged();
-      setStagedCardAttachments(card.id, {
+      stage({
         files: [], uploads: {}, ...kept, lane: next, group: cardGroup,
         // Files for an earlier ask are still to be looked at.
         ask: kept?.files.length ? kept.ask : ask,
       });
     },
-    [card.id, ask, cardGroup, readStaged]
+    [stage, ask, cardGroup, readStaged]
   );
 
   const dismissMissingFiles = useCallback(() => {
     const current = readStaged();
-    if (current) setStagedCardAttachments(card.id, { ...current, missing: [], group: cardGroup ?? current.group });
-  }, [card.id, cardGroup, readStaged]);
+    if (current) stage({ ...current, missing: [], group: cardGroup ?? current.group });
+  }, [stage, cardGroup, readStaged]);
 
   // An upload goes on while another card is open, so its file is there when the person comes back.
   const upload = useCallback(
@@ -242,7 +258,7 @@ export function useCardReply({
         if (previous?.uploads[key]) keptUploads[key] = previous.uploads[key];
       }
       const added = accepted.filter((file) => !before.has(fileKey(file)));
-      setStagedCardAttachments(card.id, {
+      stage({
         ask: forAsk,
         files: accepted,
         uploads: keptUploads,
@@ -254,7 +270,7 @@ export function useCardReply({
         if (!keptUploads[fileKey(file)]) upload(file);
       }
     },
-    [upload, readStaged, card.id, ask, cardGroup, toastLink]
+    [upload, readStaged, stage, ask, cardGroup, toastLink]
   );
 
   const addFiles = useCallback(
@@ -282,7 +298,7 @@ export function useCardReply({
   const note = decision.draft.note;
   const hasNote = note.trim().length > 0;
   /** What the person dictates here comes into the box in a moment, and belongs to what they send. */
-  const speaks = useWordsToCome(card.id);
+  const speaks = useWordsToCome(place);
   const open = card.status === 'open';
   /** The longest message that can go out. A note beside answers has less room. */
   const maxCharsWith = (answers: number) => (answers === 0 ? REPLY_MAX_CHARS : MAX_REPLY_CHARS);
@@ -308,15 +324,18 @@ export function useCardReply({
   /** The message as the agent gets it. */
   const messageWith = useCallback(
     (selections: DecisionSelection[], words: string, attachments: string[]) => {
-      const first = selections.length > 0 ? Math.min(...selections.map(({ index }) => index)) : -1;
+      // Words on one row of several are about its questions, and the server names the first of them.
+      const about = selections.length > 0 || decision.rows.length === decision.all.length ? selections
+        : (decision.pending.length > 0 ? decision.pending : decision.rows);
+      const first = about.length > 0 ? Math.min(...about.map(({ index }) => index)) : -1;
       return withReplyContext(
-        selections.length > 0 ? decisionContextCard(card, decision.rows, selections) : card,
-        previewReply(decision.rows, selections, { note: words, lane, attachments }),
-        includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections)),
+        about.length > 0 ? decisionContextCard(card, decision.all, about) : card,
+        previewReply(decision.all, selections, { note: words, lane, attachments }),
+        includeAskContext || (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.all, selections)),
         [...siblingAskSummaries, ...(card.items ?? []).filter((_, index) => index !== first).map(askedWords)]
       );
     },
-    [card, decision.rows, lane, includeAskContext, siblingAskSummaries]
+    [card, decision.all, decision.rows, decision.pending, lane, includeAskContext, siblingAskSummaries]
   );
 
   /** What goes out if the person sends now, for the live preview. */
@@ -436,7 +455,7 @@ export function useCardReply({
     rememberSentForScope(historyScopeKey, text);
     setHistory(getScopedSentHistory(historyScopeKey));
     decision.clear(selections);
-    setStagedCardAttachments(card.id, null);
+    stage(null);
     return true;
   };
 
@@ -445,6 +464,7 @@ export function useCardReply({
     (decision.dirty ? decision.draft.askChanged : undefined) ?? (files.length > 0 && staged?.ask !== ask ? 'files' : null);
 
   return {
+    place,
     note,
     setNote: decision.setNote,
     hasNote,

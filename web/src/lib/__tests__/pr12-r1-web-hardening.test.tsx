@@ -27,7 +27,8 @@ import {
 import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
 import { clearAllSentHistory, useCardReply, type CardReplyState } from '@/components/composer/useCardReply';
 import { PromptComposer } from '@/components/composer/PromptComposer';
-import { buildExpectedReplyItems, type Composed } from '@/components/composer/useOutbox';
+import type { Composed } from '@/components/composer/useOutbox';
+import { buildExpectedReplyItems } from '@/lib/items-seen';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { BRAND, readQuestions, withReplyContext } from '@dusk/shared';
 import {

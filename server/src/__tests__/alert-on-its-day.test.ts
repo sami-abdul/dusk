@@ -112,9 +112,10 @@ describe('an ask for a later day', () => {
       expect([await look(), await look(`${TUESDAY}T20:00:00Z`), await look('2026-12-30T12:00:00Z')]).toEqual([[], [], []]);
     });
 
-    it.each(['RUNNING', 'DONE'])('names what has come to its day under %s, and not what has none beside it', async (state) => {
+    it.each(['RUNNING', 'DONE'])('names what has come to its day under %s, each on its own, and not what has none beside it', async (state) => {
       asks(state, [[COLOUR, null], ['Print the list', on('2026-12-30')], [LIST, on(TUESDAY)]]);
-      expect([await look(), await look(NOON), await look('2026-12-30T12:00:00Z')]).toEqual([[], DUE, []]);
+      expect([await look(), await look(NOON), await look('2026-12-30T12:00:00Z')]).toEqual(
+        [[], DUE, ['New site: Print the list: Needed today. Print the list']]);
     });
 
     it('is silent when it comes on its day', async () => {
@@ -137,7 +138,7 @@ describe('an ask for a later day', () => {
       expect([await look(), await look(`${TUESDAY}T12:00:00Z`)]).toEqual([[], []]);
     });
 
-    it.each<[string, string[], string[]]>([['RUNNING', [`New site: ${SIGN_IN}: ${SIGN_IN}`], []], ['DONE', [], DUE]])(
+    it.each<[string, string[], string[]]>([['RUNNING', [`New site: ${SIGN_IN}: ${SIGN_IN}`], DUE], ['DONE', [], DUE]])(
       'alerts for a sign-in beside it under %s as any card does that asks for now and for later', async (state, first, then) => {
         asks(state, [[LIST, on(TUESDAY)], [SIGN_IN, null]], { kind: 'auth_grant' });
         expect([await look(), await look(NOON)]).toEqual([first, then]);
@@ -461,17 +462,34 @@ describe('an ask for a later day', () => {
     expect(await look()).toEqual([]);
   });
 
-  it('alerts when it comes where it comes on its day or asks for something now as well', async () => {
+  it('alerts when it comes where it comes on its day or asks for something now as well, and on the day of what is for later', async () => {
     ask('today', [on('2026-12-25', '18:00')]);
     ask('both', [on(TUESDAY), null]);
     // Beside something from 18:00 on, they ask for something now, or until some time today.
     ask('evening', [on('2026-12-25', '18:00', 'from'), null]);
     ask('until', [on('2026-12-25', '18:00', 'from'), on('2026-12-25', '20:00')]);
     expect((await look()).sort()).toEqual(['both', 'evening', 'today', 'until'].map((id) => `Ask ${id}: Pick a date`));
-    expect([await look(), await look('2026-12-25T18:00:00Z'), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], [], []]);
+    expect([await look(), await look('2026-12-25T18:00:00Z'), await look(`${TUESDAY}T09:00:00Z`)]).toEqual(
+      [[], [], ['Pick a date: Needed today. Pick a date']]);
     // Nor when the person has just answered the other ask of that card.
     ask('both', [on(TUESDAY)], { askCreatedAt: store.getCardById('both')!.askCreatedAt });
     expect(await look()).toEqual([]);
+  });
+
+  it('alerts once for each day of a card, also while an earlier question is still open, and not for one that was answered', async () => {
+    const DAYS = [['Approve the price list', '2026-12-28'], ['Print the list', TUESDAY], ['Book the van', '2026-12-30']];
+    const items = DAYS.map(([ask, day]) => itemOf(on(day), { ask }));
+    ask('a', [], { items, threadTitle: 'New site' });
+    expect([await look(), await look('2026-12-28T09:00:00Z')]).toEqual([[], ['Ask a: Needed today. Pick a date']]);
+    expect(await look(`${TUESDAY}T08:59:00Z`)).toEqual([]);
+    expect(await look(`${TUESDAY}T09:00:00Z`)).toEqual(['New site: Print the list: Needed today. Print the list']);
+    startAgain();
+    expect(await look(`${TUESDAY}T15:00:00Z`)).toEqual([]);
+    const card = store.getCardById('a')!;
+    const answeredAt = new Date().toISOString();
+    store.updateCardMetadata('a', { ...card.metadata, answeredDecisions: { askMessageId: card.askMessageId, revisions: { 2: answeredAt },
+      items: { 2: { choice: 'override', text: 'yes', answeredAt, itemHash: hashDecisionItem(items[2]), itemNumber: 3 } } } });
+    expect(await look('2026-12-30T12:00:00Z')).toEqual([]);
   });
 
   it('waits for the morning of its day also when the server was off since before it came', async () => {

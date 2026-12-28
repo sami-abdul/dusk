@@ -65,6 +65,8 @@ export interface StoredAnsweredDecision {
   whose?: 'agent';
   /** The ID that message has in T3. */
   said?: string;
+  /** The person closed it without an answer, and the agent was not told. What stood on it before is in here, for Undo. */
+  closed?: { held?: string; moved?: MovedDecision };
 }
 
 /** `metadata.closedByWords` of a card that is done because the plan read that the person's own words settled what was left. */

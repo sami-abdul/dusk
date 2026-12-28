@@ -87,8 +87,8 @@ export function noteSpeaking(place: string): () => void {
   return () => { if (spoken.delete(one)) tell(); };
 }
 
-/** Whether words for a place are still to come. */
-export const awaitsWords = (place: string): boolean => [...spoken].some((one) => one.place === place);
+/** Whether words for a place are still to come. For a card that is any row of it, see `placeKey`. */
+export const awaitsWords = (place: string): boolean => [...spoken].some((one) => one.place === place || one.place.startsWith(`${place}~`));
 export function useAwaitsWords(place: string): boolean {
   const read = () => awaitsWords(place);
   return useSyncExternalStore(subscribeDictation, read, read);

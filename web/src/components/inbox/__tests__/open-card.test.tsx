@@ -18,6 +18,7 @@ import { api } from '@/lib/api';
 import { moveCards } from '@/lib/card-moves';
 import { noteSpeaking } from '@/lib/dictation';
 import { clearAllScopedDrafts, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
+import { watchCard } from '@/lib/still-open';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 
 // As in contexts.test.tsx: the suite runs under Node, so React owns state and effects on a root
@@ -858,5 +859,113 @@ describe('a card that closes with something written for it', () => {
     expect(openCard()).toBe('second');
     await receive([first, { ...second, groupId: WS.shop }]);
     expect(openCard()).toBe('second');
+  });
+});
+
+describe('a card with questions for several days', () => {
+  const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+  const asks = (text: string, on?: string) => ({
+    ask: text, defaultAction: '', reversible: false, deadlinePkt: null,
+    ...(on && { needed: { day: on, at: null, is: 'by', quote: on, messageId: 'm', saidBy: 'agent' } }),
+  }) as unknown as InboxCard['items'][number];
+  const [soon, late] = [day(10), day(20)];
+  const two = [asks('Which colour?'), asks('Which size?'), asks('Print it?', soon), asks('Post it?', late)];
+  const answers = (by: Record<number, object>) => ({ answeredDecisions: { askMessageId: 'ask', items: Object.fromEntries(
+    Object.entries(by).map(([place, more]) => [place, { choice: 'override', text: 'yes', answeredAt: '2026-01-01T09:00:00Z', ...more }])) } });
+  const poster = (extra: Partial<InboxCard> = {}): InboxCard[] =>
+    cards(['a'], ['poster', { askMessageId: 'ask', items: two, ...extra }], ['z']);
+  const keys = () => queue().cards.map((row) => (row.part ? `${row.id}~${row.part.first}` : row.id));
+  const detail = () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)!;
+  const openRow = () => queue().activeCardId;
+  /** Changes with each new start of the open card. */
+  const startOf = (node: ReactNode): string | null => {
+    for (const child of Children.toArray(node)) {
+      if (!isValidElement<{ children?: ReactNode }>(child)) continue;
+      const found = child.type === ChunkErrorBoundary ? child.key : startOf(child.props.children);
+      if (found) return found;
+    }
+    return null;
+  };
+  const mounted = () => startOf(view);
+
+  it('has a row under each day, which the heading counts, and one tick for all of them', async () => {
+    await mount(poster());
+    expect(keys()).toEqual(['a', 'poster~0', 'z', 'poster~2', 'poster~3']);
+    expect(queue().sections!.map(({ id, cards }) => [id, cards.length])).toEqual([['today', 3], [`day:${soon}`, 1], [expect.any(String), 1]]);
+    await act(async () => queue().onToggleSelectMode());
+    await act(async () => queue().onToggleSelected('poster'));
+    expect(queue().selectedCount).toBe(1);
+  });
+
+  it('opens each row with its questions, and leads from one to another', async () => {
+    await mount(poster());
+    await press('poster~2');
+    expect([openRow(), detail().card.part?.shows]).toEqual(['poster~2', [2]]);
+    expect(detail().rows!.map(({ part }) => part!.shows)).toEqual([[0, 1], [2], [3]]);
+    await act(async () => detail().onOpenRow!('poster~3'));
+    expect([openRow(), detail().card.part?.shows]).toEqual(['poster~3', [3]]);
+  });
+
+  it('goes on with the next row after an answer, also of the same card, and leaves the others where they are', async () => {
+    await mount(poster());
+    await press('poster');
+    await receive(poster({ metadata: answers({ 0: {} }) }));
+    expect(openRow()).toBe('poster');
+    await receive(poster({ metadata: answers({ 0: {}, 1: {} }) }));
+    expect([openRow(), keys()]).toEqual(['z', ['a', 'z', 'poster~2', 'poster~3']]);
+    await press('poster~2');
+    await receive(poster({ metadata: answers({ 0: {}, 1: {}, 2: {} }) }));
+    expect(openRow()).toBe('poster~3');
+  });
+
+  it('opens the row that is needed first from a link, and the open one again after a reload', async () => {
+    await mount(poster());
+    await press('poster~3');
+    await reload(poster());
+    await act(async () => page.jump('poster'));
+    expect(openRow()).toBe('poster');
+  });
+
+  it('keeps the open row, without a new start, when its question moves, and when rows part and join', async () => {
+    const whole = [asks('Which colour?'), asks('Print it?')];
+    const list = (items: InboxCard['items']) => cards(['a'], ['poster', { askMessageId: 'ask', items }]);
+    await mount(list(whole));
+    await press('poster');
+    const start = mounted();
+    await receive(list([whole[0], asks('Print it?', soon)]));
+    expect([keys(), openRow()]).toEqual([['a', 'poster~0', 'poster~1'], 'poster']);
+    await press('poster~1');
+    const other = mounted();
+    expect(other).not.toBe(start);
+    await receive(list([whole[0], asks('Print it?', late)]));
+    expect([openRow(), detail().card.part?.shows, mounted()]).toEqual(['poster~1', [1], other]);
+    await receive(list([asks('Which colour?', late), asks('Print it?', late)]));
+    expect([keys(), openRow(), mounted()]).toEqual([['a', 'poster'], 'poster', other]);
+  });
+
+  it('keeps a row that words settled open while the person is still at it, and one that a press answered not', async () => {
+    await mount(poster());
+    await press('poster~2');
+    let busy = true;
+    const stop = watchCard('poster', () => busy);
+    await receive(poster({ metadata: answers({ 2: { by: 'words' } }) }));
+    expect([detail().card.id, detail().card.part?.shows, keys()]).toEqual(['poster', [2], ['a', 'poster~0', 'z', 'poster~3']]);
+    busy = false;
+    await act(async () => stop());
+    expect(openRow()).toBe('poster~3');
+    const stay = watchCard('poster', () => true);
+    await receive(poster({ metadata: answers({ 2: { by: 'words' }, 3: {} }) }));
+    expect(detail().card.part?.shows).not.toEqual([3]);
+    stay();
+  });
+
+  it('has one row in Later and Closed, and one while only a single day is left', async () => {
+    await mount(poster({ status: 'snoozed', snoozedUntil: '2027-01-01T00:00:00Z' }));
+    expect(keys()).toEqual(['a', 'z']);
+    await tab('later');
+    expect(keys()).toEqual(['poster']);
+    await receive(poster({ status: 'done' }));
+    await tab('closed');
+    expect(keys()).toEqual(['poster']);
   });
 });

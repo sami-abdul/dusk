@@ -13,14 +13,16 @@ import {
   type StoredAnswer,
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
-import type { AgentStart, DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
+import type { AgentStart, DecisionSelection, ReplyAttachment } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { fileKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
 import { isFinishedCard } from '@/lib/finished-card';
+import { itemsSeen } from '@/lib/items-seen';
 import { askOf, filesOf, isHeld, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
 import { useCanReach } from '@/lib/reach';
 import type { InboxCard } from '@/lib/types';
+import type { CardRow } from '@/lib/urgency';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
 import { MAX_UPLOAD_FILES, type CardReplyState } from './useCardReply';
 
@@ -53,18 +55,6 @@ export interface CardOutboxBadge {
   /** `unconfirmed`: one of them stopped, and may have arrived. */
   status: 'sending' | 'queued' | 'failed' | 'unconfirmed';
   count: number;
-}
-
-/** The questions of a card that the rules found. What only a plan found is read anew any time. */
-const ownItems = ({ items }: Pick<InboxCard, 'items'>) => (items ?? []).filter((item) => typeof item?.ask === 'string' && item.after === undefined);
-
-/** The questions and defaults that a plain reply is for, so the server can tell whether they are still the same. */
-export function buildExpectedReplyItems(card: Pick<InboxCard, 'items'>): ExpectedReplyItem[] | undefined {
-  const expected = ownItems(card)
-    .map(({ ask, context, defaultAction, deadlinePkt, mark }) => ({
-      ask, context: context ?? null, defaultAction: defaultAction ?? '', deadlinePkt: deadlinePkt ?? null, ...(mark && { mark }),
-    }));
-  return expected.length > 0 ? expected : undefined;
 }
 
 /** The card with some of its answered questions open again, as they stand in the box while the person changes them. */
@@ -143,18 +133,18 @@ export function useAnswersOnTheirWay(card: InboxCard): InboxCard {
   return useMemo(() => withAnswersOnTheirWay(card, messages), [card, messages]);
 }
 
-/** What the list says of the messages that are on their way from each card. */
-export function badgesOf(messages: readonly Outgoing[], online: boolean): Map<string, CardOutboxBadge> {
-  return new Map([...new Set(messages.map(({ cardId }) => cardId))].map((id) => {
-    const mine = messages.filter(({ cardId }) => cardId === id);
-    const stopped = mine.filter((message) => message.stopped);
-    const next = mine.find((message) => !message.stopped);
-    const status = stopped.some(({ mayHaveArrived }) => mayHaveArrived) ? 'unconfirmed'
-      : !next || stopped.length > 0 ? 'failed'
-      : online && next.tries === 0 ? 'sending' : 'queued';
-    return [id, { status, count: mine.length - stopped.length }];
-  }));
+function badgeOf(mine: readonly Outgoing[], online: boolean): CardOutboxBadge {
+  const stopped = mine.filter((message) => message.stopped);
+  const next = mine.find((message) => !message.stopped);
+  const status = stopped.some(({ mayHaveArrived }) => mayHaveArrived) ? 'unconfirmed'
+    : !next || stopped.length > 0 ? 'failed'
+    : online && next.tries === 0 ? 'sending' : 'queued';
+  return { status, count: mine.length - stopped.length };
 }
+
+/** What the list says of the messages that are on their way from each card. */
+export const badgesOf = (messages: readonly Outgoing[], online: boolean): Map<string, CardOutboxBadge> =>
+  new Map([...new Set(messages.map(({ cardId }) => cardId))].map((id) => [id, badgeOf(messages.filter(({ cardId }) => cardId === id), online)]));
 
 export function useOutboxBadges(): Map<string, CardOutboxBadge> {
   const messages = useOutgoing();
@@ -162,16 +152,37 @@ export function useOutboxBadges(): Map<string, CardOutboxBadge> {
   return useMemo(() => badgesOf(messages, online), [messages, online]);
 }
 
+/** The messages of a card that were written on this row of it. One for questions of several rows stands on the first of them. */
+export const messagesOfRow = (messages: readonly Outgoing[], { id, part }: CardRow, rows: readonly CardRow[]): Outgoing[] =>
+  messages.filter(({ cardId, questions }) => cardId === id && (!part ||
+    (rows.find((row) => row.id === id && questions?.some((place) => row.part?.shows.includes(place))) ??
+      rows.find((row) => row.id === id))?.part?.first === part.first));
+
+/** The same for each row of the list. */
+export function useRowBadges(rows: readonly CardRow[]): (row: CardRow) => CardOutboxBadge | null {
+  const messages = useOutgoing();
+  const online = useCanReach();
+  return useMemo(() => (row) => {
+    const mine = messagesOfRow(messages, row, rows);
+    return mine.length > 0 ? badgeOf(mine, online) : null;
+  }, [messages, online, rows]);
+}
+
 /**
  * Lets the reply box of a card send through `outgoing.ts`, and brings a message back into it. It gets the card as
  * the server has it, and `decision` knows of the answers on their way. `on` is the card on the page, when `card` stands
  * for what the agent of that one asks.
  */
-export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'replaceDraft'>, on: OnCard = { card }) {
+export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'replaceDraft'> & Partial<Pick<DecisionDraftState, 'rows' | 'all'>>, on: OnCard = { card }) {
   const source = card.metadata?.environment as Source | undefined;
 
   const send = ({ text, outgoingText, decisions, lane, attachments, files }: Composed) => {
-    const about = { expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), lane, attachments };
+    const { rows = [], all = rows } = decision;
+    /** Those of the open row, when the card has more. */
+    const questions = rows.length < all.length ? rows.map(({ index }) => index) : undefined;
+    const about = {
+      expectedAskMessageId: card.askMessageId ?? null, expectedTextHash: askTextHash(card), lane, attachments, ...(questions && { questions }),
+    };
     const { start, tasks } = on;
     const askCardId = on.card.request?.ask?.id;
     const group = groupOf(on.card);
@@ -180,6 +191,7 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
       ...(askCardId && { askCardId }),
       title: cardToastRef(on.card).cardTitle ?? '',
       ...(group && { group }),
+      ...(questions && { questions }),
       machine: start ? on.machine ?? null : source?.environmentName ?? null,
       ask: askOf(card),
       text: outgoingText,
@@ -192,9 +204,7 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
             message: text || FILES_ONLY_MESSAGE,
             options: {
               ...about,
-              ...(ownItems(card).length > 0 && ownItems(card).every((it) => Boolean(it.sourceHash))
-                ? { expectedItemHashes: ownItems(card).map((it) => it.mark ?? it.sourceHash!) }
-                : { expectedItems: buildExpectedReplyItems(card) }),
+              ...itemsSeen(card),
               // The server leaves the card open for a question back, and while several questions wait.
               markDone: card.kind !== 'outbound_draft',
               ...(start && { start }),

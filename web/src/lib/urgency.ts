@@ -16,11 +16,17 @@ export {
   sortOpenCards,
   groupOpenCards,
   getWorkstreamBlockingMap,
+  openPlacesOf,
+  placeKey,
+  rowKey,
+  rowsOfCard,
   sortBlockedWorkstreams,
   whenCardNeeded,
   whenItemNeeded,
 } from '@dusk/shared';
 export type {
+  CardPart,
+  CardRow,
   CardWhen,
   ItemWhen,
   UrgencyLevel,

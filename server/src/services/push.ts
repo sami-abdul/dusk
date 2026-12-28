@@ -4,7 +4,7 @@ import webpush from 'web-push';
 import { BRAND, brandLink } from '@dusk/shared/brand';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { TEST_ALERT_TAG, type AlertRefusal, type AlertSettings, type QuietHoursConfig, type TestAlertResult } from '@dusk/shared/types';
-import { compareCardWhen, isNeededTodayOrOverdue, neededTogether, neededWords, whenCardNeeded } from '@dusk/shared/when-needed';
+import { compareCardWhen, isNeededTodayOrOverdue, neededTogether, neededWords, remainingItemsOf, whenCardNeeded } from '@dusk/shared/when-needed';
 import { isSignIn } from '../collectors/closing-card.js';
 import type { Store } from '../db.js';
 import { lineOf } from '../long-texts.js';
@@ -14,7 +14,7 @@ import { personTimeZone } from '../person-time.js';
 import { stands } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
-import { askDay, askedForItsDay, goesOn } from './alert-days.js';
+import { askDay, askedByDay, askedForItsDay, goesOn } from './alert-days.js';
 import { extractDecisionProgress } from './decisions.js';
 import { PageAlerts, type Asked } from './page-alerts.js';
 
@@ -203,6 +203,16 @@ function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
 /** The push log also keeps which asks wait for a day, and of which days an alert told. */
 const waitsKey = (day: string, key: string) => `waits:${day}:${key}`;
 const dayKey = (day: string, key: string) => `day:${day}:${key}`;
+/** A card in the words of the question whose day has come. The person has heard of the others on it before. */
+function namingDue(card: InboxCard, now: number): InboxCard {
+  const { ask } = whenCardNeeded(card, now, personTimeZone() ?? undefined);
+  if (!ask) return card;
+  const words = card.threadTitle ? `${card.threadTitle}: ${ask.ask}` : ask.ask;
+  return { ...card, title: words, summary: ask.ask, items: [ask, ...card.items.filter((item) => item !== ask)] };
+}
+/** What the person opened again or gave another day themself is no news to them. A later question on the same card is. */
+const isKnownSince = (card: InboxCard, time: number): boolean =>
+  [card.reopenedAt ?? '', ...Object.values(extractDecisionProgress(card).moved ?? {}).map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= time);
 
 /**
  * A card with what is new about it: what it asks, or that the day has come for which it asks it. `askCreatedAt` is
@@ -432,6 +442,24 @@ export class PushService {
    * where it was seen to wait for it, so that none tells of its day that told of itself the same day.
    */
   private newsOf(card: InboxCard, nowDate: Date): News | null {
+    return this.newsOfCard(card, nowDate) ?? this.newsOfLaterDay(card, nowDate);
+  }
+
+  /** A card that told of what it asks first can ask something else for a later day. That tells of itself on its day, by its own words. */
+  private newsOfLaterDay(card: InboxCard, nowDate: Date): News | null {
+    const asks = alertKeys(card, this.config.t3EnvironmentId);
+    for (const part of askedByDay(card, nowDate.getTime())) {
+      const day = askDay(part, nowDate.getTime(), this.quietHours());
+      if (!day || day.waits || day.alertsAt > nowDate.getTime() || !asks.some((key) => this.store.hasPushBeenSent(waitsKey(day.names, key)))) continue;
+      const keys = asks.map((key) => dayKey(day.names, key));
+      const since = Math.max(day.alertsAt, Date.parse(card.askCreatedAt));
+      if (keys.some((key) => this.store.hasPushBeenSent(key)) || isKnownSince(card, since)) continue;
+      return { ...namingDue(part, nowDate.getTime()), askCreatedAt: new Date(since).toISOString(), day: day.names, keys };
+    }
+    return null;
+  }
+
+  private newsOfCard(card: InboxCard, nowDate: Date): News | null {
     const asks = alertKeys(card, this.config.t3EnvironmentId);
     const isTaken = (key: string) => this.store.hasPushBeenSent(key);
     const day = askDay(card, nowDate.getTime(), this.quietHours());
@@ -449,8 +477,6 @@ export class PushService {
       const then = asks.some(isTaken) || moves.length > 0 ? null : askDay(card, asked, this.quietHours());
       return Boolean(inPassing ? then?.isLater : then?.waits) && then!.names === day!.names;
     };
-    // What the person opened again or gave another day themself is no news to them. A later question on the same card is.
-    const isKnownSince = (time: number) => [card.reopenedAt ?? '', ...moves.map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= time);
     // A day from before the update is over, also for an ask that no earlier version had shown.
     const sinceUpdate = Math.max(Date.parse(this.daysAlertSince), this.isFoundLate(card) ? Date.parse(this.before.lookedAt!) : 0);
     const wasMissed = () => day!.alertsAt >= sinceUpdate && (moves.some(isMovedTo) || cameBefore());
@@ -458,13 +484,14 @@ export class PushService {
       const isDue = day.alertsAt <= nowDate.getTime();
       if (isDue || (inPassing && day.isLate)) {
         const since = Math.max(isDue ? day.alertsAt : 0, asked);
-        if (days.some(isTaken) || isKnownSince(since)) return null;
-        return { ...askedForItsDay(card, nowDate.getTime()), askCreatedAt: new Date(since).toISOString(), day: day.names,
+        if (days.some(isTaken) || isKnownSince(card, since)) return null;
+        const due = askedForItsDay(card, nowDate.getTime());
+        return { ...(asks.some(isTaken) && remainingItemsOf(due).length > 1 ? namingDue(due, nowDate.getTime()) : due), askCreatedAt: new Date(since).toISOString(), day: day.names,
           keys: [...days, ...asks.filter((key) => !isTaken(key))] };
       }
       if (!day.isLate) return null;
     }
-    if (isKnownSince(asked) || this.isFoundLate(card)) return null;
+    if (isKnownSince(card, asked) || this.isFoundLate(card)) return null;
     // One that tells of itself because its day would be too late says nothing more on that day.
     return asks.some(isTaken) ? null : { ...card, keys: day?.isLate ? [...asks, ...days] : asks };
   }
@@ -487,8 +514,11 @@ export class PushService {
     if (this.isStopped) return false;
     const now = this.store.getCardById(id);
     if (!now) return true;
-    const asks = askDay(now, Date.now(), this.quietHours());
-    return now.status === 'open' && !asks?.waits && (day ? asks?.names === day : now.askCreatedAt === askCreatedAt);
+    const isFor = (asked: InboxCard) => {
+      const asks = askDay(asked, Date.now(), this.quietHours());
+      return !asks?.waits && (day ? asks?.names === day : now.askCreatedAt === askCreatedAt);
+    };
+    return now.status === 'open' && (isFor(now) || (day !== undefined && askedByDay(now, Date.now()).some(isFor)));
   }
 
   /** Whether an alert that arrives now may ring, such as on a computer that slept: not for a card somebody dealt with or moved to a later day, and not in the quiet hours. */
@@ -554,12 +584,13 @@ export class PushService {
     const machines = new Map<string, InboxCard[]>();
     for (const card of cards) {
       const day = askDay(card, nowDate.getTime(), quietHours);
-      if (day?.waits) {
-        const keys = alertKeys(card, this.config.t3EnvironmentId).map((key) => waitsKey(day.names, key));
+      const days = askedByDay(card, nowDate.getTime()).map((part) => askDay(part, nowDate.getTime(), quietHours));
+      for (const names of new Set([day, ...days].flatMap((one) => (one?.waits ? one.names : [])))) {
+        const keys = alertKeys(card, this.config.t3EnvironmentId).map((key) => waitsKey(names, key));
         if (!keys.some((key) => this.store.hasPushBeenSent(key))) for (const key of keys) this.store.markPushSent(key, card.id);
-        continue;
       }
-      if (day && this.newsOf(card, nowDate)?.day) {
+      if (day?.waits) continue;
+      if ((day || days.length > 0) && this.newsOf(card, nowDate)?.day) {
         ofTheDay.push(card);
         continue;
       }

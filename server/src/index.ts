@@ -65,6 +65,7 @@ import {
   finishedReplyRequestSchema,
   LATER_ACTIVITY_CODE,
   takeDefaultRequestSchema,
+  closeQuestionsRequestSchema,
   undoMoveRequestSchema,
   type CardExpectations,
 } from '@dusk/shared/schemas';
@@ -1553,6 +1554,17 @@ export async function createApp(opts?: {
     return { words, bare: !namesItsAsk(ask, words, siblings), alike: [message, quoted] };
   }
 
+  /** The questions that words typed on one row of a card are about: those of the row that are still open. */
+  function askedThere(card: InboxCard, questions: readonly number[] = []): number[] {
+    const answered = extractValidAnsweredDecisions(card);
+    const there = questions.filter((index) => index < allItems(card).length);
+    const open = there.filter((index) => !answered[index]);
+    return open.length ? open : there;
+  }
+  /** Every other question of the card, as one that such words leave alone. */
+  const leftAlone = (card: InboxCard, questions: readonly number[] | undefined): Record<number, null> =>
+    Object.fromEntries(questions?.length ? allItems(card).flatMap((_, index) => (questions.includes(index) ? [] : [[index, null]])) : []);
+
   async function contextualReply(card: InboxCard, message: string, selectedIndices: number[] = []): Promise<string> {
     if (!card.threadId || message === 'Confirmed sent.') return message;
     const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
@@ -2221,17 +2233,17 @@ export async function createApp(opts?: {
    * Has a plan read the words of a reply that goes out now, where one can. `closes` is what the word rules say, and `note` is
    * what the card closes with then. Null for a draft that went out, since that is a button.
    */
-  const readWords = (card: InboxCard, { message, confirmSent }: CardReply, pressMs: number, closes: boolean, note: string) => (confirmSent ? null
+  const readWords = (card: InboxCard, { message, confirmSent, questions }: CardReply, pressMs: number, closes: boolean, note: string) => (confirmSent ? null
     : answers.begin(card, message, new Date(pressMs).toISOString(), {
       closes,
       close: (messageId, at) => {
         store.replyLeavesOpen(card.threadId!, messageId, null);
         finish(card, note, at);
       },
-    }));
+    }, questions?.length ? { toRead: questions, mayMove: false, pressed: leftAlone(card, questions) } : null));
 
   /** Whether a card still shows the items its sender saw, as the rules found them. In which words a plan has read them is all the same here. */
-  const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
+  const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: Pick<CardReply, 'expectedItems' | 'expectedItemHashes'>) =>
     (!expectedItems || (card.items.length === expectedItems.length && card.items.every((item, idx) => {
       const seen = expectedItems[idx];
       return hashDecisionItem(item) === hashDecisionItem(seen) || (
@@ -3293,7 +3305,7 @@ export async function createApp(opts?: {
         const closes = !isMore && !leavesOpen(card, body);
         if (!environments.keepsBack(source, isMore)) words = readWords(card, body, pressMs, closes, unquotedMessage);
         const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
-        const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage);
+        const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage, askedThere(card, body.questions));
         finalMessage = answer.words;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen || isMore,
@@ -3353,7 +3365,7 @@ export async function createApp(opts?: {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       if (!body.confirmSent && body.message !== 'Confirmed sent.') {
-        finalMessage = await contextualReply(card, finalMessage);
+        finalMessage = await contextualReply(card, finalMessage, askedThere(card, body.questions));
       }
       const preDispatchCard = store.getCardById(id);
       if (rejectStaleReply(preDispatchCard)) return reply;
@@ -3791,7 +3803,8 @@ export async function createApp(opts?: {
       const all = allItems(card);
       const typed = withTypedAnswers(card, pressed);
       const body = {
-        ...typed, mayMove: typed.mayMove === true && answers.waitsForMove(card),
+        ...typed, toRead: typed.toRead?.filter((index) => !pressed.questions?.length || pressed.questions.includes(index)),
+        mayMove: typed.mayMove === true && answers.waitsForMove(card),
         // A page can still have the question in the words of the agent. One's own answer to it is the same, unless a plan took it apart.
         decisions: typed.decisions.map((one) => {
           const sees = ({ ask, context }: NeedsOperatorItem) => matchesCleanedMaskedText(ask, one.expectedAsk) && matchesCleanedMaskedText(context, one.expectedContext);
@@ -3962,7 +3975,7 @@ export async function createApp(opts?: {
           },
         }, {
           toRead: body.toRead ?? [], mayMove: body.mayMove, movesOne: (body.moved?.length ?? 0) > 0,
-          pressed: Object.fromEntries(body.decisions.map(({ index }) => [index, answered[index]?.text ?? null])),
+          pressed: { ...leftAlone(card, body.questions), ...Object.fromEntries(body.decisions.map(({ index }) => [index, answered[index]?.text ?? null])) },
         });
       }
       if (source && !arrived) {
@@ -4496,6 +4509,52 @@ export async function createApp(opts?: {
     asks.takeDayOff(id, index, day);
     store.reconcileWorkstreamsFromOpenCards();
     store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `Back to its own date: ${card.title}`, detail: null });
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  /** The person closes the questions of one day and not the card. The agent hears nothing of it, as when they close a card. */
+  app.post('/api/cards/:id/close-questions', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { questions, undo, expectedAskMessageId, expectedItems, expectedItemHashes } = closeQuestionsRequestSchema.parse(req.body);
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    const all = allItems(card);
+    const progress = extractDecisionProgress(card);
+    const { items, revisions } = progress;
+    const isAsShown = card.status === 'open' && (card.askMessageId ?? null) === (expectedAskMessageId ?? null) &&
+      showsSameItems(card, { expectedItems, expectedItemHashes }) && questions.every(({ index, revision }) =>
+        all[index] && (revisions[index] ?? null) === revision && (undo ? Boolean(items[index]?.closed) : !items[index]));
+    if (!isAsShown) return reply.code(409).send({ error: 'This card changed meanwhile. Look at it again.' });
+    const chosen = new Set(questions.map(({ index }) => index));
+    if (!undo && all.every((_, index) => items[index] || chosen.has(index))) {
+      return reply.code(409).send({ error: 'Nothing else is open on this card any more. Close the card itself.' });
+    }
+    const at = new Date().toISOString();
+    const held = { ...progress.held };
+    const moved = { ...progress.moved };
+    for (const index of chosen) {
+      if (undo) {
+        const { closed } = items[index]!;
+        if (closed?.held) held[index] = at;
+        if (closed?.moved) moved[index] = closed.moved;
+        delete items[index];
+      } else {
+        items[index] = {
+          choice: 'done', text: 'Closed without an answer', answeredAt: at, itemHash: hashDecisionItem(all[index]),
+          itemNumber: shownNumber(all[index], index) ?? index + 1, closed: { held: held[index], moved: moved[index] },
+        };
+        delete held[index];
+        delete moved[index];
+      }
+      revisions[index] = at;
+    }
+    store.updateCardMetadata(id, { ...card.metadata, answeredDecisions: { ...progress, items, revisions, held, moved } });
+    store.reconcileWorkstreamsFromOpenCards();
+    store.recordAudit({
+      action: 'card_status_change', targetType: 'card', targetId: id,
+      summary: undo ? `Opened again in part: ${card.title}` : `Closed in part: ${card.title}`, detail: null,
+    });
+    environments.cardsMoved();
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 

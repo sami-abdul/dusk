@@ -35,7 +35,7 @@ import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { nextAskOf } from '@/components/inbox/card-actions';
-import { InboxView } from '@/components/InboxView';
+import { InboxView, type InboxJump } from '@/components/InboxView';
 import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { syncUnsentGroups } from '@/components/inbox/unsent';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
@@ -386,7 +386,7 @@ export function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('card');
   });
-  const [jumpRequest, setJumpRequest] = useState<{ cardId: string; nonce: number } | null>(() => {
+  const [jumpRequest, setJumpRequest] = useState<InboxJump | null>(() => {
     const id = new URLSearchParams(window.location.search).get('card');
     return id ? { cardId: id, nonce: 1 } : null;
   });
@@ -871,34 +871,34 @@ export function App() {
   }, [setSnapshot, refreshProviderCatalog]);
 
   const handleJumpToCard = useCallback(
-    (cardId: string) => {
+    (cardId: string, question?: number) => {
       if (snapshot) {
         const card = linkedCard(snapshot.cards, cardId);
         if (card && !inGroup(card, workspaceFilter)) setWorkspaceFilter('all');
       }
       setView('inbox');
       setSelectedCardId(cardId);
-      setJumpRequest({ cardId, nonce: Date.now() });
+      setJumpRequest({ cardId, question, nonce: Date.now() });
       uncover();
     },
     [snapshot, workspaceFilter, uncover]
   );
 
-  const openFromNotice = useCallback((cardId: string) => {
+  const openFromNotice = useCallback((cardId: string, question?: number) => {
     // A press in a notice leaves the focus where it was, for example in the reply of the card that goes
     // now. The keys would then wait for the rest of a sentence that nobody is writing.
     const field = document.activeElement;
     if (isTypingTarget(field)) (field as HTMLElement).blur();
     // What the notice tells of went along to the newer ask of its thread.
     const card = snapshot?.cards.find(({ id }) => id === cardId);
-    handleJumpToCard((card && nextAskOf(card, snapshot!.cards)?.id) ?? cardId);
+    handleJumpToCard((card && nextAskOf(card, snapshot!.cards)?.id) ?? cardId, question);
   }, [snapshot, handleJumpToCard]);
 
   // Undo opens the card it brings back, but never at the cost of a selection, a file that waits to be
   // sent or another screen. The notice names the card, and a press on the name opens it from anywhere.
-  useEffect(() => openCardsWith((cardId) => {
+  useEffect(() => openCardsWith((cardId, question) => {
     if (inboxBusy) return;
-    if (view === 'inbox') openFromNotice(cardId);
+    if (view === 'inbox') openFromNotice(cardId, question);
     else if (view === 'workstreams') setWantedAsk(cardId);
   }), [view, inboxBusy, openFromNotice]);
 
