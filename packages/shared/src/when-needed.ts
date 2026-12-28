@@ -719,9 +719,9 @@ export function formatWhenChip(item: ItemWhen | null, nowMs = Date.now(), timeZo
       const clock = formatClock(item.atMs, timeZone);
       const dayText =
         dayDiff <= 0
-          ? 'Today'
+          ? 'today'
           : dayDiff === 1
-            ? 'Tomorrow'
+            ? 'tomorrow'
             : dayDiff <= 5
               ? formatWeekdayShort(item.day)
               : formatDayMonth(item.day);
@@ -732,7 +732,7 @@ export function formatWhenChip(item: ItemWhen | null, nowMs = Date.now(), timeZo
       };
     }
     if (dayDiff <= 0) return { label: 'Today', tone: 'soon', ms: item.deadlineMs };
-    const dayText = dayDiff === 1 ? 'Tomorrow' : formatDayMonth(item.day);
+    const dayText = dayDiff === 1 ? 'tomorrow' : formatDayMonth(item.day);
     return { label: `From ${dayText}`, tone: 'later', ms: item.deadlineMs };
   }
 

@@ -87,6 +87,8 @@ export interface RowModel {
   proposal: ProposalKind;
   /** A default that names no step, such as "wait". `hasDefault` is false then, and the person can agree with it all the same. */
   own: OwnDefault | null;
+  /** What makes its default the same as that of another row: the words of the agent, letter by letter, its time, and what a press on it asks and sends. */
+  sameDefault?: string;
   /** With nothing to agree with: why the agent waits, or what it does by itself. */
   note: DefaultNote | null;
   /**
@@ -406,7 +408,15 @@ function describeItem(
     ...(item.askedBefore && { askedBefore: item.askedBefore }),
     ...(item.sourceHash && { sourceHash: item.sourceHash }),
   };
-  if (reading) return row;
+  const withSame = (): RowModel => {
+    const byDefault = approvesDefault(row);
+    // Where a hidden link was left out of the words, or an older reading did not say what it cut them from, nobody can say.
+    const source = item.sourceHash ? undefined : reading ? reading.default?.source : JSON.stringify([item.defaultAction, item.defaultNote]);
+    if (!byDefault || !source || moved) return row;
+    const { needed, deadlineAt } = row.deadline;
+    return { ...row, sameDefault: JSON.stringify([source, proposalLine(row), byDefault, sensitive, deadlineAt, needed?.day, needed?.at]) };
+  };
+  if (reading) return withSame();
   const press = (choice: 'default' | 'approve' | 'done', unsure: boolean, unread = false) => {
     const says = choiceWords(row, { choice, awaitOperator: choice === 'approve' && sensitive });
     row.presses.push({ choice, label: choiceLabel(choice, row), says, ...(unsure ? { once: 'unsure' as const } : unread && { unread }) });
@@ -419,7 +429,7 @@ function describeItem(
   // take it for that yes, so there it is chosen first as well.
   if (canDo) press('done', Boolean(item.confirmDone), yesNo);
   if (yesNo && !hasDefault) press('approve', unsure, true);
-  return row;
+  return withSame();
 }
 
 /** One model per item of the card: what it asks, what the agent proposes, what can be chosen. */
@@ -471,6 +481,10 @@ export const saysMore = ({ choice, label, says, offered, sent }: Press): boolean
 /** The press that takes the default of a row. */
 export const defaultPress = ({ presses }: Pick<RowModel, 'presses'>): Press | undefined =>
   presses.find(({ choice, offered }) => choice === 'default' || offered === 'default');
+
+/** The same, also where only the person can say that it is fine. */
+export const approvesDefault = (row: Pick<RowModel, 'presses'>): Press | undefined =>
+  defaultPress(row) ?? row.presses.find(({ label }) => label === APPROVE_DEFAULT);
 
 /** The press that a draft chose, as long as the row still has it and it still says the same. */
 export const chosenPress = ({ presses }: Partial<Pick<RowModel, 'presses'>>, entry: RowDraft | undefined): Press | undefined =>
@@ -827,6 +841,53 @@ export function applyReviewLatestToDraft(
     reopened: nextReopened,
   };
 }
+
+// ---- A default that several questions share ----
+
+/** A default that stands once above the questions that it is for, in place of on each of them. */
+export interface SharedDefault {
+  key: string;
+  rows: RowModel[];
+  /** Those that a press on it answers now: nothing else is chosen or typed for them, here or in the reply box. */
+  takes: RowModel[];
+  /** Which ones, as in "Default for both:". */
+  lead: string;
+  isPicked: boolean;
+  /** The press as each of them has it, once it is chosen for any. */
+  chosen?: Press;
+}
+
+/** "question 1", "questions 1 and 3", or their first words where a number names no question or another one too. */
+function questionNames(some: RowModel[], inView: RowModel[]): string {
+  const isClear = some.every(({ number, numbered }) => numbered && !inView.some((row) => row.numbered && row.number === number && !some.some(({ index }) => index === row.index)));
+  const names = isClear ? [...new Set(some.map(({ number }) => String(number)))] : some.map(({ ask, number }) => rowName({ ask: plainWords(ask), number, numbered: false }));
+  const list = [names.slice(0, -1).join(', '), names.at(-1)!].filter(Boolean).join(' and ');
+  return isClear ? `question${names.length > 1 ? 's' : ''} ${list}` : list;
+}
+
+/** The defaults that several of these questions share. `placed`: the open ones of one list as they stand there. `inView`: all that are open and to be seen, as they are. */
+export function sharedDefaults(placed: RowModel[], inView: RowModel[], draft: DecisionDraft, lines: ReadonlyMap<number, string>): SharedDefault[] {
+  const isChosen = (row: RowModel) => chosenPress(row, draft.rows[row.index]) === approvesDefault(row);
+  return [...new Set(placed.flatMap(({ sameDefault }) => sameDefault ?? []))].flatMap((key) => {
+    const rows = placed.filter(({ sameDefault }) => sameDefault === key);
+    if (rows.length < 2) return [];
+    const takes = inView.filter((row) => row.sameDefault === key && rows.some(({ index }) => index === row.index) && !lines.has(row.index) &&
+      !isRowDraftStale(row, draft.rows[row.index], draft.reopened.includes(row.index)) && (!holdsWork(draft.rows[row.index]) || isChosen(row)));
+    const named = takes.length > 0 ? takes : rows;
+    const chosen = takes.filter(isChosen);
+    const isAll = named.length > 1 && named.length === inView.length;
+    return [{
+      key, rows, takes, isPicked: takes.length > 0 && chosen.length === takes.length, ...(chosen.length > 0 && { chosen: approvesDefault(chosen[0]) }),
+      lead: `Default for ${!isAll ? questionNames(named, inView) : named.length === 2 ? 'both' : `all ${named.length}`}:`,
+    }];
+  });
+}
+
+/** A row whose default stands above it, for several questions. It has no words and no button for that. */
+export const withoutDefault = (row: RowModel): RowModel => ({
+  ...row, hasDefault: false, defaultAction: '', own: null, note: null, proposal: 'none', presses: row.presses.filter((press) => press !== approvesDefault(row)),
+  ...(row.reading && { reading: { ...row.reading, default: null } }),
+});
 
 /** Mark every safe row as "use default" without touching rows the operator already set. */
 export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): DecisionDraft {

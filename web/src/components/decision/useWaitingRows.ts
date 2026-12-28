@@ -72,7 +72,9 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   const isHeld = () => hand.current !== null && (hand.current.here() || isTyping(panel.current) || hasOpenMenu(panel.current));
   const fold = () => {
     const held = isHeld();
-    const isFree = ({ index }: RowModel) => !held && !isPicked(rowOf(index));
+    // A default that rows share goes with the last two of them, and its button would lose the keyboard.
+    const atShared = isPicked(panel.current?.querySelector('[data-shared-default]:focus-within') ?? null);
+    const isFree = ({ index }: RowModel) => !held && !atShared && !isPicked(rowOf(index));
     const due = rows.filter((row) => {
       const before = days.get(row.index);
       const rowUndo = undone.current.get(row.index);
@@ -125,7 +127,7 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     };
     const watched = watchHand(node, look);
     hand.current = watched;
-    const stop = watchCard(cardId, () => watched.here() || hasOpenMenu(node) || isPicked(node.querySelector('[data-decision-row][data-state="pending"]:focus-within')));
+    const stop = watchCard(cardId, () => watched.here() || hasOpenMenu(node) || isPicked(node.querySelector(':is([data-decision-row][data-state="pending"], [data-shared-default]):focus-within')));
     // What gets the focus next has it only after this.
     const onLeave = () => void setTimeout(look);
     node.addEventListener('focusout', onLeave);

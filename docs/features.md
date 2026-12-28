@@ -8,7 +8,7 @@ This is the inbox. Every question an agent asks you is a card here, and so is a 
 
 Open a card and you see the conversation it comes from, and each thing the agent asks in a box of its own: what it is about, until when, and its answers as buttons. On a card with one question a press sends your answer. What reaches other people or cannot be taken back shows you the words once more before it goes out. When a card asks several things, a press only chooses, and your answers go back to the agent as one message. A line in the reply box that begins with the number of a question answers that one.
 
-**Approve default** takes what the agent proposes. **Done** tells it that you did your part. **Not now** asks until when: tomorrow, Monday or a day you pick. The question stays open and waits under that day, and the agent hears when you come back to it.
+**Approve default** takes what the agent proposes. Where one default is for several questions it stands once above them and says which ones it is for. **Done** tells it that you did your part. **Not now** asks until when: tomorrow, Monday or a day you pick. The question stays open and waits under that day, and the agent hears when you come back to it.
 
 You can also answer in your own words, such as "yes to the first, take Friday for the second". They go to the agent at once. With a plan for tidying, that plan reads which points they settle. A few seconds later those fold, with your words under them, and the others stay open. The card leaves once nothing is left, and **Undo** brings it back. "Move the third to Tuesday" leaves that one open under its new day, with **Undo** beside it.
 

@@ -283,7 +283,7 @@ describe('"Not now"', () => {
 });
 
 describe('a line in the reply box with the number of a question', () => {
-  const plain = (ask: string) => ({ ask, defaultAction: 'Use three', hasDefault: true, reversible: true, deadlinePkt: null });
+  const plain = (ask: string) => ({ ask, defaultAction: `Leave it: ${ask}`, hasDefault: true, reversible: true, deadlinePkt: null });
   const three = () => questions(asked(['Pick the retry count', 'Which blue?', 'Pick the region'].map(plain)), { hasNote: true });
 
   it('gives no exact count while a typed question still needs reading', async () => {
