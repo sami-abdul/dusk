@@ -382,8 +382,15 @@ class Reader {
 
   /** What the rules know for sure of an ask is not lost with the reading: what the agent does by itself, and by when it acts. Any other day is the plan's. */
   private keepOfRules(read: { one: Read; item: NeedsOperatorItem }[], holders: readonly Read[][]) {
-    const itemsOf = (index: number) => read.filter(({ one }) => holders[index].includes(one));
-    const isKnown = this.rules.map((rule, index) => !rule.hasDefault || holdsAll(itemsOf(index).map(({ item }) => item.reading!.default?.does ?? ''), plainWords(rule.defaultAction)));
+    // The rules give one default below several asks to each of them. The plan says for which it is, unless it names it for none.
+    const given = this.rules.map((rule, index) => {
+      if (!rule.hasDefault) return { isKnown: true, isFor: () => false };
+      const words = plainWords(rule.defaultAction);
+      const sharing = this.isForEach(rule) ? [index] : [...this.rules.keys()].filter((other) => this.rules[other].hasDefault && loose(plainWords(this.rules[other].defaultAction)).text === loose(words).text);
+      const items = read.filter(({ one }) => sharing.some((other) => holders[other].includes(one)));
+      const named = items.filter(({ item }) => item.reading!.default && sharesPiece(item.reading!.default.does, words)).map(({ one }) => one);
+      return { isKnown: holdsAll(items.map(({ item }) => item.reading!.default?.does ?? ''), words), isFor: (one: Read) => !named.length || named.includes(one) };
+    });
     /** One ask of the rules can be two items, and only one of them is due then: the one that names the time, or for which the plan read one. */
     const due = this.rules.map(({ deadlineAt, deadlinePkt }, index) => {
       if (!deadlineAt) return [];
@@ -393,15 +400,15 @@ class Reader {
     });
     for (const { one, item } of read) {
       const mine = this.rules.flatMap((rule, index) => (holders[index].includes(one) ? [{ rule, index }] : []));
+      const acting = mine.filter(({ index }) => given[index].isFor(one));
       const reading = item.reading!;
       const isMissed = reading.default === null;
       const acts = !isMissed && !reading.default!.waits;
       // The agent acts by itself when nobody answers, or wants it by a day that the rules see too, so it is no offer that can wait.
-      if (reading.kind === 'offer' && mine.some(({ rule }) => rule.hasDefault || (rule.deadlineAt && item.needed))) Object.assign(reading, { kind: 'ask', priority: 'normal' });
-      const acting = mine.filter(({ rule }) => rule.hasDefault);
+      if (reading.kind === 'offer' && (acting.length || mine.some(({ rule }) => rule.deadlineAt && item.needed))) Object.assign(reading, { kind: 'ask', priority: 'normal' });
       // What the agent does at a time is more than waiting, whatever the plan says.
       const isTimed = Boolean(reading.default?.waits) && acting.some(({ rule }) => extractDeadlineLabel(rule.defaultAction));
-      const isBack = isTimed || acting.some(({ index }) => !isKnown[index]);
+      const isBack = isTimed || acting.some(({ index }) => !given[index].isKnown);
       if (isBack) {
         const each = acting.map(({ rule }) => defaultOfRule(rule)).filter((one): one is OfferedDefault => one !== null);
         if (each.length) {
@@ -412,11 +419,17 @@ class Reader {
       // where the plan says too that the agent acts by itself, or where the default names nothing but a time. Where the plan has no day, a
       // default that it missed keeps its time, since nothing else would tell the person before the agent acts. One that it takes for
       // waiting does so only when it names the hour.
-      const [first] = mine.filter(({ rule, index }) => (due[index].includes(one) && (acts || isOnlyTime(rule))) ||
+      const [first] = mine.filter(({ rule, index }) => (due[index].includes(one) && (acts || (given[index].isFor(one) && isOnlyTime(rule)))) ||
         (isBack && !item.needed && rule.deadlineAt && rule.hasDefault && (isMissed || HAS_CLOCK.test(rule.defaultAction)))).map(({ rule }) => rule)
         .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
       if (first) Object.assign(item, untilOfRule(first, item.needed ?? null));
     }
+  }
+
+  /** Whether the message has this default more than once, so that the agent wrote it for each of its asks. */
+  private isForEach({ defaultAction }: NeedsOperatorItem): boolean {
+    const { text, sent } = this.asked;
+    return sent.find(defaultAction).filter(({ start }) => BEGINS_DEFAULT.test(text.slice(text.lastIndexOf('\n', start - 1) + 1, start))).length > 1;
   }
 
   /** An ask that the plan says nothing about, in the words of the rules. */
@@ -546,6 +559,12 @@ function defaultOfRule(rule: NeedsOperatorItem): OfferedDefault | null {
   return does ? byItself(does, step ? (rule.reversible && !isDecisionItemSensitive(rule) ? 'here' : 'unsure') : own?.rests ? 'none' : 'unsure') : null;
 }
 
+/** Whether what a plan names, in one or more pieces of a message, is a piece of these words or holds them. */
+function sharesPiece(does: string, words: string): boolean {
+  const wanted = loose(words).text;
+  return loose(does).text.split(' ... ').some((piece) => piece !== '' && (wanted.includes(piece) || piece.includes(wanted)));
+}
+
 /** Whether these texts, each of one or more pieces of a message, hold all of these words together. */
 function holdsAll(texts: readonly string[], words: string): boolean {
   const read = texts.map((text) => loose(text).text);
@@ -595,6 +614,8 @@ const PATH = /(?<![\p{L}\p{N}./~-])(?:~|\.{1,2})?\/[\p{L}\p{N}._/-]+|(?<![\p{L}\
 /** The number of an ask, at the start of its line or behind the sentence before it: "2. Rename the file?", "Question 2: ...". */
 const NUMBERED = /(?:^|[.?!:;,]\s+|\(\s*|#|\b(?:question|item|point|decision|ask|no\.?)\s+)[\s>*_-]*\(?(\d{1,2})[.):]\s*[\s*_"'\u201c\u2018`(]*$/i;
 const ended = (words: string) => (/[.!?]$/.test(words) ? words : `${words}.`);
+/** What stands in its line before the words of a default: nothing, a mark, "Default:" or a number. */
+const BEGINS_DEFAULT = /(?:^|[:>]|\d[.):])[\s>*_#-]*$/;
 /** The line that names how a message ends. It says nothing by itself. */
 const ONLY_STATE = /^[\s>*_#-]*(?:NEEDS YOU|DONE|RUNNING|FAILED)[\s*_:.]*$/;
 /** What stands before the words of an ask and is none of them: a mark, a number, or the name of a line that ends a message. */

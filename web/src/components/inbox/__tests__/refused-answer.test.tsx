@@ -32,6 +32,9 @@ const question = (ask: string, itemNumber: number): InboxCard['items'][number] =
 const asked = (ask: string, items = [question('Which colour for the header?', 1), question('Which logo?', 2)], extra: Partial<InboxCard> = {}) =>
   ({ ...cardOf('card-1', ask, items), metadata: {}, updatedAt: '2026-12-20T02:00:00.000Z', ...extra }) as InboxCard;
 
+/** Two questions with a default each. */
+const twoDefaults = () => [question('Which colour for the header?', 1), { ...question('Which logo?', 2), defaultAction: 'Use the round one' }];
+
 const snapshotOf = (card: InboxCard) => ({
   syncedAt: '2026-12-20T03:00:00.000Z', workspaces: [], cards: [card], trackers: [], workstreams: [], comms: [], health: [],
   subscriptions: [], projects: [], rules: [],
@@ -197,7 +200,7 @@ describe('the defaults, taken at one press', () => {
 
   it('go out for all questions only while no answer of the person stands in one of them', async () => {
     const panel = () => renderToStaticMarkup(<FluidProvider><DecisionPanel {...questions()} /></FluidProvider>);
-    await open(asked('ask-a'));
+    await open(asked('ask-a', twoDefaults()));
     expect(panel()).toContain('data-approve-defaults');
     await type(1, 'Keep the old logo.');
     // Another press closes the field and keeps what stands in it.
@@ -217,7 +220,7 @@ describe('the defaults, taken at one press', () => {
       await unmountAll();
     }
     await leave();
-    const two = asked('ask-dirty-2');
+    const two = asked('ask-dirty-2', twoDefaults());
     await open(two);
     for (const extra of [{ hasNote: true }, { fileCount: 1 }, { lane: 'max' as const }]) {
       const html = renderToStaticMarkup(<FluidProvider><DecisionPanel {...questions()} {...extra} /></FluidProvider>);

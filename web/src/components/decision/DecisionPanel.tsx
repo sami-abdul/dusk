@@ -19,10 +19,12 @@ import {
 } from '@/lib/shortcut-guard';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
-import { ANSWERED, DecisionRow, SETTLED, type AsksUntil } from './DecisionRow';
+import { ANSWERED, DecisionRow, SETTLED, type AsksUntil, type DecisionRowProps } from './DecisionRow';
+import { DefaultLine } from './DefaultLine';
 import { DockSendRow } from './DockSendRow';
 import {
   answerKey,
+  approvesDefault,
   canTakeAllDefaults,
   choicesFor,
   chosenPress,
@@ -42,8 +44,11 @@ import {
   sendsWords,
   settledByAgent,
   settledByWords,
+  sharedDefaults,
+  withoutDefault,
   type Answer,
   type RowModel,
+  type SharedDefault,
 } from './logic';
 import { KeptLine, keptWords } from './MovedLine';
 import { WHY_ONCE_MORE } from './OnceMore';
@@ -102,6 +107,8 @@ export interface DecisionPanelProps {
 
 /** The name of the button that takes every default, beside those of the rows. */
 const ALL = 'all';
+/** The name of the button for a default that several questions share. No row has it: theirs begin with a number. */
+const sharedName = ({ key }: SharedDefault) => `default/${key}`;
 
 /** Tells a screen reader that the answer is being read, and then how many items are open. */
 function ReadingAloud({ reading, count }: { reading: boolean; count: string }) {
@@ -116,8 +123,10 @@ function ReadingAloud({ reading, count }: { reading: boolean; count: string }) {
  * The agent's open questions, one row each, docked above the composer. Each can be answered without the others and
  * without any other message. With one question a press on an answer sends it, unless it reaches somebody or cannot be
  * taken back: then a strip shows what goes out and asks once more. With several a press chooses, and Send takes all
- * chosen answers along in one message. "Approve all defaults" sends when every open question has a default that can
- * be undone, or by which nothing happens, and else it chooses those.
+ * chosen answers along in one message. A default that several questions share stands once below them, with one button for
+ * them. "Approve all defaults" sends when every open question has a default that can
+ * be undone, or by which nothing happens, and else it chooses those. Where one shared default is all it would take, the
+ * button of that does this in its place.
  */
 export function DecisionPanel({
   cardId,
@@ -179,8 +188,8 @@ export function DecisionPanel({
    * How the panel stood before that. A press sends or only chooses, and until nobody is at the panel none turns from
    * the one into the other, no button goes away and nothing unfolds. `chooses`: there were several questions, so a press only chose.
    */
-  const stable = useRef<{ all: 'sends' | 'chooses' | null; alone: number | null; earlierLeft: boolean; chooses: boolean }>({
-    all: null, alone: null, earlierLeft: false, chooses: false,
+  const stable = useRef<{ all: 'sends' | 'chooses' | null; alone: number | null; earlierLeft: boolean; chooses: boolean; byLine: string | null }>({
+    all: null, alone: null, earlierLeft: false, chooses: false, byLine: null,
   });
   /** A press that only chose goes on doing so while somebody is there, also when a button answered the other question. */
   const stillChooses = stable.current.chooses && waiting.isThere();
@@ -221,13 +230,25 @@ export function DecisionPanel({
   );
   const sendsAll = allSafe && !hasChoices && !written && !composerDirty && inView.length > 1;
   const isSendHeld = sendsAll && stillChooses && stable.current.all === 'chooses';
+  /** The questions of a list that stand open there, in the words that they show. */
+  const placed = (list: RowModel[]) => list.filter((row) => !foldedStill(row) && (waiting.settled.has(row.index) || isPending(row, draft))).map(waiting.shown);
+  const defaultsOf = (list: RowModel[]) => sharedDefaults(placed(list), { rows, inView, draft, lines });
+  const newest = inOrder(rows.filter((row) => !row.askedBefore));
+  const defaults = defaultsOf(newest);
+  const defaultsBefore = defaultsOf(showsEarlier ? earlier : []);
+  const allShared = [...defaults.shared, ...defaultsBefore.shared];
   if (!waits) {
+    const all = sendsAll && !isSendHeld ? 'sends' : safeUnset.length > 1 ? 'chooses' : null;
+    const taken = all === 'sends' ? inView : safeUnset;
     stable.current = {
-      all: sendsAll && !isSendHeld ? 'sends' : safeUnset.length > 1 ? 'chooses' : null,
-      alone: alone?.index ?? null, earlierLeft, chooses: stillChooses || inView.length > 1,
+      all, alone: alone?.index ?? null, earlierLeft, chooses: stillChooses || inView.length > 1,
+      byLine: (all && allShared.find((one) => taken.every(({ index }) => one.rows.some((row) => row.index === index)))?.key) ?? null,
     };
   }
-  const { all } = stable.current;
+  /** The default that "Approve all defaults" would take, where it is a single one. Its own button does that then. */
+  const byLine = allShared.find(({ key }) => key === stable.current.byLine);
+  const all = byLine ? null : stable.current.all;
+  const isSentByLine = (one: SharedDefault) => one === byLine && stable.current.all === 'sends';
   useLookAgain(isSendHeld || (stillChooses && lone) ? LOOK_AGAIN_MS : null);
 
   // The answer that a press is sending, by its row and its name. The button says so itself, and everything else waits.
@@ -276,6 +297,25 @@ export function DecisionPanel({
     [draft.rows, setChoice]
   );
 
+  const chooseShared = (one: SharedDefault) => {
+    focusRowFor.current = null;
+    setUntil(null);
+    for (const row of one.takes) {
+      const press = approvesDefault(row)!;
+      // A second press on a chosen one lets go of it
+      if (one.picked || !chosenPress(row, draft.rows[String(row.index)])) setChoice(row.index, press.choice, press);
+    }
+  };
+  /** Chooses the default that a row shares, if it does, for all that it is for. */
+  const choosesShared = useRef<(index: number) => boolean>(() => false);
+  useEffect(() => {
+    choosesShared.current = (index) => {
+      const one = allShared.find((shared) => shared.rows.some((row) => row.index === index));
+      if (one) chooseShared(one);
+      return one !== undefined;
+    };
+  });
+
   useEffect(() => {
     ensureShortcutGuardInstalled();
     if (!keysEnabled || disabled || busy) return;
@@ -318,7 +358,7 @@ export function DecisionPanel({
       const [first] = activeRow.presses;
       if (letter === 'd' && first) {
         event.preventDefault();
-        choose(activeRow, first);
+        if (!choosesShared.current(activeRow.index)) choose(activeRow, first);
       } else if (letter === 'o') {
         event.preventDefault();
         choose(activeRow, 'override');
@@ -383,6 +423,12 @@ export function DecisionPanel({
   const saysOfAll = atOnce === ALL || (stood?.key === ALL && stood.stands === 'Sent');
   const takeDefaults = () => sendNow(ALL, inView.map((row) => selectionFor(row, defaultPress(row)!, draft)));
 
+  const takeShared = (one: SharedDefault) => {
+    if (!isSentByLine(one)) return chooseShared(one);
+    setUntil(null);
+    void sendNow(sharedName(one), one.takes.map((row) => selectionFor(row, approvesDefault(row)!, draft))).catch(() => undefined);
+  };
+
   const [{ reading: asked, sensitive }] = rows;
   const title = multi ? 'Questions' : asked?.kind === 'offer' ? 'Offer' : sensitive || asked?.kind === 'do' ? 'Your step' : 'Question';
   const count = inView.length > 0 ? `${inView.length} open` : rows.some(settledByAgent) ? (multi ? 'All settled' : SETTLED) : multi ? 'All answered' : ANSWERED;
@@ -407,7 +453,29 @@ export function DecisionPanel({
     </>
   );
 
-  const drawn = (row: RowModel) => {
+  /** The rows of a list, each shared default behind the last question that it is for. */
+  const drawnList = (list: RowModel[], { shared, sameAs }: ReturnType<typeof sharedDefaults>) => list.flatMap((row) => {
+    const below = shared.find((one) => one.rows.some(({ index }) => index === row.index));
+    const words = sameAs.get(row.index);
+    return [
+      drawn(row, below ? 'below' : words === undefined ? undefined : { sameAs: words }),
+      ...shared.filter((one) => one.rows.at(-1)!.index === row.index).map((one) => (
+        <DefaultLine
+          key={sharedName(one)}
+          shared={one}
+          atOnce={isSentByLine(one)}
+          roomy={phone}
+          disabled={disabled || busy || (isSentByLine(one) && (!sendsAll || staleRows.length > 0))}
+          going={atOnce === sharedName(one)}
+          stands={stood?.key === sharedName(one) ? stood.stands : null}
+          reads={reads}
+          onTake={() => takeShared(one)}
+        />
+      )),
+    ];
+  });
+
+  const drawn = (row: RowModel, defaultIs: DecisionRowProps['defaultIs']) => {
     const entry = draft.rows[String(row.index)] ?? EMPTY_ROW;
     const staleReason = rowDraftStaleReason(row, draft.rows[String(row.index)], draft.reopened.includes(row.index));
     const fresh = !composerDirty && staleReason === null && entry.choice === null && entry.text.trim() === '';
@@ -424,7 +492,8 @@ export function DecisionPanel({
           if (el) rowRefs.current.set(row.index, el);
           else rowRefs.current.delete(row.index);
         }}
-        row={shown}
+        row={defaultIs === 'below' ? withoutDefault(shown) : shown}
+        defaultIs={defaultIs}
         draft={entry}
         pending={settling || (!still && isPending(row, draft))}
         waiting={settling}
@@ -579,7 +648,7 @@ export function DecisionPanel({
           folded ? 'hidden' : 'flex'
         )}
       >
-        {inOrder(rows.filter((row) => !row.askedBefore)).map(drawn)}
+        {drawnList(newest, defaults)}
         {earlier.length > 0 && (
           <div data-asked-before={showsEarlier ? 'open' : 'folded'} className={cn('flex shrink-0 flex-col', phone ? 'gap-2' : 'gap-1.5')}>
             <button
@@ -597,7 +666,7 @@ export function DecisionPanel({
               )}
             </button>
             <div id={earlierId} hidden={!showsEarlier} className={cn('flex-col', phone ? 'gap-2' : 'gap-1.5', showsEarlier && 'flex')}>
-              {showsEarlier && earlier.map(drawn)}
+              {showsEarlier && drawnList(earlier, defaultsBefore)}
             </div>
           </div>
         )}

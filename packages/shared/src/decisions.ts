@@ -371,6 +371,29 @@ export function offeredWords(
   return press.says.includes(sent) ? press.says.replace(sent, () => changed) : changed;
 }
 
+// ---- A default that several questions share ----
+
+/** Two defaults are one when these are the same: their words, however they are marked and however they end. */
+export const defaultKey = (words: string): string =>
+  words.toLowerCase().replace(/[*_`"'\u2018-\u201f\u00ab\u00bb]/g, '').replace(/\s+/g, ' ').replace(/[\s.,;:!]+$/, '').trim();
+
+/** What a reply says for a further question with the same default. Every Dusk that reads the thread takes it for an answer, so it says no "same". */
+const TAKES_IT_TOO = 'Take this default too.';
+
+/** A line of a reply. `takes`: the default of the agent that it approves, if it does. */
+export interface ReplyLine { prefix: string; line: string; takes: string | null }
+
+/** The lines of a reply, each default in its words once. The other questions that take it stand right behind it, so "this" is clear. */
+export function defaultsOnce(lines: readonly ReplyLine[]): string[] {
+  const keyOf = ({ prefix, takes }: ReplyLine) => (prefix && takes ? defaultKey(takes) : '');
+  return lines.flatMap((one, at) => {
+    const key = keyOf(one);
+    if (!key) return [one.line];
+    if (lines.findIndex((other) => keyOf(other) === key) < at) return [];
+    return [one.line, ...lines.slice(at + 1).filter((other) => keyOf(other) === key).map(({ prefix }) => `${prefix}${TAKES_IT_TOO}`)];
+  });
+}
+
 // ---- Questions T3 asks through its own prompt ----
 
 export interface RuntimeQuestion {

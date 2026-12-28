@@ -1,5 +1,6 @@
 import { ALL_ANSWERED, asksTwice, PLAIN_ANSWERS, type AskItem, type AskRead, type Needed } from '@dusk/shared/types';
 import {
+  defaultsOnce,
   hashDecisionItem,
   itemPrefix,
   legacyHashDecisionItem,
@@ -9,6 +10,7 @@ import {
   shownNumber,
   type DecisionChoice,
   type DecisionSelectionInput,
+  type ReplyLine,
   type StoredAnsweredDecision,
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
@@ -717,7 +719,7 @@ export function validateAndComposeDecisions(
   const nowIso = new Date(answeredAtMs).toISOString();
   const selected: Pick<DecisionProgress, 'items' | 'revisions'> = { items: {}, revisions: {} };
 
-  const summaryLines: string[] = [];
+  const lines: ReplyLine[] = [];
 
   for (const d of sortedDecisions) {
     const item = card.items[d.index];
@@ -760,7 +762,9 @@ export function validateAndComposeDecisions(
       line = `${numPrefix}${stripMaskedMarkdownLinks(storedText)}`;
     }
 
-    if (line) summaryLines.push(line);
+    const takes = d.awaitOperator ? null : d.choice === 'default' ? storedText : d.choice === 'approve' ? proposedDefaultAction(item.defaultAction)
+      : d.offered === 'default' && d.choice === 'offered' ? item.reading!.default!.does : null;
+    if (line) lines.push({ prefix: numPrefix, line, takes });
 
     // Words that are read for it are from when it was pressed, and a later press would count more than they do.
     const before = Date.parse(previous.revisions[d.index] ?? '') || 0;
@@ -777,6 +781,7 @@ export function validateAndComposeDecisions(
     }
   }
 
+  const summaryLines = defaultsOnce(lines);
   const sections: string[] = [];
   if (lane) {
     sections.push(`${lane} lane`);

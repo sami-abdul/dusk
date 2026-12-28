@@ -87,7 +87,8 @@ const substanceOf = ({ reading }: Pick<NeedsOperatorItem, 'reading'>): string =>
 const saysNoMore = ({ ask, reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
   const { kind, number, sharesNumber, nth, answers, brings, missing } = reading!;
   // An answer to one of two that are called the same has to say which. What the plan said nothing about has no number either.
-  return kind === 'ask' && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
+  // One whose default is for another ask must not show it.
+  return kind === 'ask' && (!item.hasDefault || reading!.default !== null) && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
     loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
 };
 
@@ -120,7 +121,14 @@ export function lay(card: InboxCard, reading: ReadAsk, { by, at, isTouched = fal
   const asks = all.length ? all : rules;
   const [marks, ruleMarks] = [asks, rules].map(marksOf);
   const guesses = reading.marks ?? ruleMarks;
-  const foundMarks = reading.items.map(foundMark);
+  // The words of a default are in a mark, and a new reading can find that one belongs to another item. What only the plan found keeps the
+  // mark by which its answer is kept then.
+  const saysWhat = ({ reading }: NeedsOperatorItem) => JSON.stringify([reading!.quote, reading!.nth ?? 1]);
+  const foundMarks = reading.items.map((item) => {
+    const mark = foundMark(item);
+    const more = before?.more.map((one) => one.item) ?? [];
+    return (more.some((one) => one.mark === mark) ? undefined : more.find((one) => saysWhat(one) === saysWhat(item)))?.mark ?? mark;
+  });
   const says = whatSays(card.body);
   const isHere = (place: number) => reading.askedIn[place] === card.askMessageId && says({ reading: reading.items[place].reading });
   const isSecret = (place: number) => asksForSecret(reading.items[place].reading!.quote);
