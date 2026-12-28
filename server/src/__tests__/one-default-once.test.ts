@@ -133,6 +133,20 @@ describe('a card from before, on which each question had the default', () => {
   });
 });
 
+describe('a later reading that finds the default elsewhere', () => {
+  const card = cardOf('NEEDS YOU\nNeeds operator:\n1. Which colour gets the sign?\n2. Which size gets the sign?\nDefault: I take the blue one.');
+  const says = (...named: number[]) => (at: At): Item[] => ['Which colour', 'Which size'].map((words, index) =>
+    item(at(words), { ask: `${words} gets the sign?`, guesses: [index + 1], words: true, default: named.includes(index) ? [{ lines: at('I take the blue'), effect: 'here' }] : [] }));
+  const shows = (from: InboxCard) => withReading(from).items.map(({ hasDefault, reading }) => (reading ? reading.default !== null : hasDefault));
+
+  it('gives it back to the question that an earlier one took it from', () => {
+    const first = laid(card, read(card, says(0)));
+    expect(shows(first)).toEqual([true, false]);
+    expect(shows(laid(first, read(first, says(0, 1))))).toEqual([true, true]);
+    expect(shows(laid(first, read(first, says(1))))).toEqual([false, true]);
+  });
+});
+
 describe('the reply', () => {
   const reply = (card: InboxCard, decisions: DecisionSelectionInput[]) => {
     const out = validateAndComposeDecisions(card, { decisions, expectedAskMessageId: 'message-0' }, '/tmp');

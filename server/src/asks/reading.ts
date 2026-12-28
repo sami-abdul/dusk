@@ -420,7 +420,7 @@ class Reader {
       // default that it missed keeps its time, since nothing else would tell the person before the agent acts. One that it takes for
       // waiting does so only when it names the hour.
       const [first] = mine.filter(({ rule, index }) => (due[index].includes(one) && (acts || (given[index].isFor(one) && isOnlyTime(rule)))) ||
-        (isBack && !item.needed && rule.deadlineAt && rule.hasDefault && (isMissed || HAS_CLOCK.test(rule.defaultAction)))).map(({ rule }) => rule)
+        (isBack && !item.needed && rule.deadlineAt && given[index].isFor(one) && (isMissed || HAS_CLOCK.test(rule.defaultAction)))).map(({ rule }) => rule)
         .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!));
       if (first) Object.assign(item, untilOfRule(first, item.needed ?? null));
     }

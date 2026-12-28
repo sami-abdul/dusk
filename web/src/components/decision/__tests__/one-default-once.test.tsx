@@ -154,6 +154,14 @@ describe('a default that several questions share', () => {
     expect(shown).toContain('This may reach people outside, or cannot be taken back.');
   });
 
+  it('asks once more only for what is chosen', async () => {
+    const { take, state, lines } = await questions([ruled('The poster?', 1), ruled('The flyer?', 2, { reversible: false })]);
+    await take();
+    await change(() => state().setChoice(1, null));
+    expect(lines()[0].shared.pickedFor).toBe('question 1');
+    expect((await mount(() => <DefaultLine {...lines()[0]} />)).markup()).not.toContain('data-once');
+  });
+
   it('only chooses while something stands in the reply box', async () => {
     const { take, sent, chosen, all } = await questions([ruled('The poster?', 1), ruled('The flyer?', 2)], { hasNote: true });
     expect(all()).toEqual([]);

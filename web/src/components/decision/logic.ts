@@ -841,6 +841,8 @@ export interface SharedDefault {
   rows: RowModel[];
   /** Those that a press on it answers now: nothing else is chosen or typed for them, here or in the reply box. */
   takes: RowModel[];
+  /** Those of them for which it is chosen. */
+  chosen: RowModel[];
   /** Which ones, as in "Default for both:". */
   lead: string;
   words: string;
@@ -909,7 +911,7 @@ export function sharedDefaults(
     // "Both" of one list says nothing clear while questions of the other one are in view too.
     const isAll = named.length > 1 && named.length === placed.length && inView.every(({ index }) => placed.some((row) => row.index === index));
     shared.push({
-      key, rows: shows, takes,
+      key, rows: shows, takes, chosen,
       lead: `Default for ${!isAll ? questionNames(named, inView) : named.length === 2 ? 'both' : `all ${named.length}`}:`,
       words: defaultWords(shows[0]),
       picked,

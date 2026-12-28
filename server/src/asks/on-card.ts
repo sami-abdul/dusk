@@ -87,8 +87,9 @@ const substanceOf = ({ reading }: Pick<NeedsOperatorItem, 'reading'>): string =>
 const saysNoMore = ({ ask, reading }: NeedsOperatorItem, item: NeedsOperatorItem): boolean => {
   const { kind, number, sharesNumber, nth, answers, brings, missing } = reading!;
   // An answer to one of two that are called the same has to say which. What the plan said nothing about has no number either.
-  // One whose default is for another ask must not show it.
-  return kind === 'ask' && (!item.hasDefault || reading!.default !== null) && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
+  // One whose default is for another ask must not show it, and one that an earlier reading took it from gets it back.
+  const isDefaultShown = item.reading ? (item.reading.default === null) === (reading!.default === null) : !item.hasDefault || reading!.default !== null;
+  return kind === 'ask' && isDefaultShown && (number === null || number === item.itemNumber) && !sharesNumber && !nth && !answers.length && !brings.length && !missing &&
     loose(plainWords(ask)).text === loose(plainWords(item.ask)).text;
 };
 
