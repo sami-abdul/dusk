@@ -1,6 +1,8 @@
 const LINK = /\bhttps?:\/\/[^\s<>"'`\])]+/gi;
 const SIGNS_IN = /^(?:magic|one[-_]?time|reset|recover|verif|confirm|activat|invit|join|log[-_]?in|sign[-_]?(?:in|up)|auth|oauth|sso|session|passwordless|password|otp|token|pair)/i;
-const GIVES_A_KEY = /token|otp|oob|secret|passw|ticket|signature|magic|jwt|nonce|^(?:code|key|sig|auth|hash|pin|session|t|k|c)$|(?:_|-)(?:code|key|hash)$/i;
+const GIVES_A_KEY = /token|otp|oob|secret|passw|ticket|signature|magic|jwt|nonce|^(?:code|pin)$|(?:_|-)code$/i;
+/** These can also be a time in a video or a part of a page, so what they hold has to look like a key. */
+const CAN_BE_A_KEY = /^(?:key|sig|auth|hash|session|t|k|c)$|(?:_|-)(?:key|hash)$/i;
 /** Long, or with letters and digits mixed: nobody chose such a word for a page. */
 const isKey = (word: string): boolean => /^[\w.~=-]{8,}$/.test(word) && ((/\d/.test(word) && /[a-z]/i.test(word)) || word.length > 24 || /^\d+$/.test(word));
 
@@ -12,7 +14,7 @@ export function signsIn(link: string): boolean {
   const parts = pathname.split('/').filter(Boolean);
   const names = parts.some((part) => SIGNS_IN.test(part));
   const given = [...searchParams, ...new URLSearchParams(hash.replace(/^#\/?/, ''))];
-  return given.some(([name, value]) => value.length > 3 && (GIVES_A_KEY.test(name) || (names && isKey(value)))) || (names && parts.some((part) => !SIGNS_IN.test(part) && isKey(part)));
+  return given.some(([name, value]) => value.length > 3 && (GIVES_A_KEY.test(name) || ((names || CAN_BE_A_KEY.test(name)) && isKey(value)))) || (names && parts.some((part) => !SIGNS_IN.test(part) && isKey(part)));
 }
 
 /** Without the addresses that sign somebody in. Any other link stays, since it can be the one that is looked for. */

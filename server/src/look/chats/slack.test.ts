@@ -89,6 +89,29 @@ describe('Slack in a look', () => {
     expect(JSON.parse(all).hits).toEqual([]);
   });
 
+  it('keeps back an answer that was also sent to the channel as long as its thread is not read', async () => {
+    const said: Said[] = [{ user: 'U1', text: "What's the password for the shop?", replies: [{ user: 'U2', text: 'harbour-7-lamp for production' }] }, ...chatter(30)];
+    const account = slack([{ id: 'C1', name: 'shop', said }], { page: 15 });
+    const { ask } = account;
+    account.ask = async (path, signal) => {
+      const answer = await ask(path, signal);
+      const { messages } = answer.body as { messages?: object[] };
+      if (path.startsWith('conversations.history')) messages!.splice(3, 0, { ts: tsOf(0, 1), thread_ts: tsOf(0), user: 'U2', text: 'harbour-7-lamp for production', subtype: 'thread_broadcast' });
+      return answer;
+    };
+    expect((await placeOf(placesOf(account)).search('production harbour lamp', never)).hits).toEqual([]);
+  });
+
+  it('forgets a channel that Dusk was taken out of, and finds one that it was added to', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const channels: Channel[] = [{ id: 'C1', name: 'shop', said: [{ user: 'U1', text: TEXT }] }, { id: 'C2', name: 'launch', isMember: false, said: [{ user: 'U2', text: 'Production is up.' }] }];
+    const place = placeOf(placesOf(slack(channels)));
+    expect((await place.search('production', never)).hits).toMatchObject([{ title: '#shop' }]);
+    channels.forEach((one) => { one.isMember = one.id === 'C2'; });
+    vi.advanceTimersByTime(31 * 60_000);
+    expect((await place.search('production', never)).hits).toMatchObject([{ title: '#launch' }]);
+  });
+
   it('reads the answers below a message, and shows them there', async () => {
     const account = slack([{ id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Where is it?', replies: [{ user: 'U3', text: 'The production list is with <@U1>.' }] }, { user: 'U2', text: 'Lunch?' }] }]);
     expect((await openFirst(placeOf(placesOf(account)), 'production')).map(({ who, text }) => [who, text]))

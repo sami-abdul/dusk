@@ -72,7 +72,7 @@ export function textOfHtml(html: string): string {
   }).join('\n');
 }
 
-export interface Mail { id: string; by: Writer; who: string | null; at: string | null; own: string; quotes: Quote[] }
+export interface Mail { id: string; by: Writer; who: string | null; at: string | null; own: string; quotes: Quote[]; incomplete?: string }
 
 const plain = (text: string) => text.replace(/[\s>*]+/g, ' ').trim().toLowerCase();
 
@@ -84,17 +84,19 @@ export function talkOfMails(mails: readonly Mail[], title: string | null, url: s
   const known = mails.map(({ own }) => plain(own));
   const lines: Line[] = [];
   const at = new Map<string, number>();
-  for (const { id, by, who, at: when, own, quotes } of mails) {
+  for (const { id, by, who, at: when, own, quotes, incomplete } of mails) {
+    // What a mail quotes stands at its end, and that is where it was cut.
+    const cut = incomplete ? { incomplete } : {};
     const before = lines.length;
     quotes.toReversed().forEach((quote, index) => {
       const words = plain(quote.text);
       if (!words || known.some((text) => text.includes(words.slice(0, 200)))) return;
       known.push(words);
-      lines.push({ id: `${id}/quote-${index}`, by: 'other', who: quote.who, at: null, text: quote.text });
+      lines.push({ id: `${id}/quote-${index}`, by: 'other', who: quote.who, at: null, text: quote.text, ...cut });
     });
     // A mail that only passes another one on stands for what it brings.
     at.set(id, own || lines.length === before ? lines.length : lines.length - 1);
-    if (own) lines.push({ id, by, who, at: when, text: own });
+    if (own) lines.push({ id, by, who, at: when, text: own, ...(!quotes.length && cut) });
   }
   return { talk: { title: title?.trim() || null, url, lines }, at };
 }

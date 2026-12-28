@@ -76,7 +76,7 @@ export function bestOf(found: readonly Found[]): { best: Found[]; heldBy: Record
   const worth = ({ held }: Found) => held.reduce((sum, word) => sum + 1 / Math.log2(2 + heldBy[word]), 0);
   const best = found.map((one) => ({ one, worth: worth(one) }))
     .sort((a, b) => b.worth - a.worth || (Date.parse(b.one.at ?? '') || 0) - (Date.parse(a.one.at ?? '') || 0)).map(({ one }) => one);
-  return { best: best.slice(0, MOST_HITS), heldBy };
+  return { best, heldBy };
 }
 
 /** `shows`: what comes along with an opened message, the lines next to it or all of its conversation. */
@@ -87,8 +87,19 @@ export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, sourc
       const words = searchWords(find);
       if (!words.length) return { hits: [], heldBy: null, more: false };
       const { found, more, again } = await source.find(words, signal);
-      const { best, heldBy } = bestOf(found);
-      const read = await source.read(best.map(({ key }) => key), signal);
+      let tried = 0;
+      const { best: all } = bestOf(found);
+      const best: Found[] = [];
+      const read: Awaited<ReturnType<TalkSource['read']>> = new Map();
+      // A service can also find what may not appear on this card. The next best ones take its place.
+      for (let from = 0; from < Math.min(all.length, 3 * MOST_HITS) && best.length < MOST_HITS; from += MOST_HITS) {
+        const some = all.slice(from, from + MOST_HITS);
+        for (const [key, one] of await source.read(some.map(({ key }) => key), signal)) read.set(key, one);
+        best.push(...some.filter(({ key }) => read.has(key)));
+        tried = from + some.length;
+      }
+      best.splice(MOST_HITS);
+      const { heldBy } = bestOf(all.filter(({ key }, index) => index >= tried || read.has(key)));
       // A service can find a mail by what it quotes. The mail that holds the words itself comes before it.
       const isOwn = ({ key, held }: Found) => held.some((word) => holdsWord(read.get(key)?.talk.lines[read.get(key)!.at].text ?? '', word));
       return {
@@ -97,7 +108,7 @@ export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, sourc
           const line = talk && mayGo(talk.lines, at!);
           return line ? [{ key, title: talk.title, by: line.by, who: line.who, at: line.at, around: wordsAround(line.text, held, line.by) }] : [];
         }),
-        heldBy: { ...Object.fromEntries(words.map((word) => [word, 0])), ...heldBy }, more: more || found.length > best.length,
+        heldBy: { ...Object.fromEntries(words.map((word) => [word, 0])), ...heldBy }, more: more || tried < all.length || read.size > best.length,
         ...(again && { againMs: again.ms }),
       };
     },

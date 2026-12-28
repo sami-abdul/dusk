@@ -60,7 +60,7 @@ const AGAIN_MS = 2 * 60_000;
 interface Reading { place: LookPlace; finds: Set<string>; againMs: number; returns: number; hasNews: boolean }
 
 /** A place that could not be read, and what it was asked for. While `isBroken`, nothing more is asked of it. */
-interface Unread { place: LookPlace; tries: number; againMs: number | undefined; isBroken: boolean; missed: ((signal: AbortSignal) => Promise<unknown>)[] }
+interface Unread { place: LookPlace; tries: number; againMs: number | undefined; isBroken: boolean; notBefore: number; missed: Map<string, (signal: AbortSignal) => Promise<boolean>> }
 
 /**
  * Looks for one thing that a request leaves out. The plan says what it wants to see, and this brings it, checks what the plan
@@ -105,8 +105,9 @@ export class Look {
       await this.begin(signal);
       this.hasBegun = true;
     }
-    await this.readAgain(signal);
-    if (this.isResting && !(await this.readOn(signal))) return this.absent();
+    const wasResting = this.isResting;
+    const isNews = await this.readAgain(signal);
+    if (wasResting && !(await this.readOn(signal)) && !isNews) return this.absent();
     this.isResting = false;
     for (;;) {
       signal.throwIfAborted();
@@ -137,13 +138,20 @@ export class Look {
     if (thread) await this.search(thread, [to, ask, this.need.what === 'link' && 'https'].filter(Boolean).join(' '), signal);
   }
 
-  /** Does what a place could not do before. */
-  private async readAgain(signal: AbortSignal): Promise<void> {
+  /** Does what a place could not do before. Returns whether that brought something new. */
+  private async readAgain(signal: AbortSignal): Promise<boolean> {
+    let isNews = false;
     for (const known of [...this.unread.values()]) {
+      // The look can come back for another place before this one's time.
+      if (this.isResting && Date.now() < known.notBefore) continue;
       known.isBroken = false;
-      for (const read of known.missed.splice(0)) await read(signal);
+      const missed = [...known.missed.values()];
+      known.missed.clear();
+      for (const read of missed) isNews = await read(signal) || isNews;
       if (!known.isBroken) this.unread.delete(known.place.id);
     }
+    if (isNews) Object.assign(this, { dry: 0, note: 'A place that could not be read before was read now. See its new entries.' });
+    return isNews;
   }
 
   /** Searches the places that were still being read for the same again. Returns whether there is something new for the plan. */
@@ -239,7 +247,7 @@ export class Look {
 
   /** The end without anything. While another place is still being read or could not be, the look waits for it first. */
   private absent(): LookEnd {
-    const reading = [...this.reading.values()].filter(({ returns }) => returns < MOST.returns);
+    const reading = [...this.reading.values()].filter(({ place, returns }) => returns < MOST.returns && !this.unread.has(place.id));
     if (reading.length) {
       this.isResting = true;
       throw new LookWaits(`${reading[0].place.name} is still being read.`, Math.max(...reading.map(({ againMs }) => againMs)));
@@ -300,10 +308,10 @@ export class Look {
   }
 
   /** What a place answers, or null when it cannot be read. Then it is asked the same again later, by `again`. Without the thread the look waits. */
-  private async from<T>(place: LookPlace, read: (signal: AbortSignal) => Promise<T>, again: (signal: AbortSignal) => Promise<unknown>, signal: AbortSignal): Promise<T | null> {
+  private async from<T>(place: LookPlace, read: (signal: AbortSignal) => Promise<T>, again: { name: string; read: (signal: AbortSignal) => Promise<boolean> }, signal: AbortSignal): Promise<T | null> {
     const known = this.unread.get(place.id);
     if (known?.isBroken) {
-      known.missed.push(again);
+      known.missed.set(again.name, again.read);
       return null;
     }
     try {
@@ -313,9 +321,11 @@ export class Look {
       if (error instanceof NoLongerAgreed) throw error;
       const { why, againMs } = error instanceof PlaceUnread ? error : { why: `${place.name} could not be read.`, againMs: undefined };
       if (place.id === THREAD) throw new LookWaits(why, againMs ?? null);
-      const now = known ?? { place, tries: 0, againMs, isBroken: true, missed: [] };
-      this.unread.set(place.id, Object.assign(now, { tries: now.tries + 1, againMs, isBroken: true }));
-      now.missed.push(again);
+      const now = known ?? { place, tries: 0, againMs, isBroken: true, notBefore: 0, missed: new Map() };
+      this.unread.set(place.id, Object.assign(now, { tries: now.tries + 1, againMs, isBroken: true, notBefore: Date.now() + (againMs ?? AGAIN_MS) }));
+      now.missed.set(again.name, again.read);
+      // One that fails again and again is no place that is still being read.
+      if (now.tries >= MOST.tries) this.reading.delete(place.id);
       return null;
     }
   }
@@ -323,7 +333,7 @@ export class Look {
   /** Returns whether it brought an entry that the look has not seen. */
   private async search(place: LookPlace, find: string, signal: AbortSignal, isMore = false): Promise<boolean> {
     const isKnown = (key: string) => this.entries.has(`${place.id}\n${key}`);
-    const answer = await this.from(place, (stop) => place.search(find, stop), (stop) => this.search(place, find, stop, isMore), signal);
+    const answer = await this.from(place, (stop) => place.search(find, stop), { name: `find ${find}`, read: (stop) => this.search(place, find, stop, isMore) }, signal);
     if (!answer) return false;
     this.heard(place, find, answer.againMs);
     const hits = answer.hits.filter(({ key }) => key !== this.request.id).slice(0, MOST_HITS);
@@ -360,7 +370,7 @@ export class Look {
     const opened: number[] = [];
     for (const entry of entries) {
       if (left <= 0) break;
-      const read = await this.from(entry.place, (stop) => entry.place.open(entry.key, stop), (stop) => this.open([entry], stop, words), signal);
+      const read = await this.from(entry.place, (stop) => entry.place.open(entry.key, stop), { name: `open ${entry.key}`, read: (stop) => this.open([entry], stop, words) }, signal);
       let isWhole = read !== null;
       for (const one of read ?? []) {
         const text = cleanOf(one.text, one.by);

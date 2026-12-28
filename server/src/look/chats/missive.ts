@@ -20,7 +20,7 @@ const MOST_MESSAGES = 60;
 const FRESH_MS = 20 * 60_000;
 
 interface Conversation {
-  id: string; activeAt: number; title: string | null; names: string[]; url: string | null; hasMessages: boolean;
+  id: string; activeAt: number; title: string | null; people: string[]; url: string | null; hasMessages: boolean;
   mails: Map<string, Omit<Mail, 'own' | 'quotes'> & Partial<Pick<Mail, 'own' | 'quotes'>>>;
   /** Where the next older page begins, and null when all are here. Undefined before the first page. */
   until?: number | null;
@@ -38,6 +38,8 @@ const olderThan = (page: readonly unknown[], limit: number, field: string): numb
   const times = page.map((one) => secondsOf(rec(one)[field]));
   return page.length < limit || new Set(times).size < 2 ? null : Math.min(...times);
 };
+/** The people first, since they say most about whose it is. */
+const namesOf = ({ people, title }: Conversation) => [...people, ...(title ? [title] : [])];
 const isRead = ({ until, mails }: Conversation) => until !== undefined && ((until === null || mails.size >= MOST_MESSAGES) && [...mails.values()].every(({ own }) => own !== undefined));
 
 function talkOf({ mails, title, url, until }: Conversation): Talk {
@@ -72,7 +74,7 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
       const title = str(raw.subject) ?? str(raw.latest_message_subject);
       const people = [...list(raw.external_authors), ...list(raw.authors)].map(rec).flatMap(({ address, name }) => [str(address), str(name)]);
       known.all.set(id, {
-        id, activeAt, title, url: str(raw.web_url), names: [...new Set([...people, title].filter((name) => name !== null))],
+        id, activeAt, title, url: str(raw.web_url), people: [...new Set(people.filter((name) => name !== null))],
         hasMessages: raw.messages_count !== 0, mails: new Map(),
       });
     }
@@ -82,7 +84,7 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
     if (known.isListed) known.listedAt = Date.now();
   }
 
-  async function openMore(one: Conversation, me: string | undefined, signal: AbortSignal): Promise<void> {
+  async function openMore(one: Conversation, { me, own }: { me: string | undefined; own: ReadonlySet<string> }, signal: AbortSignal): Promise<void> {
     const waiting = [...one.mails.values()].filter(({ own }) => own === undefined).slice(0, MESSAGES);
     if (waiting.length) {
       const body = rec(await ask(`messages/${waiting.map(({ id }) => encodeURIComponent(id.split('\n')[1])).join(',')}`, signal)).messages;
@@ -101,6 +103,9 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
       // Missive names the author of what was sent from it. Anybody can write any sender above a mail.
       const isOwn = Boolean(me) && author.id === me;
       const from = rec(raw.from_field);
+      // A mail that nobody has answered names its other side only here.
+      const others = [from, ...list(raw.to_fields).map(rec), ...list(raw.cc_fields).map(rec)].filter(({ address }) => !own.has(str(address)?.toLowerCase() ?? ''));
+      one.people = [...new Set([...one.people, ...others.flatMap(({ address, name, username }) => [str(address), str(name), str(username)]).filter((name) => name !== null)])];
       one.mails.set(id, { id, by: isOwn ? 'person' : 'other', who: isOwn ? null : str(author.name) ?? str(from.name) ?? str(from.address) ?? str(from.username), at: isoOf(secondsOf(raw.delivered_at)) });
     }
     one.until = isNew ? olderThan(page, MESSAGES, 'delivered_at') : null;
@@ -110,9 +115,9 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
   const nextFor = (known: Known, words: readonly string[], isMine: (one: Conversation) => boolean) => (): ((signal: AbortSignal) => Promise<void>) | null => {
     if (known.me === undefined) return async (signal) => { known.me = str(list(rec(await ask('users', signal)).users).map(rec).find(({ me }) => me === true)?.id) ?? ''; };
     const all = [...known.all.values()].filter((one) => one.hasMessages && isMine(one)).sort((a, b) => b.activeAt - a.activeAt);
-    const named = all.map((one) => ({ one, held: words.filter((word) => one.names.some((name) => holdsWord(name, word))).length })).filter(({ held }) => held)
+    const named = all.map((one) => ({ one, held: words.filter((word) => namesOf(one).some((name) => holdsWord(name, word))).length })).filter(({ held }) => held)
       .sort((a, b) => b.held - a.held).slice(0, MOST_OPENED).map(({ one }) => one);
-    const open = (one: Conversation | undefined) => one && ((signal: AbortSignal) => openMore(one, known.me, signal));
+    const open = (one: Conversation | undefined) => one && ((signal: AbortSignal) => openMore(one, { me: known.me, own: new Set(kept().now.own.addresses.map((address) => address.toLowerCase())) }, signal));
     const isStale = known.isListed && Date.now() - known.listedAt > FRESH_MS;
     return open(named.find((one) => !isRead(one))) ?? (!known.isListed || isStale ? (signal) => listMore(known, signal) : null) ??
       open([...named, ...all.filter((one) => !named.includes(one))].slice(0, MOST_OPENED).find((one) => !isRead(one))) ?? null;
@@ -122,19 +127,19 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
     const whose = whoseIs(card);
     const now = account();
     if (!whose || !now || !whose.serves(now.route)) return [];
-    const mine = ({ names }: Conversation) => whose.serves(kept().now.route) && whose.mayAppear(...names);
+    const mine = (one: Conversation) => whose.serves(kept().now.route) && whose.mayAppear(...namesOf(one));
     return [talkPlace({ id: 'missive', name: NAME, holds: 'mails and other messages, each one is an entry and comes with its conversation' }, {
       async find(words, signal) {
         const { back, known } = kept();
         const again = await back.go(nextFor(known, words, mine), signal);
         const all = [...known.all.values()].filter(mine);
-        return { found: all.flatMap((one) => heldIn(talkOf(one), words)), more: all.some((one) => one.hasMessages && !isRead(one)), ...(again && { again }) };
+        return { found: all.filter(isRead).flatMap((one) => heldIn(talkOf(one), words)), more: all.some((one) => one.hasMessages && !isRead(one)), ...(again && { again }) };
       },
       async read(keys) {
         const { known } = kept();
         const talks = new Map([...new Set(keys.map((key) => key.split('\n')[0]))].flatMap((id) => {
           const one = known.all.get(id);
-          return one && mine(one) ? [[id, talkOf(one)] as const] : [];
+          return one && isRead(one) && mine(one) ? [[id, talkOf(one)] as const] : [];
         }));
         return new Map(keys.flatMap((key) => {
           const talk = talks.get(key.split('\n')[0]);

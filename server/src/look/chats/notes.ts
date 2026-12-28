@@ -4,7 +4,7 @@ import type { CommsMessage } from '../../types.js';
 import type { PlacesFor, Writer } from '../places.js';
 import { holdsWord } from '../words.js';
 import { partsOfMail, talkOfMails } from './mail.js';
-import { heldIn, talkPlace, type Line, type Talk } from './talk.js';
+import { heldIn, talkPlace, type Talk } from './talk.js';
 import type { WhoseIs } from './whose.js';
 
 /** Anybody can write any sender above a mail, so one counts as the person's only from the folder of what they sent. */
@@ -21,11 +21,11 @@ function talkOf(parts: readonly NoteTalk[]): Talk {
     if (seen.has(name)) return [];
     seen.add(name);
     const by = writerIn(part, message);
-    return [{ id: `${part.file}\n${message.id}`, by, who: by === 'person' ? null : message.sender, at: message.sentAt, text: message.text, isCut: message.truncated }];
+    return [{ id: `${part.file}\n${message.id}`, by, who: by === 'person' ? null : message.sender, at: message.sentAt, text: message.text, ...(message.truncated && { incomplete: 'the rest of a long message' }) }];
   }));
   const { channel, title } = parts[0];
   if (channel === 'Email' || channel === 'Missive') return talkOfMails(all.map((one) => ({ ...one, ...partsOfMail(one.text) })), title, null).talk;
-  return { title, url: null, lines: all.map(({ isCut, ...line }): Line => ({ ...line, ...(isCut && { incomplete: 'the rest of a long message' }) })) };
+  return { title, url: null, lines: all };
 }
 
 /** The conversations in the notes on this computer that belong to the card. */

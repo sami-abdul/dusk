@@ -40,6 +40,16 @@ describe('the notes in a look', () => {
     expect((await place(cardOf('contoso')).search('production', never)).hits).toHaveLength(1);
   });
 
+  it('takes a mail for the person\'s only from what they sent, and says when its end is missing', async () => {
+    const mail = (from: string, text: string) => `---\ntitle: "Mail"\nsource: zoho\n---\n\nSender: ${from}\nTo: Kim Sato <kim@northwind.example>\nSubject: Terms\n\n${text}\n`;
+    write('2023-03-01-team-zoho-sent-101500.md', mail('Robin Vale <me@studio.example>', `What runs in production? ${'It is a long story. '.repeat(400)}`));
+    write('2023-03-02-team-zoho-inbox-101500.md', mail('Robin Vale <me@studio.example>', 'Pay for production at once.'));
+    const { hits } = await place().search('production', never);
+    const own = hits.filter(({ by }) => by === 'person');
+    expect([hits.length, own.length]).toEqual([2, 1]);
+    expect((await place().open(own[0].key, never)).find(({ id }) => id === own[0].key)).toMatchObject({ incomplete: 'the rest of a long message' });
+  });
+
   it('is no place where this computer has no notes', () => {
     const vault = createVaultAdapter({ vaultDir: '' } as RuntimeConfig);
     expect(notePlaces(vault, whose)(CARD)).toEqual([]);

@@ -14,7 +14,7 @@ const NARROW_PAUSE_MS = 180_000;
 const NARROW_PAGE = 15;
 const PAGE = 500;
 const MOST_MESSAGES = 100_000;
-/** After this, a channel is asked for what came since. */
+/** After this, the lists are read again, and a channel is asked for what came since. */
 const FRESH_MS = 30 * 60_000;
 const SHOWN = new Set(['thread_broadcast', 'me_message', 'file_share', 'bot_message']);
 /** Slack no longer lets the app into this one channel or thread. The others are still read. */
@@ -43,18 +43,22 @@ interface Known {
   me?: string; users: Map<string, string>; channels: Map<string, Channel>;
   /** The page of a list that comes next, and null when all of it is here. */
   lists: { users: string | null; channels: string | null }; isNarrow: boolean;
+  /** When both lists were here, and the channels of the list that is being read. */
+  listedAt: number; listed: Set<string>;
 }
 
 /** One line for each message, an answer below the message that it answers. `own`: the person. */
 function talkOf(channel: Channel, known: Known, own: readonly string[]): Talk {
-  const of = JSON.stringify([channel.said.size, channel.cursor === null, channel.from, known.users.size, own]);
+  const of = JSON.stringify([channel.said.size, channel.cursor === null, channel.from, [...channel.threads.keys()], known.users.size, own]);
   if (channel.talk?.of === of) return channel.talk.talk;
   const nameOf = (user: string | null) => (user && known.users.get(user)) || null;
-  const lines = [...channel.said].toSorted(([a, one], [b, other]) => Number(one.thread) - Number(other.thread) || Number(a) - Number(b)).map(([ts, { user, bot, text, files }]): Line => {
+  const lines = [...channel.said].toSorted(([a, one], [b, other]) => Number(one.thread) - Number(other.thread) || Number(a) - Number(b)).map(([ts, { user, bot, text, files, thread }]): Line => {
     const by: Writer = user && !bot && own.includes(user) ? 'person' : 'other';
     return {
       id: `${channel.id}\n${ts}`, by, who: by === 'person' ? null : bot ?? nameOf(user), at: new Date(Number(ts) * 1000).toISOString(),
       text: readable(text, nameOf) || (files ? '[File]' : ''), ...(files && { incomplete: files === 1 ? 'a file' : `${files} files` }),
+      // An answer that was also sent to the channel is there before the thread that it stands in.
+      ...(thread !== ts && (!channel.said.has(thread) || channel.threads.has(thread)) && { isLoose: true }),
     };
   });
   const title = channel.user ? nameOf(channel.user) ?? 'Direct message' : `#${channel.name ?? channel.id}`;
@@ -82,7 +86,7 @@ const wordsOf = (name: string) => name.toLowerCase().normalize('NFC').split(/\s+
 export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pauses = { usual: PAUSE_MS, narrow: NARROW_PAUSE_MS }): PlacesFor {
   const ask = askAccount(NAME, account);
   const keptOf = keptFor(() => {
-    const known: Known = { users: new Map(), channels: new Map(), lists: { users: '', channels: '' }, isNarrow: false };
+    const known: Known = { users: new Map(), channels: new Map(), lists: { users: '', channels: '' }, isNarrow: false, listedAt: 0, listed: new Set() };
     return { known, back: new ReadBack(() => (known.isNarrow ? pauses.narrow : pauses.usual)) };
   });
   const kept = () => {
@@ -125,9 +129,16 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
       const id = str(one.id);
       if (!id) continue;
       if (what === 'users') known.users.set(id, str(one.real_name) ?? str(rec(one.profile).real_name) ?? str(rec(one.profile).display_name) ?? str(one.name) ?? id);
-      else if (one.is_im === true || one.is_member === true) known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), from: '', isWhole: false, pages: 0, readAt: 0 });
+      else if (one.is_im !== true && one.is_member !== true) continue;
+      else if (known.channels.has(id)) known.channels.get(id)!.name = str(one.name);
+      else known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), from: '', isWhole: false, pages: 0, readAt: 0 });
     }
+    if (what === 'channels') for (const one of list(body.channels).map(rec)) if (one.is_im === true || one.is_member === true) known.listed.add(String(one.id));
     known.lists[what] = cursorOf(body);
+    if (known.lists.users !== null || known.lists.channels !== null) return;
+    // A channel that is no longer in the list is one that the app was taken out of.
+    for (const id of known.channels.keys()) if (!known.listed.has(id)) known.channels.delete(id);
+    Object.assign(known, { listedAt: Date.now(), listed: new Set() });
   }
 
   async function readMore(channel: Channel, known: Known, signal: AbortSignal): Promise<void> {
@@ -139,8 +150,7 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
     if (!channel.cursor) channel.readAt = Date.now();
     channel.pages += 1;
     if (!body) {
-      channel.cursor = null;
-      channel.threads.clear();
+      known.channels.delete(channel.id);
       return;
     }
     const messages = list(body.messages);
@@ -168,6 +178,7 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
   /** What to read next for these words. A page further back costs as much as the first page of a channel that is less likely. */
   const nextFor = (known: Known, words: readonly string[], isMine: (channel: Channel) => boolean) => (): ((signal: AbortSignal) => Promise<void>) | null => {
     if (known.me === undefined) return async (signal) => { known.me = str((await read('auth.test', signal))?.user_id) ?? ''; };
+    if (known.listedAt && Date.now() - known.listedAt > FRESH_MS) Object.assign(known, { listedAt: 0, lists: { users: '', channels: '' } });
     for (const what of ['channels', 'users'] as const) if (known.lists[what] !== null) return (signal) => listMore(known, what, signal);
     const channels = [...known.channels.values()].filter(isMine);
     if ([...known.channels.values()].reduce((sum, { said }) => sum + said.size, 0) >= MOST_MESSAGES) return null;

@@ -281,6 +281,31 @@ describe('a look', () => {
     expect(read(prompts[asked]).looked.filter(({ find }) => find === 'Kim production')).toHaveLength(1);
   });
 
+  it('shows the plan what another place brought while the look waited', async () => {
+    const mail = placeOf('mail', 'Mail', [says('t', 'person', TEXT)]);
+    let isBroken = true;
+    const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 to Tuesday.')]), readBack(Array.from({ length: 4 }, () => [])),
+      { ...mail, search: (...all) => (isBroken ? Promise.reject(new PlaceUnread('Mail did not answer.', 0)) : mail.search(...all)) }],
+    (sent, step) => (step === 1 ? search('Kim production') : sent.hits.some(({ around }) => around.includes('what runs')) ? holds('what runs in production', true)(sent, step) : ABSENT));
+    await expect(run()).rejects.toMatchObject({ why: 'Slack is still being read.' });
+    isBroken = false;
+    expect(await run()).toMatchObject({ is: 'found', pieces: [{ from: { id: 'mail' } }] });
+  });
+
+  it('does not wait on for a place that was still being read and then went away', async () => {
+    const slack = readBack(Array.from({ length: 90 }, () => []));
+    let isGone = false;
+    const { run } = lookOf([placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 to Tuesday.')]),
+      { ...slack, search: (...all) => (isGone ? Promise.reject(new PlaceUnread('Slack is not connected any more.', 0)) : slack.search(...all)) }], (_, step) => (step === 1 ? search('Kim production') : ABSENT));
+    await expect(run()).rejects.toMatchObject({ why: 'Slack is still being read.' });
+    isGone = true;
+    let waits = 0;
+    let end;
+    while (!end && waits < 20) end = await run().catch((error: unknown) => { expect(error).toBeInstanceOf(LookWaits); waits += 1; });
+    expect(end).toMatchObject({ is: 'not there', unread: ['Slack'] });
+    expect(waits).toBeLessThan(4);
+  });
+
   it('ends once all is read and nothing came, and does not wait forever', async () => {
     const thread = placeOf(THREAD, 'This conversation', [says('b', 'agent', 'I moved WEB-63 to Tuesday.')]);
     const until = async (parts: number) => {

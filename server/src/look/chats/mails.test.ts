@@ -39,6 +39,7 @@ describe('a mail', () => {
     ['https://shop.example/magic-link/a81bc81bdeadbeef10', true], ['https://shop.example/reset-password?token=a81bc81bdeadbeef', true],
     ['https://login.shop.example/verify?code=482913', true], ['https://meet.example/invite/Xy72hhQk29', true], ['https://robin:lamp@shop.example/', true],
     ['https://docs.shop.example/d/1aBcD2eFgH3iJkL4/edit', false], ['https://github.com/example/shop/pull/12', false], ['https://shop.example/pricing?plan=team', false],
+    ['https://video.example/watch?v=abc&t=120s', false], ['https://shop.example/?k=a81bc81bdeadbeef', true],
   ])('knows a link that signs somebody in: %s', (link, signs) => {
     expect(signsIn(link)).toBe(signs);
     expect(withoutSignInLinks(`See ${link}.`)).toBe(signs ? 'See [redacted]' : `See ${link}.`);
@@ -80,6 +81,13 @@ describe('Outlook in a look', () => {
     expect(account.asked.every((path) => /^(?:messages\?|mailFolders\/\w+\?)/.test(path))).toBe(true);
   });
 
+  it('finds this client\'s mail behind many of another client with the same words', async () => {
+    const at = (n: number) => `2026-03-01T09:${String(n).padStart(2, '0')}:00Z`;
+    const others = Array.from({ length: 45 }, (_, n) => ({ id: `o${n}`, conversation: `o${n}`, from: 'ada@contoso.example', text: 'The production terms', at: at(n + 10) }));
+    expect(await place(graph([...others, { id: 'm', conversation: 'c', text: 'Our production terms', at: at(1) }])).search('production terms', never))
+      .toMatchObject({ hits: [{ around: 'Our production terms' }], heldBy: { production: 1, terms: 1 } });
+  });
+
   it('takes a mail in the inbox for somebody else\'s, also with the person\'s own address above it', async () => {
     expect(await openFirst(place(graph([{ id: 'm', conversation: 'c', from: 'me@studio.example', to: 'kim@northwind.example', text: TEXT, at: '2026-03-01T09:00:00Z' }])), 'production')).toMatchObject([{ by: 'other', who: 'me' }]);
   });
@@ -118,7 +126,7 @@ describe('Outlook in a look', () => {
 
 // ---- Missive ----
 
-interface Conversation { id: string; subject?: string; person?: string; messages: { id: string; text: string; own?: boolean; from?: string }[]; junked?: boolean }
+interface Conversation { id: string; subject?: string; person?: string; to?: string; messages: { id: string; text: string; own?: boolean; from?: string }[]; junked?: boolean }
 const seconds = (n: number) => 1_770_000_000 - n * 100;
 function missive(all: Conversation[], waitAt = 0) {
   let asked = 0;
@@ -132,11 +140,11 @@ function missive(all: Conversation[], waitAt = 0) {
         id, subject, last_activity_at: at, web_url: `https://missive.example/${id}`, authors: [{ address: person, name: person.split('@')[0] }], external_authors: [], users: [{ id: 'u-me', junked, trashed: false }], messages_count: 1,
       })) };
     }
-    const messages = all.flatMap(({ id: conversation, messages: list }) => list.map((one, n) => ({ ...one, conversation, at: seconds(n) })));
+    const messages = all.flatMap(({ id: conversation, messages: list }) => list.map((one, n) => ({ ...one, conversation, at: seconds(n), to: all.find((other) => other.id === conversation)!.to })));
     if (name.startsWith('messages/')) return { messages: name.slice(9).split(',').map((id) => ({ id, body: `<p>${messages.find((one) => one.id === id)!.text}</p>` })) };
     const id = name.split('/')[1];
-    return { messages: messages.filter((one) => one.conversation === id && one.at <= until).slice(0, 10).map(({ id: key, own, from = 'kim', at }) => ({
-      id: key, type: 'email', delivered_at: at, from_field: { name: from }, ...(own && { author: { id: 'u-me', name: 'Robin Vale' } }),
+    return { messages: messages.filter((one) => one.conversation === id && one.at <= until).slice(0, 10).map(({ id: key, own, from = 'kim', at, to }) => ({
+      id: key, type: 'email', delivered_at: at, from_field: { name: from }, to_fields: [{ address: 'me@studio.example' }, ...(to ? [{ address: to }] : [])], ...(own && { author: { id: 'u-me', name: 'Robin Vale' } }),
     })) };
   });
 }
@@ -172,6 +180,13 @@ describe('Missive in a look', () => {
     const account = missive([{ id: 'c', person: 'ada@contoso.example', messages: [{ id: 'm1', text: TEXT }] }, { id: 's', junked: true, messages: [{ id: 'm2', text: TEXT }] }]);
     expect((await placeOf(placesOf(account)).search('production', never)).hits).toEqual([]);
     expect(account.asked.some((path) => /^(?:conversations|messages)\//.test(path))).toBe(false);
+  });
+
+  it('knows by its recipient whose a mail is that nobody answered', async () => {
+    const account = missive([{ id: 'a', person: 'me@studio.example', to: 'ada@contoso.example', subject: 'Prices', messages: [{ id: 'm1', text: TEXT, own: true }] }]);
+    const places = placesOf(account);
+    expect((await placeOf(places).search('production', never)).hits).toEqual([]);
+    expect((await placeOf(places, cardOf('contoso')).search('production', never)).hits).toMatchObject([{ by: 'person' }]);
   });
 
   it('keeps back the first mails of a long conversation that is not read to its beginning', async () => {
