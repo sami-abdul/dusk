@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
+import { existsSync } from 'node:fs';
 import { readTrackerFileKey } from '../../collectors/tracker-credentials.js';
+import { SignInsClosedError } from '../../connectors/closed.js';
 import type { ConnectorRouteDeps } from '../../connectors/routes.js';
 import { ServiceError, untilStopped } from '../../connectors/sign-in/index.js';
 import { isReadingCall, isSignInServiceId, SIGN_IN_SERVICES } from '../../connectors/sign-in/services.js';
@@ -70,7 +72,12 @@ export function taskPlaces(deps: Deps): PlacesFor {
       if (token) return { connectorId: service, via: 'api_key', token, account: null,
         settings: service === 'plane' ? { workspace: deps.config.planeWorkspaceSlug, baseUrl: deps.config.planeBaseUrl } : {} };
     }
-    return credentials.list(service).find((c) => c.connectorId === service);
+    try {
+      return credentials.list(service).find((c) => c.connectorId === service);
+    } catch (error) {
+      if (error instanceof SignInsClosedError) return undefined;
+      throw error;
+    }
   }
   const places: PlacesFor = (card) => ids.flatMap((service) => {
     const mayRead = () => allowed(deps, service, card, { key: '', messages: [] });
@@ -195,6 +202,12 @@ export function taskPlaces(deps: Deps): PlacesFor {
       },
     }];
   });
-  places.isConnected = () => ids.some((id) => Boolean(credential(id)));
+  // Settings needs only the connection list. Opening a saved key here can block even a GitHub CLI account.
+  places.isConnected = () => deps.runtime.connectorStore.listConnectors().some(({ id, status }) =>
+    Object.hasOwn(services, id) && (status === 'connected' || status === 'error')) ||
+    (['linear', 'plane'] as const).some((id) => {
+      const path = id === 'linear' ? deps.config.linearEnvFile : deps.config.planeEnvFile;
+      return path && existsSync(path) && Boolean(readTrackerFileKey(deps.config, id));
+    });
   return places;
 }

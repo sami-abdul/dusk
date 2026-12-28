@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SignInsClosedError } from '../../connectors/closed.js';
 import { ServiceError } from '../../connectors/sign-in/http.js';
 import { isReadingCall, SIGN_IN_SERVICES } from '../../connectors/sign-in/services.js';
 import type { LinkedCredential, LinkedHttp } from '../../linked-accounts/types.js';
@@ -22,7 +23,7 @@ const page = (...nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false }
 function setup(service: Service, via: LinkedCredential['via'] = 'api_key') {
   const credential: LinkedCredential = { via, connectorId: service, token: via === 'api_key' ? 'example' : null, account: 'mine', generation: 3,
     settings: { workspace: 'shop', site: 'shop.atlassian.net', email: 'pat@example.com' } };
-  const state = { connected: true, busy: false, agreed: true, now: Date.parse(old), route: [] as string[],
+  const state = { connected: true, locked: false, busy: false, agreed: true, now: Date.parse(old), route: [] as string[],
     group: null as string | null | undefined, hidden: new Set<string>(), repository: service + '.com/shop/web' };
   const http = vi.fn<LinkedHttp>();
   const ghApi = vi.fn<NonNullable<Parameters<typeof taskPlaces>[0]['ghApi']>>();
@@ -32,10 +33,13 @@ function setup(service: Service, via: LinkedCredential['via'] = 'api_key') {
   const places = taskPlaces({
     config: { workspaces: [], trackerFileKeyIgnored: () => true } as unknown as RuntimeConfig,
     runtime: {
-      connectorStore: { getWorkspaceRoute: () => ({ mode: 'selected', workspaceIds: state.route }) },
+      connectorStore: { listConnectors: () => state.connected ? [{ id: service, status: 'connected' }] : [], getWorkspaceRoute: () => ({ mode: 'selected', workspaceIds: state.route }) },
       signIn: { sessions: { account: () => ({ service, generation: 3, signIn: { facts: { workspace: 'shop' } } }), reader: () => tool } },
     } as never,
-    credentials: { list: (id) => state.connected && service === id ? [credential] : [] },
+    credentials: { list: (id) => {
+      if (state.locked && id !== 'github') throw new SignInsClosedError('key_missing');
+      return state.connected && service === id ? [credential] : [];
+    } },
     repository: () => state.repository, busy: () => state.busy, hidden: () => state.hidden,
     filing: () => ({ groups: [], groupOfPlace } as never),
     http, ghApi, refused, now: () => state.now, paceMs: 0,
@@ -166,6 +170,13 @@ describe('signed-in reading tools', () => {
 });
 
 describe('what can go to the plan', () => {
+  it('can show the setting and use the CLI when saved keys cannot be opened', () => {
+    const { state, places, forCard } = setup('github', 'gh_cli');
+    state.locked = true;
+    expect(places.isConnected!()).toBe(true);
+    expect(forCard(card).map(({ id }) => id)).toEqual(['github']);
+  });
+
   it('only looks with agreement, and stops on a disconnect or a changed account', async () => {
     const { state, places, forCard, place, http, credential } = setup('linear');
     expect(places.isConnected!()).toBe(true);

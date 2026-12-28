@@ -7050,6 +7050,7 @@ export async function createApp(opts?: {
 
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
+    automation.canLook = () => false;
     outgoing.stop();
     push.stop?.();
     answers.close();
