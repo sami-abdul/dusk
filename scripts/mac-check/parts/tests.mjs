@@ -23,10 +23,10 @@ export default async function run(report, { repo, out, temp }) {
     check(status === 0, `pnpm ended with ${status}\n${output.split('\n').slice(-40).join('\n')}`);
   });
   // Run as on GitHub's Linux machines: a test that fails gets a second try, since some have a time limit.
-  // A slow Mac can take over 20 minutes for the server suite. Report progress between the same two groups as Linux.
+  // A slow Mac can take over 20 minutes for the server suite. Report progress between the same three shares as Linux.
   for (const [part, name] of [
     ['types', 'pnpm typecheck'], ['packages/shared', 'Tests in packages/shared'],
-    ['server:1/2', 'Tests in server, 1 of 2'], ['server:2/2', 'Tests in server, 2 of 2'],
+    ['server:1/3', 'Tests in server, 1 of 3'], ['server:2/3', 'Tests in server, 2 of 3'], ['server:3/3', 'Tests in server, 3 of 3'],
     ['web', 'Tests in web'], ['build', 'pnpm build'],
   ]) {
     await report.point(name, () => {

@@ -14,16 +14,40 @@ const STATUS_LENGTH = 140;
 export const NOT_RUN = 'Not run: this only brings main in. The merge line tests the two together';
 
 /**
- * The files of one share. Every file is in exactly one share, whatever the count. Big files go first,
- * each to the share with the least so far, so the shares take about as long as each other.
+ * The test files that take over 40 seconds on GitHub's machines, with the seconds. For most of them that is
+ * far longer than their size says. The log of a share names its slowest files: one that is new there comes
+ * in here.
+ */
+export const SLOW_FILES = {
+  'server/src/__tests__/connect-machines.test.ts': 106,
+  'server/src/__tests__/asks-read-on-cards.test.ts': 99,
+  'server/src/__tests__/t3-host.test.ts': 94,
+  'server/src/__tests__/plain-questions.test.ts': 70,
+  'server/src/__tests__/update-command.test.ts': 61,
+  'server/src/__tests__/asked-again-unread.test.ts': 56,
+  'server/src/__tests__/stale-sends.test.ts': 50,
+  'server/src/__tests__/move-and-remove.test.ts': 49,
+  'server/src/__tests__/whole-projects.test.ts': 48,
+  'server/src/__tests__/allow-what-t3-asks.test.ts': 47,
+  'server/src/__tests__/linked-cards-stay-open.test.ts': 45,
+};
+/** How much of any other test file, in bytes, takes a second in the same run. */
+const BYTES_PER_SECOND = 6_300;
+
+/**
+ * The files of one share. Every file is in exactly one share, whatever the count. The longest go first,
+ * each to the share with the least so far, so the shares take about as long as each other. A file takes
+ * its `seconds`, or, where nobody measured them, as long as its size says.
  */
 export function share(files, index, count) {
-  const shares = Array.from({ length: count }, () => ({ size: 0, files: [] }));
-  const order = [...files].sort((a, b) => b.size - a.size || (a.file < b.file ? -1 : 1));
-  for (const { file, size } of order) {
-    const lightest = shares.reduce((least, next) => (next.size < least.size ? next : least));
+  const shares = Array.from({ length: count }, () => ({ seconds: 0, files: [] }));
+  const order = files
+    .map(({ file, size, seconds = size / BYTES_PER_SECOND }) => ({ file, seconds }))
+    .sort((a, b) => b.seconds - a.seconds || (a.file < b.file ? -1 : 1));
+  for (const { file, seconds } of order) {
+    const lightest = shares.reduce((least, next) => (next.seconds < least.seconds ? next : least));
     lightest.files.push(file);
-    lightest.size += size;
+    lightest.seconds += seconds;
   }
   return shares[index - 1].files;
 }
@@ -145,7 +169,7 @@ export function newestResults(entries, { attempt = 0, ran = new Set() } = {}) {
 /**
  * The answer for one commit, from the results of run-part.mjs. It is a pass only when every part in
  * `needs` is there, every part passed and every test file ran. Anything missing is a failure. A package
- * may come in shares, such as `server:1/2` for `server`.
+ * may come in shares, such as `server:1/3` for `server`, and a share that is not there is named.
  */
 export function decide(results, needs, { cancelled = [] } = {}) {
   const failed = results.flatMap((result) => result.failed ?? []);
@@ -163,8 +187,11 @@ export function decide(results, needs, { cancelled = [] } = {}) {
     const all = new Set(shares.flatMap((result) => result.files?.all ?? []));
     const ran = new Set(shares.flatMap((result) => result.files?.ran ?? []));
     const missing = [...all].filter((file) => !ran.has(file));
+    const [, count = 0] = shares[0]?.part.match(/:\d+\/(\d+)$/) ?? [];
+    const absent = Array.from({ length: Number(count) }, (_, i) => `${need}:${i + 1}/${count}`).filter((name) => !shares.some(({ part }) => part === name));
     if (shares.length === 0) trouble.push(`${need}: did not finish`);
-    else if (missing.length > 0) trouble.push(`${need}: ${missing.length} of ${all.size} test files did not run`);
+    trouble.push(...absent.map((name) => `${name}: did not finish`));
+    if (missing.length > 0) trouble.push(`${need}: ${missing.length} of ${all.size} test files did not run`);
   }
   const ok = needs.length > 0 && trouble.length === 0 && failed.length === 0;
   return { ok, line: statusLine({ ok, trouble, failed, secondTry, tests }), trouble, details, failed, secondTry, tests };
