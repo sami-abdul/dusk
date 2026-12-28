@@ -6,7 +6,7 @@ import {
 } from '@dusk/shared/whatsapp';
 import { createMacOs, type MacOs } from '../adapters/macos.js';
 import {
-  namelessLabel, type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
+  namelessLabel, type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppMessageKey, type WhatsAppReadFailure,
 } from '../adapters/whatsapp-mac.js';
 import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
 import { namesOf } from '../comms/own-messages.js';
@@ -85,6 +85,22 @@ export class WhatsAppIntake {
   /** The person connected WhatsApp, whether or not it can be read now. */
   get connected(): boolean {
     return this.settings().connectedAt !== null;
+  }
+
+  /** Whether the person chose this chat, by their choice as it is now. Without one, whether they chose any. */
+  isChosen(chatId?: string): boolean {
+    const { connectedAt, allChats, chatIds } = this.settings();
+    return this.adapter.isMac() && connectedAt !== null && (allChats || (chatId === undefined ? chatIds.length > 0 : chatIds.includes(chatId)));
+  }
+
+  /** Messages of any age in the chosen chats that hold one of these words. `mayRead` can only take chats out. */
+  find(words: readonly string[], mayRead: (chat: WhatsAppChat) => boolean, perChat: number, signal: AbortSignal) {
+    return this.adapter.findMessages(words, (chat) => this.isChosen(chat.id) && mayRead(chat), perChat, signal);
+  }
+
+  /** The same for messages with those beside them. */
+  around(keys: readonly WhatsAppMessageKey[], mayRead: (chat: WhatsAppChat) => boolean, before: number, after: number, signal: AbortSignal) {
+    return this.adapter.messagesAround(keys, (chat) => this.isChosen(chat.id) && mayRead(chat), before, after, signal);
   }
 
   private save(settings: StoredSettings): void {

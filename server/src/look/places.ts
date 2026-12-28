@@ -15,6 +15,8 @@ export interface LookHits {
   heldBy: Record<string, number> | null;
   /** More entries hold these words than are listed. */
   more: boolean;
+  /** The place cannot search by itself and is still being read back. After this time the same search brings more. */
+  againMs?: number;
 }
 
 export interface LookMessage {

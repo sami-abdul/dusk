@@ -1,9 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { collectVaultComms } from '../collectors/comms.js';
+import { collectVaultComms, isNoteFile, talkInNote, type NoteTalk } from '../collectors/comms.js';
 import type { RuntimeConfig } from '../types.js';
 import { isDirectory, readJsonFile } from './files.js';
 import type { VaultAdapter } from './types.js';
+
+/** A note as it was read, for as long as its file stays the same. */
+interface KeptNote { mtimeMs: number; size: number; talk: NoteTalk | null }
+const KEPT_MS = 60 * 60_000;
 
 /**
  * Reads the local vault named by `vaultDir`. An empty `vaultDir` means this host has none: see
@@ -11,6 +15,8 @@ import type { VaultAdapter } from './types.js';
  */
 export function createVaultAdapter(config: RuntimeConfig): VaultAdapter {
   const inVault = (...parts: string[]) => (config.vaultDir ? path.join(config.vaultDir, ...parts) : '');
+  let notes = new Map<string, KeptNote>();
+  let forget: NodeJS.Timeout | undefined;
   return {
     capability: 'vault',
     isAvailable: () => isDirectory(config.vaultDir),
@@ -32,5 +38,27 @@ export function createVaultAdapter(config: RuntimeConfig): VaultAdapter {
     },
     collectComms: () =>
       config.vaultDir ? collectVaultComms(config) : { items: [], scannedOk: false, supersededFiles: [] },
+    async talks(signal) {
+      const folder = inVault('meetings');
+      const found: NoteTalk[] = [];
+      const now = new Map<string, KeptNote>();
+      for (const file of isDirectory(folder) ? (await fs.promises.readdir(folder)).filter(isNoteFile) : []) {
+        signal.throwIfAborted();
+        try {
+          const { mtimeMs, size } = await fs.promises.stat(path.join(folder, file));
+          let known = notes.get(file);
+          if (known?.mtimeMs !== mtimeMs || known.size !== size) known = { mtimeMs, size, talk: talkInNote(file, await fs.promises.readFile(path.join(folder, file), 'utf8'), config) };
+          now.set(file, known);
+          if (known.talk) found.push(known.talk);
+        } catch {
+          // A sync of the notes took the file away meanwhile.
+        }
+      }
+      notes = now;
+      clearTimeout(forget);
+      forget = setTimeout(() => { notes = new Map(); }, KEPT_MS);
+      forget.unref();
+      return found;
+    },
   };
 }

@@ -3006,6 +3006,26 @@ export function openQuestions(
   return [...open].map(([index, asks]) => ({ message: { ...said[index], text: shown(said[index].text) }, asks: asks.map(shown) }));
 }
 
+/** One note as a conversation: the names that say whose it is, those of the file and the account first, and its messages. Notes with the same `key` are parts of one. */
+export interface NoteTalk { file: string; key: string; channel: VaultCommsChannel; title: string; names: string[]; isSent: boolean; messages: CommsMessage[] }
+
+/** Whether a file of this name is a conversation that Dusk may show. */
+export const isNoteFile = (filename: string): boolean => !shouldSkipFilename(filename);
+
+/** The conversation in a note, of any age, with the person's own messages marked. Null for one that Dusk does not show. */
+export function talkInNote(filename: string, content: string, config: Pick<RuntimeConfig, 'operatorNames' | 'operatorEmail' | 'me'>): NoteTalk | null {
+  const fm = parseFrontmatter(content, filename);
+  if (!isNoteFile(filename) || fm.internal || !fm.channel) return null;
+  const ownAddresses = [...(config.operatorEmail ? [config.operatorEmail] : []), ...(config.me?.addresses ?? [])];
+  const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail, ownAddresses, namesOf(config));
+  if (!parsed) return null;
+  return {
+    file: filename, key: conversationKeyForVaultFile(filename, fm.channel, parsed, fm.account), channel: fm.channel, title: parsed.subjectOverride || fm.title, isSent: /-(?:sent|outbox)\b/i.test(filename),
+    names: [`${filename} ${fm.account} ${fm.source}`, fm.contact, fm.title, parsed.subjectOverride ?? ''].filter(Boolean),
+    messages: markOwnMessages(parsed.messages, config, fm.channel),
+  };
+}
+
 export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
   const meetingsDir = path.join(config.vaultDir, 'meetings');
   if (!fs.existsSync(meetingsDir)) return { items: [], scannedOk: false, supersededFiles: [] };

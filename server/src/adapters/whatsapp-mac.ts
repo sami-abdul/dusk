@@ -136,8 +136,8 @@ export interface WhatsAppMacAdapter {
 export interface WhatsAppMessageKey { chatId: string; place: string }
 /** `held`: which of the words the message or the name of its chat holds. */
 export interface WhatsAppFound extends WhatsAppMessageKey { sentAt: string | null; held: string[] }
-/** `at` is the index of the message that was asked for. */
-export interface WhatsAppAround extends WhatsAppConversation { key: WhatsAppMessageKey; at: number }
+/** `at` is the index of the message that was asked for, and `places` says where each message stands in the file. */
+export interface WhatsAppAround extends WhatsAppConversation { key: WhatsAppMessageKey; at: number; places: string[] }
 
 const exists = (file: string): boolean => {
   try {
@@ -777,21 +777,21 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       const start = await unlessLocked(withDatabase((db, columns) => namedChats(db, columns, ids)));
       if (!start.ok) return start;
       const chats = new Map(start.value.filter(({ chat }) => mayRead(chat)).map((row) => [row.chat.id, row]));
-      const read = await inParts(keys, signal, (key, db, columns): (RawConversation & Pick<WhatsAppAround, 'key' | 'at'>)[] => {
+      const read = await inParts(keys, signal, (key, db, columns): (RawConversation & Pick<WhatsAppAround, 'key' | 'at' | 'places'>)[] => {
         const row = chats.get(key.chatId);
         if (!row || !/^\d{1,15}$/.test(key.place) || !mayRead(row.chat)) return [];
         const messages = rowsAround(db, columns, row, BigInt(key.place), before, after).flatMap((one) => {
           const message = messageOf(one);
-          return message ? [{ message, isAsked: String(one.pk) === key.place }] : [];
+          return message ? [{ message, place: String(one.pk) }] : [];
         });
-        const at = messages.findIndex(({ isAsked }) => isAsked);
-        return at < 0 ? [] : [{ ...row, key, at, messages: messages.map(({ message }) => message) }];
+        const at = messages.findIndex(({ place }) => place === key.place);
+        return at < 0 ? [] : [{ ...row, key, at, places: messages.map(({ place }) => place), messages: messages.map(({ message }) => message) }];
       });
       if (!read.ok) return read;
       const people = peopleOf(read.value, ids);
       const named = await withDatabase((db) => people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS));
       if (!named.ok) return named;
-      return { ok: true, value: read.value.map((one) => ({ ...withPeople(one, people), chat: one.chat, key: one.key, at: one.at })) };
+      return { ok: true, value: read.value.map((one) => ({ ...withPeople(one, people), chat: one.chat, key: one.key, at: one.at, places: one.places })) };
     },
   };
 }

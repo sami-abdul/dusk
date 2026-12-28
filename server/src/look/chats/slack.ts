@@ -1,0 +1,233 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { list, rec, str } from '../../linked-accounts/ask.js';
+import { PlaceUnread, type PlacesFor, type Writer } from '../places.js';
+import { holdsWord } from '../words.js';
+import { askAccount, keptFor, ReadBack, type Account } from './account.js';
+import { heldIn, looseFrom, talkPlace, type Found, type Line, type Talk } from './talk.js';
+import type { WhoseIs } from './whose.js';
+
+const NAME = 'Slack';
+/** Slack answers about fifty questions a minute. A look takes less than half of them, and the Inbox has the rest. */
+const PAUSE_MS = 3_000;
+/** An app that is on no list of Slack's may ask once a minute, for fifteen messages. Most of these turns stay with the Inbox. */
+const NARROW_PAUSE_MS = 180_000;
+const NARROW_PAGE = 15;
+const PAGE = 500;
+const MOST_MESSAGES = 100_000;
+/** After this, a channel is asked for what came since. */
+const FRESH_MS = 30 * 60_000;
+const SHOWN = new Set(['thread_broadcast', 'me_message', 'file_share', 'bot_message']);
+/** Slack no longer lets the app into this one channel or thread. The others are still read. */
+/** The name of a page that Slack no longer knows. Its list or channel begins anew then. */
+const GONE = 'invalid_cursor';
+const NOT_HERE = new Set(['channel_not_found', 'not_in_channel', 'thread_not_found', 'missing_scope', 'channel_is_limited_access', 'is_archived']);
+
+interface Said { user: string | null; bot: string | null; thread: string; text: string; files: number }
+interface Channel {
+  id: string; name: string | null; user: string | null;
+  /** By the time that names a message in Slack. */
+  said: Map<string, Said>;
+  /** Threads whose answers are still to be read, with the page that comes next. */
+  threads: Map<string, string>;
+  /** Where the next older page begins, and null when the first message is here. Undefined before the first page. */
+  cursor?: string | null;
+  /** The oldest message of this way back. */
+  from: string;
+  /** Whether a way back came to the first message, so that a later one ends where it meets what is known. */
+  isWhole: boolean;
+  pages: number; readAt: number;
+  /** As a conversation, for as long as nothing new was read. */
+  talk?: { of: string; talk: Talk };
+}
+interface Known {
+  me?: string; users: Map<string, string>; channels: Map<string, Channel>;
+  /** The page of a list that comes next, and null when all of it is here. */
+  lists: { users: string | null; channels: string | null }; isNarrow: boolean;
+}
+
+/** One line for each message, an answer below the message that it answers. `own`: the person. */
+function talkOf(channel: Channel, known: Known, own: readonly string[]): Talk {
+  const of = JSON.stringify([channel.said.size, channel.cursor === null, channel.from, known.users.size, own]);
+  if (channel.talk?.of === of) return channel.talk.talk;
+  const nameOf = (user: string | null) => (user && known.users.get(user)) || null;
+  const lines = [...channel.said].toSorted(([a, one], [b, other]) => Number(one.thread) - Number(other.thread) || Number(a) - Number(b)).map(([ts, { user, bot, text, files }]): Line => {
+    const by: Writer = user && !bot && own.includes(user) ? 'person' : 'other';
+    return {
+      id: `${channel.id}\n${ts}`, by, who: by === 'person' ? null : bot ?? nameOf(user), at: new Date(Number(ts) * 1000).toISOString(),
+      text: readable(text, nameOf) || (files ? '[File]' : ''), ...(files && { incomplete: files === 1 ? 'a file' : `${files} files` }),
+    };
+  });
+  const title = channel.user ? nameOf(channel.user) ?? 'Direct message' : `#${channel.name ?? channel.id}`;
+  const from = channel.cursor === null ? -1 : lines.findIndex(({ id }) => id === `${channel.id}\n${channel.from}`);
+  const talk = { title, url: null, lines: channel.cursor === null ? lines : looseFrom(lines, Math.max(from, 0)) };
+  channel.talk = { of, talk };
+  return talk;
+}
+
+/** Slack's marks as a person sees them: names in place of numbers, and a link with its address. */
+function readable(text: string, nameOf: (user: string) => string | null): string {
+  return text.replace(/<([^<>]+)>/g, (_, inside: string) => {
+    const [target, label] = inside.split('|');
+    if (target.startsWith('@')) return `@${label ?? nameOf(target.slice(1)) ?? 'somebody'}`;
+    if (target.startsWith('#')) return `#${label || 'a channel'}`;
+    if (target.startsWith('!')) return label ?? `@${target.slice(1).split('^')[0]}`;
+    const address = target.replace(/^mailto:/, '');
+    return label && !address.includes(label) ? `${label} (${address})` : address;
+  }).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&').trim();
+}
+
+const wordsOf = (name: string) => name.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);
+
+/** The channels that Dusk was added to and its direct messages. They cannot be searched, so Dusk reads them back, the likeliest first. */
+export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pauses = { usual: PAUSE_MS, narrow: NARROW_PAUSE_MS }): PlacesFor {
+  const ask = askAccount(NAME, account);
+  const keptOf = keptFor(() => {
+    const known: Known = { users: new Map(), channels: new Map(), lists: { users: '', channels: '' }, isNarrow: false };
+    return { known, back: new ReadBack(() => (known.isNarrow ? pauses.narrow : pauses.usual)) };
+  });
+  const kept = () => {
+    const now = account();
+    if (!now) throw new PlaceUnread(`${NAME} is not connected any more.`, 0);
+    return { ...keptOf(now.generation), now };
+  };
+  /** Null when this one channel or thread is closed to the app. */
+  async function read(path: string, signal: AbortSignal): Promise<Record<string, unknown> | null> {
+    const body = rec(await ask(path, signal));
+    if (body.ok === true || body.error === GONE) return body;
+    if (/^conversations\.(?:history|replies)/.test(path) && NOT_HERE.has(String(body.error))) return null;
+    throw new PlaceUnread(`${NAME} could not be read.`);
+  }
+  const cursorOf = (body: Record<string, unknown>) => str(rec(body.response_metadata).next_cursor);
+  const after = (cursor: string | null | undefined) => (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
+
+  function take(channel: Channel, messages: unknown[]): void {
+    for (const raw of messages.map(rec)) {
+      const ts = str(raw.ts);
+      if (!ts || !/^\d+\.\d+$/.test(ts)) continue;
+      const isRoot = raw.reply_count && (raw.thread_ts === undefined || raw.thread_ts === ts);
+      if (isRoot && !channel.said.has(str(raw.latest_reply) ?? '') && (str(raw.latest_reply) || !channel.said.has(ts))) channel.threads.set(ts, '');
+      if (channel.said.has(ts) || (str(raw.subtype) && !SHOWN.has(String(raw.subtype)))) continue;
+      const text = str(raw.text) ?? list(raw.attachments).map((one) => str(rec(one).text) ?? str(rec(one).fallback)).filter(Boolean).join('\n');
+      channel.said.set(ts, {
+        user: str(raw.user), bot: str(raw.bot_id) && (str(raw.username) ?? str(rec(raw.bot_profile).name) ?? 'an app'),
+        thread: str(raw.thread_ts) ?? ts, text, files: list(raw.files).length,
+      });
+    }
+  }
+
+  async function listMore(known: Known, what: 'users' | 'channels', signal: AbortSignal): Promise<void> {
+    const body = await read(`${what === 'users' ? 'users.list?' : 'conversations.list?types=im,public_channel&'}limit=${PAGE}${after(known.lists[what])}`, signal) ?? {};
+    if (body.error === GONE) {
+      known.lists[what] = '';
+      return;
+    }
+    for (const one of list(what === 'users' ? body.members : body.channels).map(rec)) {
+      const id = str(one.id);
+      if (!id) continue;
+      if (what === 'users') known.users.set(id, str(one.real_name) ?? str(rec(one.profile).real_name) ?? str(rec(one.profile).display_name) ?? str(one.name) ?? id);
+      else if (one.is_im === true || one.is_member === true) known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), from: '', isWhole: false, pages: 0, readAt: 0 });
+    }
+    known.lists[what] = cursorOf(body);
+  }
+
+  async function readMore(channel: Channel, known: Known, signal: AbortSignal): Promise<void> {
+    const body = await read(`conversations.history?channel=${channel.id}&limit=${PAGE}${after(channel.cursor)}`, signal);
+    if (body?.error === GONE) {
+      channel.cursor = undefined;
+      return;
+    }
+    if (!channel.cursor) channel.readAt = Date.now();
+    channel.pages += 1;
+    if (!body) {
+      channel.cursor = null;
+      channel.threads.clear();
+      return;
+    }
+    const messages = list(body.messages);
+    const times = messages.flatMap((one) => str(rec(one).ts) ?? []);
+    const next = cursorOf(body);
+    known.isNarrow ||= next !== null && messages.length <= NARROW_PAGE;
+    channel.cursor = channel.isWhole && times.some((ts) => channel.said.has(ts)) ? null : next;
+    channel.isWhole ||= channel.cursor === null;
+    channel.from = times.at(-1) ?? channel.from;
+    take(channel, messages);
+  }
+
+  async function readThread(channel: Channel, thread: string, signal: AbortSignal): Promise<void> {
+    const body = await read(`conversations.replies?channel=${channel.id}&ts=${thread}&limit=${PAGE}${after(channel.threads.get(thread))}`, signal);
+    if (body?.error === GONE) {
+      channel.threads.set(thread, '');
+      return;
+    }
+    const next = body && cursorOf(body);
+    if (body) take(channel, list(body.messages).map((one) => ({ ...rec(one), reply_count: 0 })));
+    if (next) channel.threads.set(thread, next);
+    else channel.threads.delete(thread);
+  }
+
+  /** What to read next for these words. A page further back costs as much as the first page of a channel that is less likely. */
+  const nextFor = (known: Known, words: readonly string[], isMine: (channel: Channel) => boolean) => (): ((signal: AbortSignal) => Promise<void>) | null => {
+    if (known.me === undefined) return async (signal) => { known.me = str((await read('auth.test', signal))?.user_id) ?? ''; };
+    for (const what of ['channels', 'users'] as const) if (known.lists[what] !== null) return (signal) => listMore(known, what, signal);
+    const channels = [...known.channels.values()].filter(isMine);
+    if ([...known.channels.values()].reduce((sum, { said }) => sum + said.size, 0) >= MOST_MESSAGES) return null;
+    let best: { cost: number; read: (signal: AbortSignal) => Promise<void> } | null = null;
+    const offer = (cost: number, read: (signal: AbortSignal) => Promise<void>) => { if (!best || cost < best.cost) best = { cost, read }; };
+    for (const channel of channels) {
+      const name = channel.user ? known.users.get(channel.user) ?? '' : (channel.name ?? '').replace(/[-_]+/g, ' ');
+      const cost = channel.pages + (words.some((word) => holdsWord(name, word)) ? 0 : channel.user ? 2 : 4);
+      if (channel.cursor !== null || Date.now() - channel.readAt > FRESH_MS) offer(channel.cursor === null ? cost - channel.pages : cost, (signal) => readMore(channel, known, signal));
+      for (const [thread] of channel.threads) {
+        const text = channel.said.get(thread)?.text ?? '';
+        offer(words.some((word) => holdsWord(text, word)) ? cost - channel.pages : cost + 2, (signal) => readThread(channel, thread, signal));
+      }
+    }
+    return (best as { read: (signal: AbortSignal) => Promise<void> } | null)?.read ?? null;
+  };
+
+  const places: PlacesFor = (card) => {
+    const whose = whoseIs(card);
+    const now = account();
+    if (!whose || !now || !whose.serves(now.route)) return [];
+    const mine = (known: Known, { name, user }: Channel) =>
+      whose.serves(kept().now.route) && (user ? whose.mayAppear(known.users.get(user)) : whose.mayAppear(name, name?.replace(/[-_]+/g, ' ')));
+    /** Who the person is. Slack says it only to an app that signs in as them. Any other one knows them by their full name, when nobody else has it. */
+    const ownOf = ({ me, users }: Known) => {
+      const full = new Set(kept().now.own.names.map(wordsOf).filter(({ length }) => length > 1).map((words) => words.join(' ')));
+      const alike = [...users].filter(([, name]) => full.has(wordsOf(name).join(' '))).map(([id]) => id);
+      return [...(me ? [me] : []), ...(alike.length === 1 ? alike : [])];
+    };
+    return [talkPlace({ id: 'slack', name: NAME, holds: 'channels and direct messages, each message is an entry' }, {
+      async find(words, signal) {
+        const { back, known } = kept();
+        const again = await back.go(nextFor(known, words, (one) => mine(known, one)), signal);
+        const own = ownOf(known);
+        const all = [...known.channels.values()].filter((one) => mine(known, one));
+        const found: Found[] = [];
+        for (const one of all) {
+          found.push(...heldIn(talkOf(one, known, own), words));
+          // A large channel takes a moment, and everything else has its turn in between.
+          await nextTurn();
+        }
+        return {
+          found,
+          more: all.some(({ cursor, threads }) => cursor !== null || threads.size), ...(again && { again }),
+        };
+      },
+      async read(keys) {
+        const { known } = kept();
+        const own = ownOf(known);
+        const talks = new Map([...new Set(keys.map((key) => key.split('\n')[0]))].flatMap((id) => {
+          const one = known.channels.get(id);
+          return one && mine(known, one) ? [[id, talkOf(one, known, own)] as const] : [];
+        }));
+        return new Map(keys.flatMap((key) => {
+          const talk = talks.get(key.split('\n')[0]);
+          const at = talk?.lines.findIndex(({ id }) => id === key) ?? -1;
+          return talk && at >= 0 ? [[key, { talk, at }] as const] : [];
+        }));
+      },
+    }, 'around')];
+  };
+  return Object.assign(places, { isConnected: () => account() !== null });
+}

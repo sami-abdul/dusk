@@ -1,7 +1,7 @@
 import { asksForAccessBefore } from '../../asks/reading.js';
 import { withoutSecrets } from '../../answers/question.js';
 import { MOST_HITS, type LookHits, type LookMessage, type LookPlace, type Writer } from '../places.js';
-import { NAMES_A_SECRET, searchWords, wordsAround } from '../words.js';
+import { holdsWord, NAMES_A_SECRET, searchWords, wordsAround } from '../words.js';
 import { withoutSignInLinks } from './links.js';
 
 /**
@@ -10,6 +10,7 @@ import { withoutSignInLinks } from './links.js';
  */
 
 export interface Line {
+  /** The key of the hit that names it. */
   id: string;
   by: Writer;
   who: string | null;
@@ -17,6 +18,8 @@ export interface Line {
   text: string;
   /** What of it could not be read, in words for the person. */
   incomplete?: string;
+  /** What stands before it is not read yet. That can be a question for a password, so it does not go out before then. */
+  isLoose?: boolean;
 }
 
 /** A piece of a conversation, the oldest line first. */
@@ -36,6 +39,18 @@ export interface TalkSource {
   read(keys: readonly string[], signal: AbortSignal): Promise<Map<string, { talk: Talk; at: number }>>;
 }
 
+/** The lines of a conversation that hold one of these words, or all of them when its name does. */
+export function heldIn({ title, lines }: Talk, words: readonly string[]): Found[] {
+  const inName = words.filter((word) => title && holdsWord(title, word));
+  return lines.flatMap(({ id, at, text, isLoose }) => {
+    const held = isLoose ? [] : words.filter((word) => inName.includes(word) || holdsWord(text, word));
+    return held.length ? [{ key: id, at, held }] : [];
+  });
+}
+
+/** A conversation that is read back, with its lines from this one on as they are while nobody knows yet what stands before them. */
+export const looseFrom = (lines: readonly Line[], from: number): Line[] => lines.map((line, at) => (at >= from && at < from + LINES_AROUND ? { ...line, isLoose: true } : line));
+
 /** So many lines before and behind an opened message come along. */
 export const LINES_AROUND = 10;
 /** So many lines before each one that goes out are looked at for a question for a password. */
@@ -46,9 +61,10 @@ export const LINES_BEFORE = 2 * LINES_AROUND;
  * in a chat each side asks and answers. Where a line before it only speaks of a password, a word that stands alone stays here.
  */
 function mayGo(lines: readonly Line[], at: number): Line | null {
+  if (lines[at].isLoose) return null;
   const before = lines.slice(Math.max(0, at - LINES_AROUND), at).map(({ text }) => text);
   if (asksForAccessBefore(before)) return null;
-  const line = lines[at];
+  const { isLoose: _, ...line } = lines[at];
   const text = withoutSignInLinks(line.text);
   return { ...line, text: before.some((one) => NAMES_A_SECRET.test(one)) ? withoutSecrets(text, true) : text };
 }

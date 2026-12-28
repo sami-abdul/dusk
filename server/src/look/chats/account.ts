@@ -5,8 +5,10 @@ import { PlaceUnread } from '../places.js';
 /** A service that says no more than "too often" is left alone so long. */
 const WAIT_MS = 60_000;
 const NOT_READ = 5_000;
+/** What asks for less is no pause of the service but an account that cannot be read. */
+const WAITS_FROM_MS = NOT_READ + 1;
 
-type Account = NonNullable<ReturnType<LinkedAccountsProvider['reading']>>;
+export type Account = NonNullable<ReturnType<LinkedAccountsProvider['reading']>>;
 
 /** Asks a connected account for one thing. Anything but a good answer is a `PlaceUnread`, and undefined is one that is not there. */
 export type AskAccount = (path: string, signal: AbortSignal, headers?: Record<string, string>) => Promise<unknown>;
@@ -51,7 +53,7 @@ export class ReadBack {
 
   private async steps(next: Parameters<ReadBack['go']>[0], signal: AbortSignal): Promise<{ ms: number } | null> {
     const until = Date.now() + this.budgetMs;
-    for (let read = 0; ; read++) {
+    for (;;) {
       const step = next();
       if (!step) return null;
       const wait = this.nextAt - Date.now();
@@ -63,12 +65,19 @@ export class ReadBack {
         await step(signal);
         this.nextAt = Math.max(this.nextAt, Date.now() + this.pauseMs());
       } catch (error) {
-        if (!(error instanceof PlaceUnread) || error.againMs === undefined || !read) throw error;
+        if (!(error instanceof PlaceUnread) || error.againMs === undefined || error.againMs < WAITS_FROM_MS) throw error;
         this.nextAt = Date.now() + error.againMs;
         return { ms: error.againMs };
       }
     }
   }
+}
+
+/** The same for each of these, a few at a time. */
+export async function each<T, R>(all: readonly T[], read: (one: T) => Promise<R>, atOnce = 3): Promise<R[]> {
+  const done: R[] = [];
+  for (let from = 0; from < all.length; from += atOnce) done.push(...await Promise.all(all.slice(from, from + atOnce).map(read)));
+  return done;
 }
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {

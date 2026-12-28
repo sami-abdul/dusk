@@ -46,6 +46,8 @@ const MOST = {
   dry: 2,
   /** So often a place other than the thread is tried again before the card says that it could not be read. */
   tries: 3,
+  /** So often a look comes back to a place that is still being read. The plan is asked again after each `news` of them, or when all is read. */
+  returns: 60, news: 5,
 };
 /** Entries are counted from here on, so that a plan that takes the number of an entry for one of a line names no line by it. */
 const FIRST_ENTRY = 5_001;
@@ -53,6 +55,9 @@ const FIRST_ENTRY = 5_001;
 const PLACE_MS = 30_000;
 /** A pause between two tries of a place that said nothing about when to come back. */
 const AGAIN_MS = 2 * 60_000;
+
+/** A place that is still being read, and what is looked for in it. `returns`: how often the look came back to it. */
+interface Reading { place: LookPlace; finds: Set<string>; againMs: number; returns: number; hasNews: boolean }
 
 /** A place that could not be read, and what it was asked for. While `isBroken`, nothing more is asked of it. */
 interface Unread { place: LookPlace; tries: number; againMs: number | undefined; isBroken: boolean; missed: ((signal: AbortSignal) => Promise<unknown>)[] }
@@ -71,6 +76,9 @@ export class Look {
   /** Opened messages that were cut to make room. The plan may open them again. */
   private readonly shortened = new Set<OpenedMessage>();
   private readonly unread = new Map<string, Unread>();
+  private readonly reading = new Map<string, Reading>();
+  /** Whether the look has nothing left to do but to wait for these. */
+  private isResting = false;
   /** Messages of which later versions were looked for. */
   private readonly compared = new Set<string>();
   private note: string | null = null;
@@ -97,6 +105,8 @@ export class Look {
       this.hasBegun = true;
     }
     await this.readAgain(signal);
+    if (this.isResting && !(await this.readOn(signal))) return this.absent();
+    this.isResting = false;
     for (;;) {
       signal.throwIfAborted();
       const { prompt, sentences } = stepQuestion({ need: this.need, request: this.request, places: this.places, done: this.done, note: this.note, now: Date.now() });
@@ -135,6 +145,21 @@ export class Look {
     }
   }
 
+  /** Searches the places that were still being read for the same again. Returns whether there is something new for the plan. */
+  private async readOn(signal: AbortSignal): Promise<boolean> {
+    const all = [...this.reading.values()];
+    for (const one of all) {
+      one.returns += 1;
+      for (const find of [...one.finds]) one.hasNews = await this.search(one.place, find, signal, true) || one.hasNews;
+    }
+    const ready = all.filter((one) => one.hasNews && (this.reading.get(one.place.id) !== one || one.returns % MOST.news === 0 || one.returns >= MOST.returns));
+    for (const one of ready) one.hasNews = false;
+    if (!ready.length) return false;
+    this.dry = 0;
+    this.note = `${ready.map(({ place }) => place.name).join(' and ')} had more to read. See its new entries.`;
+    return true;
+  }
+
   private async take({ look, found, finished, state }: StepAnswer, sentences: Sentence[], signal: AbortSignal): Promise<LookEnd | null> {
     const notes: string[] = [];
     const steps = look.filter(({ find, open }) => find.trim() || open.length).slice(0, MOST.steps);
@@ -160,6 +185,7 @@ export class Look {
       } else if (!notes.length) notes.push('Name what you want next in look, or say "not there".');
     }
     if (!isNew && steps.length) notes.push('That brought nothing new.');
+    for (const { place } of this.reading.values()) notes.push(`${place.name} is still being read, so it can have more later.`);
     for (const { place, isBroken } of this.unread.values()) if (isBroken) notes.push(`${place.name} cannot be read now.`);
     this.note = notes.join(' ') || null;
     this.dry = isNew ? 0 : this.dry + 1;
@@ -210,17 +236,23 @@ export class Look {
       : [...this.opened.values()].some(({ incomplete }) => !incomplete) && new Set(searches.map(({ find }) => sameWords(find))).size > 1;
   }
 
-  /** The end without anything. While another place could not be read, it is tried again first. */
+  /** The end without anything. While another place is still being read or could not be, the look waits for it first. */
   private absent(): LookEnd {
+    const reading = [...this.reading.values()].filter(({ returns }) => returns < MOST.returns);
+    if (reading.length) {
+      this.isResting = true;
+      throw new LookWaits(`${reading[0].place.name} is still being read.`, Math.max(...reading.map(({ againMs }) => againMs)));
+    }
     const waiting = [...this.unread.values()].filter(({ tries }) => tries < MOST.tries);
     if (waiting.length) {
       this.dry = 0;
+      this.isResting = false;
       throw new LookWaits(`${waiting[0].place.name} could not be read.`, Math.max(...waiting.map(({ againMs, tries }) => againMs ?? AGAIN_MS * 5 ** (tries - 1))));
     }
     const others = this.places.filter(({ id }) => id !== THREAD);
     return {
       is: 'not there', unread: others.filter(({ id }) => this.unread.has(id)).map(({ name }) => name),
-      incomplete: [...new Map([...this.opened.values()].flatMap(({ entry, title, incomplete }) => (incomplete ? [[entry, { entry: title ?? entry.place.name, what: incomplete }] as const] : []))).values()].slice(0, 3),
+      incomplete: [...[...this.reading.values()].map(({ place }) => ({ entry: place.name, what: 'the older messages' })), ...new Map([...this.opened.values()].flatMap(({ entry, title, incomplete }) => (incomplete ? [[entry, { entry: title ?? entry.place.name, what: incomplete }] as const] : []))).values()].slice(0, 3),
       searched: others.filter(({ id }) => !this.unread.has(id) && this.done.some((one) => ('find' in one ? one.place.id === id : one.messages.some(({ entry }) => entry.place.id === id)))).map(({ name }) => name),
     };
   }
@@ -288,13 +320,16 @@ export class Look {
   }
 
   /** Returns whether it brought an entry that the look has not seen. */
-  private async search(place: LookPlace, find: string, signal: AbortSignal): Promise<boolean> {
+  private async search(place: LookPlace, find: string, signal: AbortSignal, isMore = false): Promise<boolean> {
     const isKnown = (key: string) => this.entries.has(`${place.id}\n${key}`);
-    const answer = await this.from(place, (stop) => place.search(find, stop), (stop) => this.search(place, find, stop), signal);
+    const answer = await this.from(place, (stop) => place.search(find, stop), (stop) => this.search(place, find, stop, isMore), signal);
     if (!answer) return false;
+    this.heard(place, find, answer.againMs);
     const hits = answer.hits.filter(({ key }) => key !== this.request.id).slice(0, MOST_HITS);
     const isNew = hits.some(({ key }) => !isKnown(key));
-    const isRepeated = this.searches.some((one) => one.place === place && sameWords(one.find) === sameWords(find));
+    const before = this.done.findIndex((one) => 'find' in one && one.place === place && sameWords(one.find) === sameWords(find));
+    // What was found while less of the place was read is in the new answer too.
+    if (isMore && before >= 0) this.done.splice(before, 1);
     this.done.push({
       find, place, heldBy: answer.heldBy, more: answer.more,
       hits: hits.map((hit) => ({
@@ -302,7 +337,17 @@ export class Look {
         around: withoutLinksAndKeys(cleanOf(hit.around, hit.by)).slice(0, 300),
       })),
     });
-    return isNew && !isRepeated;
+    return isNew && (isMore || before < 0);
+  }
+
+  /** Remembers that a place has more to say of these words later, or that it has said all. */
+  private heard(place: LookPlace, find: string, againMs: number | undefined): void {
+    const known = this.reading.get(place.id);
+    if (againMs !== undefined) {
+      const now = known ?? { place, finds: new Set<string>(), againMs, returns: 0, hasNews: false };
+      now.finds.add(find);
+      this.reading.set(place.id, Object.assign(now, { againMs }));
+    } else if (known?.finds.delete(find) && !known.finds.size) this.reading.delete(place.id);
   }
 
   private async open(entries: readonly Entry[], signal: AbortSignal): Promise<boolean> {
