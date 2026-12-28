@@ -28,6 +28,7 @@ it('checks only eligible endings, newest first, and keeps both answers after a r
   const t3 = await anotherMachine();
   hold(t3, 'report', REPORT);
   hold(t3, 'lock', ASK, 2);
+  t3.messages.get('lock')!.unshift(said('earlier', 'assistant', 'Which export do you need?', 0));
   hold(t3, 'offer', OFFER, 3);
   hold(t3, 'old', ASK, -4500);
   hold(t3, 'running', ASK, 4, { status: 'running', activeRunId: 'run:running:1' });
@@ -47,6 +48,7 @@ it('checks only eligible endings, newest first, and keeps both answers after a r
   await wait(() => expect(readEnding).toHaveBeenCalledTimes(3));
   expect(readEnding.mock.calls.map(([, about]) => JSON.parse(about.key.split('\n')[1])[0])).toEqual(['@studio/offer', '@studio/lock', '@studio/report']);
   expect(readEnding.mock.calls[1][0]).toContain('Prepare the export.');
+  expect(readEnding.mock.calls[2][0]).not.toContain('Prepare the export.');
   const card = (await d.board()).lock;
   expect(card).toMatchObject({ status: 'open', summary: ASK, recommendedDefault: null, askMessageId: 'lock-end' });
   expect(d.alerts).not.toContain(card.id);
