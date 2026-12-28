@@ -320,6 +320,16 @@ describe('a card whose day has come while the page is open', () => {
     expect(seen()).toEqual([['3 cards need you', 'Pick a, Pick b, Pick c', 'Open']]);
   });
 
+  it('names the question whose day has come, on a card with others, and opens the row of that one', async () => {
+    const ask = (words: string, day: string) => ({ ask: words, defaultAction: '', reversible: false, deadlinePkt: null, needed: { day, at: null, is: 'by', quote: day, messageId: 'm', saidBy: 'agent' } });
+    cards = [card('a', { summary: 'Pay the hall?', askMessageId: 'ask', items: [ask('Pay the hall?', '2026-12-28'), ask('Print the poster?', TUESDAY), ask('Post it?', '2026-12-31')] as unknown as InboxCard['items'] })];
+    await open();
+    await dayComes({ a: TUESDAY });
+    expect(seen()).toEqual([['Print the poster?', 'Needed today · Print shop · Northwind', 'Open']]);
+    queues.own.shown[0].action.onAction();
+    expect(opened).toHaveBeenCalledWith('a', 1);
+  });
+
   it('is named with the others of its morning, and only counted with one that is new', async () => {
     cards.push(card('new'));
     await open();

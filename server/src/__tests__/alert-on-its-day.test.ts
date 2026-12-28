@@ -336,6 +336,11 @@ describe('an ask for a later day', () => {
       expect(await look()).toEqual(['Ask a: Pick a date']);
     });
 
+    it('alerts as it comes for the part that waits now, and on its day for the one that only the plan has', async () => {
+      takeApart(null, on(TUESDAY));
+      expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([['Ask a: Pick a date'], ['File the grant: Needed today. File the grant']]);
+    });
+
     it('alerts on the day to which the person moved what is left of it', async () => {
       const at = new Date(FRIDAY).toISOString();
       const answered = { choice: 'override', text: 'Friday', answeredAt: at, itemHash: hashDecisionItem(itemOf(null)) };

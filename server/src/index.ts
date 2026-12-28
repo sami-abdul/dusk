@@ -1830,6 +1830,8 @@ export async function createApp(opts?: {
   pages.onCount = updateFastWatchLoop;
   /** The cards with an answer on its way. A card takes one at a time, whichever way it goes. */
   const inFlightCardMutations = new Set<string>();
+  /** The questions of these cards that a press answers. The other questions can be closed meanwhile. */
+  const answersOnTheirWay = new Map<string, number[]>();
   const inFlightCommsMutations = new Set<string>();
   const inFlightDraftConfirmKeys = new Set<string>();
   const inFlightSettleThreads = new Set<string>();
@@ -3791,6 +3793,7 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card', repeat: true });
     }
     inFlightCardMutations.add(id);
+    answersOnTheirWay.set(id, (pressed.decisions ?? []).map(({ index }) => index));
     const heldDraftConfirmKeys: string[] = [];
     let words: ReturnType<typeof answers.begin> | null = null;
     try {
@@ -4141,6 +4144,7 @@ export async function createApp(opts?: {
     } finally {
       words?.over();
       for (const k of heldDraftConfirmKeys) inFlightDraftConfirmKeys.delete(k);
+      answersOnTheirWay.delete(id);
       inFlightCardMutations.delete(id);
     }
   });
@@ -4523,6 +4527,9 @@ export async function createApp(opts?: {
     const { questions, undo, expectedAskMessageId, expectedItems, expectedItemHashes } = closeQuestionsRequestSchema.parse(req.body);
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (questions.some(({ index }) => answersOnTheirWay.get(id)?.includes(index))) {
+      return reply.code(409).send({ error: 'An answer to this question is on its way. Try again in a moment.' });
+    }
     const all = allItems(card);
     const progress = extractDecisionProgress(card);
     const { items, revisions } = progress;

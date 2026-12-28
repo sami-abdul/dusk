@@ -631,7 +631,7 @@ export function InboxView({
     if (!before || !activeCard) return null;
     if (before.id === activeCard.id) return sameRow ? before.came : null;
     if (jumpRequest || selectedCardId !== before.id) return null;
-    if (chosenCard && nextAskOf(chosenCard, snapshot.cards) === activeCard) return 'along';
+    if (chosenCard && nextAskOf(chosenCard, snapshot.cards)?.id === activeCard.id) return 'along';
     return chosenCard && (isPutAway(chosenCard) || endedHere(chosenCard)) ? null : 'instead';
   })();
 

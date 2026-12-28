@@ -92,6 +92,15 @@ describe('Close on one row of a card', () => {
     expect(Object.keys(state()!.held!)).toEqual(['1']);
   });
 
+  it('waits for an answer to the same question that is on its way, and for no other', async () => {
+    const { answered, sends, close } = await poster();
+    const press = { index: 0, choice: 'override', overrideText: 'Red', expectedAsk: COLOUR };
+    const [sent, same, other] = await Promise.all([sends('decide', { decisions: [press], questions: [0, 1], waitedMs: 0 }), close([0]), close([3])]);
+    expect([sent.status, same.status, other.status]).toEqual([200, 409, 200]);
+    expect(same.body.error).toContain('on its way');
+    expect(answered()).toEqual([0, 3]);
+  });
+
   it('refuses what is no longer as the page showed it, and what would leave nothing open', async () => {
     const { answered, close } = await poster();
     expect((await close([2], { expectedAskMessageId: 'another' })).status).toBe(409);

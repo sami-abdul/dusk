@@ -55,10 +55,12 @@ export function askedForItsDay(filed: InboxCard, now: number): InboxCard {
 }
 
 /** What a card asks for each day, when that is several, as a card with those questions alone. The list shows each of them under its day. */
-export function askedByDay(card: InboxCard, now: number): InboxCard[] {
+export function askedByDay(filed: InboxCard, now: number): InboxCard[] {
+  const card = withAllAsks(filed);
   const rows = rowsOfCard(card, now, personTimeZone() ?? undefined);
   if (rows.length < 2) return [];
-  const { answeredDecisions: _answered, ...metadata } = card.metadata;
+  // The questions of a row stand at other places than on the card, and what only a plan found is among them already.
+  const { answeredDecisions: _answered, askReading: _reading, ...metadata } = card.metadata;
   return rows.map((row) => ({ ...card, metadata, items: remainingItemsOf(row) }));
 }
 

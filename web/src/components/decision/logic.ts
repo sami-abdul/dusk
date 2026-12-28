@@ -1557,7 +1557,7 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     // go. Everything typed stays as the note, marked, each answer with the number of its question.
     if ((parsed.askMessageId ?? null) !== askMessageId || (question && answers && answers !== question)) {
       const kept = typedText({ rows, note, notes }, numbersOf(parsed));
-      const askChanged = mark === 'reply' || mark === 'again' ? 'reply' : 'text';
+      const askChanged = [mark, ...Object.values(notes).map((one) => one.askChanged)].some((one) => one === 'reply' || one === 'again') ? 'reply' : 'text';
       return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged } : emptyDraft(askMessageId);
     }
     const reopened = Array.isArray(parsed.reopened)
