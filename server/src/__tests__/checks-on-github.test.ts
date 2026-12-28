@@ -6,11 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 /* The rules in scripts/ci and .github/workflows: what counts as a pass, and what a public repository must never do. */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const { faults, newestResults, onEach, ranInAttempt, share, shortText, uiFaults, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+const { faults, newestResults, onEach, ranInAttempt, share, shortText, SLOW_FILES, uiFaults, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
 const decide = (results: object[]) => rules.decide(results, ['types', 'build', 'packages/shared', 'server', 'web']);
 
 const passed = (part: string, files?: string[]) => ({ part, ok: true, ...(files ? { tests: files.length, files: { all: files, ran: files } } : {}) });
-const everything = () => [passed('types'), passed('build'), passed('web', ['w']), passed('packages/shared', ['p']), passed('server:1/2', ['a', 'b'])];
+const everything = () => [passed('types'), passed('build'), passed('web', ['w']), passed('packages/shared', ['p']), passed('server', ['a', 'b'])];
 const fault = (file: string, name = 'does it') => ({ file, where: `${file}:1`, name, message: 'no' });
 
 describe('a failed look at the app in a browser', () => {
@@ -46,6 +46,24 @@ describe('the shares of a package', () => {
     const load = (index: number) => files.filter(({ file }) => share(files, index, 3).includes(file)).reduce((sum, { size }) => sum + size, 0);
     expect(Math.max(load(1), load(2), load(3)) - Math.min(load(1), load(2), load(3))).toBeLessThan(90);
   });
+
+  it('go by the measured seconds of a file before its size', () => {
+    const slow = [90, 80, 70].map((seconds, i) => ({ file: `slow${i}`, size: 1, seconds }));
+    const shares = [1, 2, 3].map((index) => share([...files, ...slow], index, 3));
+    expect(shares.map((list) => list.filter((file: string) => file.startsWith('slow')))).toEqual([['slow0'], ['slow1'], ['slow2']]);
+  });
+
+  it('keep the slowest test files of the server apart', () => {
+    const listed = Object.keys(SLOW_FILES);
+    // A file that is gone or has another name leaves the list.
+    expect(listed.filter((file) => !fs.existsSync(path.join(root, file)))).toEqual([]);
+    const all = fs.readdirSync(path.join(root, 'server'), { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.test.ts') && !file.includes('node_modules'))
+      .map((file) => path.posix.join('server', file.replaceAll(path.sep, '/')))
+      .map((file) => ({ file, size: fs.statSync(path.join(root, file)).size, seconds: SLOW_FILES[file] }));
+    const slowest = listed.sort((a, b) => SLOW_FILES[b] - SLOW_FILES[a]).slice(0, 3);
+    expect(slowest.map((file) => [1, 2, 3].find((index) => share(all, index, 3).includes(file))).sort()).toEqual([1, 2, 3]);
+  });
 });
 
 describe('the answer for a commit', () => {
@@ -53,10 +71,10 @@ describe('the answer for a commit', () => {
     expect(decide(everything())).toMatchObject({ ok: true, line: '4 tests passed' });
   });
 
-  it.each(['types', 'build', 'web', 'packages/shared', 'server:1/2'])('is a failure when %s never reported', (part) => {
+  it.each(['types', 'build', 'web', 'packages/shared', 'server'])('is a failure when %s never reported', (part) => {
     const answer = decide(everything().filter((result) => result.part !== part));
     expect(answer.ok).toBe(false);
-    expect(answer.trouble).toEqual([`${part.split(':')[0]}: did not finish`]);
+    expect(answer.trouble).toEqual([`${part}: did not finish`]);
   });
 
   it('is a failure when no part reported, or nobody said which parts are needed', () => {
@@ -64,10 +82,20 @@ describe('the answer for a commit', () => {
     expect(rules.decide(everything(), []).ok).toBe(false);
   });
 
-  it('is a failure when one share of the server tests is missing', () => {
-    const half = { part: 'server:1/2', ok: true, tests: 1, files: { all: ['a', 'b', 'c'], ran: ['a'] } };
-    const answer = decide([...everything().slice(0, 4), half]);
-    expect(answer).toMatchObject({ ok: false, trouble: ['server: 2 of 3 test files did not run'] });
+  it('counts every test once when the server tests come in shares', () => {
+    const shares = ['a', 'b', 'c'].map((file, i) => ({ part: `server:${i + 1}/3`, ok: true, tests: 5, files: { all: ['a', 'b', 'c'], ran: [file] } }));
+    const others = everything().slice(0, 4);
+    expect(decide([...others, ...shares])).toMatchObject({ ok: true, tests: 17 });
+    // Whichever is missing is named, and so is each of two.
+    expect(decide([...others, shares[0], shares[2]])).toMatchObject({ ok: false, line: 'server:2/3: did not finish; server: 1 of 3 test files did not run' });
+    expect(decide([...others, shares[1]]).trouble).toEqual(['server:1/3: did not finish', 'server:3/3: did not finish', 'server: 2 of 3 test files did not run']);
+    const onOldest = shares.slice(1).map((result) => ({ ...result, part: `oldest-node ${result.part}` }));
+    expect(rules.decide(onOldest, ['oldest-node server']).trouble).toEqual(['oldest-node server:1/3: did not finish', 'oldest-node server: 1 of 3 test files did not run']);
+  });
+
+  it('is a failure when a part left out some of its test files', () => {
+    const some = { part: 'server', ok: true, tests: 1, files: { all: ['a', 'b', 'c'], ran: ['a'] } };
+    expect(decide([...everything().slice(0, 4), some])).toMatchObject({ ok: false, trouble: ['server: 2 of 3 test files did not run'] });
   });
 
   it('needs every part from every machine when several run the same parts', () => {
@@ -80,7 +108,7 @@ describe('the answer for a commit', () => {
 
   it('names the first failing test in the status and all of them in the list', () => {
     const failed = [fault('b', 'keeps the draft'), fault('b', 'sends it once')];
-    const answer = decide([...everything().slice(0, 4), { ...passed('server:1/2', ['a', 'b']), ok: false, failed }]);
+    const answer = decide([...everything().slice(0, 4), { ...passed('server', ['a', 'b']), ok: false, failed }]);
     expect(answer).toMatchObject({ ok: false, line: '2 tests failed: keeps the draft', failed });
   });
 
@@ -97,7 +125,7 @@ describe('the answer for a commit', () => {
   });
 
   it('stays a pass and counts the tests that needed a second try', () => {
-    const answer = decide([...everything().slice(0, 4), { ...passed('server:1/2', ['a']), secondTry: [fault('a')] }]);
+    const answer = decide([...everything().slice(0, 4), { ...passed('server', ['a']), secondTry: [fault('a')] }]);
     expect(answer).toMatchObject({ ok: true, line: '3 tests passed, 1 file on the second try', secondTry: [fault('a')] });
   });
 
@@ -119,24 +147,27 @@ describe('the answer for a commit', () => {
   });
 
   it('is a failure when a job was cancelled, even if older results are present', () => {
-    const answer = rules.decide(everything(), ['types', 'build', 'packages/shared', 'server', 'web'], { cancelled: ['server 1 of 2'] });
-    expect(answer).toMatchObject({ ok: false, trouble: ['server 1 of 2: cancelled'] });
+    const answer = rules.decide(everything(), ['types', 'build', 'packages/shared', 'server', 'web'], { cancelled: ['server 1 of 3'] });
+    expect(answer).toMatchObject({ ok: false, trouble: ['server 1 of 3: cancelled'] });
   });
 });
 
 describe('results across attempts of a run', () => {
   const groups = {
-    'server 1 of 2': 'server-1',
-    'server 2 of 2': 'server-2',
+    'server 1 of 3': 'server-1',
+    'server 2 of 3': 'server-2',
+    'server 3 of 3': 'server-3',
     'types, build, start, web, shared, ui': 'rest',
   };
 
   it('takes the newest attempt of each part group and keeps passing groups from earlier attempts', () => {
     const entries = [
       'result-1-server-1',
-      'result-1-server-1/server-1-2.json',
+      'result-1-server-1/server-1-3.json',
       'result-1-server-2',
-      'result-1-server-2/server-2-2.json',
+      'result-1-server-2/server-2-3.json',
+      'result-1-server-3',
+      'result-1-server-3/server-3-3.json',
       'result-1-rest',
       'result-1-rest/types.json',
       'result-1-rest/ui.json',
@@ -147,8 +178,9 @@ describe('results across attempts of a run', () => {
       'result-2-rest/attempt',
     ];
     expect(newestResults(entries, { attempt: 2, ran: new Set(['rest']) })).toEqual([
-      'result-1-server-1/server-1-2.json',
-      'result-1-server-2/server-2-2.json',
+      'result-1-server-1/server-1-3.json',
+      'result-1-server-2/server-2-3.json',
+      'result-1-server-3/server-3-3.json',
       'result-2-rest/types.json',
       'result-2-rest/ui.json',
     ]);
@@ -156,30 +188,33 @@ describe('results across attempts of a run', () => {
 
   it('drops older results of any job that ran in this attempt and failed or timed out before uploading', () => {
     const { ran, cancelled } = ranInAttempt([
-      { name: 'server 1 of 2', started_at: '2026-12-24T22:53:24Z', conclusion: 'success' },
-      { name: 'server 2 of 2', started_at: '2026-12-24T22:58:05Z', conclusion: 'cancelled' },
+      { name: 'server 1 of 3', started_at: '2026-12-24T22:53:24Z', conclusion: 'success' },
+      { name: 'server 2 of 3', started_at: '2026-12-24T22:58:05Z', conclusion: 'cancelled' },
+      { name: 'server 3 of 3', started_at: '2026-12-24T22:53:25Z', conclusion: 'success' },
       { name: 'types, build, start, web, shared, ui', started_at: '2026-12-24T22:58:02Z', conclusion: 'failure' },
     ], '2026-12-24T22:58:00Z', groups);
     expect([...ran].sort()).toEqual(['rest', 'server-2']);
-    expect(cancelled).toEqual(['server 2 of 2']);
+    expect(cancelled).toEqual(['server 2 of 3']);
 
     // Neither server-2 nor rest uploaded in attempt 2 (lost runner / job timeout), while attempt 1 results remain.
     const entries = [
-      'result-1-server-1/server-1-2.json',
-      'result-1-server-2/server-2-2.json',
+      'result-1-server-1/server-1-3.json',
+      'result-1-server-2/server-2-3.json',
+      'result-1-server-3/server-3-3.json',
       'result-1-rest/types.json',
       'result-1-rest/ui.json',
     ];
     expect(newestResults(entries, { attempt: 2, ran })).toEqual([
-      'result-1-server-1/server-1-2.json',
+      'result-1-server-1/server-1-3.json',
+      'result-1-server-3/server-3-3.json',
     ]);
   });
 
   it('treats a missing job in the API response as having run in this attempt', () => {
     const { ran, cancelled } = ranInAttempt([
-      { name: 'server 1 of 2', started_at: '2026-12-24T22:53:24Z', conclusion: 'success' },
+      { name: 'server 1 of 3', started_at: '2026-12-24T22:53:24Z', conclusion: 'success' },
     ], '2026-12-24T22:58:00Z', groups);
-    expect([...ran].sort()).toEqual(['rest', 'server-2']);
+    expect([...ran].sort()).toEqual(['rest', 'server-2', 'server-3']);
     expect(cancelled).toEqual([]);
   });
 
@@ -206,12 +241,12 @@ describe('results across attempts of a run', () => {
       'commands.json',
       'versions-2-oldest-node/oldest-node-install.json',
       'versions-10-oldest-node/oldest-node-install.json',
-      'result-1-server-1\\server-1-2.json',
+      'result-1-server-1\\server-1-3.json',
     ];
     expect(newestResults(entries)).toEqual([
       'commands.json',
       'versions-10-oldest-node/oldest-node-install.json',
-      'result-1-server-1/server-1-2.json',
+      'result-1-server-1/server-1-3.json',
     ]);
   });
 });
@@ -346,5 +381,15 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
     expect(text).not.toContain(`pattern: ${pattern.replace('*', '${{ github.run_attempt }}-*')}`);
     expect(text).toContain('actions: read');
     expect(text).toContain(jobEntry);
+  });
+
+  it('tests.yml runs every share of the server tests, and its answer knows each job', () => {
+    const text = workflows.find(([file]) => file === 'tests.yml')?.[1] ?? '';
+    const jobs = [...text.matchAll(/\{ name: (?:'([^']+)'|([^,]+)), id: ([\w-]+), parts: (.+?) \}/g)].map(([, quoted, bare, id, parts]) => ({ name: quoted ?? bare, id, parts }));
+    const shares = jobs.map(({ parts }) => parts.match(/server:(\d+)\/(\d+)/)).filter((match) => match !== null);
+    expect(shares.length).toBeGreaterThan(1);
+    expect(shares.map(([, index, count]) => `${index}/${count}`)).toEqual(shares.map((_, i) => `${i + 1}/${shares.length}`));
+    const known = text.match(/^ +JOBS: \|\n((?: {12}\S.*\n)+)/m)?.[1].trim().split(/\n\s*/);
+    expect(known).toEqual(jobs.map(({ name, id }) => `${name}=${id}`));
   });
 });
