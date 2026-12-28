@@ -4,6 +4,7 @@ import { firstLookOfStoredItem } from '../collectors/comms.js';
 import { hasPendingOutgoingReply, type Store, type StoredTurnReading } from '../db.js';
 import type { AskAtOnce } from '../services/ask-at-once.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
+import { addressesIn } from './addresses.js';
 import { hasOwnReaction } from './first-look.js';
 import { namesOf } from './own-messages.js';
 import {
@@ -22,6 +23,11 @@ const parseTime = (at: string | null | undefined): number => {
   const value = Date.parse(at ?? '');
   return Number.isFinite(value) ? value : 0;
 };
+
+/** Every address of the other side that a stored conversation names. */
+const addressesOf = (item: CommsItem): string[] => [
+  item.contact, item.linkedReply?.recipient ?? '', ...(item.messages ?? []).filter((m) => !m.isOperator).flatMap((m) => [m.sender, m.address ?? '']),
+].flatMap(addressesIn);
 
 interface GroupedChat {
   workspace: string;
@@ -53,7 +59,9 @@ export interface CommsTurnsDeps {
   mayRead: (row: { workspace: string; groupId?: string | null }) => boolean;
   /** Whether the `reconcile_comms` task and tidying are enabled. */
   isEnabled: () => boolean;
-  /** Called once one or more rows changed so open browsers learn of it. */
+  /** Whether a plan is picked. */
+  hasPlan?: () => boolean;
+  /** Called once one or more rows changed, or a new mail need not wait for the plan any more, so open browsers learn of it. */
   onChanged: () => void;
   debounceMs?: number;
   cooldownMs?: number;
@@ -74,6 +82,11 @@ export class CommsTurns {
   private stopped = false;
 
   constructor(private readonly deps: CommsTurnsDeps) {}
+
+  /** Whether conversations are read now, as far as that is known without asking. */
+  mayRead(): boolean {
+    return !this.stopped && (this.deps.hasPlan?.() ?? true) && this.deps.isEnabled();
+  }
 
   /** Schedules a debounced look (1.5s after the last write). */
   look(): void {
@@ -107,6 +120,8 @@ export class CommsTurns {
 
     const now = (this.deps.now ?? Date.now)();
     const byWorkspace = this.eligibleByWorkspace(now, Boolean(opts.force));
+    // No question holds the others, such as a mail that is too old, so nothing is to wait for.
+    this.releaseUnasked(new Set([...byWorkspace.values()].flat().flatMap(({ rows }) => rows.map(({ id }) => id))));
     if (byWorkspace.size === 0) return totals;
 
     for (const [workspace, chats] of byWorkspace) {
@@ -148,6 +163,9 @@ export class CommsTurns {
     const result: TurnsRunResult = { cleared: 0, read: 0 };
     const batches = packTurnQuestions(chats.map((c) => c.turnInput), { now });
     const byChatId = new Map(chats.map((c) => [c.chatKey, c]));
+    // Nobody asks about a chat that is too long for a question.
+    const packed = new Set(batches.flatMap((batch) => batch.chats.map(({ id }) => id)));
+    this.withoutPlan(chats.filter(({ chatKey }) => !packed.has(chatKey)));
 
     for (const batch of batches) {
       if (this.stopped || signal?.aborted) break;
@@ -177,11 +195,17 @@ export class CommsTurns {
           result.stopped = afterRefused;
           break;
         }
-        if (answer.none === 'no-plan' || answer.none === 'no-room' || answer.none === 'stopped') {
+        if (answer.none === 'stopped') {
+          result.stopped = answer.why;
+          break;
+        }
+        if (answer.none === 'no-plan' || answer.none === 'no-room') {
+          this.withoutPlan(chats);
           result.stopped = answer.why;
           break;
         }
         // Failed or unusable: keep the first look and try later.
+        this.withoutPlan(batch.chats.flatMap(({ id }) => byChatId.get(id) ?? []));
         continue;
       }
 
@@ -193,9 +217,13 @@ export class CommsTurns {
       }
 
       const checked = checkTurnAnswer(batch, answer.data);
+      // The plan left these out of its answer.
+      this.withoutPlan(batch.chats.flatMap(({ id }) => (checked.has(id) ? [] : byChatId.get(id) ?? [])));
       let anyMutated = false;
 
-      for (const [chatKey, initialReading] of checked) {
+      // What needs no second question comes first, so that its cards do not wait for the answers to those.
+      const inOrder = [...checked].sort(([, a], [, b]) => Number(Boolean(a.needsRecheck)) - Number(Boolean(b.needsRecheck)));
+      for (const [chatKey, initialReading] of inOrder) {
         if (this.stopped || signal?.aborted || !this.deps.isEnabled()) break;
         const chat = byChatId.get(chatKey);
         if (!chat) continue;
@@ -209,6 +237,8 @@ export class CommsTurns {
           }
           const [soloBatch] = packTurnQuestions([chat.turnInput], { now: (this.deps.now ?? Date.now)() });
           if (!soloBatch) continue;
+          if (anyMutated) this.deps.onChanged();
+          anyMutated = false;
           const soloAnswer = await this.deps.askAtOnce({
             key: `comms-turns:${workspace}`,
             workspace,
@@ -226,10 +256,12 @@ export class CommsTurns {
               break;
             }
             if (soloAnswer.none === 'no-plan' || soloAnswer.none === 'no-room' || soloAnswer.none === 'stopped') {
+              if (soloAnswer.none !== 'stopped') this.withoutPlan(chats);
               result.stopped = soloAnswer.why;
               break;
             }
             // Solo recheck failed or unusable: keep waiting rather than clearing from a shared batch.
+            this.withoutPlan([chat]);
             continue;
           }
           if (this.stopped || signal?.aborted || !this.deps.isEnabled()) break;
@@ -239,7 +271,10 @@ export class CommsTurns {
             break;
           }
           const soloReading = checkTurnAnswer(soloBatch, soloAnswer.data).get(chatKey);
-          if (!soloReading) continue;
+          if (!soloReading) {
+            this.withoutPlan([chat]);
+            continue;
+          }
           reading = soloReading;
         }
 
@@ -265,6 +300,39 @@ export class CommsTurns {
       if (result.stopped) break;
     }
     return result;
+  }
+
+  /** Lets the cards of new mails come that no plan will be asked about: all but `asked`. */
+  releaseUnasked(asked: ReadonlySet<string> = new Set()): void {
+    if (this.deps.store.endWaitForPlan(this.deps.store.listUnjudgedComms().filter((id) => !asked.has(id)))) this.deps.onChanged();
+  }
+
+  /** No plan can judge these now, so a new mail among them shows in the Inbox without one. */
+  private withoutPlan(chats: readonly GroupedChat[]): void {
+    if (this.deps.store.endWaitForPlan(chats.flatMap(({ rows }) => rows.map(({ id }) => id)))) this.deps.onChanged();
+  }
+
+  /**
+   * Says of each mail whether the person ever wrote to its sender: in the conversation, in any other one that is held here,
+   * or as the mailbox says. Left out where nobody knows.
+   */
+  private addWhetherYouWrote(chats: readonly GroupedChat[]): void {
+    const mails = chats.filter(({ channel }) => normalizeChannelGroup(channel) === 'Email');
+    if (mails.length === 0) return;
+    const writtenTo = new Set<string>();
+    for (const { id } of this.deps.config.workspaces) {
+      for (const item of this.deps.store.listCommsInWorkspace(id)) {
+        const wrote = item.linkedReply?.answer || (item.direction === 'outbound_draft' ? item.state === 'approved' : item.messages?.some((m) => m.isOperator));
+        if (wrote) for (const address of addressesOf(item)) writtenTo.add(address);
+      }
+    }
+    for (const { rows, messages, turnInput } of mails) {
+      const said = messages.filter((m) => !m.isOperator).map((m) => m.youWrote);
+      // Somebody else may write in the conversation of a client, whose own mail is one of those before.
+      const facts = [...said, ...(turnInput.replaced ?? []).map(({ message }) => message.youWrote)];
+      if (said.length < messages.length || facts.includes(true) || rows.flatMap(addressesOf).some((address) => writtenTo.has(address))) turnInput.youWroteToThem = true;
+      else if (facts.every((one) => one === false)) turnInput.youWroteToThem = false;
+    }
   }
 
   /** Re-checks right before sending that every chat in the batch is still allowed, waiting, and unchanged. */
@@ -306,13 +374,17 @@ export class CommsTurns {
         const compositeKey = `${workspace}\n${chat.chatKey}`;
         const prev = storedTurns.get(compositeKey) ?? null;
         if (prev && prev.state === chat.state) continue;
-        if (!force) {
+        // The person put it back. That holds until somebody else writes again, also when the question to the plan changed.
+        if (prev?.undone && chat.newestInboundAtMs <= parseTime(prev.readAt)) continue;
+        // The card of a new mail waits for this, and each mail is asked about once.
+        if (!force && !chat.rows.some(({ linkedReply }) => linkedReply?.unjudgedUntil)) {
           const last = this.lastAttempted.get(compositeKey);
           if (last !== undefined && now - last < cooldown) continue;
         }
         list.push(chat);
       }
       if (list.length > 0) {
+        this.addWhetherYouWrote(list);
         list.sort((a, b) => b.newestAtMs - a.newestAtMs);
         byWorkspace.set(workspace, list);
       }
@@ -328,11 +400,20 @@ export class CommsTurns {
       .map((entry) => entry.name);
     const team = this.deps.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
 
+    const moved = this.deps.store.listMovedToADay();
+    /** The mails whose place a newer one took, by conversation. */
+    const replaced = new Map<string, CommsItem[]>();
     const buckets = new Map<string, { rows: CommsItem[]; isGroup: boolean; subject: string | null }>();
     const hiddenChatKeys = new Set<string>();
 
     for (const item of items) {
-      if (!isTurnEligibleRow(item)) continue;
+      if (!isTurnEligibleRow(item)) {
+        if (item.linkedReply && item.direction === 'inbound' && normalizeChannelGroup(item.channel) === 'Email') {
+          const { chatKey } = readCommsRow(item);
+          replaced.set(chatKey, [...(replaced.get(chatKey) ?? []), item]);
+        }
+        continue;
+      }
       const row = readCommsRow(item);
       if (row.kind !== 'chat') continue;
       if (!this.deps.mayRead({ workspace: item.workspace, groupId: item.groupId })) {
@@ -355,6 +436,8 @@ export class CommsTurns {
       // Clear-only: only currently waiting chats (stored `needs_reply`, no pending outgoing reply) are eligible.
       if (!rows.some((r) => r.direction === 'inbound' && r.state === 'needs_reply')) continue;
       if (rows.some((r) => hasPendingOutgoingReply(r))) continue;
+      // The person moved this mail to a day. That holds until another one comes in the conversation.
+      if (rows.some((r) => r.linkedReply && r.state === 'needs_reply' && normalizeChannelGroup(r.channel) === 'Email' && moved.has(r.id))) continue;
 
       rows.sort((a, b) => {
         const ta = Math.max(parseTime(a.lastActivityAt), parseTime(a.lastInboundAt), parseTime(a.updatedAt));
@@ -418,6 +501,8 @@ export class CommsTurns {
           deniedOwnNames,
           toolAuthoritative,
           newestAtMs,
+          replaced: (replaced.get(chatKey) ?? []).flatMap((item) => mergeChatMessages([item]).filter((m) => !m.isOperator)
+            .map((message) => ({ message, waited: item.state === 'waiting', hidden: !this.deps.mayRead({ workspace: item.workspace, groupId: item.groupId }) }))),
           firstLookOpenIds,
           firstLookWaits,
           firstLookReason: firstLook.waitReason,
