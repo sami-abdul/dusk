@@ -16,11 +16,11 @@ import { find, installBrowser, mount, press, withData, wordsOf } from './harness
 
 const WORDS = 'Looks good to me.';
 let count = 0;
-const asked = (connectorId: 'slack' | 'missive' | 'outlook-zoho' = 'slack') =>
+const asked = (connectorId: 'slack' | 'missive' | 'outlook-zoho' | 'zoho-mail' = 'slack') =>
   chat({
     id: `asked-${(count += 1)}`,
     contact: 'Mira Holt',
-    channel: connectorId === 'slack' ? 'Slack' : connectorId === 'missive' ? 'Missive' : 'Outlook',
+    channel: connectorId === 'slack' ? 'Slack' : connectorId === 'missive' ? 'Missive' : connectorId === 'zoho-mail' ? 'Email' : 'Outlook',
     lines: [[30, 'them', 'Can you look at the sketch?']],
     linkedReply: { connectorId, generation: 1, recipient: connectorId === 'slack' ? 'D1' : 'mira@studio.example', subject: 'Sketch', from: 'you@studio.example' },
   });
@@ -123,6 +123,15 @@ describe('a reply in a linked account', () => {
     expect(readReplyLock(view.item.id)).toBeNull();
     expect(chip(view)).toBe('Sending');
     expect(undos()).toEqual([]);
+  });
+
+  it('says so when only the first lines of a mail are here, and can be written all the same', async () => {
+    const whole = asked('zoho-mail');
+    const view = await open({ ...whole, linkedReply: { ...whole.linkedReply!, firstLines: true } });
+    expect(wordsOf(withData(view.now(), 'data-first-lines')!.children)).toMatch(/only the first lines.*in Zoho/);
+    expect(withData((await open(whole)).now(), 'data-first-lines')).toBeNull();
+    await send(view);
+    expect(sends()).toEqual([expect.objectContaining({ recipient: 'mira@studio.example', body: WORDS })]);
   });
 
   it('goes out with one press of the button too', async () => {

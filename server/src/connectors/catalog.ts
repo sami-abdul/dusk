@@ -1,3 +1,4 @@
+import { ZOHO_RIGHTS } from '@dusk/shared';
 import { BRAND } from '@dusk/shared/brand';
 import type { ConnectorCatalogEntry, ConnectorCategory } from './types.js';
 
@@ -323,7 +324,7 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
   // WhatsApp has no OAuth sign-in. On the Mac it is read from the desktop app: see `server/src/whatsapp`.
   // This entry was once "Outlook / Zoho Mail". It only ever signed in to Microsoft, and stored
   // connections, routes, rules and cards hold its id, so the id and the client ID setting stay.
-  // Zoho Mail has no sign-in and no reader, so it is not a tool here.
+  // Zoho Mail is the tool `zoho-mail`, and none of that ever becomes its.
   {
     id: 'outlook-zoho',
     name: 'Outlook',
@@ -362,6 +363,34 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
       ctaLabel: 'Connect Outlook (draft-only)',
       keywords: ['outlook'],
       regexSources: ['\\boutlook\\b'],
+    },
+  },
+  // Zoho lets no app register itself, so the person makes a client of their own and pastes a code: see `zoho/`.
+  // No sign-in page is ever opened. An install's own client ID would open one that has no way back here.
+  {
+    id: 'zoho-mail',
+    name: 'Zoho Mail',
+    category: 'client_and_team_comms',
+    description: 'Read the mail in your Inbox that waits for an answer, and send only the replies you confirm.',
+    scopes: [...ZOHO_RIGHTS],
+    scopeDetails: [
+      { scope: 'ZohoMail.accounts.READ', label: 'See which mailbox it is and your addresses there', access: 'read' },
+      { scope: 'ZohoMail.folders.READ', label: 'Find the Inbox and the sent mail', access: 'read' },
+      { scope: 'ZohoMail.messages.READ', label: 'Read incoming mail', access: 'read' },
+      { scope: 'ZohoMail.messages.CREATE', label: 'Send replies you confirm', access: 'send' },
+    ],
+    sendPolicy: 'confirm_before_send',
+    healthProbe: {
+      url: 'https://mail.zoho.com/api/accounts',
+      method: 'GET',
+      expectedStatuses: [200],
+      label: 'Zoho Mail accounts',
+    },
+    nudge: {
+      mentionLabel: 'Zoho Mail',
+      ctaLabel: 'Connect Zoho Mail',
+      keywords: ['zoho mail'],
+      regexSources: ['\\bzoho\\s?mail\\b', '\\bmail\\.zoho\\.'],
     },
   },
 ] as const;

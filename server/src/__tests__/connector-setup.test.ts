@@ -179,9 +179,9 @@ describe('the list of tools and the scan', () => {
     const { list } = setup();
     const body = await list();
     // Gmail is deferred, WhatsApp has a row of its own, and Outlook has no way in without a client ID.
-    expect(ids(body)).toEqual(['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'missive']);
+    expect(ids(body)).toEqual(['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'missive', 'zoho-mail']);
     expect({ ...Object.fromEntries(body.services.map(({ id, name }) => [id, name])), whatsapp: 'WhatsApp' }).toEqual(OFFERED_TOOLS);
-    expect(body.services.map(toolState)).toEqual(Array(7).fill('not_connected'));
+    expect(body.services.map(toolState)).toEqual(Array(8).fill('not_connected'));
     expect(body).toMatchObject({ lastCheck: null, scanAllowed: false, scanDue: false, computer: { name: 'Studio', mac: true } });
   });
 
@@ -262,7 +262,7 @@ describe('the list of tools and the scan', () => {
     // Found tools come before the rest, both in their usual order.
     expect(body.services.map((s) => [s.id, toolState(s)])).toEqual([
       ['github', 'found'], ['linear', 'found'], ['gitlab', 'found'],
-      ['plane', 'not_connected'], ['jira', 'not_connected'], ['slack', 'not_connected'], ['missive', 'not_connected'],
+      ['plane', 'not_connected'], ['jira', 'not_connected'], ['slack', 'not_connected'], ['missive', 'not_connected'], ['zoho-mail', 'not_connected'],
     ]);
     expect(Object.keys(body.lastCheck!).sort()).toEqual(['checkedAt', 'sources']);
     // Signing in comes first where there is no app to set up beforehand.
@@ -394,12 +394,13 @@ describe('Outlook, which was once one tool with Zoho Mail', () => {
     expect(store.listDismissedNudges()).toContain('outlook-zoho');
   });
 
-  it('offers no Zoho Mail, and does not take a Zoho server in an agent app for Outlook', async () => {
-    expect(CONNECTOR_CATALOG.map((entry) => [entry.name, entry.description, JSON.stringify(entry.nudge)].join(' ')).join('\n')).not.toMatch(/zoho/i);
-    expect(matchService('zoho-mail', 'mcp.zoho.example')).toBeNull();
+  it('stands apart from Zoho Mail, and does not take a Zoho server in an agent app for Outlook', async () => {
+    const outlook = CONNECTOR_CATALOG.find(({ id }) => id === 'outlook-zoho')!;
+    expect([outlook.name, outlook.description, JSON.stringify(outlook.nudge)].join(' ')).not.toMatch(/zoho/i);
+    expect(matchService('zoho-mail', 'mcp.zoho.example')).toBe('zoho-mail');
     expect(matchService('outlook', null)).toBe('outlook-zoho');
-    const { scan } = setup({ files: () => [agent('Claude Code', 'zoho-mail', 'linear')] });
-    expect((await scan()).lastCheck!.sources[1].summary).toBe('Uses Linear and 1 more');
+    const { scan } = setup({ files: () => [agent('Claude Code', 'zoho-mail', 'zoho-crm', 'linear')] });
+    expect((await scan()).lastCheck!.sources[1].summary).toBe('Uses Linear, Zoho Mail and 1 more');
   });
 
   it('still applies the rules saved under the former name, and to nothing more than before', () => {
@@ -801,12 +802,12 @@ describe('connecting on the spot', () => {
     expect(runtime.healthMonitor.scanAllConnectors().alerts.map((a) => a.connectorId)).toEqual(['plane']);
   });
 
-  it('refuses a send through a key connection with the true reason', async () => {
+  it('refuses a send that answers no message with the true reason', async () => {
     const { app, runtime } = setup({ probe: async () => ({ status: 200, ok: true, body: '{"ok":true,"user":"me","team":"Team"}' }) });
     const res = await app.inject({ method: 'POST', url: '/api/connectors/slack/connect', payload: { method: 'api_key', values: { apiKey: SECRET } } });
     expect(res.statusCode).toBe(200);
     expect(() => runtime.sendGuard.issueConfirmationToken({ connectorId: 'slack', recipient: '#general', body: 'hi' } as never)).toThrow(
-      /connected with a key/
+      /sends only replies/
     );
   });
 

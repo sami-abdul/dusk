@@ -451,6 +451,16 @@ describe('what comes in from an account', () => {
     expect(commsGroup('linked:slack:C2')).toBe('Studio');
   });
 
+  it('stays with its workspace when it is a mail that the notes hold too, whatever was chosen for the account', () => {
+    addComms('linked:zoho-mail:1-1');
+    addComms('linked:zoho-mail:1-2');
+    store.db.prepare(`UPDATE comms_items SET linked_reply_json = '{"noted":true}' WHERE id = 'linked:zoho-mail:1-1'`).run();
+    listed({});
+    send('zoho-mail', 'group_h');
+    look();
+    expect([commsGroup('linked:zoho-mail:1-1'), commsGroup('linked:zoho-mail:1-2')]).toEqual(['Studio', 'group_h']);
+  });
+
   it('counts a workspace that was chosen before there were groups as its group', () => {
     addComms('linked:slack:C1', { workspace: 'acme' });
     send('slack', 'launch');

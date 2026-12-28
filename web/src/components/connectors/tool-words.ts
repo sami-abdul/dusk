@@ -52,6 +52,9 @@ export function panelMethods(service: Pick<ConnectorSetupService, 'status' | 'au
   return methods.filter((method) => method === 'sign_in' || method === 'api_key' || method === 'oauth');
 }
 
+/** Whether it is connected with a client that the person makes and a code, and not with a key. */
+export const asksForCode = ({ apiKey }: Pick<ConnectorSetupService, 'apiKey'>): boolean => apiKey?.fields.some(({ id }) => id === 'code') ?? false;
+
 /** The second way next to a key that was found. */
 const besideKey = (panel: readonly ConnectMethod[]) => (panel.includes('sign_in') ? 'Sign in instead' : 'Use another key');
 
@@ -104,7 +107,7 @@ function signInAgain(service: ConnectorSetupService): Pick<ToolWords, 'line' | '
   }
   return {
     line,
-    note: panel.length > 0 ? null : `${BRAND.name} cannot sign in to ${name} on this computer.`,
+    note: service.needsOnlyCode ? 'It needs only a new code.' : panel.length > 0 ? null : `${BRAND.name} cannot sign in to ${name} on this computer.`,
     main: panel.length > 0 ? again({ kind: 'open' }) : null,
     other: null,
   };
@@ -145,7 +148,7 @@ export function toolWords(service: ConnectorSetupService, place: string): ToolWo
       }
       return {
         ...found, line: `Your agents in ${listWords(service.usedBy)} use it`,
-        note: `${BRAND.name} needs ${panel.includes('sign_in') || panel.includes('oauth') ? 'a sign-in' : 'a key'} of its own.`, main: connect, other: null,
+        note: `${BRAND.name} needs ${panel.includes('sign_in') || panel.includes('oauth') || asksForCode(service) ? 'a sign-in' : 'a key'} of its own.`, main: connect, other: null,
       };
     }
     default:
