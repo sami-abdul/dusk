@@ -8,8 +8,9 @@
 export const RIGHTS = ['ZohoMail.accounts.READ', 'ZohoMail.folders.READ', 'ZohoMail.messages.READ', 'ZohoMail.messages.CREATE'];
 export const ZOHO_CLIENT = { clientId: '1000.MADEUPCLIENT', clientSecret: 'made-up-secret-of-the-client' };
 const INBOX = '9000000002001';
-const SENT = '9000000002005';
+export const SENT = '9000000002005';
 export const ARCHIVE = '9000000002009';
+export const [DRAFTS, SPAM, TRASH] = ['9000000002011', '9000000002013', '9000000002015'];
 const MINUTE = 60_000;
 
 export interface FakeMail {
@@ -24,6 +25,8 @@ export interface FakeMail {
   cc: string;
   subject: string;
   html: string;
+  /** The mail below the text, which Zoho leaves out unless it is asked for. */
+  quote?: string;
   unread: boolean;
   headers: Record<string, string[]>;
   /** Fields that the list sends in place of the right ones. */
@@ -56,6 +59,8 @@ export class FakeZoho {
   marks = false;
   /** False when a list does not know what a conversation is, and gives none of its mails. */
   knowsTalks = true;
+  /** A search names the recipients, which Zoho's page does not show. */
+  searchNamesAll = false;
   /** Happens right after a text was read. */
   afterRead?: (mail: FakeMail) => void;
   /** Answers in Zoho's place. Undefined lets Zoho answer. */
@@ -169,10 +174,12 @@ export class FakeZoho {
         { folderId: '9000000002777', folderType: 'Inbox', path: '/Clients', folderName: 'Clients' },
         { folderId: INBOX, folderType: 'Inbox', path: '/Inbox', folderName: 'Inbox' },
         { folderId: SENT, folderType: 'Sent', path: '/Sent', folderName: 'Sent' },
+        ...Object.entries({ Drafts: DRAFTS, Spam: SPAM, Trash: TRASH }).map(([name, folderId]) => ({ folderId, folderType: name, path: `/${name}`, folderName: name })),
       ]);
     }
     if (at === `${box}/messages/view` && method === 'GET') return needs('ZohoMail.messages.READ') ?? this.list(query, fault, good);
-    const one = new RegExp(`^${box}/folders/(\\d+)/messages/(\\d+)/(content|header)$`).exec(at);
+    if (at === `${box}/messages/search` && method === 'GET') return needs('ZohoMail.messages.READ') ?? this.search(query, fault, good);
+    const one = new RegExp(`^${box}/folders/(\\d+)/messages/(\\d+)/(content|header|details)$`).exec(at);
     if (one && method === 'GET') {
       const mail = this.mails.find(({ id, folder }) => id === one[2] && folder === one[1]);
       if (!mail) return needs('ZohoMail.messages.READ') ?? fault(404, 'INVALID_MESSAGE_ID', 404);
@@ -183,9 +190,10 @@ export class FakeZoho {
         const raw = Object.entries(headers).flatMap(([name, value]) => [value].flat().map((line) => `${name}: ${line}\r\n`)).join('');
         return good({ headerContent: query.get('raw') === 'false' ? headers : raw, messageId: Number(mail.id) });
       }
+      if (one[3] === 'details') return good(this.row(mail, true));
       if (this.marks) mail.unread = false;
       this.afterRead?.(mail);
-      return good({ messageId: Number(mail.id), content: mail.html });
+      return good({ messageId: Number(mail.id), content: mail.html + (query.get('includeBlockContent') === 'true' ? mail.quote ?? '' : '') });
     }
     const target = new RegExp(`^${box}/messages/(\\d+)$`).exec(at);
     if (target && method === 'POST') {
@@ -207,10 +215,32 @@ export class FakeZoho {
     const isHidden = ({ folder: its }: FakeMail) => (its === SENT && query.get('includesent') !== 'true') || (its === ARCHIVE && query.get('includearchive') !== 'true');
     const isWanted = (mail: FakeMail) => (folder === null ? !isHidden(mail) : mail.folder === folder) && (thread === null || (this.knowsTalks && mail.thread === thread)) && (query.get('status') !== 'unread' || mail.unread);
     const found = this.mails.filter(isWanted).sort((a, b) => b.at - a.at || Number(b.id) - Number(a.id));
-    return good(found.slice(start - 1, start - 1 + limit).map((mail) => ({
-      messageId: mail.id, folderId: mail.folder, ...(mail.thread ? { threadId: mail.thread, threadCount: '2' } : {}), receivedTime: String(mail.at), sentDateInGMT: String(mail.at),
-      fromAddress: mail.from, sender: mail.sender, ...(query.get('includeto') === 'true' ? { toAddress: mail.to.replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;') } : {}), ccAddress: mail.cc || 'Not Provided',
+    return good(found.slice(start - 1, start - 1 + limit).map((mail) => this.row(mail, query.get('includeto') === 'true')));
+  }
+
+  private row(mail: FakeMail, hasTo: boolean): Record<string, unknown> {
+    return {
+      messageId: mail.id, folderId: mail.folder, ...(mail.thread ? { threadId: mail.thread, threadCount: String(this.mails.filter(({ thread }) => thread === mail.thread).length) } : {}), receivedTime: String(mail.at), sentDateInGMT: String(mail.at),
+      fromAddress: mail.from, sender: mail.sender, ...(hasTo ? { toAddress: mail.to.replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;') } : {}), ccAddress: mail.cc || 'Not Provided',
       subject: mail.subject, summary: mail.html.replace(/<[^>]*>/g, ' ').trim().slice(0, 100), status: mail.unread ? '0' : '1', ...mail.odd,
-    })));
+    };
+  }
+
+  /** What a search brings, in the form that its own page shows. It knows the operators, so a sign that got into a word shows. */
+  private search(query: URLSearchParams, fault: (code: number, errorCode: string, status?: number) => Answer, good: (data: unknown) => Answer): Answer {
+    const [start, limit, before] = [Number(query.get('start') ?? 1), Number(query.get('limit') ?? 10), Number(query.get('receivedTime') ?? this.now() - 2 * MINUTE)];
+    const key = query.get('searchKey') ?? '';
+    if (!key || !(start >= 1) || !(limit >= 1) || limit > 200) return fault(400, 'EXTRA_KEY_FOUND_IN_JSON', 400);
+    const holds = ({ subject, html, from, sender }: FakeMail, part: string) => {
+      const word = /^entire:([^:"]+)$/.exec(part)?.[1];
+      if (!word) throw new Error(`Dusk has no business with the search ${key}`);
+      return `${subject} ${html} ${from} ${sender}`.toLowerCase().includes(word);
+    };
+    const found = this.mails.filter((mail) => mail.at < before && ![SPAM, TRASH].includes(mail.folder) && key.split(':or:').some((side) => side.split('::').every((part) => holds(mail, part))))
+      .sort((a, b) => b.at - a.at || Number(b.id) - Number(a.id));
+    return good(found.slice(start - 1, start - 1 + limit).map((mail) => {
+      const { receivedTime, toAddress: _, ccAddress, status, ...row } = this.row(mail, false);
+      return { threadId: 0, ...row, receivedtime: receivedTime, status: status === '0' ? 'unread' : 'read', ...(this.searchNamesAll && { toAddress: this.row(mail, true).toAddress, ccAddress }), ...mail.odd };
+    }));
   }
 }
