@@ -158,8 +158,8 @@ export function isTier1PushWorthy(
 }
 
 /** What an alert says of a card. Of what an agent asks without stopping it names what it is about: what has come to its day, or the sign-in. */
-function alertWords(card: InboxCard & Pick<News, 'day'>): { title: string; body: string } {
-  const named = !goesOn(card) ? undefined : card.day ? card.items[0] : card.items.find(isSignIn);
+function alertWords(card: InboxCard & Pick<News, 'day' | 'due'>): { title: string; body: string } {
+  const named = !goesOn(card) ? undefined : card.day ? card.due ?? card.items[0] : card.items.find(isSignIn);
   return named ? { title: `${card.threadTitle}: ${named.ask}`, body: named.ask } : { title: card.title, body: card.summary };
 }
 
@@ -204,11 +204,11 @@ function alertKeys(card: InboxCard, localEnvironmentId: string): string[] {
 const waitsKey = (day: string, key: string) => `waits:${day}:${key}`;
 const dayKey = (day: string, key: string) => `day:${day}:${key}`;
 /** A card in the words of the question whose day has come. The person has heard of the others on it before. */
-function namingDue(card: InboxCard, now: number): InboxCard {
+function namingDue(card: InboxCard, now: number): InboxCard & Pick<News, 'due'> {
   const { ask } = whenCardNeeded(card, now, personTimeZone() ?? undefined);
   if (!ask) return card;
   const words = card.threadTitle ? `${card.threadTitle}: ${ask.ask}` : ask.ask;
-  return { ...card, title: words, summary: ask.ask, items: [ask, ...card.items.filter((item) => item !== ask)] };
+  return { ...card, title: words, summary: ask.ask, due: ask };
 }
 /**
  * What the person opened again or gave another day themself is no news to them. A later question on the same card is. `asked` are the
@@ -226,6 +226,8 @@ function isKnownSince(card: InboxCard, time: number, asked?: InboxCard['items'])
  */
 interface News extends InboxCard {
   day?: string;
+  /** The question that the alert names. The others stay where they are, for their answers go by their places. */
+  due?: InboxCard['items'][number];
   keys: string[];
 }
 

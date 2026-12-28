@@ -109,7 +109,7 @@ An open ask that stands under a later day in Needs you SHALL NOT alert before th
 ### Requirement: A Row Has The Questions Of One Day
 In the open tab of Needs you a card SHALL have one row for each heading that its open questions stand under. A question SHALL stand under its own day. Without a day it SHALL stand under `Today` while its agent waits for it, and under `No date` when nobody does. Questions under one heading SHALL be one row. A card without days, a card of due tasks, a review, an alert, a mail, a draft, a run that failed and a card that went to an agent SHALL have one row, and so SHALL every card under Later and Closed.
 
-A row SHALL look like a card of its own. Its title SHALL be its question when it has one, and the title of the card when it has several. The number of questions, the time and the mark for a message that is on its way SHALL be those of the row. The number at Needs you, the headings and the tabs on a phone SHALL count rows, so a question for tomorrow adds nothing to today. The keys and the swipe SHALL go from row to row, and after an answer the next row SHALL open, also when that belongs to the same card. A link to a card SHALL open the row that is needed first. A search and a filter SHALL show every row of a card that fits.
+A row SHALL look like a card of its own. Its title SHALL be its question when it has one, and the title of the card when it has several. The number of questions, the time and the mark for a message that is on its way SHALL be those of the row. The number at Needs you, the headings and the tabs on a phone SHALL count rows, so a question for tomorrow adds nothing to today. The keys SHALL go from row to row, and after an answer the next row SHALL open, also when that belongs to the same card. A link to a card SHALL open the row that is needed first. A search and a filter SHALL show every row of a card that fits.
 
 An open row SHALL show the conversation and its own questions. One quiet line below them SHALL say how many more questions the card has and for when, and SHALL lead to them. When a question gets another day, its row SHALL go there. The row that the person looks at SHALL stay open when questions of its card get or lose a day, and no row SHALL change places while a pointer, a finger or the keyboard is at work in the list.
 
@@ -131,9 +131,9 @@ An open row SHALL show the conversation and its own questions. One quiet line be
 - **THEN** the row stays open, and stands under Tuesday once their hand has left the list
 
 ### Requirement: What Is Done On A Row Is For Its Questions
-An answer on a row SHALL go out alone, and the other rows of the card SHALL stay as they are. Words typed under a row SHALL name a question of that row to the agent where they name one, and a plan SHALL read them for the questions of that row alone, except for a line that begins with the number of another question. What the person has chosen, typed, attached or spoken on one row SHALL NOT show on another row of the card and SHALL NOT go out with it. It SHALL be there again after a reload, for files by their names, and typed words and choices SHALL be there in a second window. When rows join, their texts SHALL stand together in the row that is left. A message that comes back into the reply box SHALL come back on the row that it was written on.
+An answer on a row SHALL go out alone, and the other rows of the card SHALL stay as they are. Words typed under a row SHALL name a question of that row to the agent where they name one, and a plan SHALL read them for the questions of that row alone. A number in them SHALL count only when the row shows it, so on a row with one question a list "1. ... 2. ..." is plain words. Words on a row SHALL NOT close a card on which a question of another row is open. What the person has chosen, typed, attached or spoken on one row SHALL NOT show on another row of the card and SHALL NOT go out with it. It SHALL be there again after a reload, for files by their names, and typed words and choices SHALL be there in a second window. When rows join, their texts SHALL stand together in the row that is left. When the open row loses a question that its text was typed for, the text SHALL stay and SHALL say that it was for something else, and a press in that moment SHALL send nothing. A message that comes back into the reply box SHALL come back on the row that it was written on.
 
-"Close" on a row SHALL close its questions, SHALL NOT tell the agent, and SHALL have an Undo in its notice and with the key Z. On the last row of a card it SHALL close the card. "Not now" SHALL be for the question that it is pressed on. The group, the priority, Snooze, Hide and a tick in Select SHALL be for the whole card, and the notice of Snooze and Hide SHALL say when questions for other days went along.
+"Close" on a row SHALL close its questions, SHALL NOT tell the agent, SHALL NOT count as an answer to them anywhere, and SHALL have an Undo in its notice and with the key Z. On the last row of a card it SHALL close the card. "Not now" SHALL be for the question that it is pressed on. The group, the priority, Snooze, Hide and a tick in Select SHALL be for the whole card, and the notice of Snooze and Hide SHALL say when questions for other days went along.
 
 #### Scenario: Words on one row, an answer on the other
 - **WHEN** the person types "ask Dana first" on the row for Tuesday without sending it, and then approves the default on the row for today
@@ -142,6 +142,14 @@ An answer on a row SHALL go out alone, and the other rows of the card SHALL stay
 #### Scenario: Words under the second question
 - **WHEN** a card asks two things for two days, and the person types "blue" under the second one and sends it
 - **THEN** the message names the second question to the agent, and the first one stays open
+
+#### Scenario: More words on a row that is dealt with
+- **WHEN** the row for Tuesday has its answer, and the person sends "use the matte paper" from it while the question for today is open
+- **THEN** the agent gets the words, and the card stays open with the row for today
+
+#### Scenario: A list on a row with one question
+- **WHEN** the person types "1. Monday 2. no" under the third question of a card, which stands alone in its row
+- **THEN** the first and the second question stay open
 
 #### Scenario: Closed by row
 - **WHEN** the person closes the row for today of a card that also asks something for Tuesday

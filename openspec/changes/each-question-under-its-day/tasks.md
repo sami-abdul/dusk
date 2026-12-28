@@ -2,7 +2,7 @@
 
 - [x] 1.1 `rowsOfCard` makes the rows of a card: two days, a day and none, an overdue one, offers, answered ones, a question that moves
 - [x] 1.2 The list, its headings and counts, the number at Needs you and the line for a calm day go by rows
-- [x] 1.3 The keys, the swipe and the next card after an answer go row by row, and a link opens the row that is needed first
+- [x] 1.3 The keys and the next card after an answer go row by row, and a link opens the row that is needed first
 - [x] 1.4 The open row stays open when its question moves, or when rows part or join
 
 ## 2. The open card

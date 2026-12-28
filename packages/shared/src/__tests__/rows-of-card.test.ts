@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeRailBadges, groupOpenCards, rowKey, rowsOfCard, sortOpenCards, whenCardNeeded } from '../index.js';
+import { computeRailBadges, groupOpenCards, openPlacesOf, rowKey, rowsOfCard, sortOpenCards, whenCardNeeded } from '../index.js';
 import type { DashboardSnapshot, InboxCard, NeedsOperatorItem } from '../index.js';
 
 const NOW = Date.parse('2026-12-24T09:00:00.000Z');
@@ -76,4 +76,39 @@ describe('the rows of a card', () => {
     const both: InboxCard[] = [card([late, colour])];
     expect(computeRailBadges({ ...snapshot, cards: both }, 'all', NOW, 'UTC').inbox.count).toBe(2);
   });
+});
+
+it('has each open question of any card in one row, with one row for a heading and the same number at Needs you', () => {
+  let seed = 7;
+  const upTo = (count: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % count;
+  const pick = <One,>(from: readonly One[]): One => from[upTo(from.length)];
+  const day = (days: number) => new Date(NOW + days * 86_400_000).toISOString().slice(0, 10);
+  const any = (_: unknown, place: number) => {
+    const when = upTo(8);
+    const on = day(pick([-3, -1, 0, 0, 1, 2, 9, 30, 45]));
+    return item(`Question ${place}`, undefined, {
+      ...(when < 3 && { needed: { day: on, at: upTo(2) ? `${on}T${pick(['02', '09', '12', '20'])}:00:00.000Z` : null, is: pick(['by', 'from']), quote: '', messageId: null, saidBy: 'agent' } }),
+      ...(when === 3 && { deadlinePkt: 'Now' }),
+      ...(when === 4 && { deadlineAt: `${day(pick([-1, 0, 1, 3]))}T12:00:00.000Z` }),
+      ...(!upTo(4) && { reading: { kind: pick(['offer', 'ask', 'do']) } }),
+    } as Partial<NeedsOperatorItem>);
+  };
+  const sorted = (places: number[]) => [...places].sort((a, b) => a - b);
+  for (let n = 0; n < 1500; n++) {
+    const items = Array.from({ length: 1 + upTo(6) }, any);
+    const metadata = { closingState: pick(['RUNNING', 'NEEDS YOU']), ...answered(...items.flatMap((_, place) => (upTo(4) ? [] : [place]))) };
+    const one = card(items, { kind: pick(['decision', 'decision', 'auth_grant', 'failed_run', 'pr_review']), dueAt: pick([null, '2026-12-23T00:00:00Z']), metadata });
+    const all = rowsOfCard(one, NOW, 'UTC');
+    const about = JSON.stringify(one);
+    expect(sorted(all.flatMap((row) => openPlacesOf(row))), about).toEqual(openPlacesOf(one));
+    expect(new Set(all.map(rowKey)).size, about).toBe(all.length);
+    expect(new Set(all.map((row) => whenCardNeeded(row, NOW, 'UTC').heading.id)).size, about).toBe(all.length);
+    if (all.length > 1) {
+      expect(sorted(all.flatMap(({ part }) => part!.shows)), about).toEqual(items.map((_, place) => place));
+      expect(all.every(({ part }) => part!.shows.includes(part!.first)), about).toBe(true);
+    }
+    const now = groupOpenCards(sortOpenCards(all, NOW, 'UTC'), NOW, 'UTC').filter(({ kind }) => kind === 'overdue' || kind === 'today').flatMap(({ cards }) => cards);
+    const counted = computeRailBadges({ cards: [one], workstreams: [], comms: [], health: [], subscriptions: [], trackers: [] } as unknown as DashboardSnapshot, 'all', NOW, 'UTC');
+    expect(counted.inbox?.count ?? 0, about).toBe(now.length);
+  }
 });

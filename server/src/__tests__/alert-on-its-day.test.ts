@@ -579,6 +579,82 @@ describe('an ask for a later day', () => {
     expect(['a', 'b'].map((id) => push.mayRing(id))).toEqual([true, false]);
   });
 
+  describe('with three questions, for now and for two days', () => {
+    const three = () => [itemOf(null, { ask: 'Pick a colour' }), itemOf(on(TUESDAY), { ask: 'Print the list' }), itemOf(on('2026-12-30'), { ask: 'Book the van' })];
+    const VAN = ['New site: Book the van: Needed today. Book the van'];
+    /** The question at this place gets an answer, or is closed on its row. */
+    const settle = (items: NeedsOperatorItem[], place: number, how: object) => {
+      const { askMessageId, metadata } = store.getCardById('a')!;
+      const answeredAt = new Date().toISOString();
+      const one = { text: 'yes', answeredAt, itemHash: hashDecisionItem(items[place]), itemNumber: place + 1, ...how };
+      store.updateCardMetadata('a', { ...metadata, answeredDecisions: { askMessageId, revisions: { [place]: answeredAt }, items: { [place]: one } } });
+    };
+    const CLOSED = { choice: 'done', text: 'Closed without an answer', closed: {} };
+
+    it('says nothing for one that was closed before its day, and names the next one on its own', async () => {
+      const items = three();
+      ask('a', [], { items, threadTitle: 'New site' });
+      expect(await look()).toHaveLength(1);
+      settle(items, 1, CLOSED);
+      expect(await look(`${TUESDAY}T09:00:00Z`)).toEqual([]);
+      expect(await look('2026-12-30T09:00:00Z')).toEqual(VAN);
+      expect([await look('2026-12-30T15:00:00Z'), await look('2026-12-31T09:00:00Z')]).toEqual([[], []]);
+    });
+
+    it('names the last one on its day once the one between was answered', async () => {
+      const items = three();
+      ask('a', [], { items, threadTitle: 'New site' });
+      await look();
+      await look(`${TUESDAY}T09:00:00Z`);
+      settle(items, 1, { choice: 'override' });
+      expect(await look('2026-12-30T09:00:00Z')).toEqual(VAN);
+    });
+
+    it('says nothing on the first day when its question is closed, and names the next one', async () => {
+      const items = three().slice(1);
+      ask('a', [], { items, threadTitle: 'New site' });
+      await look();
+      settle(items, 0, CLOSED);
+      expect([await look(`${TUESDAY}T09:00:00Z`), await look('2026-12-30T09:00:00Z')]).toEqual([[], VAN]);
+    });
+
+    it('alerts once when a plan takes the day away and gives it back', async () => {
+      const items = three();
+      const { askCreatedAt } = cardOf('a', []);
+      ask('a', [], { items, askCreatedAt });
+      await look();
+      expect(await look(`${TUESDAY}T09:00:00Z`)).toHaveLength(1);
+      ask('a', [], { items: [items[0], itemOf(null, { ask: 'Print the list' }), items[2]], askCreatedAt });
+      expect(await look(`${TUESDAY}T10:00:00Z`)).toEqual([]);
+      ask('a', [], { items, askCreatedAt });
+      expect(await look(`${TUESDAY}T11:00:00Z`)).toEqual([]);
+    });
+
+    it('waits for the morning when a plan gives one the new day in the night', async () => {
+      quietHours = NIGHT;
+      const items = three();
+      const { askCreatedAt } = cardOf('a', []);
+      ask('a', [], { items, askCreatedAt });
+      await look();
+      await look(`${TUESDAY}T23:30:00Z`);
+      ask('a', [], { items: [items[0], itemOf(on('2026-12-30'), { ask: 'Print the list' }), items[2]], askCreatedAt });
+      expect([await look('2026-12-30T00:30:00Z'), await look('2026-12-30T03:00:00Z')]).toEqual([[], []]);
+      expect(await look('2026-12-30T09:00:00Z')).toHaveLength(1);
+      expect(await look('2026-12-30T09:30:00Z')).toEqual([]);
+    });
+
+    it('is no news after the update when the card told of itself before it', async () => {
+      vi.setSystemTime(new Date(`${TUESDAY}T12:00:00Z`));
+      for (let n = 0; n < 12; n++) {
+        ask(`old-${n}`, [], { items: three(), askCreatedAt: new Date(FRIDAY).toISOString() });
+        store.markPushSent(pushKey(store.getCardById(`old-${n}`)!), `old-${n}`);
+      }
+      startAgain();
+      expect([await look(), await look(`${TUESDAY}T20:00:00Z`), await look('2026-12-30T08:59:00Z')]).toEqual([[], [], []]);
+      expect(await look('2026-12-30T09:00:00Z')).toHaveLength(1);
+    });
+  });
+
   it('is told to the open pages with its day, and to nobody when it is moved on while they answer', async () => {
     const heard: PageAlert[] = [];
     let moves = true;

@@ -1,7 +1,7 @@
 import { localClock } from '@/components/chat/grouping';
 import { tomorrowLocalDate, type DecisionChoice, type DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
-import { formatWhenChip, whenItemNeeded, type CardPart, type DueChipInfo } from '@/lib/urgency';
+import { formatWhenChip, lacksSome, whenItemNeeded, type CardPart, type DueChipInfo } from '@/lib/urgency';
 import {
   agreesToWait,
   askedWords,
@@ -249,7 +249,10 @@ export function withRowDraft(draft: DecisionDraft, part: CardPart | undefined, n
   };
 }
 
-/** The draft once a row has other questions than before. The text goes with the row that the person looks at. */
+/**
+ * The draft once a row has other questions than before. The text goes with the row that the person looks at. Where that one lacks a
+ * question that the text was typed on, it says that it was written for something else.
+ */
 export function withNoteAlong(draft: DecisionDraft, before: CardPart | undefined, now: CardPart | undefined): DecisionDraft {
   const home = String(now?.first ?? 0);
   if (!rowNotes(draft, before).some(([index, { note }]) => index !== home && note !== '')) return draft;
@@ -260,7 +263,8 @@ export function withNoteAlong(draft: DecisionDraft, before: CardPart | undefined
     delete away.askChanged;
   }
   const there = draftOfRow(away, now);
-  return withRowDraft(away, now, withNote(there, [shown.note, there.note].filter((note) => note.trim()).join('\n\n'), shown.askChanged ?? there.askChanged));
+  return withRowDraft(away, now, withNote(there, [shown.note, there.note].filter((note) => note.trim()).join('\n\n'),
+    shown.askChanged ?? there.askChanged ?? (lacksSome(before, now) ? 'text' : undefined)));
 }
 
 /** The draft once the person changes an answer in it: a message taken back is no longer the one that may have arrived. */

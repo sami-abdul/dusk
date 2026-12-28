@@ -2218,10 +2218,15 @@ export async function createApp(opts?: {
   type CardReply = z.infer<typeof cardReplyRequestSchema>;
 
   /** Whether a reply leaves its card open: its sender says so, more than one question waits, or its words ask something back. */
-  function leavesOpen(card: InboxCard, { message, markDone, confirmSent }: CardReply): boolean {
+  function leavesOpen(card: InboxCard, { message, markDone, confirmSent, questions }: CardReply): boolean {
     // Native T3 runtime requests (secret_request / user_input_request / approval_request) stay
     // open across plain chat replies and resolve only when T3 records a terminal item state.
     if (card.metadata?.t3RuntimeRequest || !markDone) return true;
+    // Words on one row of a card never settle what another row asks.
+    if (!confirmSent && questions?.length) {
+      const answered = extractValidAnsweredDecisions(card);
+      if (allItems(card).some((_, index) => !answered[index] && !questions.includes(index))) return true;
+    }
     // One reply in words does not settle several questions.
     if (!confirmSent && store.asksSeveral(card)) return true;
     const all = allItems(card).length;
@@ -2247,7 +2252,7 @@ export async function createApp(opts?: {
         store.replyLeavesOpen(card.threadId!, messageId, null);
         finish(card, note, at);
       },
-    }, questions?.length ? { toRead: questions, mayMove: false, wordsAlone: true, pressed: leftAlone(card, questions) } : null));
+    }, questions?.length ? { toRead: questions, mayMove: false, wordsAlone: true, row: questions, pressed: leftAlone(card, questions) } : null));
 
   /** Whether a card still shows the items its sender saw, as the rules found them. In which words a plan has read them is all the same here. */
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: Pick<CardReply, 'expectedItems' | 'expectedItemHashes'>) =>
@@ -4004,7 +4009,7 @@ export async function createApp(opts?: {
             finish(card, note, at);
           },
         }, {
-          toRead: body.toRead ?? [], mayMove: body.mayMove, movesOne: (body.moved?.length ?? 0) > 0,
+          toRead: body.toRead ?? [], mayMove: body.mayMove, movesOne: (body.moved?.length ?? 0) > 0, row: body.questions,
           pressed: { ...leftAlone(card, body.questions), ...Object.fromEntries(body.decisions.map(({ index }) => [index, answered[index]?.text ?? null])) },
         });
       }
@@ -4136,6 +4141,7 @@ export async function createApp(opts?: {
       answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index),
         new Map(body.decisions.flatMap(({ index, choice, until }) => (choice === 'hold' && until ? [[index, until] as const] : []))));
       if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
+      if (messageId && !words) answers.noteRow(card, { messageId, text: composed.message, at: new Date(pressMs).toISOString() }, body.questions);
       if (source && (composed.allResolved || resolvedNow)) environments.answered(source);
 
       store.recordAudit({

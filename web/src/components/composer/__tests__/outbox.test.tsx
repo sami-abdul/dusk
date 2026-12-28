@@ -825,10 +825,42 @@ describe('a row with the questions of one day', () => {
     await open(joined, false);
     expect([box(), pane.reply.files.length]).toEqual([{ note: 'Medium.\n\nRed.', choices: [] }, 1]);
     // And apart again, with the first question on another row.
+    // It was typed for more than what stands here now, so it says that and a press right then sends nothing.
     await open(rows()[1], false);
-    expect([box(), pane.reply.files.length]).toEqual([{ note: 'Medium.\n\nRed.', choices: [] }, 1]);
+    expect([box(), pane.reply.files.length]).toEqual([{ note: 'Medium.\n\nRed.', choices: [], askChanged: 'text' }, 1]);
+    await press();
+    expect(outgoing()).toEqual([]);
+    expect(vi.mocked(cardToast.warning).mock.lastCall![1]!.description).toMatch(/^Nothing was sent\. Look at/);
     await open(rows()[0]);
     expect([box().note, pane.reply.files]).toEqual(['', []]);
+  });
+
+  it('says that its text was for more when one of its questions gets a later day, and sends it after a look', async () => {
+    const both = poster([item('Red or blue?'), item('Who prints it?'), late] as InboxCard['items']);
+    await open(rows(both)[0]);
+    await write('Red.');
+    const apart = rows(poster([{ ...item('Red or blue?'), ...needed('2099-01-05') }, item('Who prints it?'), late] as InboxCard['items']));
+    await open(apart.find((row) => row.part!.shows.includes(1))!, false);
+    expect(box()).toEqual({ note: 'Red.', choices: [], askChanged: 'text' });
+    await press();
+    expect(outgoing()).toEqual([]);
+    const later = performance.now() + LOOK_MS;
+    vi.spyOn(performance, 'now').mockReturnValue(later);
+    await press();
+    expect(goes()).toEqual([[[1], [1], 'reply']]);
+  });
+
+  it('still sends for its own question once words have settled that', async () => {
+    const two = [now, soon] as InboxCard['items'];
+    const row = rows(poster(two))[1];
+    await open(row);
+    await write('Medium.');
+    const answered = { choice: 'override', text: 'Medium', by: 'words', answeredAt: '2026-12-24T09:00:00.000Z' };
+    const metadata = { ...poster().metadata, answeredDecisions: { askMessageId: 'ask-1', items: { 1: answered } } } as unknown as InboxCard['metadata'];
+    await open({ ...poster(two, { metadata }), part: row.part } as CardRow, false);
+    expect(box().note).toBe('Medium.');
+    await press();
+    expect(goes()).toEqual([[[1], [1], 'reply']]);
   });
 
   it('keeps the files of both rows when they join', async () => {

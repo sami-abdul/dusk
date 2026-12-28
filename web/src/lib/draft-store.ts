@@ -5,7 +5,7 @@ import { holdsUnstored, readShared, share, sharedUnder, subscribeShared } from '
 import { groupByNow, readGroups, resolveFilter } from './groups';
 import { holdsFiles } from './outgoing';
 import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
-import { placeKey, type CardPart } from './urgency';
+import { lacksSome, placeKey, type CardPart } from './urgency';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
 export { sha256Hex, simpleTextHash } from '@dusk/shared';
@@ -353,7 +353,9 @@ export function carryStaged(cardId: string, before: CardPart | undefined, now: C
   const staged = getStagedCardAttachments(cardId, before);
   for (const key of stagedPlaces(cardId, before)) writeStaged(key, null);
   const there = getStagedCardAttachments(cardId, now);
-  setStagedCardAttachments(cardId, staged && there ? asOne([staged, there]) : staged ?? there, now);
+  // Files that were chosen for a question that this row does not have are to be looked at before they go out here.
+  const mine = staged && lacksSome(before, now) ? { ...staged, ask: null } : staged;
+  setStagedCardAttachments(cardId, mine && there ? asOne([mine, there]) : mine ?? there, now);
 }
 
 function writeStaged(cardId: string, state: StagedCardAttachments | null): void {

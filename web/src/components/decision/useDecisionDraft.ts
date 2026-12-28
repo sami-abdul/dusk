@@ -6,7 +6,7 @@ import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import { cardSource } from '@/lib/card-kinds';
 import { asksNothing } from '@/lib/card-request';
 import type { InboxCard } from '@/lib/types';
-import type { CardPart, CardRow } from '@/lib/urgency';
+import { allOf, type CardPart, type CardRow } from '@/lib/urgency';
 import {
   applyReviewLatestToDraft,
   buildRowModels,
@@ -140,12 +140,13 @@ export function useDecisionDraft(card: CardRow | null) {
       carryNote(card, FIRST_QUESTION, part, question);
     }
   }, [card, askMessageId, question, draft, part]);
-  const partBefore = useRef(part);
+  const count = card?.items.length ?? 0;
+  const partBefore = useRef({ part, count });
   useLayoutEffect(() => {
     const before = partBefore.current;
-    partBefore.current = part;
-    if (card && before !== part) carryNote(card, before, part, question);
-  }, [part]);
+    partBefore.current = { part, count };
+    if (card && before.part !== part) carryNote(card, before.part ?? allOf(before.count), part, question);
+  }, [part, count]);
   const rowsBefore = useRef(rows);
   useLayoutEffect(() => {
     const before = rowsBefore.current;

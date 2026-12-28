@@ -29,7 +29,7 @@ import { isFinishedCard } from '@/lib/finished-card';
 import { omit } from '@/lib/omit';
 import { askOf } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
-import { placeKey, type CardPart, type CardRow } from '@/lib/urgency';
+import { allOf, placeKey, type CardPart, type CardRow } from '@/lib/urgency';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
 import { whatChanged, type AskChange } from './AskChangedLine';
 import type { Composed } from './useOutbox';
@@ -132,12 +132,13 @@ export function useCardReply({
   const spot = useRef({ cardId: card.id, place: placeKey(card.id, part?.first) });
   if (spot.current.cardId !== card.id) spot.current = { cardId: card.id, place: placeKey(card.id, part?.first) };
   const { place } = spot.current;
-  const partBefore = useRef({ cardId: card.id, part });
+  const count = shown.items.length;
+  const partBefore = useRef({ cardId: card.id, part, count });
   useLayoutEffect(() => {
     const before = partBefore.current;
-    partBefore.current = { cardId: card.id, part };
-    if (before.cardId === card.id && before.part !== part) carryStaged(card.id, before.part, part);
-  }, [card.id, part]);
+    partBefore.current = { cardId: card.id, part, count };
+    if (before.cardId === card.id && before.part !== part) carryStaged(card.id, before.part ?? allOf(before.count), part);
+  }, [card.id, part, count]);
   const stage = useCallback((next: StagedCardAttachments | null) => setStagedCardAttachments(card.id, next, part), [card.id, part]);
   const readStaged = useCallback(() => getStagedCardAttachments(card.id, part), [card.id, part]);
   // Uploads can finish while another card is open or after this one has remounted.
@@ -307,10 +308,12 @@ export function useCardReply({
   // The agent can ask something else on this card in the moment before a press. That press was for what stood here before, so
   // the time runs from when the new questions came into view.
   const words = (shown.metadata?.environment as Partial<Source> | undefined)?.textHash ?? shown.body;
-  // The day of an item is no question. The person's own words can move it, and Undo moves it back.
+  // The day of an item is no question. The person's own words can move it, and Undo moves it back. What a row shows of the
+  // card can change with it.
+  const shows = shown.part?.shows.join();
   const asks = useMemo(
-    () => JSON.stringify([shown.askMessageId ?? null, words, shown.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt']))]),
-    [shown.askMessageId, words, shown.items]
+    () => JSON.stringify([shown.askMessageId ?? null, words, shown.items.map((item) => omit(item, ['needed', 'deadlineAt', 'deadlinePkt'])), shows]),
+    [shown.askMessageId, words, shown.items, shows]
   );
   // A closed card has its text cut short, so only an open one is compared. A card that came by itself stands where
   // another one stood until now.

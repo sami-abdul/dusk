@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { rowsOfCard } from '@dusk/shared/when-needed';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { askQuestion } from '../asks/question.js';
+import { extractDecisionProgress } from '../services/decisions.js';
 import { SyncEngine } from '../sync.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { askCard, dayIn, item, plan } from './fixtures/answers.js';
@@ -13,14 +15,15 @@ const on = (ask: string, day: string, defaultAction = '') =>
   ({ ...item(ask, defaultAction), needed: { day, at: null, is: 'by', quote: day, messageId: 'm', saidBy: 'agent' } }) as unknown as NeedsOperatorItem;
 const [COLOUR, SIZE, PRINT, POST] = ['Which colour should the poster have?', 'Which size should the poster have?', 'Shall I print the poster?', 'Shall I post the poster?'];
 
-/** A card with two questions for now, one for the day after tomorrow and one for a later day. */
-async function poster() {
+/** A card with two questions for now, one for the day after tomorrow and one for a later day, or with one for now and one for later. */
+async function poster(which: 'four' | 'two' = 'four', readable = true) {
   const t3 = await fakeT3('laptop', COLOUR);
   const reads = plan();
   // The history here holds no thread, and a read of it would take the card for one of a thread that is gone.
   vi.spyOn(SyncEngine.prototype, 'weighAgain').mockReturnValue();
-  const inbox = await startInbox(t3, { own: true, readAnswer: reads.readAnswer });
-  const items = [item(COLOUR), item(SIZE), on(PRINT, dayIn(2), 'I print it.'), on(POST, dayIn(5))] as NeedsOperatorItem[];
+  const inbox = await startInbox(t3, { own: true, ...(readable && { readAnswer: reads.readAnswer }) });
+  const print = on(PRINT, dayIn(2), 'I print it.');
+  const items = (which === 'two' ? [item(COLOUR), print] : [item(COLOUR), item(SIZE), print, on(POST, dayIn(5))]) as NeedsOperatorItem[];
   const { card: { id } } = inbox.store.upsertCard(askCard({ kind: 'decision', askMessageId: t3.askId, askCreatedAt: at(2), items }));
   const url = `/api/cards/${encodeURIComponent(id)}`;
   const now = () => inbox.store.getCardById(id)!;
@@ -137,5 +140,108 @@ describe('Close on one row of a card', () => {
     expect((await close([2])).status).toBe(200);
     // It is closed already.
     expect((await close([2])).status).toBe(409);
+  });
+});
+
+const PLANS: [string, boolean][] = [['with a plan', true], ['without a plan', false]];
+const yes = (index: number, expectedAsk: string) => ({ index, choice: 'override', overrideText: 'Yes, print it', expectedAsk });
+
+describe('more words on a row that is dealt with', () => {
+  it.each(PLANS)('leave the card open for the question of another row after an answer, %s', async (_, readable) => {
+    const { now, answered, sends } = await poster('two', readable);
+    expect(await sends('decide', { decisions: [yes(1, PRINT)], questions: [1], waitedMs: 0 })).toMatchObject({ status: 200 });
+    expect(await sends('reply', { message: 'Use the matte paper for it', questions: [1] })).toMatchObject({ status: 200 });
+    expect([answered(), now().status]).toEqual([[1], 'open']);
+  });
+
+  it('leave it open when the words before them were read as the answer', async () => {
+    const { reads, now, answered, sends } = await poster('two');
+    await sends('reply', { message: 'Yes, print it', questions: [1] });
+    reads.says({ [reads.asked[0].question.items[0].number]: 'Yes, print it' });
+    await soon(() => expect(answered()).toEqual([1]));
+    await sends('reply', { message: 'Use the matte paper for it', questions: [1] });
+    expect(now().status).toBe('open');
+  });
+
+  it.each(['Thanks, great', 'In matte', 'Use the matte paper for it'])('leave it open when the row was closed in another window: "%s"', async (message) => {
+    const { now, sends, close } = await poster('two');
+    expect((await close([1])).status).toBe(200);
+    await sends('reply', { message, questions: [1] });
+    expect(now().status).toBe('open');
+  });
+
+  it('leave it open for two more rows', async () => {
+    const { now, sends, answered } = await poster();
+    await sends('decide', { decisions: [yes(0, COLOUR), yes(1, SIZE)], questions: [0, 1], waitedMs: 0 });
+    await sends('reply', { message: 'And make it glossy', questions: [0, 1] });
+    expect([answered(), now().status]).toEqual([[0, 1], 'open']);
+  });
+});
+
+describe('a list with numbers on a row that shows none', () => {
+  /** The plan is done with the words. */
+  const settled = async (reads: ReturnType<typeof plan>) => {
+    if (reads.asked.length > 0) reads.says({});
+    await new Promise((done) => setTimeout(done, 300));
+  };
+
+  it.each(PLANS)('answers no question of another row, %s', async (_, readable) => {
+    const { reads, now, answered, sends } = await poster('four', readable);
+    await sends('reply', { message: '1. Monday\n2. no', questions: [2] });
+    await settled(reads);
+    expect(answered().filter((index) => index !== 2)).toEqual([]);
+    expect(now().status).toBe('open');
+  });
+
+  it('answers none as a note beside a press', async () => {
+    const { reads, answered, sends } = await poster();
+    await sends('decide', { decisions: [yes(2, PRINT)], note: '1. Monday\n2. no', questions: [2], waitedMs: 0 });
+    await settled(reads);
+    expect(answered()).toEqual([2]);
+  });
+
+  it('moves none', async () => {
+    const { reads, state, sends } = await poster();
+    await sends('decide', { decisions: [yes(2, PRINT)], note: '1. Move to 31 Dec.', questions: [2], waitedMs: 0 });
+    await settled(reads);
+    expect(state()?.moved ?? {}).toEqual({});
+  });
+});
+
+describe('a question that was closed on its row', () => {
+  it('stays closed when the same ask is filed again, and Undo opens it', async () => {
+    const { inbox, t3, now, answered, close, state } = await poster();
+    await close([2]);
+    inbox.store.upsertCard(askCard({ kind: 'decision', askMessageId: t3.askId, askCreatedAt: at(2), items: structuredClone(now().items) }));
+    expect(answered()).toEqual([2]);
+    expect(state()!.items[2].closed).toBeDefined();
+    expect((await close([2], { undo: true })).status).toBe(200);
+    expect(answered()).toEqual([]);
+  });
+
+  it('is no answer in what the agent gets with the last one', async () => {
+    const { t3, now, sends, close } = await poster('two');
+    await close([1]);
+    expect(await sends('decide', { decisions: [{ ...yes(0, COLOUR), overrideText: 'Red' }], waitedMs: 0 })).toMatchObject({ status: 200 });
+    expect(now().status).toBe('done');
+    expect(t3.answers().join()).not.toContain('Closed without');
+  });
+
+  it.each(['Move the print to next Friday', 'Red and large, and move the print to Friday'])('is no answer in what the plan reads with "%s"', async (message) => {
+    const { reads, sends, close } = await poster();
+    await close([2]);
+    await sends('reply', { message });
+    expect(reads.asked).not.toEqual([]);
+    expect(JSON.stringify(reads.asked.at(-1)!.question)).not.toContain('Closed without');
+  });
+
+  it('is closed and not answered when the plan reads the ask again', async () => {
+    const { now, close } = await poster();
+    await close([2]);
+    const thread = [{ id: 'm1', by: 'agent', at: at(2), text: `NEEDS YOU\n1. ${COLOUR}\n2. ${SIZE}\n3. ${PRINT}\n4. ${POST}` }];
+    const { prompt } = askQuestion(thread as never, 'm1', now().items, { answers: extractDecisionProgress(now()).items } as never)!;
+    const guesses = prompt.slice(prompt.lastIndexOf('"guesses"'));
+    expect(guesses).not.toContain('"answered"');
+    expect(guesses).toMatch(/"closed":\s*true/);
   });
 });
