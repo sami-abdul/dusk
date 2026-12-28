@@ -104,7 +104,7 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
     method: req.method,
     headers: req.headers,
     body: req.body,
-    redirect: 'error',
+    redirect: req.reportRedirect ? 'manual' : 'error',
     signal: req.signal ? AbortSignal.any([req.signal, limit]) : limit,
   });
   let body: unknown = null;
@@ -117,7 +117,7 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   }
   const total = res.headers.get('x-total');
   return {
-    status: res.status, body, retryAfterMs: askedWaitMs(res.headers, Date.now()) ?? undefined,
+    status: res.status, body, retryAfterMs: askedWaitMs(res.headers, Date.now(), res.status) ?? undefined,
     total: total && /^\d+$/.test(total) ? Number(total) : undefined,
   };
 };

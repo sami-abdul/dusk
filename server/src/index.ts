@@ -21,6 +21,8 @@ import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.j
 import { asksForAccessBefore } from './asks/reading.js';
 import { settlementSchema, settlementValidator } from './asks/settlement.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
+import { taskPlaces } from './look/tasks/index.js';
+import { threadAt } from './contexts/grouping.js';
 import { agreedPlaces, type PlacesFor } from './look/places.js';
 import { linkedThread } from './look/linked-thread.js';
 import { localThread } from './look/local-thread.js';
@@ -6989,6 +6991,14 @@ export async function createApp(opts?: {
     }),
   });
 
+  connectedPlaces.push(taskPlaces({
+    ...opts?.linkedAccounts, config, runtime: connectorRuntime,
+    filing: () => foundWorkstreams.filing(), hidden: () => contexts.hiddenGroups(),
+    repository: (card) => card.threadId ? environments.threadNow(...threadAt(card.threadId, card.threadLink, config.t3EnvironmentId))?.project?.repository?.key ?? null : null,
+    busy: (id) => sync.readingAccount(id),
+    refused: (id, generation) => sync.linkedAccounts!.reportRefused(id, generation),
+  }));
+
   // Serve built frontend when web/dist exists
   const webDist = path.resolve(opts?.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'));
   if (fs.existsSync(webDist)) {
@@ -7047,6 +7057,7 @@ export async function createApp(opts?: {
 
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
+    automation.canLook = () => false;
     outgoing.stop();
     push.stop?.();
     answers.close();

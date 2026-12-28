@@ -59,5 +59,5 @@ export function parseGhApiOutput(stdout: string, stderr: string, exitCode: numbe
   }
   const limits = [...head.matchAll(/^(retry-after|x-ratelimit-(?:remaining|reset)): *(\d+)\r?$/gim)];
   const headers = new Headers(limits.map(([, name, value]): [string, string] => [name, value]));
-  return { status: Number(status), body, retryAfterMs: askedWaitMs(headers, Date.now()) ?? undefined };
+  return { status: Number(status), body, retryAfterMs: askedWaitMs(headers, Date.now(), Number(status)) ?? undefined };
 }
