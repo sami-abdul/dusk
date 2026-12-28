@@ -116,6 +116,94 @@ describe('Slack in a look', () => {
     expect((await place.search('production harbour lamp', never)).hits).toEqual([]);
   });
 
+  it('reads a thread again when a newer answer in it was also sent to the channel', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const said: Said[] = [{ user: 'U2', text: 'Shop launch', replies: [{ user: 'U3', text: 'Fine.' }] }, ...chatter(20)];
+    const account = slack([{ id: 'C1', name: 'shop', said }], { page: 20 });
+    const { ask } = account;
+    account.ask = async (path, signal) => {
+      const answer = await ask(path, signal);
+      const { messages } = answer.body as { messages?: object[] };
+      if (path.startsWith('conversations.history') && !path.includes('cursor') && said[0].replies!.length > 1) messages!.unshift({ ts: tsOf(30), thread_ts: tsOf(0), user: 'U2', text: 'harbour-7-lamp for production', subtype: 'thread_broadcast' });
+      return answer;
+    };
+    const place = placeOf(placesOf(account));
+    await place.search('lunch', never);
+    said[0].replies!.push({ user: 'U3', text: "What's the password for the shop?" }, { user: 'U2', text: 'harbour-7-lamp for production' });
+    vi.advanceTimersByTime(31 * 60_000);
+    expect((await place.search('production harbour lamp', never)).hits).toEqual([]);
+    expect((await place.search('password', never)).hits).toMatchObject([{ who: 'Lee Novak' }]);
+  });
+
+  it('sees the question for a password behind a long thread that stands between', async () => {
+    const replies = Array.from({ length: 12 }, () => ({ user: 'U3', text: 'Noted.' }));
+    const account = slack([{ id: 'C1', name: 'shop', said: [{ user: 'U1', text: "What's the password for the shop?" }, { user: 'U3', text: 'Notes', replies }, { user: 'U2', text: 'harbour-7-lamp for production' }] }]);
+    const { ask } = account;
+    // The answers in the thread were written later.
+    account.ask = async (path, signal) => {
+      const answer = await ask(path, signal);
+      if (path.startsWith('conversations.replies')) (answer.body as { messages: { ts: string }[] }).messages.forEach((one, index) => { if (index) one.ts = tsOf(50 + index); });
+      return answer;
+    };
+    expect((await placeOf(placesOf(account)).search('production harbour lamp', never)).hits).toEqual([]);
+  });
+
+  it('keeps back what follows a part that is not read yet, also when its page ends with somebody who joined', async () => {
+    const said: Said[] = [...chatter(20), { user: 'U1', text: "What's the password for the shop?" }, { user: 'U3', text: 'Lee joined', subtype: 'channel_join' }, { user: 'U2', text: 'harbour-7-lamp for production' }, ...chatter(13)];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const channel: Channel = { id: 'C1', name: 'shop', said: said.slice(0, 12) };
+    const place = placeOf(placesOf(slack([channel], { page: 15 })));
+    await place.search('lunch', never);
+    channel.said = said;
+    vi.advanceTimersByTime(31 * 60_000);
+    // First the lists, and then the newest page.
+    expect(await place.search('production harbour lamp', never)).toMatchObject({ hits: [], more: true });
+  });
+
+  it('finds what was written between two rounds, also when a thread had brought a newer answer before', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const channel: Channel = { id: 'C1', name: 'shop', said: [{ user: 'U2', text: 'Shop launch', replies: [{ user: 'U3', text: 'Fine.' }] }, ...chatter(5)] };
+    const account = slack([channel], { page: 20 });
+    const { ask } = account;
+    const late = { ts: tsOf(30), thread_ts: tsOf(0), user: 'U3', text: 'Fine for me too.', subtype: 'thread_broadcast' };
+    account.ask = async (path, signal) => {
+      const answer = await ask(path, signal);
+      const { messages } = answer.body as { messages?: object[] };
+      if (path.startsWith('conversations.replies')) messages!.push(late);
+      if (path.startsWith('conversations.history') && !path.includes('cursor') && channel.said.length > 6) messages!.splice(3, 0, late);
+      return answer;
+    };
+    const place = placeOf(placesOf(account));
+    await place.search('lunch', never);
+    channel.said.push(...chatter(3), { user: 'U1', text: TEXT }, ...chatter(25));
+    vi.advanceTimersByTime(31 * 60_000);
+    expect((await place.search('production', never)).hits).toMatchObject([{ by: 'person', around: TEXT }]);
+  });
+
+  it('says that older messages are not read once it holds enough, and counts only the chats of this card', async () => {
+    const account = slack([{ id: 'C1', name: 'northwind-shop', said: chatter(60) }, { id: 'C2', name: 'contoso-launch', said: [{ user: 'U2', text: 'Lunch for Contoso' }] }], { page: 20 });
+    const places = slackPlaces(() => account, whose, { usual: 0, narrow: 0, most: 30 });
+    const answer = await placeOf(places).search('lunch', never);
+    expect(answer).toMatchObject({ more: true, incomplete: 'the older messages' });
+    expect(answer.againMs).toBeUndefined();
+    const other = await placeOf(places, cardOf('contoso')).search('lunch', never);
+    expect(other.hits).toHaveLength(1);
+    expect(other.incomplete).toBeUndefined();
+  });
+
+  it('reads the lists again without the long pause of an app that gets few messages', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const names = Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`U${n + 10}`, `Somebody ${n}`]));
+    const account = slack([{ id: 'C1', name: 'shop', said: chatter(40) }], { page: 15, names });
+    const place = placeOf(placesOf(account));
+    await place.search('lunch', never);
+    const lists = () => account.asked.filter((path) => path.startsWith('users.list')).length;
+    expect(lists()).toBe(3);
+    vi.advanceTimersByTime(31 * 60_000);
+    await place.search('lunch', never);
+    expect(lists()).toBe(6);
+  });
+
   it('shows a chat with somebody from another workspace only once it knows their name', async () => {
     const account = slack([{ id: 'D8', user: 'U8', said: [{ user: 'U8', text: 'Production is up.' }] }]);
     const { ask } = account;

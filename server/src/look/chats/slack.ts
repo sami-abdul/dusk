@@ -3,7 +3,7 @@ import { list, rec, str } from '../../linked-accounts/ask.js';
 import { PlaceUnread, type PlacesFor, type Writer } from '../places.js';
 import { holdsWord } from '../words.js';
 import { askAccount, keptFor, ReadBack, type Account } from './account.js';
-import { heldIn, looseFrom, talkPlace, type Found, type Line, type Talk } from './talk.js';
+import { heldIn, LINES_AROUND, looseFrom, OLDER, talkPlace, type Found, type Line, type Talk } from './talk.js';
 import type { WhoseIs } from './whose.js';
 
 const NAME = 'Slack';
@@ -35,8 +35,8 @@ interface Channel {
   cursor?: string | null;
   /** The oldest message of this way back. */
   from: string;
-  /** Whether a way back came to the first message, so that a later one ends where it meets what is known. */
-  isWhole: boolean;
+  /** The newest message of the way back that goes on, and of the last one that came to its end. A later one ends where it meets that. */
+  newest: string; upTo?: string;
   pages: number; readAt: number;
   /** As a conversation, for as long as nothing new was read. */
   talk?: { of: string; talk: Talk };
@@ -54,18 +54,29 @@ function talkOf(channel: Channel, known: Known, own: readonly string[]): Talk {
   const of = JSON.stringify([channel.said.size, channel.cursor === null, channel.from, [...channel.threads.keys()], known.users.size, own]);
   if (channel.talk?.of === of) return channel.talk.talk;
   const nameOf = (user: string | null) => (user && known.users.get(user)) || null;
-  const lines = [...channel.said].toSorted(([a, one], [b, other]) => Number(one.thread) - Number(other.thread) || Number(a) - Number(b)).map(([ts, { user, bot, text, files, thread }]): Line => {
+  const said = [...channel.said].toSorted(([a, one], [b, other]) => Number(one.thread) - Number(other.thread) || Number(a) - Number(b));
+  // A thread stands together, so an answer in the channel can be far from a question that was asked a moment before it.
+  const inTime = said.map(([ts], index) => ({ ts: Number(ts), index })).sort((a, b) => a.ts - b.ts);
+  const places = new Map(inTime.map(({ index }, place) => [index, place]));
+  const before = (index: number) => {
+    const place = places.get(index)!;
+    const some = inTime.slice(Math.max(0, place - LINES_AROUND), place);
+    const isUnread = [...channel.threads].some(([thread, { latest }]) => Number(thread) < inTime[place].ts && Number(latest) >= (some[0]?.ts ?? Infinity));
+    return isUnread ? null : some.map((one) => lines[one.index].text);
+  };
+  const lines = said.map(([ts, { user, bot, text, files, thread }], index): Line => {
     const by: Writer = user && !bot && own.includes(user) ? 'person' : 'other';
     return {
       id: `${channel.id}\n${ts}`, by, who: by === 'person' ? null : bot ?? nameOf(user), at: new Date(Number(ts) * 1000).toISOString(),
-      text: readable(text, nameOf) || (files ? '[File]' : ''), ...(files && { incomplete: files === 1 ? 'a file' : `${files} files` }),
+      before: () => before(index), text: readable(text, nameOf) || (files ? '[File]' : ''), ...(files && { incomplete: files === 1 ? 'a file' : `${files} files` }),
       // An answer that was also sent to the channel is there before the thread that it stands in.
       ...(thread !== ts && (!channel.said.has(thread) || channel.threads.has(thread)) && { isLoose: true }),
     };
   });
   const title = channel.user ? nameOf(channel.user) ?? 'Direct message' : `#${channel.name ?? channel.id}`;
-  const from = channel.cursor === null ? -1 : lines.findIndex(({ id }) => id === `${channel.id}\n${channel.from}`);
-  const talk = { title, url: null, lines: channel.cursor === null ? lines : looseFrom(lines, Math.max(from, 0)) };
+  // The oldest message of a page can be one that is not shown, such as a word that somebody joined.
+  const from = said.findIndex(([, { thread }]) => Number(thread) >= Number(channel.from));
+  const talk = { title, url: null, lines: channel.cursor === null || from < 0 ? lines : looseFrom(lines, from) };
   channel.talk = { of, talk };
   return talk;
 }
@@ -86,34 +97,40 @@ const nameIn = (user: Record<string, unknown>) => str(user.real_name) ?? str(rec
 const wordsOf = (name: string) => name.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);
 
 /** The channels that Dusk was added to and its direct messages. They cannot be searched, so Dusk reads them back, the likeliest first. */
-export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pauses = { usual: PAUSE_MS, narrow: NARROW_PAUSE_MS }): PlacesFor {
+export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, limits: { usual: number; narrow: number; most?: number } = { usual: PAUSE_MS, narrow: NARROW_PAUSE_MS }): PlacesFor {
   const ask = askAccount(NAME, account);
   const memory = keptFor(NAME, account, () => {
     const known: Known = { users: new Map(), channels: new Map(), lists: { users: '', channels: '' }, isNarrow: false, listedAt: 0, listed: new Set() };
-    return { known, back: new ReadBack(() => (known.isNarrow ? pauses.narrow : pauses.usual)) };
+    return { known, back: new ReadBack(() => (known.isNarrow && isForMessages ? limits.narrow : limits.usual)) };
   });
+  /** Whether the last question was for messages. Slack holds back only these from an app that is on no list. */
+  let isForMessages = false;
   /** Null when this one channel or thread is closed to the app. */
   async function read(path: string, signal: AbortSignal): Promise<Record<string, unknown> | null> {
+    isForMessages = /^conversations\.(?:history|replies)/.test(path);
     const body = rec(await ask(path, signal));
     if (body.ok === true || body.error === GONE) return body;
-    if (/^(?:conversations\.(?:history|replies)|users\.info)/.test(path) && NOT_HERE.has(String(body.error))) return null;
+    if ((isForMessages || path.startsWith('users.info')) && NOT_HERE.has(String(body.error))) return null;
     throw new PlaceUnread(`${NAME} could not be read.`);
   }
   const cursorOf = (body: Record<string, unknown>) => str(rec(body.response_metadata).next_cursor);
   const after = (cursor: string | null | undefined) => (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
 
-  function take(channel: Channel, messages: unknown[]): void {
+  function take(channel: Channel, messages: unknown[], isFromChannel: boolean): void {
     for (const raw of messages.map(rec)) {
       const ts = str(raw.ts);
       if (!ts || !/^\d+\.\d+$/.test(ts)) continue;
       const isRoot = raw.reply_count && (raw.thread_ts === undefined || raw.thread_ts === ts);
       const latest = str(raw.latest_reply) ?? String(raw.reply_count);
       if (isRoot && channel.answered.get(ts) !== latest && !channel.threads.has(ts)) channel.threads.set(ts, { cursor: '', latest });
+      // One that was also sent to the channel can come after its thread was read, and then there is more in that.
+      const thread = str(raw.thread_ts) ?? ts;
+      if (isFromChannel && thread !== ts && !channel.said.has(ts) && !channel.threads.has(thread)) channel.threads.set(thread, { cursor: '', latest: ts });
       if (channel.said.has(ts) || (str(raw.subtype) && !SHOWN.has(String(raw.subtype)))) continue;
       const text = str(raw.text) ?? list(raw.attachments).map((one) => str(rec(one).text) ?? str(rec(one).fallback)).filter(Boolean).join('\n');
       channel.said.set(ts, {
         user: str(raw.user), bot: str(raw.bot_id) && (str(raw.username) ?? str(rec(raw.bot_profile).name) ?? 'an app'),
-        thread: str(raw.thread_ts) ?? ts, text, files: list(raw.files).length,
+        thread, text, files: list(raw.files).length,
       });
     }
   }
@@ -130,7 +147,7 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
       if (what === 'users') known.users.set(id, nameIn(one) ?? '');
       else if (one.is_im !== true && one.is_member !== true) continue;
       else if (known.channels.has(id)) known.channels.get(id)!.name = str(one.name);
-      else known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), answered: new Map(), from: '', isWhole: false, pages: 0, readAt: 0 });
+      else known.channels.set(id, { id, name: str(one.name), user: str(one.user), said: new Map(), threads: new Map(), answered: new Map(), from: '', newest: '', pages: 0, readAt: 0 });
     }
     if (what === 'channels') for (const one of list(body.channels).map(rec)) if (one.is_im === true || one.is_member === true) known.listed.add(String(one.id));
     known.lists[what] = cursorOf(body);
@@ -156,10 +173,12 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
     const times = messages.flatMap((one) => str(rec(one).ts) ?? []);
     const next = cursorOf(body);
     known.isNarrow ||= next !== null && messages.length <= NARROW_PAGE;
-    channel.cursor = channel.isWhole && times.some((ts) => channel.said.has(ts)) ? null : next;
-    channel.isWhole ||= channel.cursor === null;
+    if (!channel.cursor) channel.newest = times[0] ?? '';
+    const { upTo } = channel;
+    channel.cursor = upTo !== undefined && times.some((ts) => Number(ts) <= Number(upTo)) ? null : next;
+    if (channel.cursor === null) channel.upTo = channel.newest || upTo || '';
     channel.from = times.at(-1) ?? channel.from;
-    take(channel, messages);
+    take(channel, messages, true);
   }
 
   async function readThread(channel: Channel, thread: string, signal: AbortSignal): Promise<void> {
@@ -170,7 +189,7 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
       return;
     }
     const next = body && cursorOf(body);
-    if (body) take(channel, list(body.messages).map((one) => ({ ...rec(one), reply_count: 0 })));
+    if (body) take(channel, list(body.messages).map((one) => ({ ...rec(one), reply_count: 0 })), false);
     if (next) channel.threads.set(thread, { cursor: next, latest });
     else {
       channel.threads.delete(thread);
@@ -187,7 +206,7 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
     const unknown = [...known.channels.values()].find(({ user }) => user && !known.users.has(user))?.user;
     if (unknown) return async (signal) => { known.users.set(unknown, nameIn(rec((await read(`users.info?user=${unknown}`, signal))?.user)) ?? ''); };
     const channels = [...known.channels.values()].filter(isMine);
-    if ([...known.channels.values()].reduce((sum, { said }) => sum + said.size, 0) >= MOST_MESSAGES) return null;
+    if (channels.reduce((sum, { said }) => sum + said.size, 0) >= (limits.most ?? MOST_MESSAGES)) return null;
     let best: { cost: number; read: (signal: AbortSignal) => Promise<void> } | null = null;
     const offer = (cost: number, read: (signal: AbortSignal) => Promise<void>) => { if (!best || cost < best.cost) best = { cost, read }; };
     for (const channel of channels) {
@@ -226,10 +245,8 @@ export function slackPlaces(account: () => Account | null, whoseIs: WhoseIs, pau
           // A large channel takes a moment, and everything else has its turn in between.
           await nextTurn();
         }
-        return {
-          found,
-          more: all.some(({ cursor, threads }) => cursor !== null || threads.size), ...(again && { again }),
-        };
+        const more = all.some(({ cursor, threads }) => cursor !== null || threads.size > 0);
+        return { found, more, ...(again ? { again } : more && { incomplete: OLDER }) };
       },
       async read(keys) {
         const { kept: { known } } = memory.of();

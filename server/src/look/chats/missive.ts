@@ -3,7 +3,7 @@ import type { PlacesFor } from '../places.js';
 import { holdsWord } from '../words.js';
 import { askAccount, keptFor, ReadBack, type Account } from './account.js';
 import { partsOfMail, talkOfMails, textOfHtml, type Mail } from './mail.js';
-import { heldIn, LINES_AROUND, looseFrom, talkPlace, type Talk } from './talk.js';
+import { heldIn, LINES_AROUND, looseFrom, OLDER, talkPlace, type Talk } from './talk.js';
 import type { WhoseIs } from './whose.js';
 
 const NAME = 'Missive';
@@ -129,7 +129,8 @@ export function missivePlaces(account: () => Account | null, whoseIs: WhoseIs, p
         const { kept: { back, known } } = memory.of();
         const again = await back.go(nextFor(known, words, mine), signal);
         const all = [...known.all.values()].filter(mine);
-        return { found: all.filter(isRead).flatMap((one) => heldIn(talkOf(one), words)), more: all.some((one) => one.hasMessages && !isRead(one)), ...(again && { again }) };
+        const more = all.some((one) => one.hasMessages && !isRead(one));
+        return { found: all.filter(isRead).flatMap((one) => heldIn(talkOf(one), words)), more, ...(again ? { again } : more && { incomplete: OLDER }) };
       },
       async read(keys) {
         const { kept: { known } } = memory.of();

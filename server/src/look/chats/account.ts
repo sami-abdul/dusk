@@ -42,6 +42,7 @@ export class ReadBack {
   private nextAt = 0;
   private running: Promise<{ ms: number } | null> | null = null;
 
+  /** `pauseMs`: how long to wait after the step that was taken last. */
   constructor(private readonly pauseMs: () => number, private readonly budgetMs = 20_000) {}
 
   /** `next` says what to read now, or null when all is read. Returns when to come back, or null when it is through. */
@@ -64,7 +65,7 @@ export class ReadBack {
       try {
         this.nextAt = Date.now() + this.pauseMs();
         await step(signal);
-        this.nextAt = Math.max(this.nextAt, Date.now() + this.pauseMs());
+        this.nextAt = Date.now() + this.pauseMs();
       } catch (error) {
         if (!(error instanceof AsksToWait) || error.againMs === undefined) throw error;
         this.nextAt = Date.now() + error.againMs;

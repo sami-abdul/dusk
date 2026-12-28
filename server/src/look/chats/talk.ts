@@ -20,6 +20,8 @@ export interface Line {
   incomplete?: string;
   /** What stands before it is not read yet. That can be a question for a password, so it does not go out before then. */
   isLoose?: boolean;
+  /** What was written just before it elsewhere in the same place, where that is more than what stands before it. Null when not all of that is read. */
+  before?(): string[] | null;
 }
 
 /** A piece of a conversation, the oldest line first. */
@@ -33,8 +35,8 @@ export interface Talk {
 export interface Found { key: string; at: string | null; held: readonly string[] }
 
 export interface TalkSource {
-  /** `again` is there while the source is still reading: it has more to say then. */
-  find(words: readonly string[], signal: AbortSignal): Promise<{ found: Found[]; more: boolean; again?: { ms: number } }>;
+  /** `again` is there while the source is still reading: it has more to say then. `incomplete`: what it never reads. */
+  find(words: readonly string[], signal: AbortSignal): Promise<{ found: Found[]; more: boolean; again?: { ms: number }; incomplete?: string }>;
   /** Each of these messages with at least `LINES_BEFORE` lines before it, as far as there are any. `at` is its index. One that is gone is left out. */
   read(keys: readonly string[], signal: AbortSignal): Promise<Map<string, { talk: Talk; at: number }>>;
 }
@@ -51,6 +53,8 @@ export function heldIn({ title, lines }: Talk, words: readonly string[]): Found[
 /** A conversation that is read back, with its lines from this one on as they are while nobody knows yet what stands before them. */
 export const looseFrom = (lines: readonly Line[], from: number): Line[] => lines.map((line, at) => (at >= from && at < from + LINES_AROUND ? { ...line, isLoose: true } : line));
 
+/** What a source names as not read when it holds more than a look reads. */
+export const OLDER = 'the older messages';
 /** So many lines before and behind an opened message come along. */
 export const LINES_AROUND = 10;
 /** So many lines before each one that goes out are looked at for a question for a password. */
@@ -62,9 +66,11 @@ export const LINES_BEFORE = 2 * LINES_AROUND;
  */
 function mayGo(lines: readonly Line[], at: number): Line | null {
   if (lines[at].isLoose) return null;
-  const before = lines.slice(Math.max(0, at - LINES_AROUND), at).map(({ text }) => text);
+  const elsewhere = lines[at].before ? lines[at].before() : [];
+  if (!elsewhere) return null;
+  const before = [...elsewhere, ...lines.slice(Math.max(0, at - LINES_AROUND), at).map(({ text }) => text)];
   if (asksForAccessBefore(before)) return null;
-  const { isLoose: _, ...line } = lines[at];
+  const { isLoose: _, before: __, ...line } = lines[at];
   const text = withoutSignInLinks(line.text);
   return { ...line, text: before.some((one) => NAMES_A_SECRET.test(one)) ? withoutSecrets(text, true) : text };
 }
@@ -86,7 +92,7 @@ export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, sourc
     async search(find, signal): Promise<LookHits> {
       const words = searchWords(find);
       if (!words.length) return { hits: [], heldBy: null, more: false };
-      const { found, more, again } = await source.find(words, signal);
+      const { found, more, again, incomplete } = await source.find(words, signal);
       let tried = 0;
       const { best: all } = bestOf(found);
       const best: Found[] = [];
@@ -109,7 +115,7 @@ export function talkPlace(place: Pick<LookPlace, 'id' | 'name' | 'holds'>, sourc
           return line ? [{ key, title: talk.title, by: line.by, who: line.who, at: line.at, around: wordsAround(line.text, held, line.by) }] : [];
         }),
         heldBy: { ...Object.fromEntries(words.map((word) => [word, 0])), ...heldBy }, more: more || tried < all.length || read.size > best.length,
-        ...(again && { againMs: again.ms }),
+        ...(again && { againMs: again.ms }), ...(incomplete && { incomplete }),
       };
     },
     async open(key, signal): Promise<LookMessage[]> {
