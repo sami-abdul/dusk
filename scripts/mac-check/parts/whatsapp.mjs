@@ -71,10 +71,13 @@ export default async function run(report, { repo, out, home, temp }) {
     const script = `
       import { createWhatsAppMacAdapter } from './dist/adapters/whatsapp-mac.js';
       import { whatsappPlaces } from './dist/look/chats/whatsapp.js';
+      import { whoseIs } from './dist/look/chats/whose.js';
       const adapter = createWhatsAppMacAdapter();
       const mayRead = ({ name }) => name === ${JSON.stringify(chat)};
       const intake = { isChosen: () => true, find: (words, _, ...rest) => adapter.findMessages(words, mayRead, ...rest), around: (keys, _, ...rest) => adapter.messagesAround(keys, mayRead, ...rest) };
-      const [place] = whatsappPlaces(intake, () => ({ mayAppear: () => true, serves: () => true }))({});
+      // Without clients every chat is nobody's.
+      const whose = whoseIs({ workspaces: [] }, { groupOf: () => () => null, hiddenGroups: () => new Set(), getState: () => ({}) });
+      const [place] = whatsappPlaces(intake, whose)({ groupId: null, workspace: null });
       const { signal } = new AbortController();
       try {
         const { hits } = await place.search(${JSON.stringify(words)}, signal);
