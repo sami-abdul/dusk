@@ -5037,7 +5037,7 @@ export async function createApp(opts?: {
   /** The newest messages of a thread with the one that asks, for the plan that reads it. What waits in T3's queue has not reached the agent. */
   const conversationToRead = async (threadId: string, askMessageId: string) => {
     const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
-    const read = () => messagesForReading(config, threadId, askMessageId, MOST_TO_READ);
+    const read = () => messagesForReading(config, threadId, askMessageId, MOST_TO_READ, receipts);
     const local = await fromHistory(threadId, () => ifAllowed(threadId, read));
     const linked = local ? null : environments.conversation(threadId);
     const linkedPage = linked ? await linked.forReading(MOST_TO_READ, askMessageId) : null;
@@ -5046,7 +5046,7 @@ export async function createApp(opts?: {
     const receiptAtById = new Map(
       receipts.filter((r) => r.messageId).map((r) => [r.messageId!, new Date(r.createdAtMs).toISOString()])
     );
-    const named = local ? await attributeTimelinePage(config, threadId, page.messages, MOST_TO_READ, receipts, () => {})
+    const named = local ? local.messages
       : markOperatorMessages(page.messages, receipts.filter((receipt) => receipt.messageId));
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? null : await getThreadSingleMessage(config, threadId, askMessageId);
