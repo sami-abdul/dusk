@@ -4,7 +4,7 @@ import type { CardMoved, CardQuestion, CardStateSnapshot, DecisionSelection, Hea
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { Approval, ApprovalAnswer, ApprovalNow } from '@dusk/shared/t3-approvals';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
-import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, InboxCard, PlanChoice, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
 /** What a 401 means for the page. */
 export interface Refusal {
@@ -469,6 +469,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ requestId, mark, answers }),
     }).then(assertMutationResult),
+
+  /** Cards that this page does not have, by ID, at most 100. `gone` are those that Dusk has no more. One of a hidden group is in neither. */
+  closedCards: (ids: readonly string[]) =>
+    apiFetch<{ cards: InboxCard[]; gone: string[] }>(`/api/cards/closed?${new URLSearchParams(ids.map((id) => ['id', id]))}`, { signal: AbortSignal.timeout(20_000) }),
 
   /** What an agent asks leave for on a card, as T3 has it now. */
   approval: (id: string, signal: AbortSignal) => apiFetch<ApprovalNow>(`/api/cards/${encodeURIComponent(id)}/approval`, { signal }),

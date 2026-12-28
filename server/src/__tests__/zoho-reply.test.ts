@@ -311,10 +311,23 @@ describe('A reply from a Zoho mailbox', () => {
     expect(zoho.replies).toHaveLength(1);
   });
 
-  it('asks a mail that shows only its first lines where it wants its answer', async () => {
+  it('goes where the headers want it when they can be read alone', async () => {
     zoho.marks = true;
     await connected({ linkedAccounts: { undoMs } });
-    zoho.mail({ subject: 'The one try' });
+    zoho.mail({ subject: 'The try with a text' });
+    await look();
+    const mail = zoho.mail({ headers: { 'Reply-To': ['desk@studio.example'] } });
+    await look();
+    expect(item(mail).linkedReply).toMatchObject({ firstLines: true, recipient: 'desk@studio.example' });
+    expect(mail.unread).toBe(true);
+  });
+
+  it('asks a mail that shows only its first lines where it wants its answer', async () => {
+    zoho.marks = true;
+    zoho.marksByHeaders = true;
+    await connected({ linkedAccounts: { undoMs } });
+    zoho.mail({ subject: 'The try with a text' });
+    zoho.mail({ subject: 'The try with headers', thread: '902' });
     await look();
     const mail = zoho.mail({ headers: { 'Reply-To': ['desk@studio.example'] } });
     await look();
