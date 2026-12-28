@@ -3,7 +3,7 @@ import {
   type AnswerEffect, type AskItem, type AskItemKind, type AskReading, type Brought, type Needed, type NeedsOperatorItem, type NextNeeded, type OfferedAnswer, type OfferedDefault,
   type Priority,
 } from '@dusk/shared/types';
-import { ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
+import { OBJECTION, ownDefault, proposedDefaultAction, saysNoDefault } from '@dusk/shared/decision-policy';
 import { hashDecisionItem, itemPrefix, sentWords, sha256Hex } from '@dusk/shared/decisions';
 import { ASKS_LEAVE } from '../answers/numbered.js';
 import { asksForPassword } from '../answers/question.js';
@@ -12,7 +12,7 @@ import { personToday } from '../person-time.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import { asksOnceMore, isDecisionItemSensitive } from '../services/decisions.js';
 import { FIGURE, figureNames, sharesWord } from './agents-words.js';
-import { passage, theirParts, wordToHear } from './cited.js';
+import { passage, passedOn, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { LookEnd } from '../look/look.js';
 import type { Need } from '../look/question.js';
@@ -141,6 +141,7 @@ class Reader {
         for (const index of matches) ofAnswered[index].push(...one.item.default.slice(0, 1).map(({ lines }) => this.own(lines).map(({ words }) => words).join(' ... ')));
         return false;
       }
+      if (!matches.length && one.place.message !== this.asked && (one.item.kind === 'offer' || this.question.past?.(one.place.message))) return false;
       for (const index of matches) holders[index].push(one);
       return true;
     });
@@ -408,7 +409,7 @@ class Reader {
     const binds = isAccess || isBinding(this.rules[rule]);
     // That the agent needs the person is its own word there, and no reading takes that back. What only another reading found is none of it.
     if (is === 'no ask') return binds || (isCalledFor && !this.rules[rule].mark) ? [] : [{ rule, settledBy: null }];
-    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds);
+    const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds ? this.question.verified?.get(rule) === line ? 'verified' : 'person' : 'either');
     return settledBy ? [{ rule, settledBy }] : [];
   }
 
@@ -560,12 +561,13 @@ class Reader {
 const quoted = ({ by }: SentMessage, words: string): string => plainWords(by === 'person' ? withoutLinksAndKeys(words) : words);
 
 /** The words on this line, when the person said them after the message at `place`, or the agent where its word is enough. */
-export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, isForPerson = false): SettlingWords | null {
+export function settlingWords({ sentences, messages }: Pick<AskQuestion, 'sentences' | 'messages'>, line: number, place: number, source: 'person' | 'verified' | 'either' = 'either'): SettlingWords | null {
   const { message, span } = sentences[line - 1] ?? {};
-  if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && !isForPerson))) return null;
+  if (!message || !span || messages.indexOf(message) <= place || !(message.by === 'person' || (message.by === 'agent' && source !== 'person'))) return null;
   const { reported, doubtful } = theirParts(message.text);
-  if ([...citedParts(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
-  const quote = short(quoted(message, message.text.slice(span.start, span.end)), MOST.quote);
+  if ([...citedParts(message.text), ...passedOn(message.text), ...reported, ...doubtful].some((part) => touches(part, span))) return null;
+  if (!message.sent.whole(span, source !== 'either')) return null;
+  const quote = quoted(message, message.text.slice(span.start, span.end));
   const left = quote.replace(/\[(?:link|redacted)\]/g, '');
   // Of an answer that is a link or a code alone nothing is left to show.
   const isBare = left !== quote && !/[\p{L}\p{N}]/u.test(left);
@@ -690,13 +692,14 @@ export const asksForSecret = (ask: string): boolean => asksForPassword([{ ask }]
 export const namesSecret = (line: string): boolean => asksForPassword([{ ask: line }]) || SECRET.test(line.replaceAll('_', ' '));
 
 // Naming a secret in a report and asking for one in the next sentence are different things.
-const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
+const GIVE = /(?:^|[:,;(]\s*|\b(?:please|then|and|or|just|now|you|bitte)\s+)(?:send|get me|give|share|paste|enter|type|provide|tell|text|hand|gib|sende|schick|nenn|reply with|respond with|answer with)\b/i;
 const NEED = /^(?:needs operator|needs you|waiting on you|from you)\s*[:,-]|\b(?:i|we)(?:['’]ll)? (?:still |also |just |now |will |would )?(?:need|require|lack|(?:am|are) (?:missing|waiting for))\b/i;
 const QUESTION = /\b(?:what(?:['’]s)?|which|wie (?:lautet|sind)|was ist|(?:can|could|may) (?:i|we) (?:have|get|see|know)|do you (?:have|know|remember))\b/i;
-const ABOUT = /\b(?:not|never|without|don['’]t|no longer|rotate|revoke|reset|delete|change|replace|renew|count|store|remove|rename|expire)\b|\b(?:design|usage|input|output|context|cached|[\d.,]+[km]?) tokens?\b|\btokens? (?:limit|use|budget|cost)s?\b/i;
+const ABOUT = /\b(?:not|never|without|don['’]t|no longer|rotate|revoke|reset|delete|change|replace|renew|count|store(?= (?:the|your|my|a) )|remove|rename|expire)\b|\b(?:design|usage|input|output|context|cached|[\d.,]+[km]?) tokens?\b|\btokens? (?:limit|use|budget|cost)s?\b/i;
 const DIRECT = /\b(?:key|code)(?=$|[!?.,:]| (?:from|that|which|did|was|opens|unlocks|here|now|please|to|for|of|in|on|do you see)\b)/i;
 
 function requestsAccess(sentence: string): boolean {
+  sentence = sentence.replace(/\blogin['’]s\b|\btokens? counts?\b/gi, ' ');
   if (ABOUT.test(sentence)) return false;
   const request = GIVE.exec(sentence) ?? NEED.exec(sentence);
   const question = sentence.includes('?') && QUESTION.exec(sentence);
@@ -733,7 +736,22 @@ export const asksForSecretItem = ({ ask }: { ask: string }): boolean =>
   NAMED_SECRET.test(ask.trim());
 
 const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
-  asksForPassword([rule]) || ACCESS.test(rule.ask);
+  asksForPassword([rule]) || ACCESS.test(rule.ask) || /\b(?:pay|refund)\b/i.test(rule.ask) || OBJECTION.test(rule.ask.toLowerCase()) || rule.reading?.default?.waits === false;
+
+/** A quote by the agent needs a second reading for a binding row. Some rows always need the person. */
+export function checkAgentLine(question: AskQuestion, rule: NeedsOperatorItem, number: number) {
+  if (!isBinding(rule) || question.isAccess || asksForPassword([rule]) || ACCESS.test(rule.ask) || asksForAccess(rule.ask)) return;
+  const acts = OBJECTION.test(rule.ask.toLowerCase()) || rule.reading?.default?.waits === false ||
+    (rule.hasDefault && !saysNoDefault(rule.defaultAction) && !ownDefault(rule)?.rests);
+  if (acts || settlingWords(question, number, question.asked, 'verified')?.by !== 'agent') return;
+  const { message: { text }, span } = question.sentences[number - 1];
+  // A line can occur twice. Use its actual position and mask each side before cutting it.
+  const line = withoutLinksAndKeys(text.slice(span.start, span.end));
+  const before = withoutLinksAndKeys(text.slice(0, span.start)).slice(-300);
+  const after = withoutLinksAndKeys(text.slice(span.end)).slice(0, 300);
+  return { line, around: before + line + after };
+}
+
 
 /** What an item points at and no reading found, for a look of its own. Null when nothing is missing. */
 export function needOf({ ask, reading }: NeedsOperatorItem): Need | null {

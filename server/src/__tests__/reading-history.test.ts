@@ -27,7 +27,7 @@ it('finds a local reply and its run ending beyond the recent page', async () => 
   const page = await messagesForReading(config, 'price', 'ask', 24);
   expect(page?.messages.slice(0, 3).map(({ id }) => id)).toEqual(['ask', 'reply', 'end']);
   expect(page?.messages.at(-1)?.id).toBe('agent-2996');
-  expect(page!.messages.length).toBeLessThan(30);
+  expect(page!.messages).toHaveLength(3000);
 });
 
 it('reads back to the linked ask even when the first page is full', async () => {
@@ -68,7 +68,7 @@ it.each([report, 'What is the password of the shop?'].map((text, index) => ({ te
     })) }),
   });
   for (const { messages: lines } of [page!, await linked.forReading(24, 'ask')]) {
-    if (lines === page!.messages) expect(lines.map(({ id }) => id)).not.toContain('request');
+    expect(lines.map(({ id }) => id)).toContain('request');
     const question = askQuestion(lines.map(({ id, role, text, createdAt }) => ({
       id, at: createdAt, text, askedForSecret: lines === page!.messages && asksForAccessBefore(page!.earlier.get(id) ?? []), by: role === 'assistant' ? 'agent' : id.startsWith('scheduled-') ? 'other' : 'person',
     })), 'ask')!;
@@ -91,6 +91,30 @@ it('keeps a reply when 150 earlier agent messages have turn items', async () => 
   expect(page?.messages.at(-1)?.id).toBe('end');
 });
 
+it('uses the same evidence locally and over a link in 400 messages and 60,000 characters', async () => {
+  const local = ownHistory();
+  const proof = 'The yearly price was sent to Dana.';
+  const messages = [said('ask', 'assistant', 'Send Dana the yearly price.', 0),
+    ...Array.from({ length: 400 }, (_, i) => said('m' + i, 'assistant',
+      (i === 41 ? proof : 'Nothing changed.').padEnd(150, ' The shops are open.'), i + 1))];
+  local.hold(listed('price', 'Price'), messages);
+  const linked = new Conversation({
+    newest: async () => ({ messages: messages.slice(-24), runs: [], runtimeRequests: [] }),
+    part: async () => ({ cursor: null, entries: messages.map(({ id, role, text, createdAt, createdBy }, ordinal) => ({
+      messageId: id, type: role + '_message', threadId: 'price', text, createdBy, startedAt: createdAt, updatedAt: createdAt, ordinal,
+    })) }),
+  });
+  for (const from of ['local', 'linked']) {
+    const start = performance.now();
+    const page = await (from === 'local' ? messagesForReading({ ...loadConfig(), ...local.config }, 'price', 'ask', 24) : linked.forReading(24, 'ask'));
+    const question = askQuestion(page!.messages.map(({ id, text, createdAt }) => ({ id, text, at: createdAt, by: 'agent' })), 'ask')!;
+    expect(question.prompt).toContain(proof);
+    expect(question.messages.length).toBeGreaterThan(100);
+    expect(question.messages.reduce((n, m) => n + m.sent.text.length, 0)).toBeLessThanOrEqual(20_000);
+    console.info(from, '400 messages', Math.round(performance.now() - start), 'ms', question.messages.length, 'selected', question.prompt.length, 'characters');
+  }
+});
+
 it.each(['reply', null])('keeps a command reply and its run past checks with receipt ID %s', async (messageId) => {
   const local = ownHistory();
   const text = 'Use the green one.';
@@ -99,12 +123,12 @@ it.each(['reply', null])('keeps a command reply and its run past checks with rec
     said('ask', 'assistant', 'Which colour?', 0),
     { ...cli, id: 'another-thread', senderThreadId: 'other', createdAt: at(1) },
     cli, { ...said('end', 'assistant', 'I used green.', 3), runId: 'choice' },
-    ...history().slice(3, 48),
+    ...history().slice(4, 49),
     { ...cli, id: 'echo', createdAt: at(50) },
   ]);
   const page = await messagesForReading({ ...loadConfig(), ...local.config }, 'price', 'ask', 24,
     [{ messageId, messageHash: hashReplyText(text), createdAtMs: Date.parse(at(1)) }]);
-  expect(page?.messages.slice(0, 3).map(({ id }) => id)).toEqual(['ask', 'reply', 'end']);
+  expect(page?.messages.slice(0, 4).map(({ id }) => id)).toEqual(['ask', 'another-thread', 'reply', 'end']);
   expect(page?.messages.at(-1)?.id).toBe('echo');
   expect(page?.messages.filter((m) => m.sentByOperator).map(({ id }) => id)).toEqual(['reply']);
 });

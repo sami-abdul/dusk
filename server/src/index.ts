@@ -19,6 +19,7 @@ import { isInOnePiece, withReading } from './asks/on-card.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { endingSchema, endingValidator, type ReadEnding } from './asks/endings.js';
 import { asksForAccessBefore } from './asks/reading.js';
+import { settlementSchema, settlementValidator } from './asks/settlement.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { agreedPlaces, type PlacesFor } from './look/places.js';
 import { chatPlaces, whoseIs } from './look/chats/index.js';
@@ -942,6 +943,10 @@ export async function createApp(opts?: {
     store,
     endings: {
       candidates: () => environments.endings(),
+      found: (threadId, id, text) => {
+        environments.heard(threadId, { id, text });
+        if (!threadId.startsWith('@')) sync.weighAgain();
+      },
       canRead: () => Boolean(opts?.readEnding) || (planAtOnce !== null && automation.mayDiscover),
       mayRead: () => automation.mayRead(),
       read: opts?.readEnding ?? ((prompt, about) => planAtOnce!.ask({ ...about, prompt, schema: endingSchema, validator: endingValidator, quick: true, quiet: true })),
@@ -950,6 +955,8 @@ export async function createApp(opts?: {
     mayRead: () => (planAtOnce ? automation.mayRead() : () => false),
     read: (question, about) => (opts?.readAsk ? opts.readAsk(question, about)
       : planAtOnce!.ask({ ...about, prompt: question.prompt, schema: ANSWER_SCHEMA, validator: askValidator, quick: true })),
+    verify: opts?.readAsk || !planAtOnce ? undefined : (prompt, about) =>
+      planAtOnce!.ask({ ...about, prompt, schema: settlementSchema, validator: settlementValidator, quick: true }),
     conversation: (threadId, askMessageId) => conversationToRead(threadId, askMessageId),
     // A stand-in for the plan reads the asks and knows nothing of looks, unless a test brings one for them too.
     looks: opts?.readAsk && !opts.lookStep ? undefined : {
